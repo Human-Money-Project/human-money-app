@@ -1152,6 +1152,21 @@ impl ChaosUniverse {
         res
     }
 
+    fn is_expected_attacker_known_offender_block(&self, err: &crate::models::FrontendError) -> bool {
+        if !err.message.contains("is a known offender") {
+            return false;
+        }
+        // Law 2 invariant: ONLY the designated real attacker (Eve, wallets[5]) may ever
+        // trigger a KnownOffender block — never an honest participant or EveTest.
+        assert!(
+            err.message.contains(&self.wallets[5].did),
+            "LAW 2 VIOLATION (SEED={}): KnownOffender block named non-attacker identity: {}",
+            self.seed,
+            err.message
+        );
+        true
+    }
+
     async fn action_transfer_or_post(&mut self, round: usize) {
         let sender_idx = self.rng.gen_range(6); // include Eve receiving/sending normal txs too
         let Some((lid, full_amt, creator_id, _)) =
@@ -1191,16 +1206,27 @@ impl ChaosUniverse {
         )
         .await;
 
-        let Ok(bundle_res) = created else {
-            self.tracker.record_action(
-                round,
-                "transfer_err",
-                format!(
-                    "{}->{} transfer rejected",
-                    self.wallets[sender_idx].name, self.wallets[recipient_idx].name
-                ),
-            );
-            return;
+        let bundle_res = match created {
+            Ok(res) => res,
+            Err(err) => {
+                let key = if self.is_expected_attacker_known_offender_block(&err) {
+                    "transfer_known_offender_blocked"
+                } else {
+                    "transfer_err"
+                };
+                self.tracker.record_action(
+                    round,
+                    key,
+                    format!(
+                        "{}->{} transfer rejected: [{}] {}",
+                        self.wallets[sender_idx].name,
+                        self.wallets[recipient_idx].name,
+                        err.code,
+                        err.message
+                    ),
+                );
+                return;
+            }
         };
 
         if use_post {
@@ -1264,20 +1290,29 @@ impl ChaosUniverse {
             &self.wallets[recipient_idx].state,
         )
         .await;
-        let split_key = if recv.is_ok() {
-            "transfer_split"
-        } else {
-            "transfer_split_err"
+        let split_key = match &recv {
+            Ok(_) => "transfer_split",
+            Err(err) if self.is_expected_attacker_known_offender_block(err) => {
+                "transfer_known_offender_blocked"
+            }
+            Err(_) => "transfer_split_err",
         };
+        let err_detail = recv
+            .as_ref()
+            .err()
+            .map(|e| format!(" err=[{}] {}", e.code, e.message))
+            .unwrap_or_default();
         self.tracker.record_action(
             round,
             split_key,
             format!(
-                "{}->{} amt={} recv_ok={}",
+                "{}->{} amt={} creator={} recv_ok={}{}",
                 self.wallets[sender_idx].name,
                 self.wallets[recipient_idx].name,
                 send_amt,
-                recv.is_ok()
+                creator_id,
+                recv.is_ok(),
+                err_detail
             ),
         );
     }
@@ -2350,10 +2385,12 @@ impl ChaosUniverse {
                 round,
                 "double_spend_real",
                 format!(
-                    "Eve double-spent (anchored={}, caught_l2={caught_at_l2}, recv_a={}, recv_b={})",
+                    "Eve double-spent (anchored={}, caught_l2={caught_at_l2}, recv_a={} {:?}, recv_b={} {:?})",
                     det.voucher.layer2_anchor.is_some(),
                     recv_a.is_ok(),
-                    recv_b.is_ok()
+                    recv_a.as_ref().err().map(|e| &e.message),
+                    recv_b.is_ok(),
+                    recv_b.as_ref().err().map(|e| &e.message),
                 ),
             );
         }
@@ -3068,6 +3105,7 @@ async fn chaos_e2e_rust_php_parity() {
         "ds_mint_err",
         "double_spend_send_err",
         "backup_err",
+        "transfer_err",
         "transfer_post_err",
         "transfer_split_err",
         "redeem_err",
@@ -3078,6 +3116,7 @@ async fn chaos_e2e_rust_php_parity() {
         "create_cosigned",
         "transfer_post",
         "transfer_split",
+        "transfer_known_offender_blocked",
         "redeem",
         "guarantor_claim",
     ];
