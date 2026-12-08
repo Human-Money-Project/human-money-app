@@ -221,6 +221,29 @@ pub(crate) fn load_all_standard_tomls(
     map
 }
 
+/// Builds per-standard [`human_money_core::wallet::coin_selection::StandardSelectionRules`] from
+/// all available standards (bundled + optional extra + optional custom standards on disk) so
+/// balance aggregation and coin selection share one canonical rule map (`#20` / Law 4).
+pub(crate) fn load_standard_selection_rules(
+    app: Option<&tauri::AppHandle>,
+    extra: Option<&HashMap<String, String>>,
+) -> HashMap<String, human_money_core::wallet::coin_selection::StandardSelectionRules> {
+    let combined_tomls = load_all_standard_tomls(app, extra);
+    let mut standard_rules = HashMap::with_capacity(combined_tomls.len());
+    for (uuid, toml_str) in combined_tomls {
+        if let Ok((def, _)) = VoucherStandardDefinition::from_toml(&toml_str) {
+            if let Ok(rules) =
+                human_money_core::wallet::coin_selection::StandardSelectionRules::from_standard(
+                    &def,
+                )
+            {
+                standard_rules.insert(uuid, rules);
+            }
+        }
+    }
+    standard_rules
+}
+
 /// Loads the active own sync descriptor normalized for priority resolution (`status` defaults to `"active"`).
 pub(crate) fn load_active_own_sync_descriptor(
     state: &AppState,

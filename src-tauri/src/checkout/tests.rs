@@ -1286,7 +1286,7 @@ async fn k2_precommit_detects_conflict_and_atomically_quarantines_voucher() {
     )
     .unwrap();
     let vouchers = s
-        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+        .with_wallet_and_identity(|w, id| w.list_vouchers(id, None, None, None))
         .unwrap();
     assert_eq!(vouchers.len(), 1);
     assert!(

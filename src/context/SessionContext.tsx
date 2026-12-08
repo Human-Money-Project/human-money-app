@@ -58,6 +58,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const [isRecoveryRequired, setIsRecoveryRequired] = useState(false);
     const [isScreenLocked, setIsScreenLocked] = useState(false);
     const [sessionTimeoutSeconds, setSessionTimeoutSeconds] = useState<number | null>(null);
+    const [clockDriftDetected, setClockDriftDetected] = useState(false);
 
     const lastHeartbeatRef = useRef(0);
     const accessModeRef = useRef<SessionAccessMode>('full');
@@ -134,6 +135,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             setAccessMode(nextAccess);
             setBaseAccessMode(nextBase);
             setHasCachedSession(nextCached);
+            setClockDriftDetected(Boolean(status.isUnlocked && status.clockDriftDetected));
 
             if (nextCached && isAuthenticatedRef.current) {
                 lastHeartbeatRef.current = Date.now();
@@ -303,6 +305,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             setBaseAccessMode('full');
             setIsScreenLocked(false);
             setSessionTimeoutSeconds(null);
+            setClockDriftDetected(false);
             clearAdImageCache();
             if (name) setProfileName(name);
             if (folder) {
@@ -355,6 +358,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setBaseAccessMode('full');
         setIsScreenLocked(false);
         setSessionTimeoutSeconds(null);
+        setClockDriftDetected(false);
         clearAdImageCache();
         setProfileName('');
         setDisplayProfileName('');
@@ -500,6 +504,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                 lockSession,
                 isScreenLocked,
                 sessionTimeoutSeconds,
+                clockDriftDetected,
                 refreshSessionStatus,
             }}
         >

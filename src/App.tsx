@@ -66,7 +66,14 @@ type ClassifiedLaunchItem =
 function AppContent() {
     const { t } = useTranslation();
     const { appState, navigate, pendingDroppedFile, setPendingDroppedFile } = useNavigation();
-    const { isForkLocked, isRecoveryRequired, clearLocks, isAuthenticated, protectAction } = useSession();
+    const {
+        isForkLocked,
+        isRecoveryRequired,
+        clearLocks,
+        isAuthenticated,
+        protectAction,
+        clockDriftDetected,
+    } = useSession();
     const isLoggedIn = isAuthenticated;
     const isAuthReady = isLoggedIn && appState.view !== 'needs_profile';
 
@@ -629,6 +636,19 @@ function AppContent() {
                                             {(pendingDroppedFile || hasDeferredFile)
                                                 ? t('auth.pendingFileNotice', 'Datei vorgemerkt – wird direkt nach dem Anmelden geöffnet.')
                                                 : t('auth.pendingLinkNotice')}
+                                        </AlertBanner>
+                                    </div>
+                                )}
+                                {isLoggedIn && clockDriftDetected && (
+                                    <div className="w-full max-w-xl mx-auto mt-3 mb-2 shrink-0" data-testid="clock-drift-banner">
+                                        <AlertBanner
+                                            variant="warning"
+                                            title={t('auth.clockDriftTitle', 'Geräteuhr weicht ab')}
+                                        >
+                                            {t(
+                                                'auth.clockDriftDescription',
+                                                'Deine Geräteuhr weicht deutlich vom letzten bekannten Stand ab. Automatisches Aufräumen und Ablaufen sind zum Schutz deiner Daten pausiert, bis Datum und Uhrzeit auf diesem Gerät wieder stimmen.',
+                                            )}
                                         </AlertBanner>
                                     </div>
                                 )}

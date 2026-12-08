@@ -545,6 +545,7 @@ pub struct SessionStatusDto {
     pub base_access_mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub one_shot_grant: Option<String>,
+    pub clock_drift_detected: bool,
 }
 
 pub fn build_session_status(
@@ -557,6 +558,7 @@ pub fn build_session_status(
             access_mode: "locked".to_string(),
             base_access_mode: "locked".to_string(),
             one_shot_grant: None,
+            clock_drift_detected: false,
         };
     }
     let access_mode = service
@@ -573,6 +575,7 @@ pub fn build_session_status(
         access_mode,
         base_access_mode,
         one_shot_grant: None,
+        clock_drift_detected: service.is_clock_drift_detected(),
     }
 }
 
@@ -1689,6 +1692,7 @@ mod tests {
                 access_mode: "full".to_string(),
                 base_access_mode: "dailyPay".to_string(),
                 one_shot_grant: None,
+                clock_drift_detected: false,
             }
         );
         env.app_state.service.lock().unwrap().lock_session();
@@ -1700,6 +1704,7 @@ mod tests {
                 access_mode: "dailyPay".to_string(),
                 base_access_mode: "dailyPay".to_string(),
                 one_shot_grant: None,
+                clock_drift_detected: false,
             }
         );
 
@@ -2925,5 +2930,37 @@ mod tests {
         let pin_status =
             get_profile_pin_status_impl(&env.folder, &env.keystore_dir, &env.app_state).unwrap();
         assert!(!pin_status.enabled);
+    }
+
+    #[test]
+    fn law4_11_session_status_dto_exposes_clock_drift_detected_flag() {
+        struct MockTimeReset;
+        impl Drop for MockTimeReset {
+            fn drop(&mut self) {
+                human_money_core::services::utils::set_mock_time(None);
+            }
+        }
+        let _guard = MockTimeReset;
+        let t0 = chrono::Utc::now();
+        human_money_core::services::utils::set_mock_time(Some(t0.to_rfc3339()));
+
+        let env = setup_pin_test_profile("law4_11_clock_drift", false, "dev-drift-1");
+        let baseline = get_session_status_impl(&env.app_state).unwrap();
+        assert!(baseline.is_unlocked);
+        assert!(
+            !baseline.clock_drift_detected,
+            "positive baseline: healthy clock must report clock_drift_detected == false"
+        );
+
+        // Simulate backward system clock jump behind the sealed wallet timestamp.
+        human_money_core::services::utils::set_mock_time(Some(
+            (t0 - chrono::Duration::minutes(15)).to_rfc3339(),
+        ));
+        let drifted = get_session_status_impl(&env.app_state).unwrap();
+        assert!(drifted.is_unlocked);
+        assert!(
+            drifted.clock_drift_detected,
+            "backward clock jump must surface clock_drift_detected == true on SessionStatusDto"
+        );
     }
 }

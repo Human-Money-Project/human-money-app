@@ -852,9 +852,47 @@ async fn test_async_co_signing_voucher_for_signing_to_detached_signature() {
     let password = "TestPassword123!";
     let fix = setup_two_party_sync_fixture(&dir_guard.0, password, Some(2), true).await;
 
-    let (_, std_map) = load_freetaler_std_map();
-    let local_id =
-        create_freetaler_voucher(&fix.alice_state, &fix.alice_did, "100", None, password);
+    let (standard_toml, std_map) = load_freetaler_std_map();
+    // Create an `Incomplete` draft requiring 1 guarantor co-signature so background Post attachment
+    // transitions it cleanly from `Incomplete` to `Active` (`#8` / Law 4).
+    let local_id = {
+        let mut s = fix.alice_state.service.lock().unwrap();
+        let voucher = s
+            .create_new_voucher(
+                &standard_toml,
+                human_money_core::NewVoucherData {
+                    creator_profile: human_money_core::models::profile::PublicProfile {
+                        id: Some(fix.alice_did.clone()),
+                        first_name: Some("Alice".to_string()),
+                        ..Default::default()
+                    },
+                    nominal_value: human_money_core::models::voucher::ValueDefinition {
+                        amount: "100".to_string(),
+                        unit: "Taler".to_string(),
+                        ..Default::default()
+                    },
+                    validity_duration: Some("P1Y".to_string()),
+                    non_redeemable_test_voucher: false,
+                    required_signatures: std::collections::BTreeMap::from([(
+                        "guarantor".to_string(),
+                        1,
+                    )]),
+                    ..Default::default()
+                },
+                Some(password),
+            )
+            .unwrap();
+        s.with_wallet(|w| {
+            w.voucher_store
+                .vouchers
+                .values()
+                .find(|v| v.voucher.voucher_id == voucher.voucher_id)
+                .unwrap()
+                .local_instance_id
+                .clone()
+        })
+        .unwrap()
+    };
 
     let signing_req_bytes = {
         let s = fix.alice_state.service.lock().unwrap();
@@ -946,6 +984,77 @@ async fn test_async_co_signing_voucher_for_signing_to_detached_signature() {
         .signatures
         .iter()
         .any(|s| s.role == "guarantor"));
+    assert_eq!(
+        updated_voucher.status,
+        human_money_core::VoucherStatus::Active
+    );
+}
+
+#[tokio::test]
+async fn law4_08_background_inbox_rejects_new_signature_on_active_voucher() {
+    let dir_guard = TempDirGuard(temp_test_dir("law4_08_bg_active"));
+    let password = "TestPassword123!";
+    let fix = setup_two_party_sync_fixture(&dir_guard.0, password, Some(2), true).await;
+
+    let (_, std_map) = load_freetaler_std_map();
+    // FreeTaler with default required_signatures=0 starts directly in `Active`.
+    let local_id =
+        create_freetaler_voucher(&fix.alice_state, &fix.alice_did, "100", None, password);
+    let active_voucher = {
+        let s = fix.alice_state.service.lock().unwrap();
+        s.with_wallet(|w| {
+            let inst = w.voucher_store.vouchers.get(&local_id).unwrap();
+            assert_eq!(inst.status, human_money_core::VoucherStatus::Active);
+            inst.voucher.clone()
+        })
+        .unwrap()
+    };
+
+    // Bob creates a valid guarantor DetachedSignature for Alice's already-Active voucher and posts it.
+    let sig_response_bytes = {
+        let mut bob_s = fix.bob_state.service.lock().unwrap();
+        let config = ContainerConfig::TargetDid(fix.alice_did.clone(), PrivacyMode::HashedRouting);
+        bob_s
+            .create_detached_signature_response_bundle(
+                &active_voucher,
+                "guarantor",
+                None,
+                None,
+                config,
+                Some(password),
+            )
+            .unwrap()
+    };
+    reply_detached_signature_via_post_impl(
+        None,
+        fix.alice_did.clone(),
+        sig_response_bytes,
+        Some(password.to_string()),
+        &fix.bob_state,
+    )
+    .await
+    .unwrap();
+
+    // Background inbox sync MUST refuse attaching a NEW signature to an Active voucher (`#8`).
+    let alice_sync = sync_post_channels_impl(
+        None,
+        None,
+        Some(&std_map),
+        Some(password.to_string()),
+        &fix.alice_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        alice_sync.imported_signatures, 0,
+        "background inbox must never auto-attach new signatures to Active vouchers"
+    );
+    let sig_count = {
+        let s = fix.alice_state.service.lock().unwrap();
+        s.with_wallet(|w| w.voucher_store.vouchers[&local_id].voucher.signatures.len())
+            .unwrap()
+    };
+    assert_eq!(sig_count, 1, "Active voucher signatures must remain untouched");
 }
 
 #[tokio::test]
@@ -1555,7 +1664,7 @@ async fn test_sync_post_channels_auto_imports_incoming_payment() {
 
     let s_bob = fix.bob_state.service.lock().unwrap();
     let bob_vouchers = s_bob
-        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+        .with_wallet_and_identity(|w, id| w.list_vouchers(id, None, None, None))
         .unwrap();
     assert_eq!(bob_vouchers.len(), 1);
 }

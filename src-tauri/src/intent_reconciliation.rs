@@ -1148,7 +1148,7 @@ mod tests {
 
         let local_id = service
             .with_wallet_and_identity(|wallet, identity| {
-                wallet.list_vouchers(Some(identity), None, None, None)
+                wallet.list_vouchers(identity, None, None, None)
             })
             .unwrap()[0]
             .local_instance_id
@@ -1439,7 +1439,7 @@ mod tests {
             )
             .unwrap();
         let local_id = svc_alice
-            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+            .with_wallet_and_identity(|w, id| w.list_vouchers(id, None, None, None))
             .unwrap()[0]
             .local_instance_id
             .clone();

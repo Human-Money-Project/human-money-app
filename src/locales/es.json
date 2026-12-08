@@ -3,6 +3,8 @@
   "auth.authenticationRequired": "Autenticación Requerida",
   "auth.authorizing": "Autorizando...",
   "auth.backToLogin": "Volver a Inicio de Sesión",
+  "auth.clockDriftDescription": "El reloj de tu dispositivo difiere notablemente del último estado verificado. La limpieza automática y la caducidad están pausadas para proteger tus datos hasta que la fecha y la hora sean correctas.",
+  "auth.clockDriftTitle": "Reloj del dispositivo desajustado",
   "auth.concurrentCloneDesc": "Varios dispositivos firmaron cambios para este perfil al mismo tiempo. Para proteger tus vales, los pagos están pausados aquí. Restaura un estado limpio con tus palabras de recuperación y usa la transferencia de dispositivo la próxima vez.",
   "auth.concurrentCloneTitle": "Conflicto entre dispositivos detectado",
   "auth.confirmPassword": "Confirmar Contraseña",

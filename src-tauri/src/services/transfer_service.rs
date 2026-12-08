@@ -1217,19 +1217,10 @@ pub fn prepare_transfer_plan_impl(
         out
     });
 
-    let combined_tomls =
-        crate::services::common::load_all_standard_tomls(app, standard_definitions_toml.as_ref());
-    let mut standard_rules: HashMap<
-        String,
-        human_money_core::wallet::coin_selection::StandardSelectionRules,
-    > = HashMap::new();
-    for (uuid, toml_str) in combined_tomls {
-        if let Ok((def, _)) = human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(&toml_str) {
-            if let Ok(rules) = human_money_core::wallet::coin_selection::StandardSelectionRules::from_standard(&def) {
-                standard_rules.insert(uuid, rules);
-            }
-        }
-    }
+    let standard_rules = crate::services::common::load_standard_selection_rules(
+        app,
+        standard_definitions_toml.as_ref(),
+    );
 
     let (bonuses, trust_percents, recipient_list_known) = service
         .with_wallet(|w| {
@@ -1323,7 +1314,7 @@ mod offline_and_degraded_transfer_tests {
                 .unwrap();
         }
         let before_ids: std::collections::HashSet<String> = s
-            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+            .with_wallet_and_identity(|w, id| w.list_vouchers(id, None, None, None))
             .unwrap()
             .into_iter()
             .map(|v| v.local_instance_id)
@@ -1346,7 +1337,7 @@ mod offline_and_degraded_transfer_tests {
             Some(password),
         )
         .unwrap();
-        s.with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+        s.with_wallet_and_identity(|w, id| w.list_vouchers(id, None, None, None))
             .unwrap()
             .into_iter()
             .find(|v| {
@@ -1358,7 +1349,7 @@ mod offline_and_degraded_transfer_tests {
 
     fn active_voucher_id(state: &AppState) -> String {
         let s = state.service.lock().unwrap();
-        s.with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+        s.with_wallet_and_identity(|w, id| w.list_vouchers(id, None, None, None))
             .unwrap()
             .into_iter()
             .find(|v| v.status == VoucherStatus::Active)
@@ -1768,7 +1759,7 @@ mod offline_and_degraded_transfer_tests {
         {
             let s = alice_state.service.lock().unwrap();
             let active_left = s
-                .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+                .with_wallet_and_identity(|w, id| w.list_vouchers(id, None, None, None))
                 .unwrap()
                 .into_iter()
                 .filter(|v| v.status == VoucherStatus::Active)
@@ -2789,7 +2780,7 @@ mod offline_and_degraded_transfer_tests {
                 Some(password),
             )
             .unwrap();
-            s.with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+            s.with_wallet_and_identity(|w, id| w.list_vouchers(id, None, None, None))
                 .unwrap()
                 .into_iter()
                 .find(|v| v.status == VoucherStatus::Active)
@@ -3284,7 +3275,7 @@ mod offline_and_degraded_transfer_tests {
         let active_50_id = {
             let s = alice_state.service.lock().unwrap();
             let list = s
-                .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+                .with_wallet_and_identity(|w, id| w.list_vouchers(id, None, None, None))
                 .unwrap();
             list.into_iter()
                 .find(|v| v.status == VoucherStatus::Active && v.current_amount.starts_with("50"))

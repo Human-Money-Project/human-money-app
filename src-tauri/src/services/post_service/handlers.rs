@@ -728,11 +728,12 @@ fn handle_detached_signature(
         );
 
         let companion_ps = std::cell::RefCell::new(Some(candidate_ps));
-        match service.process_and_attach_signature_with_companions(
+        match service.process_and_attach_signature_with_policy_and_companions(
             &ctx.envelope.container_bytes,
             &all_standards,
             None,
             ctx.password,
+            human_money_core::wallet::SignatureAttachPolicy::BackgroundInboxOnlyIncomplete,
             |_updated_id, _wallet| {
                 let next_ps = companion_ps.borrow_mut().take().ok_or_else(|| {
                     human_money_core::Error::Storage(human_money_core::StorageError::InvalidFormat(

@@ -10,6 +10,7 @@ export interface SessionStatusDto {
     accessMode: SessionAccessMode | 'locked';
     baseAccessMode: SessionAccessMode | 'locked';
     oneShotGrant?: string | null;
+    clockDriftDetected?: boolean;
 }
 
 export interface ProfilePinStatusDto {

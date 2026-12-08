@@ -120,7 +120,7 @@ impl InvariantTracker {
         wallet_name: &str,
         state: &AppState,
     ) {
-        let balances = get_total_balance_by_currency_impl(state).unwrap_or_else(|e| {
+        let balances = get_total_balance_by_currency_impl(None, state).unwrap_or_else(|e| {
             panic!("SEED={seed} r{round}: get_total_balance failed on {wallet_name}: {e:?}")
         });
         for b in balances {

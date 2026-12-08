@@ -541,7 +541,7 @@ fn k1_reconcile_requires_quorum_404_and_survives_corrupt_candidate_entry() {
     )
     .unwrap();
     let local_id = svc
-        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+        .with_wallet_and_identity(|w, id| w.list_vouchers(id, None, None, None))
         .unwrap()[0]
         .local_instance_id
         .clone();
@@ -1372,7 +1372,7 @@ async fn test_s05_f5_check_voucher_l2_status_discovers_missing_manifest() {
     )
     .unwrap();
     let local_id = svc
-        .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+        .with_wallet_and_identity(|w, id| w.list_vouchers(id, None, None, None))
         .unwrap()[0]
         .local_instance_id
         .clone();

@@ -29,9 +29,10 @@ pub fn get_user_id(state: tauri::State<AppState>) -> Result<String, FrontendErro
 
 #[tauri::command]
 pub fn get_total_balance_by_currency(
+    app: tauri::AppHandle,
     state: tauri::State<AppState>,
 ) -> Result<Vec<crate::models::FrontendAggregatedBalance>, FrontendError> {
-    get_total_balance_by_currency_impl(&state)
+    get_total_balance_by_currency_impl(Some(&app), &state)
 }
 
 #[tauri::command]

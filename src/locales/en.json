@@ -3,6 +3,8 @@
   "auth.authenticationRequired": "Authentication Required",
   "auth.authorizing": "Authorizing...",
   "auth.backToLogin": "Back to Login",
+  "auth.clockDriftDescription": "Your device clock differs significantly from the last verified state. Automatic cleanup and expiration are paused to protect your data until the date and time on this device are corrected.",
+  "auth.clockDriftTitle": "Device clock out of sync",
   "auth.concurrentCloneDesc": "More than one device signed changes for this profile at the same time. To protect your vouchers, spending is paused here. Restore a clean state with your recovery words, and use Device Handover next time.",
   "auth.concurrentCloneTitle": "Multi-Device Conflict Detected",
   "auth.confirmPassword": "Confirm Password",

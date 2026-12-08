@@ -3,6 +3,8 @@
   "auth.authenticationRequired": "Authentification requise",
   "auth.authorizing": "Autorisation...",
   "auth.backToLogin": "Retour à la connexion",
+  "auth.clockDriftDescription": "L'horloge de votre appareil diffère nettement du dernier état vérifié. Le nettoyage automatique et l'expiration sont mis en pause pour protéger vos données jusqu'à ce que la date et l'heure soient corrigées.",
+  "auth.clockDriftTitle": "Horloge de l'appareil décalée",
   "auth.concurrentCloneDesc": "Plusieurs appareils ont signé des opérations pour ce profil en même temps. Pour protéger vos bons, les paiements sont en pause ici. Restaurez un état propre avec vos mots de récupération, puis utilisez le transfert d’appareil.",
   "auth.concurrentCloneTitle": "Conflit multi-appareils détecté",
   "auth.confirmPassword": "Confirmer le mot de passe",

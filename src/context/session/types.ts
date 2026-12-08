@@ -42,6 +42,7 @@ export interface SessionContextType {
     lockSession: (options?: { showLockScreen?: boolean }) => Promise<void>;
     isScreenLocked?: boolean;
     sessionTimeoutSeconds?: number | null;
+    clockDriftDetected?: boolean;
     refreshSessionStatus?: () => Promise<void>;
 }
 

@@ -117,6 +117,19 @@ pub fn calculate_aggregated_balances(
     w: &human_money_core::wallet::Wallet,
     id: &human_money_core::models::profile::UserIdentity,
 ) -> Vec<crate::models::FrontendAggregatedBalance> {
+    calculate_aggregated_balances_with_rules(w, id, None)
+}
+
+pub fn calculate_aggregated_balances_with_rules(
+    w: &human_money_core::wallet::Wallet,
+    id: &human_money_core::models::profile::UserIdentity,
+    standard_rules: Option<
+        &std::collections::HashMap<
+            String,
+            human_money_core::wallet::coin_selection::StandardSelectionRules,
+        >,
+    >,
+) -> Vec<crate::models::FrontendAggregatedBalance> {
     use std::collections::{HashMap, HashSet};
 
     struct AssetClassMeta {
@@ -135,13 +148,15 @@ pub fn calculate_aggregated_balances(
         own_held_active_amount: i128,
     }
 
+    let now = human_money_core::services::utils::now_utc();
     let mut meta_map: HashMap<(String, String, bool), AssetClassMeta> = HashMap::new();
     let mut amounts_map: HashMap<(String, String, bool), Amounts> = HashMap::new();
 
-    // 1. Sum up active spendable vouchers using Core's unified spendability predicate, while
-    //    separately tracking own unredeemed `Active` holdings even when temporarily locked by an
-    //    unresolved L2 send intent so they are never counted as circulating debt.
-    let summaries = w.list_vouchers(Some(id), None, None, None);
+    // 1. Sum up active spendable vouchers using Core's single canonical spendability evaluator
+    //    (`#20` / Law 4), while separately tracking own unredeemed `Active` holdings even when
+    //    temporarily locked by an unresolved L2 send intent or own time firewall so they are
+    //    never counted as circulating debt.
+    let summaries = w.list_vouchers(id, None, None, None);
     for s in summaries {
         let Some(inst) = w.voucher_store.vouchers.get(&s.local_instance_id) else {
             continue;
@@ -174,7 +189,14 @@ pub fn calculate_aggregated_balances(
             entry.own_held_active_amount = entry.own_held_active_amount.saturating_add(amount);
         }
 
-        if !w.is_instance_spendable(&s.local_instance_id, inst, None) {
+        let rule = standard_rules.and_then(|m| m.get(&s.voucher_standard_uuid));
+        let Some(eval) =
+            w.evaluate_voucher_spendability(&s.local_instance_id, inst, id, None, rule, now)
+        else {
+            continue;
+        };
+        let spendable_amount = parse_fixed_point(&eval.amount.to_string()).unwrap_or(0);
+        if spendable_amount <= 0 {
             continue;
         }
 
@@ -191,9 +213,10 @@ pub fn calculate_aggregated_balances(
 
         let entry = amounts_map.entry(key).or_default();
         if s.creator_id == id.user_id {
-            entry.own_available_amount = entry.own_available_amount.saturating_add(amount);
+            entry.own_available_amount =
+                entry.own_available_amount.saturating_add(spendable_amount);
         } else {
-            entry.received_amount = entry.received_amount.saturating_add(amount);
+            entry.received_amount = entry.received_amount.saturating_add(spendable_amount);
         }
     }
 
@@ -330,11 +353,15 @@ pub fn calculate_aggregated_balances(
 }
 
 pub fn get_total_balance_by_currency_impl(
+    app: Option<&tauri::AppHandle>,
     state: &AppState,
 ) -> Result<Vec<crate::models::FrontendAggregatedBalance>, FrontendError> {
+    let standard_rules = crate::services::common::load_standard_selection_rules(app, None);
     let service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
     let balances = service
-        .with_wallet_and_identity(calculate_aggregated_balances)
+        .with_wallet_and_identity(|w, id| {
+            calculate_aggregated_balances_with_rules(w, id, Some(&standard_rules))
+        })
         .map_err(FrontendError::from)?;
     Ok(balances)
 }
@@ -346,7 +373,7 @@ pub fn get_voucher_summaries_impl(
     let service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
     let summaries = service
         .with_wallet_and_identity(|w, id| {
-            let raw_summaries = w.list_vouchers(Some(id), None, None, test_filter);
+            let raw_summaries = w.list_vouchers(id, None, None, test_filter);
             let mut enriched = Vec::with_capacity(raw_summaries.len());
             for s in raw_summaries {
                 let mut summary: crate::models::FrontendVoucherSummary = s.into();
@@ -398,7 +425,7 @@ pub(crate) fn build_enriched_voucher_details(
     {
         "0".to_string()
     } else {
-        w.resolve_last_tx_spendable_amount(Some(id), &raw_details.voucher)
+        w.resolve_last_tx_spendable_amount(id, &raw_details.voucher)
             .unwrap_or_else(|| "0".to_string())
     };
     if frontend_details.status == "active"
@@ -522,7 +549,7 @@ pub fn compute_creator_balances(
             matches!(inst.status, VoucherStatus::Expired) || inst.voucher.is_expired(None);
 
         let val = w
-            .resolve_last_tx_spendable_amount(Some(id), &inst.voucher)
+            .resolve_last_tx_spendable_amount(id, &inst.voucher)
             .as_deref()
             .and_then(parse_fixed_point)
             .unwrap_or(0);
@@ -2147,7 +2174,7 @@ mod tests {
             .with_wallet_and_identity(|w, id| {
                 (
                     calculate_aggregated_balances(w, id),
-                    w.get_total_balance_by_currency(Some(id)),
+                    w.get_total_balance_by_currency(id),
                 )
             })
             .unwrap();
@@ -2177,5 +2204,148 @@ mod tests {
             parse_fixed_point("-10"),
             "R3-1: net_balance must reflect 10.00 actually circulating, not 30.00"
         );
+    }
+
+    #[test]
+    fn law4_20_balance_service_matches_coin_selection_on_own_time_firewall() {
+        struct MockTimeReset;
+        impl Drop for MockTimeReset {
+            fn drop(&mut self) {
+                human_money_core::services::utils::set_mock_time(None);
+            }
+        }
+        let _guard = MockTimeReset;
+        let t0 = chrono::Utc::now();
+        human_money_core::services::utils::set_mock_time(Some(t0.to_rfc3339()));
+
+        let dir = TempDirGuard(crate::test_support::temp_test_dir(
+            "law4_20_firewall_parity",
+        ));
+        let pw = "pw-law4-20-app";
+        let (mut alice, _) = human_money_core::test_utils::setup_service_with_profile(
+            &dir.0.join("alice"),
+            &human_money_core::test_utils::ACTORS.alice,
+            "Alice",
+            pw,
+        );
+        let (mut bob, _) = human_money_core::test_utils::setup_service_with_profile(
+            &dir.0.join("bob"),
+            &human_money_core::test_utils::ACTORS.bob,
+            "Bob",
+            pw,
+        );
+
+        let std_def = &human_money_core::test_utils::REGULAR_TEST_STANDARD.0;
+        let std_uuid = std_def.immutable.identity.uuid.clone();
+        let std_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+        let stds = std::collections::HashMap::from([(std_uuid.clone(), std_toml.clone())]);
+        let rules = std::collections::HashMap::from([(
+            std_uuid.clone(),
+            human_money_core::wallet::coin_selection::StandardSelectionRules {
+                allow_partial_transfers: true,
+                min_transfer_amount: None,
+                issuance_minimum_validity_duration: Some("P1Y".into()),
+            },
+        )]);
+
+        let alice_id = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let bob_id = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+
+        let v_own = alice
+            .create_new_voucher(
+                &std_toml,
+                human_money_core::models::voucher::NewVoucherData {
+                    creator_profile: human_money_core::models::profile::PublicProfile {
+                        id: Some(alice_id.clone()),
+                        ..Default::default()
+                    },
+                    nominal_value: human_money_core::models::voucher::ValueDefinition {
+                        amount: "30.00".into(),
+                        ..Default::default()
+                    },
+                    validity_duration: Some("P2Y".into()),
+                    ..Default::default()
+                },
+                Some(pw),
+            )
+            .unwrap();
+        let own_valid_until = chrono::DateTime::parse_from_rfc3339(&v_own.valid_until)
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+
+        let v_bob = bob
+            .create_new_voucher(
+                &std_toml,
+                human_money_core::models::voucher::NewVoucherData {
+                    creator_profile: human_money_core::models::profile::PublicProfile {
+                        id: Some(bob_id),
+                        ..Default::default()
+                    },
+                    nominal_value: human_money_core::models::voucher::ValueDefinition {
+                        amount: "40.00".into(),
+                        ..Default::default()
+                    },
+                    validity_duration: Some("P2Y".into()),
+                    ..Default::default()
+                },
+                Some(pw),
+            )
+            .unwrap();
+        let lid_bob = bob
+            .with_wallet(|w| {
+                w.voucher_store
+                    .vouchers
+                    .values()
+                    .find(|i| i.voucher.voucher_id == v_bob.voucher_id)
+                    .unwrap()
+                    .local_instance_id
+                    .clone()
+            })
+            .unwrap();
+        let bundle = bob
+            .create_transfer_bundle(
+                human_money_core::wallet::MultiTransferRequest::new(
+                    alice_id,
+                    vec![human_money_core::wallet::SourceTransfer {
+                        local_instance_id: lid_bob,
+                        amount_to_send: "40.00".into(),
+                    }],
+                ),
+                &stds,
+                None,
+                Some(pw),
+            )
+            .unwrap();
+        alice
+            .receive_bundle(&bundle.bundle_bytes, &stds, None, Some(pw), false)
+            .unwrap();
+
+        // Positive control at t0 + 1s: own (30) + received (40) = 70 total spendable.
+        human_money_core::services::utils::set_mock_time(Some(
+            (t0 + chrono::Duration::seconds(1)).to_rfc3339(),
+        ));
+        let bal_before = alice
+            .with_wallet_and_identity(|w, id| {
+                calculate_aggregated_balances_with_rules(w, id, Some(&rules))
+            })
+            .unwrap();
+        assert_eq!(parse_fixed_point(&bal_before[0].total_amount), parse_fixed_point("70"));
+        assert_eq!(parse_fixed_point(&bal_before[0].own_available_amount), parse_fixed_point("30"));
+        assert_eq!(parse_fixed_point(&bal_before[0].received_amount), parse_fixed_point("40"));
+
+        // Inside own 1Y time firewall (6 months before valid_until): own 30 excluded from available/total,
+        // NOT miscounted as circulating debt (`own_circulating_amount == 0`), received 40 stays spendable.
+        human_money_core::services::utils::set_mock_time(Some(
+            (own_valid_until - chrono::Duration::days(180)).to_rfc3339(),
+        ));
+        let bal_fw = alice
+            .with_wallet_and_identity(|w, id| {
+                calculate_aggregated_balances_with_rules(w, id, Some(&rules))
+            })
+            .unwrap();
+        assert_eq!(parse_fixed_point(&bal_fw[0].total_amount), parse_fixed_point("40"));
+        assert_eq!(parse_fixed_point(&bal_fw[0].own_available_amount), parse_fixed_point("0"));
+        assert_eq!(parse_fixed_point(&bal_fw[0].own_circulating_amount), parse_fixed_point("0"));
+        assert_eq!(parse_fixed_point(&bal_fw[0].received_amount), parse_fixed_point("40"));
     }
 }

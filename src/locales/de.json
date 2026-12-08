@@ -3,6 +3,8 @@
   "auth.authenticationRequired": "Bestätigung erforderlich",
   "auth.authorizing": "Wird bestätigt…",
   "auth.backToLogin": "Zurück zur Anmeldung",
+  "auth.clockDriftDescription": "Deine Geräteuhr weicht deutlich vom letzten bekannten Stand ab. Automatisches Aufräumen und Ablaufen sind zum Schutz deiner Daten pausiert, bis Datum und Uhrzeit auf diesem Gerät wieder stimmen.",
+  "auth.clockDriftTitle": "Geräteuhr weicht ab",
   "auth.concurrentCloneDesc": "Mehrere Geräte haben gleichzeitig mit demselben Profil gearbeitet. Zum Schutz deiner Gutscheine sind Zahlungen hier vorübergehend pausiert. Stelle einen sauberen Stand mit deinen Wiederherstellungswörtern her und nutze künftig die Geräte-Übergabe.",
   "auth.concurrentCloneTitle": "Mehrgeräte-Konflikt erkannt",
   "auth.confirmPassword": "Passwort bestätigen",
