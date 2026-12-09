@@ -502,7 +502,8 @@ export function DashboardBanners({
                                                             ? t('transfer.importFile.criticalConflict')
                                                             : item.zone === 'past_l2_retention'
                                                               ? t('transfer.importFile.pastL2Retention')
-                                                              : item.zone === 'delayed_validity'
+                                                              : item.zone === 'delayed_validity' ||
+                                                                  item.zone === 'delayed_creator_redeem'
                                                                 ? t('transfer.importFile.delayedValidity')
                                                                 : t('transfer.importFile.syncFromBackup')}
                                                     </span>

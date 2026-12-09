@@ -3,7 +3,7 @@ import React, { useState, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { translateError } from '../../../utils/errorHelper';
 import { transferService } from '../../../services/transferService';
-import { commitPendingReceiveBundle } from './receiveImportService';
+import { commitPendingReceiveBundle, formatDelayedRejectFeedback } from './receiveImportService';
 import type { ProtectActionFn } from '../../../utils/fileIo';
 import type { ReceiveImportKind } from '../../../utils/humocoFileClassifier';
 import type {
@@ -147,11 +147,7 @@ export function useReceiveModals({
                 { requireFullAccess: true },
             );
             if (res) {
-                setFeedbackMsg(
-                    res.outcome === 'returned'
-                        ? t('transfer.importFile.rejectedAndReturned')
-                        : t('transfer.importFile.rejectedAndDiscarded'),
-                );
+                setFeedbackMsg(formatDelayedRejectFeedback(res, t));
                 onFinishPendingLaunchItem?.();
                 resetAllSelections();
             }

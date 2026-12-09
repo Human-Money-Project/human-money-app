@@ -1333,6 +1333,24 @@ pub async fn reject_and_return_delayed_bundle_impl(
             if is_offender || any_expired || opened.vouchers.is_empty() {
                 return Ok(None);
             }
+            let lifecycle = state
+                .get_or_load_internal_lifecycle(service, resolved_pw.as_ref().map(|s| s.as_str()))
+                .map_err(FrontendError::from)?;
+            if lifecycle.pending_restore_l2_reconciliation {
+                return Err(FrontendError::with_code(
+                    "error.validation.voucherPendingReconciliation",
+                    "Cannot return delayed payment while wallet has pending post-restore L2 reconciliation.",
+                ));
+            }
+            let own_user_id = service
+                .with_wallet(|w| w.get_user_id().to_string())
+                .map_err(FrontendError::from)?;
+            if opened.vouchers.iter().any(|v| v.is_to_creator(&own_user_id)) {
+                return Err(FrontendError::with_code(
+                    "error.transfer.bundleDelayedCreatorRedeem",
+                    "Delayed vouchers returning to the creator cannot be rejected and returned.",
+                ));
+            }
             Ok(Some(opened.sender_id))
         },
     )?;
@@ -1362,17 +1380,35 @@ pub async fn reject_and_return_delayed_bundle_impl(
         )
         .await?
     } else {
-        receive_bundle_impl(
+        let verified = receive_bundle_impl(
             app,
-            container_bytes,
+            container_bytes.clone(),
             effective_standards.clone(),
             pw_owned.clone(),
             true,
-            Some(ReceiveCommitMode::ForceTrustOffline),
+            Some(ReceiveCommitMode::OnlineVerify),
             None,
             state,
         )
-        .await?
+        .await?;
+        // OnlineVerify commits only online-confirmed L2 checkouts; offline (`N = 0`)
+        // or unreachable L2 vouchers return `newly_committed == Some(false)` without being
+        // replays, so commit explicitly via ForceTrustOffline (which still probes L2 slots).
+        if verified.newly_committed == Some(false) && verified.is_replay != Some(true) {
+            receive_bundle_impl(
+                app,
+                container_bytes,
+                effective_standards.clone(),
+                pw_owned.clone(),
+                true,
+                Some(ReceiveCommitMode::ForceTrustOffline),
+                None,
+                state,
+            )
+            .await?
+        } else {
+            verified
+        }
     };
 
     let sources: Vec<FrontendSourceTransfer> = recv_payload
@@ -3649,5 +3685,302 @@ mod offline_and_degraded_transfer_tests {
         .expect("corrupted delayed bundle must discard cleanly");
         assert_eq!(discarded.outcome, "discarded");
         assert!(discarded.return_bundle.is_none());
+    }
+
+    struct ResetMockTimeGuard;
+    impl Drop for ResetMockTimeGuard {
+        fn drop(&mut self) {
+            human_money_core::services::utils::set_mock_time(None);
+        }
+    }
+
+    async fn create_delayed_transfer_for_test(
+        dir: &std::path::Path,
+        sender_name: &str,
+        sender_phrase: &str,
+        recipient_name: &str,
+        recipient_phrase: &str,
+        password: &str,
+    ) -> (
+        AppState,
+        AppState,
+        Vec<u8>,
+        HashMap<String, String>,
+        chrono::DateTime<Utc>,
+    ) {
+        let t0 = chrono::DateTime::parse_from_rfc3339("2026-06-01T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        human_money_core::services::utils::set_mock_time(Some(t0.to_rfc3339()));
+
+        let sender_state = create_test_state(setup_test_app(
+            &dir.join(sender_name),
+            sender_name,
+            sender_phrase,
+            password,
+        ));
+        let recipient_state = create_test_state(setup_test_app(
+            &dir.join(recipient_name),
+            recipient_name,
+            recipient_phrase,
+            password,
+        ));
+        let (std_def, _) = (*human_money_core::test_utils::REGULAR_TEST_STANDARD).clone();
+        let std_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+        let std_map = HashMap::from([(std_def.immutable.identity.uuid.clone(), std_toml.clone())]);
+
+        let sender_did = sender_state
+            .service
+            .lock()
+            .unwrap()
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let recipient_did = recipient_state
+            .service
+            .lock()
+            .unwrap()
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let v = sender_state
+            .service
+            .lock()
+            .unwrap()
+            .create_new_voucher(
+                &std_toml,
+                human_money_core::models::voucher::NewVoucherData {
+                    creator_profile: human_money_core::models::profile::PublicProfile {
+                        id: Some(sender_did.clone()),
+                        ..Default::default()
+                    },
+                    nominal_value: human_money_core::models::voucher::ValueDefinition {
+                        amount: "50.00".into(),
+                        ..Default::default()
+                    },
+                    validity_duration: Some("P1Y".into()),
+                    non_redeemable_test_voucher: false,
+                    ..Default::default()
+                },
+                Some(password),
+            )
+            .unwrap();
+        let lid =
+            human_money_core::wallet::Wallet::calculate_local_instance_id(&v, &sender_did).unwrap();
+        let valid_until_dt = chrono::DateTime::parse_from_rfc3339(&v.valid_until)
+            .unwrap()
+            .with_timezone(&Utc);
+        let t_send = valid_until_dt - chrono::Duration::days(31) - chrono::Duration::hours(1);
+        human_money_core::services::utils::set_mock_time(Some(t_send.to_rfc3339()));
+        let sent = create_transfer_bundle_impl(
+            None,
+            recipient_did,
+            vec![FrontendSourceTransfer {
+                local_instance_id: lid,
+                amount_to_send: "50.00".into(),
+            }],
+            None,
+            None,
+            std_map.clone(),
+            Some(false),
+            Some(false),
+            Some(false),
+            Some(password.to_string()),
+            &sender_state,
+        )
+        .await
+        .unwrap();
+        (sender_state, recipient_state, sent.bundle_data, std_map, t_send)
+    }
+
+    #[tokio::test]
+    async fn reject_and_return_delayed_bundle_prechecks_creator_redeem_before_importing() {
+        let _reset = ResetMockTimeGuard;
+        let dir_guard = TempDirGuard(temp_test_dir("reject_delayed_creator"));
+        let password = "TestPassword123!";
+        let t0 = chrono::DateTime::parse_from_rfc3339("2026-06-01T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        human_money_core::services::utils::set_mock_time(Some(t0.to_rfc3339()));
+
+        let alice_state = create_test_state(setup_test_app(
+            &dir_guard.0.join("alice"),
+            "Alice",
+            ALICE_PHRASE,
+            password,
+        ));
+        let bob_state = create_test_state(setup_test_app(
+            &dir_guard.0.join("bob"),
+            "Bob",
+            BOB_PHRASE,
+            password,
+        ));
+        let (std_def, _) = (*human_money_core::test_utils::REGULAR_TEST_STANDARD).clone();
+        let std_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+        let std_map = HashMap::from([(std_def.immutable.identity.uuid.clone(), std_toml.clone())]);
+
+        let alice_did = alice_state.service.lock().unwrap().with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let bob_did = bob_state.service.lock().unwrap().with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let v = alice_state
+            .service
+            .lock()
+            .unwrap()
+            .create_new_voucher(
+                &std_toml,
+                human_money_core::models::voucher::NewVoucherData {
+                    creator_profile: human_money_core::models::profile::PublicProfile {
+                        id: Some(alice_did.clone()),
+                        ..Default::default()
+                    },
+                    nominal_value: human_money_core::models::voucher::ValueDefinition {
+                        amount: "50.00".into(),
+                        ..Default::default()
+                    },
+                    validity_duration: Some("P1Y".into()),
+                    non_redeemable_test_voucher: false,
+                    ..Default::default()
+                },
+                Some(password),
+            )
+            .unwrap();
+        let lid =
+            human_money_core::wallet::Wallet::calculate_local_instance_id(&v, &alice_did).unwrap();
+
+        let alice_sent = create_transfer_bundle_impl(
+            None,
+            bob_did,
+            vec![FrontendSourceTransfer { local_instance_id: lid, amount_to_send: "50.00".into() }],
+            None,
+            None,
+            std_map.clone(),
+            Some(false),
+            Some(false),
+            Some(false),
+            Some(password.to_string()),
+            &alice_state,
+        )
+        .await
+        .unwrap();
+        let bob_recv = receive_bundle_impl(
+            None,
+            alice_sent.bundle_data,
+            std_map.clone(),
+            Some(password.to_string()),
+            false,
+            Some(ReceiveCommitMode::ForceTrustOffline),
+            None,
+            &bob_state,
+        )
+        .await
+        .unwrap();
+        let bob_lid = bob_recv.involved_vouchers_details[0].local_instance_id.clone();
+
+        let valid_until_dt = chrono::DateTime::parse_from_rfc3339(&v.valid_until).unwrap().with_timezone(&Utc);
+        let t_send = valid_until_dt - chrono::Duration::days(31) - chrono::Duration::hours(1);
+        human_money_core::services::utils::set_mock_time(Some(t_send.to_rfc3339()));
+        let return_to_alice = create_transfer_bundle_impl(
+            None,
+            alice_did,
+            vec![FrontendSourceTransfer { local_instance_id: bob_lid, amount_to_send: "50.00".into() }],
+            None,
+            None,
+            std_map.clone(),
+            Some(false),
+            Some(false),
+            Some(false),
+            Some(password.to_string()),
+            &bob_state,
+        )
+        .await
+        .unwrap();
+
+        human_money_core::services::utils::set_mock_time(Some((t_send + chrono::Duration::hours(120)).to_rfc3339()));
+        let creator_err = receive_bundle_impl(
+            None,
+            return_to_alice.bundle_data.clone(),
+            std_map.clone(),
+            Some(password.to_string()),
+            false,
+            Some(ReceiveCommitMode::ForceTrustOffline),
+            None,
+            &alice_state,
+        )
+        .await
+        .expect_err("delayed creator return must report bundleDelayedCreatorRedeem");
+        assert_eq!(creator_err.code, "error.transfer.bundleDelayedCreatorRedeem");
+
+        let active_before = alice_state
+            .service
+            .lock()
+            .unwrap()
+            .with_wallet_and_identity(|w, id| {
+                w.list_vouchers(id, None, Some(&[VoucherStatus::Active]), None)
+                    .len()
+            })
+            .unwrap();
+        let reject_err = reject_and_return_delayed_bundle_impl(
+            None,
+            Some(return_to_alice.bundle_data),
+            None,
+            std_map,
+            Some(false),
+            Some(password.to_string()),
+            &alice_state,
+        )
+        .await
+        .expect_err("creator must be rejected before importing");
+        assert_eq!(reject_err.code, "error.transfer.bundleDelayedCreatorRedeem");
+        let active_after = alice_state
+            .service
+            .lock()
+            .unwrap()
+            .with_wallet_and_identity(|w, id| {
+                w.list_vouchers(id, None, Some(&[VoucherStatus::Active]), None)
+                    .len()
+            })
+            .unwrap();
+        assert_eq!(active_before, active_after);
+    }
+
+    #[tokio::test]
+    async fn reject_and_return_delayed_bundle_prechecks_reconciliation_before_importing() {
+        let _reset = ResetMockTimeGuard;
+        let dir_guard = TempDirGuard(temp_test_dir("reject_delayed_recon"));
+        let password = "TestPassword123!";
+        let (_alice_state, bob_state, bundle_data, std_map, t_send) = create_delayed_transfer_for_test(
+            &dir_guard.0,
+            "alice",
+            ALICE_PHRASE,
+            "bob",
+            BOB_PHRASE,
+            password,
+        )
+        .await;
+
+        {
+            let mut svc = bob_state.service.lock().unwrap();
+            let mut lc = bob_state.get_or_load_internal_lifecycle(&mut svc, Some(password)).unwrap();
+            lc.pending_restore_l2_reconciliation = true;
+            bob_state.save_internal_lifecycle(&mut svc, lc, Some(password)).unwrap();
+        }
+        human_money_core::services::utils::set_mock_time(Some((t_send + chrono::Duration::hours(120)).to_rfc3339()));
+
+        let err = reject_and_return_delayed_bundle_impl(
+            None,
+            Some(bundle_data),
+            None,
+            std_map,
+            Some(false),
+            Some(password.to_string()),
+            &bob_state,
+        )
+        .await
+        .expect_err("pending restore reconciliation must reject BEFORE importing");
+        assert_eq!(err.code, "error.validation.voucherPendingReconciliation");
+        let imported = bob_state
+            .service
+            .lock()
+            .unwrap()
+            .with_wallet_and_identity(|w, id| w.list_vouchers(id, None, None, None).len())
+            .unwrap();
+        assert_eq!(imported, 0, "failed precheck must import zero vouchers");
     }
 }

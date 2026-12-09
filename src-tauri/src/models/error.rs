@@ -352,11 +352,16 @@ impl From<human_money_core::app_service::AppFacadeError> for FrontendError {
                     val_err,
                     human_money_core::error::ValidationError::IssuanceMinimumValidityViolated {
                         ..
-                    } | human_money_core::error::ValidationError::RedeemRequiredForExpiredIssuance {
-                        ..
                     }
                 ) {
                     "error.transfer.bundleDelayedValidity".to_string()
+                } else if matches!(
+                    val_err,
+                    human_money_core::error::ValidationError::RedeemRequiredForExpiredIssuance {
+                        ..
+                    }
+                ) {
+                    "error.transfer.bundleDelayedCreatorRedeem".to_string()
                 } else {
                     let msg = val_err.to_string();
                     if let Some((c, d)) = classify_validation_message(&msg) {
@@ -1370,7 +1375,7 @@ mod tests {
                 min_required: "2028-06-01T14:00:00Z".into(),
             },
         ));
-        assert_eq!(delayed_b.code, "error.transfer.bundleDelayedValidity");
+        assert_eq!(delayed_b.code, "error.transfer.bundleDelayedCreatorRedeem");
 
         let expired = FrontendError::from(AppFacadeError::Validation(
             human_money_core::error::ValidationError::VoucherExpired {

@@ -1,5 +1,5 @@
 // src/components/transfer/receive/receiveImportService.ts
-import { transferService } from '../../../services/transferService';
+import { transferService, type RejectDelayedBundleResult } from '../../../services/transferService';
 import { voucherService } from '../../../services/voucherService';
 import { wotService } from '../../../services/wotService';
 import { integrityService } from '../../../services/integrityService';
@@ -39,13 +39,29 @@ export function classifyToleranceError(err: unknown): 'Soft' | 'Critical' | null
         (isBackendError(err) &&
             (err.code === 'error.transfer.bundleRecoveryZone' ||
                 err.code === 'error.transfer.bundleToleranceZone' ||
-                err.code === 'error.transfer.bundleDelayedValidity')) ||
+                err.code === 'error.transfer.bundleDelayedValidity' ||
+                err.code === 'error.transfer.bundleDelayedCreatorRedeem')) ||
         errStr.includes('ToleranceZone');
     if (!isTolerance) return null;
     const isCritical =
         (isBackendError(err) && err.code === 'error.transfer.bundleRecoveryZone') ||
         errStr.includes('Extended');
     return isCritical ? 'Critical' : 'Soft';
+}
+
+export function formatDelayedRejectFeedback(
+    res: RejectDelayedBundleResult,
+    t: (key: string) => string,
+): string {
+    if (res.outcome !== 'returned') {
+        return t('transfer.importFile.rejectedAndDiscarded');
+    }
+    const deliveredToPost =
+        !res.returnBundle?.postDepositError &&
+        (res.returnBundle?.postDeposit?.recipientDepositedTo ?? 0) > 0;
+    return deliveredToPost
+        ? t('transfer.importFile.rejectedAndReturned')
+        : t('transfer.importFile.rejectedAndReturnedOfflineHint');
 }
 
 export async function commitPendingReceiveBundle(params: {

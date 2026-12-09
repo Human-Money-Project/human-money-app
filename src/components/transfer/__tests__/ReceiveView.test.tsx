@@ -547,7 +547,10 @@ amount_decimal_places = 4`,
       }
       if (cmd === 'reject_and_return_delayed_bundle') {
         rejectCalls += 1;
-        return Promise.resolve({ outcome: 'returned' });
+        return Promise.resolve({
+          outcome: 'returned',
+          returnBundle: { postDeposit: { recipientDepositedTo: 1 } },
+        });
       }
       return Promise.resolve(undefined);
     });
@@ -563,5 +566,65 @@ amount_decimal_places = 4`,
       expect(rejectCalls).toBe(1);
     });
     expect(await screen.findByText('transfer.importFile.rejectedAndReturned')).toBeInTheDocument();
+  });
+
+  it('opens soft tolerance modal WITHOUT reject-and-return button for creator delayed redeem', async () => {
+    (open as Mock).mockResolvedValueOnce('/path/to/delayed-creator.transfer');
+    const { readFile } = await import('@tauri-apps/plugin-fs');
+    const delayedBytes = new TextEncoder().encode(JSON.stringify({ c: 'TransferBundle' }));
+    (readFile as Mock).mockResolvedValueOnce(delayedBytes);
+
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_voucher_standards') return Promise.resolve(mockStandards);
+      if (cmd === 'get_app_config') return Promise.resolve(mockConfig);
+      if (cmd === 'receive_bundle') {
+        return Promise.reject({
+          code: 'error.transfer.bundleDelayedCreatorRedeem',
+          message: 'Creator redeem delayed > 72h',
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(<ReceiveView onBack={mockOnBack} onReceiveSuccess={mockOnReceiveSuccess} />);
+    fireEvent.click(await screen.findByTestId('receive-tab-import'));
+    fireEvent.click(screen.getByRole('button', { name: /Select File/i }));
+
+    expect(await screen.findByText('Sync from Backup')).toBeInTheDocument();
+    expect(screen.queryByTestId('reject-and-return-delayed-btn')).not.toBeInTheDocument();
+  });
+
+  it('shows offline return hint instead of sent-to-inbox when returnBundle has postDepositError or zero inbox deliveries', async () => {
+    (open as Mock).mockResolvedValueOnce('/path/to/delayed-offline.transfer');
+    const { readFile } = await import('@tauri-apps/plugin-fs');
+    const delayedBytes = new TextEncoder().encode(JSON.stringify({ c: 'TransferBundle' }));
+    (readFile as Mock).mockResolvedValueOnce(delayedBytes);
+
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_voucher_standards') return Promise.resolve(mockStandards);
+      if (cmd === 'get_app_config') return Promise.resolve(mockConfig);
+      if (cmd === 'receive_bundle') {
+        return Promise.reject({
+          code: 'error.transfer.bundleDelayedValidity',
+          message: 'Delayed > 72h',
+        });
+      }
+      if (cmd === 'reject_and_return_delayed_bundle') {
+        return Promise.resolve({
+          outcome: 'returned',
+          returnBundle: { postDeposit: { recipientDepositedTo: 0 }, postDepositError: 'offline' },
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(<ReceiveView onBack={mockOnBack} onReceiveSuccess={mockOnReceiveSuccess} />);
+    fireEvent.click(await screen.findByTestId('receive-tab-import'));
+    fireEvent.click(screen.getByRole('button', { name: /Select File/i }));
+
+    const rejectBtn = await screen.findByTestId('reject-and-return-delayed-btn');
+    fireEvent.click(rejectBtn);
+
+    expect(await screen.findByText('transfer.importFile.rejectedAndReturnedOfflineHint')).toBeInTheDocument();
   });
 });

@@ -21,6 +21,7 @@ import { deriveHasVoucher, hasRatedContacts } from '../../../utils/setupChecklis
 import { isVoucherExpiringSoon } from '../../../utils/walletEvents';
 import { useNavigation } from '../../../context/NavigationContext';
 import { useSession } from '../../../context/SessionContext';
+import { formatDelayedRejectFeedback } from '../../transfer/receive/receiveImportService';
 import { protectCommandOptions } from '../../../services/commandPolicy';
 import { logger } from '../../../utils/log';
 import { isBackendError, stringifyError, translateError } from '../../../utils/errorHelper';
@@ -390,11 +391,7 @@ export function useDashboardData() {
                 }, protectCommandOptions('reject_and_return_delayed_bundle'));
                 if (!res || !mountedRef.current) return false;
                 setPendingTolerancePayments((prev) => prev.filter((p) => p.msgId !== msgId));
-                setFeedbackMsg(
-                    res.outcome === 'returned'
-                        ? t('transfer.importFile.rejectedAndReturned')
-                        : t('transfer.importFile.rejectedAndDiscarded'),
-                );
+                setFeedbackMsg(formatDelayedRejectFeedback(res, t));
                 await fetchData();
                 return true;
             } catch (e) {

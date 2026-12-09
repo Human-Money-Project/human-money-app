@@ -21,6 +21,7 @@ import { ToleranceConfirmationModal } from "./receive/ToleranceConfirmationModal
 import {
     classifyToleranceError,
     commitPendingReceiveBundle,
+    formatDelayedRejectFeedback,
     isDelayedValidityError,
 } from "./receive/receiveImportService";
 import { logger } from '../../utils/log';
@@ -66,6 +67,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
     const [toleranceModal, setToleranceModal] = useState<ToleranceReceiveConfirmation | null>(null);
     const [confirmText, setConfirmText] = useState('');
     const [showLeavePendingConfirm, setShowLeavePendingConfirm] = useState(false);
+    const [delayedRejectFeedback, setDelayedRejectFeedback] = useState<string | null>(null);
 
     const rootRef = useRef<HTMLDivElement | null>(null);
 
@@ -74,6 +76,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
         setApprovalError(null);
         setToleranceModal(null);
         setConfirmText('');
+        setDelayedRejectFeedback(null);
     }, [payload]);
 
     useEffect(() => {
@@ -251,7 +254,15 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                 if (launchItem) {
                     onFinishLaunchItem?.(launchItem);
                 }
-                onDone();
+                const deliveredOnline =
+                    res.outcome === 'returned' &&
+                    !res.returnBundle?.postDepositError &&
+                    (res.returnBundle?.postDeposit?.recipientDepositedTo ?? 0) > 0;
+                if (deliveredOnline) {
+                    onDone();
+                } else {
+                    setDelayedRejectFeedback(formatDelayedRejectFeedback(res, t));
+                }
             }
         } catch (err) {
             setApprovalError(translateError(err, t));
@@ -815,11 +826,16 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
 
                 {/* Footer Actions */}
                 <div className="flex flex-col items-center gap-3">
+                    {delayedRejectFeedback && (
+                        <div data-testid="delayed-reject-feedback" className="w-full max-w-sm">
+                            <AlertBanner variant="info">{delayedRejectFeedback}</AlertBanner>
+                        </div>
+                    )}
                     <Button
-                        size={isPendingCommit ? "md" : "lg"}
-                        variant={isPendingCommit ? "outline" : "primary"}
+                        size={isPendingCommit && !delayedRejectFeedback ? "md" : "lg"}
+                        variant={isPendingCommit && !delayedRejectFeedback ? "outline" : "primary"}
                         onClick={() => {
-                            if (isPendingCommit) {
+                            if (isPendingCommit && !delayedRejectFeedback) {
                                 setShowLeavePendingConfirm(true);
                                 return;
                             }
@@ -829,17 +845,17 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                             onDone();
                         }}
                         className={
-                            isPendingCommit
+                            isPendingCommit && !delayedRejectFeedback
                                 ? "w-full max-w-sm py-3 rounded-2xl text-sm gap-2 cursor-pointer"
                                 : "w-full max-w-sm py-4 rounded-3xl shadow-premium-lg text-lg gap-2 cursor-pointer"
                         }
                     >
-                        {isPendingCommit
+                        {isPendingCommit && !delayedRejectFeedback
                             ? t('transfer.receiveSuccess.leaveWithoutBooking', 'Ohne Annahme verlassen')
                             : t('transfer.receiveSuccess.backToDashboard')}
-                        <ArrowRight size={isPendingCommit ? 16 : 20} />
+                        <ArrowRight size={isPendingCommit && !delayedRejectFeedback ? 16 : 20} />
                     </Button>
-                    {isPendingCommit ? (
+                    {isPendingCommit && !delayedRejectFeedback ? (
                         <p
                             data-testid="pending-commit-leave-warning"
                             className="text-xs font-medium text-amber-800 text-center max-w-sm"

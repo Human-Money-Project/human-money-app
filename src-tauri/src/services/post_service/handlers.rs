@@ -548,11 +548,13 @@ async fn handle_transaction_bundle(
                 human_money_core::Error::Validation(
                     human_money_core::error::ValidationError::IssuanceMinimumValidityViolated {
                         ..
-                    }
-                    | human_money_core::error::ValidationError::RedeemRequiredForExpiredIssuance {
-                        ..
                     },
                 ) => Some("delayed_validity"),
+                human_money_core::Error::Validation(
+                    human_money_core::error::ValidationError::RedeemRequiredForExpiredIssuance {
+                        ..
+                    },
+                ) => Some("delayed_creator_redeem"),
                 _ => None,
             };
             if let Some(zone) = tolerance_zone {
