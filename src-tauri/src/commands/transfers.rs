@@ -2,11 +2,11 @@
 use crate::{
     models::{
         CreateBundleResult, FrontendError, FrontendSourceTransfer, FrontendTransferPlan,
-        ReceiveCommitMode, ReceiveSuccessPayload, TransactionRecord,
+        ReceiveCommitMode, ReceiveSuccessPayload, RejectDelayedBundleResult, TransactionRecord,
     },
     services::transfer_service::{
         create_transfer_bundle_impl, get_transaction_history_impl, prepare_transfer_plan_impl,
-        receive_bundle_impl,
+        receive_bundle_impl, reject_and_return_delayed_bundle_impl,
     },
     AppState,
 };
@@ -63,6 +63,29 @@ pub async fn receive_bundle(
         force_accept_tolerance_bundle,
         commit_mode,
         purchase_id,
+        &state,
+    )
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn reject_and_return_delayed_bundle(
+    app: tauri::AppHandle,
+    bundle_data: Option<Vec<u8>>,
+    pending_msg_id: Option<String>,
+    standard_definitions_toml: HashMap<String, String>,
+    deposit_to_post: Option<bool>,
+    password: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<RejectDelayedBundleResult, FrontendError> {
+    reject_and_return_delayed_bundle_impl(
+        Some(&app),
+        bundle_data,
+        pending_msg_id,
+        standard_definitions_toml,
+        deposit_to_post,
+        password,
         &state,
     )
     .await

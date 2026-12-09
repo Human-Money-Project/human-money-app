@@ -21,10 +21,12 @@ import { ToleranceConfirmationModal } from "./receive/ToleranceConfirmationModal
 import {
     classifyToleranceError,
     commitPendingReceiveBundle,
+    isDelayedValidityError,
 } from "./receive/receiveImportService";
 import { logger } from '../../utils/log';
 import { stringifyError, translateError } from '../../utils/errorHelper';
 import { profileService } from "../../services/profileService";
+import { transferService } from "../../services/transferService";
 import { voucherService } from "../../services/voucherService";
 import { useOptionalSession } from "../../context/SessionContext";
 import { useTranslation } from "react-i18next";
@@ -184,6 +186,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                 setToleranceModal({
                     type: toleranceZone,
                     message: translateError(err, t),
+                    isDelayedValidity: isDelayedValidityError(err),
                     pendingCommit: {
                         ...pendingCommit,
                         forceAcceptToleranceBundle: true,
@@ -214,6 +217,41 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
             });
             if (committed) {
                 finishCommittedPayload(committed);
+            }
+        } catch (err) {
+            setApprovalError(translateError(err, t));
+        } finally {
+            approveInFlightRef.current = false;
+            setIsApprovingOnTrust(false);
+            setToleranceModal(null);
+            setConfirmText('');
+        }
+    };
+
+    const rejectDelayedToleranceCommit = async () => {
+        const modal = toleranceModal;
+        if (!modal || !modal.isDelayedValidity || approveInFlightRef.current || isApprovingOnTrust) {
+            return;
+        }
+        approveInFlightRef.current = true;
+        setApprovalError(null);
+        setIsApprovingOnTrust(true);
+        try {
+            const runReject = async (pwd: string | null) =>
+                await transferService.rejectAndReturnDelayedBundle({
+                    bundleData: modal.pendingCommit.bundleData,
+                    standardDefinitionsToml: modal.pendingCommit.standardDefinitionsToml,
+                    depositToPost: true,
+                    password: pwd || modal.pendingCommit.bundlePassword || undefined,
+                });
+            const res = session?.protectAction
+                ? await session.protectAction(runReject, { requireFullAccess: true })
+                : await runReject(null);
+            if (res) {
+                if (launchItem) {
+                    onFinishLaunchItem?.(launchItem);
+                }
+                onDone();
             }
         } catch (err) {
             setApprovalError(translateError(err, t));
@@ -844,6 +882,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                 isOpen={toleranceModal !== null}
                 zone={toleranceModal?.type ?? 'Soft'}
                 message={toleranceModal?.message ?? ''}
+                isDelayedValidity={Boolean(toleranceModal?.isDelayedValidity)}
                 hasConflict={
                     Boolean(
                         activePayload.verifiableConflicts &&
@@ -857,6 +896,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                 confirmText={confirmText}
                 onConfirmTextChange={setConfirmText}
                 onConfirm={() => void confirmToleranceCommit()}
+                onRejectAndReturn={() => void rejectDelayedToleranceCommit()}
                 onCancel={() => {
                     if (!isApprovingOnTrust) {
                         setToleranceModal(null);

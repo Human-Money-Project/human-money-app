@@ -528,4 +528,40 @@ amount_decimal_places = 4`,
     expect(screen.queryByPlaceholderText('Enter access password if required')).not.toBeInTheDocument();
     expect(screen.queryByText('transfer.wotImport.title')).not.toBeInTheDocument();
   });
+
+  it('offers reject-and-return action for >72h delayed validity errors and calls reject_and_return_delayed_bundle', async () => {
+    (open as Mock).mockResolvedValueOnce('/path/to/delayed.transfer');
+    const { readFile } = await import('@tauri-apps/plugin-fs');
+    const delayedBytes = new TextEncoder().encode(JSON.stringify({ c: 'TransferBundle' }));
+    (readFile as Mock).mockResolvedValueOnce(delayedBytes);
+
+    let rejectCalls = 0;
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_voucher_standards') return Promise.resolve(mockStandards);
+      if (cmd === 'get_app_config') return Promise.resolve(mockConfig);
+      if (cmd === 'receive_bundle') {
+        return Promise.reject({
+          code: 'error.transfer.bundleDelayedValidity',
+          message: 'Delayed > 72h',
+        });
+      }
+      if (cmd === 'reject_and_return_delayed_bundle') {
+        rejectCalls += 1;
+        return Promise.resolve({ outcome: 'returned' });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(<ReceiveView onBack={mockOnBack} onReceiveSuccess={mockOnReceiveSuccess} />);
+    fireEvent.click(await screen.findByTestId('receive-tab-import'));
+    fireEvent.click(screen.getByRole('button', { name: /Select File/i }));
+
+    const rejectBtn = await screen.findByTestId('reject-and-return-delayed-btn');
+    fireEvent.click(rejectBtn);
+
+    await waitFor(() => {
+      expect(rejectCalls).toBe(1);
+    });
+    expect(await screen.findByText('transfer.importFile.rejectedAndReturned')).toBeInTheDocument();
+  });
 });

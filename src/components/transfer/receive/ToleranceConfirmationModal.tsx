@@ -1,6 +1,7 @@
 // src/components/transfer/receive/ToleranceConfirmationModal.tsx
 import { useTranslation } from 'react-i18next';
 import { ShieldAlert } from 'lucide-react';
+import { Button } from '../../ui/Button';
 import { ConfirmationModal } from '../../ui/ConfirmationModal';
 import { Input } from '../../ui/Input';
 
@@ -9,9 +10,11 @@ interface ToleranceConfirmationModalProps {
     zone: 'Soft' | 'Critical';
     message: string;
     hasConflict?: boolean;
+    isDelayedValidity?: boolean;
     confirmText: string;
     onConfirmTextChange: (val: string) => void;
     onConfirm: () => void;
+    onRejectAndReturn?: () => void;
     onCancel: () => void;
     isProcessing: boolean;
 }
@@ -21,9 +24,11 @@ export function ToleranceConfirmationModal({
     zone,
     message,
     hasConflict = false,
+    isDelayedValidity = false,
     confirmText,
     onConfirmTextChange,
     onConfirm,
+    onRejectAndReturn,
     onCancel,
     isProcessing,
 }: ToleranceConfirmationModalProps) {
@@ -80,6 +85,21 @@ export function ToleranceConfirmationModal({
                                 value={confirmText}
                                 onChange={(e) => onConfirmTextChange(e.target.value)}
                             />
+                        </div>
+                    )}
+
+                    {isDelayedValidity && onRejectAndReturn && (
+                        <div className="pt-1">
+                            <Button
+                                type="button"
+                                variant="outline"
+                                className="w-full"
+                                onClick={onRejectAndReturn}
+                                disabled={isProcessing}
+                                data-testid="reject-and-return-delayed-btn"
+                            >
+                                {t('transfer.importFile.rejectAndReturn')}
+                            </Button>
                         </div>
                     )}
                 </div>

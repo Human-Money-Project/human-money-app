@@ -267,6 +267,33 @@ export function VoucherDetailsView() {
                     </AlertBanner>
                 )}
 
+                {details.blockingParentIntentLocalId && (
+                    <AlertBanner
+                        variant="warning"
+                        data-testid="voucher-blocking-l2-intent-banner"
+                        icon={<AlertCircle size={18} className="text-amber-600" />}
+                        title={t('voucher.blockingL2IntentTitle')}
+                    >
+                        <div className="space-y-3 text-xs leading-relaxed">
+                            <p>{t('voucher.blockingL2IntentDesc')}</p>
+                            {state.abandonIntentError && (
+                                <p className="text-rose-700 font-semibold">{state.abandonIntentError}</p>
+                            )}
+                            <div>
+                                <button
+                                    type="button"
+                                    data-testid="abandon-dead-quorum-intent-btn"
+                                    disabled={state.isAbandoningIntent}
+                                    onClick={state.handleAbandonDeadQuorumIntent}
+                                    className="px-3 py-1.5 rounded-xl bg-amber-600 text-white font-bold hover:bg-amber-700 disabled:opacity-60 transition-colors cursor-pointer"
+                                >
+                                    {t('voucher.abandonDeadQuorumBtn')}
+                                </button>
+                            </div>
+                        </div>
+                    </AlertBanner>
+                )}
+
                 {isEndorsed && (
                     <AlertBanner
                         variant="info"

@@ -348,6 +348,15 @@ impl From<human_money_core::app_service::AppFacadeError> for FrontendError {
                     human_money_core::error::ValidationError::VoucherExpired { .. }
                 ) {
                     "error.validation.voucherExpired".to_string()
+                } else if matches!(
+                    val_err,
+                    human_money_core::error::ValidationError::IssuanceMinimumValidityViolated {
+                        ..
+                    } | human_money_core::error::ValidationError::RedeemRequiredForExpiredIssuance {
+                        ..
+                    }
+                ) {
+                    "error.transfer.bundleDelayedValidity".to_string()
                 } else {
                     let msg = val_err.to_string();
                     if let Some((c, d)) = classify_validation_message(&msg) {
@@ -1343,5 +1352,32 @@ mod tests {
                 .to_string(),
         );
         assert_eq!(fallback.code, "error.transfer.bundleAlreadySpentOnL2");
+    }
+
+    #[test]
+    fn test_delayed_validity_error_mapping() {
+        let delayed_a = FrontendError::from(AppFacadeError::Validation(
+            human_money_core::error::ValidationError::IssuanceMinimumValidityViolated {
+                valid_until: "2028-06-01T12:00:00Z".into(),
+                min_required: "2028-06-01T14:00:00Z".into(),
+            },
+        ));
+        assert_eq!(delayed_a.code, "error.transfer.bundleDelayedValidity");
+
+        let delayed_b = FrontendError::from(AppFacadeError::Validation(
+            human_money_core::error::ValidationError::RedeemRequiredForExpiredIssuance {
+                valid_until: "2028-06-01T12:00:00Z".into(),
+                min_required: "2028-06-01T14:00:00Z".into(),
+            },
+        ));
+        assert_eq!(delayed_b.code, "error.transfer.bundleDelayedValidity");
+
+        let expired = FrontendError::from(AppFacadeError::Validation(
+            human_money_core::error::ValidationError::VoucherExpired {
+                valid_until: "2020-01-01T00:00:00Z".into(),
+                tx_time: "2020-01-02T00:00:00Z".into(),
+            },
+        ));
+        assert_eq!(expired.code, "error.validation.voucherExpired");
     }
 }

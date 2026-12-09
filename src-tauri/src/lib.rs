@@ -635,6 +635,7 @@ pub fn run() {
             confirm_restored_voucher_unspent,
             create_transfer_bundle,
             receive_bundle,
+            reject_and_return_delayed_bundle,
             get_transaction_history,
             prepare_transfer_plan,
             get_app_config,
@@ -677,6 +678,7 @@ pub fn run() {
             prewarm_l2_checkout,
             discover_anchor_manifest_cmd,
             create_guarantor_claim_bundle,
+            abandon_dead_quorum_l2_intent,
             // Integrity
             check_wallet_integrity,
             repair_wallet_integrity,

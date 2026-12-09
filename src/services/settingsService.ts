@@ -108,4 +108,14 @@ export const settingsService = {
             password: args.password ?? null,
         });
     },
+
+    abandonDeadQuorumL2Intent: async (
+        localInstanceId: string,
+        password?: string | null,
+    ): Promise<string> => {
+        return await invoke<string>("abandon_dead_quorum_l2_intent", {
+            localInstanceId,
+            password: password ?? null,
+        });
+    },
 };

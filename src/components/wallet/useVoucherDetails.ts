@@ -65,6 +65,8 @@ export function useVoucherDetails(voucherId: string) {
     } | null>(null);
     const [isConfirmingUnspent, setIsConfirmingUnspent] = useState(false);
     const [confirmUnspentError, setConfirmUnspentError] = useState<string | null>(null);
+    const [isAbandoningIntent, setIsAbandoningIntent] = useState(false);
+    const [abandonIntentError, setAbandonIntentError] = useState<string | null>(null);
 
     const mountedRef = useRef(true);
     const detailsSeqRef = useRef(0);
@@ -266,6 +268,33 @@ export function useVoucherDetails(voucherId: string) {
         }
     };
 
+    const handleAbandonDeadQuorumIntent = async () => {
+        const parentIntentId = details?.blockingParentIntentLocalId;
+        if (!parentIntentId || isAbandoningIntent) return;
+        setIsAbandoningIntent(true);
+        setAbandonIntentError(null);
+        try {
+            const outcome = await protectAction(
+                async (walletPassword) => {
+                    return await settingsService.abandonDeadQuorumL2Intent(
+                        parentIntentId,
+                        walletPassword || null,
+                    );
+                },
+                { requireFullAccess: true },
+            );
+            if (!outcome || !mountedRef.current) return;
+            await refreshDetails();
+        } catch (e) {
+            if (!mountedRef.current) return;
+            setAbandonIntentError(translateError(e, t));
+        } finally {
+            if (mountedRef.current) {
+                setIsAbandoningIntent(false);
+            }
+        }
+    };
+
     const executeSignatureAttachment = async (
         fileBytes: Uint8Array,
         containerPwd?: string,
@@ -409,6 +438,8 @@ export function useVoucherDetails(voucherId: string) {
         isConfirmingUnspent,
         confirmUnspentError,
         setConfirmUnspentError,
+        isAbandoningIntent,
+        abandonIntentError,
         claimPanelOpen,
         setClaimPanelOpen,
         claimFeedback,
@@ -417,6 +448,7 @@ export function useVoucherDetails(voucherId: string) {
         refreshDetails,
         handleCheckL2Status,
         handleConfirmRestoredUnspent,
+        handleAbandonDeadQuorumIntent,
         findMatchingStandardToml,
         executeSignatureAttachment,
         handleImportSignatureFile,

@@ -334,6 +334,14 @@ pub struct CreateBundleResult {
     pub skipped_l2_past_retention: bool,
 }
 
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RejectDelayedBundleResult {
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_bundle: Option<CreateBundleResult>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct FrontendVoucherL2StatusDto {

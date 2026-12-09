@@ -244,6 +244,7 @@ export interface VoucherDetails {
     manifestRevision?: number | null;
     anchorManifestJson?: string;
     anchorDelegationsJson?: string;
+    blockingParentIntentLocalId?: string | null;
 }
 
 export interface CreatorCurrencyBalance {

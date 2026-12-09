@@ -3679,7 +3679,7 @@ async fn test_cosigner_veto_watcher_signs_with_archived_veto_key_after_rotation(
     let captured_veto_sigs: Arc<Mutex<Vec<[u8; 64]>>> = Arc::new(Mutex::new(Vec::new()));
     let captured_ref = Arc::clone(&captured_veto_sigs);
     let expected_prop_hash = prop_hash;
-    let veto_auth = manifest.authority.clone();
+    let veto_manifest = manifest.clone();
     let veto_init = malicious_prop.initiator;
     let stop_srv = Arc::new(AtomicBool::new(false));
     let stop_srv_loop = Arc::clone(&stop_srv);
@@ -3735,7 +3735,7 @@ async fn test_cosigner_veto_watcher_signs_with_archived_veto_key_after_rotation(
                     assert_eq!(veto.proposal_hash, expected_prop_hash);
                     assert_eq!(veto.vetoer_pub, v1_pub);
                     assert!(
-                        veto.verify(&veto_auth, &veto_init).is_ok(),
+                        veto.verify(&veto_manifest, &veto_init).is_ok(),
                         "dispatched cosigner MigrationVeto signature must verify"
                     );
                     captured_ref.lock().unwrap().push(veto.sig);

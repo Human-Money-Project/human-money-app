@@ -133,6 +133,7 @@ export function ReceiveView({ onBack, onReceiveSuccess, droppedFile, onFinishLau
                 confirmText={flow.confirmText}
                 onConfirmTextChange={flow.setConfirmText}
                 onConfirmTolerance={flow.confirmToleranceImport}
+                onRejectDelayedTolerance={flow.rejectDelayedToleranceImport}
                 onCancelTolerance={flow.cancelToleranceImport}
                 resultModal={flow.resultModal}
                 onSetResultModal={flow.setResultModal}

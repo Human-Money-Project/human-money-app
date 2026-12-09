@@ -29,12 +29,17 @@ export function emitConflictsUpdatedIfPresent(payload: ReceiveSuccessPayload): v
     }
 }
 
+export function isDelayedValidityError(err: unknown): boolean {
+    return isBackendError(err) && err.code === 'error.transfer.bundleDelayedValidity';
+}
+
 export function classifyToleranceError(err: unknown): 'Soft' | 'Critical' | null {
     const errStr = stringifyError(err);
     const isTolerance =
         (isBackendError(err) &&
             (err.code === 'error.transfer.bundleRecoveryZone' ||
-                err.code === 'error.transfer.bundleToleranceZone')) ||
+                err.code === 'error.transfer.bundleToleranceZone' ||
+                err.code === 'error.transfer.bundleDelayedValidity')) ||
         errStr.includes('ToleranceZone');
     if (!isTolerance) return null;
     const isCritical =

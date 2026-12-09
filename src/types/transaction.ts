@@ -95,6 +95,7 @@ export interface PendingReceiveCommit {
 export interface ToleranceReceiveConfirmation {
     type: 'Soft' | 'Critical';
     message: string;
+    isDelayedValidity?: boolean;
     pendingCommit: PendingReceiveCommit;
 }
 

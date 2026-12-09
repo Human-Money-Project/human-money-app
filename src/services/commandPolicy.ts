@@ -132,6 +132,8 @@ export const COMMAND_ACCESS_POLICY = {
     export_wallet_backup_file: "full",
     mark_wallet_backup_exported: "full",
     sync_wallet_backup_folder: "full",
+    abandon_dead_quorum_l2_intent: "full",
+    reject_and_return_delayed_bundle: "full",
     sync_backup: "dailyPay",
     reconcile_restored_wallet_l2: "full",
     confirm_restored_voucher_unspent: "full",

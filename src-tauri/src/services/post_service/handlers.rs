@@ -545,6 +545,14 @@ async fn handle_transaction_bundle(
             let tolerance_zone = match &e {
                 human_money_core::Error::BundleInRecoveryToleranceZone => Some("soft"),
                 human_money_core::Error::BundleInExtendedRecoveryToleranceZone => Some("critical"),
+                human_money_core::Error::Validation(
+                    human_money_core::error::ValidationError::IssuanceMinimumValidityViolated {
+                        ..
+                    }
+                    | human_money_core::error::ValidationError::RedeemRequiredForExpiredIssuance {
+                        ..
+                    },
+                ) => Some("delayed_validity"),
                 _ => None,
             };
             if let Some(zone) = tolerance_zone {

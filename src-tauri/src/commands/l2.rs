@@ -442,6 +442,36 @@ pub(crate) async fn create_guarantor_claim_bundle_impl(
     })
 }
 
+pub fn abandon_dead_quorum_l2_intent_impl(
+    local_instance_id: &str,
+    password: Option<&str>,
+    state: &AppState,
+) -> Result<String, FrontendError> {
+    let (session, resolved_pw) =
+        state.authorize_and_begin_session_secret(crate::state::RequiredAccess::Full, password)?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    let mut service = state.lock_service()?;
+    if !state.is_session_current(&session, &service) {
+        return Err(FrontendError::from(
+            "Wallet session changed before abandoning L2 intent".to_string(),
+        ));
+    }
+    let now_ms = human_money_core::services::utils::current_unix_timestamp_ms();
+    service
+        .abandon_dead_quorum_l2_intent(local_instance_id, now_ms, pw)
+        .map_err(FrontendError::from)?;
+    Ok("abandoned_by_user".to_string())
+}
+
+#[tauri::command]
+pub fn abandon_dead_quorum_l2_intent(
+    local_instance_id: String,
+    password: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<String, FrontendError> {
+    abandon_dead_quorum_l2_intent_impl(&local_instance_id, password.as_deref(), &state)
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn create_guarantor_claim_bundle(
@@ -472,6 +502,7 @@ pub async fn create_guarantor_claim_bundle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use crate::settings::{InternalLifecycleState, SecurityPolicy};
     use crate::test_support::{
         create_test_state, setup_test_app, temp_test_dir, ALICE_PHRASE, BOB_PHRASE, CHARLIE_PHRASE,
@@ -1222,6 +1253,72 @@ mod tests {
             "guarantor claim under timeout == 0 must reconcile blocking parent intent on demand",
         );
         assert!(!dto.bundle_data.is_empty());
+        f.srv.abort();
+    }
+
+    #[tokio::test]
+    async fn abandon_dead_quorum_l2_intent_impl_unblocks_change_in_full_mode() {
+        let pw = "StrongTestPassword123!";
+        let f = setup_guarantor_outage_claim_fixture(pw).await;
+        // Find the pending parent split intent that is blocking `f.change_id`.
+        let parent_local_id = {
+            let s = f.alice_state.service.lock().unwrap();
+            s.unresolved_l2_send_intents()
+                .unwrap()
+                .into_iter()
+                .find(|i| i.created_change_local_id.as_deref() == Some(f.change_id.as_str()))
+                .expect("blocking parent intent must exist")
+                .local_instance_id
+        };
+
+        // Positive baseline: spending `f.change_id` while servers are offline fails closed.
+        let blocked = crate::services::transfer_service::create_transfer_bundle_impl(
+            None,
+            f.bob_id.clone(),
+            vec![crate::models::FrontendSourceTransfer {
+                local_instance_id: f.change_id.clone(),
+                amount_to_send: "20".into(),
+            }],
+            None,
+            None,
+            HashMap::from([(
+                human_money_core::VoucherStandardDefinition::from_toml(&f.std_toml)
+                    .unwrap()
+                    .0
+                    .immutable
+                    .identity
+                    .uuid,
+                f.std_toml.clone(),
+            )]),
+            None,
+            Some(false),
+            None,
+            Some(pw.into()),
+            &f.alice_state,
+        )
+        .await
+        .expect_err("split change must be blocked before abandoning dead-quorum parent intent");
+        assert_eq!(blocked.code, "error.validation.splitChangePendingL2");
+
+        // Abandon dead-quorum intent cleanly via command impl, then confirm change spends offline.
+        let outcome = abandon_dead_quorum_l2_intent_impl(&parent_local_id, Some(pw), &f.alice_state)
+            .expect("abandon_dead_quorum_l2_intent_impl must succeed in Full access mode");
+        assert_eq!(outcome, "abandoned_by_user");
+
+        let unblocked = create_guarantor_claim_bundle_impl(
+            None,
+            f.change_id,
+            f.bob_id,
+            "70".into(),
+            f.std_toml,
+            None,
+            Some(false),
+            Some(pw.into()),
+            &f.alice_state,
+        )
+        .await
+        .expect("abandoned parent intent must unblock split-change transfer/claim");
+        assert!(!unblocked.bundle_data.is_empty());
         f.srv.abort();
     }
 }

@@ -1,7 +1,7 @@
 use crate::{
     models::{
         CreateBundleResult, FrontendError, FrontendSourceTransfer, FrontendTransferPlan,
-        ReceiveCommitMode, ReceiveSuccessPayload, TransactionRecord,
+        ReceiveCommitMode, ReceiveSuccessPayload, RejectDelayedBundleResult, TransactionRecord,
     },
     AppState,
 };
@@ -1254,6 +1254,161 @@ pub fn prepare_transfer_plan_impl(
     let mut frontend_plan: FrontendTransferPlan = plan.into();
     frontend_plan.min_recipient_trust_percent = min_recipient_trust_percent;
     Ok(frontend_plan)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn reject_and_return_delayed_bundle_impl(
+    app: Option<&tauri::AppHandle>,
+    bundle_data: Option<Vec<u8>>,
+    pending_msg_id: Option<String>,
+    standard_definitions_toml: HashMap<String, String>,
+    deposit_to_post: Option<bool>,
+    password: Option<String>,
+    state: &AppState,
+) -> Result<RejectDelayedBundleResult, FrontendError> {
+    let (session, resolved_pw) = authorize_tolerance_force_accept(state, password.as_deref())?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+
+    let (container_bytes, is_from_post) = if let Some(bytes) = bundle_data {
+        (bytes, false)
+    } else if let Some(ref msg_id) = pending_msg_id {
+        let bytes = state.with_session_required(
+            &session,
+            "Active wallet session changed before loading delayed bundle",
+            |service| {
+                let post_state =
+                    crate::services::post_service::load_post_state_with_service(service, pw)?;
+                let item = post_state
+                    .pending_tolerance_payments
+                    .iter()
+                    .find(|p| p.msg_id == *msg_id)
+                    .ok_or_else(|| {
+                        FrontendError::from("Pending tolerance payment not found".to_string())
+                    })?;
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD
+                    .decode(&item.container_b64)
+                    .map_err(|e| {
+                        FrontendError::from(format!(
+                            "Corrupt stored pending tolerance payment bytes: {}",
+                            e
+                        ))
+                    })
+            },
+        )?;
+        (bytes, true)
+    } else {
+        return Err(FrontendError::from(
+            "Missing bundleData or pendingMsgId".to_string(),
+        ));
+    };
+
+    let effective_standards = crate::services::common::load_all_standard_tomls(
+        app,
+        (!standard_definitions_toml.is_empty()).then_some(&standard_definitions_toml),
+    );
+
+    let now_rfc3339 = human_money_core::services::utils::get_current_timestamp();
+    let opened_or_discard = state.with_session_required(
+        &session,
+        "Wallet session changed before inspecting delayed bundle",
+        |service| {
+            let opened = match service.with_wallet_and_identity(|_, id| {
+                human_money_core::services::bundle_processor::open_and_verify_bundle(
+                    id,
+                    &container_bytes,
+                )
+            }) {
+                Ok(Ok(b)) => b,
+                Ok(Err(_)) | Err(_) => return Ok(None),
+            };
+            let is_offender = matches!(
+                service.check_reputation(&opened.sender_id),
+                Ok(human_money_core::models::conflict::TrustStatus::KnownOffender(_))
+            );
+            let any_expired = opened
+                .vouchers
+                .iter()
+                .any(|v| v.is_expired(Some(&now_rfc3339)));
+            if is_offender || any_expired || opened.vouchers.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(opened.sender_id))
+        },
+    )?;
+
+    let Some(sender_id) = opened_or_discard else {
+        if let Some(msg_id) = pending_msg_id {
+            crate::services::post_service::dismiss_pending_post_item_impl(
+                "tolerance_payment".to_string(),
+                msg_id,
+                resolved_pw.as_deref().map(String::from),
+                state,
+            )?;
+        }
+        return Ok(RejectDelayedBundleResult {
+            outcome: "discarded".to_string(),
+            return_bundle: None,
+        });
+    };
+
+    let pw_owned = resolved_pw.as_deref().map(String::from);
+    let recv_payload = if let Some(msg_id) = pending_msg_id {
+        crate::services::post_service::confirm_pending_post_payment_impl(
+            app,
+            msg_id,
+            pw_owned.clone(),
+            state,
+        )
+        .await?
+    } else {
+        receive_bundle_impl(
+            app,
+            container_bytes,
+            effective_standards.clone(),
+            pw_owned.clone(),
+            true,
+            Some(ReceiveCommitMode::ForceTrustOffline),
+            None,
+            state,
+        )
+        .await?
+    };
+
+    let sources: Vec<FrontendSourceTransfer> = recv_payload
+        .involved_vouchers_details
+        .into_iter()
+        .map(|d| FrontendSourceTransfer {
+            local_instance_id: d.local_instance_id,
+            amount_to_send: d.amount,
+        })
+        .collect();
+    if sources.is_empty() {
+        return Ok(RejectDelayedBundleResult {
+            outcome: "discarded".to_string(),
+            return_bundle: None,
+        });
+    }
+
+    let return_bundle = create_transfer_bundle_impl(
+        app,
+        sender_id,
+        sources,
+        None,
+        None,
+        effective_standards,
+        None,
+        Some(false),
+        Some(deposit_to_post.unwrap_or(is_from_post)),
+        pw_owned,
+        state,
+    )
+    .await?;
+
+    Ok(RejectDelayedBundleResult {
+        outcome: "returned".to_string(),
+        return_bundle: Some(return_bundle),
+    })
 }
 
 #[cfg(test)]
@@ -3348,5 +3503,151 @@ mod offline_and_degraded_transfer_tests {
         .expect_err("offline committee must still fail closed with splitChangePendingL2");
         assert_eq!(err.code, "error.validation.splitChangePendingL2");
         srv.abort();
+    }
+
+    #[tokio::test]
+    async fn reject_and_return_delayed_bundle_returns_creator_redeem_and_discards_offender() {
+        struct ResetMockTime;
+        impl Drop for ResetMockTime {
+            fn drop(&mut self) {
+                human_money_core::services::utils::set_mock_time(None);
+            }
+        }
+        let _reset = ResetMockTime;
+        let t0 = chrono::DateTime::parse_from_rfc3339("2026-06-01T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        human_money_core::services::utils::set_mock_time(Some(t0.to_rfc3339()));
+
+        let dir_guard = TempDirGuard(temp_test_dir("reject_delayed_return"));
+        let password = "TestPassword123!";
+        let alice_state = create_test_state(setup_test_app(
+            &dir_guard.0.join("alice"),
+            "Alice",
+            ALICE_PHRASE,
+            password,
+        ));
+        let bob_state = create_test_state(setup_test_app(
+            &dir_guard.0.join("bob"),
+            "Bob",
+            BOB_PHRASE,
+            password,
+        ));
+
+        let (std_def, _) = (*human_money_core::test_utils::REGULAR_TEST_STANDARD).clone();
+        let std_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+        let std_map = HashMap::from([(std_def.immutable.identity.uuid.clone(), std_toml.clone())]);
+
+        let (alice_did, bob_did) = (
+            alice_state
+                .service
+                .lock()
+                .unwrap()
+                .with_wallet(|w| w.get_user_id().to_string())
+                .unwrap(),
+            bob_state
+                .service
+                .lock()
+                .unwrap()
+                .with_wallet(|w| w.get_user_id().to_string())
+                .unwrap(),
+        );
+        let v = alice_state
+            .service
+            .lock()
+            .unwrap()
+            .create_new_voucher(
+                &std_toml,
+                human_money_core::models::voucher::NewVoucherData {
+                    creator_profile: human_money_core::models::profile::PublicProfile {
+                        id: Some(alice_did.clone()),
+                        ..Default::default()
+                    },
+                    nominal_value: human_money_core::models::voucher::ValueDefinition {
+                        amount: "50.00".into(),
+                        ..Default::default()
+                    },
+                    validity_duration: Some("P1Y".into()),
+                    non_redeemable_test_voucher: false,
+                    ..Default::default()
+                },
+                Some(password),
+            )
+            .unwrap();
+        let lid =
+            human_money_core::wallet::Wallet::calculate_local_instance_id(&v, &alice_did).unwrap();
+
+        let valid_until_dt = chrono::DateTime::parse_from_rfc3339(&v.valid_until)
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let t_send = valid_until_dt - chrono::Duration::days(31) - chrono::Duration::hours(1);
+        human_money_core::services::utils::set_mock_time(Some(t_send.to_rfc3339()));
+        let sent = create_transfer_bundle_impl(
+            None,
+            bob_did,
+            vec![FrontendSourceTransfer {
+                local_instance_id: lid,
+                amount_to_send: "50.00".into(),
+            }],
+            None,
+            None,
+            std_map.clone(),
+            Some(false),
+            Some(false),
+            Some(false),
+            Some(password.to_string()),
+            &alice_state,
+        )
+        .await
+        .unwrap();
+
+        // Advance clock +120h (receiver floor t_send + 48h crosses valid_until - P1M):
+        // normal receive must prompt delayed validity.
+        human_money_core::services::utils::set_mock_time(Some(
+            (t_send + chrono::Duration::hours(120)).to_rfc3339(),
+        ));
+        let err = receive_bundle_impl(
+            None,
+            sent.bundle_data.clone(),
+            std_map.clone(),
+            Some(password.to_string()),
+            false,
+            Some(ReceiveCommitMode::ForceTrustOffline),
+            None,
+            &bob_state,
+        )
+        .await
+        .expect_err("delayed >72h bundle must fail without force_accept");
+        assert_eq!(err.code, "error.transfer.bundleDelayedValidity");
+
+        let ret = reject_and_return_delayed_bundle_impl(
+            None,
+            Some(sent.bundle_data),
+            None,
+            std_map.clone(),
+            Some(false),
+            Some(password.to_string()),
+            &bob_state,
+        )
+        .await
+        .expect("reject_and_return_delayed_bundle_impl must return valid delayed bundle");
+        assert_eq!(ret.outcome, "returned");
+        let ret_bundle = ret.return_bundle.expect("return bundle bytes must be returned");
+        assert!(!ret_bundle.bundle_data.is_empty());
+
+        // Corrupted / unopenable bundle discards cleanly without panic or return bundle.
+        let discarded = reject_and_return_delayed_bundle_impl(
+            None,
+            Some(b"corrupt-delayed-bundle".to_vec()),
+            None,
+            std_map,
+            Some(false),
+            Some(password.to_string()),
+            &bob_state,
+        )
+        .await
+        .expect("corrupted delayed bundle must discard cleanly");
+        assert_eq!(discarded.outcome, "discarded");
+        assert!(discarded.return_bundle.is_none());
     }
 }

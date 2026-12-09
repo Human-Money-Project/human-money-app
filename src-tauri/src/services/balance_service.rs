@@ -496,6 +496,16 @@ pub(crate) fn build_enriched_voucher_details(
             manifest.has_reduced_cosigner_protection().unwrap_or(false);
         frontend_details.manifest_revision = Some(manifest.revision);
     }
+    frontend_details.blocking_parent_intent_local_id = w
+        .profile
+        .l2_send_intents
+        .values()
+        .find(|intent| {
+            intent.created_change_local_id.as_deref() == Some(local_id)
+                && intent.terminal_resolution.is_none()
+                && !intent.has_target_slot_quorum()
+        })
+        .map(|intent| intent.local_instance_id.clone());
     Ok(frontend_details)
 }
 

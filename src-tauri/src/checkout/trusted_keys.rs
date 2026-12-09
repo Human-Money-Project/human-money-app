@@ -500,6 +500,7 @@ pub(super) fn build_receive_payload_and_record(
 
     let mut transfer_summary_builder =
         human_money_core::wallet::types::TransferSummaryBuilder::default();
+    let mut seen_local_ids = std::collections::HashSet::with_capacity(opened_bundle.vouchers.len());
     let mut involved_vouchers_ids = Vec::new();
     let mut involved_vouchers_details = Vec::new();
 
@@ -507,6 +508,9 @@ pub(super) fn build_receive_payload_and_record(
         let local_id =
             human_money_core::wallet::Wallet::calculate_local_instance_id(voucher, &recipient_id)
                 .map_err(FrontendError::from)?;
+        if !seen_local_ids.insert(local_id.clone()) {
+            return Err(fail("Duplicate voucher detected inside checkout bundle"));
+        }
         involved_vouchers_ids.push(local_id.clone());
 
         let last_tx = voucher

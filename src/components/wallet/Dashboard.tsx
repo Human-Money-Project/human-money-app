@@ -60,6 +60,7 @@ export function Dashboard() {
                     onOpenSignRequest={data.handleOpenSignRequest}
                     onDismissSignRequest={data.handleDismissSignRequest}
                     onConfirmTolerancePayment={data.handleConfirmTolerancePayment}
+                    onRejectDelayedTolerancePayment={data.handleRejectDelayedTolerancePayment}
                     onDismissTolerancePayment={data.handleDismissTolerancePayment}
                     onDismissUnsupportedPost={data.handleDismissUnsupportedPost}
                     onOpenIntegrityModal={() => setShowIntegrityModal(true)}

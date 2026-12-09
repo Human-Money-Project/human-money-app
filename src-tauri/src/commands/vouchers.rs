@@ -616,6 +616,7 @@ pub(crate) fn open_voucher_signing_request_impl(
                 manifest_revision,
                 anchor_manifest_json,
                 anchor_delegations_json,
+                blocking_parent_intent_local_id: None,
             })
         }
         Err(e) => Err(FrontendError::from(e)),

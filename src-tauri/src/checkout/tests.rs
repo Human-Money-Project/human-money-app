@@ -4616,3 +4616,135 @@ async fn k2_post_precommit_does_not_launder_transported_pool1_qc_without_live_ch
         "offline committee with transported Pool-1 QC must classify RetryLater, not CleanQuorum: {offline_res:?}"
     );
 }
+
+#[tokio::test]
+async fn checkout_rejects_duplicate_voucher_bundle() {
+    let dir_guard = TempDirGuard::new("checkout_dup_voucher");
+    let pw = "StrongTestPassword123!";
+    let alice_state = crate::test_support::create_test_state(crate::test_support::setup_test_app(
+        &dir_guard.0.join("alice"),
+        "Alice",
+        crate::test_support::ALICE_PHRASE,
+        pw,
+    ));
+    let bob_state = crate::test_support::create_test_state(crate::test_support::setup_test_app(
+        &dir_guard.0.join("bob"),
+        "Bob",
+        crate::test_support::BOB_PHRASE,
+        pw,
+    ));
+    let alice_id = alice_state
+        .service
+        .lock()
+        .unwrap()
+        .with_wallet_and_identity(|_, id| id.clone())
+        .unwrap();
+    let bob_did = bob_state
+        .service
+        .lock()
+        .unwrap()
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    let (std_def, std_hash) = (
+        &test_utils::REGULAR_TEST_STANDARD.0,
+        &test_utils::REGULAR_TEST_STANDARD.1,
+    );
+    let std_toml = test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+    let stds = HashMap::from([(std_def.immutable.identity.uuid.clone(), std_toml)]);
+
+    let v0 = human_money_core::test_utils::create_voucher_for_manipulation(
+        human_money_core::models::voucher::NewVoucherData {
+            creator_profile: human_money_core::models::profile::PublicProfile {
+                id: Some(alice_id.user_id.clone()),
+                ..Default::default()
+            },
+            nominal_value: human_money_core::models::voucher::ValueDefinition {
+                amount: "10.00".into(),
+                ..Default::default()
+            },
+            validity_duration: Some("P2Y".into()),
+            ..Default::default()
+        },
+        std_def,
+        std_hash,
+        &alice_id.signing_key,
+    );
+    let hk = human_money_core::test_utils::derive_holder_key(&v0, &alice_id.signing_key);
+    let (v_tx, _) = human_money_core::models::voucher::Voucher::create_transaction(
+        &v0,
+        std_def,
+        &alice_id.user_id,
+        &alice_id.signing_key,
+        &hk,
+        &bob_did,
+        "10.00",
+        Some(false),
+    )
+    .unwrap();
+
+    // Craft a validly signed malicious wire container containing the exact same voucher twice.
+    let (_good_bytes, mut forged_bundle) =
+        human_money_core::services::bundle_processor::create_and_encrypt_bundle_with_sync_locks(
+            &alice_id,
+            vec![v_tx.clone()],
+            &bob_did,
+            None,
+            vec![],
+            vec![],
+            None,
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::new(),
+            vec![],
+            std::collections::BTreeMap::new(),
+            vec![],
+            None,
+            None,
+        )
+        .unwrap();
+    forged_bundle.vouchers.push(v_tx);
+    forged_bundle.bundle_id.clear();
+    forged_bundle.sender_signature.clear();
+    forged_bundle.bundle_id = human_money_core::services::crypto::get_hash(
+        human_money_core::services::utils::to_canonical_json(&forged_bundle).unwrap(),
+    );
+    forged_bundle.sender_signature = bs58::encode(
+        human_money_core::services::crypto::sign_ed25519_domain(
+            &alice_id.signing_key,
+            human_money_core::services::crypto::SIG_DOMAIN_BUNDLE,
+            forged_bundle.bundle_id.as_bytes(),
+        )
+        .to_bytes(),
+    )
+    .into_string();
+    let container = human_money_core::SecureContainer::seal(
+        &alice_id,
+        &human_money_core::ContainerConfig::TargetDid(
+            bob_did.clone(),
+            human_money_core::PrivacyMode::TrialDecryption,
+        ),
+        &serde_json::to_vec(&forged_bundle).unwrap(),
+        human_money_core::PayloadType::TransactionBundle,
+    )
+    .unwrap();
+    let dup_bundle = serde_json::to_vec(&container).unwrap();
+
+    let (bob_session, _) = bob_state
+        .authorize_and_begin_session_secret(crate::state::RequiredAccess::DailyPay, Some(pw))
+        .unwrap();
+    let err = checkout_bundle(
+        &bob_state,
+        &bob_session,
+        "dup-checkout-test",
+        &dup_bundle,
+        &stds,
+        false,
+        Some(pw),
+    )
+    .await
+    .expect_err("checkout_bundle must reject duplicate identical vouchers in one bundle");
+    assert!(
+        err.message.to_lowercase().contains("duplicate"),
+        "expected duplicate voucher rejection message, got: {}",
+        err.message
+    );
+}

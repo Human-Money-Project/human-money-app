@@ -33,6 +33,7 @@ interface ReceivePreviewStepProps {
     confirmText: string;
     onConfirmTextChange: (val: string) => void;
     onConfirmTolerance: () => void;
+    onRejectDelayedTolerance?: () => void;
     onCancelTolerance: () => void;
     resultModal: ResultModalState | null;
     onSetResultModal: (modal: ResultModalState | null) => void;
@@ -69,6 +70,7 @@ export function ReceivePreviewStep({
     confirmText,
     onConfirmTextChange,
     onConfirmTolerance,
+    onRejectDelayedTolerance,
     onCancelTolerance,
     resultModal,
     onSetResultModal,
@@ -167,9 +169,11 @@ export function ReceivePreviewStep({
                     isOpen={true}
                     zone={toleranceModal.type}
                     message={toleranceModal.message}
+                    isDelayedValidity={Boolean(toleranceModal.isDelayedValidity)}
                     confirmText={confirmText}
                     onConfirmTextChange={onConfirmTextChange}
                     onConfirm={onConfirmTolerance}
+                    onRejectAndReturn={onRejectDelayedTolerance}
                     onCancel={onCancelTolerance}
                     isProcessing={isProcessing}
                 />

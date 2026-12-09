@@ -43,6 +43,11 @@ export interface CreateBundleResult {
     skippedL2PastRetention?: boolean;
 }
 
+export interface RejectDelayedBundleResult {
+    outcome: 'returned' | 'discarded';
+    returnBundle?: CreateBundleResult;
+}
+
 export interface ScoreBreakdown {
     sClosure: number;
     sWot: number;
@@ -141,6 +146,30 @@ export const transferService = {
         });
         if (result?.newlyCommitted !== false) {
             afterWalletMutation(args.password);
+        }
+        return result;
+    },
+
+    rejectAndReturnDelayedBundle: async (args: {
+        bundleData?: number[] | null;
+        pendingMsgId?: string | null;
+        standardDefinitionsToml?: Record<string, string>;
+        depositToPost?: boolean;
+        password?: string | null;
+    }): Promise<RejectDelayedBundleResult> => {
+        const result = await invoke<RejectDelayedBundleResult>(
+            "reject_and_return_delayed_bundle",
+            {
+                bundleData: args.bundleData ?? null,
+                pendingMsgId: args.pendingMsgId ?? null,
+                standardDefinitionsToml: args.standardDefinitionsToml ?? {},
+                depositToPost: args.depositToPost ?? null,
+                password: args.password ?? null,
+            },
+        );
+        if (result?.outcome === "returned") {
+            afterWalletMutation(args.password);
+            notifyPostInboxUpdated();
         }
         return result;
     },

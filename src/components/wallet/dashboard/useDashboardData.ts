@@ -378,6 +378,35 @@ export function useDashboardData() {
         [protectAction, t],
     );
 
+    const handleRejectDelayedTolerancePayment = useCallback(
+        async (msgId: string): Promise<boolean> => {
+            try {
+                const res = await protectAction(async (pwd) => {
+                    return await transferService.rejectAndReturnDelayedBundle({
+                        pendingMsgId: msgId,
+                        depositToPost: true,
+                        password: pwd || undefined,
+                    });
+                }, protectCommandOptions('reject_and_return_delayed_bundle'));
+                if (!res || !mountedRef.current) return false;
+                setPendingTolerancePayments((prev) => prev.filter((p) => p.msgId !== msgId));
+                setFeedbackMsg(
+                    res.outcome === 'returned'
+                        ? t('transfer.importFile.rejectedAndReturned')
+                        : t('transfer.importFile.rejectedAndDiscarded'),
+                );
+                await fetchData();
+                return true;
+            } catch (e) {
+                if (!mountedRef.current) return false;
+                logger.error(`Failed to reject & return delayed payment: ${stringifyError(e)}`);
+                setFeedbackMsg(translateError(e, t));
+                return false;
+            }
+        },
+        [fetchData, protectAction, t],
+    );
+
     const handleViewModeChange = useCallback(
         async (mode: 'spendable' | 'net') => {
             setBalanceViewMode(mode);
@@ -509,6 +538,7 @@ export function useDashboardData() {
         handleOpenSignRequest,
         handleDismissSignRequest,
         handleConfirmTolerancePayment,
+        handleRejectDelayedTolerancePayment,
         handleDismissTolerancePayment,
         handleDismissUnsupportedPost,
         handleProtectedNavigate,

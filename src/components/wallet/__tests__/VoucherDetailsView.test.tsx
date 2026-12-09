@@ -54,6 +54,7 @@ vi.mock('../../../services/settingsService', () => ({
     settingsService: {
         getConfig: vi.fn(),
         checkVoucherL2Status: vi.fn(),
+        abandonDeadQuorumL2Intent: vi.fn(),
     },
 }));
 
@@ -1098,5 +1099,40 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
         );
         expect(await screen.findByText(/^Archived$/i)).toBeInTheDocument();
         expect(screen.queryByTestId('voucher-expired-grace-ended-banner')).not.toBeInTheDocument();
+    });
+
+    it('renders blocking L2 intent banner and abandons dead-quorum parent intent when clicked', async () => {
+        vi.mocked(voucherService.getDetails)
+            .mockResolvedValueOnce({
+                ...mockAnchoredDetails,
+                blockingParentIntentLocalId: 'parent-intent-42',
+            })
+            .mockResolvedValueOnce({
+                ...mockAnchoredDetails,
+                blockingParentIntentLocalId: null,
+            });
+        vi.mocked(settingsService.abandonDeadQuorumL2Intent).mockResolvedValue('abandoned_by_user');
+
+        render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+
+        const banner = await screen.findByTestId('voucher-blocking-l2-intent-banner');
+        expect(banner).toBeInTheDocument();
+
+        const abandonBtn = screen.getByTestId('abandon-dead-quorum-intent-btn');
+        fireEvent.click(abandonBtn);
+
+        await waitFor(() => {
+            expect(settingsService.abandonDeadQuorumL2Intent).toHaveBeenCalledWith(
+                'parent-intent-42',
+                'pw',
+            );
+        });
+        await waitFor(() => {
+            expect(screen.queryByTestId('voucher-blocking-l2-intent-banner')).not.toBeInTheDocument();
+        });
     });
 });
