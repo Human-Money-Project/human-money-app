@@ -92,7 +92,6 @@ fn make_test_manifest(
     s2_sk: &SigningKey,
     s1_url: &str,
     s2_url: &str,
-    _unused_successor: Option<ServerEntry>,
     creator_mig_pub: [u8; 32],
     cosigner_mig_pubs: Vec<[u8; 32]>,
 ) -> AnchorManifest {
@@ -668,7 +667,6 @@ async fn test_discovery_cascade_resolves_successor_chain_and_card_store() {
         &s2_sk,
         "http://127.0.0.1:9",
         "http://127.0.0.1:9",
-        None,
         creator_mig_sk.verifying_key().to_bytes(),
         vec![SigningKey::from_bytes(&[15u8; 32])
             .verifying_key()
@@ -773,7 +771,7 @@ async fn test_discovery_cascade_resolves_successor_chain_and_card_store() {
 
 #[tokio::test]
 async fn test_hysteresis_5d_vs_immediate_revocation_and_guarantor_auto_veto() {
-    // Invariant: active SyncRevocationNotice bypasses 5-day hysteresis and completes standby rotation once timelock expires.
+    // Invariant: active SyncRevocationNotice bypasses 5-day hysteresis and completes creator rotation once timelock expires.
     let dir_guard = TempDirGuard::new("hysteresis");
     let pw = "pw";
     let (mut svc, _) =
@@ -799,17 +797,11 @@ async fn test_hysteresis_5d_vs_immediate_revocation_and_guarantor_auto_veto() {
     let l3 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let p3 = l3.local_addr().unwrap().port();
 
-    let s3_entry = make_server_entry(
-        &s3_sk,
-        &format!("http://127.0.0.1:{p3}"),
-        NominatedBy::Creator,
-    );
     let manifest = make_test_manifest(
         &s1_sk,
         &s2_sk,
         &format!("http://127.0.0.1:{p1}"),
         &format!("http://127.0.0.1:{p2}"),
-        Some(s3_entry),
         creator_mig_sk.verifying_key().to_bytes(),
         vec![g_mig_sk.verifying_key().to_bytes()],
     );
@@ -939,7 +931,6 @@ async fn test_guarantor_auto_veto_and_5d_hysteresis_timing() {
         &s2_sk,
         &format!("http://127.0.0.1:{p1}"),
         &format!("http://127.0.0.1:{p2}"),
-        None,
         creator_mig_sk.verifying_key().to_bytes(),
         vec![g_mig_pub],
     );
@@ -1579,9 +1570,9 @@ fn rotation_test_fixture() -> (
     let s3_sk = SigningKey::from_bytes(&[73u8; 32]);
     let creator_mig_sk = SigningKey::from_bytes(&[76u8; 32]);
     let g_mig_sk = SigningKey::from_bytes(&[77u8; 32]);
-    let s3_standby = make_server_entry(
+    let s3_replacement = make_server_entry(
         &s3_sk,
-        "https://standby.gamma.example",
+        "https://replacement.gamma.example",
         NominatedBy::Creator,
     );
     let manifest = make_test_manifest(
@@ -1589,7 +1580,6 @@ fn rotation_test_fixture() -> (
         &s2_sk,
         "https://srv1.alpha.example",
         "https://srv2.beta.example",
-        Some(s3_standby.clone()),
         creator_mig_sk.verifying_key().to_bytes(),
         vec![g_mig_sk.verifying_key().to_bytes()],
     );
@@ -1599,7 +1589,7 @@ fn rotation_test_fixture() -> (
         s2_sk,
         s3_sk,
         creator_mig_sk,
-        s3_standby,
+        s3_replacement,
         manifest,
         anchor_id,
         1_760_000_100,
@@ -1979,7 +1969,6 @@ fn test_conflict_veto_checks_and_deduplication() {
         &s2_sk,
         "https://srv1.alpha.example",
         "https://srv2.beta.example",
-        None,
         creator_mig_sk.verifying_key().to_bytes(),
         vec![g_mig_sk.verifying_key().to_bytes()],
     );
@@ -2490,7 +2479,6 @@ fn test_s05_f1_rotation_rejects_unverified_snapshot_and_bad_commit_sig() {
         &s2_sk,
         "https://s1.alpha.example",
         "https://s2.beta.example",
-        None,
         creator_mig_sk.verifying_key().to_bytes(),
         vec![g_mig_sk.verifying_key().to_bytes()],
     );
@@ -2717,7 +2705,6 @@ fn test_s05_f6_probe_filtering_skips_unverified_and_revoked_probes() {
         &s2_sk,
         "https://s1.alpha.example",
         "https://s2.beta.example",
-        None,
         creator_mig_sk.verifying_key().to_bytes(),
         vec![g_mig_sk.verifying_key().to_bytes()],
     );
@@ -2839,7 +2826,6 @@ fn test_s05_f13_rogue_server_cannot_shorten_proposal_timelock() {
         &s2_sk,
         "https://s1.alpha.example",
         "https://s2.beta.example",
-        None,
         creator_mig_sk.verifying_key().to_bytes(),
         vec![g_mig_sk.verifying_key().to_bytes()],
     );
@@ -2889,7 +2875,7 @@ fn test_s05_f13_rogue_server_cannot_shorten_proposal_timelock() {
     );
 }
 
-fn make_three_server_manifest_with_standby() -> (
+fn make_three_server_manifest() -> (
     SigningKey,
     SigningKey,
     SigningKey,
@@ -2942,7 +2928,7 @@ fn make_three_server_manifest_with_standby() -> (
 fn test_s05_f1_byzantine_export_filtered_out() {
     // Invariant: 1 Byzantine export among 3 (threshold=2) is filtered out when causal PoW check fails.
     let (s1_sk, s2_sk, s3_sk, _, manifest, anchor_id, prop) =
-        make_three_server_manifest_with_standby();
+        make_three_server_manifest();
     let retain_q = manifest.retain_until_quarter;
     let now0 = 1_760_400_000u64;
     let prop_hash = prop.core_digest().unwrap();
@@ -3020,7 +3006,7 @@ fn test_s05_f1_byzantine_export_filtered_out() {
 fn test_s05_f1_import_ack_verification_rejects_forgeries_and_duplicates() {
     // Invariant: verify_single_import_ack and verify_collected_import_acks reject bad sigs, lock_pub mismatches, duplicates, and wrong sets.
     let (s1_sk, s2_sk, _s3_sk, s4_sk, manifest, anchor_id, prop) =
-        make_three_server_manifest_with_standby();
+        make_three_server_manifest();
     let now0 = 1_760_400_000u64;
     let prop_hash = prop.core_digest().unwrap();
     let expected_state_hash = [0x42u8; 32];
@@ -3178,7 +3164,6 @@ async fn test_s05_f3_vetoed_committee_aborts_preserving_health_and_active_manife
         &s2_sk,
         &format!("{base_url}/s1"),
         &format!("{base_url}/s2"),
-        None,
         creator_mig_sk.verifying_key().to_bytes(),
         vec![g_mig_sk.verifying_key().to_bytes()],
     );
@@ -3656,7 +3641,6 @@ async fn test_cosigner_veto_watcher_signs_with_archived_veto_key_after_rotation(
         &s2_sk,
         &base_url,
         &base_url,
-        None,
         creator_mig_sk.verifying_key().to_bytes(),
         vec![v1_pub],
     );
@@ -3800,7 +3784,6 @@ fn ws2b_option_x_unanimous_cosigners_grants_zero_timelock_while_partial_enforces
         &s2_sk,
         "https://s1.example",
         "https://s2.example",
-        None,
         creator_sk.verifying_key().to_bytes(),
         vec![
             c0_sk.verifying_key().to_bytes(),
@@ -3980,7 +3963,6 @@ async fn ws2_cosigner_auto_vetoes_unconsented_creator_removal_of_own_server() {
         &s2_sk,
         &base1,
         &base2,
-        None,
         creator_sk.verifying_key().to_bytes(),
         vec![v_pub],
     );
@@ -4364,7 +4346,6 @@ async fn test_background_lifecycle_tick_cosigner_auto_vetoes_unconsented_rotatio
         &s2_sk,
         &base1,
         &base2,
-        None,
         creator_sk.verifying_key().to_bytes(),
         vec![v_pub],
     );
@@ -4844,7 +4825,7 @@ fn make_freeze_export_with_root(
 #[test]
 fn t_k4_4_select_convergent_snapshot_subset_recovers_exact_quorum_hash() {
     let (s1_sk, s2_sk, s3_sk, _s4_sk, manifest, anchor_id, prop) =
-        make_three_server_manifest_with_standby();
+        make_three_server_manifest();
     let creator_sk = SigningKey::from_bytes(&[135u8; 32]);
     let now0 = 1_760_400_000u64;
     let prop_hash = prop.core_digest().unwrap();

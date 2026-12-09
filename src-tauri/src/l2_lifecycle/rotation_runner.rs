@@ -307,7 +307,7 @@ pub(super) async fn check_creator_vetoes(
 
             let veto_res = state.with_session_required(
                 session,
-                "Wallet session changed while signing creator standby veto",
+                "Wallet session changed while signing creator takeover veto",
                 |service| {
                     service
                         .with_authorized_identity(

@@ -7,6 +7,12 @@ last_updated: "2026-12-08"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "APP-087"
+    title: "v1.0 Core Stabilization Packages 1–3 Integration & 480-Round Live Chaos Gate (`chaos_e2e_multi_seed`)"
+    status: "completed"
+    priority: "critical"
+    depends_on: ["APP-086", "CORE-031", "SYNC-018"]
+    description: "Completed v1.0 Core Stabilization integration across `src-tauri` and React UI (`75e4804`, `4b373d5`, `7187315`, `66a413b`, `04ed5a4`, `56ff784`): 1) Law 1 (`ForkKey`/`FinalizedHopEntry` finality alignment, removal of legacy `L2QuorumBadge` node remnants `provisional`/`shardId`/`bftQuorum`); 2) Laws 2 & 3 / B1–B3 (per-voucher trust in multi-voucher checkout, full-chain precommit & Tier-1 B1 conflict handling, guarantor-first co-signer sorting helper, complete removal of voucher standby/`HolderStandby` paths); 3) Law 4 (unified `balance_service`, `BackgroundInboxOnlyIncomplete` in `post_service`, `clockDriftDetected` UI warning across 5 locales); 4) Extended `chaos_e2e_multi_seed` (`8 × 60 = 480` live PHP+Rust rounds covering evil 2-of-3 creators, B1 poison attempts, poison AEAD, stale manifests, B3 2-step rotation, clock skew, aborted restore, and Ein-Topf gossip — 0 transfer/invariant errors)."
   - id: "APP-086"
     title: "Phase 4B Cloud Backup Slot AEAD Confidentiality (`M5b`), Atomic Companion CAS Rollover (`H6`), Per-Channel Base/Delta Limits (`H5`), and Pre-PUT Seal Pinning (`M1`)"
     status: "completed"
@@ -761,7 +767,7 @@ Tauri v2 Desktop/Mobile wallet (`v0.7.0` Beta). Subaccount prefix removal & fixe
 - [ ] **Real-World Everyday Testing (v1.0 Readiness):** Desktop + Mobile field testing across real PHP shared hosters (`humoco-sync`), offline payments, backups, and social recovery.
 - [ ] **Post-MVP (`APP-003`, `APP-004`):** Optional BLE/NFC stranger discovery and extended production-scale L2 sync hardening.
 
-*(Historical MVP milestones `APP-041`–`APP-082` are tracked in YAML `priority_tasks` above and summarized in `../MASTER_OVERVIEW.md`.)*
+*(Historical MVP milestones `APP-041`–`APP-087` are tracked in YAML `priority_tasks` above and summarized in `../MASTER_OVERVIEW.md`.)*
 
 ### 2026-10-30 — v0.3.0: Encrypted Backups, Serverless-Ready L2 UX & Session Stabilization
 
