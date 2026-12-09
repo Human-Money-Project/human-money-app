@@ -1292,7 +1292,9 @@ mod tests {
                 .save_ui_preferences(&mut service, prefs, Some(pw))
                 .unwrap();
             service
-                .with_wallet_and_identity(|w, id| (w.get_user_id().to_string(), id.signing_key.clone()))
+                .with_wallet_and_identity(|w, id| {
+                    (w.get_user_id().to_string(), id.signing_key.clone())
+                })
                 .unwrap()
         };
         assert!(!should_run_periodic_post_sync(&state));

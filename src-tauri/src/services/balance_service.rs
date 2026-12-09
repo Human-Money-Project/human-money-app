@@ -2339,9 +2339,18 @@ mod tests {
                 calculate_aggregated_balances_with_rules(w, id, Some(&rules))
             })
             .unwrap();
-        assert_eq!(parse_fixed_point(&bal_before[0].total_amount), parse_fixed_point("70"));
-        assert_eq!(parse_fixed_point(&bal_before[0].own_available_amount), parse_fixed_point("30"));
-        assert_eq!(parse_fixed_point(&bal_before[0].received_amount), parse_fixed_point("40"));
+        assert_eq!(
+            parse_fixed_point(&bal_before[0].total_amount),
+            parse_fixed_point("70")
+        );
+        assert_eq!(
+            parse_fixed_point(&bal_before[0].own_available_amount),
+            parse_fixed_point("30")
+        );
+        assert_eq!(
+            parse_fixed_point(&bal_before[0].received_amount),
+            parse_fixed_point("40")
+        );
 
         // Inside own 1Y time firewall (6 months before valid_until): own 30 excluded from available/total,
         // NOT miscounted as circulating debt (`own_circulating_amount == 0`), received 40 stays spendable.
@@ -2353,9 +2362,21 @@ mod tests {
                 calculate_aggregated_balances_with_rules(w, id, Some(&rules))
             })
             .unwrap();
-        assert_eq!(parse_fixed_point(&bal_fw[0].total_amount), parse_fixed_point("40"));
-        assert_eq!(parse_fixed_point(&bal_fw[0].own_available_amount), parse_fixed_point("0"));
-        assert_eq!(parse_fixed_point(&bal_fw[0].own_circulating_amount), parse_fixed_point("0"));
-        assert_eq!(parse_fixed_point(&bal_fw[0].received_amount), parse_fixed_point("40"));
+        assert_eq!(
+            parse_fixed_point(&bal_fw[0].total_amount),
+            parse_fixed_point("40")
+        );
+        assert_eq!(
+            parse_fixed_point(&bal_fw[0].own_available_amount),
+            parse_fixed_point("0")
+        );
+        assert_eq!(
+            parse_fixed_point(&bal_fw[0].own_circulating_amount),
+            parse_fixed_point("0")
+        );
+        assert_eq!(
+            parse_fixed_point(&bal_fw[0].received_amount),
+            parse_fixed_point("40")
+        );
     }
 }

@@ -1299,7 +1299,8 @@ pub(crate) fn apply_app_notices_update(
     }
 
     let mut existing = std::mem::take(&mut store.notices);
-    let mut coalesced_incoming: Vec<crate::models::FrontendAppNotice> = Vec::with_capacity(new_items.len());
+    let mut coalesced_incoming: Vec<crate::models::FrontendAppNotice> =
+        Vec::with_capacity(new_items.len());
     for mut item in new_items {
         if item.kind == "message" {
             if let Some(ref tid) = item.thread_id {
@@ -1309,7 +1310,8 @@ pub(crate) fn apply_app_notices_update(
                 let mut cp_name = item.counterparty_name.take();
 
                 existing.retain(|old| {
-                    let same_thread = old.kind == "message" && old.thread_id.as_deref() == Some(tid.as_str());
+                    let same_thread =
+                        old.kind == "message" && old.thread_id.as_deref() == Some(tid.as_str());
                     if same_thread {
                         if !old.read {
                             merged_threads += old.new_message_threads;

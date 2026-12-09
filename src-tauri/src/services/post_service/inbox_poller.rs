@@ -1447,54 +1447,59 @@ pub async fn sync_post_channels_with_options_impl(
 
     let _post_guard = state.post_op_lock.lock().await;
     let client = sync_client::create_sync_http_client();
-    let (signing_ctx, mut post_state, mut poll_cache) = state.with_session_required(
-        &session,
-        "Active wallet session changed while preparing post sync",
-        |service| {
-            let ps = crate::services::post_service::load_post_state_with_service(service, pw)?;
-            let pc = load_post_poll_cache_with_service(service, pw)?;
-            let my_identity = service
-                .with_wallet_and_identity(|_w, id| id.clone())
-                .map_err(FrontendError::from)?;
-            let sync_ctx = crate::services::common::SyncIdentityContext::from_service(service, pw)?;
-            let own_sync_fe = state
-                .get_or_load_own_sync_descriptor(service, pw)
-                .ok()
-                .flatten()
-                .map(|d| {
-                    let mut fe: FrontendSyncDescriptor = d.into();
-                    if fe.status.trim().is_empty() {
-                        fe.status = "active".to_string();
-                    }
-                    fe
-                });
-            let own_reply_syncs = crate::services::post_service::collect_own_reply_syncs_with_own(
-                &security_policy,
-                own_sync_fe.as_ref(),
-            );
-            Ok((
-                super::PostSigningContext {
-                    identity: my_identity,
-                    sync_ctx,
-                    own_reply_syncs,
-                },
-                ps,
-                pc,
-            ))
-        },
-    )?;
+    let (signing_ctx, mut post_state, mut poll_cache, cleanup_now_secs) = state
+        .with_session_required(
+            &session,
+            "Active wallet session changed while preparing post sync",
+            |service| {
+                let ps = crate::services::post_service::load_post_state_with_service(service, pw)?;
+                let pc = load_post_poll_cache_with_service(service, pw)?;
+                let my_identity = service
+                    .with_wallet_and_identity(|_w, id| id.clone())
+                    .map_err(FrontendError::from)?;
+                let sync_ctx =
+                    crate::services::common::SyncIdentityContext::from_service(service, pw)?;
+                let own_sync_fe = state
+                    .get_or_load_own_sync_descriptor(service, pw)
+                    .ok()
+                    .flatten()
+                    .map(|d| {
+                        let mut fe: FrontendSyncDescriptor = d.into();
+                        if fe.status.trim().is_empty() {
+                            fe.status = "active".to_string();
+                        }
+                        fe
+                    });
+                let own_reply_syncs =
+                    crate::services::post_service::collect_own_reply_syncs_with_own(
+                        &security_policy,
+                        own_sync_fe.as_ref(),
+                    );
+                let cleanup_now_secs = service.conservative_cleanup_now_secs();
+                Ok((
+                    super::PostSigningContext {
+                        identity: my_identity,
+                        sync_ctx,
+                        own_reply_syncs,
+                    },
+                    ps,
+                    pc,
+                    cleanup_now_secs,
+                ))
+            },
+        )?;
     let mut baseline_post_state = post_state.clone();
     let baseline_poll_cache = poll_cache.clone();
     let now_secs = sync_client::current_unix_timestamp();
 
     let mut stats = PostDispatchStats::default();
 
-    // 1. Pruning pass (§6.2)
-    {
+    // 1. Pruning pass (§6.2) — Law 4 conservative clock guard
+    if let Some(cleanup_now) = cleanup_now_secs {
         let before_count = post_state.outbox_entries.len();
         let mut pruned_tags = std::mem::take(&mut post_state.pruned_outbox_tag16s);
         post_state.outbox_entries.retain(|e| {
-            if now_secs.saturating_sub(e.created_at) <= POST_TTL_SECS {
+            if cleanup_now.saturating_sub(e.created_at) <= POST_TTL_SECS {
                 true
             } else {
                 push_pruned_outbox_tag16(&mut pruned_tags, e.tag16_hex.clone());
@@ -1935,13 +1940,15 @@ pub async fn sync_post_channels_with_options_impl(
     if !state.is_generation_current(session.generation) {
         return Ok(FrontendPostSyncResult::default());
     }
-    let clock_drift_detected = state
-        .with_session(&session, |service| Ok(service.is_clock_drift_detected()))
+    let final_cleanup_now_secs = state
+        .with_session(&session, |service| {
+            Ok(service.conservative_cleanup_now_secs())
+        })
         .ok()
         .flatten()
-        .unwrap_or(true);
-    if !clock_drift_detected {
-        super::prune_expired_processed_msg_ids(&mut post_state.processed_msg_ids, now_secs);
+        .flatten();
+    if let Some(cleanup_now) = final_cleanup_now_secs {
+        super::prune_expired_processed_msg_ids(&mut post_state.processed_msg_ids, cleanup_now);
     }
     if post_state != baseline_post_state {
         merge_and_save_post_state(state, &session, &baseline_post_state, &mut post_state, pw)?;

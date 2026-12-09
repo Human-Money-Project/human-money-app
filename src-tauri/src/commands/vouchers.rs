@@ -1544,8 +1544,7 @@ mod tests {
             cosigner_cosigs: Vec::new(),
         };
         let prop_digest = prop.core_digest().unwrap();
-        prop.proposer_sig =
-            ed25519_dalek::Signer::sign(creator_mig_sk, &prop_digest).to_bytes();
+        prop.proposer_sig = ed25519_dalek::Signer::sign(creator_mig_sk, &prop_digest).to_bytes();
         if let Some(cs_sk) = cosigner_mig_sk {
             prop.cosigner_cosigs
                 .push(human_money_core::humoco_proto::CosignerCosig {

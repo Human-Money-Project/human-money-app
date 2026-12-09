@@ -580,8 +580,9 @@ fn verify_precommit_quorum_receipts(
             // (using fresh receipts or already-cached active-revision QCs for ancestors, and
             // fresh nonce-bound receipts for the terminal target hop).
             let target_idx = entries.len() - 1;
-            let mut verified_hop_qcs: Vec<human_money_core::humoco_proto::types::QuorumCertificate> =
-                Vec::with_capacity(entries.len());
+            let mut verified_hop_qcs: Vec<
+                human_money_core::humoco_proto::types::QuorumCertificate,
+            > = Vec::with_capacity(entries.len());
             for (idx, hop_entry) in entries.iter().enumerate() {
                 let is_target = idx == target_idx;
                 let Ok(hop_entry_hash) = hop_entry.entry_hash() else {
@@ -871,11 +872,23 @@ pub(crate) async fn verify_bundle_l2_precommit(
                     humoco_wot::ServerOffenderList::default(),
                 )
             } else {
-                if let Some(eq) = l2_gateway::detect_equivocation(&evidence.all_receipts_for_equiv)
-                {
-                    evidence.all_equiv_proofs.push(eq);
-                }
+                evidence.all_equiv_proofs.extend(
+                    crate::l2_lifecycle::collect_all_equivocation_proofs(
+                        &evidence.all_receipts_for_equiv,
+                    ),
+                );
                 let has_equivocation = !evidence.all_equiv_proofs.is_empty();
+                let equivocating_pubs: HashSet<LockPubKey> = evidence
+                    .all_equiv_proofs
+                    .iter()
+                    .map(|eq| eq.receipt_a.lock_pub)
+                    .collect();
+                if !equivocating_pubs.is_empty() {
+                    evidence
+                        .dispatch
+                        .receipts
+                        .retain(|r| !equivocating_pubs.contains(&r.lock_pub));
+                }
                 let offenders = state.with_session_required(
                     session,
                     "Wallet session changed before recording PoST L2 check receipts",
@@ -951,10 +964,9 @@ pub(crate) async fn verify_bundle_l2_precommit(
                             receipts_for_green.extend(qc.receipts.iter().cloned());
                         }
                     }
-                    let trusted_guarantor_ids =
-                        super::trusted_keys::resolve_trusted_guarantor_ids(
-                            state, session, voucher,
-                        )?;
+                    let trusted_guarantor_ids = super::trusted_keys::resolve_trusted_guarantor_ids(
+                        state, session, voucher,
+                    )?;
                     let (mut base_trusted, mut pinned_creator) =
                         super::trusted_keys::resolve_trusted_lock_keys(
                             state,
@@ -1061,12 +1073,6 @@ fn classify_precommit_voucher_state(
     if !verified_conflicts.is_empty() {
         return VoucherPrecommitState::VerifiedConflict(verified_conflicts);
     }
-    if has_equivocation {
-        return VoucherPrecommitState::Unsettled(format!(
-            "PoST L2 committee equivocation detected for voucher {}",
-            voucher.voucher_id
-        ));
-    }
     let quorum_state = verify_precommit_quorum_receipts(
         voucher,
         anchor_id,
@@ -1077,18 +1083,24 @@ fn classify_precommit_voucher_state(
         receipts,
         voucher_qcs,
     );
-    if matches!(quorum_state, VoucherPrecommitState::Unsettled(_))
-        && is_creator_redeem
-        && had_retention_expired
-        && !voucher.is_past_courtesy_redeem_grace(None)
-    {
-        VoucherPrecommitState::PastRetentionNeedsManualReview(format!(
-            "PoST L2 committee reported 410 retention_expired for creator redeem {}; manual courtesy confirmation required",
-            voucher.voucher_id
-        ))
-    } else {
-        quorum_state
+    if matches!(quorum_state, VoucherPrecommitState::Unsettled(_)) {
+        if has_equivocation {
+            return VoucherPrecommitState::Unsettled(format!(
+                "PoST L2 committee equivocation detected for voucher {}",
+                voucher.voucher_id
+            ));
+        }
+        if is_creator_redeem
+            && had_retention_expired
+            && !voucher.is_past_courtesy_redeem_grace(None)
+        {
+            return VoucherPrecommitState::PastRetentionNeedsManualReview(format!(
+                "PoST L2 committee reported 410 retention_expired for creator redeem {}; manual courtesy confirmation required",
+                voucher.voucher_id
+            ));
+        }
     }
+    quorum_state
 }
 
 #[cfg(test)]
@@ -1298,7 +1310,10 @@ mod tests {
             &[f.r_ok_s1.clone(), f.r_ok_s2.clone()],
             &mut qcs_missing_anc,
         );
-        assert!(matches!(res_missing_anc, VoucherPrecommitState::Unsettled(_)));
+        assert!(matches!(
+            res_missing_anc,
+            VoucherPrecommitState::Unsettled(_)
+        ));
 
         // 1. Positive control: full-chain FirstWrite quorum (2/3 on hop 0 and hop 1) without ConflictSeen succeeds.
         let mut qcs_ok = Vec::new();
@@ -1591,6 +1606,106 @@ mod tests {
             err.message.contains("migration_chain fork"),
             "unexpected conflict error: {}",
             err.message
+        );
+    }
+
+    #[test]
+    fn equivocating_server_excluded_while_remaining_honest_quorum_reaches_clean_quorum() {
+        use ed25519_dalek::Signer;
+        let f = make_precommit_conflict_fixture();
+        let voucher = f.manifest.servers[0].lock_pub;
+        let s3_pub = f.manifest.servers[2].lock_pub;
+        let _ = voucher;
+        let s3_sk = SigningKey::from_bytes(&[83u8; 32]);
+        assert_eq!(s3_sk.verifying_key().to_bytes(), s3_pub);
+
+        let mut eq_r1 = f.r_ok_s1.clone();
+        eq_r1.child_lock = [0xAB; 32];
+        eq_r1.entry_hash = [0xCD; 32];
+        let s1_sk = SigningKey::from_bytes(&[81u8; 32]);
+        eq_r1.sig = s1_sk.sign(&eq_r1.digest()).to_bytes();
+        let eq_proof = human_money_core::humoco_proto::EquivocationProof {
+            receipt_a: f.r_ok_s1.clone(),
+            receipt_b: eq_r1,
+        };
+        let mut offenders = humoco_wot::ServerOffenderList::default();
+        crate::l2_lifecycle::apply_equivocation_proof_to_list(
+            &mut offenders,
+            &eq_proof,
+            1_760_000_000,
+        );
+
+        let mk_s3 = |entry: &LockEntry| {
+            let mut r = human_money_core::humoco_proto::types::LockReceipt {
+                kind: human_money_core::humoco_proto::types::LockReceiptKind::FirstWrite,
+                lock_pub: s3_pub,
+                bucket: human_money_core::humoco_proto::derive_bucket(&f.anchor_id, &s3_pub),
+                slot: entry.slot,
+                child_lock: entry.child_lock,
+                entry_hash: entry.entry_hash().unwrap(),
+                retain_until_quarter: f.manifest.retain_until_quarter,
+                manifest_revision: 1,
+                write_seq: 1,
+                bucket_head: [0x11; 32],
+                recipient_nonce: f.nonce,
+                sig: [0; 64],
+            };
+            r.sig = s3_sk.sign(&r.digest()).to_bytes();
+            r
+        };
+        let r_anc_s3 = mk_s3(&f.entries[0]);
+        let r_ok_s3 = mk_s3(&f.entries[1]);
+        let v = Voucher::default();
+
+        // 1 equivocating (s1) + 2 honest (s2, s3) in 2-of-3 committee -> CleanQuorum despite has_equivocation = true.
+        let mut qcs_pass = Vec::new();
+        let pass = classify_precommit_voucher_state(
+            &v,
+            &f.anchor_id,
+            &f.manifest,
+            &offenders,
+            &f.entries,
+            &f.nonce,
+            Vec::new(),
+            true,
+            false,
+            false,
+            &[
+                f.r_anc_s1.clone(),
+                f.r_anc_s2.clone(),
+                r_anc_s3,
+                f.r_ok_s1,
+                f.r_ok_s2.clone(),
+                r_ok_s3,
+            ],
+            &mut qcs_pass,
+        );
+        assert!(
+            matches!(pass, VoucherPrecommitState::CleanQuorum),
+            "remaining 2 honest servers [s2, s3] must still reach CleanQuorum, got {:?}",
+            pass
+        );
+
+        // 1 equivocating (s1) + 1 honest (s2 only, < threshold 2) -> Unsettled citing equivocation.
+        let mut qcs_fail = Vec::new();
+        let fail = classify_precommit_voucher_state(
+            &v,
+            &f.anchor_id,
+            &f.manifest,
+            &offenders,
+            &f.entries,
+            &f.nonce,
+            Vec::new(),
+            true,
+            false,
+            false,
+            &[f.r_anc_s1, f.r_anc_s2, f.r_ok_s2],
+            &mut qcs_fail,
+        );
+        assert!(
+            matches!(fail, VoucherPrecommitState::Unsettled(ref m) if m.contains("equivocation")),
+            "equivocator + single honest (< threshold) must stay Unsettled(equivocation), got {:?}",
+            fail
         );
     }
 }

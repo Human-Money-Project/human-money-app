@@ -3414,7 +3414,12 @@ fn apply_card_profile_to_contact_sets_and_clears_picture_url() {
     ));
 }
 
-fn make_test_notice(id: &str, kind: &str, created_at: u64, read: bool) -> crate::models::FrontendAppNotice {
+fn make_test_notice(
+    id: &str,
+    kind: &str,
+    created_at: u64,
+    read: bool,
+) -> crate::models::FrontendAppNotice {
     crate::models::FrontendAppNotice {
         id: id.to_string(),
         kind: kind.to_string(),
@@ -3630,7 +3635,10 @@ fn test_reconcile_app_notices_with_post_state_marks_read_by_thread_and_trust_que
     };
 
     let post_state_partial = super::StoredPostState {
-        message_threads: vec![make_thread("thr-read", false), make_thread("thr-unread", true)],
+        message_threads: vec![
+            make_thread("thr-read", false),
+            make_thread("thr-unread", true),
+        ],
         pending_sign_requests: vec![pending_req],
         ..Default::default()
     };
@@ -3640,7 +3648,10 @@ fn test_reconcile_app_notices_with_post_state_marks_read_by_thread_and_trust_que
         &post_state_partial
     ));
     assert!(notices[0].read, "read thread notice must become read");
-    assert!(!notices[1].read, "unrelated unread thread notice must stay unread");
+    assert!(
+        !notices[1].read,
+        "unrelated unread thread notice must stay unread"
+    );
     assert!(notices[2].read, "dismissed thread notice must become read");
     assert!(
         !notices[3].read,
@@ -3665,7 +3676,10 @@ fn test_reconcile_app_notices_with_post_state_marks_read_by_thread_and_trust_que
 
     // Once all threads and pending queues are cleared, remaining items mark read and second call returns false.
     let post_state_all_read = super::StoredPostState {
-        message_threads: vec![make_thread("thr-read", false), make_thread("thr-unread", false)],
+        message_threads: vec![
+            make_thread("thr-read", false),
+            make_thread("thr-unread", false),
+        ],
         ..Default::default()
     };
     assert!(super::storage::reconcile_app_notices_with_post_state(
@@ -3684,9 +3698,9 @@ fn test_reconcile_app_notices_with_post_state_marks_read_by_thread_and_trust_que
 
 #[test]
 fn test_app_state_reconcile_app_notices_with_post_state_persists_changes() {
-    let dir_guard = crate::services::fs_helpers::TempDirGuard(
-        crate::test_support::temp_test_dir("reconcile_notices_store"),
-    );
+    let dir_guard = crate::services::fs_helpers::TempDirGuard(crate::test_support::temp_test_dir(
+        "reconcile_notices_store",
+    ));
     let pw = "ReconcileTest1!";
     let mut service = human_money_core::app_service::AppService::new(&dir_guard.0).unwrap();
     let mnemonic = human_money_core::app_service::AppService::generate_mnemonic(
@@ -3787,10 +3801,10 @@ fn make_test_webp_avatar_uri() -> String {
 #[test]
 fn test_enrich_contact_with_card_and_clear_on_tombstone() {
     use ed25519_dalek::SigningKey;
-    use humoco_market::{
-        CardItem, CardPayloadInput, CardStore, StoredCard, render_wire, sign_sd_card, WireFilter,
-    };
     use human_money_core::services::crypto::identity::create_user_id;
+    use humoco_market::{
+        render_wire, sign_sd_card, CardItem, CardPayloadInput, CardStore, StoredCard, WireFilter,
+    };
 
     let sk = SigningKey::from_bytes(&[7u8; 32]);
     let did = create_user_id(&sk.verifying_key()).unwrap();
@@ -3855,7 +3869,10 @@ fn test_enrich_contact_with_card_and_clear_on_tombstone() {
 
     // Missing picture_url is enriched from CardStore
     super::contacts_repo::enrich_contact_with_card(&mut contact, Some(&store));
-    assert_eq!(contact.profile.picture_url.as_deref(), Some(card_pic.as_str()));
+    assert_eq!(
+        contact.profile.picture_url.as_deref(),
+        Some(card_pic.as_str())
+    );
 
     // Explicit existing picture_url is preserved even if CardStore has another value
     contact.profile.picture_url = Some("data:image/webp;base64,Q1VTVE9N".to_string());
@@ -3893,32 +3910,36 @@ fn test_enrich_contact_with_card_and_clear_on_tombstone() {
     // Tombstone clearing clears picture_url from matching contacts and reports change accurately
     let mut book = crate::models::FrontendAddressBook::default();
     book.contacts.insert(did.clone(), contact);
-    assert!(super::clear_contact_picture_on_card_tombstone(&mut book, &did));
+    assert!(super::clear_contact_picture_on_card_tombstone(
+        &mut book, &did
+    ));
     assert_eq!(
-        book.contacts.get(&did).and_then(|c| c.profile.picture_url.as_ref()),
+        book.contacts
+            .get(&did)
+            .and_then(|c| c.profile.picture_url.as_ref()),
         None
     );
-    assert!(!super::clear_contact_picture_on_card_tombstone(&mut book, &did));
+    assert!(!super::clear_contact_picture_on_card_tombstone(
+        &mut book, &did
+    ));
 }
 
 #[test]
 fn test_load_contacts_and_cached_contacts_hydrate_avatar_from_card_store() {
     use ed25519_dalek::SigningKey;
-    use humoco_market::{
-        CardItem, CardPayloadInput, CardStore, StoredCard, render_wire, sign_sd_card, WireFilter,
-    };
     use human_money_core::services::crypto::identity::create_user_id;
+    use humoco_market::{
+        render_wire, sign_sd_card, CardItem, CardPayloadInput, CardStore, StoredCard, WireFilter,
+    };
 
     let pw = "TestPass123!";
     let dir = TempDirGuard(crate::test_support::temp_test_dir("load_contacts_avatar"));
-    let state = crate::test_support::create_test_state(
-        crate::test_support::setup_test_app(
-            &dir.0.join("alice"),
-            "Alice",
-            crate::test_support::ALICE_PHRASE,
-            pw,
-        ),
-    );
+    let state = crate::test_support::create_test_state(crate::test_support::setup_test_app(
+        &dir.0.join("alice"),
+        "Alice",
+        crate::test_support::ALICE_PHRASE,
+        pw,
+    ));
     state
         .authorize(crate::state::RequiredAccess::Unlocked, Some(pw))
         .unwrap();
@@ -3999,11 +4020,17 @@ fn test_load_contacts_and_cached_contacts_hydrate_avatar_from_card_store() {
 
     let loaded = state.load_contacts(&mut service, None).unwrap();
     assert_eq!(loaded.len(), 1);
-    assert_eq!(loaded[0].profile.picture_url.as_deref(), Some(bob_pic.as_str()));
+    assert_eq!(
+        loaded[0].profile.picture_url.as_deref(),
+        Some(bob_pic.as_str())
+    );
 
     let cached = state.get_cached_contacts().unwrap();
     assert_eq!(cached.len(), 1);
-    assert_eq!(cached[0].profile.picture_url.as_deref(), Some(bob_pic.as_str()));
+    assert_eq!(
+        cached[0].profile.picture_url.as_deref(),
+        Some(bob_pic.as_str())
+    );
 
     // Also verify saving a new contact whose DID exists in CardStore hydrates its picture_url
     let bob_new = crate::models::FrontendContact {
@@ -4028,7 +4055,10 @@ fn test_load_contacts_and_cached_contacts_hydrate_avatar_from_card_store() {
         .save_contact_with_companions(&mut service, bob_new, Some(pw), false, |_, _, _| Ok(()))
         .unwrap();
     let after_save = state.get_cached_contacts().unwrap();
-    assert_eq!(after_save[0].profile.picture_url.as_deref(), Some(bob_pic.as_str()));
+    assert_eq!(
+        after_save[0].profile.picture_url.as_deref(),
+        Some(bob_pic.as_str())
+    );
 }
 
 #[test]

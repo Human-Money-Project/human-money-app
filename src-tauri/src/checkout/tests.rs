@@ -3564,14 +3564,8 @@ fn make_redeem_bundle_for_manifest(
         .unwrap();
 
     let init_t_id = redeem_v.transactions[0].t_id.clone();
-    let batch = l2_gateway::build_voucher_lock_batch(
-        &redeem_v,
-        0,
-        &causal_all,
-        root_mig_opt,
-        0,
-    )
-    .unwrap();
+    let batch =
+        l2_gateway::build_voucher_lock_batch(&redeem_v, 0, &causal_all, root_mig_opt, 0).unwrap();
     let mut cached_qcs = Vec::new();
     for entry in batch.iter().take(confirmed_up_to_hop) {
         let mut receipts = Vec::new();
@@ -4782,7 +4776,10 @@ async fn issue1_byzantine_untrusted_server_wrong_quarter_excluded_from_honest_qu
     trust_servers_in_bob_state(
         &env.state_bob,
         retain_q,
-        &[(srv1_honest.port, &sk1, &sk1), (srv2_honest.port, &sk2, &sk2)],
+        &[
+            (srv1_honest.port, &sk1, &sk1),
+            (srv2_honest.port, &sk2, &sk2),
+        ],
     );
 
     let completion = checkout_bundle(

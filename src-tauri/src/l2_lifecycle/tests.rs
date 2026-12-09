@@ -2927,8 +2927,7 @@ fn make_three_server_manifest() -> (
 #[test]
 fn test_s05_f1_byzantine_export_filtered_out() {
     // Invariant: 1 Byzantine export among 3 (threshold=2) is filtered out when causal PoW check fails.
-    let (s1_sk, s2_sk, s3_sk, _, manifest, anchor_id, prop) =
-        make_three_server_manifest();
+    let (s1_sk, s2_sk, s3_sk, _, manifest, anchor_id, prop) = make_three_server_manifest();
     let retain_q = manifest.retain_until_quarter;
     let now0 = 1_760_400_000u64;
     let prop_hash = prop.core_digest().unwrap();
@@ -3005,8 +3004,7 @@ fn test_s05_f1_byzantine_export_filtered_out() {
 #[test]
 fn test_s05_f1_import_ack_verification_rejects_forgeries_and_duplicates() {
     // Invariant: verify_single_import_ack and verify_collected_import_acks reject bad sigs, lock_pub mismatches, duplicates, and wrong sets.
-    let (s1_sk, s2_sk, _s3_sk, s4_sk, manifest, anchor_id, prop) =
-        make_three_server_manifest();
+    let (s1_sk, s2_sk, _s3_sk, s4_sk, manifest, anchor_id, prop) = make_three_server_manifest();
     let now0 = 1_760_400_000u64;
     let prop_hash = prop.core_digest().unwrap();
     let expected_state_hash = [0x42u8; 32];
@@ -4295,7 +4293,8 @@ async fn test_background_lifecycle_tick_creator_auto_vetoes_takeover_partial_com
 }
 
 #[tokio::test]
-async fn test_background_lifecycle_tick_cosigner_auto_vetoes_unconsented_rotation_under_dailypay_pin_session() {
+async fn test_background_lifecycle_tick_cosigner_auto_vetoes_unconsented_rotation_under_dailypay_pin_session(
+) {
     let dir = TempDirGuard::new("bg_tick_cosigner_dailypay");
     let pw = "pw-bg-cosigner";
     let pin = "123456";
@@ -4824,8 +4823,7 @@ fn make_freeze_export_with_root(
 
 #[test]
 fn t_k4_4_select_convergent_snapshot_subset_recovers_exact_quorum_hash() {
-    let (s1_sk, s2_sk, s3_sk, _s4_sk, manifest, anchor_id, prop) =
-        make_three_server_manifest();
+    let (s1_sk, s2_sk, s3_sk, _s4_sk, manifest, anchor_id, prop) = make_three_server_manifest();
     let creator_sk = SigningKey::from_bytes(&[135u8; 32]);
     let now0 = 1_760_400_000u64;
     let prop_hash = prop.core_digest().unwrap();
@@ -5195,7 +5193,11 @@ async fn sign_commit_tie_skips_unreproducible_byzantine_hash_and_converges_on_ho
         anchor_id,
         &manifest,
         2,
-        vec![manifest.servers[0].clone(), manifest.servers[1].clone(), s4_entry],
+        vec![
+            manifest.servers[0].clone(),
+            manifest.servers[1].clone(),
+            s4_entry,
+        ],
         now0,
         &creator_mig_sk,
     )
@@ -5389,6 +5391,21 @@ async fn issue3_cosigner_who_signed_proposal_does_not_self_veto_and_self_veto_fa
         self_veto.verify(&manifest, &signed_prop),
         Err("cosigner cannot veto a proposal it co-signed"),
         "protocol verify MUST reject veto from cosigner who already co-signed the proposal"
+    );
+    // Positive baseline: Cosigner 1 (who did NOT co-sign `signed_prop`) CAN validly veto it.
+    let mut non_cosigner_veto = humoco_proto::MigrationVeto {
+        anchor_id,
+        from_rev: 1,
+        proposal_hash: core_h,
+        vetoer_pub: c1_sk.verifying_key().to_bytes(),
+        vetoed_at: now_secs,
+        sig: [0u8; 64],
+    };
+    non_cosigner_veto.sig = c1_sk.sign(&non_cosigner_veto.digest()).to_bytes();
+    assert_eq!(
+        non_cosigner_veto.verify(&manifest, &signed_prop),
+        Ok(()),
+        "positive baseline: non-co-signing active cosigner 1 MUST be able to veto"
     );
 
     let freeze_status_body = serde_json::json!({

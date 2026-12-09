@@ -363,5 +363,18 @@ describe('TimelineSection', () => {
             />,
         );
         expect(screen.queryAllByTestId('remove-signature')).toHaveLength(0);
+
+        // Creator viewing a length-1 non-`init` transaction chain MUST NOT see remove button.
+        rerender(
+            <TimelineSection
+                signatures={mockSignatures}
+                transactions={[multiTxs[1]]}
+                displayCurrency="Minutos"
+                onRemoveSignature={onRemoveSignature}
+                voucherStatus="active"
+                isOwnVoucher={true}
+            />,
+        );
+        expect(screen.queryAllByTestId('remove-signature')).toHaveLength(0);
     });
 });

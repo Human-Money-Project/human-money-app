@@ -568,13 +568,9 @@ pub async fn dispatch_l2_send_intents(
                         password,
                     )?;
 
-                    if let Some(proof) =
-                        human_money_core::services::l2_gateway::detect_equivocation(
-                            &all_receipts_for_equiv,
-                        )
-                    {
-                        all_equiv_proofs.push(proof);
-                    }
+                    all_equiv_proofs.extend(crate::l2_lifecycle::collect_all_equivocation_proofs(
+                        &all_receipts_for_equiv,
+                    ));
                     for proof in &all_equiv_proofs {
                         if let Err(err) = record_equivocation_and_refresh_cache(
                             state,

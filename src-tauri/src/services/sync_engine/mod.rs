@@ -6502,39 +6502,74 @@ pub(crate) mod tests {
         });
         let (_draft, server, finalize_status) =
             setup_finalized_server(&alice_state, pw, policy_dto, Some(300), Some(256)).await;
-        let carol_stealth =
-            humoco_market::derive_member_stealth_pubkey(&carol_sk, &finalize_status.descriptor.drop_pub)
-                .unwrap();
+        let carol_stealth = humoco_market::derive_member_stealth_pubkey(
+            &carol_sk,
+            &finalize_status.descriptor.drop_pub,
+        )
+        .unwrap();
 
-        select_sync_target(&alice_state, pw, finalize_status.descriptor.clone(), Some(true));
-        select_sync_target(&bob_state, pw, finalize_status.descriptor.clone(), Some(true));
+        select_sync_target(
+            &alice_state,
+            pw,
+            finalize_status.descriptor.clone(),
+            Some(true),
+        );
+        select_sync_target(
+            &bob_state,
+            pw,
+            finalize_status.descriptor.clone(),
+            Some(true),
+        );
 
-        save_contact_for(&alice_state, pw, make_contact(bob_did.clone(), "Bob", 2, vec![]));
-        save_contact_for(&bob_state, pw, make_contact(alice_did.clone(), "Alice", 2, vec![]));
-        save_contact_for(&bob_state, pw, make_contact(carol_did.clone(), "Carol", 2, vec![]));
+        save_contact_for(
+            &alice_state,
+            pw,
+            make_contact(bob_did.clone(), "Bob", 2, vec![]),
+        );
+        save_contact_for(
+            &bob_state,
+            pw,
+            make_contact(alice_did.clone(), "Alice", 2, vec![]),
+        );
+        save_contact_for(
+            &bob_state,
+            pw,
+            make_contact(carol_did.clone(), "Carol", 2, vec![]),
+        );
 
         // Initial Alice sync registers Hop-1 Bob; Carol is not yet known to Alice.
-        let init_res = sync_market_channels_impl(Some(true), Some(true), Some(pw.to_string()), &alice_state)
-            .await
-            .unwrap();
-        assert!(init_res.errors.is_empty(), "init errors: {:?}", init_res.errors);
+        let init_res =
+            sync_market_channels_impl(Some(true), Some(true), Some(pw.to_string()), &alice_state)
+                .await
+                .unwrap();
+        assert!(
+            init_res.errors.is_empty(),
+            "init errors: {:?}",
+            init_res.errors
+        );
         assert!(
             !server.members.lock().unwrap().contains(&carol_stealth),
             "Carol must not be a member before Bob uploads his WoT list"
         );
 
         // Bob uploads his signed WoT list (trusting Carol).
-        let bob_res = sync_market_channels_impl(Some(true), Some(true), Some(pw.to_string()), &bob_state)
-            .await
-            .unwrap();
+        let bob_res =
+            sync_market_channels_impl(Some(true), Some(true), Some(pw.to_string()), &bob_state)
+                .await
+                .unwrap();
         assert!(bob_res.uploaded_to >= 1 && bob_res.errors.is_empty());
         assert!(!server.members.lock().unwrap().contains(&carol_stealth));
 
         // One single Alice sync imports Bob's WoT list and immediately adds Hop-2 Carol to server members.
-        let alice_res = sync_market_channels_impl(Some(true), None, Some(pw.to_string()), &alice_state)
-            .await
-            .unwrap();
-        assert!(alice_res.errors.is_empty(), "alice errors: {:?}", alice_res.errors);
+        let alice_res =
+            sync_market_channels_impl(Some(true), None, Some(pw.to_string()), &alice_state)
+                .await
+                .unwrap();
+        assert!(
+            alice_res.errors.is_empty(),
+            "alice errors: {:?}",
+            alice_res.errors
+        );
         assert!(alice_res.imported_wot_lists >= 1);
         assert!(
             server.members.lock().unwrap().contains(&carol_stealth),

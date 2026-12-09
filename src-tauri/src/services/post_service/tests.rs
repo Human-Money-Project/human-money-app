@@ -1054,7 +1054,10 @@ async fn law4_08_background_inbox_rejects_new_signature_on_active_voucher() {
         s.with_wallet(|w| w.voucher_store.vouchers[&local_id].voucher.signatures.len())
             .unwrap()
     };
-    assert_eq!(sig_count, 1, "Active voucher signatures must remain untouched");
+    assert_eq!(
+        sig_count, 1,
+        "Active voucher signatures must remain untouched"
+    );
 }
 
 #[tokio::test]
@@ -6694,8 +6697,7 @@ fn issue4_merge_post_state_skips_pruning_processed_msg_ids_during_clock_drift() 
         latest
             .processed_msg_ids
             .insert("concurrent-disk-msg".to_string(), now_secs);
-        super::save_post_state_with_service(&alice_state, &mut s, &latest, Some(password))
-            .unwrap();
+        super::save_post_state_with_service(&alice_state, &mut s, &latest, Some(password)).unwrap();
 
         // Simulate backward clock jump so service.is_clock_drift_detected() becomes true.
         human_money_core::services::utils::set_mock_time(Some(
@@ -6729,8 +6731,13 @@ fn issue4_merge_post_state_skips_pruning_processed_msg_ids_during_clock_drift() 
             .processed_msg_ids
             .contains_key("new-during-drift"));
 
-        // Positive baseline: restore clock -> clock_drift_detected == false -> pruning resumes.
+        // Positive baseline: restore clock and re-open session cleanly (clock_drift_detected latches on
+        // the session once triggered) -> clock_drift_detected == false -> pruning resumes.
         human_money_core::services::utils::set_mock_time(Some(t0.to_rfc3339()));
+        let folder = s.active_profile_folder_name().unwrap();
+        s.logout();
+        s.login(&folder, password, false, "device-drops-test".to_string())
+            .unwrap();
         assert!(!s.is_clock_drift_detected());
         let mut working_clean = baseline.clone();
         working_clean
@@ -6751,4 +6758,141 @@ fn issue4_merge_post_state_skips_pruning_processed_msg_ids_during_clock_drift() 
             .processed_msg_ids
             .contains_key("new-after-recovery"));
     }
+}
+
+#[tokio::test]
+async fn issue4_moderate_forward_clock_jump_40d_preserves_outbox_and_processed_msg_ids() {
+    struct MockTimeReset;
+    impl Drop for MockTimeReset {
+        fn drop(&mut self) {
+            human_money_core::services::utils::set_mock_time(None);
+        }
+    }
+    let _guard = MockTimeReset;
+    let t0 = chrono::Utc::now();
+    human_money_core::services::utils::set_mock_time(Some(t0.to_rfc3339()));
+
+    let dir = TempDirGuard(temp_test_dir("post_40d_forward_jump_prune"));
+    let password = "TestPassword123!";
+    let alice_state = create_test_state(setup_test_app(
+        &dir.0.join("alice"),
+        "Alice",
+        ALICE_PHRASE,
+        password,
+    ));
+    let t0_secs = t0.timestamp().max(0) as u64;
+    let msg_10d_ago = t0_secs.saturating_sub(10 * 86_400);
+    let outbox_1d_ago = t0_secs.saturating_sub(86_400);
+    let genuinely_expired_40d_ago = t0_secs.saturating_sub(40 * 86_400);
+
+    let (alice_did, alice_sk, alice_vk) = {
+        let s = alice_state.service.lock().unwrap();
+        s.with_authorized_identity(
+            human_money_core::AccessMode::Full,
+            Some(password),
+            |w, id| {
+                Ok::<_, FrontendError>((
+                    w.profile.user_id.clone(),
+                    id.signing_key.clone(),
+                    id.signing_key.verifying_key(),
+                ))
+            },
+        )
+        .unwrap()
+        .unwrap()
+    };
+
+    let dummy_box = humoco_market::seal_post_box(
+        &alice_sk,
+        &alice_vk,
+        &humoco_market::PostEnvelope {
+            msg_id: "outbox-1d-old".to_string(),
+            sender_did: alice_did.clone(),
+            created_at: outbox_1d_ago,
+            container_bytes: vec![1, 2, 3],
+            reply_drops: Vec::new(),
+        },
+    )
+    .unwrap();
+
+    let mut initial = StoredPostState::default();
+    initial
+        .processed_msg_ids
+        .insert("recent-10d".to_string(), msg_10d_ago);
+    initial.processed_msg_ids.insert(
+        "genuinely-expired-40d".to_string(),
+        genuinely_expired_40d_ago,
+    );
+    initial.outbox_entries.push(crate::state::PostOutboxEntry {
+        recipient_did: alice_did,
+        msg_id: "outbox-1d-old".to_string(),
+        tag16_hex: hex::encode(dummy_box.tag16),
+        bundle_id: None,
+        created_at: outbox_1d_ago,
+        message_class: crate::state::OutboxMessageClass::ValueTransfer,
+        entry: dummy_box,
+        deposited_server_count: 0,
+    });
+    super::save_post_state(&alice_state, &initial, Some(password)).unwrap();
+
+    // Simulate +40d moderate forward clock jump (<= 5y, so is_clock_drift_detected() == false).
+    human_money_core::services::utils::set_mock_time(Some(
+        (t0 + chrono::Duration::days(40)).to_rfc3339(),
+    ));
+    {
+        let mut s = alice_state.service.lock().unwrap();
+        assert!(
+            !s.is_clock_drift_detected(),
+            "+40d moderate jump stays below 5y drift threshold"
+        );
+        let cleanup_now = s
+            .conservative_cleanup_now_secs()
+            .expect("unlocked service returns bounded cleanup timestamp");
+        assert!(
+            cleanup_now <= t0_secs + 5,
+            "conservative cleanup timestamp ({cleanup_now}) must stay bounded by seal timestamp ({t0_secs})"
+        );
+
+        let mut working = initial.clone();
+        working
+            .processed_msg_ids
+            .insert("fresh-during-jump".to_string(), t0_secs);
+        let mut disk_latest = initial.clone();
+        disk_latest
+            .processed_msg_ids
+            .insert("concurrent-on-disk".to_string(), t0_secs);
+        super::save_post_state_with_service(&alice_state, &mut s, &disk_latest, Some(password))
+            .unwrap();
+        super::merge_post_state_with_service(&mut s, &initial, &mut working, Some(password))
+            .unwrap();
+        assert!(
+            working.processed_msg_ids.contains_key("recent-10d"),
+            "A3: +40d forward jump must NOT prune 10d-old processed_msg_id"
+        );
+        assert!(
+            !working
+                .processed_msg_ids
+                .contains_key("genuinely-expired-40d"),
+            "positive baseline: genuinely 40d-old entry (>30d relative to seal) IS pruned"
+        );
+    }
+
+    // Inbox poller pass under +40d jump MUST preserve the 1d-old outbox_entry (not expired at seal_ts).
+    let res = sync_post_channels_with_options_impl(
+        None,
+        None,
+        None,
+        false,
+        Some(password.to_string()),
+        &alice_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        res.pruned_boxes, 0,
+        "A3: +40d forward jump must NOT prune 1d-old outbox entry"
+    );
+    let post_after = super::load_post_state(&alice_state, Some(password)).unwrap();
+    assert_eq!(post_after.outbox_entries.len(), 1);
+    assert!(post_after.processed_msg_ids.contains_key("recent-10d"));
 }

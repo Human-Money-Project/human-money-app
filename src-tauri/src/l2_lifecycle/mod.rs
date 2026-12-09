@@ -31,10 +31,12 @@ pub(crate) use discovery::try_follow_relocation_notice;
 pub use discovery::{
     discover_anchor_manifest, mirror_manifest_to_own_syncs, record_revoked_servers,
 };
+#[cfg(test)]
+pub(crate) use offenders::apply_equivocation_proof_to_list;
 pub use offenders::{
-    is_server_key_revoked, load_key_successor_attestations, load_server_offender_list,
-    record_equivocation_and_refresh_cache, record_equivocation_proof, resolve_current_did,
-    save_key_successor_attestations, save_server_offender_list,
+    collect_all_equivocation_proofs, is_server_key_revoked, load_key_successor_attestations,
+    load_server_offender_list, record_equivocation_and_refresh_cache, record_equivocation_proof,
+    resolve_current_did, save_key_successor_attestations, save_server_offender_list,
 };
 pub(crate) use rotation_runner::maybe_run_background_lifecycle_tick;
 #[cfg(test)]

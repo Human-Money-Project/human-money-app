@@ -375,7 +375,8 @@ mod tests {
         assert_eq!(compact_consecutive_log_entries(""), "");
         assert_eq!(compact_consecutive_log_entries("\n"), "\n");
 
-        let single = "[2026-12-07 14:01:24][INFO][settings_service] Getting split app config from cache...";
+        let single =
+            "[2026-12-07 14:01:24][INFO][settings_service] Getting split app config from cache...";
         assert_eq!(compact_consecutive_log_entries(single), single);
 
         let single_nl = format!("{single}\n");

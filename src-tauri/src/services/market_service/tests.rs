@@ -3880,7 +3880,8 @@ fn ws3_explicit_password_forwards_to_lifecycle_key_and_rejects_wrong_pw() {
 }
 
 #[test]
-fn test_build_share_artifacts_and_resolve_card_recipient_preserve_picture_and_tombstone_clears_contact() {
+fn test_build_share_artifacts_and_resolve_card_recipient_preserve_picture_and_tombstone_clears_contact(
+) {
     use base64::engine::general_purpose::STANDARD;
     use base64::Engine;
 
@@ -3888,7 +3889,9 @@ fn test_build_share_artifacts_and_resolve_card_recipient_preserve_picture_and_to
     let pw = "TestPassword123!";
     let alice_svc = setup_test_app(&base_dir.path().join("alice"), "Alice", ALICE_PHRASE, pw);
     let bob_svc = setup_test_app(&base_dir.path().join("bob"), "Bob", BOB_PHRASE, pw);
-    let alice_did = alice_svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let alice_did = alice_svc
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
     let alice_state = create_test_state(alice_svc);
     let bob_state = create_test_state(bob_svc);
 
@@ -3951,15 +3954,18 @@ fn test_build_share_artifacts_and_resolve_card_recipient_preserve_picture_and_to
             cosigner_veto_pub: None,
         };
         bob_state
-            .save_contact_with_companions(&mut bob_guard, alice_contact, Some(pw), false, |_, _, _| {
-                Ok(())
-            })
+            .save_contact_with_companions(
+                &mut bob_guard,
+                alice_contact,
+                Some(pw),
+                false,
+                |_, _, _| Ok(()),
+            )
             .unwrap();
     }
 
     // Importing Alice's card returns her picture_url and updates the stored contact's picture_url
-    let import_res =
-        import_contact_card_impl(share_uri, Some(pw.to_string()), &bob_state).unwrap();
+    let import_res = import_contact_card_impl(share_uri, Some(pw.to_string()), &bob_state).unwrap();
     assert_eq!(import_res.did.as_deref(), Some(alice_did.as_str()));
     assert_eq!(
         import_res
@@ -4009,12 +4015,9 @@ fn test_build_share_artifacts_and_resolve_card_recipient_preserve_picture_and_to
 
     let alice_tombstone_env = {
         let mut alice_guard = alice_state.lock_service().unwrap();
-        let store = super::storage::load_own_market_profile_state(
-            &alice_state,
-            &mut alice_guard,
-            Some(pw),
-        )
-        .unwrap();
+        let store =
+            super::storage::load_own_market_profile_state(&alice_state, &mut alice_guard, Some(pw))
+                .unwrap();
         let card = store
             .last_card
             .expect("unpublishing should preserve tombstone card for propagation");

@@ -350,16 +350,12 @@ impl From<human_money_core::app_service::AppFacadeError> for FrontendError {
                     "error.validation.voucherExpired".to_string()
                 } else if matches!(
                     val_err,
-                    human_money_core::error::ValidationError::IssuanceMinimumValidityViolated {
-                        ..
-                    }
+                    human_money_core::error::ValidationError::IssuanceMinimumValidityViolated { .. }
                 ) {
                     "error.transfer.bundleDelayedValidity".to_string()
                 } else if matches!(
                     val_err,
-                    human_money_core::error::ValidationError::RedeemRequiredForExpiredIssuance {
-                        ..
-                    }
+                    human_money_core::error::ValidationError::RedeemRequiredForExpiredIssuance { .. }
                 ) {
                     "error.transfer.bundleDelayedCreatorRedeem".to_string()
                 } else {

@@ -510,9 +510,9 @@ fn collect_received_voucher_markers(
             if !tx.t_id.is_empty() {
                 tx_ids.insert((tx.t_id.clone(), is_test));
             }
-            if let Some(fk) = human_money_core::services::conflict_manager::fork_key_for_transaction(
-                tx, is_test,
-            ) {
+            if let Some(fk) =
+                human_money_core::services::conflict_manager::fork_key_for_transaction(tx, is_test)
+            {
                 fork_keys.insert(fk);
             }
         }
@@ -547,23 +547,26 @@ pub(crate) fn filter_conflicts_for_received_vouchers(
 
         if let Ok(full) = service.get_proof_of_double_spend(&summary.proof_id) {
             let proof_is_test = full.non_redeemable_test_voucher;
-            is_match = received_vouchers.iter().any(|v| {
-                v.transactions.iter().any(|tx| {
-                    human_money_core::services::conflict_manager::tx_matches_proof_fork(
-                        tx,
-                        v.non_redeemable_test_voucher,
-                        &full,
-                    )
-                })
-            }) || full.conflicting_transactions.iter().any(|ct| {
-                markers.tx_ids.contains(&(ct.t_id.clone(), proof_is_test))
-            }) || full.fingerprints.iter().any(|fp| {
-                markers
+            is_match =
+                received_vouchers.iter().any(|v| {
+                    v.transactions.iter().any(|tx| {
+                        human_money_core::services::conflict_manager::tx_matches_proof_fork(
+                            tx,
+                            v.non_redeemable_test_voucher,
+                            &full,
+                        )
+                    })
+                }) || full
+                    .conflicting_transactions
+                    .iter()
+                    .any(|ct| markers.tx_ids.contains(&(ct.t_id.clone(), proof_is_test)))
+                    || full.fingerprints.iter().any(|fp| {
+                        markers
                     .tx_ids
                     .contains(&(fp.t_id.clone(), fp.non_redeemable_test_voucher))
                     || human_money_core::services::conflict_manager::fork_key_for_fingerprint(fp)
                         .is_some_and(|fk| markers.fork_keys.contains(&fk))
-            });
+                    });
         }
 
         if is_match {
@@ -721,8 +724,10 @@ pub(crate) fn build_receive_success_payload_from_result(
     let (conflict_summaries, unrelated_open_conflicts_count) =
         filter_conflicts_for_received_vouchers(service, &opened_vouchers)?;
     let markers = collect_received_voucher_markers(&opened_vouchers);
-    let mut verifiable_conflicts: HashMap<String, Vec<crate::models::FrontendTransactionFingerprint>> =
-        HashMap::new();
+    let mut verifiable_conflicts: HashMap<
+        String,
+        Vec<crate::models::FrontendTransactionFingerprint>,
+    > = HashMap::new();
     for (fk, fps) in result.check_result.verifiable_conflicts {
         if markers.fork_keys.contains(&fk)
             || fps.iter().any(|fp| {
@@ -731,10 +736,10 @@ pub(crate) fn build_receive_success_payload_from_result(
                     .contains(&(fp.t_id.clone(), fp.non_redeemable_test_voucher))
             })
         {
-            verifiable_conflicts
-                .entry(fk.ds_tag)
-                .or_default()
-                .extend(fps.into_iter().map(crate::models::FrontendTransactionFingerprint::from));
+            verifiable_conflicts.entry(fk.ds_tag).or_default().extend(
+                fps.into_iter()
+                    .map(crate::models::FrontendTransactionFingerprint::from),
+            );
         }
     }
 
@@ -2188,11 +2193,24 @@ mod offline_and_degraded_transfer_tests {
         ct_ds_only.prev_hash = "aa".repeat(32);
         let clean_trap = clean_trap_tx.trap_data.as_ref().unwrap();
         let clean_ds_tag = clean_trap.ds_tag.clone();
-        let clean_eph = clean_trap_tx.sender_ephemeral_pub.clone().unwrap_or_default();
+        let clean_eph = clean_trap_tx
+            .sender_ephemeral_pub
+            .clone()
+            .unwrap_or_default();
         let clean_c = clean_trap.commitment_c.clone();
         let deep_cases = [
-            ("proof-deep-ct-tid", "11".repeat(32), vec![ct_tid_only], Vec::new()),
-            ("proof-deep-ct-ds", clean_ds_tag.clone(), vec![ct_ds_only], Vec::new()),
+            (
+                "proof-deep-ct-tid",
+                "11".repeat(32),
+                vec![ct_tid_only],
+                Vec::new(),
+            ),
+            (
+                "proof-deep-ct-ds",
+                clean_ds_tag.clone(),
+                vec![ct_ds_only],
+                Vec::new(),
+            ),
             (
                 "proof-deep-fp-ds",
                 clean_ds_tag.clone(),
@@ -2273,13 +2291,16 @@ mod offline_and_degraded_transfer_tests {
                         fork_point_prev_hash: "ff".repeat(32),
                         ds_tag: clean_ds_tag.clone(),
                         conflicting_transactions: Vec::new(),
-                        fingerprints: vec![human_money_core::models::conflict::TransactionFingerprint {
-                            ds_tag: clean_ds_tag,
-                            sender_ephemeral_pub: "decoy_eph".to_string(),
-                            commitment_c: "decoy_c".to_string(),
-                            non_redeemable_test_voucher: clean_voucher.non_redeemable_test_voucher,
-                            ..Default::default()
-                        }],
+                        fingerprints: vec![
+                            human_money_core::models::conflict::TransactionFingerprint {
+                                ds_tag: clean_ds_tag,
+                                sender_ephemeral_pub: "decoy_eph".to_string(),
+                                commitment_c: "decoy_c".to_string(),
+                                non_redeemable_test_voucher: clean_voucher
+                                    .non_redeemable_test_voucher,
+                                ..Default::default()
+                            },
+                        ],
                         relay_evidence: None,
                         deletable_at: "2099-01-01T00:00:00Z".to_string(),
                         reporter_id: did.to_string(),
@@ -3808,7 +3829,9 @@ mod offline_and_degraded_transfer_tests {
         .await
         .expect("reject_and_return_delayed_bundle_impl must return valid delayed bundle");
         assert_eq!(ret.outcome, "returned");
-        let ret_bundle = ret.return_bundle.expect("return bundle bytes must be returned");
+        let ret_bundle = ret
+            .return_bundle
+            .expect("return bundle bytes must be returned");
         assert!(!ret_bundle.bundle_data.is_empty());
 
         // Corrupted / unopenable bundle discards cleanly without panic or return bundle.
@@ -3928,7 +3951,13 @@ mod offline_and_degraded_transfer_tests {
         )
         .await
         .unwrap();
-        (sender_state, recipient_state, sent.bundle_data, std_map, t_send)
+        (
+            sender_state,
+            recipient_state,
+            sent.bundle_data,
+            std_map,
+            t_send,
+        )
     }
 
     #[tokio::test]
@@ -3957,8 +3986,18 @@ mod offline_and_degraded_transfer_tests {
         let std_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
         let std_map = HashMap::from([(std_def.immutable.identity.uuid.clone(), std_toml.clone())]);
 
-        let alice_did = alice_state.service.lock().unwrap().with_wallet(|w| w.get_user_id().to_string()).unwrap();
-        let bob_did = bob_state.service.lock().unwrap().with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let alice_did = alice_state
+            .service
+            .lock()
+            .unwrap()
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let bob_did = bob_state
+            .service
+            .lock()
+            .unwrap()
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
         let v = alice_state
             .service
             .lock()
@@ -3987,7 +4026,10 @@ mod offline_and_degraded_transfer_tests {
         let alice_sent = create_transfer_bundle_impl(
             None,
             bob_did,
-            vec![FrontendSourceTransfer { local_instance_id: lid, amount_to_send: "50.00".into() }],
+            vec![FrontendSourceTransfer {
+                local_instance_id: lid,
+                amount_to_send: "50.00".into(),
+            }],
             None,
             None,
             std_map.clone(),
@@ -4011,15 +4053,22 @@ mod offline_and_degraded_transfer_tests {
         )
         .await
         .unwrap();
-        let bob_lid = bob_recv.involved_vouchers_details[0].local_instance_id.clone();
+        let bob_lid = bob_recv.involved_vouchers_details[0]
+            .local_instance_id
+            .clone();
 
-        let valid_until_dt = chrono::DateTime::parse_from_rfc3339(&v.valid_until).unwrap().with_timezone(&Utc);
+        let valid_until_dt = chrono::DateTime::parse_from_rfc3339(&v.valid_until)
+            .unwrap()
+            .with_timezone(&Utc);
         let t_send = valid_until_dt - chrono::Duration::days(31) - chrono::Duration::hours(1);
         human_money_core::services::utils::set_mock_time(Some(t_send.to_rfc3339()));
         let return_to_alice = create_transfer_bundle_impl(
             None,
             alice_did,
-            vec![FrontendSourceTransfer { local_instance_id: bob_lid, amount_to_send: "50.00".into() }],
+            vec![FrontendSourceTransfer {
+                local_instance_id: bob_lid,
+                amount_to_send: "50.00".into(),
+            }],
             None,
             None,
             std_map.clone(),
@@ -4032,7 +4081,9 @@ mod offline_and_degraded_transfer_tests {
         .await
         .unwrap();
 
-        human_money_core::services::utils::set_mock_time(Some((t_send + chrono::Duration::hours(120)).to_rfc3339()));
+        human_money_core::services::utils::set_mock_time(Some(
+            (t_send + chrono::Duration::hours(120)).to_rfc3339(),
+        ));
         let creator_err = receive_bundle_impl(
             None,
             return_to_alice.bundle_data.clone(),
@@ -4045,7 +4096,10 @@ mod offline_and_degraded_transfer_tests {
         )
         .await
         .expect_err("delayed creator return must report bundleDelayedCreatorRedeem");
-        assert_eq!(creator_err.code, "error.transfer.bundleDelayedCreatorRedeem");
+        assert_eq!(
+            creator_err.code,
+            "error.transfer.bundleDelayedCreatorRedeem"
+        );
 
         let active_before = alice_state
             .service
@@ -4085,23 +4139,30 @@ mod offline_and_degraded_transfer_tests {
         let _reset = ResetMockTimeGuard;
         let dir_guard = TempDirGuard(temp_test_dir("reject_delayed_recon"));
         let password = "TestPassword123!";
-        let (_alice_state, bob_state, bundle_data, std_map, t_send) = create_delayed_transfer_for_test(
-            &dir_guard.0,
-            "alice",
-            ALICE_PHRASE,
-            "bob",
-            BOB_PHRASE,
-            password,
-        )
-        .await;
+        let (_alice_state, bob_state, bundle_data, std_map, t_send) =
+            create_delayed_transfer_for_test(
+                &dir_guard.0,
+                "alice",
+                ALICE_PHRASE,
+                "bob",
+                BOB_PHRASE,
+                password,
+            )
+            .await;
 
         {
             let mut svc = bob_state.service.lock().unwrap();
-            let mut lc = bob_state.get_or_load_internal_lifecycle(&mut svc, Some(password)).unwrap();
+            let mut lc = bob_state
+                .get_or_load_internal_lifecycle(&mut svc, Some(password))
+                .unwrap();
             lc.pending_restore_l2_reconciliation = true;
-            bob_state.save_internal_lifecycle(&mut svc, lc, Some(password)).unwrap();
+            bob_state
+                .save_internal_lifecycle(&mut svc, lc, Some(password))
+                .unwrap();
         }
-        human_money_core::services::utils::set_mock_time(Some((t_send + chrono::Duration::hours(120)).to_rfc3339()));
+        human_money_core::services::utils::set_mock_time(Some(
+            (t_send + chrono::Duration::hours(120)).to_rfc3339(),
+        ));
 
         let err = reject_and_return_delayed_bundle_impl(
             None,
@@ -4177,9 +4238,12 @@ mod offline_and_degraded_transfer_tests {
 
         let alice_clone_dir = dir_guard.0.join("alice_clone");
         copy_dir_recursive(&dir_guard.0.join("alice"), &alice_clone_dir);
-        let mut clone_svc = human_money_core::app_service::AppService::new(&alice_clone_dir).unwrap();
+        let mut clone_svc =
+            human_money_core::app_service::AppService::new(&alice_clone_dir).unwrap();
         let clone_folder = clone_svc.list_profiles().unwrap()[0].folder_name.clone();
-        clone_svc.login(&clone_folder, password, false, "device-drops-test".into()).unwrap();
+        clone_svc
+            .login(&clone_folder, password, false, "device-drops-test".into())
+            .unwrap();
         let alice_clone_state = create_test_state(clone_svc);
 
         // First spend on cloned sealed device locks the L2 slot at the server.
@@ -4254,7 +4318,10 @@ mod offline_and_degraded_transfer_tests {
                     .len()
             })
             .unwrap();
-        assert_eq!(bob_active, 0, "quarantined conflict must never import Active voucher");
+        assert_eq!(
+            bob_active, 0,
+            "quarantined conflict must never import Active voucher"
+        );
         srv.abort();
     }
 }

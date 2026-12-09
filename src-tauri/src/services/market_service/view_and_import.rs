@@ -663,8 +663,10 @@ pub fn import_contact_card_impl(
                     let mut address_book =
                         load_store_or_default(&mut service, STORE_ADDRESS_BOOK, pw)
                             .map_err(FrontendError::from)?;
-                    if crate::state::clear_contact_picture_on_card_tombstone(&mut address_book, &did)
-                    {
+                    if crate::state::clear_contact_picture_on_card_tombstone(
+                        &mut address_book,
+                        &did,
+                    ) {
                         updated_address_book = Some(address_book);
                     }
                 }

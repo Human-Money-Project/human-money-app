@@ -1449,11 +1449,21 @@ fn test_tiered_committee_sizing_and_guarantor_priority_sorting() {
     assert_eq!(active[4].0, 5);
 
     // Law 3 app-level sorting rule: guarantors precede witness/notary co-signers stably
-    let mut cosigners = vec![("witness", 1), ("guarantor", 2), ("notary", 3), ("guarantor", 4)];
+    let mut cosigners = vec![
+        ("witness", 1),
+        ("guarantor", 2),
+        ("notary", 3),
+        ("guarantor", 4),
+    ];
     sort_cosigner_entries_guarantor_first(&mut cosigners, |(role, _)| *role == "guarantor");
     assert_eq!(
         cosigners,
-        vec![("guarantor", 2), ("guarantor", 4), ("witness", 1), ("notary", 3)]
+        vec![
+            ("guarantor", 2),
+            ("guarantor", 4),
+            ("witness", 1),
+            ("notary", 3)
+        ]
     );
 }
 

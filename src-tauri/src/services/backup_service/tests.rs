@@ -5740,11 +5740,23 @@ fn issue5_restore_replaces_same_identity_sibling_with_corrupt_seal_and_journal()
     .unwrap();
     service.logout();
 
-    // Corrupt both wallet_seal.json and journal/storage files inside the old sibling folder
-    // while keeping integrity.json intact (simulates #5 local corruption before restore).
+    // Corrupt real FileStorage seal.enc and vouchers.enc inside the old sibling folder
+    // while keeping storage_integrity.json intact (simulates #5 local corruption before restore).
     let old_dir = wallet_dir.join(&old_folder);
-    fs::write(old_dir.join("wallet_seal.json"), b"{corrupt-seal-json").unwrap();
-    fs::write(old_dir.join("wallet.enc"), b"{corrupt-wallet-enc").unwrap();
+    assert!(
+        old_dir.join("seal.enc").exists(),
+        "setup must create real seal.enc before corruption"
+    );
+    assert!(
+        old_dir.join("vouchers.enc").exists(),
+        "setup must create real vouchers.enc before corruption"
+    );
+    assert!(
+        old_dir.join("storage_integrity.json").exists(),
+        "setup must create real storage_integrity.json before corruption"
+    );
+    fs::write(old_dir.join("seal.enc"), b"{corrupt-seal-enc").unwrap();
+    fs::write(old_dir.join("vouchers.enc"), b"{corrupt-vouchers-enc").unwrap();
 
     let mut restore_service = AppService::new(&wallet_dir).unwrap();
     let creds = BackupRestoreCredentials::Mnemonic {
@@ -5770,14 +5782,17 @@ fn issue5_restore_replaces_same_identity_sibling_with_corrupt_seal_and_journal()
     )
     .expect("restore replacement must succeed via integrity record even if sibling seal/wallet is corrupt");
     assert_eq!(final_name, "Alice Primary");
-    assert!(!old_dir.exists(), "corrupt replaced sibling folder must be removed");
+    assert!(
+        !old_dir.exists(),
+        "corrupt replaced sibling folder must be removed"
+    );
     assert!(wallet_dir.join(&outcome.folder_name).exists());
 
-    // Fail-closed baseline: without valid seal AND without valid integrity.json, refuse replacement.
+    // Fail-closed baseline: without valid seal AND without valid storage_integrity.json, refuse replacement.
     let rogue_dir = wallet_dir.join("rogue_corrupt");
     fs::create_dir_all(&rogue_dir).unwrap();
-    fs::write(rogue_dir.join("wallet_seal.json"), b"{corrupt").unwrap();
-    fs::write(rogue_dir.join("integrity.json"), b"{corrupt").unwrap();
+    fs::write(rogue_dir.join("seal.enc"), b"{corrupt").unwrap();
+    fs::write(rogue_dir.join("storage_integrity.json"), b"{corrupt").unwrap();
     let err = super::restore::replace_local_profile_with_restored(
         &wallet_dir,
         "rogue_corrupt",

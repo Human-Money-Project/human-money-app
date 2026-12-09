@@ -66,6 +66,43 @@ pub fn is_server_key_revoked(
         || admin_pub.is_some_and(|a| offenders.is_admin_pub_revoked(a))
 }
 
+/// Collects one cryptographic `EquivocationProof` for every distinct equivocating server in
+/// `receipts`, avoiding the single-server short-circuit of `detect_equivocation`.
+pub fn collect_all_equivocation_proofs(
+    receipts: &[human_money_core::humoco_proto::types::LockReceipt],
+) -> Vec<EquivocationProof> {
+    human_money_core::services::l2_gateway::detect_all_equivocations(receipts)
+        .into_iter()
+        .filter_map(|pk| {
+            let per_server: Vec<_> = receipts
+                .iter()
+                .filter(|r| r.lock_pub == pk)
+                .cloned()
+                .collect();
+            human_money_core::services::l2_gateway::detect_equivocation(&per_server)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) fn apply_equivocation_proof_to_list(
+    list: &mut ServerOffenderList,
+    proof: &EquivocationProof,
+    now_secs: u64,
+) {
+    let wot_proof = WotEquivocationProof {
+        receipt_a: to_wot_receipt(&proof.receipt_a),
+        receipt_b: to_wot_receipt(&proof.receipt_b),
+    };
+    let record = ServerOffenderRecord {
+        proof: wot_proof,
+        delegation: None,
+        recorded_at: now_secs.max(1),
+    };
+    list.insert_verified(record, now_secs.max(1))
+        .expect("valid EquivocationProof must insert into ServerOffenderList");
+}
+
 fn record_equivocation_proof_inner(
     service: &mut human_money_core::app_service::AppService,
     delegation_opt: Option<WotLockDelegation>,

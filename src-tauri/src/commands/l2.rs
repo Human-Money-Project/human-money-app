@@ -502,7 +502,6 @@ pub async fn create_guarantor_claim_bundle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
     use crate::settings::{InternalLifecycleState, SecurityPolicy};
     use crate::test_support::{
         create_test_state, setup_test_app, temp_test_dir, ALICE_PHRASE, BOB_PHRASE, CHARLIE_PHRASE,
@@ -512,6 +511,7 @@ mod tests {
     use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
     use human_money_core::wallet::Wallet;
     use human_money_core::{test_utils, SecondaryScope};
+    use std::collections::HashMap;
 
     struct TempDirGuard(std::path::PathBuf);
 
@@ -1301,8 +1301,9 @@ mod tests {
         assert_eq!(blocked.code, "error.validation.splitChangePendingL2");
 
         // Abandon dead-quorum intent cleanly via command impl, then confirm change spends offline.
-        let outcome = abandon_dead_quorum_l2_intent_impl(&parent_local_id, Some(pw), &f.alice_state)
-            .expect("abandon_dead_quorum_l2_intent_impl must succeed in Full access mode");
+        let outcome =
+            abandon_dead_quorum_l2_intent_impl(&parent_local_id, Some(pw), &f.alice_state)
+                .expect("abandon_dead_quorum_l2_intent_impl must succeed in Full access mode");
         assert_eq!(outcome, "abandoned_by_user");
 
         let unblocked = create_guarantor_claim_bundle_impl(

@@ -446,18 +446,17 @@ pub(crate) fn merge_post_state_with_service(
                     .max(latest_entry.deposited_server_count);
             }
         }
-        let skip_prune = service.is_clock_drift_detected();
-        let now_secs = chrono::Utc::now().timestamp().max(0) as u64;
-        if !skip_prune {
-            prune_expired_processed_msg_ids(&mut working.processed_msg_ids, now_secs);
+        let cleanup_now_secs = service.conservative_cleanup_now_secs();
+        if let Some(cleanup_now) = cleanup_now_secs {
+            prune_expired_processed_msg_ids(&mut working.processed_msg_ids, cleanup_now);
         }
         merge_btree_map_3way(
             &baseline.processed_msg_ids,
             &mut working.processed_msg_ids,
             &latest.processed_msg_ids,
         );
-        if !skip_prune {
-            prune_expired_processed_msg_ids(&mut working.processed_msg_ids, now_secs);
+        if let Some(cleanup_now) = cleanup_now_secs {
+            prune_expired_processed_msg_ids(&mut working.processed_msg_ids, cleanup_now);
         }
         merge_vec_by_id(
             &baseline.pending_sign_requests,

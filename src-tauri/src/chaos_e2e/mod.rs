@@ -1152,7 +1152,10 @@ impl ChaosUniverse {
         res
     }
 
-    fn is_expected_attacker_known_offender_block(&self, err: &crate::models::FrontendError) -> bool {
+    fn is_expected_attacker_known_offender_block(
+        &self,
+        err: &crate::models::FrontendError,
+    ) -> bool {
         if !err.message.contains("is a known offender") {
             return false;
         }

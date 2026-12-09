@@ -907,8 +907,7 @@ pub(crate) async fn probe_contact_syncs_with_session(
             }
             let own_norm = canonical_own_sync_probe_key(&own.write_url);
             if !own_norm.is_empty()
-                && (force
-                    || !state.is_origin_cooling_down(&target_url, std::time::Instant::now()))
+                && (force || !state.is_origin_cooling_down(&target_url, std::time::Instant::now()))
             {
                 let pinned_drop_pub = canonical_drop_pub_hex(&own.drop_pub).ok();
                 let own_unreachable = match sync_client::fetch_sync_info(&client, &target_url).await
@@ -4195,7 +4194,10 @@ mod tests {
         probe_contact_syncs_with_session(&auth.token, false, auth.pw(), &state)
             .await
             .unwrap();
-        assert_eq!(hit_count.load(std::sync::atomic::Ordering::SeqCst), hits_after_429);
+        assert_eq!(
+            hit_count.load(std::sync::atomic::Ordering::SeqCst),
+            hits_after_429
+        );
 
         // 3. After rate limit clears and force probe runs, server responds 200 and remains active (positive baseline)
         return_429.store(false, std::sync::atomic::Ordering::SeqCst);
