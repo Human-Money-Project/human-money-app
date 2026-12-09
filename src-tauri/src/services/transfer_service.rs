@@ -1269,10 +1269,10 @@ pub async fn reject_and_return_delayed_bundle_impl(
     let (session, resolved_pw) = authorize_tolerance_force_accept(state, password.as_deref())?;
     let pw = resolved_pw.as_deref().map(String::as_str);
 
-    let (container_bytes, is_from_post) = if let Some(bytes) = bundle_data {
-        (bytes, false)
+    let (container_bytes, is_from_post, post_has_l2_conflict) = if let Some(bytes) = bundle_data {
+        (bytes, false, false)
     } else if let Some(ref msg_id) = pending_msg_id {
-        let bytes = state.with_session_required(
+        let (bytes, has_conflict) = state.with_session_required(
             &session,
             "Active wallet session changed before loading delayed bundle",
             |service| {
@@ -1286,17 +1286,19 @@ pub async fn reject_and_return_delayed_bundle_impl(
                         FrontendError::from("Pending tolerance payment not found".to_string())
                     })?;
                 use base64::Engine as _;
-                base64::engine::general_purpose::STANDARD
+                let decoded = base64::engine::general_purpose::STANDARD
                     .decode(&item.container_b64)
                     .map_err(|e| {
                         FrontendError::from(format!(
                             "Corrupt stored pending tolerance payment bytes: {}",
                             e
                         ))
-                    })
+                    })?;
+                let has_conflict = item.l2_evidence.as_ref().is_some_and(|e| e.is_conflict);
+                Ok((decoded, has_conflict))
             },
         )?;
-        (bytes, true)
+        (bytes, true, has_conflict)
     } else {
         return Err(FrontendError::from(
             "Missing bundleData or pendingMsgId".to_string(),
@@ -1330,7 +1332,7 @@ pub async fn reject_and_return_delayed_bundle_impl(
                 .vouchers
                 .iter()
                 .any(|v| v.is_expired(Some(&now_rfc3339)));
-            if is_offender || any_expired || opened.vouchers.is_empty() {
+            if post_has_l2_conflict || is_offender || any_expired || opened.vouchers.is_empty() {
                 return Ok(None);
             }
             let lifecycle = state
@@ -1370,6 +1372,16 @@ pub async fn reject_and_return_delayed_bundle_impl(
         });
     };
 
+    let payload_is_quarantined = |p: &ReceiveSuccessPayload| -> bool {
+        p.checkout_verdict
+            .as_ref()
+            .is_some_and(|v| v.outcome.starts_with("Quarantined"))
+            || !p.verifiable_conflicts.is_empty()
+            || p.conflict_summaries
+                .iter()
+                .any(|c| c.conflict_role == "victim" && !c.local_override)
+    };
+
     let pw_owned = resolved_pw.as_deref().map(String::from);
     let recv_payload = if let Some(msg_id) = pending_msg_id {
         crate::services::post_service::confirm_pending_post_payment_impl(
@@ -1391,6 +1403,12 @@ pub async fn reject_and_return_delayed_bundle_impl(
             state,
         )
         .await?;
+        if payload_is_quarantined(&verified) {
+            return Ok(RejectDelayedBundleResult {
+                outcome: "discarded".to_string(),
+                return_bundle: None,
+            });
+        }
         // OnlineVerify commits only online-confirmed L2 checkouts; offline (`N = 0`)
         // or unreachable L2 vouchers return `newly_committed == Some(false)` without being
         // replays, so commit explicitly via ForceTrustOffline (which still probes L2 slots).
@@ -1410,6 +1428,13 @@ pub async fn reject_and_return_delayed_bundle_impl(
             verified
         }
     };
+
+    if payload_is_quarantined(&recv_payload) {
+        return Ok(RejectDelayedBundleResult {
+            outcome: "discarded".to_string(),
+            return_bundle: None,
+        });
+    }
 
     let sources: Vec<FrontendSourceTransfer> = recv_payload
         .involved_vouchers_details
@@ -1546,6 +1571,121 @@ mod offline_and_degraded_transfer_tests {
             .find(|v| v.status == VoucherStatus::Active)
             .unwrap()
             .local_instance_id
+    }
+
+    fn spawn_mock_l2_conflict_server(
+        listener: tokio::net::TcpListener,
+        sk: SigningKey,
+        retain_q: u16,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut seen: HashMap<[u8; 32], human_money_core::humoco_proto::causal::LockEntry> =
+                HashMap::new();
+            let mut seq = 0u64;
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 65_536];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                if !raw.starts_with("POST ") {
+                    let body = r#"{"status":"not_found"}"#;
+                    let http = format!(
+                        "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    if stream.write_all(http.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                let body_str = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+                let req: human_money_core::models::layer2_api::SyncLockBatchRequest =
+                    serde_json::from_str(body_str).unwrap();
+                let mut receipts = Vec::new();
+                let mut conflict_obj = None;
+                for (idx, h) in req.entries.iter().enumerate() {
+                    let wire = decode_hex_fixed::<
+                        { human_money_core::humoco_proto::causal::LOCK_ENTRY_WIRE_LEN },
+                    >(h)
+                    .unwrap();
+                    let entry =
+                        human_money_core::humoco_proto::causal::LockEntry::from_wire_bytes(&wire)
+                            .unwrap();
+                    if let Some(prev) = seen.get(&entry.slot) {
+                        if prev.child_lock != entry.child_lock {
+                            let mut cr = LockReceipt {
+                                kind: LockReceiptKind::ConflictSeen,
+                                lock_pub: sk.verifying_key().to_bytes(),
+                                bucket: req.bucket,
+                                slot: entry.slot,
+                                child_lock: prev.child_lock,
+                                entry_hash: prev.entry_hash().unwrap(),
+                                retain_until_quarter: retain_q,
+                                manifest_revision: 1,
+                                write_seq: seq,
+                                bucket_head: [0x22; 32],
+                                recipient_nonce: req.recipient_nonce,
+                                sig: [0u8; 64],
+                            };
+                            cr.sig = sk.sign(&cr.digest()).to_bytes();
+                            receipts.push(cr.clone());
+                            conflict_obj = Some(serde_json::json!({
+                                "entry_index": idx,
+                                "slot": hex::encode(entry.slot),
+                                "receipt": cr,
+                                "competing_entry": hex::encode(prev.to_wire_bytes().unwrap()),
+                            }));
+                            break;
+                        }
+                    }
+                    seen.entry(entry.slot).or_insert_with(|| entry.clone());
+                    seq += 1;
+                    let mut r = LockReceipt {
+                        kind: LockReceiptKind::FirstWrite,
+                        lock_pub: sk.verifying_key().to_bytes(),
+                        bucket: req.bucket,
+                        slot: entry.slot,
+                        child_lock: entry.child_lock,
+                        entry_hash: entry.entry_hash().unwrap(),
+                        retain_until_quarter: retain_q,
+                        manifest_revision: 1,
+                        write_seq: seq,
+                        bucket_head: [0x22; 32],
+                        recipient_nonce: req.recipient_nonce,
+                        sig: [0u8; 64],
+                    };
+                    r.sig = sk.sign(&r.digest()).to_bytes();
+                    receipts.push(r);
+                }
+                let status_str = if conflict_obj.is_some() {
+                    "conflict"
+                } else {
+                    "ok"
+                };
+                let resp = serde_json::json!({
+                    "status": status_str,
+                    "bucket": hex::encode(req.bucket),
+                    "retain_until_quarter": retain_q,
+                    "receipts": receipts,
+                    "conflict": conflict_obj,
+                })
+                .to_string();
+                let http = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    resp.len(),
+                    resp
+                );
+                if stream.write_all(http.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        })
     }
 
     fn spawn_mock_l2_confirm_server(
@@ -3982,5 +4122,139 @@ mod offline_and_degraded_transfer_tests {
             .with_wallet_and_identity(|w, id| w.list_vouchers(id, None, None, None).len())
             .unwrap();
         assert_eq!(imported, 0, "failed precheck must import zero vouchers");
+    }
+
+    #[tokio::test]
+    async fn reject_and_return_delayed_bundle_discards_l2_quarantined_conflict_without_fallback() {
+        let _reset = ResetMockTimeGuard;
+        let t0 = chrono::DateTime::parse_from_rfc3339("2026-06-01T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        human_money_core::services::utils::set_mock_time(Some(t0.to_rfc3339()));
+
+        let dir_guard = TempDirGuard(temp_test_dir("reject_delayed_l2_conflict"));
+        let password = "TestPassword123!";
+        let alice_state = create_test_state(setup_test_app(
+            &dir_guard.0.join("alice"),
+            "Alice",
+            ALICE_PHRASE,
+            password,
+        ));
+        let bob_state = create_test_state(setup_test_app(
+            &dir_guard.0.join("bob"),
+            "Bob",
+            BOB_PHRASE,
+            password,
+        ));
+        let charlie_did = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK".to_string();
+        let bob_did = wallet_did(&bob_state);
+        let (std_map, _) = std_map();
+        let retain_q = encode_quarter(2035, 4).unwrap();
+        let sk1 = SigningKey::from_bytes(&[93u8; 32]);
+        let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let p1 = l1.local_addr().unwrap().port();
+
+        let anchor_id = register_single_server_anchor_and_voucher(
+            &alice_state,
+            p1,
+            &sk1,
+            &[97u8; 32],
+            "50",
+            password,
+        );
+        assert_ne!(anchor_id, [0u8; 32]);
+        trust_l2_server_on_wallet(&bob_state, p1, &sk1, retain_q, password);
+
+        let srv = spawn_mock_l2_conflict_server(l1, sk1, retain_q);
+
+        let v1_id = active_voucher_id(&alice_state);
+        let valid_until_str = alice_state
+            .service
+            .lock()
+            .unwrap()
+            .with_wallet(|w| w.voucher_store.vouchers[&v1_id].voucher.valid_until.clone())
+            .unwrap();
+
+        let alice_clone_dir = dir_guard.0.join("alice_clone");
+        copy_dir_recursive(&dir_guard.0.join("alice"), &alice_clone_dir);
+        let mut clone_svc = human_money_core::app_service::AppService::new(&alice_clone_dir).unwrap();
+        let clone_folder = clone_svc.list_profiles().unwrap()[0].folder_name.clone();
+        clone_svc.login(&clone_folder, password, false, "device-drops-test".into()).unwrap();
+        let alice_clone_state = create_test_state(clone_svc);
+
+        // First spend on cloned sealed device locks the L2 slot at the server.
+        let valid_until_dt = chrono::DateTime::parse_from_rfc3339(&valid_until_str)
+            .unwrap()
+            .with_timezone(&Utc);
+        let t_send = valid_until_dt - chrono::Duration::days(31) - chrono::Duration::hours(1);
+        human_money_core::services::utils::set_mock_time(Some(t_send.to_rfc3339()));
+
+        let first_tx = create_transfer_bundle_impl(
+            None,
+            charlie_did,
+            vec![FrontendSourceTransfer {
+                local_instance_id: v1_id.clone(),
+                amount_to_send: "20.00".into(),
+            }],
+            None,
+            None,
+            std_map.clone(),
+            Some(false),
+            Some(false),
+            Some(false),
+            Some(password.to_string()),
+            &alice_clone_state,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first_tx.l2_dispatch[0].status, "confirmed");
+
+        // Second conflicting delayed spend from the original Alice wallet to Bob.
+        let conflict_tx = create_transfer_bundle_impl(
+            None,
+            bob_did,
+            vec![FrontendSourceTransfer {
+                local_instance_id: v1_id,
+                amount_to_send: "30.00".into(),
+            }],
+            None,
+            None,
+            std_map.clone(),
+            Some(false),
+            Some(false),
+            Some(false),
+            Some(password.to_string()),
+            &alice_state,
+        )
+        .await
+        .unwrap();
+
+        human_money_core::services::utils::set_mock_time(Some(
+            (t_send + chrono::Duration::hours(120)).to_rfc3339(),
+        ));
+        let res = reject_and_return_delayed_bundle_impl(
+            None,
+            Some(conflict_tx.bundle_data),
+            None,
+            std_map,
+            Some(false),
+            Some(password.to_string()),
+            &bob_state,
+        )
+        .await
+        .expect("L2-quarantined delayed bundle must discard cleanly without ForceTrustOffline fallback error");
+        assert_eq!(res.outcome, "discarded");
+        assert!(res.return_bundle.is_none());
+        let bob_active = bob_state
+            .service
+            .lock()
+            .unwrap()
+            .with_wallet_and_identity(|w, id| {
+                w.list_vouchers(id, None, Some(&[VoucherStatus::Active]), None)
+                    .len()
+            })
+            .unwrap();
+        assert_eq!(bob_active, 0, "quarantined conflict must never import Active voucher");
+        srv.abort();
     }
 }
