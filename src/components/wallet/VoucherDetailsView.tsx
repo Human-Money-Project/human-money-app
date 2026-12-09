@@ -434,6 +434,7 @@ export function VoucherDetailsView() {
                             displayCurrency={details.displayCurrency}
                             onRemoveSignature={state.setShowRemoveSignatureModal}
                             voucherStatus={details.status}
+                            isOwnVoucher={isOwnVoucher}
                         />
                     </div>
 

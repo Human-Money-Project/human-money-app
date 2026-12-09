@@ -441,8 +441,21 @@ pub(super) async fn dispatch_checkout_with_upgrade_and_equivocation(
         });
     }
 
-    if let Some(equiv_proof) = l2_gateway::detect_equivocation(&all_receipts_for_equiv) {
-        all_equiv_proofs.push(equiv_proof);
+    let mut offending_locks = l2_gateway::detect_all_equivocations(&all_receipts_for_equiv);
+    for lock_pub in &offending_locks {
+        let per_server: Vec<_> = all_receipts_for_equiv
+            .iter()
+            .filter(|r| &r.lock_pub == lock_pub)
+            .cloned()
+            .collect();
+        if let Some(equiv_proof) = l2_gateway::detect_equivocation(&per_server) {
+            if !all_equiv_proofs
+                .iter()
+                .any(|p| p.receipt_a.lock_pub == equiv_proof.receipt_a.lock_pub)
+            {
+                all_equiv_proofs.push(equiv_proof);
+            }
+        }
     }
     let updated_offenders = if !all_equiv_proofs.is_empty() {
         state
@@ -468,10 +481,7 @@ pub(super) async fn dispatch_checkout_with_upgrade_and_equivocation(
     } else {
         Default::default()
     };
-    let offending_locks: HashSet<LockPubKey> = all_equiv_proofs
-        .iter()
-        .map(|p| p.receipt_a.lock_pub)
-        .collect();
+    offending_locks.extend(all_equiv_proofs.iter().map(|p| p.receipt_a.lock_pub));
 
     let mut all_receipts = Vec::new();
     for res in &mut results {

@@ -1935,7 +1935,14 @@ pub async fn sync_post_channels_with_options_impl(
     if !state.is_generation_current(session.generation) {
         return Ok(FrontendPostSyncResult::default());
     }
-    super::prune_expired_processed_msg_ids(&mut post_state.processed_msg_ids, now_secs);
+    let clock_drift_detected = state
+        .with_session(&session, |service| Ok(service.is_clock_drift_detected()))
+        .ok()
+        .flatten()
+        .unwrap_or(true);
+    if !clock_drift_detected {
+        super::prune_expired_processed_msg_ids(&mut post_state.processed_msg_ids, now_secs);
+    }
     if post_state != baseline_post_state {
         merge_and_save_post_state(state, &session, &baseline_post_state, &mut post_state, pw)?;
         baseline_post_state = post_state.clone();

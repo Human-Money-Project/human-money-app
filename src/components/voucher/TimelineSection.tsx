@@ -15,6 +15,7 @@ interface TimelineSectionProps {
   displayCurrency: string;
   onRemoveSignature: (id: string) => void;
   voucherStatus: VoucherStatus;
+  isOwnVoucher?: boolean;
 }
 
 export function TimelineSection({
@@ -22,7 +23,8 @@ export function TimelineSection({
   transactions,
   displayCurrency,
   onRemoveSignature,
-  voucherStatus
+  voucherStatus,
+  isOwnVoucher = false,
 }: TimelineSectionProps) {
   const { t } = useTranslation();
   const formatDateTime = (iso?: string) => iso ? new Date(iso).toLocaleString() : t('common.na');
@@ -31,6 +33,11 @@ export function TimelineSection({
       ? voucherStatus
       : Object.keys(voucherStatus || {})[0] || ''
   ).toLowerCase();
+  const isUnspentCreatorDraft =
+    Boolean(isOwnVoucher) &&
+    normalizedStatus === 'active' &&
+    transactions.length === 1 &&
+    transactions[0]?.tType === 'init';
 
   return (
     <div className="space-y-6">
@@ -136,7 +143,7 @@ export function TimelineSection({
                   </div>
                   <div className="flex items-center gap-3 shrink-0">
                     <span className="text-[10px] font-bold text-theme-light opacity-60">{formatDateTime(sig.signatureTime)}</span>
-                    {normalizedStatus === "incomplete" && !isCreator && (
+                    {(normalizedStatus === "incomplete" || isUnspentCreatorDraft) && !isCreator && (
                       <button 
                         type="button"
                         className="p-1.5 rounded-lg opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-rose-50 text-rose-500 transition-all"

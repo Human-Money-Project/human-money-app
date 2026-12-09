@@ -3680,7 +3680,7 @@ async fn test_cosigner_veto_watcher_signs_with_archived_veto_key_after_rotation(
     let captured_ref = Arc::clone(&captured_veto_sigs);
     let expected_prop_hash = prop_hash;
     let veto_manifest = manifest.clone();
-    let veto_init = malicious_prop.initiator;
+    let veto_proposal = malicious_prop.clone();
     let stop_srv = Arc::new(AtomicBool::new(false));
     let stop_srv_loop = Arc::clone(&stop_srv);
 
@@ -3735,7 +3735,7 @@ async fn test_cosigner_veto_watcher_signs_with_archived_veto_key_after_rotation(
                     assert_eq!(veto.proposal_hash, expected_prop_hash);
                     assert_eq!(veto.vetoer_pub, v1_pub);
                     assert!(
-                        veto.verify(&veto_manifest, &veto_init).is_ok(),
+                        veto.verify(&veto_manifest, &veto_proposal).is_ok(),
                         "dispatched cosigner MigrationVeto signature must verify"
                     );
                     captured_ref.lock().unwrap().push(veto.sig);
@@ -5304,4 +5304,151 @@ async fn sign_commit_tie_skips_unreproducible_byzantine_hash_and_converges_on_ho
         "convergence loop must skip unreproducible Byzantine tie [0x00; 32] and finalize rev 2 on h_honest"
     );
     assert!(anchor_dto.active_rotation_phase.is_none());
+}
+
+#[tokio::test]
+async fn issue3_cosigner_who_signed_proposal_does_not_self_veto_and_self_veto_fails_verify() {
+    let dir = TempDirGuard::new("issue3_cosigner_self_consent");
+    let pw = "pw-issue3";
+    let (mut svc, _) = test_utils::setup_service_with_profile(&dir.0, &ACTORS.bob, "Bob", pw);
+    svc.unlock_session(pw, 600).unwrap();
+
+    let mut lc = load_lifecycle_state(&mut svc, Some(pw)).unwrap();
+    let now_secs = 1_760_000_000u64;
+    let (c0_sk, c0_pub) = svc
+        .with_authorized_identity(human_money_core::AccessMode::Full, Some(pw), |_, id| {
+            let (sk, _, _) = ensure_active_cosigner_veto_keypair(&mut lc, id).unwrap();
+            let pub_bytes = sk.verifying_key().to_bytes();
+            Ok::<_, FrontendError>((sk, pub_bytes))
+        })
+        .unwrap()
+        .unwrap();
+    save_lifecycle_state(&mut svc, &lc, Some(pw)).unwrap();
+
+    let s1_sk = SigningKey::from_bytes(&[231u8; 32]);
+    let s2_sk = SigningKey::from_bytes(&[232u8; 32]);
+    let s3_sk = SigningKey::from_bytes(&[233u8; 32]);
+    let creator_sk = SigningKey::from_bytes(&[234u8; 32]);
+    let c1_sk = SigningKey::from_bytes(&[235u8; 32]);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://127.0.0.1:{}", addr.port());
+
+    let mut manifest = make_test_manifest(
+        &s1_sk,
+        &s2_sk,
+        &base_url,
+        &base_url,
+        creator_sk.verifying_key().to_bytes(),
+        vec![c0_pub, c1_sk.verifying_key().to_bytes()],
+    );
+    manifest.servers[1].nominated_by = NominatedBy::Cosigner(0);
+    let s3 = make_server_entry(&s3_sk, &base_url, NominatedBy::Cosigner(1));
+    manifest.servers.push(s3);
+    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    svc.update_l2_anchor_manifest(manifest.clone(), Some(pw))
+        .unwrap();
+
+    // Proposal removes dead Cosigner 1's seat (shrinking cosigner seats from 2 to 1),
+    // AND Cosigner 0 (Bob) explicitly co-signed it!
+    let mut signed_prop = humoco_proto::MigrationProposal {
+        anchor_id,
+        from_rev: 1,
+        to_rev: 2,
+        new_threshold: 2,
+        new_servers: vec![manifest.servers[0].clone(), manifest.servers[1].clone()],
+        retain_until_quarter: manifest.retain_until_quarter,
+        proposed_at: now_secs,
+        initiator: humoco_proto::ProposalInitiator::Creator,
+        proposer_sig: [0u8; 64],
+        cosigner_cosigs: vec![],
+    };
+    let core_h = signed_prop.core_digest().unwrap();
+    signed_prop.proposer_sig = creator_sk.sign(&core_h).to_bytes();
+    human_money_core::services::l2_rotation::cosign_proposal_as_cosigner(
+        &mut signed_prop,
+        &manifest,
+        0,
+        &c0_sk,
+    )
+    .unwrap();
+
+    // Protocol verification MUST reject a self-veto from co-signer 0 (#3).
+    let mut self_veto = humoco_proto::MigrationVeto {
+        anchor_id,
+        from_rev: 1,
+        proposal_hash: core_h,
+        vetoer_pub: c0_pub,
+        vetoed_at: now_secs,
+        sig: [0u8; 64],
+    };
+    let veto_digest = self_veto.digest();
+    self_veto.sig = c0_sk.sign(&veto_digest).to_bytes();
+    assert_eq!(
+        self_veto.verify(&manifest, &signed_prop),
+        Err("cosigner cannot veto a proposal it co-signed"),
+        "protocol verify MUST reject veto from cosigner who already co-signed the proposal"
+    );
+
+    let freeze_status_body = serde_json::json!({
+        "anchor_id": hex::encode(anchor_id),
+        "bucket": "00".repeat(32),
+        "active_manifest": serde_json::Value::Null,
+        "last_creator_activity_secs": now_secs,
+        "bucket_freeze_state": {},
+        "voted_proposal": signed_prop,
+        "snapshot_export": serde_json::Value::Null,
+    })
+    .to_string();
+
+    let get_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let get_ref = Arc::clone(&get_calls);
+    let post_veto_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let post_ref = Arc::clone(&post_veto_calls);
+    let server_task = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.expect("mock listener accept");
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let raw = String::from_utf8_lossy(&buf[..n]);
+            let body = if raw.starts_with("GET ") {
+                get_ref.fetch_add(1, Ordering::SeqCst);
+                freeze_status_body.clone()
+            } else {
+                post_ref.fetch_add(1, Ordering::SeqCst);
+                r#"{"status":"ok"}"#.to_string()
+            };
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream
+                .write_all(http.as_bytes())
+                .await
+                .expect("mock listener write");
+        }
+    });
+
+    let state = AppState::new(svc);
+    let session = {
+        let s = state.lock_service().unwrap();
+        state.session_token_for_service(&s).unwrap()
+    };
+    let client = sync_client::create_sync_http_client();
+    check_cosigner_vetoes(&state, &session, &client, now_secs, Some(pw))
+        .await
+        .expect("check_cosigner_vetoes must succeed without error");
+    server_task.abort();
+
+    assert!(
+        get_calls.load(Ordering::SeqCst) >= 1,
+        "positive baseline: veto watcher must inspect proposal on lock_freeze endpoint"
+    );
+    assert_eq!(
+        post_veto_calls.load(Ordering::SeqCst),
+        0,
+        "cosigner who explicitly co-signed proposal must NOT auto-dispatch a veto"
+    );
 }

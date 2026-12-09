@@ -649,6 +649,7 @@ fn commit_confirmed_checkout(
             purchase_id,
             bundle,
             &commit_ctx.all_receipts,
+            &commit_ctx.all_competing_entries,
             &trust_policies,
             standards,
             now()?,
@@ -925,6 +926,7 @@ pub(crate) async fn checkout_bundle(
                 finalized_hops.as_ref(),
                 &v_res.context.recipient_nonce,
                 &combined_receipts,
+                &commit_ctx.all_competing_entries,
                 l2_gateway::CheckoutTrustPolicy {
                     merchant_id: &merchant_id,
                     base_trusted_keys: &v_res.base_trusted_keys,

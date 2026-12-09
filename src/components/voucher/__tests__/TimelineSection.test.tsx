@@ -299,4 +299,69 @@ describe('TimelineSection', () => {
         expect(screen.queryByRole('link', { name: 'javascript:alert(1)' })).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'javascript:alert(1)' })).not.toBeInTheDocument();
     });
+
+    it('allows creator to remove non-creator signatures on unspent single-init active vouchers, but never for non-creator or spent chains', () => {
+        const initOnlyTx: TransactionHistoryEntry[] = [
+            {
+                tId: 'tx-init',
+                tType: 'init',
+                amount: '100',
+                tTime: '2024-01-01T00:00:00Z',
+                recipientId: 'did:key:creator',
+            },
+        ];
+        const multiTxs: TransactionHistoryEntry[] = [
+            ...initOnlyTx,
+            {
+                tId: 'tx-transfer',
+                tType: 'transfer',
+                amount: '50',
+                senderId: 'did:key:creator',
+                recipientId: 'did:key:bob',
+                tTime: '2024-01-02T00:00:00Z',
+            },
+        ];
+
+        const onRemoveSignature = vi.fn();
+        const { rerender } = render(
+            <TimelineSection
+                signatures={mockSignatures}
+                transactions={initOnlyTx}
+                displayCurrency="Minutos"
+                onRemoveSignature={onRemoveSignature}
+                voucherStatus="active"
+                isOwnVoucher={true}
+            />,
+        );
+        const btns = screen.getAllByTestId('remove-signature');
+        expect(btns).toHaveLength(1);
+        fireEvent.click(btns[0]);
+        expect(onRemoveSignature).toHaveBeenCalledWith('sig-guarantor-2');
+
+        // Non-creator viewing active single-init voucher MUST NOT see remove button.
+        rerender(
+            <TimelineSection
+                signatures={mockSignatures}
+                transactions={initOnlyTx}
+                displayCurrency="Minutos"
+                onRemoveSignature={onRemoveSignature}
+                voucherStatus="active"
+                isOwnVoucher={false}
+            />,
+        );
+        expect(screen.queryAllByTestId('remove-signature')).toHaveLength(0);
+
+        // Creator viewing already-transferred voucher MUST NOT see remove button.
+        rerender(
+            <TimelineSection
+                signatures={mockSignatures}
+                transactions={multiTxs}
+                displayCurrency="Minutos"
+                onRemoveSignature={onRemoveSignature}
+                voucherStatus="active"
+                isOwnVoucher={true}
+            />,
+        );
+        expect(screen.queryAllByTestId('remove-signature')).toHaveLength(0);
+    });
 });

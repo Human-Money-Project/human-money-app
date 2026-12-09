@@ -4748,3 +4748,60 @@ async fn checkout_rejects_duplicate_voucher_bundle() {
         err.message
     );
 }
+
+#[tokio::test]
+async fn issue1_byzantine_untrusted_server_wrong_quarter_excluded_from_honest_quorum() {
+    let mut env = TwoPartyEnv::new("app-chk-issue1-byz");
+    let sk0 = SigningKey::from_bytes(&[141u8; 32]);
+    let sk1 = SigningKey::from_bytes(&[142u8; 32]);
+    let sk2 = SigningKey::from_bytes(&[143u8; 32]);
+    let retain_q = encode_quarter(2035, 4).unwrap();
+
+    // Server 0 (Creator-nominated, untrusted by Bob) returns Byzantine wrong retain_until_quarter.
+    let srv0_bad_q = spawn_first_write_server(sk0.clone(), retain_q + 1).await;
+    let srv1_honest = spawn_first_write_server(sk1.clone(), retain_q).await;
+    let srv2_honest = spawn_first_write_server(sk2.clone(), retain_q).await;
+
+    let anchor_id = env.register_rev1_anchor(
+        &[144u8; 32],
+        retain_q,
+        2,
+        &[
+            (&sk0, &sk0, srv0_bad_q.port, NominatedBy::Creator),
+            (&sk1, &sk1, srv1_honest.port, NominatedBy::Cosigner(0)),
+            (&sk2, &sk2, srv2_honest.port, NominatedBy::Cosigner(0)),
+        ],
+        vec![SigningKey::from_bytes(&[145u8; 32])
+            .verifying_key()
+            .to_bytes()],
+    );
+    let (_, lid) = env.issue_voucher("50", Some(anchor_id));
+    let transfer_bytes = env.send_sources_to(&env.bob_id.clone(), &[(&lid, "20")]);
+
+    // Bob trusts only the two honest cosigner-nominated servers (2 >= 3 - 2 + 1).
+    trust_servers_in_bob_state(
+        &env.state_bob,
+        retain_q,
+        &[(srv1_honest.port, &sk1, &sk1), (srv2_honest.port, &sk2, &sk2)],
+    );
+
+    let completion = checkout_bundle(
+        &env.state_bob,
+        &env.bob_session,
+        "pos-issue1-byz-excl",
+        &transfer_bytes,
+        &env.standards,
+        false,
+        Some(env.pw),
+    )
+    .await
+    .expect("honest 2-of-3 quorum must confirm despite Byzantine untrusted server wrong quarter");
+
+    assert!(completion.newly_committed);
+    assert_eq!(completion.verdict.outcome, "Confirmed");
+    assert!(completion.verdict.can_release_goods_automatically);
+
+    srv0_bad_q.handle.abort();
+    srv1_honest.handle.abort();
+    srv2_honest.handle.abort();
+}

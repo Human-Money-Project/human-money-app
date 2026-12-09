@@ -6655,3 +6655,100 @@ async fn flush_post_slots_403_records_write_unauthorized_and_skips_until_cleared
 
     srv_handle.abort();
 }
+
+#[test]
+fn issue4_merge_post_state_skips_pruning_processed_msg_ids_during_clock_drift() {
+    struct MockTimeReset;
+    impl Drop for MockTimeReset {
+        fn drop(&mut self) {
+            human_money_core::services::utils::set_mock_time(None);
+        }
+    }
+    let _guard = MockTimeReset;
+    let t0 = chrono::Utc::now();
+    human_money_core::services::utils::set_mock_time(Some(t0.to_rfc3339()));
+
+    let dir = TempDirGuard(temp_test_dir("post_clock_drift_prune"));
+    let password = "TestPassword123!";
+    let alice_state = create_test_state(setup_test_app(
+        &dir.0.join("alice"),
+        "Alice",
+        ALICE_PHRASE,
+        password,
+    ));
+
+    let now_secs = t0.timestamp().max(0) as u64;
+    let expired_ts = now_secs.saturating_sub(super::PROCESSED_MSG_RETENTION_SECS + 100);
+
+    let mut baseline = StoredPostState::default();
+    baseline
+        .processed_msg_ids
+        .insert("expired-under-drift".to_string(), expired_ts);
+    baseline
+        .processed_msg_ids
+        .insert("fresh-msg".to_string(), now_secs);
+
+    {
+        let mut s = alice_state.service.lock().unwrap();
+        let mut latest = baseline.clone();
+        latest
+            .processed_msg_ids
+            .insert("concurrent-disk-msg".to_string(), now_secs);
+        super::save_post_state_with_service(&alice_state, &mut s, &latest, Some(password))
+            .unwrap();
+
+        // Simulate backward clock jump so service.is_clock_drift_detected() becomes true.
+        human_money_core::services::utils::set_mock_time(Some(
+            (t0 - chrono::Duration::minutes(15)).to_rfc3339(),
+        ));
+        assert!(
+            s.is_clock_drift_detected(),
+            "test setup must trigger clock_drift_detected"
+        );
+
+        let mut working_drift = baseline.clone();
+        working_drift
+            .processed_msg_ids
+            .insert("new-during-drift".to_string(), now_secs);
+        super::merge_post_state_with_service(&mut s, &baseline, &mut working_drift, Some(password))
+            .unwrap();
+        assert!(
+            working_drift
+                .processed_msg_ids
+                .contains_key("concurrent-disk-msg"),
+            "concurrent write on disk must merge into working"
+        );
+        assert!(
+            working_drift
+                .processed_msg_ids
+                .contains_key("expired-under-drift"),
+            "clock_drift_detected == true MUST preserve expired processed_msg_ids"
+        );
+        assert!(working_drift.processed_msg_ids.contains_key("fresh-msg"));
+        assert!(working_drift
+            .processed_msg_ids
+            .contains_key("new-during-drift"));
+
+        // Positive baseline: restore clock -> clock_drift_detected == false -> pruning resumes.
+        human_money_core::services::utils::set_mock_time(Some(t0.to_rfc3339()));
+        assert!(!s.is_clock_drift_detected());
+        let mut working_clean = baseline.clone();
+        working_clean
+            .processed_msg_ids
+            .insert("new-after-recovery".to_string(), now_secs);
+        super::merge_post_state_with_service(&mut s, &baseline, &mut working_clean, Some(password))
+            .unwrap();
+        assert!(working_clean
+            .processed_msg_ids
+            .contains_key("concurrent-disk-msg"));
+        assert!(
+            !working_clean
+                .processed_msg_ids
+                .contains_key("expired-under-drift"),
+            "healthy clock MUST prune expired processed_msg_ids"
+        );
+        assert!(working_clean
+            .processed_msg_ids
+            .contains_key("new-after-recovery"));
+    }
+}

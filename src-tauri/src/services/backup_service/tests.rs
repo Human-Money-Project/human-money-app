@@ -5714,3 +5714,81 @@ async fn probe_sync_backup_surfaces_unsupported_future_format_instead_of_not_fou
         err.message
     );
 }
+
+#[test]
+fn issue5_restore_replaces_same_identity_sibling_with_corrupt_seal_and_journal() {
+    let base_dir = temp_test_dir("issue5_corrupt_sibling_replace");
+    let wallet_dir = base_dir.join("wallet");
+    let sync_dir = base_dir.join("sync_folder");
+    let password = "TestPassword123!";
+
+    let mut service = setup_test_app(&wallet_dir, "Alice Primary", password);
+    let old_folder = service.active_profile_folder_name().unwrap();
+    let alice_identity = service
+        .with_wallet_and_identity(|_, id| id.clone())
+        .unwrap();
+
+    sync_backup_folder_impl(
+        &sync_dir,
+        "mnemonic",
+        BackupProtection::MnemonicOnly,
+        Some(password),
+        false,
+        &mut service,
+        HashMap::new(),
+    )
+    .unwrap();
+    service.logout();
+
+    // Corrupt both wallet_seal.json and journal/storage files inside the old sibling folder
+    // while keeping integrity.json intact (simulates #5 local corruption before restore).
+    let old_dir = wallet_dir.join(&old_folder);
+    fs::write(old_dir.join("wallet_seal.json"), b"{corrupt-seal-json").unwrap();
+    fs::write(old_dir.join("wallet.enc"), b"{corrupt-wallet-enc").unwrap();
+
+    let mut restore_service = AppService::new(&wallet_dir).unwrap();
+    let creds = BackupRestoreCredentials::Mnemonic {
+        phrase: PHRASE,
+        passphrase: None,
+        language: human_money_core::MnemonicLanguage::English,
+    };
+    let (outcome, name, _) = restore_backup_impl(
+        &sync_dir,
+        creds,
+        "NewPassword123!",
+        "inst_issue5".to_string(),
+        &mut restore_service,
+    )
+    .unwrap();
+
+    let final_name = super::restore::replace_local_profile_with_restored(
+        &wallet_dir,
+        &old_folder,
+        &outcome.folder_name,
+        &alice_identity,
+        name,
+    )
+    .expect("restore replacement must succeed via integrity record even if sibling seal/wallet is corrupt");
+    assert_eq!(final_name, "Alice Primary");
+    assert!(!old_dir.exists(), "corrupt replaced sibling folder must be removed");
+    assert!(wallet_dir.join(&outcome.folder_name).exists());
+
+    // Fail-closed baseline: without valid seal AND without valid integrity.json, refuse replacement.
+    let rogue_dir = wallet_dir.join("rogue_corrupt");
+    fs::create_dir_all(&rogue_dir).unwrap();
+    fs::write(rogue_dir.join("wallet_seal.json"), b"{corrupt").unwrap();
+    fs::write(rogue_dir.join("integrity.json"), b"{corrupt").unwrap();
+    let err = super::restore::replace_local_profile_with_restored(
+        &wallet_dir,
+        "rogue_corrupt",
+        &outcome.folder_name,
+        &alice_identity,
+        "Alice Primary".to_string(),
+    )
+    .expect_err("replacement must fail closed when neither seal nor integrity proves ownership");
+    assert!(
+        err.message.contains("ownership could not be verified"),
+        "unexpected unverified-ownership error: {}",
+        err.message
+    );
+}
