@@ -38,6 +38,9 @@ pub use offenders::{
     load_server_offender_list, record_equivocation_and_refresh_cache, record_equivocation_proof,
     resolve_current_did, save_key_successor_attestations, save_server_offender_list,
 };
+pub(crate) use offenders::{
+    collect_and_record_equivocations, manifest_admin_by_lock, strip_revoked_for_manifest,
+};
 pub(crate) use rotation_runner::maybe_run_background_lifecycle_tick;
 #[cfg(test)]
 pub(crate) use rotation_runner::run_lifecycle_tick_with_now;

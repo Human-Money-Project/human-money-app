@@ -209,6 +209,99 @@ pub fn record_equivocation_and_refresh_cache(
     Ok(newly_recorded)
 }
 
+/// Knot B shared post-processing helper: combines pre-detected `EquivocationProof`s with any
+/// additional proofs discovered across `receipts`, records every proof into `ServerOffenderList` +
+/// state cache, and returns `(all_proofs, offending_lock_pubs, latest_offenders)`.
+pub(crate) fn collect_and_record_equivocations(
+    state: &AppState,
+    service: &mut human_money_core::app_service::AppService,
+    probe_cache: &BTreeMap<String, FrontendLockServerProbeResult>,
+    pre_detected: &[EquivocationProof],
+    receipts: &[human_money_core::humoco_proto::LockReceipt],
+    now_secs: u64,
+    password: Option<&str>,
+) -> Result<
+    (
+        Vec<EquivocationProof>,
+        std::collections::HashSet<human_money_core::humoco_proto::types::LockPubKey>,
+        ServerOffenderList,
+    ),
+    FrontendError,
+> {
+    let mut all_proofs = pre_detected.to_vec();
+    for proof in collect_all_equivocation_proofs(receipts) {
+        if !all_proofs
+            .iter()
+            .any(|p| p.receipt_a.lock_pub == proof.receipt_a.lock_pub)
+        {
+            all_proofs.push(proof);
+        }
+    }
+    let mut offending_locks: std::collections::HashSet<
+        human_money_core::humoco_proto::types::LockPubKey,
+    > = all_proofs.iter().map(|p| p.receipt_a.lock_pub).collect();
+    if !all_proofs.is_empty() {
+        for eq in &all_proofs {
+            if let Err(err) = record_equivocation_and_refresh_cache(
+                state,
+                service,
+                probe_cache,
+                eq,
+                now_secs.max(1),
+                password,
+            ) {
+                log::warn!(
+                    "Failed to record server equivocation proof: {}",
+                    err.message
+                );
+            }
+        }
+    }
+    let offenders = state.get_or_load_server_offender_list(service, password)?;
+    for s in &offenders.revoked_lock_pubs {
+        offending_locks.insert(*s);
+    }
+    Ok((all_proofs, offending_locks, offenders))
+}
+
+/// Builds a lock_pub -> admin_pub map across all active and historical revisions of `manifest`
+/// so operator-level (`revoked_admin_pubs`) bans apply to historical `commit_sigs` signers too.
+pub(crate) fn manifest_admin_by_lock(
+    manifest: &human_money_core::humoco_proto::manifest::AnchorManifest,
+) -> std::collections::HashMap<human_money_core::humoco_proto::types::LockPubKey, [u8; 32]> {
+    let mut admin_by_lock = std::collections::HashMap::new();
+    for rev in 1..=manifest.revision {
+        if let Ok(srvs) = manifest.servers_for_revision(rev) {
+            for s in srvs {
+                admin_by_lock.entry(s.lock_pub).or_insert(s.admin_pub);
+            }
+        }
+    }
+    if admin_by_lock.is_empty() {
+        for s in &manifest.servers {
+            admin_by_lock.entry(s.lock_pub).or_insert(s.admin_pub);
+        }
+    }
+    admin_by_lock
+}
+
+/// Knot B shared helper: removes any lock keys revoked via `offenders` (including `admin_pub` bans)
+/// or present in `extra_revoked` from `base_trusted` and `pinned_creator` for `manifest`.
+pub(crate) fn strip_revoked_for_manifest(
+    offenders: &ServerOffenderList,
+    extra_revoked: &std::collections::HashSet<human_money_core::humoco_proto::types::LockPubKey>,
+    manifest: &human_money_core::humoco_proto::manifest::AnchorManifest,
+    base_trusted: &mut Vec<human_money_core::humoco_proto::types::LockPubKey>,
+    pinned_creator: &mut Vec<human_money_core::humoco_proto::types::LockPubKey>,
+) {
+    let admin_by_lock = manifest_admin_by_lock(manifest);
+    let keep_key = |pk: &human_money_core::humoco_proto::types::LockPubKey| {
+        !extra_revoked.contains(pk) && !is_server_key_revoked(offenders, pk, admin_by_lock.get(pk))
+    };
+    base_trusted.retain(keep_key);
+    pinned_creator.retain(keep_key);
+}
+
 pub fn load_key_successor_attestations(
     service: &mut human_money_core::app_service::AppService,
     password: Option<&str>,

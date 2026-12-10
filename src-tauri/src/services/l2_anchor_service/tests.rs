@@ -549,7 +549,6 @@ fn k1_reconcile_requires_quorum_404_and_survives_corrupt_candidate_entry() {
     // 1. Only 1 of 3 servers answered 404 (2 unreachable) -> MUST stay Inconclusive
     let insufficient_404 = StaticSlotProbeResult {
         candidate_entries: vec![],
-        entry_server_counts: BTreeMap::new(),
         responded_404: 1,
         total_servers: 3,
         threshold: 2,
@@ -588,7 +587,6 @@ fn k1_reconcile_requires_quorum_404_and_survives_corrupt_candidate_entry() {
     };
     let corrupt_plus_one_404 = StaticSlotProbeResult {
         candidate_entries: vec![bogus_entry.clone()],
-        entry_server_counts: BTreeMap::new(),
         responded_404: 1,
         total_servers: 3,
         threshold: 2,
@@ -613,7 +611,6 @@ fn k1_reconcile_requires_quorum_404_and_survives_corrupt_candidate_entry() {
     // 3. Quorum-intersecting 404 (2 of 3 == N - Q + 1) resolves UnspentSafe even past corrupt entry
     let quorum_404 = StaticSlotProbeResult {
         candidate_entries: vec![bogus_entry],
-        entry_server_counts: BTreeMap::new(),
         responded_404: 2,
         total_servers: 3,
         threshold: 2,
@@ -1890,11 +1887,20 @@ fn spawn_mock_rotation_static_server(
     anchor_hex: String,
     rev2_manifest_json: Option<String>,
 ) -> MockServerHandle {
+    use ed25519_dalek::Signer;
+    use human_money_core::humoco_proto::{
+        causal::LOCK_ENTRY_WIRE_LEN, decode_hex_fixed, derive_bucket, LockEntry, LockReceipt,
+        LockReceiptKind,
+    };
+    use human_money_core::models::layer2_api::{SyncLockBatchRequest, SyncLockBatchResponse};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let (del, selftest) = build_signed_probe_info_parts(&admin_sk, &lock_sk, &wurl, &rurl);
     let admin_hex = hex::encode(admin_sk.verifying_key().as_bytes());
-    let lock_hex = hex::encode(lock_sk.verifying_key().to_bytes());
+    let lock_pub = lock_sk.verifying_key().to_bytes();
+    let lock_hex = hex::encode(lock_pub);
+    let anchor_id_bytes = decode_hex_fixed::<32>(&anchor_hex).unwrap();
+    let bucket = derive_bucket(&anchor_id_bytes, &lock_pub);
     let stop = Arc::new(AtomicBool::new(false));
     let stop_flag = Arc::clone(&stop);
 
@@ -1907,16 +1913,45 @@ fn spawn_mock_rotation_static_server(
                 }
                 continue;
             };
-            let mut buf = [0u8; 16_384];
-            let n = stream.read(&mut buf).await.unwrap_or(0);
-            let raw = String::from_utf8_lossy(&buf[..n]);
-            let path = raw
-                .lines()
-                .next()
-                .unwrap_or("")
-                .split_whitespace()
-                .nth(1)
-                .unwrap_or("");
+            let mut raw_buf = Vec::with_capacity(8192);
+            let mut tmp = [0u8; 8192];
+            let mut expected_total: Option<usize> = None;
+            loop {
+                let n = stream.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw_buf.extend_from_slice(&tmp[..n]);
+                if expected_total.is_none() {
+                    if let Some(hdr_end) = raw_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head_str = String::from_utf8_lossy(&raw_buf[..hdr_end]);
+                        let content_len = head_str
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        expected_total = Some(hdr_end + 4 + content_len);
+                    }
+                }
+                if let Some(total) = expected_total {
+                    if raw_buf.len() >= total {
+                        break;
+                    }
+                }
+                if raw_buf.len() >= 262_144 {
+                    break;
+                }
+            }
+            let raw = String::from_utf8_lossy(&raw_buf);
+            let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+            let first_line = head.lines().next().unwrap_or("");
+            let method = first_line.split_whitespace().next().unwrap_or("");
+            let path = first_line.split_whitespace().nth(1).unwrap_or("");
 
             if path.contains("info") {
                 let body = serde_json::json!({
@@ -1956,6 +1991,72 @@ fn spawn_mock_rotation_static_server(
                             b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
                         )
                         .await;
+                }
+            } else if method == "POST" && path.contains("?lock") {
+                if hop_wire.is_none() {
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                        )
+                        .await;
+                } else {
+                    let req: SyncLockBatchRequest = serde_json::from_str(body).unwrap();
+                    let req_rev = req
+                        .manifest
+                        .as_ref()
+                        .map(|m| m.revision)
+                        .or_else(|| req.known_head_receipt.as_ref().map(|r| r.manifest_revision))
+                        .unwrap_or(1);
+                    if rev2_manifest_json.is_some() && req_rev < 2 {
+                        let err_body = r#"{"error":"epoch_frozen"}"#;
+                        let resp = format!(
+                            "HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                            err_body.len(),
+                            err_body
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    } else {
+                        let receipts: Vec<LockReceipt> = req
+                            .entries
+                            .iter()
+                            .enumerate()
+                            .map(|(i, hex_str)| {
+                                let wire =
+                                    decode_hex_fixed::<LOCK_ENTRY_WIRE_LEN>(hex_str).unwrap();
+                                let entry = LockEntry::from_wire_bytes(&wire).unwrap();
+                                let mut r = LockReceipt {
+                                    kind: LockReceiptKind::FirstWrite,
+                                    lock_pub,
+                                    bucket,
+                                    slot: entry.slot,
+                                    child_lock: entry.child_lock,
+                                    entry_hash: entry.entry_hash().unwrap(),
+                                    retain_until_quarter: retain_q,
+                                    manifest_revision: req_rev,
+                                    write_seq: (i as u64) + 1,
+                                    bucket_head: [9u8; 32],
+                                    recipient_nonce: req.recipient_nonce,
+                                    sig: [0u8; 64],
+                                };
+                                r.sig = lock_sk.sign(&r.digest()).to_bytes();
+                                r
+                            })
+                            .collect();
+                        let resp_body = serde_json::to_string(&SyncLockBatchResponse {
+                            status: "ok".into(),
+                            bucket,
+                            retain_until_quarter: retain_q,
+                            receipts,
+                            conflict: None,
+                        })
+                        .unwrap();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    }
                 }
             } else if path.contains(&hop_slot_hex) {
                 if let Some(ref wire) = hop_wire {
@@ -2071,6 +2172,71 @@ fn build_rev2_manifest_for_rotation_test(
     .0
 }
 
+fn pin_trusted_mock_servers_in_app_state(
+    state: &AppState,
+    password: &str,
+    servers: &[(&SigningKey, &(String, String))],
+    retain_q: u16,
+) -> crate::session::SessionToken {
+    let mut s = state.lock_service().unwrap();
+    let mut sp = state
+        .get_or_load_security_policy(&mut s, Some(password))
+        .unwrap();
+    let mut lc = state
+        .get_or_load_internal_lifecycle(&mut s, Some(password))
+        .unwrap();
+    for (sk, (wurl, rurl)) in servers {
+        let admin_hex = hex::encode(sk.verifying_key().to_bytes());
+        sp.lock_trust_by_admin_pub.insert(admin_hex.clone(), true);
+        sp.market_selected_syncs.push(
+            humoco_market::DropDescriptor {
+                write_url: wurl.clone(),
+                read_url: rurl.clone(),
+                slot_id: None,
+                drop_pub: admin_hex.clone(),
+            }
+            .into(),
+        );
+        let (del, _) = build_signed_probe_info_parts(sk, sk, wurl, rurl);
+        let inserted = upsert_verified_lock_probe(
+            &mut lc.l2_probe_cache,
+            FrontendLockServerProbeResult {
+                write_url: wurl.clone(),
+                read_url: rurl.clone(),
+                drop_pub: admin_hex.clone(),
+                admin_pub: admin_hex,
+                lock_pub: hex::encode(sk.verifying_key().to_bytes()),
+                delegation_valid: true,
+                waf_probe_passed: true,
+                selftest_passed: true,
+                key_leak_safe: true,
+                passed: true,
+                latency_ms: 5,
+                max_retention_quarter: retain_q,
+                pow_base_bits: 0,
+                allow_pow_tickets: false,
+                ticket_pow_bits: 16,
+                inode_warning: false,
+                used_inodes: 10,
+                max_inodes: 50_000,
+                max_entries_per_bucket: Some(1024),
+                max_entries_per_bound_bucket: Some(512),
+                probed_at_secs: 1_760_000_000,
+                delegation: Some(del),
+                error: None,
+            },
+        );
+        assert!(inserted);
+    }
+    state
+        .save_security_policy(&mut s, sp, Some(password))
+        .unwrap();
+    state
+        .save_internal_lifecycle(&mut s, lc, Some(password))
+        .unwrap();
+    state.session_token_for_service(&s).unwrap()
+}
+
 #[tokio::test]
 async fn wave3_f7_partial_rotation_triggers_manifest_discovery_and_unlocks_restored_split_change() {
     use human_money_core::wallet::instance::VoucherStatus;
@@ -2130,8 +2296,8 @@ async fn wave3_f7_partial_rotation_triggers_manifest_discovery_and_unlocks_resto
         l1,
         sk1.clone(),
         sk1.clone(),
-        u1.0,
-        u1.1,
+        u1.0.clone(),
+        u1.1.clone(),
         retain_q,
         hop_file_for(&sk1),
         None,
@@ -2142,8 +2308,8 @@ async fn wave3_f7_partial_rotation_triggers_manifest_discovery_and_unlocks_resto
         l2,
         sk2.clone(),
         sk2.clone(),
-        u2.0,
-        u2.1,
+        u2.0.clone(),
+        u2.1.clone(),
         retain_q,
         hop_file_for(&sk2),
         Some(hop_wire.to_vec()),
@@ -2154,8 +2320,8 @@ async fn wave3_f7_partial_rotation_triggers_manifest_discovery_and_unlocks_resto
         l3,
         sk3.clone(),
         sk3.clone(),
-        u3.0,
-        u3.1,
+        u3.0.clone(),
+        u3.1.clone(),
         retain_q,
         hop_file_for(&sk3),
         Some(hop_wire.to_vec()),
@@ -2166,8 +2332,8 @@ async fn wave3_f7_partial_rotation_triggers_manifest_discovery_and_unlocks_resto
         l4,
         sk4.clone(),
         sk4.clone(),
-        u4.0,
-        u4.1,
+        u4.0.clone(),
+        u4.1.clone(),
         retain_q,
         hop_file_for(&sk4),
         Some(hop_wire.to_vec()),
@@ -2176,10 +2342,12 @@ async fn wave3_f7_partial_rotation_triggers_manifest_discovery_and_unlocks_resto
     );
 
     let state = AppState::new(fx.restored);
-    let session = {
-        let s = state.lock_service().unwrap();
-        state.session_token_for_service(&s).unwrap()
-    };
+    let session = pin_trusted_mock_servers_in_app_state(
+        &state,
+        "pw-restored",
+        &[(&sk1, &u1), (&sk2, &u2), (&sk3, &u3), (&sk4, &u4)],
+        retain_q,
+    );
     let summary = reconcile_vouchers_via_static_locks(&state, &session, None, Some("pw-restored"))
         .await
         .unwrap();
@@ -2211,36 +2379,78 @@ async fn wave3_f7_partial_rotation_triggers_manifest_discovery_and_unlocks_resto
     assert_eq!(status_after, VoucherStatus::Active);
 }
 
+fn build_signed_chain_receipts_for_test(
+    anchor_id: &[u8; 32],
+    manifest: &AnchorManifest,
+    entries: &[human_money_core::humoco_proto::causal::LockEntry],
+    nonce: [u8; 32],
+    signers: &[&SigningKey],
+) -> Vec<human_money_core::humoco_proto::LockReceipt> {
+    use ed25519_dalek::Signer;
+    use human_money_core::humoco_proto::{derive_bucket, LockReceipt, LockReceiptKind};
+
+    let mut receipts = Vec::new();
+    for (s_idx, sk) in signers.iter().enumerate() {
+        let lock_pub = sk.verifying_key().to_bytes();
+        let bucket = derive_bucket(anchor_id, &lock_pub);
+        for (e_idx, entry) in entries.iter().enumerate() {
+            let mut r = LockReceipt {
+                kind: LockReceiptKind::FirstWrite,
+                lock_pub,
+                bucket,
+                slot: entry.slot,
+                child_lock: entry.child_lock,
+                entry_hash: entry.entry_hash().unwrap(),
+                retain_until_quarter: manifest.retain_until_quarter,
+                manifest_revision: manifest.revision,
+                write_seq: ((s_idx * 10 + e_idx + 1) as u64),
+                bucket_head: [9u8; 32],
+                recipient_nonce: nonce,
+                sig: [0u8; 64],
+            };
+            r.sig = sk.sign(&r.digest()).to_bytes();
+            receipts.push(r);
+        }
+    }
+    receipts
+}
+
 #[test]
-fn wave3_f7_reconcile_hop_probe_finalizes_own_split_change_before_outgoing_unlock() {
+fn wave3_f7_signed_chain_confirm_finalizes_own_split_change_before_outgoing_unlock() {
+    use human_money_core::services::l2_gateway;
     use human_money_core::wallet::instance::{PendingRestoreStatus, VoucherStatus};
+    use human_money_core::L2ProcessingOutcome;
 
     let dir_a = TempDirGuard::new("f7_app_a");
     let dir_b = TempDirGuard::new("f7_app_b");
     let pw = "pw-f7-app";
-    let (mut restored, split_lid, hop_entry, hop_eh) =
+    let sk1 = SigningKey::from_bytes(&[21u8; 32]);
+    let sk2 = SigningKey::from_bytes(&[22u8; 32]);
+    let sk3 = SigningKey::from_bytes(&[23u8; 32]);
+    let (mut restored, split_lid, _hop_entry, _hop_eh) =
         setup_restored_split_change_for_f7(&dir_a, &dir_b, pw);
 
-    let partial = StaticSlotProbeResult {
-        candidate_entries: vec![hop_entry.clone()],
-        entry_server_counts: BTreeMap::from([(hop_eh, 2usize)]),
-        responded_404: 0,
+    let outgoing_404 = StaticSlotProbeResult {
+        candidate_entries: vec![],
+        responded_404: 3,
         total_servers: 3,
         threshold: 2,
         any_server_answered: true,
     };
-    let out_partial = reconcile_hop_probe_on_service(
+
+    // Wave-5 #9 positive gate: unsigned outgoing probe must NOT unlock unfinalized split-change.
+    let out_blocked = reconcile_static_probe_on_service(
         &mut restored,
         &split_lid,
-        1,
-        &partial,
+        &outgoing_404,
         DEFAULT_LOCK_POW_BASE_BITS,
         Some("pw-restored"),
     )
     .unwrap();
     assert!(matches!(
-        out_partial,
-        StaticVoucherReconcileOutcome::Inconclusive { .. }
+        out_blocked,
+        StaticVoucherReconcileOutcome::Resolved(ref res)
+            if matches!(**res, VoucherReconciliationResult::Inconclusive { .. })
     ));
     assert!(matches!(
         restored
@@ -2252,26 +2462,72 @@ fn wave3_f7_reconcile_hop_probe_finalizes_own_split_change_before_outgoing_unloc
         }
     ));
 
-    let full = StaticSlotProbeResult {
-        candidate_entries: vec![hop_entry],
-        entry_server_counts: BTreeMap::from([(hop_eh, 3usize)]),
-        responded_404: 0,
-        total_servers: 3,
-        threshold: 2,
-        any_server_answered: true,
-    };
-    let out_full = reconcile_hop_probe_on_service(
-        &mut restored,
-        &split_lid,
-        1,
-        &full,
-        DEFAULT_LOCK_POW_BASE_BITS,
-        Some("pw-restored"),
-    )
-    .unwrap();
+    let (anchor_id, manifest, entries) = restored
+        .with_wallet(|w| {
+            let inst = &w.voucher_store.vouchers[&split_lid];
+            let anchor_id = inst.voucher.layer2_anchor.unwrap();
+            let manifest = w.profile.l2_anchor_manifests[&hex::encode(anchor_id)].clone();
+            let init_t_id = inst.voucher.transactions.first().unwrap().t_id.clone();
+            let init_mig_sig = w
+                .profile
+                .l2_root_mig_sigs
+                .get(&init_t_id)
+                .and_then(|h| decode_hex_fixed::<64>(h).ok());
+            let entries = l2_gateway::build_voucher_lock_batch(
+                &inst.voucher,
+                0,
+                &w.profile.l2_causal_outputs,
+                init_mig_sig,
+                DEFAULT_LOCK_POW_BASE_BITS,
+            )
+            .unwrap();
+            (anchor_id, manifest, entries)
+        })
+        .unwrap();
+
+    let nonce = [77u8; 32];
+    let receipts = build_signed_chain_receipts_for_test(
+        &anchor_id,
+        &manifest,
+        &entries,
+        nonce,
+        &[&sk1, &sk2, &sk3],
+    );
+
+    let pk1 = sk1.verifying_key().to_bytes();
+    let pk2 = sk2.verifying_key().to_bytes();
+    let pk3 = sk3.verifying_key().to_bytes();
+    let yellow_out = restored
+        .confirm_voucher_chain_l2(
+            &split_lid,
+            &manifest,
+            &nonce,
+            &receipts,
+            &[],
+            &[pk1],
+            &[],
+            &[],
+            Some("pw-restored"),
+        )
+        .unwrap();
+    assert!(matches!(yellow_out, L2ProcessingOutcome::Yellow { .. }));
+
+    let confirmed_out = restored
+        .confirm_voucher_chain_l2(
+            &split_lid,
+            &manifest,
+            &nonce,
+            &receipts,
+            &[],
+            &[pk1, pk2, pk3],
+            &[],
+            &[],
+            Some("pw-restored"),
+        )
+        .unwrap();
     assert!(matches!(
-        out_full,
-        StaticVoucherReconcileOutcome::Resolved(ref res) if matches!(**res, VoucherReconciliationResult::UnspentSafe)
+        confirmed_out,
+        L2ProcessingOutcome::Confirmed { .. }
     ));
     assert_eq!(
         restored
@@ -2282,14 +2538,6 @@ fn wave3_f7_reconcile_hop_probe_finalizes_own_split_change_before_outgoing_unloc
         None
     );
 
-    let outgoing_404 = StaticSlotProbeResult {
-        candidate_entries: vec![],
-        entry_server_counts: BTreeMap::new(),
-        responded_404: 3,
-        total_servers: 3,
-        threshold: 2,
-        any_server_answered: true,
-    };
     let out_unlock = reconcile_static_probe_on_service(
         &mut restored,
         &split_lid,

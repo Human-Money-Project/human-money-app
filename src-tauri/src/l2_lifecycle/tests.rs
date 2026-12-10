@@ -5487,3 +5487,421 @@ async fn issue3_cosigner_who_signed_proposal_does_not_self_veto_and_self_veto_fa
         "cosigner who explicitly co-signed proposal must NOT auto-dispatch a veto"
     );
 }
+
+#[tokio::test]
+async fn wave5_collect_commit_sigs_collects_all_reachable_beyond_threshold() {
+    let s1_sk = SigningKey::from_bytes(&[71u8; 32]);
+    let s2_sk = SigningKey::from_bytes(&[72u8; 32]);
+    let s3_sk = SigningKey::from_bytes(&[73u8; 32]);
+    let s4_sk = SigningKey::from_bytes(&[74u8; 32]);
+    let creator_mig_sk = SigningKey::from_bytes(&[75u8; 32]);
+    let now0 = 1_760_000_000u64;
+    let retain_q = encode_quarter(2035, 4).unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let manifest = AnchorManifest {
+        revision: 1,
+        threshold: 2,
+        servers: vec![
+            make_server_entry(&s1_sk, &format!("{base}/s1"), NominatedBy::Creator),
+            make_server_entry(&s2_sk, &format!("{base}/s2"), NominatedBy::Creator),
+            make_server_entry(&s3_sk, &format!("{base}/s3"), NominatedBy::Creator),
+        ],
+        authority: AnchorAuthority {
+            creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
+            cosigner_mig_pubs: vec![],
+        },
+        migration_chain: vec![],
+        issued_at_ms: now0 * 1000,
+        retain_until_quarter: retain_q,
+    };
+    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    let mut prop = MigrationProposal {
+        anchor_id,
+        from_rev: 1,
+        to_rev: 2,
+        new_threshold: 2,
+        new_servers: vec![
+            make_server_entry(&s1_sk, &format!("{base}/s1"), NominatedBy::Creator),
+            make_server_entry(&s2_sk, &format!("{base}/s2"), NominatedBy::Creator),
+            make_server_entry(&s4_sk, &format!("{base}/s4"), NominatedBy::Creator),
+        ],
+        retain_until_quarter: retain_q,
+        proposed_at: now0,
+        initiator: ProposalInitiator::Creator,
+        proposer_sig: [0u8; 64],
+        cosigner_cosigs: vec![],
+    };
+    prop.proposer_sig = creator_mig_sk.sign(&prop.core_digest().unwrap()).to_bytes();
+    let prop_hash = prop.core_digest().unwrap();
+    let imported_state_hash = [0x42u8; 32];
+    let commit_digest =
+        MigrationCert::commit_digest(&anchor_id, &prop_hash, 2, &imported_state_hash);
+
+    let (s1, s2, s3) = (s1_sk.clone(), s2_sk.clone(), s3_sk.clone());
+    let server = tokio::spawn(async move {
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 16_384];
+            let n = stream.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let path = req
+                .lines()
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("");
+            let sk = if path.starts_with("/s1/") {
+                &s1
+            } else if path.starts_with("/s2/") {
+                &s2
+            } else {
+                &s3
+            };
+            let body = serde_json::json!({
+                "status": "signed",
+                "committee_signature": CommitteeSignature {
+                    lock_pub: sk.verifying_key().to_bytes(),
+                    committed_at: now0 + 5,
+                    sig: sk.sign(&commit_digest).to_bytes(),
+                }
+            })
+            .to_string();
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(http.as_bytes()).await.unwrap();
+        }
+    });
+
+    let client = reqwest::Client::new();
+    let lc = InternalLifecycleState::default();
+    let (commit_sigs, conflict_hashes) = super::rotation_runner::collect_commit_sigs_or_conflicts(
+        &client,
+        &lc,
+        &manifest,
+        &anchor_id,
+        &prop,
+        &imported_state_hash,
+        &[],
+    )
+    .await;
+    server.abort();
+
+    assert!(conflict_hashes.is_empty());
+    assert_eq!(
+        commit_sigs.len(),
+        3,
+        "2-of-3 rotation MUST collect all 3 reachable commit_sigs rather than stopping early at threshold=2"
+    );
+}
+
+#[test]
+fn wave5_collect_and_record_equivocations_scopes_by_bucket_and_rejects_same_bucket_conflict() {
+    use human_money_core::humoco_proto::{derive_bucket, LockReceipt, LockReceiptKind};
+
+    let dir = TempDirGuard::new("wave5_bucket_equiv");
+    let pw = "pw-bucket-equiv";
+    let (mut svc, _) =
+        test_utils::setup_service_with_profile(&dir.0, &test_utils::ACTORS.alice, "Alice", pw);
+    svc.unlock_session(pw, 600).unwrap();
+    let state = AppState::new(svc);
+    let srv_sk = SigningKey::from_bytes(&[88u8; 32]);
+    let lp = srv_sk.verifying_key().to_bytes();
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let make_fw = |anchor: [u8; 32], eh_byte: u8| {
+        let mut r = LockReceipt {
+            kind: LockReceiptKind::FirstWrite,
+            lock_pub: lp,
+            bucket: derive_bucket(&anchor, &lp),
+            slot: [0xAAu8; 32],
+            child_lock: [0x11u8; 32],
+            entry_hash: [eh_byte; 32],
+            retain_until_quarter: retain_q,
+            manifest_revision: 1,
+            write_seq: 1,
+            bucket_head: [0x22u8; 32],
+            recipient_nonce: [0x33u8; 32],
+            sig: [0u8; 64],
+        };
+        r.sig = srv_sk.sign(&r.digest()).to_bytes();
+        r
+    };
+
+    let r_anchor_a = make_fw([0x01u8; 32], 0x10);
+    let r_anchor_b = make_fw([0x02u8; 32], 0x20);
+    let mut service = state.lock_service().unwrap();
+    let (proofs_cross, locks_cross, list_after_cross) = super::collect_and_record_equivocations(
+        &state,
+        &mut service,
+        &BTreeMap::new(),
+        &[],
+        &[r_anchor_a.clone(), r_anchor_b],
+        1_760_000_000,
+        Some(pw),
+    )
+    .unwrap();
+    assert!(
+        proofs_cross.is_empty() && locks_cross.is_empty(),
+        "Cross-bucket FirstWrites for different anchors on same slot index must NEVER equivocate"
+    );
+    assert!(!list_after_cross.is_lock_pub_revoked(&lp));
+
+    let r_conflict_a = make_fw([0x01u8; 32], 0x99);
+    let (proofs_same, locks_same, list_after_same) = super::collect_and_record_equivocations(
+        &state,
+        &mut service,
+        &BTreeMap::new(),
+        &[],
+        &[r_anchor_a, r_conflict_a],
+        1_760_000_001,
+        Some(pw),
+    )
+    .unwrap();
+    assert_eq!(proofs_same.len(), 1);
+    assert!(locks_same.contains(&lp));
+    assert!(list_after_same.is_lock_pub_revoked(&lp));
+}
+
+struct HistoricalTrustFixture {
+    state: AppState,
+    sp: SecurityPolicy,
+    lc: InternalLifecycleState,
+    rev2: AnchorManifest,
+    s1_admin: SigningKey,
+    s1_lock: SigningKey,
+    s2_lock: SigningKey,
+}
+
+fn build_full_rotated_rev2_manifest_and_trust_fixture(
+    dir: &TempDirGuard,
+    pw: &str,
+) -> HistoricalTrustFixture {
+    let (mut svc, _) =
+        test_utils::setup_service_with_profile(&dir.0, &test_utils::ACTORS.alice, "Alice", pw);
+    svc.unlock_session(pw, 600).unwrap();
+
+    let s1_admin = SigningKey::from_bytes(&[91u8; 32]);
+    let s1_lock = SigningKey::from_bytes(&[92u8; 32]);
+    let s2_admin = SigningKey::from_bytes(&[93u8; 32]);
+    let s2_lock = SigningKey::from_bytes(&[94u8; 32]);
+    let s3_sk = SigningKey::from_bytes(&[95u8; 32]);
+    let creator_mig_sk = SigningKey::from_bytes(&[96u8; 32]);
+    let s4_sk = SigningKey::from_bytes(&[97u8; 32]);
+    let s5_sk = SigningKey::from_bytes(&[98u8; 32]);
+    let s6_sk = SigningKey::from_bytes(&[99u8; 32]);
+    let now0 = 1_760_000_000u64;
+    let retain_q = encode_quarter(2035, 4).unwrap();
+
+    let mk_entry = |admin_sk: &SigningKey, lock_sk: &SigningKey, url: &str| {
+        crate::sync_client::signed_server_entry_for_test(
+            format!("{url}/sync.php"),
+            format!("{url}/d"),
+            admin_sk,
+            lock_sk.verifying_key().to_bytes(),
+            NominatedBy::Creator,
+        )
+    };
+    let make_rev1 = || AnchorManifest {
+        revision: 1,
+        threshold: 2,
+        servers: vec![
+            mk_entry(&s1_admin, &s1_lock, "https://rev1-s1.example"),
+            mk_entry(&s2_admin, &s2_lock, "https://rev1-s2.example"),
+            mk_entry(&s3_sk, &s3_sk, "https://rev1-s3.example"),
+        ],
+        authority: AnchorAuthority {
+            creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
+            cosigner_mig_pubs: vec![],
+        },
+        migration_chain: vec![],
+        issued_at_ms: now0 * 1000,
+        retain_until_quarter: retain_q,
+    };
+    let rev1 = make_rev1();
+    let aid = rev1.rev1_anchor_id().unwrap();
+    let mut prop = MigrationProposal {
+        anchor_id: aid,
+        from_rev: 1,
+        to_rev: 2,
+        new_threshold: 2,
+        new_servers: vec![
+            mk_entry(&s4_sk, &s4_sk, "https://rev2-s4.example"),
+            mk_entry(&s5_sk, &s5_sk, "https://rev2-s5.example"),
+            mk_entry(&s6_sk, &s6_sk, "https://rev2-s6.example"),
+        ],
+        retain_until_quarter: retain_q,
+        proposed_at: now0 + 60,
+        initiator: ProposalInitiator::Creator,
+        proposer_sig: [0u8; 64],
+        cosigner_cosigs: vec![],
+    };
+    prop.proposer_sig = creator_mig_sk.sign(&prop.core_digest().unwrap()).to_bytes();
+    let prop_hash = prop.core_digest().unwrap();
+    let ish = [0x33u8; 32];
+    let import_acks: Vec<_> = [&s4_sk, &s5_sk, &s6_sk]
+        .into_iter()
+        .map(|sk| {
+            let mut ack = ImportAck {
+                anchor_id: aid,
+                proposal_hash: prop_hash,
+                to_rev: 2,
+                imported_state_hash: ish,
+                retain_until_quarter: retain_q,
+                lock_pub: sk.verifying_key().to_bytes(),
+                acked_at: now0 + 70,
+                sig: [0u8; 64],
+            };
+            ack.sig = sk.sign(&ack.digest()).to_bytes();
+            ack
+        })
+        .collect();
+    let commit_dig = MigrationCert::commit_digest(&aid, &prop_hash, 2, &ish);
+    let commit_sigs: Vec<_> = [&s1_lock, &s2_lock, &s3_sk]
+        .into_iter()
+        .map(|sk| CommitteeSignature {
+            lock_pub: sk.verifying_key().to_bytes(),
+            committed_at: now0 + 80,
+            sig: sk.sign(&commit_dig).to_bytes(),
+        })
+        .collect();
+    let (rev2, _) = MigrationCert {
+        anchor_id: aid,
+        genesis_manifest: Some(Box::new(rev1)),
+        proposal: prop,
+        imported_state_hash: ish,
+        import_acks,
+        commit_sigs,
+    }
+    .verify_step(&aid, &make_rev1())
+    .unwrap();
+
+    let state = AppState::new(svc);
+    let mut sp = SecurityPolicy::default();
+    let mut lc = InternalLifecycleState::default();
+    for (admin_sk, lock_sk, url) in [
+        (&s1_admin, &s1_lock, "https://rev1-s1.example"),
+        (&s2_admin, &s2_lock, "https://rev1-s2.example"),
+        (&s3_sk, &s3_sk, "https://rev1-s3.example"),
+        (&s4_sk, &s4_sk, "https://rev2-s4.example"),
+        (&s5_sk, &s5_sk, "https://rev2-s5.example"),
+        (&s6_sk, &s6_sk, "https://rev2-s6.example"),
+    ] {
+        let admin_hex = hex::encode(admin_sk.verifying_key().to_bytes());
+        let lock_pub = lock_sk.verifying_key().to_bytes();
+        let wurl = format!("{url}/sync.php");
+        let rurl = format!("{url}/d");
+        sp.lock_trust_by_admin_pub.insert(admin_hex.clone(), true);
+        sp.market_selected_syncs.push(
+            humoco_market::DropDescriptor {
+                write_url: wurl.clone(),
+                read_url: rurl.clone(),
+                slot_id: None,
+                drop_pub: admin_hex.clone(),
+            }
+            .into(),
+        );
+        let msg = human_money_core::humoco_proto::format_lock_delegate_message(
+            &admin_sk.verifying_key().to_bytes(),
+            &lock_pub,
+            &wurl,
+            &rurl,
+            now0,
+        );
+        lc.l2_probe_cache.insert(
+            hex::encode(lock_pub),
+            sync_client::FrontendLockServerProbeResult {
+                write_url: wurl.clone(),
+                read_url: rurl.clone(),
+                drop_pub: admin_hex.clone(),
+                admin_pub: admin_hex,
+                lock_pub: hex::encode(lock_pub),
+                delegation_valid: true,
+                waf_probe_passed: true,
+                selftest_passed: true,
+                key_leak_safe: true,
+                passed: true,
+                latency_ms: 1,
+                max_retention_quarter: retain_q,
+                pow_base_bits: 0,
+                allow_pow_tickets: false,
+                ticket_pow_bits: 16,
+                inode_warning: false,
+                used_inodes: 1,
+                max_inodes: 50_000,
+                max_entries_per_bucket: None,
+                max_entries_per_bound_bucket: None,
+                probed_at_secs: now0,
+                delegation: Some(sync_client::SyncLockDelegationDto {
+                    admin_pub: hex::encode(admin_sk.verifying_key().to_bytes()),
+                    lock_pub: hex::encode(lock_pub),
+                    write_url: wurl,
+                    read_url: rurl,
+                    issued_at: now0,
+                    sig: hex::encode(admin_sk.sign(msg.as_bytes()).to_bytes()),
+                }),
+                error: None,
+            },
+        );
+    }
+
+    HistoricalTrustFixture {
+        state,
+        sp,
+        lc,
+        rev2,
+        s1_admin,
+        s1_lock,
+        s2_lock,
+    }
+}
+
+#[tokio::test]
+async fn wave5_trusted_lock_keys_and_strip_revoked_cover_retired_historical_servers() {
+    use std::collections::HashSet;
+
+    let dir = TempDirGuard::new("wave5_hist_trust");
+    let pw = "pw-hist-trust";
+    let fx = build_full_rotated_rev2_manifest_and_trust_fixture(&dir, pw);
+    let session = fx.state.begin_session_op().unwrap();
+    let client = reqwest::Client::new();
+    let (mut base_trusted, mut pinned_creator) =
+        crate::checkout::trusted_keys::resolve_trusted_lock_keys(
+            &fx.state,
+            &session,
+            &fx.sp,
+            &fx.lc,
+            &client,
+            None,
+            Some(&fx.rev2),
+            Some(pw),
+        )
+        .await
+        .unwrap();
+    let s1_lp = fx.s1_lock.verifying_key().to_bytes();
+    let s2_lp = fx.s2_lock.verifying_key().to_bytes();
+    assert!(
+        base_trusted.contains(&s1_lp) && base_trusted.contains(&s2_lp),
+        "Fresh-Eyes #1: resolve_trusted_lock_keys must include trusted retired Rev-1 servers for CommitSigGreenRule"
+    );
+
+    // Fresh-Eyes #2: admin_pub ban on retired Rev-1 server S1 must strip s1_lp even when S1 is absent from rev2.servers.
+    let mut offenders = humoco_wot::ServerOffenderList::default();
+    offenders
+        .revoked_admin_pubs
+        .insert(fx.s1_admin.verifying_key().to_bytes());
+    super::strip_revoked_for_manifest(
+        &offenders,
+        &HashSet::new(),
+        &fx.rev2,
+        &mut base_trusted,
+        &mut pinned_creator,
+    );
+    assert!(!base_trusted.contains(&s1_lp));
+    assert!(!pinned_creator.contains(&s1_lp));
+    assert!(base_trusted.contains(&s2_lp));
+}

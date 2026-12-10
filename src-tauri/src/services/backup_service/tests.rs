@@ -4138,6 +4138,11 @@ async fn setup_post_gc_and_fresh_anchored_wallet(pw: &str) -> PostGcSetup {
         )
         .unwrap()
     };
+    let folder_name = svc.active_profile_folder_name().unwrap();
+    svc.logout();
+    svc.login(&folder_name, pw, false, "test-id".into())
+        .unwrap();
+    svc.unlock_session(pw, 600).unwrap();
     let v_fresh = svc
         .create_new_voucher(
             &human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML,

@@ -234,44 +234,30 @@ async fn dispatch_voucher_precommit_with_retry(
         &mut request_chunks,
         &initial_offenders,
     );
-    let mut dispatch = if request_chunks.is_empty() {
-        crate::gateway_resolver::CommitteeDispatchResult::default()
-    } else {
-        let mut d = crate::gateway_resolver::dispatch_lock_committee_wave_chunks(
-            client,
-            &request_chunks,
-            CHECKOUT_BATCH_TIMEOUT,
-            &active_lifecycle.l2_probe_cache,
-        )
-        .await;
-        if let Some(wave0) = request_chunks.first() {
-            crate::gateway_resolver::retry_422_missing_parent_from_hop0(
-                client,
-                CHECKOUT_BATCH_TIMEOUT,
-                &active_lifecycle.l2_probe_cache,
-                wave0,
-                &mut d,
-                || {
-                    super::dispatch::build_checkout_hop0_catchup(
-                        state,
-                        session,
-                        voucher,
-                        opened_bundle,
-                        anchor_id,
-                        manifest,
-                        *pow_base_bits,
-                    )
-                },
+    let initial_dispatch = crate::gateway_resolver::dispatch_wave_chunks_with_hop0_catchup(
+        client,
+        &request_chunks,
+        CHECKOUT_BATCH_TIMEOUT,
+        &active_lifecycle.l2_probe_cache,
+        || {
+            super::dispatch::build_checkout_hop0_catchup(
+                state,
+                session,
+                voucher,
+                opened_bundle,
+                anchor_id,
+                manifest,
+                *pow_base_bits,
             )
-            .await;
-        }
-        d
-    };
-    let mut all_competing_entries = dispatch.competing_entries.clone();
-    let mut all_receipts_for_equiv = dispatch.receipts.clone();
-    let mut all_equiv_proofs = dispatch.equivocation_proofs.clone();
+        },
+    )
+    .await;
+    let mut evidence =
+        crate::gateway_resolver::WaveDispatchEvidence::from_initial(initial_dispatch);
     for qc in &opened_bundle.quorum_certificates {
-        all_receipts_for_equiv.extend(qc.receipts.iter().cloned());
+        evidence
+            .all_receipts_for_equiv
+            .extend(qc.receipts.iter().cloned());
     }
 
     // H7/H10: Bounded single retry after `409 epoch_frozen` / `410 revoked` relocation / unreachable manifest upgrade
@@ -284,7 +270,7 @@ async fn dispatch_voucher_precommit_with_retry(
         guarantor_dids,
         active_lifecycle,
         manifest,
-        &dispatch,
+        &evidence.dispatch,
         password,
     )
     .await?;
@@ -309,10 +295,6 @@ async fn dispatch_voucher_precommit_with_retry(
             },
         )?;
         *active_lifecycle = fresh_lifecycle;
-        let equiv_locks: HashSet<LockPubKey> = all_equiv_proofs
-            .iter()
-            .map(|p| p.receipt_a.lock_pub)
-            .collect();
         if upgraded {
             let rebuilt = collect_prefix_qcs_and_build_precommit_batch(
                 state,
@@ -332,112 +314,56 @@ async fn dispatch_voucher_precommit_with_retry(
                 &mut request_chunks,
                 &latest_offenders,
             );
-            if !request_chunks.is_empty() {
-                let mut dispatch2 = crate::gateway_resolver::dispatch_lock_committee_wave_chunks(
-                    client,
-                    &request_chunks,
-                    CHECKOUT_BATCH_TIMEOUT,
-                    &active_lifecycle.l2_probe_cache,
-                )
-                .await;
-                if let Some(wave0) = request_chunks.first() {
-                    crate::gateway_resolver::retry_422_missing_parent_from_hop0(
-                        client,
-                        CHECKOUT_BATCH_TIMEOUT,
-                        &active_lifecycle.l2_probe_cache,
-                        wave0,
-                        &mut dispatch2,
-                        || {
-                            super::dispatch::build_checkout_hop0_catchup(
-                                state,
-                                session,
-                                voucher,
-                                opened_bundle,
-                                anchor_id,
-                                manifest,
-                                *pow_base_bits,
-                            )
-                        },
+            let dispatch2 = crate::gateway_resolver::dispatch_wave_chunks_with_hop0_catchup(
+                client,
+                &request_chunks,
+                CHECKOUT_BATCH_TIMEOUT,
+                &active_lifecycle.l2_probe_cache,
+                || {
+                    super::dispatch::build_checkout_hop0_catchup(
+                        state,
+                        session,
+                        voucher,
+                        opened_bundle,
+                        anchor_id,
+                        manifest,
+                        *pow_base_bits,
                     )
-                    .await;
-                }
-                all_competing_entries.extend(dispatch2.competing_entries.iter().cloned());
-                all_receipts_for_equiv.extend(dispatch2.receipts.iter().cloned());
-                all_equiv_proofs.extend(dispatch2.equivocation_proofs.iter().cloned());
-                dispatch = dispatch2;
-            } else {
-                dispatch = crate::gateway_resolver::CommitteeDispatchResult::default();
-            }
+                },
+            )
+            .await;
+            evidence.record_from_result(&dispatch2);
+            evidence.dispatch = dispatch2;
         } else {
-            let pending_retry_pubs: HashSet<LockPubKey> = dispatch
-                .pending_retries
-                .iter()
-                .map(|(s, _)| s.lock_pub)
-                .collect();
-            let mut retried_pubs = upgrade.relocated_lock_pubs.clone();
-            retried_pubs.extend(pending_retry_pubs);
-            retried_pubs.retain(|lp| !equiv_locks.contains(lp));
-            let mut retry_chunks: Vec<PrecommitRequestChunk> = request_chunks
-                .iter()
-                .map(|wave| {
-                    wave.iter()
-                        .filter(|(s, _)| retried_pubs.contains(&s.lock_pub))
-                        .cloned()
-                        .collect::<Vec<_>>()
-                })
-                .filter(|wave| !wave.is_empty())
-                .collect();
-            crate::intent_reconciliation::filter_offender_servers_from_chunks(
-                &mut retry_chunks,
+            crate::gateway_resolver::retry_relocated_and_pending_chunks(
+                client,
+                CHECKOUT_BATCH_TIMEOUT,
+                &active_lifecycle.l2_probe_cache,
+                &request_chunks,
+                &upgrade.relocated_lock_pubs,
                 &latest_offenders,
-            );
-            if !retry_chunks.is_empty() {
-                let mut dispatch2 = crate::gateway_resolver::dispatch_lock_committee_wave_chunks(
-                    client,
-                    &retry_chunks,
-                    CHECKOUT_BATCH_TIMEOUT,
-                    &active_lifecycle.l2_probe_cache,
-                )
-                .await;
-                if let Some(wave0) = retry_chunks.first() {
-                    crate::gateway_resolver::retry_422_missing_parent_from_hop0(
-                        client,
-                        CHECKOUT_BATCH_TIMEOUT,
-                        &active_lifecycle.l2_probe_cache,
-                        wave0,
-                        &mut dispatch2,
-                        || {
-                            super::dispatch::build_checkout_hop0_catchup(
-                                state,
-                                session,
-                                voucher,
-                                opened_bundle,
-                                anchor_id,
-                                manifest,
-                                *pow_base_bits,
-                            )
-                        },
+                &mut evidence,
+                || {
+                    super::dispatch::build_checkout_hop0_catchup(
+                        state,
+                        session,
+                        voucher,
+                        opened_bundle,
+                        anchor_id,
+                        manifest,
+                        *pow_base_bits,
                     )
-                    .await;
-                }
-                all_competing_entries.extend(dispatch2.competing_entries.iter().cloned());
-                all_receipts_for_equiv.extend(dispatch2.receipts.iter().cloned());
-                all_equiv_proofs.extend(dispatch2.equivocation_proofs.iter().cloned());
-                merge_receipts_dedup(&mut dispatch.receipts, dispatch2.receipts);
-                crate::gateway_resolver::replace_retried_pending_retries(
-                    &mut dispatch,
-                    &retried_pubs,
-                    dispatch2.pending_retries,
-                );
-            }
+                },
+            )
+            .await;
         }
     }
 
     Ok(PrecommitDispatchEvidence {
-        all_competing_entries,
-        all_receipts_for_equiv,
-        all_equiv_proofs,
-        dispatch,
+        all_competing_entries: evidence.all_competing_entries,
+        all_receipts_for_equiv: evidence.all_receipts_for_equiv,
+        all_equiv_proofs: evidence.all_equiv_proofs,
+        dispatch: evidence.dispatch,
     })
 }
 
@@ -839,11 +765,14 @@ pub(crate) async fn verify_bundle_l2_precommit(
                 password,
             )?;
 
-        let (voucher_state, voucher_receipts, voucher_offenders) = if entries.is_empty() {
+        let (voucher_state, voucher_receipts, voucher_offenders, voucher_equiv_locks) = if entries
+            .is_empty()
+        {
             (
                 VoucherPrecommitState::CleanQuorum,
                 Vec::new(),
                 humoco_wot::ServerOffenderList::default(),
+                HashSet::new(),
             )
         } else {
             let mut evidence = dispatch_voucher_precommit_with_retry(
@@ -870,58 +799,40 @@ pub(crate) async fn verify_bundle_l2_precommit(
                     VoucherPrecommitState::CleanQuorum,
                     evidence.dispatch.receipts,
                     humoco_wot::ServerOffenderList::default(),
+                    HashSet::new(),
                 )
             } else {
-                evidence.all_equiv_proofs.extend(
-                    crate::l2_lifecycle::collect_all_equivocation_proofs(
-                        &evidence.all_receipts_for_equiv,
-                    ),
-                );
-                let has_equivocation = !evidence.all_equiv_proofs.is_empty();
-                let equivocating_pubs: HashSet<LockPubKey> = evidence
-                    .all_equiv_proofs
-                    .iter()
-                    .map(|eq| eq.receipt_a.lock_pub)
-                    .collect();
+                let (all_equiv_proofs, equivocating_pubs, offenders) = state
+                    .with_session_required(
+                        session,
+                        "Wallet session changed before recording PoST L2 check receipts",
+                        |service| {
+                            let now_secs = sync_client::current_unix_timestamp().max(1);
+                            let equiv_out = crate::l2_lifecycle::collect_and_record_equivocations(
+                                state,
+                                service,
+                                &active_lifecycle.l2_probe_cache,
+                                &evidence.all_equiv_proofs,
+                                &evidence.all_receipts_for_equiv,
+                                now_secs,
+                                password,
+                            )?;
+                            crate::state::record_known_head_receipts(
+                                service,
+                                &anchor_id,
+                                &evidence.all_receipts_for_equiv,
+                                password,
+                            )?;
+                            Ok(equiv_out)
+                        },
+                    )?;
+                let has_equivocation = !all_equiv_proofs.is_empty();
                 if !equivocating_pubs.is_empty() {
                     evidence
                         .dispatch
                         .receipts
                         .retain(|r| !equivocating_pubs.contains(&r.lock_pub));
                 }
-                let offenders = state.with_session_required(
-                    session,
-                    "Wallet session changed before recording PoST L2 check receipts",
-                    |service| {
-                        if has_equivocation {
-                            let now_secs = sync_client::current_unix_timestamp().max(1);
-                            for eq in &evidence.all_equiv_proofs {
-                                if let Err(e) =
-                                    crate::l2_lifecycle::record_equivocation_and_refresh_cache(
-                                        state,
-                                        service,
-                                        &active_lifecycle.l2_probe_cache,
-                                        eq,
-                                        now_secs,
-                                        password,
-                                    )
-                                {
-                                    log::warn!(
-                                        "Failed to record server equivocation proof: {}",
-                                        e.message
-                                    );
-                                }
-                            }
-                        }
-                        crate::state::record_known_head_receipts(
-                            service,
-                            &anchor_id,
-                            &evidence.all_receipts_for_equiv,
-                            password,
-                        )?;
-                        state.get_or_load_server_offender_list(service, password)
-                    },
-                )?;
 
                 let verified_conflicts = collect_verified_precommit_conflicts(
                     voucher,
@@ -945,7 +856,7 @@ pub(crate) async fn verify_bundle_l2_precommit(
                     &evidence.dispatch.receipts,
                     &mut voucher_qcs,
                 );
-                (st, evidence.dispatch.receipts, offenders)
+                (st, evidence.dispatch.receipts, offenders, equivocating_pubs)
             }
         };
 
@@ -979,20 +890,13 @@ pub(crate) async fn verify_bundle_l2_precommit(
                             password,
                         )
                         .await?;
-                    let admin_by_lock: HashMap<LockPubKey, [u8; 32]> = manifest
-                        .servers
-                        .iter()
-                        .map(|s| (s.lock_pub, s.admin_pub))
-                        .collect();
-                    let not_revoked = |pk: &LockPubKey| {
-                        !crate::l2_lifecycle::is_server_key_revoked(
-                            &voucher_offenders,
-                            pk,
-                            admin_by_lock.get(pk),
-                        )
-                    };
-                    base_trusted.retain(not_revoked);
-                    pinned_creator.retain(not_revoked);
+                    crate::l2_lifecycle::strip_revoked_for_manifest(
+                        &voucher_offenders,
+                        &voucher_equiv_locks,
+                        &manifest,
+                        &mut base_trusted,
+                        &mut pinned_creator,
+                    );
                     green_checkouts.push(OwnedGreenCheckout {
                         voucher_init_t_id: init_t_id.clone(),
                         voucher_tip_t_id: tip_t_id,

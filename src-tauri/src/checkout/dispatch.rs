@@ -208,42 +208,26 @@ pub(super) async fn dispatch_checkout_with_upgrade_and_equivocation(
             &mut item.request_chunks,
             &initial_offenders,
         );
-        let mut dispatch = if item.request_chunks.is_empty() {
-            crate::gateway_resolver::CommitteeDispatchResult::default()
-        } else {
-            let mut d = crate::gateway_resolver::dispatch_lock_committee_wave_chunks(
-                &client,
-                &item.request_chunks,
-                CHECKOUT_BATCH_TIMEOUT,
-                &active_lifecycle.l2_probe_cache,
-            )
-            .await;
-            if let Some(wave0) = item.request_chunks.first() {
-                crate::gateway_resolver::retry_422_missing_parent_from_hop0(
-                    &client,
-                    CHECKOUT_BATCH_TIMEOUT,
-                    &active_lifecycle.l2_probe_cache,
-                    wave0,
-                    &mut d,
-                    || {
-                        build_checkout_hop0_catchup(
-                            state,
-                            session,
-                            &item.voucher,
-                            &opened_bundle,
-                            &item.anchor_id,
-                            &item.context.manifest,
-                            item.pow_base_bits,
-                        )
-                    },
+        let initial_dispatch = crate::gateway_resolver::dispatch_wave_chunks_with_hop0_catchup(
+            &client,
+            &item.request_chunks,
+            CHECKOUT_BATCH_TIMEOUT,
+            &active_lifecycle.l2_probe_cache,
+            || {
+                build_checkout_hop0_catchup(
+                    state,
+                    session,
+                    &item.voucher,
+                    &opened_bundle,
+                    &item.anchor_id,
+                    &item.context.manifest,
+                    item.pow_base_bits,
                 )
-                .await;
-            }
-            d
-        };
-        all_competing_entries.extend(dispatch.competing_entries.iter().cloned());
-        all_receipts_for_equiv.extend(dispatch.receipts.iter().cloned());
-        all_equiv_proofs.extend(dispatch.equivocation_proofs.iter().cloned());
+            },
+        )
+        .await;
+        let mut evidence =
+            crate::gateway_resolver::WaveDispatchEvidence::from_initial(initial_dispatch);
 
         let upgrade = resolve_manifest_upgrade_after_dispatch(
             state,
@@ -254,7 +238,7 @@ pub(super) async fn dispatch_checkout_with_upgrade_and_equivocation(
             &item.guarantor_dids,
             &active_lifecycle,
             &item.context.manifest,
-            &dispatch,
+            &evidence.dispatch,
             password,
         )
         .await?;
@@ -306,10 +290,6 @@ pub(super) async fn dispatch_checkout_with_upgrade_and_equivocation(
                 },
             )?;
             active_lifecycle = fresh_lifecycle;
-            let equiv_locks: HashSet<LockPubKey> = all_equiv_proofs
-                .iter()
-                .map(|p| p.receipt_a.lock_pub)
-                .collect();
             let keys = resolve_trusted_lock_keys(
                 state,
                 session,
@@ -324,186 +304,94 @@ pub(super) async fn dispatch_checkout_with_upgrade_and_equivocation(
             base_trusted_keys = keys.0;
             independently_pinned_creator_keys = keys.1;
             if upgraded {
-                if !item.request_chunks.is_empty() {
-                    let mut dispatch2 =
-                        crate::gateway_resolver::dispatch_lock_committee_wave_chunks(
-                            &client,
-                            &item.request_chunks,
-                            CHECKOUT_BATCH_TIMEOUT,
-                            &active_lifecycle.l2_probe_cache,
+                let dispatch2 = crate::gateway_resolver::dispatch_wave_chunks_with_hop0_catchup(
+                    &client,
+                    &item.request_chunks,
+                    CHECKOUT_BATCH_TIMEOUT,
+                    &active_lifecycle.l2_probe_cache,
+                    || {
+                        build_checkout_hop0_catchup(
+                            state,
+                            session,
+                            &item.voucher,
+                            &opened_bundle,
+                            &item.anchor_id,
+                            &item.context.manifest,
+                            item.pow_base_bits,
                         )
-                        .await;
-                    if let Some(wave0) = item.request_chunks.first() {
-                        crate::gateway_resolver::retry_422_missing_parent_from_hop0(
-                            &client,
-                            CHECKOUT_BATCH_TIMEOUT,
-                            &active_lifecycle.l2_probe_cache,
-                            wave0,
-                            &mut dispatch2,
-                            || {
-                                build_checkout_hop0_catchup(
-                                    state,
-                                    session,
-                                    &item.voucher,
-                                    &opened_bundle,
-                                    &item.anchor_id,
-                                    &item.context.manifest,
-                                    item.pow_base_bits,
-                                )
-                            },
-                        )
-                        .await;
-                    }
-                    all_competing_entries.extend(dispatch2.competing_entries.iter().cloned());
-                    all_receipts_for_equiv.extend(dispatch2.receipts.iter().cloned());
-                    all_equiv_proofs.extend(dispatch2.equivocation_proofs.iter().cloned());
-                    dispatch = dispatch2;
-                } else {
-                    dispatch = crate::gateway_resolver::CommitteeDispatchResult::default();
-                }
+                    },
+                )
+                .await;
+                evidence.record_from_result(&dispatch2);
+                evidence.dispatch = dispatch2;
             } else {
-                let pending_retry_pubs: HashSet<LockPubKey> = dispatch
-                    .pending_retries
-                    .iter()
-                    .map(|(s, _)| s.lock_pub)
-                    .collect();
-                let mut retried_pubs = upgrade.relocated_lock_pubs.clone();
-                retried_pubs.extend(pending_retry_pubs);
-                retried_pubs.retain(|lp| !equiv_locks.contains(lp));
-                let mut retry_chunks: Vec<RequestChunk> = item
-                    .request_chunks
-                    .iter()
-                    .map(|wave| {
-                        wave.iter()
-                            .filter(|(s, _)| retried_pubs.contains(&s.lock_pub))
-                            .cloned()
-                            .collect::<Vec<_>>()
-                    })
-                    .filter(|wave| !wave.is_empty())
-                    .collect();
-                crate::intent_reconciliation::filter_offender_servers_from_chunks(
-                    &mut retry_chunks,
+                crate::gateway_resolver::retry_relocated_and_pending_chunks(
+                    &client,
+                    CHECKOUT_BATCH_TIMEOUT,
+                    &active_lifecycle.l2_probe_cache,
+                    &item.request_chunks,
+                    &upgrade.relocated_lock_pubs,
                     &latest_offenders,
-                );
-                if !retry_chunks.is_empty() {
-                    let mut dispatch2 =
-                        crate::gateway_resolver::dispatch_lock_committee_wave_chunks(
-                            &client,
-                            &retry_chunks,
-                            CHECKOUT_BATCH_TIMEOUT,
-                            &active_lifecycle.l2_probe_cache,
+                    &mut evidence,
+                    || {
+                        build_checkout_hop0_catchup(
+                            state,
+                            session,
+                            &item.voucher,
+                            &opened_bundle,
+                            &item.anchor_id,
+                            &item.context.manifest,
+                            item.pow_base_bits,
                         )
-                        .await;
-                    if let Some(wave0) = retry_chunks.first() {
-                        crate::gateway_resolver::retry_422_missing_parent_from_hop0(
-                            &client,
-                            CHECKOUT_BATCH_TIMEOUT,
-                            &active_lifecycle.l2_probe_cache,
-                            wave0,
-                            &mut dispatch2,
-                            || {
-                                build_checkout_hop0_catchup(
-                                    state,
-                                    session,
-                                    &item.voucher,
-                                    &opened_bundle,
-                                    &item.anchor_id,
-                                    &item.context.manifest,
-                                    item.pow_base_bits,
-                                )
-                            },
-                        )
-                        .await;
-                    }
-                    all_competing_entries.extend(dispatch2.competing_entries.iter().cloned());
-                    all_receipts_for_equiv.extend(dispatch2.receipts.iter().cloned());
-                    all_equiv_proofs.extend(dispatch2.equivocation_proofs.iter().cloned());
-                    merge_receipts_dedup(&mut dispatch.receipts, dispatch2.receipts);
-                    crate::gateway_resolver::replace_retried_pending_retries(
-                        &mut dispatch,
-                        &retried_pubs,
-                        dispatch2.pending_retries,
-                    );
-                }
+                    },
+                )
+                .await;
             }
         }
+        all_competing_entries.extend(evidence.all_competing_entries);
+        all_receipts_for_equiv.extend(evidence.all_receipts_for_equiv);
+        all_equiv_proofs.extend(evidence.all_equiv_proofs);
 
         results.push(VoucherDispatchResult {
             voucher: item.voucher,
             anchor_id: item.anchor_id,
             context: item.context,
-            receipts: dispatch.receipts,
-            had_retention_expired: dispatch.had_retention_expired,
-            pending_retries: dispatch.pending_retries,
+            receipts: evidence.dispatch.receipts,
+            had_retention_expired: evidence.dispatch.had_retention_expired,
+            pending_retries: evidence.dispatch.pending_retries,
             base_trusted_keys,
             independently_pinned_creator_keys,
             trusted_guarantor_ids,
         });
     }
 
-    let mut offending_locks = l2_gateway::detect_all_equivocations(&all_receipts_for_equiv);
-    for lock_pub in &offending_locks {
-        let per_server: Vec<_> = all_receipts_for_equiv
-            .iter()
-            .filter(|r| &r.lock_pub == lock_pub)
-            .cloned()
-            .collect();
-        if let Some(equiv_proof) = l2_gateway::detect_equivocation(&per_server) {
-            if !all_equiv_proofs
-                .iter()
-                .any(|p| p.receipt_a.lock_pub == equiv_proof.receipt_a.lock_pub)
-            {
-                all_equiv_proofs.push(equiv_proof);
-            }
-        }
-    }
-    let updated_offenders = if !all_equiv_proofs.is_empty() {
-        state
-            .with_session(session, |service| {
-                let now_secs = sync_client::current_unix_timestamp().max(1);
-                for equiv_proof in &all_equiv_proofs {
-                    if let Err(e) = crate::l2_lifecycle::record_equivocation_and_refresh_cache(
-                        state,
-                        service,
-                        &active_lifecycle.l2_probe_cache,
-                        equiv_proof,
-                        now_secs,
-                        password,
-                    ) {
-                        log::warn!("Failed to record server equivocation proof: {}", e.message);
-                    }
-                }
-                state.get_or_load_server_offender_list(service, password)
-            })
-            .ok()
-            .flatten()
-            .unwrap_or_default()
-    } else {
-        Default::default()
-    };
-    offending_locks.extend(all_equiv_proofs.iter().map(|p| p.receipt_a.lock_pub));
+    let now_secs = sync_client::current_unix_timestamp().max(1);
+    let (_recorded_equiv_proofs, offending_locks, updated_offenders) = state
+        .with_session_required(
+            session,
+            "Wallet session changed before recording checkout equivocations",
+            |service| {
+                crate::l2_lifecycle::collect_and_record_equivocations(
+                    state,
+                    service,
+                    &active_lifecycle.l2_probe_cache,
+                    &all_equiv_proofs,
+                    &all_receipts_for_equiv,
+                    now_secs,
+                    password,
+                )
+            },
+        )?;
 
     let mut all_receipts = Vec::new();
     for res in &mut results {
-        let admin_by_lock: HashMap<LockPubKey, [u8; 32]> = res
-            .context
-            .manifest
-            .servers
-            .iter()
-            .map(|s| (s.lock_pub, s.admin_pub))
-            .collect();
-        if !all_equiv_proofs.is_empty() {
-            let keep_key = |pk: &LockPubKey| {
-                !offending_locks.contains(pk)
-                    && !crate::l2_lifecycle::is_server_key_revoked(
-                        &updated_offenders,
-                        pk,
-                        admin_by_lock.get(pk),
-                    )
-            };
-            res.base_trusted_keys.retain(keep_key);
-            res.independently_pinned_creator_keys.retain(keep_key);
-        }
+        crate::l2_lifecycle::strip_revoked_for_manifest(
+            &updated_offenders,
+            &offending_locks,
+            &res.context.manifest,
+            &mut res.base_trusted_keys,
+            &mut res.independently_pinned_creator_keys,
+        );
         merge_receipts_dedup(&mut all_receipts, res.receipts.clone());
     }
 

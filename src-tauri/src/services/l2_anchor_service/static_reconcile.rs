@@ -231,7 +231,6 @@ pub(crate) struct StaticReconcileSummary {
 
 pub(super) struct StaticSlotProbeResult {
     pub(super) candidate_entries: Vec<LockEntry>,
-    pub(super) entry_server_counts: BTreeMap<[u8; 32], usize>,
     pub(super) responded_404: usize,
     pub(super) total_servers: usize,
     pub(super) threshold: u16,
@@ -341,7 +340,6 @@ pub(super) async fn probe_voucher_static_lock(
     }
     let total_servers = dedup_paths.len();
     let mut candidate_entries = Vec::new();
-    let mut entry_server_counts: BTreeMap<[u8; 32], usize> = BTreeMap::new();
     let mut responded_404 = 0usize;
     let mut any_server_answered = false;
 
@@ -362,9 +360,6 @@ pub(super) async fn probe_voucher_static_lock(
             Ok(Some(entry)) => {
                 any_server_answered = true;
                 if entry.slot == target.slot {
-                    if let Ok(eh) = entry.entry_hash() {
-                        *entry_server_counts.entry(eh).or_insert(0) += 1;
-                    }
                     candidate_entries.push(entry);
                 }
             }
@@ -378,7 +373,6 @@ pub(super) async fn probe_voucher_static_lock(
 
     StaticSlotProbeResult {
         candidate_entries,
-        entry_server_counts,
         responded_404,
         total_servers,
         threshold: target.threshold,
@@ -467,204 +461,6 @@ pub(super) fn reconcile_static_probe_on_service(
             })
         }
     }
-}
-
-pub(super) fn reconcile_hop_probe_on_service(
-    service: &mut human_money_core::app_service::AppService,
-    local_id: &str,
-    hop_index: usize,
-    probe: &StaticSlotProbeResult,
-    pow_bits: u32,
-    password: Option<&str>,
-) -> Result<StaticVoucherReconcileOutcome, FrontendError> {
-    let mut first_reason: Option<String> = None;
-    for entry in &probe.candidate_entries {
-        let responded_matching = entry
-            .entry_hash()
-            .ok()
-            .and_then(|eh| probe.entry_server_counts.get(&eh).copied())
-            .unwrap_or(0);
-        let observed = ObservedSlotState::ConfirmedEntry {
-            entry,
-            responded_matching,
-            total_servers: probe.total_servers,
-            threshold: probe.threshold,
-        };
-        match service
-            .reconcile_voucher_hop_entry(local_id, hop_index, observed, None, pow_bits, password)
-        {
-            Ok(
-                res @ (VoucherReconciliationResult::UnspentSafe
-                | VoucherReconciliationResult::ConflictDetected { .. }
-                | VoucherReconciliationResult::AlreadySpent { .. }),
-            ) => return Ok(StaticVoucherReconcileOutcome::Resolved(Box::new(res))),
-            Ok(VoucherReconciliationResult::Inconclusive { reason }) => {
-                if first_reason.is_none() {
-                    first_reason = Some(reason);
-                }
-            }
-            Err(err) => {
-                log::debug!(
-                    "Static lock hop candidate rejected for {} hop {}: {}",
-                    local_id,
-                    hop_index,
-                    err
-                );
-                if first_reason.is_none() {
-                    first_reason = Some(err.to_string());
-                }
-            }
-        }
-    }
-    Ok(StaticVoucherReconcileOutcome::Inconclusive {
-        reason: first_reason.unwrap_or_else(|| {
-            format!(
-                "own split-change hop {hop_index} entry missing or unconfirmed (committee={}, 404={})",
-                probe.total_servers, probe.responded_404
-            )
-        }),
-        any_reachable: probe.any_server_answered,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn reconcile_own_split_change_hop_if_needed(
-    state: &AppState,
-    session: &crate::session::SessionToken,
-    client: &reqwest::Client,
-    desc: &mut VoucherStaticProbeDescriptor,
-    probe_cache: &mut BTreeMap<String, FrontendLockServerProbeResult>,
-    offenders: &humoco_wot::ServerOffenderList,
-    learned_probes: &mut Vec<FrontendLockServerProbeResult>,
-    password: Option<&str>,
-) -> Result<Option<(StaticVoucherReconcileOutcome, bool)>, FrontendError> {
-    let hop_lookup = state.with_session_required(
-        session,
-        "Wallet session changed before own split-change hop check",
-        |service| {
-            service
-                .with_wallet_and_identity(|wallet, identity| {
-                    let hop_idx =
-                        wallet.unfinalized_own_split_change_hop_index(identity, &desc.local_id)?;
-                    let hop_target = wallet
-                        .build_voucher_hop_read_targets(&desc.local_id, hop_idx, None)
-                        .ok();
-                    Some((hop_idx, hop_target))
-                })
-                .map_err(FrontendError::from)
-        },
-    )?;
-    let Some((hop_idx, mut hop_target_opt)) = hop_lookup else {
-        return Ok(None);
-    };
-
-    if hop_target_opt.is_none() {
-        if let Ok(Some(discovered)) = crate::l2_lifecycle::discover_anchor_manifest(
-            state,
-            session,
-            client,
-            &desc.anchor_id,
-            desc.creator_did.as_deref(),
-            &desc.guarantor_dids,
-            password,
-        )
-        .await
-        {
-            desc.manifest_rev = Some(discovered.revision);
-            desc.reduced_protection = discovered
-                .has_reduced_cosigner_protection()
-                .unwrap_or(false);
-            desc.target = rebuild_reconcile_read_target(state, session, &desc.local_id).await;
-            hop_target_opt = state
-                .with_session(session, |service| {
-                    service
-                        .with_wallet(|wallet| {
-                            wallet
-                                .build_voucher_hop_read_targets(&desc.local_id, hop_idx, None)
-                                .ok()
-                        })
-                        .map_err(FrontendError::from)
-                })?
-                .flatten();
-        }
-    }
-
-    let Some(mut hop_target) = hop_target_opt else {
-        return Ok(Some((
-            StaticVoucherReconcileOutcome::Inconclusive {
-                reason: format!("missing manifest/target for own split-change hop {hop_idx}"),
-                any_reachable: false,
-            },
-            false,
-        )));
-    };
-
-    let mut hop_probe =
-        probe_voucher_static_lock(client, &hop_target, probe_cache, offenders, learned_probes)
-            .await;
-    let has_full_committee_match = hop_probe.total_servers > 0
-        && hop_probe
-            .entry_server_counts
-            .values()
-            .any(|&count| count == hop_probe.total_servers);
-    if !has_full_committee_match {
-        let current_rev = desc.manifest_rev.unwrap_or(0);
-        if let Ok(Some(discovered)) = crate::l2_lifecycle::discover_anchor_manifest(
-            state,
-            session,
-            client,
-            &desc.anchor_id,
-            desc.creator_did.as_deref(),
-            &desc.guarantor_dids,
-            password,
-        )
-        .await
-        {
-            if discovered.revision > current_rev {
-                desc.manifest_rev = Some(discovered.revision);
-                desc.reduced_protection = discovered
-                    .has_reduced_cosigner_protection()
-                    .unwrap_or(false);
-                desc.target = rebuild_reconcile_read_target(state, session, &desc.local_id).await;
-                if let Ok(Some(Some(new_target))) = state.with_session(session, |service| {
-                    service
-                        .with_wallet(|wallet| {
-                            wallet
-                                .build_voucher_hop_read_targets(&desc.local_id, hop_idx, None)
-                                .ok()
-                        })
-                        .map_err(FrontendError::from)
-                }) {
-                    hop_target = new_target;
-                    hop_probe = probe_voucher_static_lock(
-                        client,
-                        &hop_target,
-                        probe_cache,
-                        offenders,
-                        learned_probes,
-                    )
-                    .await;
-                }
-            }
-        }
-    }
-
-    let any_reachable = hop_probe.any_server_answered;
-    let outcome = state.with_session_required(
-        session,
-        "Wallet session changed during own split-change hop reconciliation",
-        |service| {
-            reconcile_hop_probe_on_service(
-                service,
-                &desc.local_id,
-                hop_idx,
-                &hop_probe,
-                DEFAULT_LOCK_POW_BASE_BITS,
-                password,
-            )
-        },
-    )?;
-    Ok(Some((outcome, any_reachable)))
 }
 
 pub(super) struct VoucherStaticProbeDescriptor {
@@ -832,7 +628,7 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
     let filter_set: Option<HashSet<&str>> =
         filter_ids.map(|ids| ids.iter().map(|s| s.as_str()).collect());
 
-    let Some((mut probe_cache, offenders, descriptors, total_active_vouchers_count)) = state
+    let Some((mut probe_cache, mut offenders, descriptors, total_active_vouchers_count)) = state
         .with_session(session, |service| {
             let lifecycle = state
                 .get_or_load_internal_lifecycle(service, password)
@@ -923,42 +719,38 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
 
     for mut desc in descriptors {
         let local_id = desc.local_id.clone();
-        match reconcile_own_split_change_hop_if_needed(
+        match confirm_voucher_chain_if_needed(
             state,
             session,
             &client,
             &mut desc,
-            &mut probe_cache,
-            &offenders,
-            &mut learned_probes,
+            &probe_cache,
+            &mut offenders,
+            false,
             password,
         )
         .await
         {
-            Ok(Some((hop_outcome, any_reachable))) => {
-                if any_reachable {
+            Ok(Some(dto)) => {
+                if !matches!(dto.status.as_str(), "offline" | "no_servers") {
                     any_committee_reachable = true;
                 }
-                match hop_outcome {
-                    StaticVoucherReconcileOutcome::Resolved(res)
-                        if matches!(*res, VoucherReconciliationResult::UnspentSafe) => {}
-                    StaticVoucherReconcileOutcome::Resolved(_) => {
-                        reconciled_spent_count += 1;
-                        continue;
-                    }
-                    StaticVoucherReconcileOutcome::Inconclusive { .. } => {
-                        if !any_reachable && desc.manifest_rev.is_none() {
-                            unresolved_missing_count += 1;
-                        }
-                        inconclusive_count += 1;
-                        continue;
-                    }
+                if dto.status == "conflict" {
+                    reconciled_spent_count += 1;
+                    continue;
                 }
+                if dto.status == "no_servers"
+                    || (dto.status == "offline" && desc.manifest_rev.is_none())
+                {
+                    unresolved_missing_count += 1;
+                }
+                inconclusive_count += 1;
+                continue;
             }
             Ok(None) => {}
             Err(err) => {
                 log::warn!(
-                    "Static lock split-change hop check failed for {}: {:?}",
+                    "Signed L2 chain confirmation failed for {}: {:?}",
                     local_id,
                     err
                 );
@@ -1346,7 +1138,7 @@ fn map_reconcile_outcome_to_status_dto(
     }
 }
 
-type QuarantinedBatchChunks = (
+type UnfinalizedChainBatchChunks = (
     human_money_core::Voucher,
     human_money_core::humoco_proto::manifest::AnchorManifest,
     [u8; 32],
@@ -1360,31 +1152,34 @@ type QuarantinedBatchChunks = (
     InternalLifecycleState,
 );
 
-fn extract_quarantined_chain_batch(
+fn extract_unfinalized_chain_batch(
     state: &AppState,
     service: &mut human_money_core::app_service::AppService,
     local_id: &str,
     pw: Option<&str>,
-) -> Result<Option<(bool, Option<QuarantinedBatchChunks>)>, FrontendError> {
-    let sp = state
-        .get_or_load_security_policy(service, pw)
-        .map_err(FrontendError::from)?;
-    let lc = state
-        .get_or_load_internal_lifecycle(service, pw)
-        .map_err(FrontendError::from)?;
-    let (is_offline_quarantined, voucher_and_anchor) = service
-        .with_wallet(|wallet| -> Result<_, FrontendError> {
+) -> Result<Option<(bool, Option<UnfinalizedChainBatchChunks>)>, FrontendError> {
+    let (needs_chain_confirm, voucher_and_anchor) = service
+        .with_wallet_and_identity(|wallet, identity| -> Result<_, FrontendError> {
             let Some(inst) = wallet.voucher_store.vouchers.get(local_id) else {
                 return Ok((false, None));
             };
-            let is_q = matches!(
+            let is_offline_quarantined = matches!(
                 inst.status,
                 human_money_core::VoucherStatus::Quarantined {
                     conflict_tx_id: Some(_),
                     ..
                 }
             );
-            if !is_q {
+            let is_unfinalized_split_change = matches!(
+                inst.status,
+                human_money_core::VoucherStatus::PendingReconciliation {
+                    has_l2_anchor: true,
+                    ..
+                }
+            ) && wallet
+                .unfinalized_own_split_change_hop_index(identity, local_id)
+                .is_some();
+            if !is_offline_quarantined && !is_unfinalized_split_change {
                 return Ok((false, None));
             }
             let Some(anchor_id) = inst.voucher.layer2_anchor else {
@@ -1408,18 +1203,6 @@ fn extract_quarantined_chain_batch(
                 .and_then(|h| {
                     human_money_core::humoco_proto::types::decode_hex_fixed::<64>(h).ok()
                 });
-            let pow_bits = crate::services::common::max_pow_base_bits_for_servers(
-                &lc,
-                manifest.servers.iter().map(|s| s.lock_pub),
-            );
-            let entries = human_money_core::services::l2_gateway::build_voucher_lock_batch(
-                &inst.voucher,
-                0,
-                &wallet.profile.l2_causal_outputs,
-                init_mig_sig,
-                pow_bits,
-            )
-            .map_err(FrontendError::from)?;
             let stored_tickets = wallet
                 .profile
                 .l2_genesis_tickets
@@ -1445,7 +1228,8 @@ fn extract_quarantined_chain_batch(
                     inst.voucher.clone(),
                     manifest,
                     anchor_id,
-                    entries,
+                    wallet.profile.l2_causal_outputs.clone(),
+                    init_mig_sig,
                     genesis_tickets,
                     qcs.to_vec(),
                 )),
@@ -1453,13 +1237,32 @@ fn extract_quarantined_chain_batch(
         })
         .map_err(FrontendError::from)??;
 
-    if !is_offline_quarantined {
+    if !needs_chain_confirm {
         return Ok(None);
     }
-    let Some((voucher, manifest, anchor_id, entries, genesis_tickets, qcs)) = voucher_and_anchor
+    let Some((voucher, manifest, anchor_id, causal_outputs, init_mig_sig, genesis_tickets, qcs)) =
+        voucher_and_anchor
     else {
         return Ok(Some((true, None)));
     };
+    let sp = state
+        .get_or_load_security_policy(service, pw)
+        .map_err(FrontendError::from)?;
+    let lc = state
+        .get_or_load_internal_lifecycle(service, pw)
+        .map_err(FrontendError::from)?;
+    let pow_bits = crate::services::common::max_pow_base_bits_for_servers(
+        &lc,
+        manifest.servers.iter().map(|s| s.lock_pub),
+    );
+    let entries = human_money_core::services::l2_gateway::build_voucher_lock_batch(
+        &voucher,
+        0,
+        &causal_outputs,
+        init_mig_sig,
+        pow_bits,
+    )
+    .map_err(FrontendError::from)?;
     let known_heads = crate::state::load_known_head_receipts_for_anchor(service, &anchor_id, pw)?;
     let nonce = crate::checkout::random_non_zero_nonce();
     let request_chunks =
@@ -1483,7 +1286,7 @@ fn extract_quarantined_chain_batch(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn confirm_offline_quarantined_chain_if_needed(
+async fn confirm_voucher_chain_if_needed(
     state: &AppState,
     session: &crate::session::SessionToken,
     client: &reqwest::Client,
@@ -1495,8 +1298,8 @@ async fn confirm_offline_quarantined_chain_if_needed(
 ) -> Result<Option<FrontendVoucherL2StatusDto>, FrontendError> {
     let initial = state.with_session_required(
         session,
-        "Wallet session changed before quarantined chain confirmation",
-        |service| extract_quarantined_chain_batch(state, service, &desc.local_id, pw),
+        "Wallet session changed before L2 chain confirmation",
+        |service| extract_unfinalized_chain_batch(state, service, &desc.local_id, pw),
     )?;
     let Some((_, mut batch_opt)) = initial else {
         return Ok(None);
@@ -1521,8 +1324,8 @@ async fn confirm_offline_quarantined_chain_if_needed(
             batch_opt = state
                 .with_session_required(
                     session,
-                    "Wallet session changed after discovering quarantined manifest",
-                    |service| extract_quarantined_chain_batch(state, service, &desc.local_id, pw),
+                    "Wallet session changed after discovering L2 manifest",
+                    |service| extract_unfinalized_chain_batch(state, service, &desc.local_id, pw),
                 )?
                 .and_then(|(_, opt)| opt);
         }
@@ -1584,8 +1387,14 @@ async fn confirm_offline_quarantined_chain_if_needed(
         )
         .await;
 
+        let has_non_success_server = dispatch
+            .http_statuses
+            .iter()
+            .any(|(_, s)| !matches!(s, Some(200 | 201)));
         if attempt == 0
-            && (dispatch.had_epoch_frozen || !dispatch.epoch_frozen_manifests.is_empty())
+            && (dispatch.had_epoch_frozen
+                || !dispatch.epoch_frozen_manifests.is_empty()
+                || has_non_success_server)
         {
             let mut best_upgraded: Option<AnchorManifest> = None;
             for m in &dispatch.epoch_frozen_manifests {
@@ -1603,7 +1412,7 @@ async fn confirm_offline_quarantined_chain_if_needed(
                 state
                     .with_session_required(
                         session,
-                        "Wallet session changed before updating upgraded quarantine manifest",
+                        "Wallet session changed before updating upgraded L2 manifest",
                         |service| {
                             service
                                 .update_l2_anchor_manifest(m.clone(), pw)
@@ -1634,9 +1443,9 @@ async fn confirm_offline_quarantined_chain_if_needed(
                 if let Some((v2, m2, n2, rc2, sp2, lc2)) = state
                     .with_session_required(
                         session,
-                        "Wallet session changed while rebuilding upgraded quarantine batch",
+                        "Wallet session changed while rebuilding upgraded L2 batch",
                         |service| {
-                            extract_quarantined_chain_batch(state, service, &desc.local_id, pw)
+                            extract_unfinalized_chain_batch(state, service, &desc.local_id, pw)
                         },
                     )?
                     .and_then(|(_, opt)| opt)
@@ -1663,7 +1472,7 @@ async fn confirm_offline_quarantined_chain_if_needed(
 
         let (outcome, refreshed_offenders) = state.with_session_required(
             session,
-            "Wallet session changed while recording quarantined chain confirmation",
+            "Wallet session changed while recording L2 chain confirmation",
             |service| {
                 let mut combined_receipts = dispatch.receipts.clone();
                 if let Ok(stored_qcs) = service.with_wallet(|w| {
@@ -1677,78 +1486,40 @@ async fn confirm_offline_quarantined_chain_if_needed(
                         combined_receipts.extend(qc.receipts);
                     }
                 }
-                let mut all_equiv_proofs = dispatch.equivocation_proofs.clone();
-                for proof in
-                    crate::l2_lifecycle::collect_all_equivocation_proofs(&combined_receipts)
-                {
-                    if !all_equiv_proofs
-                        .iter()
-                        .any(|p| p.receipt_a.lock_pub == proof.receipt_a.lock_pub)
-                    {
-                        all_equiv_proofs.push(proof);
-                    }
-                }
-
-                let mut offending_locks: std::collections::HashSet<
-                    human_money_core::humoco_proto::types::LockPubKey,
-                > = all_equiv_proofs
-                    .iter()
-                    .map(|p| p.receipt_a.lock_pub)
-                    .collect();
-                let current_offenders = if !all_equiv_proofs.is_empty() {
-                    for eq in &all_equiv_proofs {
-                        let _ = crate::l2_lifecycle::record_equivocation_and_refresh_cache(
-                            state,
-                            service,
-                            probe_cache,
-                            eq,
-                            now_secs,
-                            pw,
-                        );
-                    }
-                    state
-                        .get_or_load_server_offender_list(service, pw)
-                        .unwrap_or_else(|_| offenders.clone())
-                } else {
-                    offenders.clone()
-                };
-
-                let admin_by_lock: std::collections::HashMap<
-                    human_money_core::humoco_proto::types::LockPubKey,
-                    [u8; 32],
-                > = manifest
-                    .servers
-                    .iter()
-                    .map(|s| (s.lock_pub, s.admin_pub))
-                    .collect();
-                for s in &manifest.servers {
-                    if crate::l2_lifecycle::is_server_key_revoked(
-                        &current_offenders,
-                        &s.lock_pub,
-                        Some(&s.admin_pub),
-                    ) {
-                        offending_locks.insert(s.lock_pub);
-                    }
-                }
-                let keep_key = |pk: &human_money_core::humoco_proto::types::LockPubKey| {
-                    !offending_locks.contains(pk)
-                        && !crate::l2_lifecycle::is_server_key_revoked(
-                            &current_offenders,
-                            pk,
-                            admin_by_lock.get(pk),
-                        )
-                };
-                base_trusted_keys.retain(keep_key);
-                independently_pinned_creator_keys.retain(keep_key);
+                let (_recorded_proofs, offending_locks, current_offenders) =
+                    crate::l2_lifecycle::collect_and_record_equivocations(
+                        state,
+                        service,
+                        probe_cache,
+                        &dispatch.equivocation_proofs,
+                        &combined_receipts,
+                        now_secs,
+                        pw,
+                    )?;
+                crate::l2_lifecycle::strip_revoked_for_manifest(
+                    &current_offenders,
+                    &offending_locks,
+                    &manifest,
+                    &mut base_trusted_keys,
+                    &mut independently_pinned_creator_keys,
+                );
+                let admin_by_lock = crate::l2_lifecycle::manifest_admin_by_lock(&manifest);
                 let filtered_receipts: Vec<_> = dispatch
                     .receipts
                     .iter()
-                    .filter(|r| keep_key(&r.lock_pub))
+                    .filter(|r| {
+                        !offending_locks.contains(&r.lock_pub)
+                            && !crate::l2_lifecycle::is_server_key_revoked(
+                                &current_offenders,
+                                &r.lock_pub,
+                                admin_by_lock.get(&r.lock_pub),
+                            )
+                    })
                     .cloned()
                     .collect();
 
                 let outcome = service
-                    .confirm_quarantined_voucher_chain_l2(
+                    .confirm_voucher_chain_l2(
                         &desc.local_id,
                         &manifest,
                         &nonce,
@@ -1846,33 +1617,7 @@ pub(crate) async fn check_voucher_l2_status_impl(
     let mut desc = desc;
     let client = sync_client::create_sync_probe_client();
     let mut learned_probes = Vec::new();
-    if let Some((hop_outcome, _)) = reconcile_own_split_change_hop_if_needed(
-        state,
-        &session,
-        &client,
-        &mut desc,
-        &mut probe_cache,
-        &offenders,
-        &mut learned_probes,
-        pw,
-    )
-    .await?
-    {
-        if !matches!(
-            hop_outcome,
-            StaticVoucherReconcileOutcome::Resolved(ref res)
-                if matches!(**res, VoucherReconciliationResult::UnspentSafe)
-        ) {
-            persist_learned_l2_probes(state, &session, pw, learned_probes);
-            return Ok(map_reconcile_outcome_to_status_dto(
-                hop_outcome,
-                is_currently_archived,
-                desc.reduced_protection,
-                desc.manifest_rev,
-            ));
-        }
-    }
-    if let Some(early_dto) = confirm_offline_quarantined_chain_if_needed(
+    if let Some(early_dto) = confirm_voucher_chain_if_needed(
         state,
         &session,
         &client,
@@ -1884,7 +1629,6 @@ pub(crate) async fn check_voucher_l2_status_impl(
     )
     .await?
     {
-        persist_learned_l2_probes(state, &session, pw, learned_probes);
         return Ok(early_dto);
     }
     let probe_res = probe_voucher_static_lock_with_discovery(

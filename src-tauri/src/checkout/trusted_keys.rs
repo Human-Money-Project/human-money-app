@@ -298,7 +298,22 @@ pub(crate) async fn resolve_trusted_lock_keys(
     let mut urls_to_live_probe: HashMap<(String, LockPubKey, [u8; 32]), (String, bool)> =
         HashMap::new();
     if let Some(m) = manifest {
-        for s in &m.servers {
+        let mut all_manifest_servers: Vec<&human_money_core::humoco_proto::ServerEntry> =
+            Vec::new();
+        let mut seen_entries: HashSet<(LockPubKey, [u8; 32], String)> = HashSet::new();
+        for rev in 1..=m.revision {
+            if let Ok(srvs) = m.servers_for_revision(rev) {
+                for s in srvs {
+                    if seen_entries.insert((s.lock_pub, s.admin_pub, s.write_url.clone())) {
+                        all_manifest_servers.push(s);
+                    }
+                }
+            }
+        }
+        if all_manifest_servers.is_empty() {
+            all_manifest_servers.extend(m.servers.iter());
+        }
+        for s in all_manifest_servers {
             let expected_admin_hex = hex::encode(s.admin_pub);
             if !crate::settings::is_lock_admin_trusted(security_policy, &expected_admin_hex)
                 || crate::l2_lifecycle::is_server_key_revoked(

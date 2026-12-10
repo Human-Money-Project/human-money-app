@@ -690,7 +690,7 @@ async fn run_stateless_imports_for_hash(
     Ok(import_acks)
 }
 
-async fn collect_commit_sigs_or_conflicts(
+pub(super) async fn collect_commit_sigs_or_conflicts(
     client: &reqwest::Client,
     lifecycle: &InternalLifecycleState,
     manifest: &AnchorManifest,
@@ -736,9 +736,9 @@ async fn collect_commit_sigs_or_conflicts(
             }
             Err(_) => {}
         }
-        if commit_sigs.len() >= usize::from(manifest.threshold) {
-            break;
-        }
+        // #1 (CommitSigGreenRule / RotationTrustChain.tla): Do NOT stop collecting commit_sigs
+        // early at `threshold`: honest committees must gather all reachable predecessor signatures
+        // so downstream verifiers meet `needed_trusted = N - Q + 1` even on partial trust overlap.
     }
     (commit_sigs, conflict_hashes)
 }

@@ -630,6 +630,132 @@ pub async fn retry_422_missing_parent_from_hop0(
     }
 }
 
+/// Shared wave-dispatch evidence accumulator (Knot B): collects initial + retry
+/// dispatch outputs for downstream equivocation and conflict correlation.
+#[derive(Debug, Clone, Default)]
+pub struct WaveDispatchEvidence {
+    pub dispatch: CommitteeDispatchResult,
+    pub all_competing_entries: Vec<LockEntry>,
+    pub all_receipts_for_equiv: Vec<LockReceipt>,
+    pub all_equiv_proofs: Vec<EquivocationProof>,
+}
+
+impl WaveDispatchEvidence {
+    pub fn from_initial(dispatch: CommitteeDispatchResult) -> Self {
+        let mut evidence = Self::default();
+        evidence.record_from_result(&dispatch);
+        evidence.dispatch = dispatch;
+        evidence
+    }
+
+    pub fn record_from_result(&mut self, res: &CommitteeDispatchResult) {
+        self.all_competing_entries
+            .extend(res.competing_entries.iter().cloned());
+        self.all_receipts_for_equiv
+            .extend(res.receipts.iter().cloned());
+        self.all_equiv_proofs
+            .extend(res.equivocation_proofs.iter().cloned());
+    }
+}
+
+/// Dispatches ordered `<= 64`-entry wave chunks and performs a bounded hop-0 catch-up
+/// retry for lagging servers that returned HTTP `422` (`missing_parent` / `parent_not_found`).
+pub async fn dispatch_wave_chunks_with_hop0_catchup(
+    client: &reqwest::Client,
+    waves: &[Vec<(ServerEntry, SyncLockBatchRequest)>],
+    timeout: Duration,
+    probe_cache: &std::collections::BTreeMap<
+        String,
+        crate::sync_client::FrontendLockServerProbeResult,
+    >,
+    hop0_builder: impl FnOnce() -> Option<(
+        Vec<String>,
+        Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+    )>,
+) -> CommitteeDispatchResult {
+    if waves.is_empty() {
+        return CommitteeDispatchResult::default();
+    }
+    let mut dispatch =
+        dispatch_lock_committee_wave_chunks(client, waves, timeout, probe_cache).await;
+    if let Some(wave0) = waves.first() {
+        retry_422_missing_parent_from_hop0(
+            client,
+            timeout,
+            probe_cache,
+            wave0,
+            &mut dispatch,
+            hop0_builder,
+        )
+        .await;
+    }
+    dispatch
+}
+
+/// Retries servers that relocated (`410`) or yielded transient `pending_retries`, filtering out
+/// known offenders and equivocating servers, and merges results into `evidence`.
+#[allow(clippy::too_many_arguments)]
+pub async fn retry_relocated_and_pending_chunks(
+    client: &reqwest::Client,
+    timeout: Duration,
+    probe_cache: &std::collections::BTreeMap<
+        String,
+        crate::sync_client::FrontendLockServerProbeResult,
+    >,
+    request_chunks: &[Vec<(ServerEntry, SyncLockBatchRequest)>],
+    relocated_lock_pubs: &HashSet<LockPubKey>,
+    offenders: &humoco_wot::ServerOffenderList,
+    evidence: &mut WaveDispatchEvidence,
+    hop0_builder: impl FnOnce() -> Option<(
+        Vec<String>,
+        Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+    )>,
+) {
+    let equiv_locks: HashSet<LockPubKey> = evidence
+        .all_equiv_proofs
+        .iter()
+        .map(|p| p.receipt_a.lock_pub)
+        .collect();
+    let pending_retry_pubs: HashSet<LockPubKey> = evidence
+        .dispatch
+        .pending_retries
+        .iter()
+        .map(|(s, _)| s.lock_pub)
+        .collect();
+    let mut retried_pubs = relocated_lock_pubs.clone();
+    retried_pubs.extend(pending_retry_pubs);
+    retried_pubs.retain(|lp| !equiv_locks.contains(lp));
+    let mut retry_chunks: Vec<Vec<(ServerEntry, SyncLockBatchRequest)>> = request_chunks
+        .iter()
+        .map(|wave| {
+            wave.iter()
+                .filter(|(s, _)| retried_pubs.contains(&s.lock_pub))
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .filter(|wave| !wave.is_empty())
+        .collect();
+    crate::intent_reconciliation::filter_offender_servers_from_chunks(&mut retry_chunks, offenders);
+    if retry_chunks.is_empty() {
+        return;
+    }
+    let dispatch2 = dispatch_wave_chunks_with_hop0_catchup(
+        client,
+        &retry_chunks,
+        timeout,
+        probe_cache,
+        hop0_builder,
+    )
+    .await;
+    evidence.record_from_result(&dispatch2);
+    crate::checkout::merge_receipts_dedup(&mut evidence.dispatch.receipts, dispatch2.receipts);
+    replace_retried_pending_retries(
+        &mut evidence.dispatch,
+        &retried_pubs,
+        dispatch2.pending_retries,
+    );
+}
+
 /// Converts committee dispatch status into frontend-facing `IntentDispatchObservation` records.
 pub fn summarize_intent_dispatch(
     local_instance_id: &str,

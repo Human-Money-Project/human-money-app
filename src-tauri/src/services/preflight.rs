@@ -1,13 +1,12 @@
-use std::collections::HashSet;
 use std::time::Duration;
 
 use human_money_core::app_service::l2_intents::L2SendIntent;
 use human_money_core::app_service::AppService;
-use human_money_core::humoco_proto::{manifest::AnchorManifest, types::LockPubKey};
+use human_money_core::humoco_proto::manifest::AnchorManifest;
 use rand::RngCore;
 
 use crate::gateway_resolver::{summarize_intent_dispatch, IntentDispatchObservation};
-use crate::l2_lifecycle::{is_server_key_revoked, record_equivocation_and_refresh_cache};
+use crate::l2_lifecycle::is_server_key_revoked;
 use crate::models::FrontendError;
 use crate::services::common::ensure_restore_l2_reconciled;
 use crate::state::AppState;
@@ -234,7 +233,6 @@ pub async fn dispatch_l2_send_intents(
     let client = crate::sync_client::create_sync_http_client();
     let now_ms = u64::try_from(chrono::Utc::now().timestamp_millis())
         .map_err(|_| FrontendError::from("Invalid verification time".to_string()))?;
-    let now_secs = now_ms / 1000;
     let mut l2_dispatch = Vec::with_capacity(intents.len());
 
     for intent in intents {
@@ -243,7 +241,7 @@ pub async fn dispatch_l2_send_intents(
             state, session, &client, local_id, password,
         )
         .await;
-        let (mut active_nonce, reqs_res, mut lifecycle, creator_id, guarantor_dids) = state
+        let (active_nonce, reqs_res, mut lifecycle, creator_id, guarantor_dids) = state
             .with_session_required(
                 session,
                 "Wallet session changed during L2 dispatch",
@@ -319,373 +317,66 @@ pub async fn dispatch_l2_send_intents(
             }
         };
 
-        let mut dispatch = crate::gateway_resolver::dispatch_lock_committee_wave_chunks(
-            &client,
-            &request_chunks,
-            Duration::from_secs(4),
-            &lifecycle.l2_probe_cache,
-        )
-        .await;
-        if let Some(wave0) = request_chunks.first() {
-            crate::gateway_resolver::retry_422_missing_parent_from_hop0(
-                &client,
-                Duration::from_secs(4),
-                &lifecycle.l2_probe_cache,
-                wave0,
-                &mut dispatch,
-                || build_hop0_catchup_from_session(state, session, intent, pow_base_bits),
-            )
-            .await;
-        }
-        let mut all_competing_entries = dispatch.competing_entries.clone();
-        let mut all_receipts_for_equiv = dispatch.receipts.clone();
-        let mut all_equiv_proofs = dispatch.equivocation_proofs.clone();
-
-        // Handle `409 epoch_frozen` manifest upgrades and `410 revoked` relocations via shared path.
-        let upgrade = crate::checkout::resolve_manifest_upgrade_after_dispatch(
+        let Some(outcome) = crate::intent_reconciliation::dispatch_intent_waves_with_upgrade(
             state,
             session,
             &client,
-            &intent.anchor_id,
+            &mut lifecycle,
+            intent,
+            active_nonce,
+            &request_chunks,
             creator_id.as_deref(),
             &guarantor_dids,
-            &lifecycle,
-            &intent.manifest,
-            &dispatch,
+            pow_base_bits,
+            Duration::from_secs(4),
             password,
         )
-        .await?;
-
-        if upgrade.upgraded_manifest.is_some() || upgrade.relocated {
-            if let Some((newer_manifest, upgraded_pow_bits)) = upgrade.upgraded_manifest {
-                let persist_ok = state.with_session_required(
-                    session,
-                    "Wallet session changed during L2 manifest upgrade persist",
-                    |service| match service.update_l2_anchor_manifest(newer_manifest, password) {
-                        Ok(_) => Ok(true),
-                        Err(err) => {
-                            log::warn!(
-                                "Persisting upgraded L2 anchor manifest failed for {}: {}",
-                                local_id,
-                                err
-                            );
-                            Ok(false)
-                        }
-                    },
-                )?;
-                if persist_ok {
-                    crate::intent_reconciliation::ensure_missing_cosigner_genesis_tickets_for_intent(
-                        state, session, &client, local_id, password,
-                    )
-                    .await;
-                }
-                let upgrade_pow_bits = pow_base_bits.max(upgraded_pow_bits);
-                let next_nonce = random_non_zero_nonce();
-                let (fresh_lc, next_chunks_opt) = state.with_session_required(
-                    session,
-                    "Wallet session changed during L2 manifest upgrade retry",
-                    |service| {
-                        let latest_offenders =
-                            state.get_or_load_server_offender_list(service, password)?;
-                        let updated_reqs = if persist_ok {
-                            let known_heads = crate::state::load_known_head_receipts_for_anchor(
-                                service,
-                                &intent.anchor_id,
-                                password,
-                            )?;
-                            match service.build_intent_committee_request_chunks(
-                                local_id,
-                                &next_nonce,
-                                &known_heads,
-                                true,
-                                upgrade_pow_bits,
-                            ) {
-                                Ok(mut reqs) => {
-                                    crate::intent_reconciliation::filter_offender_servers_from_chunks(
-                                        &mut reqs,
-                                        &latest_offenders,
-                                    );
-                                    Some(reqs)
-                                }
-                                Err(err) => {
-                                    log::warn!(
-                                        "Rebuilding L2 intent requests after manifest upgrade failed for {}: {}",
-                                        local_id,
-                                        err
-                                    );
-                                    None
-                                }
-                            }
-                        } else {
-                            None
-                        };
-                        let fresh_lc = state
-                            .get_or_load_internal_lifecycle(service, password)
-                            .map_err(FrontendError::from)?;
-                        Ok((fresh_lc, updated_reqs))
-                    },
-                )?;
-                lifecycle = fresh_lc;
-                if let Some(next_chunks) = next_chunks_opt {
-                    active_nonce = next_nonce;
-                    if !next_chunks.is_empty() {
-                        let mut dispatch2 =
-                            crate::gateway_resolver::dispatch_lock_committee_wave_chunks(
-                                &client,
-                                &next_chunks,
-                                Duration::from_secs(4),
-                                &lifecycle.l2_probe_cache,
-                            )
-                            .await;
-                        if let Some(wave0) = next_chunks.first() {
-                            crate::gateway_resolver::retry_422_missing_parent_from_hop0(
-                                &client,
-                                Duration::from_secs(4),
-                                &lifecycle.l2_probe_cache,
-                                wave0,
-                                &mut dispatch2,
-                                || {
-                                    build_hop0_catchup_from_session(
-                                        state,
-                                        session,
-                                        intent,
-                                        upgrade_pow_bits,
-                                    )
-                                },
-                            )
-                            .await;
-                        }
-                        all_competing_entries.extend(dispatch2.competing_entries.iter().cloned());
-                        all_receipts_for_equiv.extend(dispatch2.receipts.iter().cloned());
-                        all_equiv_proofs.extend(dispatch2.equivocation_proofs.iter().cloned());
-                        dispatch = dispatch2;
-                    } else {
-                        dispatch = crate::gateway_resolver::CommitteeDispatchResult::default();
-                    }
-                }
-            } else {
-                let (fresh_lc, latest_offenders) = state.with_session_required(
-                    session,
-                    "Wallet session changed during L2 relocation retry",
-                    |service| {
-                        let lc = state
-                            .get_or_load_internal_lifecycle(service, password)
-                            .map_err(FrontendError::from)?;
-                        let off = state.get_or_load_server_offender_list(service, password)?;
-                        Ok((lc, off))
-                    },
-                )?;
-                lifecycle = fresh_lc;
-                let equiv_locks: HashSet<LockPubKey> = all_equiv_proofs
-                    .iter()
-                    .map(|p| p.receipt_a.lock_pub)
-                    .collect();
-                let pending_retry_pubs: HashSet<LockPubKey> = dispatch
-                    .pending_retries
-                    .iter()
-                    .map(|(s, _)| s.lock_pub)
-                    .collect();
-                let mut retried_pubs: HashSet<LockPubKey> = upgrade.relocated_lock_pubs.clone();
-                retried_pubs.extend(pending_retry_pubs);
-                retried_pubs.retain(|lp| !equiv_locks.contains(lp));
-                let mut retry_chunks: Vec<Vec<_>> = request_chunks
-                    .iter()
-                    .map(|wave| {
-                        wave.iter()
-                            .filter(|(s, _)| retried_pubs.contains(&s.lock_pub))
-                            .cloned()
-                            .collect::<Vec<_>>()
-                    })
-                    .filter(|wave| !wave.is_empty())
-                    .collect();
-                crate::intent_reconciliation::filter_offender_servers_from_chunks(
-                    &mut retry_chunks,
-                    &latest_offenders,
-                );
-                if !retry_chunks.is_empty() {
-                    let mut dispatch2 =
-                        crate::gateway_resolver::dispatch_lock_committee_wave_chunks(
-                            &client,
-                            &retry_chunks,
-                            Duration::from_secs(4),
-                            &lifecycle.l2_probe_cache,
-                        )
-                        .await;
-                    if let Some(wave0) = retry_chunks.first() {
-                        crate::gateway_resolver::retry_422_missing_parent_from_hop0(
-                            &client,
-                            Duration::from_secs(4),
-                            &lifecycle.l2_probe_cache,
-                            wave0,
-                            &mut dispatch2,
-                            || {
-                                build_hop0_catchup_from_session(
-                                    state,
-                                    session,
-                                    intent,
-                                    pow_base_bits,
-                                )
-                            },
-                        )
-                        .await;
-                    }
-                    all_competing_entries.extend(dispatch2.competing_entries.iter().cloned());
-                    all_receipts_for_equiv.extend(dispatch2.receipts.iter().cloned());
-                    all_equiv_proofs.extend(dispatch2.equivocation_proofs.iter().cloned());
-                    crate::checkout::merge_receipts_dedup(
-                        &mut dispatch.receipts,
-                        dispatch2.receipts,
-                    );
-                    crate::gateway_resolver::replace_retried_pending_retries(
-                        &mut dispatch,
-                        &retried_pubs,
-                        dispatch2.pending_retries,
-                    );
-                }
-            }
-        }
-
-        let (receipts_recorded_ok, has_verified_ok, has_verified_conflict) = if !dispatch
-            .receipts
-            .is_empty()
-            || !all_competing_entries.is_empty()
-            || !all_receipts_for_equiv.is_empty()
-            || !all_equiv_proofs.is_empty()
-            || dispatch
-                .rejected_errors
-                .iter()
-                .any(|(_, s, e)| *s == 507 && e == "bucket_entry_limit_reached")
-        {
-            state.with_session_required(
-                session,
-                "Wallet session changed before L2 intent receipts could be persisted",
-                |service| {
-                    record_series_dispatch_feedback(service, intent, &dispatch, password);
-                    crate::state::record_known_head_receipts(
-                        service,
-                        &intent.anchor_id,
-                        &all_receipts_for_equiv,
-                        password,
-                    )?;
-
-                    all_equiv_proofs.extend(crate::l2_lifecycle::collect_all_equivocation_proofs(
-                        &all_receipts_for_equiv,
-                    ));
-                    for proof in &all_equiv_proofs {
-                        if let Err(err) = record_equivocation_and_refresh_cache(
-                            state,
-                            service,
-                            &lifecycle.l2_probe_cache,
-                            proof,
-                            now_secs.max(1),
-                            password,
-                        ) {
-                            log::warn!(
-                                "Failed to persist server equivocation proof: {}",
-                                err.message
-                            );
-                        }
-                    }
-
-                    let offenders = state.get_or_load_server_offender_list(service, password)?;
-                    let current_intent = match service.pending_l2_send_intent(local_id) {
-                        Ok(ci) => ci,
-                        Err(err) => {
-                            log::warn!(
-                                "Pending L2 send intent {} missing when recording receipts: {}",
-                                local_id,
-                                err
-                            );
-                            return Ok((false, false, false));
-                        }
-                    };
-
-                    let voucher_opt = service
-                        .with_wallet(|w| {
-                            crate::intent_reconciliation::resolve_voucher_for_intent(
-                                w,
-                                &current_intent,
-                            )
-                        })
-                        .map_err(FrontendError::from)?;
-
-                    let Some((filtered_receipts, chosen_competing)) =
-                        crate::intent_reconciliation::verify_and_filter_intent_dispatch(
-                            &intent.anchor_id,
-                            &current_intent,
-                            &active_nonce,
-                            voucher_opt.as_ref(),
-                            &all_competing_entries,
-                            &dispatch.receipts,
-                            &offenders,
-                        )
-                    else {
-                        return Ok((false, false, false));
-                    };
-
-                    if filtered_receipts.is_empty() {
-                        let nothing_expected =
-                            dispatch.receipts.is_empty() && all_competing_entries.is_empty();
-                        return Ok((nothing_expected, false, false));
-                    }
-
-                    let verified_conflict = !chosen_competing.is_empty();
-                    match service.record_intent_server_receipts(
-                        local_id,
-                        &active_nonce,
-                        &filtered_receipts,
-                        &chosen_competing,
-                        now_ms,
-                        password,
-                    ) {
-                        Ok((terminal_opt, equiv_opt)) => {
-                            if matches!(
-                                terminal_opt,
-                                Some(human_money_core::models::l2_intent::IntentTerminalResolution::Confirmed { .. })
-                            ) && current_intent.manifest.authority.cosigner_mig_pubs.is_empty()
-                            {
-                                crate::l2_lifecycle::record_series_anchor_usage(
-                                    service,
-                                    &hex::encode(current_intent.anchor_id),
-                                    u32::try_from(current_intent.entries.len().max(1)).unwrap_or(1),
-                                    password,
-                                );
-                            }
-                            if let Some(equiv_proof) = equiv_opt {
-                                if let Err(err) = record_equivocation_and_refresh_cache(
-                                    state,
-                                    service,
-                                    &lifecycle.l2_probe_cache,
-                                    &equiv_proof,
-                                    now_secs.max(1),
-                                    password,
-                                ) {
-                                    log::warn!(
-                                        "Failed to persist server equivocation proof: {}",
-                                        err.message
-                                    );
-                                }
-                            }
-                            Ok((true, true, verified_conflict))
-                        }
-                        Err(err) => {
-                            log::warn!("Recording L2 send intent receipts failed: {}", err);
-                            Ok((false, false, false))
-                        }
-                    }
-                },
-            )?
-        } else {
-            (true, false, false)
+        .await?
+        else {
+            return Err(FrontendError::from(
+                "Wallet session changed during L2 dispatch".to_string(),
+            ));
         };
 
-        let mut obs = summarize_intent_dispatch(local_id, &dispatch);
-        if !receipts_recorded_ok {
+        let record_out = match crate::intent_reconciliation::record_intent_dispatch_outcome(
+            state,
+            session,
+            &client,
+            &lifecycle,
+            intent,
+            &outcome.active_nonce,
+            &outcome.effective_manifest,
+            &outcome.evidence,
+            now_ms,
+            password,
+        )
+        .await
+        {
+            Ok(Some(rec)) => rec,
+            Ok(None) => {
+                return Err(FrontendError::from(
+                    "Wallet session changed before L2 intent receipts could be persisted"
+                        .to_string(),
+                ));
+            }
+            Err(err) => {
+                log::warn!("Recording L2 send intent receipts failed: {}", err.message);
+                crate::intent_reconciliation::IntentRecordOutcome {
+                    receipts_recorded_ok: false,
+                    has_verified_ok: false,
+                    has_verified_conflict: false,
+                    expired_by_retention: false,
+                }
+            }
+        };
+
+        let mut obs = summarize_intent_dispatch(local_id, &outcome.evidence.dispatch);
+        if !record_out.receipts_recorded_ok {
             obs.status = "pending".to_string();
-        } else if has_verified_conflict {
+        } else if record_out.has_verified_conflict {
             obs.status = "conflict".to_string();
         } else if obs.status == "conflict" {
-            obs.status = if has_verified_ok {
+            obs.status = if record_out.has_verified_ok {
                 "confirmed".to_string()
             } else {
                 "pending".to_string()

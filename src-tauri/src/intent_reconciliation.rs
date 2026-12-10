@@ -189,13 +189,17 @@ pub(crate) fn verify_and_filter_intent_dispatch(
             || r.child_lock != matched_entry.child_lock
             || (r.kind == LockReceiptKind::FirstWrite && r.entry_hash != matched_entry_hash);
         if is_conflict {
-            let Some(verified_ce) =
+            if let Some(verified_ce) =
                 verified_competing_by_key.get(&(r.slot, r.child_lock, r.entry_hash))
-            else {
+            {
+                if !chosen_competing.contains(verified_ce) {
+                    chosen_competing.push(verified_ce.clone());
+                }
+            } else if r.kind != LockReceiptKind::FirstWrite {
+                // Only drop unbacked `ConflictSeen` receipts; forward signed active
+                // `FirstWrite` receipts with mismatched entry_hash/child_lock so Core `#8`
+                // detects cross-wave server equivocation across retries.
                 continue;
-            };
-            if !chosen_competing.contains(verified_ce) {
-                chosen_competing.push(verified_ce.clone());
             }
         }
         filtered_receipts.push(r.clone());
@@ -395,6 +399,436 @@ pub(crate) async fn ensure_missing_cosigner_genesis_tickets_for_intent(
     }
 }
 
+#[allow(dead_code)]
+pub(crate) struct IntentDispatchOutcome {
+    pub evidence: crate::gateway_resolver::WaveDispatchEvidence,
+    pub active_nonce: [u8; 32],
+    pub effective_manifest: human_money_core::humoco_proto::manifest::AnchorManifest,
+}
+
+pub(crate) struct IntentRecordOutcome {
+    pub receipts_recorded_ok: bool,
+    pub has_verified_ok: bool,
+    pub has_verified_conflict: bool,
+    pub expired_by_retention: bool,
+}
+
+/// Shared Knot B dispatcher for both preflight and background intent workers: runs initial
+/// wave chunks + hop-0 catch-up, resolves any `409 epoch_frozen` upgrade or `410 revoked`
+/// relocation, rebuilds/retries once, and returns `None` only if the session disappeared.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn dispatch_intent_waves_with_upgrade(
+    state: &AppState,
+    session: &crate::session::SessionToken,
+    client: &reqwest::Client,
+    lifecycle: &mut InternalLifecycleState,
+    intent: &L2SendIntent,
+    initial_nonce: [u8; 32],
+    initial_chunks: &[Vec<(
+        ServerEntry,
+        human_money_core::models::layer2_api::SyncLockBatchRequest,
+    )>],
+    creator_id: Option<&str>,
+    guarantor_dids: &[String],
+    mut pow_bits: u32,
+    timeout: Duration,
+    password: Option<&str>,
+) -> Result<Option<IntentDispatchOutcome>, FrontendError> {
+    let local_id = &intent.local_instance_id;
+    let mut active_nonce = initial_nonce;
+    let mut effective_manifest = intent.manifest.clone();
+
+    let initial_dispatch = crate::gateway_resolver::dispatch_wave_chunks_with_hop0_catchup(
+        client,
+        initial_chunks,
+        timeout,
+        &lifecycle.l2_probe_cache,
+        || {
+            crate::services::preflight::build_hop0_catchup_from_session(
+                state, session, intent, pow_bits,
+            )
+        },
+    )
+    .await;
+    let mut evidence =
+        crate::gateway_resolver::WaveDispatchEvidence::from_initial(initial_dispatch);
+
+    let upgrade = crate::checkout::resolve_manifest_upgrade_after_dispatch(
+        state,
+        session,
+        client,
+        &intent.anchor_id,
+        creator_id,
+        guarantor_dids,
+        lifecycle,
+        &intent.manifest,
+        &evidence.dispatch,
+        password,
+    )
+    .await?;
+
+    if upgrade.upgraded_manifest.is_some() || upgrade.relocated {
+        if let Some((newer_manifest, upgraded_pow_bits)) = upgrade.upgraded_manifest {
+            let persist_ok = state
+                .with_session(session, |service| {
+                    match service.update_l2_anchor_manifest(newer_manifest.clone(), password) {
+                        Ok(_) => Ok(true),
+                        Err(err) => {
+                            log::warn!(
+                                "Persisting upgraded L2 anchor manifest failed for {}: {}",
+                                local_id,
+                                err
+                            );
+                            Ok(false)
+                        }
+                    }
+                })
+                .ok()
+                .flatten()
+                .unwrap_or(false);
+            if persist_ok {
+                effective_manifest = newer_manifest;
+                ensure_missing_cosigner_genesis_tickets_for_intent(
+                    state, session, client, local_id, password,
+                )
+                .await;
+            }
+            pow_bits = pow_bits.max(upgraded_pow_bits);
+            let next_nonce = crate::checkout::random_non_zero_nonce();
+            let Some((fresh_lc, next_chunks_opt)) = state.with_session(session, |service| {
+                let latest_offenders = state.get_or_load_server_offender_list(service, password)?;
+                let updated_reqs = if persist_ok {
+                    let known_heads = crate::state::load_known_head_receipts_for_anchor(
+                        service,
+                        &intent.anchor_id,
+                        password,
+                    )?;
+                    match service.build_intent_committee_request_chunks(
+                        local_id,
+                        &next_nonce,
+                        &known_heads,
+                        true,
+                        pow_bits,
+                    ) {
+                        Ok(mut chunks) => {
+                            filter_offender_servers_from_chunks(&mut chunks, &latest_offenders);
+                            Some(chunks)
+                        }
+                        Err(err) => {
+                            log::warn!(
+                                "Rebuilding L2 intent requests after manifest upgrade failed for {}: {}",
+                                local_id,
+                                err
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                let fresh_lc = state
+                    .get_or_load_internal_lifecycle(service, password)
+                    .map_err(FrontendError::from)?;
+                Ok((fresh_lc, updated_reqs))
+            })? else {
+                return Ok(None);
+            };
+            *lifecycle = fresh_lc;
+            if let Some(next_chunks) = next_chunks_opt {
+                active_nonce = next_nonce;
+                let dispatch2 = crate::gateway_resolver::dispatch_wave_chunks_with_hop0_catchup(
+                    client,
+                    &next_chunks,
+                    timeout,
+                    &lifecycle.l2_probe_cache,
+                    || {
+                        crate::services::preflight::build_hop0_catchup_from_session(
+                            state, session, intent, pow_bits,
+                        )
+                    },
+                )
+                .await;
+                evidence.record_from_result(&dispatch2);
+                evidence.dispatch = dispatch2;
+            }
+        } else {
+            let Some((fresh_lc, latest_offenders)) = state.with_session(session, |service| {
+                let lc = state
+                    .get_or_load_internal_lifecycle(service, password)
+                    .map_err(FrontendError::from)?;
+                let off = state.get_or_load_server_offender_list(service, password)?;
+                Ok((lc, off))
+            })?
+            else {
+                return Ok(None);
+            };
+            *lifecycle = fresh_lc;
+            crate::gateway_resolver::retry_relocated_and_pending_chunks(
+                client,
+                timeout,
+                &lifecycle.l2_probe_cache,
+                initial_chunks,
+                &upgrade.relocated_lock_pubs,
+                &latest_offenders,
+                &mut evidence,
+                || {
+                    crate::services::preflight::build_hop0_catchup_from_session(
+                        state, session, intent, pow_bits,
+                    )
+                },
+            )
+            .await;
+        }
+    }
+
+    Ok(Some(IntentDispatchOutcome {
+        evidence,
+        active_nonce,
+        effective_manifest,
+    }))
+}
+
+/// Shared Knot B post-processor for both preflight and background intent workers: resolves
+/// `IntentCheckoutTrustPolicy` before locking the session, records equivocations & receipts,
+/// updates Core intent state (with Pool-2 promotion on `Confirmed`), and returns `None` only
+/// if the session vanished before persistence.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn record_intent_dispatch_outcome(
+    state: &AppState,
+    session: &crate::session::SessionToken,
+    client: &reqwest::Client,
+    lifecycle: &InternalLifecycleState,
+    intent: &L2SendIntent,
+    active_nonce: &[u8; 32],
+    effective_manifest: &human_money_core::humoco_proto::manifest::AnchorManifest,
+    evidence: &crate::gateway_resolver::WaveDispatchEvidence,
+    now_ms: u64,
+    password: Option<&str>,
+) -> Result<Option<IntentRecordOutcome>, FrontendError> {
+    let local_id = &intent.local_instance_id;
+    let hit_limit = evidence
+        .dispatch
+        .rejected_errors
+        .iter()
+        .any(|(_, s, e)| *s == 507 && e == "bucket_entry_limit_reached");
+    if evidence.dispatch.had_retention_expired
+        && evidence.all_competing_entries.is_empty()
+        && evidence.dispatch.receipts.is_empty()
+    {
+        return Ok(Some(IntentRecordOutcome {
+            receipts_recorded_ok: false,
+            has_verified_ok: false,
+            has_verified_conflict: false,
+            expired_by_retention: true,
+        }));
+    }
+    if evidence.dispatch.receipts.is_empty()
+        && evidence.all_competing_entries.is_empty()
+        && evidence.all_receipts_for_equiv.is_empty()
+        && evidence.all_equiv_proofs.is_empty()
+        && !hit_limit
+    {
+        return Ok(Some(IntentRecordOutcome {
+            receipts_recorded_ok: true,
+            has_verified_ok: false,
+            has_verified_conflict: false,
+            expired_by_retention: false,
+        }));
+    }
+
+    // Resolve `IntentCheckoutTrustPolicy` asynchronously BEFORE taking `AppService` mutex.
+    let Some((security_policy, trust_voucher_opt)) = state.with_session(session, |service| {
+        let sp = state
+            .get_or_load_security_policy(service, password)
+            .map_err(FrontendError::from)?;
+        let v_opt = service
+            .with_wallet(|w| {
+                service
+                    .pending_l2_send_intent(local_id)
+                    .ok()
+                    .and_then(|ci| resolve_voucher_for_intent(w, &ci))
+            })
+            .map_err(FrontendError::from)?;
+        Ok((sp, v_opt))
+    })?
+    else {
+        return Ok(None);
+    };
+
+    let mut resolved_trust = if let Some(ref voucher) = trust_voucher_opt {
+        let trusted_guarantors =
+            crate::checkout::trusted_keys::resolve_trusted_guarantor_ids(state, session, voucher)?;
+        let (base_trusted, pinned_creator) =
+            crate::checkout::trusted_keys::resolve_trusted_lock_keys(
+                state,
+                session,
+                &security_policy,
+                lifecycle,
+                client,
+                voucher.creator_profile.id.as_deref(),
+                Some(effective_manifest),
+                password,
+            )
+            .await?;
+        Some((base_trusted, pinned_creator, trusted_guarantors))
+    } else {
+        None
+    };
+
+    let now_secs = (now_ms / 1000).max(1);
+    state.with_session(session, |service| {
+        crate::services::preflight::record_series_dispatch_feedback(
+            service,
+            intent,
+            &evidence.dispatch,
+            password,
+        );
+        crate::state::record_known_head_receipts(
+            service,
+            &intent.anchor_id,
+            &evidence.all_receipts_for_equiv,
+            password,
+        )?;
+
+        let (_recorded_proofs, equiv_locks, offenders) =
+            crate::l2_lifecycle::collect_and_record_equivocations(
+                state,
+                service,
+                &lifecycle.l2_probe_cache,
+                &evidence.all_equiv_proofs,
+                &evidence.all_receipts_for_equiv,
+                now_secs,
+                password,
+            )?;
+
+        let Ok(current_intent) = service.pending_l2_send_intent(local_id) else {
+            return Ok(IntentRecordOutcome {
+                receipts_recorded_ok: false,
+                has_verified_ok: false,
+                has_verified_conflict: false,
+                expired_by_retention: false,
+            });
+        };
+        let voucher_opt = service
+            .with_wallet(|w| resolve_voucher_for_intent(w, &current_intent))
+            .map_err(FrontendError::from)?;
+
+        let Some((filtered_receipts, chosen_competing)) = verify_and_filter_intent_dispatch(
+            &intent.anchor_id,
+            &current_intent,
+            active_nonce,
+            voucher_opt.as_ref(),
+            &evidence.all_competing_entries,
+            &evidence.dispatch.receipts,
+            &offenders,
+        ) else {
+            return Ok(IntentRecordOutcome {
+                receipts_recorded_ok: false,
+                has_verified_ok: false,
+                has_verified_conflict: false,
+                expired_by_retention: false,
+            });
+        };
+
+        if filtered_receipts.is_empty() {
+            let nothing_expected =
+                evidence.dispatch.receipts.is_empty() && evidence.all_competing_entries.is_empty();
+            return Ok(IntentRecordOutcome {
+                receipts_recorded_ok: nothing_expected,
+                has_verified_ok: false,
+                has_verified_conflict: false,
+                expired_by_retention: false,
+            });
+        }
+
+        let trust_policy_opt = if current_intent.manifest.revision == effective_manifest.revision {
+            resolved_trust.take().map(|(mut base, mut pinned, guarantors)| {
+                crate::l2_lifecycle::strip_revoked_for_manifest(
+                    &offenders,
+                    &equiv_locks,
+                    &current_intent.manifest,
+                    &mut base,
+                    &mut pinned,
+                );
+                human_money_core::models::l2_intent::IntentCheckoutTrustPolicy {
+                    base_trusted_keys: base,
+                    independently_pinned_creator_keys: pinned,
+                    trusted_guarantor_ids: guarantors,
+                }
+            })
+        } else {
+            None
+        };
+
+        let verified_conflict = !chosen_competing.is_empty();
+        let has_matching_first_write = filtered_receipts.iter().any(|r| {
+            r.kind == LockReceiptKind::FirstWrite
+                && current_intent.entries.iter().any(|e| {
+                    e.slot == r.slot
+                        && e.child_lock == r.child_lock
+                        && e.entry_hash().ok() == Some(r.entry_hash)
+                })
+        });
+
+        match service.record_intent_server_receipts_with_trust_policy(
+            local_id,
+            active_nonce,
+            &filtered_receipts,
+            &chosen_competing,
+            trust_policy_opt,
+            now_ms,
+            password,
+        ) {
+            Ok((resolution_opt, equivocation_opt)) => {
+                if let Some(proof) = equivocation_opt {
+                    log::error!(
+                        "EquivocationProof detected for L2 send intent {} on server {}",
+                        local_id,
+                        hex::encode(proof.receipt_a.lock_pub)
+                    );
+                    if let Err(e) = crate::l2_lifecycle::record_equivocation_and_refresh_cache(
+                        state,
+                        service,
+                        &lifecycle.l2_probe_cache,
+                        &proof,
+                        now_secs,
+                        password,
+                    ) {
+                        log::warn!("Failed to record server equivocation proof: {}", e.message);
+                    }
+                }
+                if let Some(res) = resolution_opt {
+                    if matches!(
+                        res,
+                        human_money_core::models::l2_intent::IntentTerminalResolution::Confirmed { .. }
+                    ) && current_intent.manifest.authority.cosigner_mig_pubs.is_empty()
+                    {
+                        crate::l2_lifecycle::record_series_anchor_usage(
+                            service,
+                            &hex::encode(current_intent.anchor_id),
+                            u32::try_from(current_intent.entries.len().max(1)).unwrap_or(1),
+                            password,
+                        );
+                    }
+                    log::info!(
+                        "L2 send intent {} reached terminal state: {:?}",
+                        local_id,
+                        res
+                    );
+                }
+                let _ = service.cleanup_terminal_intents(TERMINAL_RETENTION_MS, now_ms, password);
+                Ok(IntentRecordOutcome {
+                    receipts_recorded_ok: true,
+                    has_verified_ok: has_matching_first_write,
+                    has_verified_conflict: verified_conflict,
+                    expired_by_retention: false,
+                })
+            }
+            Err(err) => Err(FrontendError::from(err)),
+        }
+    })
+}
+
 async fn reconcile_due_intent(
     state: &AppState,
     session: &crate::session::SessionToken,
@@ -407,8 +841,8 @@ async fn reconcile_due_intent(
     let client = sync_client::create_sync_http_client();
     ensure_missing_cosigner_genesis_tickets_for_intent(state, session, &client, local_id, password)
         .await;
-    let mut active_nonce = crate::checkout::random_non_zero_nonce();
-    let mut pow_bits = crate::services::common::max_pow_base_bits_for_servers(
+    let initial_nonce = crate::checkout::random_non_zero_nonce();
+    let pow_bits = crate::services::common::max_pow_base_bits_for_servers(
         lifecycle,
         intent.manifest.servers.iter().map(|s| s.lock_pub),
     );
@@ -424,7 +858,7 @@ async fn reconcile_due_intent(
             let mut reqs = service
                 .build_intent_committee_request_chunks(
                     local_id,
-                    &active_nonce,
+                    &initial_nonce,
                     &known_heads,
                     true,
                     pow_bits,
@@ -457,346 +891,49 @@ async fn reconcile_due_intent(
         return Ok(());
     }
 
-    let mut dispatch = crate::gateway_resolver::dispatch_lock_committee_wave_chunks(
-        &client,
-        &request_chunks,
-        INTENT_DISPATCH_TIMEOUT,
-        &lifecycle.l2_probe_cache,
-    )
-    .await;
-    if let Some(wave0) = request_chunks.first() {
-        crate::gateway_resolver::retry_422_missing_parent_from_hop0(
-            &client,
-            INTENT_DISPATCH_TIMEOUT,
-            &lifecycle.l2_probe_cache,
-            wave0,
-            &mut dispatch,
-            || {
-                crate::services::preflight::build_hop0_catchup_from_session(
-                    state, session, intent, pow_bits,
-                )
-            },
-        )
-        .await;
-    }
-    let mut all_competing_entries = dispatch.competing_entries.clone();
-    let mut all_receipts_for_equiv = dispatch.receipts.clone();
-    let mut all_equiv_proofs = dispatch.equivocation_proofs.clone();
-
-    // Handle `409 epoch_frozen` (with or without inline manifest), `410 revoked` relocation,
-    // and total committee unreachability via shared discovery/relocation path.
-    let upgrade = crate::checkout::resolve_manifest_upgrade_after_dispatch(
+    let Some(outcome) = dispatch_intent_waves_with_upgrade(
         state,
         session,
         &client,
-        &intent.anchor_id,
+        lifecycle,
+        intent,
+        initial_nonce,
+        &request_chunks,
         creator_id.as_deref(),
         &guarantor_dids,
-        lifecycle,
-        &intent.manifest,
-        &dispatch,
+        pow_bits,
+        INTENT_DISPATCH_TIMEOUT,
         password,
     )
-    .await?;
+    .await?
+    else {
+        return Ok(());
+    };
 
-    if upgrade.upgraded_manifest.is_some() || upgrade.relocated {
-        if let Some((newer_manifest, upgraded_pow_bits)) = upgrade.upgraded_manifest {
-            let persist_ok = state
-                .with_session(session, |service| {
-                    Ok(service
-                        .update_l2_anchor_manifest(newer_manifest.clone(), password)
-                        .is_ok())
-                })
-                .ok()
-                .flatten()
-                .unwrap_or(false);
-            if persist_ok {
-                ensure_missing_cosigner_genesis_tickets_for_intent(
-                    state, session, &client, local_id, password,
-                )
-                .await;
-            }
-            pow_bits = pow_bits.max(upgraded_pow_bits);
-            let next_nonce = crate::checkout::random_non_zero_nonce();
-            let upgraded_step = state.with_session(session, |service| {
-                let latest_offenders = state.get_or_load_server_offender_list(service, password)?;
-                let updated_reqs = if persist_ok {
-                    let known_heads = crate::state::load_known_head_receipts_for_anchor(
-                        service,
-                        &intent.anchor_id,
-                        password,
-                    )?;
-                    service
-                        .build_intent_committee_request_chunks(
-                            local_id,
-                            &next_nonce,
-                            &known_heads,
-                            true,
-                            pow_bits,
-                        )
-                        .ok()
-                        .map(|mut chunks| {
-                            filter_offender_servers_from_chunks(&mut chunks, &latest_offenders);
-                            chunks
-                        })
-                } else {
-                    None
-                };
-                let fresh_lc = state
-                    .get_or_load_internal_lifecycle(service, password)
-                    .map_err(FrontendError::from)?;
-                Ok((fresh_lc, updated_reqs))
-            })?;
-            if let Some((fresh_lc, next_chunks_opt)) = upgraded_step {
-                *lifecycle = fresh_lc;
-                if let Some(next_chunks) = next_chunks_opt {
-                    active_nonce = next_nonce;
-                    if !next_chunks.is_empty() {
-                        let mut dispatch2 =
-                            crate::gateway_resolver::dispatch_lock_committee_wave_chunks(
-                                &client,
-                                &next_chunks,
-                                INTENT_DISPATCH_TIMEOUT,
-                                &lifecycle.l2_probe_cache,
-                            )
-                            .await;
-                        if let Some(wave0) = next_chunks.first() {
-                            crate::gateway_resolver::retry_422_missing_parent_from_hop0(
-                                &client,
-                                INTENT_DISPATCH_TIMEOUT,
-                                &lifecycle.l2_probe_cache,
-                                wave0,
-                                &mut dispatch2,
-                                || {
-                                    crate::services::preflight::build_hop0_catchup_from_session(
-                                        state, session, intent, pow_bits,
-                                    )
-                                },
-                            )
-                            .await;
-                        }
-                        all_competing_entries.extend(dispatch2.competing_entries.iter().cloned());
-                        all_receipts_for_equiv.extend(dispatch2.receipts.iter().cloned());
-                        all_equiv_proofs.extend(dispatch2.equivocation_proofs.iter().cloned());
-                        dispatch = dispatch2;
-                    } else {
-                        dispatch = crate::gateway_resolver::CommitteeDispatchResult::default();
-                    }
-                }
-            }
-        } else {
-            let (fresh_lc, latest_offenders) = state.with_session_required(
-                session,
-                "Wallet session changed during L2 intent retry",
-                |service| {
-                    let lc = state
-                        .get_or_load_internal_lifecycle(service, password)
-                        .map_err(FrontendError::from)?;
-                    let off = state.get_or_load_server_offender_list(service, password)?;
-                    Ok((lc, off))
-                },
-            )?;
-            *lifecycle = fresh_lc;
-            let equiv_locks: HashSet<LockPubKey> = all_equiv_proofs
-                .iter()
-                .map(|p| p.receipt_a.lock_pub)
-                .collect();
-            let pending_retry_pubs: HashSet<LockPubKey> = dispatch
-                .pending_retries
-                .iter()
-                .map(|(s, _)| s.lock_pub)
-                .collect();
-            let mut retried_pubs: HashSet<LockPubKey> = upgrade.relocated_lock_pubs.clone();
-            retried_pubs.extend(pending_retry_pubs);
-            retried_pubs.retain(|lp| !equiv_locks.contains(lp));
-            let mut retry_chunks: Vec<Vec<_>> = request_chunks
-                .iter()
-                .map(|wave| {
-                    wave.iter()
-                        .filter(|(s, _)| retried_pubs.contains(&s.lock_pub))
-                        .cloned()
-                        .collect::<Vec<_>>()
-                })
-                .filter(|wave| !wave.is_empty())
-                .collect();
-            filter_offender_servers_from_chunks(&mut retry_chunks, &latest_offenders);
-            if !retry_chunks.is_empty() {
-                let mut dispatch2 = crate::gateway_resolver::dispatch_lock_committee_wave_chunks(
-                    &client,
-                    &retry_chunks,
-                    INTENT_DISPATCH_TIMEOUT,
-                    &lifecycle.l2_probe_cache,
-                )
-                .await;
-                if let Some(wave0) = retry_chunks.first() {
-                    crate::gateway_resolver::retry_422_missing_parent_from_hop0(
-                        &client,
-                        INTENT_DISPATCH_TIMEOUT,
-                        &lifecycle.l2_probe_cache,
-                        wave0,
-                        &mut dispatch2,
-                        || {
-                            crate::services::preflight::build_hop0_catchup_from_session(
-                                state, session, intent, pow_bits,
-                            )
-                        },
-                    )
-                    .await;
-                }
-                all_competing_entries.extend(dispatch2.competing_entries.iter().cloned());
-                all_receipts_for_equiv.extend(dispatch2.receipts.iter().cloned());
-                all_equiv_proofs.extend(dispatch2.equivocation_proofs.iter().cloned());
-                crate::checkout::merge_receipts_dedup(&mut dispatch.receipts, dispatch2.receipts);
-                crate::gateway_resolver::replace_retried_pending_retries(
-                    &mut dispatch,
-                    &retried_pubs,
-                    dispatch2.pending_retries,
-                );
-            }
-        }
-    }
+    let Some(record_out) = record_intent_dispatch_outcome(
+        state,
+        session,
+        &client,
+        lifecycle,
+        intent,
+        &outcome.active_nonce,
+        &outcome.effective_manifest,
+        &outcome.evidence,
+        now,
+        password,
+    )
+    .await?
+    else {
+        return Ok(());
+    };
 
-    let hit_limit = dispatch
-        .rejected_errors
-        .iter()
-        .any(|(_, s, e)| *s == 507 && e == "bucket_entry_limit_reached");
-    if dispatch.had_retention_expired
-        && all_competing_entries.is_empty()
-        && dispatch.receipts.is_empty()
-    {
+    if record_out.expired_by_retention {
         let _ = state.with_session(session, |service| {
             let _ = service.expire_intent_if_overdue(local_id, now, password);
             let _ = service.cleanup_terminal_intents(TERMINAL_RETENTION_MS, now, password);
             Ok(())
         });
-        return Ok(());
     }
-    if dispatch.receipts.is_empty()
-        && all_competing_entries.is_empty()
-        && all_receipts_for_equiv.is_empty()
-        && all_equiv_proofs.is_empty()
-        && !hit_limit
-    {
-        return Ok(());
-    }
-
-    let Some(mut service) = state
-        .lock_service()
-        .ok()
-        .filter(|s| state.is_session_current(session, s))
-    else {
-        return Ok(());
-    };
-    crate::services::preflight::record_series_dispatch_feedback(
-        &mut service,
-        intent,
-        &dispatch,
-        password,
-    );
-    crate::state::record_known_head_receipts(
-        &mut service,
-        &intent.anchor_id,
-        &all_receipts_for_equiv,
-        password,
-    )?;
-
-    all_equiv_proofs.extend(crate::l2_lifecycle::collect_all_equivocation_proofs(
-        &all_receipts_for_equiv,
-    ));
-    if !all_equiv_proofs.is_empty() {
-        let now_secs = sync_client::current_unix_timestamp().max(1);
-        for proof in &all_equiv_proofs {
-            log::error!(
-                "EquivocationProof detected during L2 send intent {} on server {}",
-                local_id,
-                hex::encode(proof.receipt_a.lock_pub)
-            );
-            if let Err(e) = crate::l2_lifecycle::record_equivocation_and_refresh_cache(
-                state,
-                &mut service,
-                &lifecycle.l2_probe_cache,
-                proof,
-                now_secs,
-                password,
-            ) {
-                log::warn!("Failed to record server equivocation proof: {}", e.message);
-            }
-        }
-    }
-
-    let offenders = state.get_or_load_server_offender_list(&mut service, password)?;
-    let Ok(current_intent) = service.pending_l2_send_intent(local_id) else {
-        return Ok(());
-    };
-    let voucher_opt = service
-        .with_wallet(|w| resolve_voucher_for_intent(w, &current_intent))
-        .map_err(FrontendError::from)?;
-
-    let Some((filtered_receipts, chosen_competing)) = verify_and_filter_intent_dispatch(
-        &intent.anchor_id,
-        &current_intent,
-        &active_nonce,
-        voucher_opt.as_ref(),
-        &all_competing_entries,
-        &dispatch.receipts,
-        &offenders,
-    ) else {
-        return Ok(());
-    };
-
-    if filtered_receipts.is_empty() {
-        return Ok(());
-    }
-
-    let (resolution_opt, equivocation_opt) = service
-        .record_intent_server_receipts(
-            local_id,
-            &active_nonce,
-            &filtered_receipts,
-            &chosen_competing,
-            now,
-            password,
-        )
-        .map_err(FrontendError::from)?;
-
-    if let Some(proof) = equivocation_opt {
-        log::error!(
-            "EquivocationProof detected for L2 send intent {} on server {}",
-            local_id,
-            hex::encode(proof.receipt_a.lock_pub)
-        );
-        let now_secs = sync_client::current_unix_timestamp().max(1);
-        if let Err(e) = crate::l2_lifecycle::record_equivocation_and_refresh_cache(
-            state,
-            &mut service,
-            &lifecycle.l2_probe_cache,
-            &proof,
-            now_secs,
-            password,
-        ) {
-            log::warn!("Failed to record server equivocation proof: {}", e.message);
-        }
-    }
-    if let Some(res) = resolution_opt {
-        if matches!(
-            res,
-            human_money_core::models::l2_intent::IntentTerminalResolution::Confirmed { .. }
-        ) && intent.manifest.authority.cosigner_mig_pubs.is_empty()
-        {
-            crate::l2_lifecycle::record_series_anchor_usage(
-                &mut service,
-                &hex::encode(intent.anchor_id),
-                u32::try_from(intent.entries.len().max(1)).unwrap_or(1),
-                password,
-            );
-        }
-        log::info!(
-            "L2 send intent {} reached terminal state: {:?}",
-            local_id,
-            res
-        );
-    }
-    let _ = service.cleanup_terminal_intents(TERMINAL_RETENTION_MS, now, password);
 
     Ok(())
 }
@@ -3173,6 +3310,7 @@ mod tests {
             created_at_ms: 0,
             root_valid_until_ms: 100_000,
             collected_receipts: vec![],
+            mismatched_first_write_receipts: vec![],
             excluded_equivocating_pubs: vec![],
             created_change_local_id: None,
             terminal_resolution: None,
@@ -3218,9 +3356,9 @@ mod tests {
         let (state, local_id) = unlocked_fixture(&dir.0, pw);
 
         let now_dt = chrono::Utc::now();
-        let past_seal_dt = now_dt - chrono::Duration::hours(2);
+        let past_seal_dt = now_dt - chrono::Duration::minutes(30);
         let past_ms = u64::try_from(past_seal_dt.timestamp_millis()).unwrap();
-        let deadline_between_ms = past_ms + 3_600_000; // past_seal_dt + 1h (< real now, > seal_ts)
+        let deadline_between_ms = past_ms + 900_000; // past_seal_dt + 15m (< real now, > seal_ts, <= 1h immediate-advance window)
 
         let (folder_name, identity, merkle_root, own_fp_hash) = {
             let mut service = state.service.lock().unwrap();
@@ -3325,5 +3463,92 @@ mod tests {
                 .terminal_resolution,
             Some(IntentTerminalResolution::Expired { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn wave5_verify_and_filter_intent_dispatch_forwards_mismatched_first_write_but_drops_unbacked_conflict_seen(
+    ) {
+        let pw = "StrongPassword123!";
+        let f = setup_re_spent_split_change_5srv_fixture(pw).await;
+        let nonce = [0x45u8; 32];
+        let target_entry = f.intent1.entries.last().unwrap();
+        let make_receipt = |kind: LockReceiptKind,
+                            sk: &SigningKey,
+                            slot: [u8; 32],
+                            child_lock: [u8; 32],
+                            entry_hash: [u8; 32],
+                            write_seq: u64| {
+            let lp = sk.verifying_key().to_bytes();
+            let mut r = human_money_core::humoco_proto::types::LockReceipt {
+                kind,
+                lock_pub: lp,
+                bucket: human_money_core::humoco_proto::derive_bucket(&f.intent1.anchor_id, &lp),
+                slot,
+                child_lock,
+                entry_hash,
+                retain_until_quarter: f.retain_q,
+                manifest_revision: 1,
+                write_seq,
+                bucket_head: [0x12; 32],
+                recipient_nonce: nonce,
+                sig: [0; 64],
+            };
+            r.sig = sk.sign(&r.digest()).to_bytes();
+            r
+        };
+
+        let matching_fw = make_receipt(
+            LockReceiptKind::FirstWrite,
+            &f.sk1,
+            target_entry.slot,
+            target_entry.child_lock,
+            target_entry.entry_hash().unwrap(),
+            1,
+        );
+        // Active signed FirstWrite from honest committee server S4 for a competing entry_hash without LockEntry
+        let mismatched_fw = make_receipt(
+            LockReceiptKind::FirstWrite,
+            &f.sk4,
+            target_entry.slot,
+            [0xAB; 32],
+            [0xCD; 32],
+            2,
+        );
+        // Unbacked ConflictSeen (no competing LockEntry passed in) must still be dropped
+        let unbacked_conflict = make_receipt(
+            LockReceiptKind::ConflictSeen,
+            &f.sk3,
+            target_entry.slot,
+            [0xAB; 32],
+            [0xCD; 32],
+            0,
+        );
+        let voucher_opt = f
+            .state
+            .lock_service()
+            .unwrap()
+            .with_wallet(|w| resolve_voucher_for_intent(w, &f.intent1))
+            .unwrap();
+        let offenders = f
+            .state
+            .get_or_load_server_offender_list(&mut f.state.lock_service().unwrap(), Some(pw))
+            .unwrap();
+
+        let (filtered, chosen) = verify_and_filter_intent_dispatch(
+            &f.intent1.anchor_id,
+            &f.intent1,
+            &nonce,
+            voucher_opt.as_ref(),
+            &[],
+            &[
+                matching_fw.clone(),
+                mismatched_fw.clone(),
+                unbacked_conflict,
+            ],
+            &offenders,
+        )
+        .unwrap();
+        assert_eq!(filtered, vec![matching_fw, mismatched_fw]);
+        assert!(chosen.is_empty());
     }
 }
