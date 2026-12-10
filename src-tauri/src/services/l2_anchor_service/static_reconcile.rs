@@ -483,7 +483,7 @@ pub(super) fn reconcile_hop_probe_on_service(
             .entry_hash()
             .ok()
             .and_then(|eh| probe.entry_server_counts.get(&eh).copied())
-            .unwrap_or(1);
+            .unwrap_or(0);
         let observed = ObservedSlotState::ConfirmedEntry {
             entry,
             responded_matching,
@@ -519,7 +519,7 @@ pub(super) fn reconcile_hop_probe_on_service(
     Ok(StaticVoucherReconcileOutcome::Inconclusive {
         reason: first_reason.unwrap_or_else(|| {
             format!(
-                "own split-change hop {hop_index} entry missing or unconfirmed ({} servers answered, 404={})",
+                "own split-change hop {hop_index} entry missing or unconfirmed (committee={}, 404={})",
                 probe.total_servers, probe.responded_404
             )
         }),
@@ -602,7 +602,12 @@ async fn reconcile_own_split_change_hop_if_needed(
     let mut hop_probe =
         probe_voucher_static_lock(client, &hop_target, probe_cache, offenders, learned_probes)
             .await;
-    if hop_probe.candidate_entries.is_empty() {
+    let has_full_committee_match = hop_probe.total_servers > 0
+        && hop_probe
+            .entry_server_counts
+            .values()
+            .any(|&count| count == hop_probe.total_servers);
+    if !has_full_committee_match {
         let current_rev = desc.manifest_rev.unwrap_or(0);
         if let Ok(Some(discovered)) = crate::l2_lifecycle::discover_anchor_manifest(
             state,
@@ -918,7 +923,7 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
 
     for mut desc in descriptors {
         let local_id = desc.local_id.clone();
-        if let Ok(Some((hop_outcome, any_reachable))) = reconcile_own_split_change_hop_if_needed(
+        match reconcile_own_split_change_hop_if_needed(
             state,
             session,
             &client,
@@ -930,23 +935,38 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
         )
         .await
         {
-            if any_reachable {
-                any_committee_reachable = true;
-            }
-            match hop_outcome {
-                StaticVoucherReconcileOutcome::Resolved(res)
-                    if matches!(*res, VoucherReconciliationResult::UnspentSafe) => {}
-                StaticVoucherReconcileOutcome::Resolved(_) => {
-                    reconciled_spent_count += 1;
-                    continue;
+            Ok(Some((hop_outcome, any_reachable))) => {
+                if any_reachable {
+                    any_committee_reachable = true;
                 }
-                StaticVoucherReconcileOutcome::Inconclusive { .. } => {
-                    if !any_reachable && desc.manifest_rev.is_none() {
-                        unresolved_missing_count += 1;
+                match hop_outcome {
+                    StaticVoucherReconcileOutcome::Resolved(res)
+                        if matches!(*res, VoucherReconciliationResult::UnspentSafe) => {}
+                    StaticVoucherReconcileOutcome::Resolved(_) => {
+                        reconciled_spent_count += 1;
+                        continue;
                     }
-                    inconclusive_count += 1;
-                    continue;
+                    StaticVoucherReconcileOutcome::Inconclusive { .. } => {
+                        if !any_reachable && desc.manifest_rev.is_none() {
+                            unresolved_missing_count += 1;
+                        }
+                        inconclusive_count += 1;
+                        continue;
+                    }
                 }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                log::warn!(
+                    "Static lock split-change hop check failed for {}: {:?}",
+                    local_id,
+                    err
+                );
+                if !state.is_generation_current(session.generation) {
+                    break;
+                }
+                inconclusive_count += 1;
+                continue;
             }
         }
         let probe_res = probe_voucher_static_lock_with_discovery(

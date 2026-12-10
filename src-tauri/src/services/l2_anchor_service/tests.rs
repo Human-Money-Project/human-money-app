@@ -1667,16 +1667,26 @@ fn test_online_reuse_first_boundary_capacity_and_507_exclusion() {
     );
 }
 
-fn setup_restored_split_change_for_f7(
+struct F7RestoredFixture {
+    restored: human_money_core::app_service::AppService,
+    split_lid: String,
+    hop_entry: LockEntry,
+    hop_eh: [u8; 32],
+    anchor_id: [u8; 32],
+    rev1_manifest: AnchorManifest,
+    creator_mig_sk: SigningKey,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn setup_restored_split_change_with_specs(
     dir_a: &TempDirGuard,
     dir_b: &TempDirGuard,
     pw: &str,
-) -> (
-    human_money_core::app_service::AppService,
-    String,
-    human_money_core::models::layer2_api::LockEntry,
-    [u8; 32],
-) {
+    sk1: &SigningKey,
+    sk2: &SigningKey,
+    sk3: &SigningKey,
+    urls: [(String, String); 3],
+) -> F7RestoredFixture {
     use human_money_core::models::backup::{BackupProtection, BackupRestoreCredentials};
     use human_money_core::models::signature::DetachedSignature;
     use human_money_core::test_utils::{self, setup_in_memory_wallet, ACTORS};
@@ -1696,28 +1706,31 @@ fn setup_restored_split_change_for_f7(
         crate::test_support::setup_test_app(dir_a, "Alice", crate::test_support::ALICE_PHRASE, pw);
     svc.unlock_session(pw, 600).unwrap();
 
-    let sk1 = SigningKey::from_bytes(&[21u8; 32]);
-    let sk2 = SigningKey::from_bytes(&[22u8; 32]);
-    let sk3 = SigningKey::from_bytes(&[23u8; 32]);
     let anchor_nonce = [47u8; 32];
+    let creator_mig_sk = svc
+        .with_wallet_and_identity(|_, id| {
+            l2_gateway::derive_anchor_mig_signing_key(id, &anchor_nonce)
+        })
+        .unwrap()
+        .unwrap();
     let retain_q = encode_quarter(2035, 4).unwrap();
     let specs = vec![
         (
-            &sk1,
-            "http://127.0.0.1:18081/sync.php".to_string(),
-            "http://127.0.0.1:18081/d".to_string(),
+            sk1,
+            urls[0].0.clone(),
+            urls[0].1.clone(),
             NominatedBy::Creator,
         ),
         (
-            &sk2,
-            "http://127.0.0.1:18082/sync.php".to_string(),
-            "http://127.0.0.1:18082/d".to_string(),
+            sk2,
+            urls[1].0.clone(),
+            urls[1].1.clone(),
             NominatedBy::Cosigner(0),
         ),
         (
-            &sk3,
-            "http://127.0.0.1:18083/sync.php".to_string(),
-            "http://127.0.0.1:18083/d".to_string(),
+            sk3,
+            urls[2].0.clone(),
+            urls[2].1.clone(),
             NominatedBy::Cosigner(0),
         ),
     ];
@@ -1731,8 +1744,13 @@ fn setup_restored_split_change_for_f7(
             .to_bytes()],
         &specs,
     );
-    svc.register_l2_anchor_template_with_nonce(manifest, tickets, Some(&anchor_nonce), Some(pw))
-        .unwrap();
+    svc.register_l2_anchor_template_with_nonce(
+        manifest.clone(),
+        tickets,
+        Some(&anchor_nonce),
+        Some(pw),
+    )
+    .unwrap();
 
     let my_id = svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
     let v = svc
@@ -1810,7 +1828,387 @@ fn setup_restored_split_change_for_f7(
             "dev-f7".into(),
         )
         .unwrap();
-    (restored, split_lid, hop_entry, hop_eh)
+    F7RestoredFixture {
+        restored,
+        split_lid,
+        hop_entry,
+        hop_eh,
+        anchor_id,
+        rev1_manifest: manifest,
+        creator_mig_sk,
+    }
+}
+
+fn setup_restored_split_change_for_f7(
+    dir_a: &TempDirGuard,
+    dir_b: &TempDirGuard,
+    pw: &str,
+) -> (
+    human_money_core::app_service::AppService,
+    String,
+    LockEntry,
+    [u8; 32],
+) {
+    let sk1 = SigningKey::from_bytes(&[21u8; 32]);
+    let sk2 = SigningKey::from_bytes(&[22u8; 32]);
+    let sk3 = SigningKey::from_bytes(&[23u8; 32]);
+    let fx = setup_restored_split_change_with_specs(
+        dir_a,
+        dir_b,
+        pw,
+        &sk1,
+        &sk2,
+        &sk3,
+        [
+            (
+                "http://127.0.0.1:18081/sync.php".into(),
+                "http://127.0.0.1:18081/d".into(),
+            ),
+            (
+                "http://127.0.0.1:18082/sync.php".into(),
+                "http://127.0.0.1:18082/d".into(),
+            ),
+            (
+                "http://127.0.0.1:18083/sync.php".into(),
+                "http://127.0.0.1:18083/d".into(),
+            ),
+        ],
+    );
+    (fx.restored, fx.split_lid, fx.hop_entry, fx.hop_eh)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_mock_rotation_static_server(
+    listener: tokio::net::TcpListener,
+    admin_sk: SigningKey,
+    lock_sk: SigningKey,
+    wurl: String,
+    rurl: String,
+    retain_q: u16,
+    hop_slot_hex: String,
+    hop_wire: Option<Vec<u8>>,
+    anchor_hex: String,
+    rev2_manifest_json: Option<String>,
+) -> MockServerHandle {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (del, selftest) = build_signed_probe_info_parts(&admin_sk, &lock_sk, &wurl, &rurl);
+    let admin_hex = hex::encode(admin_sk.verifying_key().as_bytes());
+    let lock_hex = hex::encode(lock_sk.verifying_key().to_bytes());
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop);
+
+    let join = tokio::spawn(async move {
+        loop {
+            let accept = tokio::time::timeout(Duration::from_millis(40), listener.accept()).await;
+            let Ok(Ok((mut stream, _))) = accept else {
+                if stop_flag.load(Ordering::Relaxed) {
+                    break;
+                }
+                continue;
+            };
+            let mut buf = [0u8; 16_384];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let raw = String::from_utf8_lossy(&buf[..n]);
+            let path = raw
+                .lines()
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("");
+
+            if path.contains("info") {
+                let body = serde_json::json!({
+                    "drop_pub": admin_hex,
+                    "read_url": rurl,
+                    "lock": {
+                        "lock_pub": lock_hex,
+                        "max_retention_quarter": retain_q,
+                        "pow_base_bits": 0,
+                        "allow_pow_tickets": false,
+                        "ticket_pow_bits": 16,
+                        "used_inodes": 10,
+                        "max_inodes": 50_000,
+                        "inode_warning": false,
+                        "delegation": del,
+                        "selftest": selftest,
+                    }
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            } else if path.contains(&format!("anchors/{anchor_hex}.bin")) {
+                if let Some(ref m_json) = rev2_manifest_json {
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        m_json.len(),
+                        m_json
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                } else {
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                        )
+                        .await;
+                }
+            } else if path.contains(&hop_slot_hex) {
+                if let Some(ref wire) = hop_wire {
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
+                        wire.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(wire).await;
+                } else {
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                        )
+                        .await;
+                }
+            } else {
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                    )
+                    .await;
+            }
+        }
+    });
+
+    MockServerHandle {
+        stop,
+        join: Some(join),
+    }
+}
+
+fn build_rev2_manifest_for_rotation_test(
+    fx: &F7RestoredFixture,
+    sk2: &SigningKey,
+    sk3: &SigningKey,
+    sk4: &SigningKey,
+    u4: (String, String),
+) -> AnchorManifest {
+    use human_money_core::humoco_proto::{
+        CommitteeSignature, ImportAck, MigrationCert, MigrationProposal, ProposalInitiator,
+    };
+
+    let s4_entry = crate::sync_client::signed_server_entry_for_test(
+        u4.0,
+        u4.1,
+        sk4,
+        sk4.verifying_key().to_bytes(),
+        NominatedBy::Creator,
+    );
+    let rev2_servers = vec![
+        s4_entry,
+        fx.rev1_manifest.servers[1].clone(),
+        fx.rev1_manifest.servers[2].clone(),
+    ];
+    let retain_q = fx.rev1_manifest.retain_until_quarter;
+    let proposed_at = fx.rev1_manifest.issued_at_ms / 1000 + 60;
+    let mut proposal = MigrationProposal {
+        anchor_id: fx.anchor_id,
+        from_rev: 1,
+        to_rev: 2,
+        new_threshold: 2,
+        new_servers: rev2_servers,
+        retain_until_quarter: retain_q,
+        proposed_at,
+        initiator: ProposalInitiator::Creator,
+        proposer_sig: [0u8; 64],
+        cosigner_cosigs: vec![],
+    };
+    proposal.proposer_sig = fx
+        .creator_mig_sk
+        .sign(&proposal.core_digest().unwrap())
+        .to_bytes();
+    let prop_hash = proposal.core_digest().unwrap();
+    let imported_state_hash = [0x55u8; 32];
+    let import_acks: Vec<_> = [sk2, sk3, sk4]
+        .into_iter()
+        .map(|sk| {
+            let mut ack = ImportAck {
+                anchor_id: fx.anchor_id,
+                proposal_hash: prop_hash,
+                to_rev: 2,
+                imported_state_hash,
+                retain_until_quarter: retain_q,
+                lock_pub: sk.verifying_key().to_bytes(),
+                acked_at: proposed_at + 10,
+                sig: [0u8; 64],
+            };
+            ack.sig = sk.sign(&ack.digest()).to_bytes();
+            ack
+        })
+        .collect();
+    let commit_digest =
+        MigrationCert::commit_digest(&fx.anchor_id, &prop_hash, 2, &imported_state_hash);
+    let commit_sigs: Vec<_> = [sk2, sk3]
+        .into_iter()
+        .map(|sk| CommitteeSignature {
+            lock_pub: sk.verifying_key().to_bytes(),
+            committed_at: proposed_at + 20,
+            sig: sk.sign(&commit_digest).to_bytes(),
+        })
+        .collect();
+    MigrationCert {
+        anchor_id: fx.anchor_id,
+        genesis_manifest: Some(Box::new(fx.rev1_manifest.clone())),
+        proposal,
+        imported_state_hash,
+        import_acks,
+        commit_sigs,
+    }
+    .verify_step(&fx.anchor_id, &fx.rev1_manifest)
+    .unwrap()
+    .0
+}
+
+#[tokio::test]
+async fn wave3_f7_partial_rotation_triggers_manifest_discovery_and_unlocks_restored_split_change() {
+    use human_money_core::wallet::instance::VoucherStatus;
+
+    let dir_a = TempDirGuard::new("f7_rot_a");
+    let dir_b = TempDirGuard::new("f7_rot_b");
+    let pw = "pw-f7-rot";
+
+    let sk1 = SigningKey::from_bytes(&[31u8; 32]);
+    let sk2 = SigningKey::from_bytes(&[32u8; 32]);
+    let sk3 = SigningKey::from_bytes(&[33u8; 32]);
+    let sk4 = SigningKey::from_bytes(&[34u8; 32]);
+
+    let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let l3 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let l4 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url_pair = |port: u16| {
+        (
+            format!("http://127.0.0.1:{port}/sync.php"),
+            format!("http://127.0.0.1:{port}/d"),
+        )
+    };
+    let u1 = url_pair(l1.local_addr().unwrap().port());
+    let u2 = url_pair(l2.local_addr().unwrap().port());
+    let u3 = url_pair(l3.local_addr().unwrap().port());
+    let u4 = url_pair(l4.local_addr().unwrap().port());
+
+    let fx = setup_restored_split_change_with_specs(
+        &dir_a,
+        &dir_b,
+        pw,
+        &sk1,
+        &sk2,
+        &sk3,
+        [u1.clone(), u2.clone(), u3.clone()],
+    );
+    let rev2_manifest = build_rev2_manifest_for_rotation_test(&fx, &sk2, &sk3, &sk4, u4.clone());
+
+    let retain_q = fx.rev1_manifest.retain_until_quarter;
+    let hop_wire = fx.hop_entry.to_wire_bytes().unwrap();
+    let hop_file_for = |sk: &SigningKey| {
+        format!(
+            "{}.lock",
+            hex::encode(human_money_core::humoco_proto::derive_slot_file_id(
+                &fx.hop_entry.slot,
+                &sk.verifying_key().to_bytes(),
+            ))
+        )
+    };
+    let anchor_hex = hex::encode(fx.anchor_id);
+    let rev2_json = serde_json::to_string(&rev2_manifest).unwrap();
+
+    // S1 is retired/404; S2 & S3 return hop_entry (partial 2/3 match on rev 1!) AND serve rev-2 manifest;
+    // S4 serves hop_entry + rev-2 manifest (making rev 2 [S4, S2, S3] full 3/3!).
+    let h1 = spawn_mock_rotation_static_server(
+        l1,
+        sk1.clone(),
+        sk1.clone(),
+        u1.0,
+        u1.1,
+        retain_q,
+        hop_file_for(&sk1),
+        None,
+        anchor_hex.clone(),
+        None,
+    );
+    let h2 = spawn_mock_rotation_static_server(
+        l2,
+        sk2.clone(),
+        sk2.clone(),
+        u2.0,
+        u2.1,
+        retain_q,
+        hop_file_for(&sk2),
+        Some(hop_wire.to_vec()),
+        anchor_hex.clone(),
+        Some(rev2_json.clone()),
+    );
+    let h3 = spawn_mock_rotation_static_server(
+        l3,
+        sk3.clone(),
+        sk3.clone(),
+        u3.0,
+        u3.1,
+        retain_q,
+        hop_file_for(&sk3),
+        Some(hop_wire.to_vec()),
+        anchor_hex.clone(),
+        Some(rev2_json.clone()),
+    );
+    let h4 = spawn_mock_rotation_static_server(
+        l4,
+        sk4.clone(),
+        sk4.clone(),
+        u4.0,
+        u4.1,
+        retain_q,
+        hop_file_for(&sk4),
+        Some(hop_wire.to_vec()),
+        anchor_hex.clone(),
+        Some(rev2_json),
+    );
+
+    let state = AppState::new(fx.restored);
+    let session = {
+        let s = state.lock_service().unwrap();
+        state.session_token_for_service(&s).unwrap()
+    };
+    let summary = reconcile_vouchers_via_static_locks(&state, &session, None, Some("pw-restored"))
+        .await
+        .unwrap();
+    h1.shutdown().await;
+    h2.shutdown().await;
+    h3.shutdown().await;
+    h4.shutdown().await;
+
+    assert!(
+        summary.all_resolved,
+        "Partial rev-1 committee overlap must trigger manifest discovery and resolve restored split change, got: {summary:?}"
+    );
+    let (status_after, rev_after, hop_after) = state
+        .lock_service()
+        .unwrap()
+        .with_wallet_and_identity(|w, id| {
+            (
+                w.voucher_store.vouchers[&fx.split_lid].status.clone(),
+                w.profile
+                    .l2_anchor_manifests
+                    .get(&anchor_hex)
+                    .map(|m| m.revision),
+                w.unfinalized_own_split_change_hop_index(id, &fx.split_lid),
+            )
+        })
+        .unwrap();
+    assert_eq!(rev_after, Some(2));
+    assert_eq!(hop_after, None);
+    assert_eq!(status_after, VoucherStatus::Active);
 }
 
 #[test]
