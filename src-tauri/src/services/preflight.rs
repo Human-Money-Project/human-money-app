@@ -635,7 +635,6 @@ pub async fn dispatch_l2_send_intents(
                         &active_nonce,
                         &filtered_receipts,
                         &chosen_competing,
-                        pow_base_bits,
                         now_ms,
                         password,
                     ) {

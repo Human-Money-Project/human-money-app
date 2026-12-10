@@ -549,6 +549,7 @@ fn k1_reconcile_requires_quorum_404_and_survives_corrupt_candidate_entry() {
     // 1. Only 1 of 3 servers answered 404 (2 unreachable) -> MUST stay Inconclusive
     let insufficient_404 = StaticSlotProbeResult {
         candidate_entries: vec![],
+        entry_server_counts: BTreeMap::new(),
         responded_404: 1,
         total_servers: 3,
         threshold: 2,
@@ -587,6 +588,7 @@ fn k1_reconcile_requires_quorum_404_and_survives_corrupt_candidate_entry() {
     };
     let corrupt_plus_one_404 = StaticSlotProbeResult {
         candidate_entries: vec![bogus_entry.clone()],
+        entry_server_counts: BTreeMap::new(),
         responded_404: 1,
         total_servers: 3,
         threshold: 2,
@@ -611,6 +613,7 @@ fn k1_reconcile_requires_quorum_404_and_survives_corrupt_candidate_entry() {
     // 3. Quorum-intersecting 404 (2 of 3 == N - Q + 1) resolves UnspentSafe even past corrupt entry
     let quorum_404 = StaticSlotProbeResult {
         candidate_entries: vec![bogus_entry],
+        entry_server_counts: BTreeMap::new(),
         responded_404: 2,
         total_servers: 3,
         threshold: 2,
@@ -1661,5 +1664,250 @@ fn test_online_reuse_first_boundary_capacity_and_507_exclusion() {
         )
         .is_none(),
         "series anchor marked 507 full must never be reused"
+    );
+}
+
+fn setup_restored_split_change_for_f7(
+    dir_a: &TempDirGuard,
+    dir_b: &TempDirGuard,
+    pw: &str,
+) -> (
+    human_money_core::app_service::AppService,
+    String,
+    human_money_core::models::layer2_api::LockEntry,
+    [u8; 32],
+) {
+    use human_money_core::models::backup::{BackupProtection, BackupRestoreCredentials};
+    use human_money_core::models::signature::DetachedSignature;
+    use human_money_core::test_utils::{self, setup_in_memory_wallet, ACTORS};
+    use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
+    use std::collections::HashMap;
+
+    let std_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+    let std_uuid = human_money_core::test_utils::REGULAR_TEST_STANDARD
+        .0
+        .immutable
+        .identity
+        .uuid
+        .clone();
+    let standards = HashMap::from([(std_uuid, std_toml.clone())]);
+
+    let mut svc =
+        crate::test_support::setup_test_app(dir_a, "Alice", crate::test_support::ALICE_PHRASE, pw);
+    svc.unlock_session(pw, 600).unwrap();
+
+    let sk1 = SigningKey::from_bytes(&[21u8; 32]);
+    let sk2 = SigningKey::from_bytes(&[22u8; 32]);
+    let sk3 = SigningKey::from_bytes(&[23u8; 32]);
+    let anchor_nonce = [47u8; 32];
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let specs = vec![
+        (
+            &sk1,
+            "http://127.0.0.1:18081/sync.php".to_string(),
+            "http://127.0.0.1:18081/d".to_string(),
+            NominatedBy::Creator,
+        ),
+        (
+            &sk2,
+            "http://127.0.0.1:18082/sync.php".to_string(),
+            "http://127.0.0.1:18082/d".to_string(),
+            NominatedBy::Cosigner(0),
+        ),
+        (
+            &sk3,
+            "http://127.0.0.1:18083/sync.php".to_string(),
+            "http://127.0.0.1:18083/d".to_string(),
+            NominatedBy::Cosigner(0),
+        ),
+    ];
+    let (anchor_id, manifest, tickets) = make_rev1_manifest_and_tickets(
+        &svc,
+        &anchor_nonce,
+        2,
+        retain_q,
+        vec![SigningKey::from_bytes(&[99u8; 32])
+            .verifying_key()
+            .to_bytes()],
+        &specs,
+    );
+    svc.register_l2_anchor_template_with_nonce(manifest, tickets, Some(&anchor_nonce), Some(pw))
+        .unwrap();
+
+    let my_id = svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let v = svc
+        .create_new_voucher(
+            &std_toml,
+            NewVoucherData {
+                creator_profile: PublicProfile {
+                    id: Some(my_id),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: "50".into(),
+                    ..Default::default()
+                },
+                layer2_anchor: Some(anchor_id),
+                ..Default::default()
+            },
+            Some(pw),
+        )
+        .unwrap();
+    let gsig = test_utils::create_guarantor_signature_with_time(
+        &v,
+        &ACTORS.male_guarantor.identity,
+        "Martin",
+        "guarantor",
+        "1",
+        &v.creation_date,
+    );
+    let gwallet = setup_in_memory_wallet(&ACTORS.male_guarantor.identity);
+    let gsig_bytes = gwallet
+        .create_detached_signature_response(
+            &ACTORS.male_guarantor.identity,
+            &v,
+            DetachedSignature::new(gsig),
+            None,
+            human_money_core::ContainerConfig::Cleartext,
+        )
+        .unwrap();
+    svc.process_and_attach_signature(&gsig_bytes, &standards, None, Some(pw))
+        .unwrap();
+
+    let v0_lid = svc
+        .with_wallet(|w| w.voucher_store.vouchers.keys().next().unwrap().clone())
+        .unwrap();
+    svc.create_transfer_bundle_with_l2_intents(
+        MultiTransferRequest::new(
+            ACTORS.bob.identity.user_id.clone(),
+            vec![SourceTransfer {
+                local_instance_id: v0_lid,
+                amount_to_send: "20".into(),
+            }],
+        ),
+        &standards,
+        None,
+        Some(pw),
+        0,
+    )
+    .unwrap();
+    let intent = svc.unresolved_l2_send_intents().unwrap().remove(0);
+    let split_lid = intent.created_change_local_id.clone().unwrap();
+    let hop_entry = intent.entries.last().unwrap().clone();
+    let hop_eh = hop_entry.entry_hash().unwrap();
+
+    let backup = svc
+        .create_differential_backup(None, BackupProtection::CustomBackupPassword(pw), Some(pw))
+        .unwrap();
+    let mut restored =
+        crate::test_support::setup_test_app(dir_b, "Dummy", crate::test_support::BOB_PHRASE, pw);
+    restored
+        .restore_backup(
+            &backup.encrypted_manifest_bytes,
+            &backup.put_blobs,
+            BackupRestoreCredentials::BackupPassword(pw),
+            "pw-restored",
+            "dev-f7".into(),
+        )
+        .unwrap();
+    (restored, split_lid, hop_entry, hop_eh)
+}
+
+#[test]
+fn wave3_f7_reconcile_hop_probe_finalizes_own_split_change_before_outgoing_unlock() {
+    use human_money_core::wallet::instance::{PendingRestoreStatus, VoucherStatus};
+
+    let dir_a = TempDirGuard::new("f7_app_a");
+    let dir_b = TempDirGuard::new("f7_app_b");
+    let pw = "pw-f7-app";
+    let (mut restored, split_lid, hop_entry, hop_eh) =
+        setup_restored_split_change_for_f7(&dir_a, &dir_b, pw);
+
+    let partial = StaticSlotProbeResult {
+        candidate_entries: vec![hop_entry.clone()],
+        entry_server_counts: BTreeMap::from([(hop_eh, 2usize)]),
+        responded_404: 0,
+        total_servers: 3,
+        threshold: 2,
+        any_server_answered: true,
+    };
+    let out_partial = reconcile_hop_probe_on_service(
+        &mut restored,
+        &split_lid,
+        1,
+        &partial,
+        DEFAULT_LOCK_POW_BASE_BITS,
+        Some("pw-restored"),
+    )
+    .unwrap();
+    assert!(matches!(
+        out_partial,
+        StaticVoucherReconcileOutcome::Inconclusive { .. }
+    ));
+    assert!(matches!(
+        restored
+            .with_wallet(|w| w.voucher_store.vouchers[&split_lid].status.clone())
+            .unwrap(),
+        VoucherStatus::PendingReconciliation {
+            has_l2_anchor: true,
+            restore_status: PendingRestoreStatus::Active
+        }
+    ));
+
+    let full = StaticSlotProbeResult {
+        candidate_entries: vec![hop_entry],
+        entry_server_counts: BTreeMap::from([(hop_eh, 3usize)]),
+        responded_404: 0,
+        total_servers: 3,
+        threshold: 2,
+        any_server_answered: true,
+    };
+    let out_full = reconcile_hop_probe_on_service(
+        &mut restored,
+        &split_lid,
+        1,
+        &full,
+        DEFAULT_LOCK_POW_BASE_BITS,
+        Some("pw-restored"),
+    )
+    .unwrap();
+    assert!(matches!(
+        out_full,
+        StaticVoucherReconcileOutcome::Resolved(ref res) if matches!(**res, VoucherReconciliationResult::UnspentSafe)
+    ));
+    assert_eq!(
+        restored
+            .with_wallet_and_identity(
+                |w, id| w.unfinalized_own_split_change_hop_index(id, &split_lid)
+            )
+            .unwrap(),
+        None
+    );
+
+    let outgoing_404 = StaticSlotProbeResult {
+        candidate_entries: vec![],
+        entry_server_counts: BTreeMap::new(),
+        responded_404: 3,
+        total_servers: 3,
+        threshold: 2,
+        any_server_answered: true,
+    };
+    let out_unlock = reconcile_static_probe_on_service(
+        &mut restored,
+        &split_lid,
+        &outgoing_404,
+        DEFAULT_LOCK_POW_BASE_BITS,
+        Some("pw-restored"),
+    )
+    .unwrap();
+    assert!(matches!(
+        out_unlock,
+        StaticVoucherReconcileOutcome::Resolved(ref res) if matches!(**res, VoucherReconciliationResult::UnspentSafe)
+    ));
+    assert_eq!(
+        restored
+            .with_wallet(|w| w.voucher_store.vouchers[&split_lid].status.clone())
+            .unwrap(),
+        VoucherStatus::Active
     );
 }

@@ -754,7 +754,6 @@ async fn reconcile_due_intent(
             &active_nonce,
             &filtered_receipts,
             &chosen_competing,
-            DEFAULT_LOCK_POW_BASE_BITS,
             now,
             password,
         )
@@ -914,22 +913,28 @@ async fn reconcile_due_intents_with_options(
             .unwrap_or(intent.root_valid_until_ms)
             .max(intent.root_valid_until_ms);
         if now >= deadline_ms {
-            let expired = state.with_session(&session, |service| {
-                if let Err(error) = service.expire_intent_if_overdue(&local_id, now, password) {
-                    log::debug!("Failed to expire L2 send intent {}: {}", local_id, error);
-                }
+            let expired_opt = state.with_session(&session, |service| {
+                let res = match service.expire_intent_if_overdue(&local_id, now, password) {
+                    Ok(opt) => opt,
+                    Err(error) => {
+                        log::debug!("Failed to expire L2 send intent {}: {}", local_id, error);
+                        None
+                    }
+                };
                 if let Err(error) =
                     service.cleanup_terminal_intents(TERMINAL_RETENTION_MS, now, password)
                 {
                     log::debug!("Failed to clean up terminal L2 send intents: {}", error);
                 }
-                Ok(())
+                Ok(res)
             })?;
-            if expired.is_none() {
+            let Some(expired_res) = expired_opt else {
                 break;
+            };
+            if expired_res.is_some() {
+                handled += 1;
+                continue;
             }
-            handled += 1;
-            continue;
         }
 
         if !ignore_delay && now < intent.created_at_ms.saturating_add(RECONCILIATION_DELAY_MS) {
@@ -2555,7 +2560,7 @@ mod tests {
                 r
             })
             .collect();
-        svc.record_intent_server_receipts(&v_lid, &nonce_q, &q_recs, &[], 0, 100, Some(pw))
+        svc.record_intent_server_receipts(&v_lid, &nonce_q, &q_recs, &[], 100, Some(pw))
             .unwrap();
 
         let charlie_did = did_of(0xCD);
@@ -3203,5 +3208,121 @@ mod tests {
         .expect("dispatch verification must succeed");
         assert!(competing.is_empty());
         assert_eq!(filtered, vec![active]);
+    }
+
+    #[tokio::test]
+    async fn wave3_f9_reconcile_due_intents_does_not_skip_when_clock_clamp_blocks_expiry() {
+        let dir = temp_guard();
+        let pw = "pw-f9-app";
+        let (state, local_id) = unlocked_fixture(&dir.0, pw);
+
+        let now_dt = chrono::Utc::now();
+        let past_seal_dt = now_dt - chrono::Duration::hours(2);
+        let past_ms = u64::try_from(past_seal_dt.timestamp_millis()).unwrap();
+        let deadline_between_ms = past_ms + 3_600_000; // past_seal_dt + 1h (< real now, > seal_ts)
+
+        let (folder_name, identity, merkle_root, own_fp_hash) = {
+            let mut service = state.service.lock().unwrap();
+            let folder = service.active_profile_folder_name().unwrap();
+            let (id, mr, fp_hash) = service
+                .with_wallet_and_identity(|w, id| {
+                    let mr = human_money_core::models::seal::calculate_voucher_merkle_root(
+                        &w.voucher_store.vouchers,
+                    );
+                    let fp_hash =
+                        human_money_core::storage::seal_service::SealService::calculate_state_hash(
+                            &w.own_fingerprints,
+                        )
+                        .unwrap();
+                    (id.clone(), mr, fp_hash)
+                })
+                .unwrap();
+            service.logout();
+            (folder, id, mr, fp_hash)
+        };
+        {
+            use human_money_core::storage::seal_service::SealService;
+            use human_money_core::storage::{AuthMethod, FileStorage};
+            let auth = AuthMethod::Password(pw);
+            let mut storage = FileStorage::new(dir.0.join(&folder_name));
+            let mut seal_rec = storage.load_seal(&auth).unwrap().unwrap();
+            let comp_hash = SealService::calculate_comprehensive_state_hash(
+                seal_rec.seal.payload.epoch as u64,
+                seal_rec.seal.payload.tx_nonce + 1,
+                &merkle_root,
+                &own_fp_hash,
+            );
+            seal_rec.seal = seal_rec
+                .seal
+                .update_with_timestamp(
+                    &identity,
+                    &comp_hash,
+                    "test-id",
+                    Some(&past_seal_dt.to_rfc3339()),
+                )
+                .unwrap();
+            storage.save_seal(&auth, &seal_rec).unwrap();
+            let hashes = storage.get_all_item_hashes().unwrap();
+            let integ =
+                human_money_core::models::storage_integrity::StorageIntegrityRecord::create_record(
+                    &identity,
+                    &seal_rec.seal,
+                    hashes,
+                )
+                .unwrap();
+            storage.save_integrity(&integ).unwrap();
+        }
+        {
+            let mut service = state.service.lock().unwrap();
+            service
+                .login(&folder_name, pw, false, "test-id".into())
+                .unwrap();
+            service.unlock_session(pw, 600).unwrap();
+            let wallet = service.get_wallet_mut().unwrap();
+            let intent = wallet.profile.l2_send_intents.get_mut(&local_id).unwrap();
+            intent.root_valid_until_ms = deadline_between_ms;
+            intent.manifest.retain_until_quarter = encode_quarter(2020, 1).unwrap();
+        }
+        state.set_cached_internal_lifecycle(Some(InternalLifecycleState::default()));
+
+        let in_flight = Arc::new(Mutex::new(HashSet::from([local_id.clone()])));
+        // Under Law-4 clamp (`min(now, seal_ts) == past_seal_dt < deadline_between_ms`),
+        // `expire_intent_if_overdue` returns `Ok(None)`, so the loop must fall through instead of `continue`ing as handled.
+        let handled_clamped =
+            reconcile_due_intents_with_options(&state, &in_flight, Some(pw), None, true)
+                .await
+                .unwrap();
+        assert_eq!(
+            handled_clamped, 0,
+            "#9: Clamped Ok(None) from expire_intent_if_overdue must NOT falsely increment handled or skip intent"
+        );
+        {
+            let service = state.service.lock().unwrap();
+            assert!(service
+                .pending_l2_send_intent(&local_id)
+                .unwrap()
+                .terminal_resolution
+                .is_none());
+        }
+
+        // Positive control: once WalletSeal advances past deadline and in-flight clears, loop expires cleanly.
+        {
+            let mut service = state.service.lock().unwrap();
+            service.update_seal_after_state_change(Some(pw)).unwrap();
+        }
+        in_flight.lock().unwrap().clear();
+        let handled_expired =
+            reconcile_due_intents_with_options(&state, &in_flight, Some(pw), None, true)
+                .await
+                .unwrap();
+        assert_eq!(handled_expired, 1);
+        let service = state.service.lock().unwrap();
+        assert!(matches!(
+            service
+                .pending_l2_send_intent(&local_id)
+                .unwrap()
+                .terminal_resolution,
+            Some(IntentTerminalResolution::Expired { .. })
+        ));
     }
 }
