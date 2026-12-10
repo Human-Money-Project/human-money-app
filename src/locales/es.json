@@ -2877,7 +2877,7 @@
   "voucher.noDescription": "No se proporcionó descripción.",
   "voucher.notFound": "Voucher no encontrado",
   "voucher.orgCommunityLabel": "Organización / Comunidad",
-  "voucher.pendingReconciliationDesc": "Este vale procede de una copia de seguridad o recuperación y no puede gastarse hasta que se verifique en línea (o se confirme manualmente si es sin conexión).",
+  "voucher.pendingReconciliationDesc": "Este vale procede de una copia de seguridad o recuperación y no puede gastarse hasta que se verifique en línea (o se confirme manualmente si es sin conexión). Importante: En caso de pérdida del dispositivo sin copia en línea reciente, no vuelvas a gastar vales que ya hayas pagado sin conexión después de esa copia.",
   "voucher.pendingReconciliationTitle": "Verificación tras restauración pendiente",
   "voucher.policyConditionsHeader": "Política y Condiciones",
   "voucher.postalAddressLabel": "Dirección Postal",

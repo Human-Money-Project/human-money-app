@@ -2877,7 +2877,7 @@
   "voucher.noDescription": "Keine Beschreibung angegeben.",
   "voucher.notFound": "Gutschein nicht gefunden",
   "voucher.orgCommunityLabel": "Organisation / Gemeinschaft",
-  "voucher.pendingReconciliationDesc": "Dieser Gutschein stammt aus einer Wiederherstellung und ist gesperrt, bis sein Status online bestätigt wurde (oder bei Offline-Gutscheinen manuell freigegeben wird).",
+  "voucher.pendingReconciliationDesc": "Dieser Gutschein stammt aus einer Wiederherstellung und ist gesperrt, bis sein Status online bestätigt wurde (oder bei Offline-Gutscheinen manuell freigegeben wird). Wichtig: Bei Geräteverlust ohne aktives Online-Backup dürfen nach dem letzten Backup bereits offline ausgegebene Gutscheine keinesfalls erneut verwendet werden.",
   "voucher.pendingReconciliationTitle": "Prüfung nach Wiederherstellung ausstehend",
   "voucher.policyConditionsHeader": "Richtlinien & Bedingungen",
   "voucher.postalAddressLabel": "Postanschrift",

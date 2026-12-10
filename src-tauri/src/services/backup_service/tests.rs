@@ -606,7 +606,7 @@ fn test_compute_backup_status_dto_combined() {
     let mut lifecycle = crate::settings::InternalLifecycleState::default();
 
     // 1. Not configured
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false);
     assert_eq!(dto.status, "notConfigured");
     assert!(!dto.has_authorized_sync_backup_target);
 
@@ -614,27 +614,38 @@ fn test_compute_backup_status_dto_combined() {
     policy.sync_backup_enabled = true;
     lifecycle.last_sync_backup_at = Some(chrono::Utc::now().to_rfc3339());
     lifecycle.backup_dirty = false;
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false);
     assert_eq!(dto.status, "ok");
     assert!(dto.sync_backup_enabled);
     assert!(dto.has_authorized_sync_backup_target);
 
+    // 2b. Sync backup pending seal upload overrides clean backup_dirty
+    let dto_pending_seal = super::compute_backup_status_dto(&policy, &lifecycle, false, true);
+    assert_eq!(dto_pending_seal.status, "pending");
+
     // 3. Pending dirty changes
     lifecycle.backup_dirty = true;
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false);
     assert_eq!(dto.status, "pending");
 
     // 4. Warning: outdated (> 14 days)
     lifecycle.backup_dirty = false;
     lifecycle.last_sync_backup_at = Some("2020-01-01T00:00:00Z".to_string());
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, true);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, true, false);
     assert_eq!(dto.status, "warning");
 
     // 5. Local folder disconnected
     policy.backup_sync_folder = Some("/non/existent/path/for/humoco/test".to_string());
     policy.sync_backup_enabled = false;
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false);
     assert_eq!(dto.status, "disconnected");
+
+    // 6. Local folder healthy stays "ok" even when seal_pending_upload == true
+    let temp_dir = temp_test_dir("backup_status_local_ok");
+    policy.backup_sync_folder = Some(temp_dir.0.to_string_lossy().into_owned());
+    lifecycle.last_backup_at = Some(chrono::Utc::now().to_rfc3339());
+    let dto_local = super::compute_backup_status_dto(&policy, &lifecycle, false, true);
+    assert_eq!(dto_local.status, "ok");
 }
 
 #[test]
@@ -665,7 +676,7 @@ fn test_s07_2_compute_backup_status_dto_excludes_revoked_sync_targets() {
         ..Default::default()
     };
 
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false);
     assert!(
         !dto.has_authorized_sync_backup_target,
         "S07-2: revoked friend/public syncs must not count as authorized backup targets"
@@ -682,7 +693,7 @@ fn test_s07_2_compute_backup_status_dto_excludes_revoked_sync_targets() {
         status: "active".to_string(),
         ..Default::default()
     });
-    let dto_active = super::compute_backup_status_dto(&policy, &lifecycle, false);
+    let dto_active = super::compute_backup_status_dto(&policy, &lifecycle, false, false);
     assert!(dto_active.has_authorized_sync_backup_target);
 }
 

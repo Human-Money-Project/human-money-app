@@ -2309,3 +2309,384 @@ fn wave3_f7_reconcile_hop_probe_finalizes_own_split_change_before_outgoing_unloc
         VoucherStatus::Active
     );
 }
+
+fn spawn_mock_quarantine_heal_server(
+    listener: tokio::net::TcpListener,
+    admin_sk: SigningKey,
+    lock_sk: SigningKey,
+    wurl: String,
+    rurl: String,
+    retain_q: u16,
+    fail_lock_post: bool,
+) -> MockServerHandle {
+    use human_money_core::humoco_proto::{LockReceipt, LockReceiptKind};
+    use human_money_core::models::layer2_api::{SyncLockBatchRequest, SyncLockBatchResponse};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (del, selftest) = build_signed_probe_info_parts(&admin_sk, &lock_sk, &wurl, &rurl);
+    let admin_hex = hex::encode(admin_sk.verifying_key().as_bytes());
+    let lock_pub = lock_sk.verifying_key().to_bytes();
+    let lock_hex = hex::encode(lock_pub);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop);
+
+    let join = tokio::spawn(async move {
+        loop {
+            let accept = tokio::time::timeout(Duration::from_millis(40), listener.accept()).await;
+            let Ok(Ok((mut stream, _))) = accept else {
+                if stop_flag.load(Ordering::Relaxed) {
+                    break;
+                }
+                continue;
+            };
+            let mut buf = [0u8; 65_536];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let raw = String::from_utf8_lossy(&buf[..n]);
+            let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+            let first_line = head.lines().next().unwrap_or("");
+            let method = first_line.split_whitespace().next().unwrap_or("");
+            let path = first_line.split_whitespace().nth(1).unwrap_or("");
+
+            let (status, resp_body) = if path.contains("info") {
+                (
+                    "200 OK",
+                    serde_json::json!({
+                        "drop_pub": admin_hex,
+                        "read_url": rurl,
+                        "lock": {
+                            "lock_pub": lock_hex,
+                            "max_retention_quarter": retain_q,
+                            "pow_base_bits": 0,
+                            "allow_pow_tickets": false,
+                            "ticket_pow_bits": 16,
+                            "used_inodes": 10,
+                            "max_inodes": 50_000,
+                            "inode_warning": false,
+                            "delegation": del,
+                            "selftest": selftest,
+                        }
+                    })
+                    .to_string(),
+                )
+            } else if method == "POST" && path.contains("?lock") {
+                if fail_lock_post {
+                    (
+                        "500 Internal Server Error",
+                        r#"{"error":"lock_post_rejected"}"#.to_string(),
+                    )
+                } else {
+                    let req: SyncLockBatchRequest = serde_json::from_str(body).unwrap();
+                    let receipts: Vec<LockReceipt> = req
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .map(|(i, hex_str)| {
+                            let wire = decode_hex_fixed::<
+                                { human_money_core::humoco_proto::causal::LOCK_ENTRY_WIRE_LEN },
+                            >(hex_str)
+                            .unwrap();
+                            let entry = LockEntry::from_wire_bytes(&wire).unwrap();
+                            let mut r = LockReceipt {
+                                kind: LockReceiptKind::FirstWrite,
+                                lock_pub,
+                                bucket: req.bucket,
+                                slot: entry.slot,
+                                child_lock: entry.child_lock,
+                                entry_hash: entry.entry_hash().unwrap(),
+                                retain_until_quarter: retain_q,
+                                manifest_revision: 1,
+                                write_seq: (i as u64) + 1,
+                                bucket_head: [9u8; 32],
+                                recipient_nonce: req.recipient_nonce,
+                                sig: [0u8; 64],
+                            };
+                            r.sig = lock_sk.sign(&r.digest()).to_bytes();
+                            r
+                        })
+                        .collect();
+                    (
+                        "200 OK",
+                        serde_json::to_string(&SyncLockBatchResponse {
+                            status: "ok".into(),
+                            bucket: req.bucket,
+                            retain_until_quarter: retain_q,
+                            receipts,
+                            conflict: None,
+                        })
+                        .unwrap(),
+                    )
+                }
+            } else {
+                ("404 Not Found", String::new())
+            };
+
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{resp_body}",
+                resp_body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    MockServerHandle {
+        stop,
+        join: Some(join),
+    }
+}
+
+async fn setup_offline_quarantined_voucher_for_heal_test(
+    tag: &str,
+    pw: &str,
+    fail_lock_post: bool,
+) -> (TempDirGuard, AppState, String, MockServerHandle) {
+    let dir = TempDirGuard::new(tag);
+    let std_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+    let standards = std::collections::HashMap::from([(
+        "REGULAR-TEST-V1".to_string(),
+        std_toml.clone(),
+    )]);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let write_url = format!("{base_url}/sync.php");
+    let read_url = format!("{base_url}/d");
+    let admin_sk = SigningKey::from_bytes(&[201u8; 32]);
+    let lock_sk = SigningKey::from_bytes(&[202u8; 32]);
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let srv = spawn_mock_quarantine_heal_server(
+        listener,
+        admin_sk.clone(),
+        lock_sk.clone(),
+        write_url.clone(),
+        read_url.clone(),
+        retain_q,
+        fail_lock_post,
+    );
+
+    let mut alice = crate::test_support::setup_test_app(
+        &dir.join("alice"),
+        "Alice",
+        crate::test_support::ALICE_PHRASE,
+        pw,
+    );
+    alice.unlock_session(pw, 600).unwrap();
+    let anchor_nonce = [203u8; 32];
+    let (anchor_id, manifest, tickets) = make_rev1_manifest_and_tickets(
+        &alice,
+        &anchor_nonce,
+        1,
+        retain_q,
+        vec![],
+        &[(&lock_sk, write_url.clone(), read_url.clone(), NominatedBy::Creator)],
+    );
+    // Align manifest server entry's admin_pub with admin_sk and re-sign locator with admin_sk
+    let mut aligned_manifest = manifest;
+    aligned_manifest.servers[0] = crate::sync_client::signed_server_entry_for_test(
+        write_url.clone(),
+        read_url.clone(),
+        &admin_sk,
+        lock_sk.verifying_key().to_bytes(),
+        NominatedBy::Creator,
+    );
+    let aligned_aid = aligned_manifest.rev1_anchor_id().unwrap();
+    let mut ticket = GenesisTicket {
+        anchor_id: aligned_aid,
+        retain_until_quarter: retain_q,
+        issued_at: 1_760_000_000,
+        lock_pub: lock_sk.verifying_key().to_bytes(),
+        sig: [0u8; 64],
+        bound_root_slot: None,
+    };
+    ticket.sig = lock_sk.sign(&ticket.digest()).to_bytes();
+    let _ = (anchor_id, tickets);
+
+    alice
+        .register_l2_anchor_template_with_nonce(
+            aligned_manifest.clone(),
+            vec![ticket],
+            Some(&anchor_nonce),
+            Some(pw),
+        )
+        .unwrap();
+    let alice_id = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    alice
+        .create_new_voucher(
+            &std_toml,
+            NewVoucherData {
+                creator_profile: PublicProfile {
+                    id: Some(alice_id),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: "50".into(),
+                    ..Default::default()
+                },
+                layer2_anchor: Some(aligned_aid),
+                ..Default::default()
+            },
+            Some(pw),
+        )
+        .unwrap();
+    let a_lid = alice
+        .with_wallet(|w| w.voucher_store.vouchers.keys().next().unwrap().clone())
+        .unwrap();
+
+    let mut bob = crate::test_support::setup_test_app(
+        &dir.join("bob"),
+        "Bob",
+        crate::test_support::BOB_PHRASE,
+        pw,
+    );
+    bob.unlock_session(pw, 600).unwrap();
+    let bob_id = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+
+    let transfer = alice
+        .create_transfer_bundle(
+            human_money_core::wallet::MultiTransferRequest::new(
+                bob_id,
+                vec![human_money_core::wallet::SourceTransfer {
+                    local_instance_id: a_lid,
+                    amount_to_send: "20".into(),
+                }],
+            ),
+            &standards,
+            None,
+            Some(pw),
+        )
+        .unwrap();
+    bob.receive_bundle(&transfer.bundle_bytes, &standards, None, Some(pw), true)
+        .unwrap();
+    bob.update_l2_anchor_manifest(aligned_manifest, Some(pw))
+        .unwrap();
+
+    let (bob_lid, conflict_tx_id) = {
+        let (wallet, _) = bob.get_unlocked_mut_for_test();
+        let (lid, inst) = wallet.voucher_store.vouchers.iter_mut().next().unwrap();
+        let tx_id = inst.voucher.transactions.last().unwrap().t_id.clone();
+        inst.status = human_money_core::wallet::instance::VoucherStatus::Quarantined {
+            reason: "Offline double-spend warning".to_string(),
+            conflict_tx_id: Some(tx_id.clone()),
+        };
+        (lid.clone(), tx_id)
+    };
+    let _ = conflict_tx_id;
+    bob.flush_wallet_and_seal_for_test(Some(pw)).unwrap();
+
+    let bob_state = AppState::new(bob).with_session_lock_dir(dir.join("bob_locks"));
+    {
+        let mut s = bob_state.lock_service().unwrap();
+        let admin_hex = hex::encode(admin_sk.verifying_key().to_bytes());
+        let lock_hex = hex::encode(lock_sk.verifying_key().to_bytes());
+        let mut sp = bob_state.get_or_load_security_policy(&mut s, Some(pw)).unwrap();
+        sp.lock_trust_by_admin_pub.insert(admin_hex.clone(), true);
+        sp.market_selected_syncs.push(
+            humoco_market::DropDescriptor {
+                write_url: write_url.clone(),
+                read_url: read_url.clone(),
+                slot_id: None,
+                drop_pub: admin_hex.clone(),
+            }
+            .into(),
+        );
+        bob_state.save_security_policy(&mut s, sp, Some(pw)).unwrap();
+
+        let (del, _) = build_signed_probe_info_parts(&admin_sk, &lock_sk, &write_url, &read_url);
+        let mut lc = bob_state
+            .get_or_load_internal_lifecycle(&mut s, Some(pw))
+            .unwrap();
+        assert!(upsert_verified_lock_probe(
+            &mut lc.l2_probe_cache,
+            FrontendLockServerProbeResult {
+                write_url,
+                read_url,
+                drop_pub: admin_hex.clone(),
+                admin_pub: admin_hex,
+                lock_pub: lock_hex,
+                delegation_valid: true,
+                waf_probe_passed: true,
+                selftest_passed: true,
+                key_leak_safe: true,
+                passed: true,
+                latency_ms: 5,
+                max_retention_quarter: retain_q,
+                pow_base_bits: 0,
+                allow_pow_tickets: false,
+                ticket_pow_bits: 16,
+                inode_warning: false,
+                used_inodes: 1,
+                max_inodes: 50_000,
+                max_entries_per_bucket: Some(1024),
+                max_entries_per_bound_bucket: Some(512),
+                probed_at_secs: 1_760_000_000,
+                delegation: Some(del),
+                error: None,
+            },
+        ));
+        bob_state
+            .save_internal_lifecycle(&mut s, lc, Some(pw))
+            .unwrap();
+    }
+
+    (dir, bob_state, bob_lid, srv)
+}
+
+#[tokio::test]
+async fn w4_07_check_voucher_l2_status_heals_offline_quarantined_voucher_after_signed_chain_confirmation(
+) {
+    let pw = "pw-w4-07-heal";
+    let (dir, bob_state, bob_lid, srv) =
+        setup_offline_quarantined_voucher_for_heal_test("w4_07_heal_ok", pw, false).await;
+    assert!(dir.0.exists());
+
+    let dto = check_voucher_l2_status_impl(bob_lid.clone(), Some(pw.to_string()), &bob_state)
+        .await
+        .expect("#7-App: signed 0..=k chain confirmation + 404 outgoing slot must heal to unspent");
+    assert_eq!(dto.status, "unspent");
+
+    let (status, finalized_hop_count) = bob_state
+        .lock_service()
+        .unwrap()
+        .with_wallet(|w| {
+            (
+                w.voucher_store.vouchers[&bob_lid].status.clone(),
+                w.profile
+                    .l2_finalized_hops
+                    .values()
+                    .map(|m| m.len())
+                    .sum::<usize>(),
+            )
+        })
+        .unwrap();
+    assert_eq!(status, human_money_core::wallet::instance::VoucherStatus::Active);
+    assert!(
+        finalized_hop_count >= 2,
+        "signed 0..=k healing must persist l2_finalized_hops for both genesis and transfer hops (got {finalized_hop_count})"
+    );
+
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn w4_07_check_voucher_l2_status_keeps_quarantined_when_chain_confirmation_fails() {
+    let pw = "pw-w4-07-fail";
+    let (dir, bob_state, bob_lid, srv) =
+        setup_offline_quarantined_voucher_for_heal_test("w4_07_heal_fail", pw, true).await;
+    assert!(dir.0.exists());
+
+    let dto = check_voucher_l2_status_impl(bob_lid.clone(), Some(pw.to_string()), &bob_state)
+        .await
+        .expect("#7-App: rejected lock post must fail closed without throwing");
+    assert_eq!(dto.status, "inconclusive");
+
+    let status = bob_state
+        .lock_service()
+        .unwrap()
+        .with_wallet(|w| w.voucher_store.vouchers[&bob_lid].status.clone())
+        .unwrap();
+    assert!(matches!(
+        status,
+        human_money_core::wallet::instance::VoucherStatus::Quarantined { .. }
+    ));
+
+    srv.shutdown().await;
+}

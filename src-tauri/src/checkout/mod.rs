@@ -15,7 +15,7 @@ use crate::models::FrontendError;
 mod dispatch;
 mod execute;
 mod precommit;
-mod trusted_keys;
+pub(crate) mod trusted_keys;
 
 #[cfg(test)]
 mod tests;

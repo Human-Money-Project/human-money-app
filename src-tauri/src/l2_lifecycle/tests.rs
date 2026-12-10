@@ -3492,6 +3492,24 @@ fn test_s05_f13_quorum_creator_activity_resists_byzantine_outlier() {
 }
 
 #[test]
+fn w4_06_quorum_creator_activity_ignores_future_baseline_when_quorum_reached() {
+    let now = 1_800_000_000u64;
+    let t_old = 1_750_000_000u64;
+
+    // Untrusted future baseline (> now) must not block takeover once >= q servers report.
+    assert_eq!(
+        compute_quorum_creator_activity_secs(now + 10_000, &[t_old, t_old, t_old], 2, now),
+        t_old
+    );
+
+    // Positive control: valid baseline <= now still raises quorum activity when higher than reports.
+    assert_eq!(
+        compute_quorum_creator_activity_secs(now - 5, &[t_old, t_old, t_old], 2, now),
+        now - 5
+    );
+}
+
+#[test]
 fn test_s04_s05_same_child_lock_distinct_entry_hash_and_dedup() {
     let dir_guard = TempDirGuard::new("s04_s05_equiv_dedup");
     let pw = "pw";

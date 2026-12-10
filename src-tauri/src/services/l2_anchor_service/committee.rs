@@ -814,7 +814,6 @@ pub(crate) async fn assemble_bound_cosigner_committee_manifest(
     let mut ordered: Vec<ServerEntry> = Vec::with_capacity(active_n + 2);
     let mut creator_used = 0usize;
     let mut creator_iter = creator_pool.into_iter();
-    let mut remaining_creator: Vec<ServerEntry> = Vec::new();
 
     // First up to max_creator_nominated Creator-tagged servers so creator participates if online
     while creator_used < max_creator_nominated {
@@ -825,14 +824,11 @@ pub(crate) async fn assemble_bound_cosigner_committee_manifest(
             break;
         }
     }
-    for (mut srv, _) in creator_iter {
-        if has_cosigner_keys {
-            // Re-tag extra independent community servers as Cosigner(0) when needed
-            // so creator_nominated_count stays strictly < threshold.
-            srv.nominated_by = NominatedBy::Cosigner(0);
-        }
-        remaining_creator.push(srv);
-    }
+    let remaining_creator = assign_extra_servers_round_robin(
+        &cosigner_pool,
+        creator_iter.map(|(srv, _)| srv).collect(),
+        cosigner_mig_pubs.len(),
+    );
 
     for (srv, _) in cosigner_pool {
         ordered.push(srv);
@@ -952,4 +948,67 @@ pub(crate) async fn fetch_and_register_bound_tickets_for_voucher(
         );
         Ok::<(), FrontendError>(())
     });
+}
+
+pub(super) fn assign_extra_servers_round_robin(
+    cosigner_pool: &[(ServerEntry, bool)],
+    mut extra_servers: Vec<ServerEntry>,
+    cosigner_count: usize,
+) -> Vec<ServerEntry> {
+    use human_money_core::humoco_proto::manifest::NominatedBy;
+    if cosigner_count == 0 {
+        return extra_servers;
+    }
+    let mut cosigner_seat_counts = vec![0usize; cosigner_count];
+    for (srv, _) in cosigner_pool {
+        if let NominatedBy::Cosigner(idx) = srv.nominated_by {
+            if let Some(c) = cosigner_seat_counts.get_mut(usize::from(idx)) {
+                *c += 1;
+            }
+        }
+    }
+    for srv in &mut extra_servers {
+        // Re-tag extra independent community servers across cosigners round-robin
+        // (prioritizing 0-seat cosigners) so every active cosigner holds at least one seat
+        // while creator_nominated_count stays strictly < threshold (#2-App).
+        let chosen_idx = (0..cosigner_seat_counts.len())
+            .min_by_key(|&i| (cosigner_seat_counts[i], i))
+            .unwrap_or(0);
+        cosigner_seat_counts[chosen_idx] += 1;
+        srv.nominated_by = NominatedBy::Cosigner(u8::try_from(chosen_idx).unwrap_or(0));
+    }
+    extra_servers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::SigningKey;
+    use human_money_core::humoco_proto::manifest::NominatedBy;
+
+    fn mk_dummy_server(seed: u8, nominated_by: NominatedBy) -> ServerEntry {
+        let sk = SigningKey::from_bytes(&[seed; 32]);
+        crate::sync_client::signed_server_entry_for_test(
+            format!("https://s{seed}.example/sync.php"),
+            format!("https://s{seed}.example/d"),
+            &sk,
+            [seed.wrapping_add(50); 32],
+            nominated_by,
+        )
+    }
+
+    #[test]
+    fn w4_02_round_robin_prioritizes_zero_seat_cosigner() {
+        let cosigner_pool = vec![(mk_dummy_server(1, NominatedBy::Cosigner(0)), false)];
+        let extras = vec![
+            mk_dummy_server(2, NominatedBy::Creator),
+            mk_dummy_server(3, NominatedBy::Creator),
+        ];
+        let assigned = assign_extra_servers_round_robin(&cosigner_pool, extras, 2);
+        assert_eq!(assigned.len(), 2);
+        // Cosigner(1) has 0 seats while Cosigner(0) already has 1 -> first extra must go to Cosigner(1).
+        assert!(matches!(assigned[0].nominated_by, NominatedBy::Cosigner(1)));
+        // Now both have 1 seat -> tie breaks by lowest index (Cosigner(0)).
+        assert!(matches!(assigned[1].nominated_by, NominatedBy::Cosigner(0)));
+    }
 }

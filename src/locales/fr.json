@@ -2877,7 +2877,7 @@
   "voucher.noDescription": "Aucune description fournie.",
   "voucher.notFound": "Titre non trouvé",
   "voucher.orgCommunityLabel": "Organisation / Communauté",
-  "voucher.pendingReconciliationDesc": "Ce bon a été restauré depuis une sauvegarde ou récupération et ne peut pas encore être dépensé avant sa vérification en ligne (ou confirmation manuelle s'il est hors ligne).",
+  "voucher.pendingReconciliationDesc": "Ce bon a été restauré depuis une sauvegarde ou récupération et ne peut pas encore être dépensé avant sa vérification en ligne (ou confirmation manuelle s'il est hors ligne). Important : en cas de perte d'appareil sans sauvegarde en ligne à jour, ne réutilisez jamais des bons déjà dépensés hors ligne après cette sauvegarde.",
   "voucher.pendingReconciliationTitle": "Vérification après restauration en attente",
   "voucher.policyConditionsHeader": "Politique et conditions",
   "voucher.postalAddressLabel": "Adresse postale",

@@ -1288,11 +1288,17 @@ pub(crate) fn evaluate_guarantor_anchor_check_with_service(
         }
         Err(err) => return Err(err),
     };
+    let active_cosigners = manifest.active_cosigner_indices();
     if manifest.authority.cosigner_mig_pubs.is_empty()
+        || active_cosigners.is_empty()
         || (!offender_check_unverified
-            && !known_veto_pubs
-                .iter()
-                .any(|pk| manifest.authority.cosigner_mig_pubs.contains(pk)))
+            && !active_cosigners.iter().any(|&idx| {
+                manifest
+                    .authority
+                    .cosigner_mig_pubs
+                    .get(usize::from(idx))
+                    .is_some_and(|pk| known_veto_pubs.contains(pk))
+            }))
     {
         issues.push(GUARANTOR_ISSUE_MISSING_COSIGNER_VETO_KEY.to_string());
     }
@@ -3684,5 +3690,115 @@ mod tests {
         );
         let archived_err = map_confirmed_restored_status(VoucherStatus::Archived).unwrap_err();
         assert!(archived_err.message.contains("Unexpected voucher status"));
+    }
+
+    #[test]
+    fn w4_02_guarantor_anchor_check_requires_active_seat_for_local_veto_key() {
+        let pw = "pw-active-seat-veto";
+        let (dir_guard, mut svc_creator, mut svc_guar, creator_id, _guar_id) =
+            setup_creator_and_guarantor("w4_02_active_seat", pw);
+        assert!(dir_guard.0.exists());
+
+        let mut lc = crate::l2_lifecycle::load_lifecycle_state(&mut svc_guar, Some(pw)).unwrap();
+        let guar_veto_pub = svc_guar
+            .with_authorized_identity(human_money_core::AccessMode::Full, Some(pw), |_, id| {
+                let (sk, _, _) =
+                    crate::l2_lifecycle::ensure_active_cosigner_veto_keypair(&mut lc, id).unwrap();
+                Ok::<_, FrontendError>(sk.verifying_key().to_bytes())
+            })
+            .unwrap()
+            .unwrap();
+        crate::l2_lifecycle::save_lifecycle_state(&mut svc_guar, &lc, Some(pw)).unwrap();
+        let guar_state = AppState::new(svc_guar);
+
+        let dummy_cosigner0_pub = SigningKey::from_bytes(&[109u8; 32])
+            .verifying_key()
+            .to_bytes();
+        let (s1, s1_sk) = make_server_entry(111, "https://seat1.example", NominatedBy::Creator);
+        let (s2_seat0, s2_sk) =
+            make_server_entry(112, "https://seat2.example", NominatedBy::Cosigner(0));
+        let retain_q = encode_quarter(2035, 4).unwrap();
+        let creator_mig_pub = SigningKey::from_bytes(&[113u8; 32])
+            .verifying_key()
+            .to_bytes();
+
+        // Guarantor's key is at cosigner index 1, which holds 0 seats (only Cosigner(0) has a seat).
+        let zero_seat_manifest = AnchorManifest {
+            revision: 1,
+            threshold: 2,
+            servers: vec![s1.clone(), s2_seat0],
+            authority: AnchorAuthority {
+                creator_mig_pub,
+                cosigner_mig_pubs: vec![dummy_cosigner0_pub, guar_veto_pub],
+            },
+            migration_chain: vec![],
+            issued_at_ms: 1_760_000_000_000,
+            retain_until_quarter: retain_q,
+        };
+        let aid_bad = zero_seat_manifest.rev1_anchor_id().unwrap();
+        let dels_bad =
+            build_signed_delegations_json(&zero_seat_manifest, &[&s1_sk, &s2_sk], 1_760_000_000);
+        let minuto_toml = load_minuto_standard_toml();
+        let mut v_bad = test_utils::create_minuto_voucher_data(
+            human_money_core::models::profile::PublicProfile {
+                id: Some(creator_id.clone()),
+                ..Default::default()
+            },
+        );
+        v_bad.layer2_anchor = Some(aid_bad);
+        let voucher_bad = svc_creator
+            .create_new_voucher(&minuto_toml, v_bad, Some(pw))
+            .unwrap();
+        let res_bad = evaluate_guarantor_anchor_check_impl(
+            voucher_bad.into(),
+            minuto_toml.clone(),
+            Some(serde_json::to_string(&zero_seat_manifest).unwrap()),
+            Some(dels_bad),
+            Some(pw),
+            &guar_state,
+        )
+        .unwrap();
+        assert!(!res_bad.passed);
+        assert!(res_bad
+            .issues
+            .contains(&GUARANTOR_ISSUE_MISSING_COSIGNER_VETO_KEY.to_string()));
+
+        // Positive baseline: giving Cosigner(1) an active seat makes the same key pass.
+        let s2_seat1 = make_server_entry(112, "https://seat2.example", NominatedBy::Cosigner(1));
+        let active_seat_manifest = AnchorManifest {
+            servers: vec![s1, s2_seat1.0],
+            ..zero_seat_manifest
+        };
+        let aid_ok = active_seat_manifest.rev1_anchor_id().unwrap();
+        let dels_ok = build_signed_delegations_json(
+            &active_seat_manifest,
+            &[&s1_sk, &s2_seat1.1],
+            1_760_000_000,
+        );
+        let mut v_ok = test_utils::create_minuto_voucher_data(
+            human_money_core::models::profile::PublicProfile {
+                id: Some(creator_id),
+                ..Default::default()
+            },
+        );
+        v_ok.layer2_anchor = Some(aid_ok);
+        let voucher_ok = svc_creator
+            .create_new_voucher(&minuto_toml, v_ok, Some(pw))
+            .unwrap();
+        let res_ok = evaluate_guarantor_anchor_check_impl(
+            voucher_ok.into(),
+            minuto_toml,
+            Some(serde_json::to_string(&active_seat_manifest).unwrap()),
+            Some(dels_ok),
+            Some(pw),
+            &guar_state,
+        )
+        .unwrap();
+        assert!(
+            res_ok.passed,
+            "active-seat cosigner veto key must pass: {:?}",
+            res_ok.issues
+        );
+        assert!(res_ok.issues.is_empty());
     }
 }

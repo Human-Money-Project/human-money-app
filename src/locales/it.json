@@ -2877,7 +2877,7 @@
   "voucher.noDescription": "Nessuna descrizione fornita.",
   "voucher.notFound": "Voucher non trovato",
   "voucher.orgCommunityLabel": "Organizzazione / Comunità",
-  "voucher.pendingReconciliationDesc": "Questo buono proviene da un backup o ripristino e non può essere speso finché non viene verificato online (o confermato manualmente se offline).",
+  "voucher.pendingReconciliationDesc": "Questo buono proviene da un backup o ripristino e non può essere speso finché non viene verificato online (o confermato manualmente se offline). Importante: in caso di smarrimento del dispositivo senza un backup online aggiornato, non spendere di nuovo buoni già pagati offline dopo quel backup.",
   "voucher.pendingReconciliationTitle": "Verifica dopo il ripristino in sospeso",
   "voucher.policyConditionsHeader": "Politiche e Condizioni",
   "voucher.postalAddressLabel": "Indirizzo Postale",

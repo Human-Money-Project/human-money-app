@@ -4254,7 +4254,7 @@ fn m1_resolve_trusted_guarantor_ids_gates_cosigner_seat_and_excludes_offender() 
     let pk_g = sk_g.verifying_key().to_bytes();
     let manifest = AnchorManifest {
         revision: 1,
-        threshold: 1,
+        threshold: 2,
         servers: vec![
             sync_client::signed_server_entry_for_test(
                 "https://creator-m1.example/sync.php",
@@ -4272,13 +4272,18 @@ fn m1_resolve_trusted_guarantor_ids_gates_cosigner_seat_and_excludes_offender() 
             ),
         ],
         authority: human_money_core::humoco_proto::manifest::AnchorAuthority {
-            creator_mig_pub: [1u8; 32],
-            cosigner_mig_pubs: vec![[2u8; 32]],
+            creator_mig_pub: SigningKey::from_bytes(&[1u8; 32])
+                .verifying_key()
+                .to_bytes(),
+            cosigner_mig_pubs: vec![SigningKey::from_bytes(&[2u8; 32])
+                .verifying_key()
+                .to_bytes()],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
         retain_until_quarter: encode_quarter(2035, 4).unwrap(),
     };
+    manifest.validate().unwrap();
     let base_trusted = vec![pk_g];
 
     // 1. Untrusted foreign guarantor: Cosigner(0) MUST NOT count for checkout

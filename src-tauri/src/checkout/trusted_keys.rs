@@ -70,7 +70,7 @@ fn is_did_wot_trusted(
 /// Resolves trusted non-creator guarantor `signer_id`s on `voucher` (`M1` parity with
 /// `resolve_trusted_lock_keys`): excludes `KnownOffender` guarantors and requires local contact
 /// trust (`trust_level >= 1`), Hop-1/Hop-2 WoT reachability, ADR-08 certification, or self.
-pub(super) fn resolve_trusted_guarantor_ids(
+pub(crate) fn resolve_trusted_guarantor_ids(
     state: &AppState,
     session: &crate::session::SessionToken,
     voucher: &human_money_core::Voucher,
@@ -144,7 +144,7 @@ pub(super) fn resolve_trusted_guarantor_ids(
 /// - Excludes sync URLs contributed solely by a foreign `voucher.creator_profile.id` so stranger
 ///   merchants do not trust creator-nominated servers via contact cards alone.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn resolve_trusted_lock_keys(
+pub(crate) async fn resolve_trusted_lock_keys(
     state: &AppState,
     session: &crate::session::SessionToken,
     security_policy: &SecurityPolicy,

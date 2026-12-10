@@ -1346,6 +1346,283 @@ fn map_reconcile_outcome_to_status_dto(
     }
 }
 
+type QuarantinedBatchChunks = (
+    human_money_core::Voucher,
+    human_money_core::humoco_proto::manifest::AnchorManifest,
+    [u8; 32],
+    Vec<Vec<(ServerEntry, human_money_core::models::layer2_api::SyncLockBatchRequest)>>,
+    crate::settings::SecurityPolicy,
+    InternalLifecycleState,
+);
+
+fn extract_quarantined_chain_batch(
+    state: &AppState,
+    service: &mut human_money_core::app_service::AppService,
+    local_id: &str,
+    pw: Option<&str>,
+) -> Result<Option<(bool, Option<QuarantinedBatchChunks>)>, FrontendError> {
+    let sp = state
+        .get_or_load_security_policy(service, pw)
+        .map_err(FrontendError::from)?;
+    let lc = state
+        .get_or_load_internal_lifecycle(service, pw)
+        .map_err(FrontendError::from)?;
+    let (is_offline_quarantined, voucher_and_anchor) = service
+        .with_wallet(|wallet| -> Result<_, FrontendError> {
+            let Some(inst) = wallet.voucher_store.vouchers.get(local_id) else {
+                return Ok((false, None));
+            };
+            let is_q = matches!(
+                inst.status,
+                human_money_core::VoucherStatus::Quarantined {
+                    conflict_tx_id: Some(_),
+                    ..
+                }
+            );
+            if !is_q {
+                return Ok((false, None));
+            }
+            let Some(anchor_id) = inst.voucher.layer2_anchor else {
+                return Ok((false, None));
+            };
+            let anchor_hex = hex::encode(anchor_id);
+            let manifest_opt = wallet.profile.l2_anchor_manifests.get(&anchor_hex).cloned();
+            let Some(manifest) = manifest_opt else {
+                return Ok((true, None));
+            };
+            let init_t_id = inst
+                .voucher
+                .transactions
+                .first()
+                .map(|t| t.t_id.as_str())
+                .unwrap_or_default();
+            let init_mig_sig = wallet
+                .profile
+                .l2_root_mig_sigs
+                .get(init_t_id)
+                .and_then(|h| {
+                    human_money_core::humoco_proto::types::decode_hex_fixed::<64>(h).ok()
+                });
+            let entries = human_money_core::services::l2_gateway::build_voucher_lock_batch(
+                &inst.voucher,
+                0,
+                &wallet.profile.l2_causal_outputs,
+                init_mig_sig,
+                DEFAULT_LOCK_POW_BASE_BITS,
+            )
+            .map_err(FrontendError::from)?;
+            let stored_tickets = wallet
+                .profile
+                .l2_genesis_tickets
+                .get(&anchor_hex)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
+            let genesis_tickets =
+                human_money_core::services::l2_gateway::filter_valid_genesis_tickets_for_voucher(
+                    stored_tickets,
+                    &inst.voucher,
+                    &anchor_id,
+                    &manifest,
+                );
+            let qcs = wallet
+                .profile
+                .l2_quorum_certificates
+                .get(init_t_id)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
+            Ok((
+                true,
+                Some((inst.voucher.clone(), manifest, anchor_id, entries, genesis_tickets, qcs.to_vec())),
+            ))
+        })
+        .map_err(FrontendError::from)??;
+
+    if !is_offline_quarantined {
+        return Ok(None);
+    }
+    let Some((voucher, manifest, anchor_id, entries, genesis_tickets, qcs)) = voucher_and_anchor
+    else {
+        return Ok(Some((true, None)));
+    };
+    let known_heads =
+        crate::state::load_known_head_receipts_for_anchor(service, &anchor_id, pw)?;
+    let nonce = crate::checkout::random_non_zero_nonce();
+    let request_chunks =
+        human_money_core::services::l2_gateway::build_per_server_chunked_batch_requests(
+            &anchor_id,
+            &manifest,
+            &genesis_tickets,
+            &entries,
+            &nonce,
+            &known_heads,
+            &qcs,
+            &[],
+            false,
+            0,
+        )
+        .map_err(FrontendError::from)?;
+    Ok(Some((
+        true,
+        Some((voucher, manifest, nonce, request_chunks, sp, lc)),
+    )))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn confirm_offline_quarantined_chain_if_needed(
+    state: &AppState,
+    session: &crate::session::SessionToken,
+    client: &reqwest::Client,
+    desc: &mut VoucherStaticProbeDescriptor,
+    probe_cache: &BTreeMap<String, FrontendLockServerProbeResult>,
+    offenders: &humoco_wot::ServerOffenderList,
+    is_currently_archived: bool,
+    pw: Option<&str>,
+) -> Result<Option<FrontendVoucherL2StatusDto>, FrontendError> {
+    let initial = state.with_session_required(
+        session,
+        "Wallet session changed before quarantined chain confirmation",
+        |service| extract_quarantined_chain_batch(state, service, &desc.local_id, pw),
+    )?;
+    let Some((_, mut batch_opt)) = initial else {
+        return Ok(None);
+    };
+
+    if batch_opt.is_none() {
+        if let Ok(Some(discovered)) = crate::l2_lifecycle::discover_anchor_manifest(
+            state,
+            session,
+            client,
+            &desc.anchor_id,
+            desc.creator_did.as_deref(),
+            &desc.guarantor_dids,
+            pw,
+        )
+        .await
+        {
+            desc.manifest_rev = Some(discovered.revision);
+            desc.reduced_protection = discovered
+                .has_reduced_cosigner_protection()
+                .unwrap_or(false);
+            batch_opt = state
+                .with_session_required(
+                    session,
+                    "Wallet session changed after discovering quarantined manifest",
+                    |service| {
+                        extract_quarantined_chain_batch(state, service, &desc.local_id, pw)
+                    },
+                )?
+                .and_then(|(_, opt)| opt);
+        }
+    }
+
+    let Some((voucher, manifest, nonce, mut request_chunks, security_policy, lifecycle)) =
+        batch_opt
+    else {
+        return Ok(Some(FrontendVoucherL2StatusDto {
+            status: "no_servers".to_string(),
+            archived: is_currently_archived,
+            successor_t_id: None,
+            reduced_guarantor_protection: desc.reduced_protection,
+            manifest_revision: desc.manifest_rev,
+        }));
+    };
+
+    crate::intent_reconciliation::filter_offender_servers_from_chunks(
+        &mut request_chunks,
+        offenders,
+    );
+    if request_chunks.is_empty() {
+        return Ok(Some(FrontendVoucherL2StatusDto {
+            status: "no_servers".to_string(),
+            archived: is_currently_archived,
+            successor_t_id: None,
+            reduced_guarantor_protection: desc.reduced_protection,
+            manifest_revision: Some(manifest.revision),
+        }));
+    }
+
+    let trusted_guarantor_ids =
+        crate::checkout::trusted_keys::resolve_trusted_guarantor_ids(state, session, &voucher)?;
+    let (base_trusted_keys, independently_pinned_creator_keys) =
+        crate::checkout::trusted_keys::resolve_trusted_lock_keys(
+            state,
+            session,
+            &security_policy,
+            &lifecycle,
+            client,
+            voucher.creator_profile.id.as_deref(),
+            Some(&manifest),
+            pw,
+        )
+        .await?;
+
+    let dispatch = crate::gateway_resolver::dispatch_lock_committee_wave_chunks(
+        client,
+        &request_chunks,
+        Duration::from_secs(10),
+        probe_cache,
+    )
+    .await;
+    let now_secs = sync_client::current_unix_timestamp();
+    let any_reachable = dispatch.http_statuses.iter().any(|(_, st)| st.is_some());
+
+    let outcome = state.with_session_required(
+        session,
+        "Wallet session changed while recording quarantined chain confirmation",
+        |service| {
+            for eq in &dispatch.equivocation_proofs {
+                let _ = crate::l2_lifecycle::record_equivocation_and_refresh_cache(
+                    state, service, probe_cache, eq, now_secs, pw,
+                );
+            }
+            service
+                .confirm_quarantined_voucher_chain_l2(
+                    &desc.local_id,
+                    &manifest,
+                    &nonce,
+                    &dispatch.receipts,
+                    &dispatch.competing_entries,
+                    &base_trusted_keys,
+                    &independently_pinned_creator_keys,
+                    &trusted_guarantor_ids,
+                    pw,
+                )
+                .map_err(FrontendError::from)
+        },
+    )?;
+
+    match outcome {
+        human_money_core::L2ProcessingOutcome::Confirmed { .. } => {
+            desc.target = rebuild_reconcile_read_target(state, session, &desc.local_id).await;
+            Ok(None)
+        }
+        human_money_core::L2ProcessingOutcome::Quarantined { .. } => {
+            Ok(Some(FrontendVoucherL2StatusDto {
+                status: "conflict".to_string(),
+                archived: is_currently_archived,
+                successor_t_id: None,
+                reduced_guarantor_protection: desc.reduced_protection,
+                manifest_revision: Some(manifest.revision),
+            }))
+        }
+        human_money_core::L2ProcessingOutcome::Yellow { .. }
+        | human_money_core::L2ProcessingOutcome::OfflineOnly => {
+            Ok(Some(FrontendVoucherL2StatusDto {
+                status: if any_reachable {
+                    "inconclusive"
+                } else {
+                    "offline"
+                }
+                .to_string(),
+                archived: is_currently_archived,
+                successor_t_id: None,
+                reduced_guarantor_protection: desc.reduced_protection,
+                manifest_revision: Some(manifest.revision),
+            }))
+        }
+    }
+}
+
 pub(crate) async fn check_voucher_l2_status_impl(
     local_instance_id: String,
     password: Option<String>,
@@ -1411,6 +1688,21 @@ pub(crate) async fn check_voucher_l2_status_impl(
                 desc.manifest_rev,
             ));
         }
+    }
+    if let Some(early_dto) = confirm_offline_quarantined_chain_if_needed(
+        state,
+        &session,
+        &client,
+        &mut desc,
+        &probe_cache,
+        &offenders,
+        is_currently_archived,
+        pw,
+    )
+    .await?
+    {
+        persist_learned_l2_probes(state, &session, pw, learned_probes);
+        return Ok(early_dto);
     }
     let probe_res = probe_voucher_static_lock_with_discovery(
         state,

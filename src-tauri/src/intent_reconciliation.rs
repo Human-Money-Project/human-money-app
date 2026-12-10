@@ -3173,6 +3173,7 @@ mod tests {
             created_at_ms: 0,
             root_valid_until_ms: 100_000,
             collected_receipts: vec![],
+            excluded_equivocating_pubs: vec![],
             created_change_local_id: None,
             terminal_resolution: None,
         };

@@ -24,6 +24,7 @@ pub fn compute_backup_status_dto(
     security_policy: &crate::settings::SecurityPolicy,
     lifecycle: &crate::settings::InternalLifecycleState,
     has_own_sync: bool,
+    seal_pending_upload: bool,
 ) -> FrontendAutoBackupStatusDto {
     let sync_backup_enabled = security_policy.sync_backup_enabled;
     let last_sync_backup_at = lifecycle.last_sync_backup_at.clone();
@@ -57,13 +58,12 @@ pub fn compute_backup_status_dto(
         && local_connected
         && !lifecycle.backup_dirty
         && !is_older_than_14_days(&lifecycle.last_backup_at);
-    let sync_current = sync_backup_enabled
-        && has_authorized_sync_backup_target
+    let has_sync_target = sync_backup_enabled && has_authorized_sync_backup_target;
+    let sync_current = has_sync_target
         && !lifecycle.backup_dirty
+        && !seal_pending_upload
         && last_sync_backup_at.is_some()
         && !is_older_than_14_days(&last_sync_backup_at);
-
-    let has_sync_target = sync_backup_enabled && has_authorized_sync_backup_target;
 
     let status = if !local_configured && !has_sync_target {
         "notConfigured"
@@ -71,7 +71,7 @@ pub fn compute_backup_status_dto(
         "ok"
     } else if local_configured && !local_connected && !sync_current {
         "disconnected"
-    } else if lifecycle.backup_dirty {
+    } else if lifecycle.backup_dirty || (has_sync_target && seal_pending_upload) {
         "pending"
     } else {
         "warning"
@@ -102,10 +102,15 @@ pub(crate) fn get_backup_status_impl(
     let has_own_sync = state
         .get_or_load_own_sync_descriptor(&mut service, None)?
         .is_some_and(|d| !d.write_url.trim().is_empty());
+    let seal_pending_upload = matches!(
+        service.get_seal_sync_status(),
+        Ok(human_money_core::SyncStatus::PendingUpload)
+    );
     Ok(compute_backup_status_dto(
         &security_policy,
         &lifecycle,
         has_own_sync,
+        seal_pending_upload,
     ))
 }
 
@@ -123,22 +128,27 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
     let (session, resolved_pw) =
         state.authorize_and_begin_session_secret(crate::state::RequiredAccess::DailyPay, None)?;
     let pw = resolved_pw.as_deref().map(String::as_str);
-    let (security_policy, mut lifecycle, has_own_sync) = state.with_session_required(
-        &session,
-        "Active wallet session changed before auto-backup sync",
-        |service| {
-            let sp = state
-                .get_or_load_security_policy(service, pw)
-                .map_err(FrontendError::from)?;
-            let lc = state
-                .get_or_load_internal_lifecycle(service, pw)
-                .map_err(FrontendError::from)?;
-            let has_own = state
-                .get_or_load_own_sync_descriptor(service, pw)?
-                .is_some_and(|d| !d.write_url.trim().is_empty());
-            Ok((sp, lc, has_own))
-        },
-    )?;
+    let (security_policy, mut lifecycle, has_own_sync, mut seal_pending_upload) = state
+        .with_session_required(
+            &session,
+            "Active wallet session changed before auto-backup sync",
+            |service| {
+                let sp = state
+                    .get_or_load_security_policy(service, pw)
+                    .map_err(FrontendError::from)?;
+                let lc = state
+                    .get_or_load_internal_lifecycle(service, pw)
+                    .map_err(FrontendError::from)?;
+                let has_own = state
+                    .get_or_load_own_sync_descriptor(service, pw)?
+                    .is_some_and(|d| !d.write_url.trim().is_empty());
+                let pending = matches!(
+                    service.get_seal_sync_status(),
+                    Ok(human_money_core::SyncStatus::PendingUpload)
+                );
+                Ok((sp, lc, has_own, pending))
+            },
+        )?;
 
     let folder_str = match &security_policy.backup_sync_folder {
         Some(f) if !f.trim().is_empty() => f.clone(),
@@ -147,6 +157,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
                 &security_policy,
                 &lifecycle,
                 has_own_sync,
+                seal_pending_upload,
             ));
         }
     };
@@ -158,6 +169,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
             &security_policy,
             &lifecycle,
             has_own_sync,
+            seal_pending_upload,
         ));
     }
 
@@ -178,6 +190,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
             &security_policy,
             &lifecycle,
             has_own_sync,
+            seal_pending_upload,
         ));
     }
 
@@ -205,7 +218,11 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
                         lc.backup_dirty = false;
                     })
                     .ok();
-                Ok(Ok((summary, updated_lc)))
+                let updated_pending = matches!(
+                    service.get_seal_sync_status(),
+                    Ok(human_money_core::SyncStatus::PendingUpload)
+                );
+                Ok(Ok((summary, updated_lc, updated_pending)))
             }
             Err(e) => {
                 let is_locked = e.code == "error.wallet.locked"
@@ -223,17 +240,28 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
     })?;
 
     let Some(inner_res) = sync_res else {
-        let mut dto = compute_backup_status_dto(&security_policy, &lifecycle, has_own_sync);
+        let mut dto = compute_backup_status_dto(
+            &security_policy,
+            &lifecycle,
+            has_own_sync,
+            seal_pending_upload,
+        );
         dto.status = "locked".to_string();
         return Ok(dto);
     };
 
     match inner_res {
-        Ok((summary, updated_lc)) => {
+        Ok((summary, updated_lc, updated_pending)) => {
             if let Some(updated) = updated_lc {
                 lifecycle = updated;
             }
-            let mut dto = compute_backup_status_dto(&security_policy, &lifecycle, has_own_sync);
+            seal_pending_upload = updated_pending;
+            let mut dto = compute_backup_status_dto(
+                &security_policy,
+                &lifecycle,
+                has_own_sync,
+                seal_pending_upload,
+            );
             dto.changed_blobs = Some(summary.changed_blobs);
             Ok(dto)
         }
@@ -243,7 +271,12 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
                 || e.message.to_lowercase().contains("locked")
                 || e.message.to_lowercase().contains("session");
             if is_locked {
-                let mut dto = compute_backup_status_dto(&security_policy, &lifecycle, has_own_sync);
+                let mut dto = compute_backup_status_dto(
+                    &security_policy,
+                    &lifecycle,
+                    has_own_sync,
+                    seal_pending_upload,
+                );
                 dto.status = "locked".to_string();
                 Ok(dto)
             } else {

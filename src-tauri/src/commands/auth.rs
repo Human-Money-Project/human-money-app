@@ -456,37 +456,53 @@ pub fn recover_wallet_and_set_new_password(
     Ok(())
 }
 
-#[tauri::command]
-pub fn handover_to_this_device(
-    folder_name: String,
-    password: String,
+pub(crate) fn handover_to_this_device_impl(
+    folder_name: &str,
+    password: &str,
     local_instance_id: String,
-    state: tauri::State<AppState>,
-    app: tauri::AppHandle,
+    state: &AppState,
+    app: Option<&tauri::AppHandle>,
 ) -> Result<(), FrontendError> {
     info!("Attempting device handover...");
-    let pending_lock = state.acquire_profile_lock(&folder_name)?;
+    let pending_lock = state.acquire_profile_lock(folder_name)?;
     let mut service = state.service.lock().unwrap();
-    match service.handover_to_this_device(&folder_name, &password, local_instance_id) {
+    match service.handover_to_this_device(folder_name, password, local_instance_id) {
         Ok(()) => {
             info!("Handover successful! Device bound to wallet.");
 
-            let user_id = service
-                .with_wallet_and_identity(|_, id| id.user_id.clone())
-                .ok();
-            if let Ok(config_dir) = app.path().app_config_dir() {
-                let _ = pin_keystore::reset_failed_attempts(&config_dir, &folder_name);
-            }
-            if let Err(e) = record_profile_metadata(&app, &folder_name, user_id) {
-                error!("Failed to update profile metadata: {}", e);
+            if let Some(app_handle) = app {
+                let user_id = service
+                    .with_wallet_and_identity(|_, id| id.user_id.clone())
+                    .ok();
+                if let Ok(config_dir) = app_handle.path().app_config_dir() {
+                    let _ = pin_keystore::reset_failed_attempts(&config_dir, folder_name);
+                }
+                if let Err(e) = record_profile_metadata(app_handle, folder_name, user_id) {
+                    error!("Failed to update profile metadata: {}", e);
+                }
             }
 
             if let Err(err) = state
-                .initialize_profile_session(&mut service, &password)
+                .initialize_profile_session(&mut service, password)
                 .map_err(FrontendError::from)
             {
                 state.rollback_failed_session(&mut service);
                 return Err(err);
+            }
+            let has_pending_reconcile =
+                crate::services::l2_anchor_service::has_pending_anchored_reconciliation_vouchers(
+                    &service,
+                );
+            if has_pending_reconcile {
+                if let Err(err) = state
+                    .mutate_internal_lifecycle(&mut service, Some(password), |lc| {
+                        lc.pending_restore_l2_reconciliation = true;
+                    })
+                    .map_err(FrontendError::from)
+                {
+                    state.rollback_failed_session(&mut service);
+                    return Err(err);
+                }
             }
             let session = match state.session_token_for_service(&service) {
                 Ok(s) => s,
@@ -496,14 +512,18 @@ pub fn handover_to_this_device(
                 }
             };
             let integrity_valid = matches!(
-                service.check_integrity(Some(&password)),
+                service.check_integrity(Some(password)),
                 Ok(human_money_core::IntegrityReport::Valid)
             );
             state.commit_profile_lock(pending_lock);
             drop(service);
 
             if integrity_valid {
-                crate::services::common::spawn_pending_l2_reconciliation(&app, session, &password);
+                if let Some(app_handle) = app {
+                    crate::services::common::spawn_pending_l2_reconciliation(
+                        app_handle, session, password,
+                    );
+                }
             }
 
             Ok(())
@@ -513,6 +533,17 @@ pub fn handover_to_this_device(
             Err(FrontendError::from(e))
         }
     }
+}
+
+#[tauri::command]
+pub fn handover_to_this_device(
+    folder_name: String,
+    password: String,
+    local_instance_id: String,
+    state: tauri::State<AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), FrontendError> {
+    handover_to_this_device_impl(&folder_name, &password, local_instance_id, &state, Some(&app))
 }
 
 pub fn logout_impl(state: &AppState) {
@@ -2961,6 +2992,133 @@ mod tests {
         assert!(
             drifted.clock_drift_detected,
             "backward clock jump must surface clock_drift_detected == true on SessionStatusDto"
+        );
+    }
+
+    #[test]
+    fn w4_04_handover_sets_pending_restore_l2_reconciliation_for_anchored_vouchers() {
+        use human_money_core::models::profile::PublicProfile;
+        use human_money_core::wallet::instance::VoucherStatus;
+        use human_money_core::{NewVoucherData, ValueDefinition};
+
+        let dir = TempDirGuard::new("w4_04_handover_reconcile");
+        let pw = "HandoverPassword123!";
+        let std_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+
+        // 1. Anchored voucher on device A -> handover to device B moves it to PendingReconciliation
+        //    and sets `pending_restore_l2_reconciliation = true`.
+        let w_dir = dir.path().join("anchored");
+        let mut svc_a = human_money_core::app_service::AppService::new(&w_dir).unwrap();
+        svc_a
+            .create_profile(
+                "AliceAnchored",
+                crate::test_support::ALICE_PHRASE,
+                None,
+                pw,
+                human_money_core::MnemonicLanguage::English,
+                "dev-ho-1".to_string(),
+                true,
+                human_money_core::ProfileCreationOrigin::Fresh,
+            )
+            .unwrap();
+        let folder_a = svc_a.list_profiles().unwrap()[0].folder_name.clone();
+        svc_a.unlock_session(pw, 60).unwrap();
+        let uid_a = svc_a.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        svc_a
+            .create_new_voucher(
+                &std_toml,
+                NewVoucherData {
+                    creator_profile: PublicProfile {
+                        id: Some(uid_a),
+                        ..Default::default()
+                    },
+                    nominal_value: ValueDefinition {
+                        amount: "10.00".into(),
+                        ..Default::default()
+                    },
+                    layer2_anchor: Some([0x55u8; 32]),
+                    ..Default::default()
+                },
+                Some(pw),
+            )
+            .unwrap();
+        svc_a.logout();
+
+        let state_a = AppState::new(svc_a).with_session_lock_dir(dir.path().join("locks_a"));
+        handover_to_this_device_impl(&folder_a, pw, "dev-ho-2".to_string(), &state_a, None)
+            .unwrap();
+        let all_pending_anchored = state_a
+            .lock_service()
+            .unwrap()
+            .with_wallet(|w| {
+                !w.voucher_store.vouchers.is_empty()
+                    && w.voucher_store.vouchers.values().all(|v| {
+                        matches!(
+                            v.status,
+                            VoucherStatus::PendingReconciliation {
+                                has_l2_anchor: true,
+                                ..
+                            }
+                        )
+                    })
+            })
+            .unwrap();
+        assert!(all_pending_anchored);
+        let lc_a = state_a
+            .get_or_load_internal_lifecycle_locked(Some(pw))
+            .unwrap();
+        assert!(
+            lc_a.pending_restore_l2_reconciliation,
+            "#4-App: handover with anchored PendingReconciliation voucher must set pending_restore_l2_reconciliation"
+        );
+
+        // 2. Unanchored offline-only voucher control -> handover leaves flag false.
+        let u_dir = dir.path().join("unanchored");
+        let mut svc_u = human_money_core::app_service::AppService::new(&u_dir).unwrap();
+        svc_u
+            .create_profile(
+                "AliceOfflineOnly",
+                crate::test_support::ALICE_PHRASE,
+                None,
+                pw,
+                human_money_core::MnemonicLanguage::English,
+                "dev-ho-u1".to_string(),
+                true,
+                human_money_core::ProfileCreationOrigin::Fresh,
+            )
+            .unwrap();
+        let folder_u = svc_u.list_profiles().unwrap()[0].folder_name.clone();
+        svc_u.unlock_session(pw, 60).unwrap();
+        let uid_u = svc_u.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        svc_u
+            .create_new_voucher(
+                &std_toml,
+                NewVoucherData {
+                    creator_profile: PublicProfile {
+                        id: Some(uid_u),
+                        ..Default::default()
+                    },
+                    nominal_value: ValueDefinition {
+                        amount: "10.00".into(),
+                        ..Default::default()
+                    },
+                    layer2_anchor: None,
+                    ..Default::default()
+                },
+                Some(pw),
+            )
+            .unwrap();
+        svc_u.logout();
+
+        let state_u = AppState::new(svc_u).with_session_lock_dir(dir.path().join("locks_u"));
+        handover_to_this_device_impl(&folder_u, pw, "dev-ho-u2".to_string(), &state_u, None)
+            .unwrap();
+        let lc_u = state_u
+            .get_or_load_internal_lifecycle_locked(Some(pw))
+            .unwrap();
+        assert!(
+            !lc_u.pending_restore_l2_reconciliation,
+            "control: handover with only unanchored vouchers must keep pending_restore_l2_reconciliation=false"
         );
     }
 }

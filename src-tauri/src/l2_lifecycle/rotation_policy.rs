@@ -391,7 +391,8 @@ pub(crate) fn compute_quorum_creator_activity_secs(
     let q = usize::from(threshold).max(1);
     if activities.len() >= q {
         activities.sort_unstable();
-        activities[q - 1].max(baseline)
+        let safe_baseline = if baseline > now_secs { 0 } else { baseline };
+        activities[q - 1].max(safe_baseline)
     } else {
         activities
             .into_iter()

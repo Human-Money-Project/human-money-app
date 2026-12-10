@@ -2877,7 +2877,7 @@
   "voucher.noDescription": "No description provided.",
   "voucher.notFound": "Voucher not found",
   "voucher.orgCommunityLabel": "Organization / Community",
-  "voucher.pendingReconciliationDesc": "This voucher was restored from a backup or recovery and cannot be spent yet until verified online (or manually confirmed if offline).",
+  "voucher.pendingReconciliationDesc": "This voucher was restored from a backup or recovery and cannot be spent yet until verified online (or manually confirmed if offline). Important: After device loss without an up-to-date online backup, never re-spend vouchers that were already spent offline since that backup.",
   "voucher.pendingReconciliationTitle": "Verification after restore pending",
   "voucher.policyConditionsHeader": "Policy & Conditions",
   "voucher.postalAddressLabel": "Postal Address",
