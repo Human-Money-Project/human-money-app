@@ -543,7 +543,13 @@ pub fn handover_to_this_device(
     state: tauri::State<AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), FrontendError> {
-    handover_to_this_device_impl(&folder_name, &password, local_instance_id, &state, Some(&app))
+    handover_to_this_device_impl(
+        &folder_name,
+        &password,
+        local_instance_id,
+        &state,
+        Some(&app),
+    )
 }
 
 pub fn logout_impl(state: &AppState) {

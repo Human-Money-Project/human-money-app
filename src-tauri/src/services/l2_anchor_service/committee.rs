@@ -811,29 +811,13 @@ pub(crate) async fn assemble_bound_cosigner_committee_manifest(
         }
     }
 
-    let mut ordered: Vec<ServerEntry> = Vec::with_capacity(active_n + 2);
-    let mut creator_used = 0usize;
-    let mut creator_iter = creator_pool.into_iter();
-
-    // First up to max_creator_nominated Creator-tagged servers so creator participates if online
-    while creator_used < max_creator_nominated {
-        if let Some((srv, _)) = creator_iter.next() {
-            ordered.push(srv);
-            creator_used += 1;
-        } else {
-            break;
-        }
-    }
-    let remaining_creator = assign_extra_servers_round_robin(
-        &cosigner_pool,
-        creator_iter.map(|(srv, _)| srv).collect(),
+    let ordered = order_bound_cosigner_committee(
+        cosigner_pool.into_iter().map(|(s, _)| s).collect(),
+        creator_pool.into_iter().map(|(s, _)| s).collect(),
         cosigner_mig_pubs.len(),
+        active_n,
+        max_creator_nominated,
     );
-
-    for (srv, _) in cosigner_pool {
-        ordered.push(srv);
-    }
-    ordered.extend(remaining_creator);
 
     let Some((servers, final_threshold)) = select_active_committee(ordered) else {
         return Ok(None);
@@ -950,34 +934,91 @@ pub(crate) async fn fetch_and_register_bound_tickets_for_voucher(
     });
 }
 
-pub(super) fn assign_extra_servers_round_robin(
-    cosigner_pool: &[(ServerEntry, bool)],
-    mut extra_servers: Vec<ServerEntry>,
+pub(super) fn order_bound_cosigner_committee(
+    cosigner_pool: Vec<ServerEntry>,
+    creator_pool: Vec<ServerEntry>,
     cosigner_count: usize,
+    active_n: usize,
+    max_creator_nominated: usize,
 ) -> Vec<ServerEntry> {
     use human_money_core::humoco_proto::manifest::NominatedBy;
+    use std::collections::VecDeque;
+
     if cosigner_count == 0 {
-        return extra_servers;
+        return creator_pool.into_iter().chain(cosigner_pool).collect();
     }
-    let mut cosigner_seat_counts = vec![0usize; cosigner_count];
-    for (srv, _) in cosigner_pool {
+
+    let mut buckets: Vec<VecDeque<ServerEntry>> = vec![VecDeque::new(); cosigner_count];
+    let mut extra_cosigner: Vec<ServerEntry> = Vec::new();
+    for srv in cosigner_pool {
         if let NominatedBy::Cosigner(idx) = srv.nominated_by {
-            if let Some(c) = cosigner_seat_counts.get_mut(usize::from(idx)) {
-                *c += 1;
+            if let Some(bucket) = buckets.get_mut(usize::from(idx)) {
+                bucket.push_back(srv);
+                continue;
             }
         }
+        extra_cosigner.push(srv);
     }
-    for srv in &mut extra_servers {
-        // Re-tag extra independent community servers across cosigners round-robin
-        // (prioritizing 0-seat cosigners) so every active cosigner holds at least one seat
-        // while creator_nominated_count stays strictly < threshold (#2-App).
-        let chosen_idx = (0..cosigner_seat_counts.len())
-            .min_by_key(|&i| (cosigner_seat_counts[i], i))
+
+    let mut creator_queue: VecDeque<ServerEntry> = creator_pool.into_iter().collect();
+    let mut seat_counts = vec![0usize; cosigner_count];
+    let mut ordered = Vec::with_capacity(active_n.max(1));
+
+    // Phase 1: guarantee >= 1 active seat per cosigner before creator slots or truncation
+    // (`candidates.truncate(active_n)` in `select_active_committee`) can crowd any out.
+    for idx in 0..cosigner_count {
+        if ordered.len() >= active_n {
+            break;
+        }
+        if let Some(srv) = buckets[idx].pop_front() {
+            seat_counts[idx] += 1;
+            ordered.push(srv);
+        } else if let Some(mut srv) = creator_queue.pop_front() {
+            srv.nominated_by = NominatedBy::Cosigner(u8::try_from(idx).unwrap_or(0));
+            seat_counts[idx] += 1;
+            ordered.push(srv);
+        }
+    }
+
+    // Phase 2: Creator participation up to max_creator_nominated (< threshold).
+    let mut creator_used = 0usize;
+    while creator_used < max_creator_nominated && ordered.len() < active_n {
+        let Some(srv) = creator_queue.pop_front() else {
+            break;
+        };
+        ordered.push(srv);
+        creator_used += 1;
+    }
+
+    // Phase 3: Fill remaining capacity fairly round-robin across cosigner buckets, then any
+    // excess creator/community servers re-tagged across cosigners (fewest seats first).
+    while ordered.len() < active_n {
+        let next_idx = (0..cosigner_count)
+            .filter(|&i| !buckets[i].is_empty())
+            .min_by_key(|&i| (seat_counts[i], i));
+        let Some(idx) = next_idx else {
+            break;
+        };
+        if let Some(srv) = buckets[idx].pop_front() {
+            seat_counts[idx] += 1;
+            ordered.push(srv);
+        }
+    }
+    for srv in extra_cosigner {
+        ordered.push(srv);
+    }
+    for mut srv in creator_queue {
+        let chosen_idx = (0..cosigner_count)
+            .min_by_key(|&i| (seat_counts[i], i))
             .unwrap_or(0);
-        cosigner_seat_counts[chosen_idx] += 1;
+        seat_counts[chosen_idx] += 1;
         srv.nominated_by = NominatedBy::Cosigner(u8::try_from(chosen_idx).unwrap_or(0));
+        ordered.push(srv);
     }
-    extra_servers
+    for bucket in buckets {
+        ordered.extend(bucket);
+    }
+    ordered
 }
 
 #[cfg(test)]
@@ -997,18 +1038,78 @@ mod tests {
         )
     }
 
+    fn summarize_cosigner_committee(
+        ordered: Vec<ServerEntry>,
+        cosigner_count: usize,
+    ) -> (Vec<bool>, usize, u8) {
+        let (active, threshold) = select_active_committee(ordered).expect("valid committee");
+        let present = (0..cosigner_count)
+            .map(|idx| {
+                active.iter().any(
+                    |s| matches!(s.nominated_by, NominatedBy::Cosigner(c) if usize::from(c) == idx),
+                )
+            })
+            .collect();
+        let creator_seats = active
+            .iter()
+            .filter(|s| matches!(s.nominated_by, NominatedBy::Creator))
+            .count();
+        (present, creator_seats, threshold)
+    }
+
     #[test]
-    fn w4_02_round_robin_prioritizes_zero_seat_cosigner() {
-        let cosigner_pool = vec![(mk_dummy_server(1, NominatedBy::Cosigner(0)), false)];
-        let extras = vec![
-            mk_dummy_server(2, NominatedBy::Creator),
-            mk_dummy_server(3, NominatedBy::Creator),
-        ];
-        let assigned = assign_extra_servers_round_robin(&cosigner_pool, extras, 2);
-        assert_eq!(assigned.len(), 2);
-        // Cosigner(1) has 0 seats while Cosigner(0) already has 1 -> first extra must go to Cosigner(1).
-        assert!(matches!(assigned[0].nominated_by, NominatedBy::Cosigner(1)));
-        // Now both have 1 seat -> tie breaks by lowest index (Cosigner(0)).
-        assert!(matches!(assigned[1].nominated_by, NominatedBy::Cosigner(0)));
+    fn w4_02_order_bound_cosigner_committee_covers_truncation_and_pool_depletion() {
+        // Case 1: Cosigner(0) has 2 syncs, Cosigner(1) has 0 syncs + 5 Creator syncs -> truncated to 5.
+        let ordered1 = order_bound_cosigner_committee(
+            vec![
+                mk_dummy_server(1, NominatedBy::Cosigner(0)),
+                mk_dummy_server(2, NominatedBy::Cosigner(0)),
+            ],
+            (10..15)
+                .map(|s| mk_dummy_server(s, NominatedBy::Creator))
+                .collect(),
+            2,
+            5,
+            3,
+        );
+        let (present1, creator1, threshold1) = summarize_cosigner_committee(ordered1, 2);
+        assert_eq!(present1, vec![true, true]);
+        assert!(creator1 < usize::from(threshold1));
+
+        // Case 2: Both cosigners have 2 syncs + 3 Creator syncs (total 7 -> truncated to 5).
+        let ordered2 = order_bound_cosigner_committee(
+            vec![
+                mk_dummy_server(21, NominatedBy::Cosigner(0)),
+                mk_dummy_server(22, NominatedBy::Cosigner(0)),
+                mk_dummy_server(23, NominatedBy::Cosigner(1)),
+                mk_dummy_server(24, NominatedBy::Cosigner(1)),
+            ],
+            (30..33)
+                .map(|s| mk_dummy_server(s, NominatedBy::Creator))
+                .collect(),
+            2,
+            5,
+            3,
+        );
+        let (present2, creator2, threshold2) = summarize_cosigner_committee(ordered2, 2);
+        assert_eq!(present2, vec![true, true]);
+        assert!(creator2 < usize::from(threshold2));
+
+        // Case 3: Cosigner(0) has 2 syncs, Cosigner(1) has 0 syncs + only 3 Creator syncs (exact 5).
+        let ordered3 = order_bound_cosigner_committee(
+            vec![
+                mk_dummy_server(41, NominatedBy::Cosigner(0)),
+                mk_dummy_server(42, NominatedBy::Cosigner(0)),
+            ],
+            (50..53)
+                .map(|s| mk_dummy_server(s, NominatedBy::Creator))
+                .collect(),
+            2,
+            5,
+            3,
+        );
+        let (present3, creator3, threshold3) = summarize_cosigner_committee(ordered3, 2);
+        assert_eq!(present3, vec![true, true]);
+        assert!(creator3 < usize::from(threshold3));
     }
 }

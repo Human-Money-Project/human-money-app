@@ -2310,6 +2310,13 @@ fn wave3_f7_reconcile_hop_probe_finalizes_own_split_change_before_outgoing_unloc
     );
 }
 
+#[derive(Clone, Copy)]
+enum MockLockPostMode {
+    Ok,
+    Fail500,
+    Equivocate,
+}
+
 fn spawn_mock_quarantine_heal_server(
     listener: tokio::net::TcpListener,
     admin_sk: SigningKey,
@@ -2317,7 +2324,7 @@ fn spawn_mock_quarantine_heal_server(
     wurl: String,
     rurl: String,
     retain_q: u16,
-    fail_lock_post: bool,
+    mode: MockLockPostMode,
 ) -> MockServerHandle {
     use human_money_core::humoco_proto::{LockReceipt, LockReceiptKind};
     use human_money_core::models::layer2_api::{SyncLockBatchRequest, SyncLockBatchResponse};
@@ -2339,9 +2346,41 @@ fn spawn_mock_quarantine_heal_server(
                 }
                 continue;
             };
-            let mut buf = [0u8; 65_536];
-            let n = stream.read(&mut buf).await.unwrap_or(0);
-            let raw = String::from_utf8_lossy(&buf[..n]);
+            let mut raw_buf = Vec::with_capacity(8192);
+            let mut tmp = [0u8; 8192];
+            let mut expected_total: Option<usize> = None;
+            loop {
+                let n = stream.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw_buf.extend_from_slice(&tmp[..n]);
+                if expected_total.is_none() {
+                    if let Some(hdr_end) = raw_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head_str = String::from_utf8_lossy(&raw_buf[..hdr_end]);
+                        let content_len = head_str
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        expected_total = Some(hdr_end + 4 + content_len);
+                    }
+                }
+                if let Some(total) = expected_total {
+                    if raw_buf.len() >= total {
+                        break;
+                    }
+                }
+                if raw_buf.len() >= 262_144 {
+                    break;
+                }
+            }
+            let raw = String::from_utf8_lossy(&raw_buf);
             let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
             let first_line = head.lines().next().unwrap_or("");
             let method = first_line.split_whitespace().next().unwrap_or("");
@@ -2369,14 +2408,14 @@ fn spawn_mock_quarantine_heal_server(
                     .to_string(),
                 )
             } else if method == "POST" && path.contains("?lock") {
-                if fail_lock_post {
+                if matches!(mode, MockLockPostMode::Fail500) {
                     (
                         "500 Internal Server Error",
                         r#"{"error":"lock_post_rejected"}"#.to_string(),
                     )
                 } else {
                     let req: SyncLockBatchRequest = serde_json::from_str(body).unwrap();
-                    let receipts: Vec<LockReceipt> = req
+                    let mut receipts: Vec<LockReceipt> = req
                         .entries
                         .iter()
                         .enumerate()
@@ -2404,6 +2443,19 @@ fn spawn_mock_quarantine_heal_server(
                             r
                         })
                         .collect();
+                    if matches!(mode, MockLockPostMode::Equivocate) {
+                        if let Some(first) = receipts.first().cloned() {
+                            let mut equiv = LockReceipt {
+                                entry_hash: [0xAAu8; 32],
+                                write_seq: first.write_seq + 100,
+                                bucket_head: [0xBBu8; 32],
+                                sig: [0u8; 64],
+                                ..first
+                            };
+                            equiv.sig = lock_sk.sign(&equiv.digest()).to_bytes();
+                            receipts.push(equiv);
+                        }
+                    }
                     (
                         "200 OK",
                         serde_json::to_string(&SyncLockBatchResponse {
@@ -2437,14 +2489,12 @@ fn spawn_mock_quarantine_heal_server(
 async fn setup_offline_quarantined_voucher_for_heal_test(
     tag: &str,
     pw: &str,
-    fail_lock_post: bool,
+    mode: MockLockPostMode,
 ) -> (TempDirGuard, AppState, String, MockServerHandle) {
     let dir = TempDirGuard::new(tag);
     let std_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
-    let standards = std::collections::HashMap::from([(
-        "REGULAR-TEST-V1".to_string(),
-        std_toml.clone(),
-    )]);
+    let standards =
+        std::collections::HashMap::from([("REGULAR-TEST-V1".to_string(), std_toml.clone())]);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
@@ -2460,7 +2510,7 @@ async fn setup_offline_quarantined_voucher_for_heal_test(
         write_url.clone(),
         read_url.clone(),
         retain_q,
-        fail_lock_post,
+        mode,
     );
 
     let mut alice = crate::test_support::setup_test_app(
@@ -2477,7 +2527,12 @@ async fn setup_offline_quarantined_voucher_for_heal_test(
         1,
         retain_q,
         vec![],
-        &[(&lock_sk, write_url.clone(), read_url.clone(), NominatedBy::Creator)],
+        &[(
+            &lock_sk,
+            write_url.clone(),
+            read_url.clone(),
+            NominatedBy::Creator,
+        )],
     );
     // Align manifest server entry's admin_pub with admin_sk and re-sign locator with admin_sk
     let mut aligned_manifest = manifest;
@@ -2577,7 +2632,9 @@ async fn setup_offline_quarantined_voucher_for_heal_test(
         let mut s = bob_state.lock_service().unwrap();
         let admin_hex = hex::encode(admin_sk.verifying_key().to_bytes());
         let lock_hex = hex::encode(lock_sk.verifying_key().to_bytes());
-        let mut sp = bob_state.get_or_load_security_policy(&mut s, Some(pw)).unwrap();
+        let mut sp = bob_state
+            .get_or_load_security_policy(&mut s, Some(pw))
+            .unwrap();
         sp.lock_trust_by_admin_pub.insert(admin_hex.clone(), true);
         sp.market_selected_syncs.push(
             humoco_market::DropDescriptor {
@@ -2588,7 +2645,9 @@ async fn setup_offline_quarantined_voucher_for_heal_test(
             }
             .into(),
         );
-        bob_state.save_security_policy(&mut s, sp, Some(pw)).unwrap();
+        bob_state
+            .save_security_policy(&mut s, sp, Some(pw))
+            .unwrap();
 
         let (del, _) = build_signed_probe_info_parts(&admin_sk, &lock_sk, &write_url, &read_url);
         let mut lc = bob_state
@@ -2635,7 +2694,8 @@ async fn w4_07_check_voucher_l2_status_heals_offline_quarantined_voucher_after_s
 ) {
     let pw = "pw-w4-07-heal";
     let (dir, bob_state, bob_lid, srv) =
-        setup_offline_quarantined_voucher_for_heal_test("w4_07_heal_ok", pw, false).await;
+        setup_offline_quarantined_voucher_for_heal_test("w4_07_heal_ok", pw, MockLockPostMode::Ok)
+            .await;
     assert!(dir.0.exists());
 
     let dto = check_voucher_l2_status_impl(bob_lid.clone(), Some(pw.to_string()), &bob_state)
@@ -2657,7 +2717,10 @@ async fn w4_07_check_voucher_l2_status_heals_offline_quarantined_voucher_after_s
             )
         })
         .unwrap();
-    assert_eq!(status, human_money_core::wallet::instance::VoucherStatus::Active);
+    assert_eq!(
+        status,
+        human_money_core::wallet::instance::VoucherStatus::Active
+    );
     assert!(
         finalized_hop_count >= 2,
         "signed 0..=k healing must persist l2_finalized_hops for both genesis and transfer hops (got {finalized_hop_count})"
@@ -2669,8 +2732,12 @@ async fn w4_07_check_voucher_l2_status_heals_offline_quarantined_voucher_after_s
 #[tokio::test]
 async fn w4_07_check_voucher_l2_status_keeps_quarantined_when_chain_confirmation_fails() {
     let pw = "pw-w4-07-fail";
-    let (dir, bob_state, bob_lid, srv) =
-        setup_offline_quarantined_voucher_for_heal_test("w4_07_heal_fail", pw, true).await;
+    let (dir, bob_state, bob_lid, srv) = setup_offline_quarantined_voucher_for_heal_test(
+        "w4_07_heal_fail",
+        pw,
+        MockLockPostMode::Fail500,
+    )
+    .await;
     assert!(dir.0.exists());
 
     let dto = check_voucher_l2_status_impl(bob_lid.clone(), Some(pw.to_string()), &bob_state)
@@ -2687,6 +2754,49 @@ async fn w4_07_check_voucher_l2_status_keeps_quarantined_when_chain_confirmation
         status,
         human_money_core::wallet::instance::VoucherStatus::Quarantined { .. }
     ));
+
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn w4_07_check_voucher_l2_status_strips_equivocating_server_and_blocks_healing() {
+    let pw = "pw-w4-07-equiv";
+    let (dir, bob_state, bob_lid, srv) = setup_offline_quarantined_voucher_for_heal_test(
+        "w4_07_heal_equiv",
+        pw,
+        MockLockPostMode::Equivocate,
+    )
+    .await;
+    assert!(dir.0.exists());
+
+    let dto = check_voucher_l2_status_impl(bob_lid.clone(), Some(pw.to_string()), &bob_state)
+        .await
+        .expect("#7-App: equivocating lock server must fail closed without healing");
+    assert_eq!(dto.status, "inconclusive");
+
+    let status = bob_state
+        .lock_service()
+        .unwrap()
+        .with_wallet(|w| w.voucher_store.vouchers[&bob_lid].status.clone())
+        .unwrap();
+    assert!(matches!(
+        status,
+        human_money_core::wallet::instance::VoucherStatus::Quarantined { .. }
+    ));
+
+    let lock_pub = SigningKey::from_bytes(&[202u8; 32])
+        .verifying_key()
+        .to_bytes();
+    let offenders = {
+        let mut svc = bob_state.lock_service().unwrap();
+        bob_state
+            .get_or_load_server_offender_list(&mut svc, Some(pw))
+            .unwrap()
+    };
+    assert!(
+        crate::l2_lifecycle::is_server_key_revoked(&offenders, &lock_pub, None),
+        "equivocating lock server must be persisted in ServerOffenderList"
+    );
 
     srv.shutdown().await;
 }

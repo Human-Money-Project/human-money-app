@@ -6,7 +6,7 @@ use human_money_core::humoco_proto::{
     manifest::ServerEntry,
 };
 use human_money_core::models::layer2_api::{
-    LockEntry, ObservedSlotState, VoucherReconciliationResult,
+    AnchorManifest, LockEntry, ObservedSlotState, VoucherReconciliationResult,
 };
 use human_money_core::wallet::reconciliation::VoucherLockReadTarget;
 
@@ -1350,7 +1350,12 @@ type QuarantinedBatchChunks = (
     human_money_core::Voucher,
     human_money_core::humoco_proto::manifest::AnchorManifest,
     [u8; 32],
-    Vec<Vec<(ServerEntry, human_money_core::models::layer2_api::SyncLockBatchRequest)>>,
+    Vec<
+        Vec<(
+            ServerEntry,
+            human_money_core::models::layer2_api::SyncLockBatchRequest,
+        )>,
+    >,
     crate::settings::SecurityPolicy,
     InternalLifecycleState,
 );
@@ -1403,12 +1408,16 @@ fn extract_quarantined_chain_batch(
                 .and_then(|h| {
                     human_money_core::humoco_proto::types::decode_hex_fixed::<64>(h).ok()
                 });
+            let pow_bits = crate::services::common::max_pow_base_bits_for_servers(
+                &lc,
+                manifest.servers.iter().map(|s| s.lock_pub),
+            );
             let entries = human_money_core::services::l2_gateway::build_voucher_lock_batch(
                 &inst.voucher,
                 0,
                 &wallet.profile.l2_causal_outputs,
                 init_mig_sig,
-                DEFAULT_LOCK_POW_BASE_BITS,
+                pow_bits,
             )
             .map_err(FrontendError::from)?;
             let stored_tickets = wallet
@@ -1432,7 +1441,14 @@ fn extract_quarantined_chain_batch(
                 .unwrap_or(&[]);
             Ok((
                 true,
-                Some((inst.voucher.clone(), manifest, anchor_id, entries, genesis_tickets, qcs.to_vec())),
+                Some((
+                    inst.voucher.clone(),
+                    manifest,
+                    anchor_id,
+                    entries,
+                    genesis_tickets,
+                    qcs.to_vec(),
+                )),
             ))
         })
         .map_err(FrontendError::from)??;
@@ -1444,8 +1460,7 @@ fn extract_quarantined_chain_batch(
     else {
         return Ok(Some((true, None)));
     };
-    let known_heads =
-        crate::state::load_known_head_receipts_for_anchor(service, &anchor_id, pw)?;
+    let known_heads = crate::state::load_known_head_receipts_for_anchor(service, &anchor_id, pw)?;
     let nonce = crate::checkout::random_non_zero_nonce();
     let request_chunks =
         human_money_core::services::l2_gateway::build_per_server_chunked_batch_requests(
@@ -1474,7 +1489,7 @@ async fn confirm_offline_quarantined_chain_if_needed(
     client: &reqwest::Client,
     desc: &mut VoucherStaticProbeDescriptor,
     probe_cache: &BTreeMap<String, FrontendLockServerProbeResult>,
-    offenders: &humoco_wot::ServerOffenderList,
+    offenders: &mut humoco_wot::ServerOffenderList,
     is_currently_archived: bool,
     pw: Option<&str>,
 ) -> Result<Option<FrontendVoucherL2StatusDto>, FrontendError> {
@@ -1507,16 +1522,20 @@ async fn confirm_offline_quarantined_chain_if_needed(
                 .with_session_required(
                     session,
                     "Wallet session changed after discovering quarantined manifest",
-                    |service| {
-                        extract_quarantined_chain_batch(state, service, &desc.local_id, pw)
-                    },
+                    |service| extract_quarantined_chain_batch(state, service, &desc.local_id, pw),
                 )?
                 .and_then(|(_, opt)| opt);
         }
     }
 
-    let Some((voucher, manifest, nonce, mut request_chunks, security_policy, lifecycle)) =
-        batch_opt
+    let Some((
+        mut voucher,
+        mut manifest,
+        mut nonce,
+        mut request_chunks,
+        mut security_policy,
+        mut lifecycle,
+    )) = batch_opt
     else {
         return Ok(Some(FrontendVoucherL2StatusDto {
             status: "no_servers".to_string(),
@@ -1527,100 +1546,264 @@ async fn confirm_offline_quarantined_chain_if_needed(
         }));
     };
 
-    crate::intent_reconciliation::filter_offender_servers_from_chunks(
-        &mut request_chunks,
-        offenders,
-    );
-    if request_chunks.is_empty() {
-        return Ok(Some(FrontendVoucherL2StatusDto {
-            status: "no_servers".to_string(),
-            archived: is_currently_archived,
-            successor_t_id: None,
-            reduced_guarantor_protection: desc.reduced_protection,
-            manifest_revision: Some(manifest.revision),
-        }));
-    }
+    for attempt in 0..2 {
+        crate::intent_reconciliation::filter_offender_servers_from_chunks(
+            &mut request_chunks,
+            offenders,
+        );
+        if request_chunks.is_empty() {
+            return Ok(Some(FrontendVoucherL2StatusDto {
+                status: "no_servers".to_string(),
+                archived: is_currently_archived,
+                successor_t_id: None,
+                reduced_guarantor_protection: desc.reduced_protection,
+                manifest_revision: Some(manifest.revision),
+            }));
+        }
 
-    let trusted_guarantor_ids =
-        crate::checkout::trusted_keys::resolve_trusted_guarantor_ids(state, session, &voucher)?;
-    let (base_trusted_keys, independently_pinned_creator_keys) =
-        crate::checkout::trusted_keys::resolve_trusted_lock_keys(
-            state,
-            session,
-            &security_policy,
-            &lifecycle,
+        let trusted_guarantor_ids =
+            crate::checkout::trusted_keys::resolve_trusted_guarantor_ids(state, session, &voucher)?;
+        let (mut base_trusted_keys, mut independently_pinned_creator_keys) =
+            crate::checkout::trusted_keys::resolve_trusted_lock_keys(
+                state,
+                session,
+                &security_policy,
+                &lifecycle,
+                client,
+                voucher.creator_profile.id.as_deref(),
+                Some(&manifest),
+                pw,
+            )
+            .await?;
+
+        let dispatch = crate::gateway_resolver::dispatch_lock_committee_wave_chunks(
             client,
-            voucher.creator_profile.id.as_deref(),
-            Some(&manifest),
-            pw,
+            &request_chunks,
+            Duration::from_secs(10),
+            probe_cache,
         )
-        .await?;
+        .await;
 
-    let dispatch = crate::gateway_resolver::dispatch_lock_committee_wave_chunks(
-        client,
-        &request_chunks,
-        Duration::from_secs(10),
-        probe_cache,
-    )
-    .await;
-    let now_secs = sync_client::current_unix_timestamp();
-    let any_reachable = dispatch.http_statuses.iter().any(|(_, st)| st.is_some());
-
-    let outcome = state.with_session_required(
-        session,
-        "Wallet session changed while recording quarantined chain confirmation",
-        |service| {
-            for eq in &dispatch.equivocation_proofs {
-                let _ = crate::l2_lifecycle::record_equivocation_and_refresh_cache(
-                    state, service, probe_cache, eq, now_secs, pw,
-                );
+        if attempt == 0
+            && (dispatch.had_epoch_frozen || !dispatch.epoch_frozen_manifests.is_empty())
+        {
+            let mut best_upgraded: Option<AnchorManifest> = None;
+            for m in &dispatch.epoch_frozen_manifests {
+                if m.revision > manifest.revision
+                    && m.verify_anchor_id(&desc.anchor_id).is_ok()
+                    && best_upgraded
+                        .as_ref()
+                        .map(|b| m.revision > b.revision)
+                        .unwrap_or(true)
+                {
+                    best_upgraded = Some(m.clone());
+                }
             }
-            service
-                .confirm_quarantined_voucher_chain_l2(
-                    &desc.local_id,
-                    &manifest,
-                    &nonce,
-                    &dispatch.receipts,
-                    &dispatch.competing_entries,
-                    &base_trusted_keys,
-                    &independently_pinned_creator_keys,
-                    &trusted_guarantor_ids,
+            let upgraded = if let Some(m) = best_upgraded {
+                state
+                    .with_session_required(
+                        session,
+                        "Wallet session changed before updating upgraded quarantine manifest",
+                        |service| {
+                            service
+                                .update_l2_anchor_manifest(m.clone(), pw)
+                                .map_err(FrontendError::from)
+                        },
+                    )
+                    .ok()
+                    .map(|_| m)
+            } else {
+                crate::l2_lifecycle::discover_anchor_manifest(
+                    state,
+                    session,
+                    client,
+                    &desc.anchor_id,
+                    desc.creator_did.as_deref(),
+                    &desc.guarantor_dids,
                     pw,
                 )
-                .map_err(FrontendError::from)
-        },
-    )?;
+                .await
+                .ok()
+                .flatten()
+                .filter(|m| m.revision > manifest.revision)
+            };
 
-    match outcome {
-        human_money_core::L2ProcessingOutcome::Confirmed { .. } => {
-            desc.target = rebuild_reconcile_read_target(state, session, &desc.local_id).await;
-            Ok(None)
-        }
-        human_money_core::L2ProcessingOutcome::Quarantined { .. } => {
-            Ok(Some(FrontendVoucherL2StatusDto {
-                status: "conflict".to_string(),
-                archived: is_currently_archived,
-                successor_t_id: None,
-                reduced_guarantor_protection: desc.reduced_protection,
-                manifest_revision: Some(manifest.revision),
-            }))
-        }
-        human_money_core::L2ProcessingOutcome::Yellow { .. }
-        | human_money_core::L2ProcessingOutcome::OfflineOnly => {
-            Ok(Some(FrontendVoucherL2StatusDto {
-                status: if any_reachable {
-                    "inconclusive"
-                } else {
-                    "offline"
+            if let Some(new_m) = upgraded {
+                desc.manifest_rev = Some(new_m.revision);
+                desc.reduced_protection = new_m.has_reduced_cosigner_protection().unwrap_or(false);
+                if let Some((v2, m2, n2, rc2, sp2, lc2)) = state
+                    .with_session_required(
+                        session,
+                        "Wallet session changed while rebuilding upgraded quarantine batch",
+                        |service| {
+                            extract_quarantined_chain_batch(state, service, &desc.local_id, pw)
+                        },
+                    )?
+                    .and_then(|(_, opt)| opt)
+                {
+                    voucher = v2;
+                    manifest = m2;
+                    nonce = n2;
+                    request_chunks = rc2;
+                    security_policy = sp2;
+                    lifecycle = lc2;
+                    continue;
                 }
-                .to_string(),
-                archived: is_currently_archived,
-                successor_t_id: None,
-                reduced_guarantor_protection: desc.reduced_protection,
-                manifest_revision: Some(manifest.revision),
-            }))
+            }
+        }
+
+        let now_secs = sync_client::current_unix_timestamp();
+        let any_reachable = dispatch.http_statuses.iter().any(|(_, st)| st.is_some());
+        let init_t_id = voucher
+            .transactions
+            .first()
+            .map(|t| t.t_id.as_str())
+            .unwrap_or_default()
+            .to_string();
+
+        let (outcome, refreshed_offenders) = state.with_session_required(
+            session,
+            "Wallet session changed while recording quarantined chain confirmation",
+            |service| {
+                let mut combined_receipts = dispatch.receipts.clone();
+                if let Ok(stored_qcs) = service.with_wallet(|w| {
+                    w.profile
+                        .l2_quorum_certificates
+                        .get(&init_t_id)
+                        .cloned()
+                        .unwrap_or_default()
+                }) {
+                    for qc in stored_qcs {
+                        combined_receipts.extend(qc.receipts);
+                    }
+                }
+                let mut all_equiv_proofs = dispatch.equivocation_proofs.clone();
+                for proof in
+                    crate::l2_lifecycle::collect_all_equivocation_proofs(&combined_receipts)
+                {
+                    if !all_equiv_proofs
+                        .iter()
+                        .any(|p| p.receipt_a.lock_pub == proof.receipt_a.lock_pub)
+                    {
+                        all_equiv_proofs.push(proof);
+                    }
+                }
+
+                let mut offending_locks: std::collections::HashSet<
+                    human_money_core::humoco_proto::types::LockPubKey,
+                > = all_equiv_proofs
+                    .iter()
+                    .map(|p| p.receipt_a.lock_pub)
+                    .collect();
+                let current_offenders = if !all_equiv_proofs.is_empty() {
+                    for eq in &all_equiv_proofs {
+                        let _ = crate::l2_lifecycle::record_equivocation_and_refresh_cache(
+                            state,
+                            service,
+                            probe_cache,
+                            eq,
+                            now_secs,
+                            pw,
+                        );
+                    }
+                    state
+                        .get_or_load_server_offender_list(service, pw)
+                        .unwrap_or_else(|_| offenders.clone())
+                } else {
+                    offenders.clone()
+                };
+
+                let admin_by_lock: std::collections::HashMap<
+                    human_money_core::humoco_proto::types::LockPubKey,
+                    [u8; 32],
+                > = manifest
+                    .servers
+                    .iter()
+                    .map(|s| (s.lock_pub, s.admin_pub))
+                    .collect();
+                for s in &manifest.servers {
+                    if crate::l2_lifecycle::is_server_key_revoked(
+                        &current_offenders,
+                        &s.lock_pub,
+                        Some(&s.admin_pub),
+                    ) {
+                        offending_locks.insert(s.lock_pub);
+                    }
+                }
+                let keep_key = |pk: &human_money_core::humoco_proto::types::LockPubKey| {
+                    !offending_locks.contains(pk)
+                        && !crate::l2_lifecycle::is_server_key_revoked(
+                            &current_offenders,
+                            pk,
+                            admin_by_lock.get(pk),
+                        )
+                };
+                base_trusted_keys.retain(keep_key);
+                independently_pinned_creator_keys.retain(keep_key);
+                let filtered_receipts: Vec<_> = dispatch
+                    .receipts
+                    .iter()
+                    .filter(|r| keep_key(&r.lock_pub))
+                    .cloned()
+                    .collect();
+
+                let outcome = service
+                    .confirm_quarantined_voucher_chain_l2(
+                        &desc.local_id,
+                        &manifest,
+                        &nonce,
+                        &filtered_receipts,
+                        &dispatch.competing_entries,
+                        &base_trusted_keys,
+                        &independently_pinned_creator_keys,
+                        &trusted_guarantor_ids,
+                        pw,
+                    )
+                    .map_err(FrontendError::from)?;
+                Ok((outcome, current_offenders))
+            },
+        )?;
+        *offenders = refreshed_offenders;
+
+        match outcome {
+            human_money_core::L2ProcessingOutcome::Confirmed { .. } => {
+                desc.target = rebuild_reconcile_read_target(state, session, &desc.local_id).await;
+                return Ok(None);
+            }
+            human_money_core::L2ProcessingOutcome::Quarantined { .. } => {
+                return Ok(Some(FrontendVoucherL2StatusDto {
+                    status: "conflict".to_string(),
+                    archived: is_currently_archived,
+                    successor_t_id: None,
+                    reduced_guarantor_protection: desc.reduced_protection,
+                    manifest_revision: Some(manifest.revision),
+                }));
+            }
+            human_money_core::L2ProcessingOutcome::Yellow { .. }
+            | human_money_core::L2ProcessingOutcome::OfflineOnly => {
+                return Ok(Some(FrontendVoucherL2StatusDto {
+                    status: if any_reachable {
+                        "inconclusive"
+                    } else {
+                        "offline"
+                    }
+                    .to_string(),
+                    archived: is_currently_archived,
+                    successor_t_id: None,
+                    reduced_guarantor_protection: desc.reduced_protection,
+                    manifest_revision: Some(manifest.revision),
+                }));
+            }
         }
     }
+
+    Ok(Some(FrontendVoucherL2StatusDto {
+        status: "inconclusive".to_string(),
+        archived: is_currently_archived,
+        successor_t_id: None,
+        reduced_guarantor_protection: desc.reduced_protection,
+        manifest_revision: Some(manifest.revision),
+    }))
 }
 
 pub(crate) async fn check_voucher_l2_status_impl(
@@ -1634,7 +1817,7 @@ pub(crate) async fn check_voucher_l2_status_impl(
     )?;
     let pw = resolved_pw.as_deref().map(String::as_str);
 
-    let (desc_opt, mut probe_cache, offenders, is_currently_archived) = state
+    let (desc_opt, mut probe_cache, mut offenders, is_currently_archived) = state
         .with_session_required(
             &session,
             "Wallet session changed before checking voucher L2 status",
@@ -1695,7 +1878,7 @@ pub(crate) async fn check_voucher_l2_status_impl(
         &client,
         &mut desc,
         &probe_cache,
-        &offenders,
+        &mut offenders,
         is_currently_archived,
         pw,
     )
