@@ -288,9 +288,10 @@ impl From<human_money_core::app_service::AppFacadeError> for FrontendError {
                     "error.validation.voucherNotActive".to_string()
                 }
             }
-            human_money_core::app_service::AppFacadeError::InvalidPayloadType => {
-                "error.validation.unsupportedPayloadType".to_string()
-            }
+            human_money_core::app_service::AppFacadeError::InvalidPayloadType
+            | human_money_core::app_service::AppFacadeError::App(
+                human_money_core::error::AppError::InvalidPayloadTypeVoucherForSigning,
+            ) => "error.validation.unsupportedPayloadType".to_string(),
             human_money_core::app_service::AppFacadeError::NotAnIntendedRecipient => {
                 "error.container.notIntendedRecipient".to_string()
             }
@@ -1380,5 +1381,16 @@ mod tests {
             },
         ));
         assert_eq!(expired.code, "error.validation.voucherExpired");
+    }
+
+    #[test]
+    fn test_invalid_payload_type_voucher_for_signing_maps_to_unsupported_payload_type() {
+        let sign_req_err = FrontendError::from(AppFacadeError::App(
+            human_money_core::error::AppError::InvalidPayloadTypeVoucherForSigning,
+        ));
+        assert_eq!(sign_req_err.code, "error.validation.unsupportedPayloadType");
+
+        let generic_err = FrontendError::from(AppFacadeError::InvalidPayloadType);
+        assert_eq!(generic_err.code, "error.validation.unsupportedPayloadType");
     }
 }

@@ -389,6 +389,23 @@ pub(crate) fn commit_post_transaction_bundle(
     }
 }
 
+fn unsupported_future_payload(component: &str, found: &str) -> PostDispatchOutcome {
+    PostDispatchOutcome::UnsupportedPayload {
+        payload_type: format!("{component}_v{found}"),
+    }
+}
+
+fn classify_commit_core_unsupported_future(
+    err: &human_money_core::Error,
+) -> Option<PostDispatchOutcome> {
+    match err {
+        human_money_core::Error::UnsupportedFutureFormat {
+            component, found, ..
+        } => Some(unsupported_future_payload(component, &found.to_string())),
+        _ => None,
+    }
+}
+
 async fn handle_transaction_bundle(
     ctx: &PostEnvelopeContext<'_>,
     post_state: &mut StoredPostState,
@@ -415,6 +432,15 @@ async fn handle_transaction_bundle(
                 err.message
             ));
             return PostDispatchOutcome::Handled;
+        }
+        Err(err) if err.code == "error.storage.unsupportedFutureFormat" => {
+            let component = err
+                .details
+                .get("component")
+                .map(String::as_str)
+                .unwrap_or("transaction_bundle");
+            let found = err.details.get("found").map(String::as_str).unwrap_or("?");
+            return unsupported_future_payload(component, found);
         }
         Err(err) => {
             stats.errors.push(format!(
@@ -566,6 +592,13 @@ async fn handle_transaction_bundle(
                     e.to_string(),
                     l2_evidence_owned,
                 );
+            }
+            if let Some(outcome) = classify_commit_core_unsupported_future(&e) {
+                stats.errors.push(format!(
+                    "Receive payment bundle requires newer app version: {}",
+                    e
+                ));
+                return outcome;
             }
             if matches!(
                 e,
@@ -2102,5 +2135,115 @@ mod tests {
         };
         assert!(!vault_after.wards.contains_key(&bob_key));
         assert_eq!(vault_after.revoked_epoch_by_owner.get(&bob_key), Some(&1));
+    }
+
+    #[tokio::test]
+    async fn test_future_transaction_bundle_schema_v2_returns_unsupported_payload() {
+        let base_dir_guard = TempDirGuard(temp_test_dir("handlers_future_bundle_v2"));
+        let password = "TestPassword123!";
+        let service = setup_test_app(&base_dir_guard.0, "Alice", ALICE_PHRASE, password);
+        let state = create_test_state(service);
+
+        let (session, my_identity, alice_did) = {
+            let s = state.service.lock().unwrap();
+            let session = state.session_token_for_service(&s).unwrap();
+            let id = s.with_wallet_and_identity(|_, id| id.clone()).unwrap();
+            let did = id.user_id.clone();
+            (session, id, did)
+        };
+
+        let future_bundle_json = br#"{"schema_version":2,"hmnn_anchors":{}}"#;
+        let container = human_money_core::models::secure_container::SecureContainer::seal(
+            &my_identity,
+            &human_money_core::models::secure_container::ContainerConfig::TargetDid(
+                alice_did.clone(),
+                human_money_core::models::secure_container::PrivacyMode::TrialDecryption,
+            ),
+            future_bundle_json,
+            PayloadType::TransactionBundle,
+        )
+        .unwrap();
+        let container_bytes = serde_json::to_vec(&container).unwrap();
+
+        let mut envelope = humoco_market::PostEnvelope::new(
+            "msg-future-bundle-v2",
+            alice_did.clone(),
+            1_750_000_050,
+            Vec::new(),
+            Vec::new(),
+        );
+        envelope.container_bytes = container_bytes;
+
+        let tag16 = [9u8; 16];
+        let my_ed_sk = my_identity.signing_key.clone();
+        let ctx = PostEnvelopeContext {
+            state: &state,
+            session: &session,
+            app: None,
+            extra_standards: None,
+            password: Some(password),
+            my_identity: &my_identity,
+            my_ed_sk: &my_ed_sk,
+            own_reply_syncs: &[],
+            sender_did: &alice_did,
+            envelope: &envelope,
+            tag16: &tag16,
+            decrypted_bytes: future_bundle_json,
+            now_secs: 1_750_000_050,
+        };
+
+        let mut post_state = StoredPostState::default();
+        let mut baseline_post_state = post_state.clone();
+        let mut stats = PostDispatchStats::default();
+        let outcome = dispatch_post_payload(
+            &ctx,
+            &PayloadType::TransactionBundle,
+            &mut post_state,
+            &mut baseline_post_state,
+            &mut stats,
+        )
+        .await;
+        assert_eq!(
+            outcome,
+            PostDispatchOutcome::UnsupportedPayload {
+                payload_type: "transaction_bundle_v2".to_string(),
+            }
+        );
+
+        // Positive baseline: invalid/unreadable non-v2 container still yields RetryLater.
+        let mut bad_envelope = envelope.clone();
+        bad_envelope.msg_id = "msg-corrupt-bundle".to_string();
+        bad_envelope.container_bytes = b"not-a-container".to_vec();
+        let bad_ctx = PostEnvelopeContext {
+            envelope: &bad_envelope,
+            ..ctx
+        };
+        let bad_outcome = dispatch_post_payload(
+            &bad_ctx,
+            &PayloadType::TransactionBundle,
+            &mut post_state,
+            &mut baseline_post_state,
+            &mut stats,
+        )
+        .await;
+        assert_eq!(bad_outcome, PostDispatchOutcome::RetryLater);
+
+        // Secondary commit-path guard: CoreError::UnsupportedFutureFormat also maps to UnsupportedPayload.
+        assert_eq!(
+            classify_commit_core_unsupported_future(
+                &human_money_core::Error::UnsupportedFutureFormat {
+                    component: "transaction_bundle".to_string(),
+                    found: 2,
+                    max_supported: 1,
+                }
+            ),
+            Some(PostDispatchOutcome::UnsupportedPayload {
+                payload_type: "transaction_bundle_v2".to_string(),
+            })
+        );
+        assert_eq!(
+            classify_commit_core_unsupported_future(&human_money_core::Error::WalletLocked),
+            None
+        );
     }
 }
