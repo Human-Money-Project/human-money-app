@@ -865,10 +865,11 @@ pub(crate) async fn checkout_bundle(
     )
     .await?;
 
-    // 5. Evaluate outcome per voucher under Green-Rule & LÜCKE-03 isolation
-    let mut combined_qcs = Vec::new();
-    let mut final_outcome: Option<L2ProcessingOutcome> = None;
-    let mut force_past_l2_retention = false;
+    // 5. Evaluate outcome per voucher under Green-Rule & LÜCKE-03 isolation,
+    // computing bucket-scoped equivocation exclusions across all vouchers in commit_ctx (#2a/b).
+    let mut prepared_vouchers = Vec::with_capacity(commit_ctx.vouchers.len());
+    let mut bucket_receipts: HashMap<[u8; 32], Vec<human_money_core::humoco_proto::LockReceipt>> =
+        HashMap::new();
     for v_res in &commit_ctx.vouchers {
         let init_tid = v_res
             .voucher
@@ -907,6 +908,32 @@ pub(crate) async fn checkout_bundle(
                 )
             });
 
+        let bucket = bucket_receipts.entry(v_res.anchor_id).or_default();
+        bucket.extend(v_res.receipts.iter().cloned());
+        bucket.extend(sidecars.all_slot_receipts.iter().cloned());
+        for qc in &sidecars.quorum_certificates {
+            bucket.extend(qc.receipts.iter().cloned());
+        }
+        prepared_vouchers.push((v_res, sidecars, finalized_hops));
+    }
+
+    let excluded_by_anchor: HashMap<
+        [u8; 32],
+        std::collections::HashSet<human_money_core::humoco_proto::LockPubKey>,
+    > = bucket_receipts
+        .into_iter()
+        .map(|(aid, rcpts)| {
+            (
+                aid,
+                l2_gateway::detect_equivocations_for_anchor(&aid, &rcpts),
+            )
+        })
+        .collect();
+
+    let mut combined_qcs = Vec::new();
+    let mut final_outcome: Option<L2ProcessingOutcome> = None;
+    let mut force_past_l2_retention = false;
+    for (v_res, sidecars, finalized_hops) in prepared_vouchers {
         let mut combined_receipts = v_res.receipts.clone();
         for qc in &sidecars.quorum_certificates {
             if qc.slot != v_res.context.target_slot {
@@ -914,12 +941,13 @@ pub(crate) async fn checkout_bundle(
             }
         }
 
+        let excluded_for_anchor = excluded_by_anchor.get(&v_res.anchor_id);
         let mut v_outcome = match l2_gateway::compute_voucher_expected_hop_locks(
             &v_res.voucher,
             &sidecars.causal_outputs,
             sidecars.init_mig_sig,
         ) {
-            Ok(expected_hops) => l2_gateway::evaluate_voucher_chain_checkout(
+            Ok(expected_hops) => l2_gateway::evaluate_voucher_chain_checkout_with_excluded(
                 &v_res.voucher,
                 &v_res.context.manifest,
                 &expected_hops,
@@ -933,6 +961,7 @@ pub(crate) async fn checkout_bundle(
                     independently_pinned_creator_keys: &v_res.independently_pinned_creator_keys,
                     trusted_guarantor_ids: &v_res.trusted_guarantor_ids,
                 },
+                excluded_for_anchor,
             ),
             Err(err) => L2ProcessingOutcome::Quarantined {
                 reason: format!("missing or invalid causal outputs for chain checkout: {err}"),

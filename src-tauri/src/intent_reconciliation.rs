@@ -195,11 +195,6 @@ pub(crate) fn verify_and_filter_intent_dispatch(
                 if !chosen_competing.contains(verified_ce) {
                     chosen_competing.push(verified_ce.clone());
                 }
-            } else if r.kind != LockReceiptKind::FirstWrite {
-                // Only drop unbacked `ConflictSeen` receipts; forward signed active
-                // `FirstWrite` receipts with mismatched entry_hash/child_lock so Core `#8`
-                // detects cross-wave server equivocation across retries.
-                continue;
             }
         }
         filtered_receipts.push(r.clone());
@@ -3312,6 +3307,7 @@ mod tests {
             collected_receipts: vec![],
             mismatched_first_write_receipts: vec![],
             excluded_equivocating_pubs: vec![],
+            conflict_seen_receipts: vec![],
             created_change_local_id: None,
             terminal_resolution: None,
         };
@@ -3466,7 +3462,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wave5_verify_and_filter_intent_dispatch_forwards_mismatched_first_write_but_drops_unbacked_conflict_seen(
+    async fn wave6_verify_and_filter_intent_dispatch_forwards_mismatched_first_write_and_active_conflict_seen(
     ) {
         let pw = "StrongPassword123!";
         let f = setup_re_spent_split_change_5srv_fixture(pw).await;
@@ -3477,6 +3473,7 @@ mod tests {
                             slot: [u8; 32],
                             child_lock: [u8; 32],
                             entry_hash: [u8; 32],
+                            manifest_revision: u64,
                             write_seq: u64| {
             let lp = sk.verifying_key().to_bytes();
             let mut r = human_money_core::humoco_proto::types::LockReceipt {
@@ -3487,7 +3484,7 @@ mod tests {
                 child_lock,
                 entry_hash,
                 retain_until_quarter: f.retain_q,
-                manifest_revision: 1,
+                manifest_revision,
                 write_seq,
                 bucket_head: [0x12; 32],
                 recipient_nonce: nonce,
@@ -3504,6 +3501,7 @@ mod tests {
             target_entry.child_lock,
             target_entry.entry_hash().unwrap(),
             1,
+            1,
         );
         // Active signed FirstWrite from honest committee server S4 for a competing entry_hash without LockEntry
         let mismatched_fw = make_receipt(
@@ -3512,15 +3510,27 @@ mod tests {
             target_entry.slot,
             [0xAB; 32],
             [0xCD; 32],
+            1,
             2,
         );
-        // Unbacked ConflictSeen (no competing LockEntry passed in) must still be dropped
-        let unbacked_conflict = make_receipt(
+        // Active signed ConflictSeen without competing LockEntry must also be forwarded (#1)
+        let active_conflict = make_receipt(
             LockReceiptKind::ConflictSeen,
             &f.sk3,
             target_entry.slot,
             [0xAB; 32],
             [0xCD; 32],
+            1,
+            0,
+        );
+        // Stale-revision ConflictSeen must still be rejected
+        let stale_conflict = make_receipt(
+            LockReceiptKind::ConflictSeen,
+            &f.sk2,
+            target_entry.slot,
+            [0xAB; 32],
+            [0xCD; 32],
+            0,
             0,
         );
         let voucher_opt = f
@@ -3543,12 +3553,13 @@ mod tests {
             &[
                 matching_fw.clone(),
                 mismatched_fw.clone(),
-                unbacked_conflict,
+                active_conflict.clone(),
+                stale_conflict,
             ],
             &offenders,
         )
         .unwrap();
-        assert_eq!(filtered, vec![matching_fw, mismatched_fw]);
+        assert_eq!(filtered, vec![matching_fw, mismatched_fw, active_conflict]);
         assert!(chosen.is_empty());
     }
 }

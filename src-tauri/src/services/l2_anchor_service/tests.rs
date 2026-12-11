@@ -2739,6 +2739,15 @@ async fn setup_offline_quarantined_voucher_for_heal_test(
     pw: &str,
     mode: MockLockPostMode,
 ) -> (TempDirGuard, AppState, String, MockServerHandle) {
+    setup_offline_quarantined_voucher_for_heal_test_impl(tag, pw, mode, false).await
+}
+
+async fn setup_offline_quarantined_voucher_for_heal_test_impl(
+    tag: &str,
+    pw: &str,
+    mode: MockLockPostMode,
+    make_active_zombie: bool,
+) -> (TempDirGuard, AppState, String, MockServerHandle) {
     let dir = TempDirGuard::new(tag);
     let std_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
     let standards =
@@ -2812,12 +2821,26 @@ async fn setup_offline_quarantined_voucher_for_heal_test(
         )
         .unwrap();
     let alice_id = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let base_now = human_money_core::services::utils::now_utc();
+    struct ResetMockTimeGuard;
+    impl Drop for ResetMockTimeGuard {
+        fn drop(&mut self) {
+            human_money_core::services::utils::set_mock_time(None);
+        }
+    }
+    let _reset_mock = ResetMockTimeGuard;
+    if make_active_zombie {
+        human_money_core::services::utils::set_mock_time(Some(
+            (base_now - chrono::Duration::seconds(120))
+                .to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+        ));
+    }
     alice
         .create_new_voucher(
             &std_toml,
             NewVoucherData {
                 creator_profile: PublicProfile {
-                    id: Some(alice_id),
+                    id: Some(alice_id.clone()),
                     ..Default::default()
                 },
                 nominal_value: ValueDefinition {
@@ -2843,6 +2866,68 @@ async fn setup_offline_quarantined_voucher_for_heal_test(
     bob.unlock_session(pw, 600).unwrap();
     let bob_id = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
 
+    let v_earlier = if make_active_zombie {
+        let bob_identity = bob.get_unlocked_mut_for_test().1.clone();
+        let backup = alice
+            .create_differential_backup(
+                None,
+                human_money_core::models::backup::BackupProtection::CustomBackupPassword(pw),
+                Some(pw),
+            )
+            .unwrap();
+        let mut alice_dup = crate::test_support::setup_test_app(
+            &dir.join("alice_dup"),
+            "AliceDup",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        alice_dup
+            .restore_backup(
+                &backup.encrypted_manifest_bytes,
+                &backup.put_blobs,
+                human_money_core::models::backup::BackupRestoreCredentials::BackupPassword(pw),
+                pw,
+                "dev-dup".into(),
+            )
+            .unwrap();
+        alice_dup
+            .get_unlocked_mut_for_test()
+            .0
+            .voucher_store
+            .vouchers
+            .get_mut(&a_lid)
+            .unwrap()
+            .status = human_money_core::wallet::instance::VoucherStatus::Active;
+        human_money_core::services::utils::set_mock_time(Some(
+            (base_now - chrono::Duration::seconds(60))
+                .to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+        ));
+        let earlier_transfer = alice_dup
+            .create_transfer_bundle(
+                human_money_core::wallet::MultiTransferRequest::new(
+                    bob_id.clone(),
+                    vec![human_money_core::wallet::SourceTransfer {
+                        local_instance_id: a_lid.clone(),
+                        amount_to_send: "20".into(),
+                    }],
+                ),
+                &standards,
+                None,
+                Some(pw),
+            )
+            .unwrap();
+        human_money_core::services::utils::set_mock_time(None);
+        let earlier_opened = human_money_core::services::bundle_processor::open_and_verify_bundle(
+            &bob_identity,
+            &earlier_transfer.bundle_bytes,
+        )
+        .unwrap();
+        Some(earlier_opened.vouchers.into_iter().next().unwrap())
+    } else {
+        human_money_core::services::utils::set_mock_time(None);
+        None
+    };
+
     let transfer = alice
         .create_transfer_bundle(
             human_money_core::wallet::MultiTransferRequest::new(
@@ -2862,7 +2947,60 @@ async fn setup_offline_quarantined_voucher_for_heal_test(
     bob.update_l2_anchor_manifest(aligned_manifest, Some(pw))
         .unwrap();
 
-    let (bob_lid, conflict_tx_id) = {
+    let (bob_lid, conflict_tx_id) = if let Some(v_earlier) = v_earlier {
+        let alice_identity = alice.get_unlocked_mut_for_test().1.clone();
+        let (lid, v_later, tx_id) = bob
+            .with_wallet(|w| {
+                let (lid, inst) = w.voucher_store.vouchers.iter().next().unwrap();
+                (
+                    lid.clone(),
+                    inst.voucher.clone(),
+                    inst.voucher.transactions.last().unwrap().t_id.clone(),
+                )
+            })
+            .unwrap();
+        let tx_a = v_earlier.transactions[1].clone();
+        let tx_b = v_later.transactions[1].clone();
+        let fp_a =
+            human_money_core::services::conflict_manager::create_fingerprint_for_transaction(
+                &tx_a, &v_earlier,
+            )
+            .unwrap();
+        let fp_b =
+            human_money_core::services::conflict_manager::create_fingerprint_for_transaction(
+                &tx_b, &v_later,
+            )
+            .unwrap();
+        let prev = tx_a.prev_hash.clone();
+        let ds_tag = human_money_core::services::crypto::utils::get_ds_tag(
+            &prev,
+            tx_a.sender_ephemeral_pub.as_deref().unwrap(),
+        )
+        .unwrap();
+        let deletable = (base_now + chrono::Duration::days(1825))
+            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        let mut proof = human_money_core::services::conflict_manager::create_proof_of_double_spend(
+            alice_id,
+            prev,
+            ds_tag,
+            vec![tx_a, tx_b],
+            deletable,
+            &alice_identity,
+            false,
+        )
+        .unwrap();
+        proof.fingerprints = vec![fp_a, fp_b];
+        human_money_core::services::conflict_manager::resign_proof_of_double_spend(
+            &mut proof,
+            &alice_identity,
+        )
+        .unwrap();
+        bob.import_proof(proof, Some(pw)).unwrap();
+        let (wallet, _) = bob.get_unlocked_mut_for_test();
+        wallet.voucher_store.vouchers.get_mut(&lid).unwrap().status =
+            human_money_core::wallet::instance::VoucherStatus::Active;
+        (lid, tx_id)
+    } else {
         let (wallet, _) = bob.get_unlocked_mut_for_test();
         let (lid, inst) = wallet.voucher_store.vouchers.iter_mut().next().unwrap();
         let tx_id = inst.voucher.transactions.last().unwrap().t_id.clone();
@@ -3045,6 +3183,55 @@ async fn w4_07_check_voucher_l2_status_strips_equivocating_server_and_blocks_hea
         crate::l2_lifecycle::is_server_key_revoked(&offenders, &lock_pub, None),
         "equivocating lock server must be persisted in ServerOffenderList"
     );
+
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn w6_03_extract_unfinalized_chain_batch_includes_active_zombie() {
+    let pw = "pw-w6-03-zombie";
+    let (dir, bob_state, bob_lid, srv) = setup_offline_quarantined_voucher_for_heal_test_impl(
+        "w6_03_zombie",
+        pw,
+        MockLockPostMode::Ok,
+        true,
+    )
+    .await;
+    assert!(dir.0.exists());
+
+    // Positive precondition: voucher is Active locally while upstream proof blocks spending.
+    bob_state
+        .lock_service()
+        .unwrap()
+        .with_wallet(|w| {
+            let inst = &w.voucher_store.vouchers[&bob_lid];
+            assert_eq!(
+                inst.status,
+                human_money_core::wallet::instance::VoucherStatus::Active
+            );
+            let err = w.assert_no_upstream_conflict(&inst.voucher).unwrap_err();
+            assert!(
+                matches!(err, human_money_core::VoucherCoreError::VoucherInQuarantine),
+                "positive precondition: expected VoucherInQuarantine on Active-Zombie, got: {err:?}"
+            );
+        })
+        .unwrap();
+
+    let dto = check_voucher_l2_status_impl(bob_lid.clone(), Some(pw.to_string()), &bob_state)
+        .await
+        .expect("#3: check_voucher_l2_status must include and heal Active-Zombie via L2 chain confirmation");
+    assert_eq!(dto.status, "unspent");
+    bob_state
+        .lock_service()
+        .unwrap()
+        .with_wallet(|w| {
+            let v = &w.voucher_store.vouchers[&bob_lid].voucher;
+            assert!(
+                w.assert_no_upstream_conflict(v).is_ok(),
+                "#3: healed Active-Zombie must be unblocked after L2 chain confirmation"
+            );
+        })
+        .unwrap();
 
     srv.shutdown().await;
 }

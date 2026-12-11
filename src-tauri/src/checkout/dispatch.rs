@@ -479,16 +479,14 @@ pub(crate) async fn resolve_manifest_upgrade_after_dispatch(
         });
     }
 
-    let mut best_upgraded: Option<AnchorManifest> = None;
+    let mut merged_candidate = current_manifest.clone();
     for m in &dispatch.epoch_frozen_manifests {
-        if m.revision > current_manifest.revision
-            && m.verify_anchor_id(anchor_id).is_ok()
-            && best_upgraded
-                .as_ref()
-                .map(|b| m.revision > b.revision)
-                .unwrap_or(true)
-        {
-            best_upgraded = Some(m.clone());
+        if m.revision >= merged_candidate.revision && m.verify_anchor_id(anchor_id).is_ok() {
+            if let Ok(Some(merged)) =
+                AnchorManifest::merge_verified_pair(anchor_id, Some(&merged_candidate), Some(m))
+            {
+                merged_candidate = merged;
+            }
         }
     }
 
@@ -496,7 +494,7 @@ pub(crate) async fn resolve_manifest_upgrade_after_dispatch(
         && dispatch.competing_entries.is_empty()
         && !dispatch.had_retention_expired
         && (!dispatch.transport_errors.is_empty() || !dispatch.rejected_errors.is_empty());
-    if best_upgraded.is_none()
+    if merged_candidate == *current_manifest
         && (all_unreachable
             || dispatch.had_epoch_frozen
             || !dispatch.epoch_frozen_manifests.is_empty())
@@ -512,13 +510,20 @@ pub(crate) async fn resolve_manifest_upgrade_after_dispatch(
         )
         .await
         {
-            if discovered.revision > current_manifest.revision
+            if discovered.revision >= merged_candidate.revision
                 && discovered.verify_anchor_id(anchor_id).is_ok()
             {
-                best_upgraded = Some(discovered);
+                if let Ok(Some(merged)) = AnchorManifest::merge_verified_pair(
+                    anchor_id,
+                    Some(&merged_candidate),
+                    Some(&discovered),
+                ) {
+                    merged_candidate = merged;
+                }
             }
         }
     }
+    let best_upgraded = (merged_candidate != *current_manifest).then_some(merged_candidate);
 
     Ok(DispatchUpgradeResult {
         upgraded_manifest: best_upgraded.map(|m| {

@@ -1179,7 +1179,12 @@ fn extract_unfinalized_chain_batch(
             ) && wallet
                 .unfinalized_own_split_change_hop_index(identity, local_id)
                 .is_some();
-            if !is_offline_quarantined && !is_unfinalized_split_change {
+            let is_active_zombie = matches!(
+                inst.status,
+                human_money_core::VoucherStatus::Active | human_money_core::VoucherStatus::Expired
+            ) && inst.voucher.layer2_anchor.is_some()
+                && wallet.assert_no_upstream_conflict(&inst.voucher).is_err();
+            if !is_offline_quarantined && !is_unfinalized_split_change && !is_active_zombie {
                 return Ok((false, None));
             }
             let Some(anchor_id) = inst.voucher.layer2_anchor else {

@@ -49,13 +49,18 @@ pub(crate) async fn create_new_voucher_impl(
             &preflight,
         )?;
 
-        let v_data = NewVoucherData {
-            nominal_value: human_money_core::models::voucher::ValueDefinition {
-                amount: data.nominal_value.amount.trim().replace(',', "."),
-                unit: data.nominal_value.unit,
-                ..Default::default()
-            },
-            collateral: Some(human_money_core::models::voucher::Collateral {
+        let (verified_standard, standard_hash) =
+            human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(
+                &standard_toml_content,
+            )
+            .map_err(FrontendError::from)?;
+        let collateral = verified_standard
+            .immutable
+            .blueprint
+            .collateral_type
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty())
+            .then(|| human_money_core::models::voucher::Collateral {
                 value: human_money_core::models::voucher::ValueDefinition {
                     amount: data.collateral.amount.trim().replace(',', "."),
                     unit: data.collateral.unit,
@@ -66,7 +71,15 @@ pub(crate) async fn create_new_voucher_impl(
                     ..Default::default()
                 },
                 ..Default::default()
-            }),
+            });
+
+        let v_data = NewVoucherData {
+            nominal_value: human_money_core::models::voucher::ValueDefinition {
+                amount: data.nominal_value.amount.trim().replace(',', "."),
+                unit: data.nominal_value.unit,
+                ..Default::default()
+            },
+            collateral,
             creator_profile: human_money_core::models::profile::PublicProfile {
                 id: Some(user_id),
                 ..data.creator.into()
@@ -81,11 +94,6 @@ pub(crate) async fn create_new_voucher_impl(
             && !v_data.non_redeemable_test_voucher
             && !data.explicit_offline_only
         {
-            let (verified_standard, standard_hash) =
-                human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(
-                    &standard_toml_content,
-                )
-                .map_err(FrontendError::from)?;
             let is_cosigned = !data.cosigner_dids.is_empty()
                 || v_data.required_signatures.values().any(|&c| c > 0)
                 || verified_standard
@@ -3800,5 +3808,34 @@ mod tests {
             res_ok.issues
         );
         assert!(res_ok.issues.is_empty());
+    }
+
+    #[tokio::test]
+    async fn w6_14e_create_new_voucher_ignores_collateral_on_unsecured_standard() {
+        let pw = "pw-w6-14e";
+        let (dir_guard, svc, _, creator_id, _) = setup_creator_and_guarantor("vouchers_w6_14e", pw);
+        assert!(dir_guard.0.exists());
+        let state = AppState::new(svc);
+        let std_toml = test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+        let mut data = make_freetaler_voucher_data(
+            &human_money_core::models::profile::PublicProfile {
+                id: Some(creator_id),
+                ..Default::default()
+            },
+            "25.00",
+            true,
+            true,
+        );
+        data.nominal_value.unit = test_utils::REGULAR_TEST_STANDARD
+            .0
+            .immutable
+            .blueprint
+            .unit
+            .clone();
+        data.validity_duration = Some("P3Y".into());
+        let details = create_new_voucher_impl(std_toml, data, Some(pw.to_string()), &state)
+            .await
+            .expect("#14e: unsecured standard must allow creation despite FrontendCollateralData");
+        assert!(details.voucher.collateral.is_none());
     }
 }

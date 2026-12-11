@@ -4807,3 +4807,348 @@ async fn issue1_byzantine_untrusted_server_wrong_quarter_excluded_from_honest_qu
     srv1_honest.handle.abort();
     srv2_honest.handle.abort();
 }
+
+fn spawn_selective_lock_server_on_listener(
+    listener: tokio::net::TcpListener,
+    sk: SigningKey,
+    retain_q: u16,
+    allowed_slots: Option<std::collections::HashSet<[u8; 32]>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 65_536];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let raw = String::from_utf8_lossy(&buf[..n]);
+            let body_str = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+            let req: SyncLockBatchRequest = serde_json::from_str(body_str).unwrap();
+            let mut receipts = Vec::new();
+            for (i, hex_str) in req.entries.iter().enumerate() {
+                let wire = decode_hex_fixed::<
+                    { human_money_core::humoco_proto::causal::LOCK_ENTRY_WIRE_LEN },
+                >(hex_str)
+                .unwrap();
+                let entry = LockEntry::from_wire_bytes(&wire).unwrap();
+                if allowed_slots
+                    .as_ref()
+                    .is_some_and(|set| !set.contains(&entry.slot))
+                {
+                    continue;
+                }
+                let mut fw = LockReceipt {
+                    kind: LockReceiptKind::FirstWrite,
+                    lock_pub: sk.verifying_key().to_bytes(),
+                    bucket: req.bucket,
+                    slot: entry.slot,
+                    child_lock: entry.child_lock,
+                    entry_hash: entry.entry_hash().unwrap(),
+                    retain_until_quarter: retain_q,
+                    manifest_revision: 1,
+                    write_seq: (i as u64) + 1,
+                    bucket_head: [7u8; 32],
+                    recipient_nonce: req.recipient_nonce,
+                    sig: [0u8; 64],
+                };
+                fw.sig = sk.sign(&fw.digest()).to_bytes();
+                receipts.push(fw);
+            }
+            let body = serde_json::to_string(&SyncLockBatchResponse {
+                status: "ok".into(),
+                bucket: req.bucket,
+                retain_until_quarter: retain_q,
+                receipts,
+                conflict: None,
+            })
+            .unwrap();
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            drop(stream.write_all(http.as_bytes()).await);
+        }
+    })
+}
+
+#[tokio::test]
+async fn w6_02a_checkout_bundle_excludes_bucket_equivocator_across_two_vouchers() {
+    let mut env = TwoPartyEnv::new("app-chk-w6-02a");
+    let sk0 = SigningKey::from_bytes(&[151u8; 32]);
+    let sk1 = SigningKey::from_bytes(&[152u8; 32]);
+    let sk2 = SigningKey::from_bytes(&[153u8; 32]);
+    let retain_q = encode_quarter(2035, 4).unwrap();
+
+    // 3-server threshold-2 anchor: HTTP responses from srv0 are clean (so dispatch keeps sk0);
+    // srv1 confirms both; srv2 confirms v1 only. Bob's local sidecars hold sk0's conflicting
+    // receipt on v1_slot0, so bucket-wide detection in checkout/execute.rs must exclude sk0 on v2.
+    let srv0 = spawn_first_write_server(sk0.clone(), retain_q).await;
+    let srv1 = spawn_first_write_server(sk1.clone(), retain_q).await;
+    let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port2 = listener2.local_addr().unwrap().port();
+
+    let anchor_id = env.register_rev1_anchor(
+        &[154u8; 32],
+        retain_q,
+        2,
+        &[
+            (&sk0, &sk0, srv0.port, NominatedBy::Creator),
+            (&sk1, &sk1, srv1.port, NominatedBy::Cosigner(0)),
+            (&sk2, &sk2, port2, NominatedBy::Cosigner(0)),
+        ],
+        vec![SigningKey::from_bytes(&[155u8; 32])
+            .verifying_key()
+            .to_bytes()],
+    );
+    let (v1, lid1) = env.issue_voucher("10", Some(anchor_id));
+    let (_v2, lid2) = env.issue_voucher("10", Some(anchor_id));
+    let transfer_bytes = env.send_sources_to(&env.bob_id.clone(), &[(&lid1, "10"), (&lid2, "10")]);
+    let bob_identity = env
+        .state_bob
+        .lock_service()
+        .unwrap()
+        .get_unlocked_mut_for_test()
+        .1
+        .clone();
+    let opened = human_money_core::services::bundle_processor::open_and_verify_bundle(
+        &bob_identity,
+        &transfer_bytes,
+    )
+    .unwrap();
+    let v1_sent = opened
+        .vouchers
+        .iter()
+        .find(|v| v.transactions[0].t_id == v1.transactions[0].t_id)
+        .unwrap();
+    let v1_slots: std::collections::HashSet<[u8; 32]> = v1_sent
+        .transactions
+        .iter()
+        .enumerate()
+        .map(|(idx, tx)| {
+            let key_str = if idx == 0 {
+                tx.t_id.clone()
+            } else {
+                human_money_core::services::crypto::utils::get_ds_tag(
+                    &tx.prev_hash,
+                    tx.sender_ephemeral_pub.as_deref().unwrap(),
+                )
+                .unwrap()
+            };
+            let key_bytes =
+                human_money_core::crypto::decode_bs58_fixed::<32>(&key_str, "slot_key").unwrap();
+            human_money_core::humoco_proto::derive_slot(&anchor_id, &key_bytes)
+        })
+        .collect();
+    let v1_init_tid = v1.transactions[0].t_id.clone();
+    let v1_init_bytes =
+        human_money_core::crypto::decode_bs58_fixed::<32>(&v1_init_tid, "init_t_id").unwrap();
+    let v1_slot0 = human_money_core::humoco_proto::derive_slot(&anchor_id, &v1_init_bytes);
+
+    let sk0_pub = sk0.verifying_key().to_bytes();
+    let mut fw_bad = LockReceipt {
+        kind: LockReceiptKind::FirstWrite,
+        lock_pub: sk0_pub,
+        bucket: human_money_core::humoco_proto::derive_bucket(&anchor_id, &sk0_pub),
+        slot: v1_slot0,
+        child_lock: [0xEE; 32],
+        entry_hash: [0xDD; 32],
+        retain_until_quarter: retain_q,
+        manifest_revision: 1,
+        write_seq: 99,
+        bucket_head: [7u8; 32],
+        recipient_nonce: [0x99; 32],
+        sig: [0u8; 64],
+    };
+    fw_bad.sig = sk0.sign(&fw_bad.digest()).to_bytes();
+    {
+        let mut svc = env.state_bob.lock_service().unwrap();
+        let (w, _) = svc.get_unlocked_mut_for_test();
+        w.profile
+            .l2_quorum_certificates
+            .entry(v1_init_tid)
+            .or_default()
+            .push(human_money_core::humoco_proto::QuorumCertificate {
+                slot: v1_slot0,
+                child_lock: [0xEE; 32],
+                receipts: vec![fw_bad],
+            });
+    }
+
+    let h2 =
+        spawn_selective_lock_server_on_listener(listener2, sk2.clone(), retain_q, Some(v1_slots));
+
+    trust_servers_in_bob_state(
+        &env.state_bob,
+        retain_q,
+        &[
+            (srv0.port, &sk0, &sk0),
+            (srv1.port, &sk1, &sk1),
+            (port2, &sk2, &sk2),
+        ],
+    );
+
+    let completion = checkout_bundle(
+        &env.state_bob,
+        &env.bob_session,
+        "w6-02a-multi",
+        &transfer_bytes,
+        &env.standards,
+        false,
+        Some(env.pw),
+    )
+    .await
+    .expect("#2a: checkout_bundle with cross-voucher equivocation must complete cleanly");
+
+    assert_ne!(
+        completion.verdict.outcome, "Confirmed",
+        "#2a: bucket-wide exclusion of equivocating sk0 must leave sk1 alone -> Yellow, not Confirmed"
+    );
+    assert!(!completion.verdict.can_release_goods_automatically);
+
+    srv0.handle.abort();
+    srv1.handle.abort();
+    h2.abort();
+}
+
+#[tokio::test]
+async fn w6_04_dispatch_merges_same_revision_commit_sigs() {
+    use human_money_core::humoco_proto::{
+        rotation::compute_import_union_state_hash, CommitteeSignature, ImportAck, MigrationCert,
+        MigrationProposal, ProposalInitiator,
+    };
+
+    let env = TwoPartyEnv::new("app-chk-w6-04");
+    let sk0 = SigningKey::from_bytes(&[161u8; 32]);
+    let sk1 = SigningKey::from_bytes(&[162u8; 32]);
+    let sk2 = SigningKey::from_bytes(&[163u8; 32]);
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let cmig = SigningKey::from_bytes(&[164u8; 32]);
+
+    let s0 = test_utils::signed_server_entry(
+        String::from("https://s0.ex/s.php"),
+        String::from("https://s0.ex/l"),
+        &sk0,
+        sk0.verifying_key().to_bytes(),
+        NominatedBy::Creator,
+    );
+    let s1 = test_utils::signed_server_entry(
+        String::from("https://s1.ex/s.php"),
+        String::from("https://s1.ex/l"),
+        &sk1,
+        sk1.verifying_key().to_bytes(),
+        NominatedBy::Creator,
+    );
+    let s2 = test_utils::signed_server_entry(
+        String::from("https://s2.ex/s.php"),
+        String::from("https://s2.ex/l"),
+        &sk2,
+        sk2.verifying_key().to_bytes(),
+        NominatedBy::Creator,
+    );
+    let rev1 = AnchorManifest {
+        revision: 1,
+        authority: AnchorAuthority {
+            creator_mig_pub: cmig.verifying_key().to_bytes(),
+            cosigner_mig_pubs: vec![],
+        },
+        threshold: 2,
+        servers: vec![s0.clone(), s1.clone(), s2.clone()],
+        migration_chain: vec![],
+        issued_at_ms: 1_760_000_000_000,
+        retain_until_quarter: retain_q,
+    };
+    let aid = rev1.rev1_anchor_id().unwrap();
+    let mut prop = MigrationProposal {
+        anchor_id: aid,
+        from_rev: 1,
+        to_rev: 2,
+        new_threshold: 2,
+        new_servers: vec![s0, s1, s2],
+        retain_until_quarter: retain_q,
+        proposed_at: 1_760_050_000,
+        initiator: ProposalInitiator::Creator,
+        proposer_sig: [0; 64],
+        cosigner_cosigs: vec![],
+    };
+    let pd = prop.core_digest().unwrap();
+    prop.proposer_sig = cmig.sign(&pd).to_bytes();
+    let sh =
+        compute_import_union_state_hash(&aid, 2, None, &std::collections::BTreeMap::new()).unwrap();
+    let acks: Vec<ImportAck> = [&sk0, &sk1, &sk2]
+        .iter()
+        .map(|sk| {
+            let mut a = ImportAck {
+                anchor_id: aid,
+                proposal_hash: pd,
+                to_rev: 2,
+                imported_state_hash: sh,
+                retain_until_quarter: retain_q,
+                acked_at: 1_760_050_010,
+                lock_pub: sk.verifying_key().to_bytes(),
+                sig: [0; 64],
+            };
+            a.sig = sk.sign(&a.digest()).to_bytes();
+            a
+        })
+        .collect();
+    let cd = MigrationCert::commit_digest(&aid, &pd, 2, &sh);
+    let cs0 = CommitteeSignature {
+        lock_pub: sk0.verifying_key().to_bytes(),
+        committed_at: 1_760_050_020,
+        sig: sk0.sign(&cd).to_bytes(),
+    };
+    let cs1 = CommitteeSignature {
+        lock_pub: sk1.verifying_key().to_bytes(),
+        committed_at: 1_760_050_021,
+        sig: sk1.sign(&cd).to_bytes(),
+    };
+    let cs2 = CommitteeSignature {
+        lock_pub: sk2.verifying_key().to_bytes(),
+        committed_at: 1_760_050_022,
+        sig: sk2.sign(&cd).to_bytes(),
+    };
+    let (rev2_stripped, _) = MigrationCert {
+        anchor_id: aid,
+        proposal: prop.clone(),
+        genesis_manifest: Some(Box::new(rev1.clone())),
+        imported_state_hash: sh,
+        import_acks: acks.clone(),
+        commit_sigs: vec![cs0, cs1.clone()],
+    }
+    .verify_step(&aid, &rev1)
+    .unwrap();
+    let (rev2_other, _) = MigrationCert {
+        anchor_id: aid,
+        proposal: prop,
+        genesis_manifest: Some(Box::new(rev1.clone())),
+        imported_state_hash: sh,
+        import_acks: acks,
+        commit_sigs: vec![cs1, cs2],
+    }
+    .verify_step(&aid, &rev1)
+    .unwrap();
+
+    let mut dispatch = crate::gateway_resolver::CommitteeDispatchResult::default();
+    dispatch.epoch_frozen_manifests.push(rev2_other);
+    let client = reqwest::Client::new();
+    let lifecycle = InternalLifecycleState::default();
+    let res = crate::checkout::dispatch::resolve_manifest_upgrade_after_dispatch(
+        &env.state_bob,
+        &env.bob_session,
+        &client,
+        &aid,
+        None,
+        &[],
+        &lifecycle,
+        &rev2_stripped,
+        &dispatch,
+        Some(env.pw),
+    )
+    .await
+    .unwrap();
+    let upgraded = res
+        .upgraded_manifest
+        .expect("#4: same-revision manifest with extra commit_sigs must upgrade/heal");
+    assert_eq!(upgraded.0.migration_chain[0].commit_sigs.len(), 3);
+}

@@ -416,6 +416,12 @@ pub(crate) fn recover_wallet_and_set_new_password_impl(
         }
         Err(e) => {
             error!("Wallet recovery failed: {}", e);
+            if matches!(e, human_money_core::Error::UncertainOutcome { .. }) {
+                if let Some(cfg_dir) = config_dir {
+                    let _ = pin_keystore::remove_entry(cfg_dir, folder_name);
+                }
+                state.clear_one_shot_pin_grant();
+            }
             Err(FrontendError::from(e))
         }
     }
