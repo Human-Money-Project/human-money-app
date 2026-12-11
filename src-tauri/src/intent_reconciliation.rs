@@ -774,8 +774,8 @@ pub(crate) async fn record_intent_dispatch_outcome(
             now_ms,
             password,
         ) {
-            Ok((resolution_opt, equivocation_opt)) => {
-                if let Some(proof) = equivocation_opt {
+            Ok((resolution_opt, equivocation_proofs)) => {
+                for proof in equivocation_proofs {
                     log::error!(
                         "EquivocationProof detected for L2 send intent {} on server {}",
                         local_id,

@@ -916,16 +916,19 @@ pub(crate) async fn reconcile_restored_wallet_if_pending(
     session: &crate::session::SessionToken,
     password: Option<&str>,
 ) -> Result<bool, FrontendError> {
-    let Some((is_pending, filter_ids_opt)) = state.with_session(session, |service| {
+    let Some((_is_pending, filter_ids_opt)) = state.with_session(session, |service| {
         let lifecycle = state
             .get_or_load_internal_lifecycle(service, password)
             .map_err(FrontendError::from)?;
-        if !lifecycle.pending_restore_l2_reconciliation {
+        let has_anchored_pending = has_pending_anchored_reconciliation_vouchers(service);
+        if !lifecycle.pending_restore_l2_reconciliation && !has_anchored_pending {
             return Ok((false, None));
         }
         let (fork_or_stale_alert, _) =
             has_fork_or_stale_alert_and_offline_vouchers(service, &lifecycle, password);
-        let filter_ids = if fork_or_stale_alert {
+        // Reconcile standalone anchored `PendingReconciliation` vouchers even when the global
+        // `pending_restore_l2_reconciliation` flag is false (#11).
+        let filter_ids = if lifecycle.pending_restore_l2_reconciliation && fork_or_stale_alert {
             None
         } else {
             let pending_ids = service
@@ -948,6 +951,9 @@ pub(crate) async fn reconcile_restored_wallet_if_pending(
                         .collect::<Vec<_>>()
                 })
                 .map_err(FrontendError::from)?;
+            if !lifecycle.pending_restore_l2_reconciliation && pending_ids.is_empty() {
+                return Ok((false, None));
+            }
             Some(pending_ids)
         };
         Ok((true, filter_ids))
@@ -955,7 +961,7 @@ pub(crate) async fn reconcile_restored_wallet_if_pending(
     else {
         return Ok(false);
     };
-    if !is_pending {
+    if !_is_pending {
         return Ok(false);
     }
 
@@ -1509,30 +1515,33 @@ async fn confirm_voucher_chain_if_needed(
                     &mut independently_pinned_creator_keys,
                 );
                 let admin_by_lock = crate::l2_lifecycle::manifest_admin_by_lock(&manifest);
-                let filtered_receipts: Vec<_> = dispatch
-                    .receipts
-                    .iter()
-                    .filter(|r| {
-                        !offending_locks.contains(&r.lock_pub)
-                            && !crate::l2_lifecycle::is_server_key_revoked(
-                                &current_offenders,
-                                &r.lock_pub,
-                                admin_by_lock.get(&r.lock_pub),
-                            )
-                    })
-                    .cloned()
-                    .collect();
+                let mut extra_excluded_set: std::collections::HashSet<
+                    human_money_core::humoco_proto::LockPubKey,
+                > = offending_locks.iter().copied().collect();
+                for (lp, admin_pub) in &admin_by_lock {
+                    if crate::l2_lifecycle::is_server_key_revoked(
+                        &current_offenders,
+                        lp,
+                        Some(admin_pub),
+                    ) {
+                        extra_excluded_set.insert(*lp);
+                    }
+                }
+                let extra_excluded_pubs: Vec<_> = extra_excluded_set.into_iter().collect();
 
+                // Pass raw `dispatch.receipts` + `extra_excluded_pubs` so Core can still detect
+                // cross-revision competing QCs on equivocating servers without trusting them (#2).
                 let outcome = service
                     .confirm_voucher_chain_l2(
                         &desc.local_id,
                         &manifest,
                         &nonce,
-                        &filtered_receipts,
+                        &dispatch.receipts,
                         &dispatch.competing_entries,
                         &base_trusted_keys,
                         &independently_pinned_creator_keys,
                         &trusted_guarantor_ids,
+                        &extra_excluded_pubs,
                         pw,
                     )
                     .map_err(FrontendError::from)?;

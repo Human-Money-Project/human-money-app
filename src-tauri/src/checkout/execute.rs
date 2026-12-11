@@ -917,18 +917,45 @@ pub(crate) async fn checkout_bundle(
         prepared_vouchers.push((v_res, sidecars, finalized_hops));
     }
 
-    let excluded_by_anchor: HashMap<
+    let mut bucket_equiv_proofs = Vec::new();
+    let mut excluded_by_anchor: HashMap<
         [u8; 32],
         std::collections::HashSet<human_money_core::humoco_proto::LockPubKey>,
     > = bucket_receipts
         .into_iter()
         .map(|(aid, rcpts)| {
-            (
-                aid,
-                l2_gateway::detect_equivocations_for_anchor(&aid, &rcpts),
-            )
+            let proofs = l2_gateway::collect_equivocation_proofs_for_anchor(&aid, &rcpts);
+            let locks: std::collections::HashSet<_> =
+                proofs.iter().map(|p| p.receipt_a.lock_pub).collect();
+            bucket_equiv_proofs.extend(proofs);
+            (aid, locks)
         })
         .collect();
+    let mut extra_revoked: Option<(
+        std::collections::HashSet<human_money_core::humoco_proto::LockPubKey>,
+        humoco_wot::ServerOffenderList,
+    )> = None;
+    if !bucket_equiv_proofs.is_empty() {
+        let now_secs = sync_client::current_unix_timestamp().max(1);
+        let probe_cache = &commit_ctx.active_lifecycle.l2_probe_cache;
+        let _ = state.with_session(session, |service| {
+            let (_proofs, offending_locks, offenders) =
+                crate::l2_lifecycle::collect_and_record_equivocations(
+                    state,
+                    service,
+                    probe_cache,
+                    &bucket_equiv_proofs,
+                    &[],
+                    now_secs,
+                    password,
+                )?;
+            for locks in excluded_by_anchor.values_mut() {
+                locks.extend(offending_locks.iter().copied());
+            }
+            extra_revoked = Some((offending_locks, offenders));
+            Ok(())
+        });
+    }
 
     let mut combined_qcs = Vec::new();
     let mut final_outcome: Option<L2ProcessingOutcome> = None;
@@ -939,6 +966,18 @@ pub(crate) async fn checkout_bundle(
             if qc.slot != v_res.context.target_slot {
                 combined_receipts.extend(qc.receipts.iter().cloned());
             }
+        }
+
+        let mut base_trusted_keys = v_res.base_trusted_keys.clone();
+        let mut independently_pinned_creator_keys = v_res.independently_pinned_creator_keys.clone();
+        if let Some((ref offending_locks, ref offenders)) = extra_revoked {
+            crate::l2_lifecycle::strip_revoked_for_manifest(
+                offenders,
+                offending_locks,
+                &v_res.context.manifest,
+                &mut base_trusted_keys,
+                &mut independently_pinned_creator_keys,
+            );
         }
 
         let excluded_for_anchor = excluded_by_anchor.get(&v_res.anchor_id);
@@ -957,8 +996,8 @@ pub(crate) async fn checkout_bundle(
                 &commit_ctx.all_competing_entries,
                 l2_gateway::CheckoutTrustPolicy {
                     merchant_id: &merchant_id,
-                    base_trusted_keys: &v_res.base_trusted_keys,
-                    independently_pinned_creator_keys: &v_res.independently_pinned_creator_keys,
+                    base_trusted_keys: &base_trusted_keys,
+                    independently_pinned_creator_keys: &independently_pinned_creator_keys,
                     trusted_guarantor_ids: &v_res.trusted_guarantor_ids,
                 },
                 excluded_for_anchor,

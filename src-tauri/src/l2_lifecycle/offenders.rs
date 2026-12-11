@@ -67,21 +67,11 @@ pub fn is_server_key_revoked(
 }
 
 /// Collects one cryptographic `EquivocationProof` for every distinct equivocating server in
-/// `receipts`, avoiding the single-server short-circuit of `detect_equivocation`.
+/// `receipts`, delegating to `l2_gateway::collect_equivocation_proofs` (#2).
 pub fn collect_all_equivocation_proofs(
     receipts: &[human_money_core::humoco_proto::types::LockReceipt],
 ) -> Vec<EquivocationProof> {
-    human_money_core::services::l2_gateway::detect_all_equivocations(receipts)
-        .into_iter()
-        .filter_map(|pk| {
-            let per_server: Vec<_> = receipts
-                .iter()
-                .filter(|r| r.lock_pub == pk)
-                .cloned()
-                .collect();
-            human_money_core::services::l2_gateway::detect_equivocation(&per_server)
-        })
-        .collect()
+    human_money_core::services::l2_gateway::collect_equivocation_proofs(receipts)
 }
 
 #[cfg(test)]

@@ -4,11 +4,13 @@ use crate::AppState;
 pub const FIXED_SCALE: i128 = 100_000_000;
 
 pub fn get_active_asset_classes_impl(
+    app: Option<&tauri::AppHandle>,
     state: &AppState,
 ) -> Result<Vec<crate::models::FrontendAssetClassSummary>, FrontendError> {
+    let standard_rules = crate::services::common::load_standard_selection_rules(app, None);
     let service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
     let asset_classes = service
-        .with_wallet(|w| w.get_active_asset_classes())
+        .with_wallet_and_identity(|w, id| w.get_active_asset_classes(id, Some(&standard_rules)))
         .map_err(FrontendError::from)?;
     Ok(asset_classes.into_iter().map(|s| s.into()).collect())
 }
@@ -294,17 +296,24 @@ pub fn calculate_aggregated_balances_with_rules(
             .entry(instance.voucher.voucher_id.clone())
             .or_insert(nominal);
 
-        // Record redeemed txs
-        for tx in &instance.voucher.transactions {
-            if tx.t_type == "redeem" {
-                let tx_key = (instance.voucher.voucher_id.clone(), tx.t_id.clone());
-                if seen_redeemed_tx
-                    .entry(key.clone())
-                    .or_default()
-                    .insert(tx_key)
-                {
-                    let redeemed = redeemed_by_asset.entry(key.clone()).or_default();
-                    *redeemed = redeemed.saturating_add(parse_fixed_point(&tx.amount).unwrap_or(0));
+        // Record terminal outflow txs ("redeem" and "claim") from non-quarantined instances,
+        // matching Core `queries.rs` (`#17a.3`).
+        if !matches!(
+            instance.status,
+            human_money_core::wallet::instance::VoucherStatus::Quarantined { .. }
+        ) {
+            for tx in &instance.voucher.transactions {
+                if tx.t_type == "redeem" || tx.t_type == "claim" {
+                    let tx_key = (instance.voucher.voucher_id.clone(), tx.t_id.clone());
+                    if seen_redeemed_tx
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(tx_key)
+                    {
+                        let redeemed = redeemed_by_asset.entry(key.clone()).or_default();
+                        *redeemed =
+                            redeemed.saturating_add(parse_fixed_point(&tx.amount).unwrap_or(0));
+                    }
                 }
             }
         }
@@ -2377,6 +2386,100 @@ mod tests {
         assert_eq!(
             parse_fixed_point(&bal_fw[0].received_amount),
             parse_fixed_point("40")
+        );
+    }
+
+    #[test]
+    fn w7_17a3_calculate_aggregated_balances_deducts_claim_and_skips_quarantined_redemptions() {
+        use human_money_core::models::profile::PublicProfile;
+        use human_money_core::models::voucher::{Transaction, ValueDefinition};
+        use human_money_core::test_utils::{setup_service_with_profile, ACTORS};
+        use human_money_core::wallet::instance::VoucherStatus;
+        use human_money_core::NewVoucherData;
+
+        let dir = TempDirGuard(crate::test_support::temp_test_dir("w7_17a3_claim_circ"));
+        let pw = "pw-w7-17a3";
+        let (mut svc, _) = setup_service_with_profile(&dir.0, &ACTORS.alice, "Alice", pw);
+        svc.unlock_session(pw, 600).unwrap();
+        let alice_id = svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let std_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+        svc.create_new_voucher(
+            &std_toml,
+            NewVoucherData {
+                creator_profile: PublicProfile {
+                    id: Some(alice_id.clone()),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: "20.00".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Some(pw),
+        )
+        .unwrap();
+
+        let (orig_lid, v_id) = svc
+            .with_wallet(|w| {
+                let (lid, inst) = w.voucher_store.vouchers.iter().next().unwrap();
+                (lid.clone(), inst.voucher.voucher_id.clone())
+            })
+            .unwrap();
+
+        let bal = svc
+            .with_wallet_and_identity(|w, id| {
+                let mut w_mod = w.clone();
+                let base_inst = w_mod.voucher_store.vouchers.remove(&orig_lid).unwrap();
+
+                let mut claimed_archived = base_inst.clone();
+                claimed_archived.status = VoucherStatus::Archived;
+                claimed_archived.voucher.transactions.push(Transaction {
+                    t_id: "claim-1".into(),
+                    t_type: "claim".into(),
+                    amount: "7".into(),
+                    ..Default::default()
+                });
+                let dup_claim = claimed_archived.clone();
+                let mut quarantined_redeem = base_inst;
+                quarantined_redeem.status = VoucherStatus::Quarantined {
+                    reason: "conflicting fork".into(),
+                    conflict_tx_id: None,
+                };
+                quarantined_redeem.voucher.transactions.push(Transaction {
+                    t_id: "quar-redeem-1".into(),
+                    t_type: "redeem".into(),
+                    amount: "13".into(),
+                    ..Default::default()
+                });
+
+                w_mod
+                    .voucher_store
+                    .vouchers
+                    .insert("archived-claim-a".into(), claimed_archived);
+                w_mod
+                    .voucher_store
+                    .vouchers
+                    .insert("archived-claim-b".into(), dup_claim);
+                w_mod
+                    .voucher_store
+                    .vouchers
+                    .insert("quarantined-redeem".into(), quarantined_redeem);
+                assert_eq!(
+                    w_mod.voucher_store.vouchers["archived-claim-a"]
+                        .voucher
+                        .voucher_id,
+                    v_id
+                );
+                calculate_aggregated_balances(&w_mod, id)
+            })
+            .unwrap();
+
+        assert_eq!(bal.len(), 1);
+        assert_eq!(
+            parse_fixed_point(&bal[0].own_circulating_amount),
+            parse_fixed_point("13"),
+            "#17a.3: guarantor claim reduces circulating amount once (deduped), while Quarantined redemptions are ignored"
         );
     }
 }

@@ -5667,6 +5667,73 @@ fn wave5_collect_and_record_equivocations_scopes_by_bucket_and_rejects_same_buck
     assert!(list_after_same.is_lock_pub_revoked(&lp));
 }
 
+#[test]
+fn w7_02_collect_all_equivocation_proofs_returns_every_offender_and_skips_honest() {
+    use human_money_core::humoco_proto::{derive_bucket, LockReceipt, LockReceiptKind};
+
+    let s1_sk = SigningKey::from_bytes(&[71u8; 32]);
+    let s2_sk = SigningKey::from_bytes(&[72u8; 32]);
+    let honest_sk = SigningKey::from_bytes(&[73u8; 32]);
+    let anchor = [0x44u8; 32];
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let mk_fw = |sk: &SigningKey, slot_b: u8, eh_b: u8| {
+        let lp = sk.verifying_key().to_bytes();
+        let mut r = LockReceipt {
+            kind: LockReceiptKind::FirstWrite,
+            lock_pub: lp,
+            bucket: derive_bucket(&anchor, &lp),
+            slot: [slot_b; 32],
+            child_lock: [eh_b; 32],
+            entry_hash: [eh_b; 32],
+            retain_until_quarter: retain_q,
+            manifest_revision: 1,
+            write_seq: 1,
+            bucket_head: [0x22u8; 32],
+            recipient_nonce: [0x33u8; 32],
+            sig: [0u8; 64],
+        };
+        r.sig = sk.sign(&r.digest()).to_bytes();
+        r
+    };
+
+    let s1_a = mk_fw(&s1_sk, 0x01, 0x10);
+    let s1_b = mk_fw(&s1_sk, 0x01, 0x11);
+    let s2_a = mk_fw(&s2_sk, 0x02, 0x20);
+    let s2_b = mk_fw(&s2_sk, 0x02, 0x21);
+    let honest_a = mk_fw(&honest_sk, 0x03, 0x30);
+    let honest_dup = mk_fw(&honest_sk, 0x03, 0x30);
+
+    // Positive baseline: non-conflicting receipts yield zero equivocation proofs.
+    assert!(
+        super::collect_all_equivocation_proofs(&[
+            s1_a.clone(),
+            s2_a.clone(),
+            honest_a.clone(),
+            honest_dup.clone(),
+        ])
+        .is_empty(),
+        "#2: non-conflicting receipts must produce zero proofs"
+    );
+
+    let proofs =
+        super::collect_all_equivocation_proofs(&[s1_a, s1_b, s2_a, s2_b, honest_a, honest_dup]);
+    assert_eq!(
+        proofs.len(),
+        2,
+        "#2: both equivocating servers must be collected"
+    );
+    let pks: std::collections::HashSet<_> = proofs
+        .iter()
+        .map(|p| {
+            p.verify().expect("returned proof must verify");
+            p.receipt_a.lock_pub
+        })
+        .collect();
+    assert!(pks.contains(&s1_sk.verifying_key().to_bytes()));
+    assert!(pks.contains(&s2_sk.verifying_key().to_bytes()));
+    assert!(!pks.contains(&honest_sk.verifying_key().to_bytes()));
+}
+
 struct HistoricalTrustFixture {
     state: AppState,
     sp: SecurityPolicy,

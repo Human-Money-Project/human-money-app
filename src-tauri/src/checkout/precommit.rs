@@ -21,6 +21,8 @@ pub struct OwnedGreenCheckout {
     pub base_trusted_servers: Vec<LockPubKey>,
     pub independently_pinned_creator_keys: Vec<LockPubKey>,
     pub trusted_guarantor_ids: Vec<String>,
+    #[serde(default)]
+    pub extra_excluded_pubs: Vec<LockPubKey>,
 }
 
 impl OwnedGreenCheckout {
@@ -34,6 +36,7 @@ impl OwnedGreenCheckout {
             base_trusted_servers: &self.base_trusted_servers,
             independently_pinned_creator_keys: &self.independently_pinned_creator_keys,
             trusted_guarantor_ids: &self.trusted_guarantor_ids,
+            extra_excluded_pubs: &self.extra_excluded_pubs,
         }
     }
 }
@@ -827,6 +830,7 @@ pub(crate) async fn verify_bundle_l2_precommit(
                         },
                     )?;
                 let has_equivocation = !all_equiv_proofs.is_empty();
+                let raw_receipts = evidence.dispatch.receipts.clone();
                 if !equivocating_pubs.is_empty() {
                     evidence
                         .dispatch
@@ -856,7 +860,8 @@ pub(crate) async fn verify_bundle_l2_precommit(
                     &evidence.dispatch.receipts,
                     &mut voucher_qcs,
                 );
-                (st, evidence.dispatch.receipts, offenders, equivocating_pubs)
+                // Keep raw receipts intact so Core green-checkout can inspect cross-revision QCs (#2).
+                (st, raw_receipts, offenders, equivocating_pubs)
             }
         };
 
@@ -897,6 +902,8 @@ pub(crate) async fn verify_bundle_l2_precommit(
                         &mut base_trusted,
                         &mut pinned_creator,
                     );
+                    let extra_excluded_pubs: Vec<LockPubKey> =
+                        voucher_equiv_locks.into_iter().collect();
                     green_checkouts.push(OwnedGreenCheckout {
                         voucher_init_t_id: init_t_id.clone(),
                         voucher_tip_t_id: tip_t_id,
@@ -906,6 +913,7 @@ pub(crate) async fn verify_bundle_l2_precommit(
                         base_trusted_servers: base_trusted,
                         independently_pinned_creator_keys: pinned_creator,
                         trusted_guarantor_ids,
+                        extra_excluded_pubs,
                     });
                 }
             }

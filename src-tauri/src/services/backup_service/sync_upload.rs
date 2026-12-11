@@ -205,7 +205,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
             &target_dir,
             "mnemonic",
             BackupProtection::MnemonicOnly,
-            None,
+            pw,
             false,
             service,
             custom_standards,
@@ -998,7 +998,7 @@ async fn inspect_remote_mirrors_for_anomalies(
                 session,
                 "Active wallet session changed during backup inspection",
                 |service| {
-                    Ok(service.inspect_mnemonic_backup_with_unlocked_identity(&manifest_bytes))
+                    Ok(service.inspect_mnemonic_backup_with_unlocked_identity(&manifest_bytes, pw))
                 },
             )?;
             let report = match inspect_res {

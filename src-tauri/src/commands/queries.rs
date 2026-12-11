@@ -10,9 +10,10 @@ use crate::AppState;
 
 #[tauri::command]
 pub fn get_active_asset_classes(
+    app: tauri::AppHandle,
     state: tauri::State<AppState>,
 ) -> Result<Vec<crate::models::FrontendAssetClassSummary>, FrontendError> {
-    get_active_asset_classes_impl(&state)
+    get_active_asset_classes_impl(Some(&app), &state)
 }
 
 #[tauri::command]

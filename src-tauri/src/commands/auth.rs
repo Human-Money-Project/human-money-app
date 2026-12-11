@@ -481,11 +481,16 @@ pub(crate) fn handover_to_this_device_impl(
                     .with_wallet_and_identity(|_, id| id.user_id.clone())
                     .ok();
                 if let Ok(config_dir) = app_handle.path().app_config_dir() {
-                    let _ = pin_keystore::reset_failed_attempts(&config_dir, folder_name);
+                    // Core rotates password_kdf_salt on handover (#7), so purge any stale Quick-PIN
+                    // wrapped under the prior salt rather than leaving a broken entry behind.
+                    let _ = pin_keystore::remove_entry(&config_dir, folder_name);
                 }
+                state.clear_one_shot_pin_grant();
                 if let Err(e) = record_profile_metadata(app_handle, folder_name, user_id) {
                     error!("Failed to update profile metadata: {}", e);
                 }
+            } else {
+                state.clear_one_shot_pin_grant();
             }
 
             if let Err(err) = state

@@ -233,20 +233,18 @@ impl AppState {
                     password,
                 );
             }
-            if !item.dispatch.equivocation_proofs.is_empty() {
+            if !item.dispatch.equivocation_proofs.is_empty() || !item.dispatch.receipts.is_empty() {
                 let now_secs = crate::sync_client::current_unix_timestamp().max(1);
-                for eq in &item.dispatch.equivocation_proofs {
-                    if matches!(
-                        crate::l2_lifecycle::record_equivocation_and_refresh_cache(
-                            self,
-                            service,
-                            &item.probe_cache,
-                            eq,
-                            now_secs,
-                            password,
-                        ),
-                        Ok(true)
-                    ) {
+                if let Ok((recorded, _, _)) = crate::l2_lifecycle::collect_and_record_equivocations(
+                    self,
+                    service,
+                    &item.probe_cache,
+                    &item.dispatch.equivocation_proofs,
+                    &item.dispatch.receipts,
+                    now_secs,
+                    password,
+                ) {
+                    if !recorded.is_empty() {
                         wallet_changed = true;
                     }
                 }

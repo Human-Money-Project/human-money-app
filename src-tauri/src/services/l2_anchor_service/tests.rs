@@ -2507,6 +2507,7 @@ fn wave3_f7_signed_chain_confirm_finalizes_own_split_change_before_outgoing_unlo
             &[pk1],
             &[],
             &[],
+            &[],
             Some("pw-restored"),
         )
         .unwrap();
@@ -2520,6 +2521,7 @@ fn wave3_f7_signed_chain_confirm_finalizes_own_split_change_before_outgoing_unlo
             &receipts,
             &[],
             &[pk1, pk2, pk3],
+            &[],
             &[],
             &[],
             Some("pw-restored"),
@@ -3232,6 +3234,67 @@ async fn w6_03_extract_unfinalized_chain_batch_includes_active_zombie() {
             );
         })
         .unwrap();
+
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn w7_11_reconcile_restored_wallet_reconciles_standalone_pending_without_global_flag() {
+    use human_money_core::wallet::instance::{PendingRestoreStatus, VoucherStatus};
+
+    let pw = "pw-w7-11-pending";
+    let (dir, bob_state, bob_lid, srv) = setup_offline_quarantined_voucher_for_heal_test_impl(
+        "w7_11_standalone",
+        pw,
+        MockLockPostMode::Ok,
+        false,
+    )
+    .await;
+    assert!(dir.0.exists());
+
+    let session = {
+        let mut s = bob_state.lock_service().unwrap();
+        let lc = bob_state
+            .get_or_load_internal_lifecycle(&mut s, Some(pw))
+            .unwrap();
+        assert!(
+            !lc.pending_restore_l2_reconciliation,
+            "positive precondition: global restore flag must start false"
+        );
+        {
+            let (wallet, _) = s.get_unlocked_mut_for_test();
+            wallet
+                .voucher_store
+                .vouchers
+                .get_mut(&bob_lid)
+                .unwrap()
+                .status = VoucherStatus::PendingReconciliation {
+                has_l2_anchor: true,
+                restore_status: PendingRestoreStatus::Active,
+            };
+        }
+        s.flush_wallet_and_seal_for_test(Some(pw)).unwrap();
+        bob_state.session_token_for_service(&s).unwrap()
+    };
+
+    let cleared_global = reconcile_restored_wallet_if_pending(&bob_state, &session, Some(pw))
+        .await
+        .expect("#11: standalone PendingReconciliation reconcile must succeed");
+    assert!(
+        !cleared_global,
+        "global flag was already false, so clear result stays false"
+    );
+
+    let after_status = bob_state
+        .lock_service()
+        .unwrap()
+        .with_wallet(|w| w.voucher_store.vouchers[&bob_lid].status.clone())
+        .unwrap();
+    assert_eq!(
+        after_status,
+        VoucherStatus::Active,
+        "#11: standalone anchored PendingReconciliation voucher must reconcile to Active without global rollback flag"
+    );
 
     srv.shutdown().await;
 }

@@ -144,7 +144,7 @@ pub(crate) fn sync_backup_folder_impl(
     let previous_manifest_bytes = if manifest_path.exists() {
         let old_bytes = fs::read(&manifest_path).map_err(|e| FrontendError::from(e.to_string()))?;
         let report = service
-            .inspect_mnemonic_backup_with_unlocked_identity(&old_bytes)
+            .inspect_mnemonic_backup_with_unlocked_identity(&old_bytes, password)
             .map_err(FrontendError::from)?;
         if matches!(
             report.sync_state,

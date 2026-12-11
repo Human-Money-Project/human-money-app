@@ -4498,7 +4498,7 @@ fn k3_local_backup_folder_and_file_export_pin_seal_hash_across_270_offline_mutat
     // 3. Both the older portable backup file and the older USB folder manifest must still be
     // recognized as `LocalIsNewer` (NOT `ForkDetected`), and re-syncing the folder must succeed.
     let export_report = service
-        .inspect_mnemonic_backup_with_unlocked_identity(&exported_manifest_bytes)
+        .inspect_mnemonic_backup_with_unlocked_identity(&exported_manifest_bytes, Some(password))
         .expect("inspecting older exported backup manifest must succeed");
     assert_eq!(
         export_report.sync_state,
