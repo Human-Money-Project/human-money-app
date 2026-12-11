@@ -218,6 +218,8 @@ pub(crate) async fn create_guarantor_claim_bundle_impl(
                     let next_outgoing_cell =
                         std::cell::RefCell::new(None::<crate::models::StoredOutgoingBundles>);
 
+                    let archive =
+                        app.and_then(|a| crate::services::common::open_wallet_archive(a, &service));
                     let (res, intent_opt) = service
                         .create_guarantor_claim_bundle_with_companions(
                             &local_instance_id,
@@ -227,6 +229,7 @@ pub(crate) async fn create_guarantor_claim_bundle_impl(
                             None,
                             notes.clone(),
                             human_money_core::L2TransferMode::DurableIntent(pow_bits),
+                            archive.as_ref(),
                             pw,
                             |(claim_res, _intent_opt), wallet| {
                                 let mut summary_builder =
@@ -307,49 +310,6 @@ pub(crate) async fn create_guarantor_claim_bundle_impl(
                             },
                         )
                         .map_err(FrontendError::from)?;
-
-                    if let Some(archive) =
-                        app.and_then(|a| crate::services::common::open_wallet_archive(a, &service))
-                    {
-                        if let Ok((std_def, _)) =
-                human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(
-                    &standard_toml,
-                )
-            {
-                let _ = service.with_wallet(|w| {
-                    let user_id = w.get_user_id().to_string();
-                    let claimed_voucher_ids: std::collections::HashSet<&str> = res
-                        .involved_sources_details
-                        .iter()
-                        .map(|d| d.voucher_id.as_str())
-                        .collect();
-                    for inst in w.voucher_store.vouchers.values() {
-                        if claimed_voucher_ids.contains(inst.voucher.voucher_id.as_str())
-                            && inst
-                                .voucher
-                                .transactions
-                                .last()
-                                .is_some_and(|t| t.t_type == "claim")
-                        {
-                            if let Err(err) =
-                                human_money_core::archive::FileVoucherArchive::archive_voucher(
-                                    &archive,
-                                    &inst.voucher,
-                                    &user_id,
-                                    &std_def,
-                                )
-                            {
-                                log::warn!(
-                                    "Forensic archiving failed for claimed voucher {} (best effort): {}",
-                                    inst.voucher.voucher_id,
-                                    err
-                                );
-                            }
-                        }
-                    }
-                });
-            }
-                    }
 
                     if let Some(next_hist) = next_history_cell.into_inner() {
                         state.write_cache_slot_for_service(

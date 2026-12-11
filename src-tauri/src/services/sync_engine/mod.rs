@@ -4297,6 +4297,7 @@ pub(crate) mod tests {
                     origin: Default::default(),
                 },
             );
+            s.flush_wallet_and_seal_for_test(Some(pw)).unwrap();
             s.set_conflict_local_override("proof-s09-offender", false, None, Some(pw))
                 .unwrap();
 

@@ -1010,6 +1010,7 @@
   "error.sync.uploadFailed": "Échec du dépôt du message sur le service de synchronisation.",
   "error.transfer.bundleAlreadySpentOnL2": "Paiement refusé : ce bon avait déjà été dépensé en ligne avant cette récupération.",
   "error.transfer.bundleDelayedCreatorRedeem": "Ce bon retourné est resté plus de 72 h en transit et peut maintenant être encaissé quand même ou écarté.",
+  "error.transfer.bundleDelayedGuarantorClaim": "Cette réclamation de garant a été émise avant l'expiration, est arrivée plus de 72 h après l'expiration et peut maintenant être confirmée quand même ou écartée.",
   "error.transfer.bundleDelayedValidity": "Ce bon est resté plus de 72 h en transit et passe désormais sous la durée de validité minimale restante. Vous pouvez l'accepter quand même ou le refuser et le renvoyer à l'expéditeur.",
   "error.transfer.bundleRecoveryZone": "AVERTISSEMENT CRITIQUE : Cette transaction provient de la zone de tolérance de récupération. Risque élevé de double dépense.",
   "error.transfer.bundleToleranceZone": "Avertissement : Cette transaction a eu lieu peu avant la récente récupération du profil.",

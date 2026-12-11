@@ -510,7 +510,13 @@ export interface FrontendPendingTolerancePayment {
     senderDid: string;
     senderName?: string | null;
     createdAt: number;
-    zone: 'soft' | 'critical' | 'past_l2_retention' | 'delayed_validity' | 'delayed_creator_redeem';
+    zone:
+        | 'soft'
+        | 'critical'
+        | 'past_l2_retention'
+        | 'delayed_validity'
+        | 'delayed_creator_redeem'
+        | 'delayed_guarantor_claim';
     errorMessage: string;
     hasConflict: boolean;
 }

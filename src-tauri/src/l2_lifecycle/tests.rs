@@ -1295,6 +1295,7 @@ fn test_guarantor_claim_bundle_roundtrip() {
             None,
             Some("partial claim".into()),
             human_money_core::L2TransferMode::Offline,
+            None,
             Some(pw),
         )
         .unwrap();

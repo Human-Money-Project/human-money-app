@@ -359,6 +359,11 @@ impl From<human_money_core::app_service::AppFacadeError> for FrontendError {
                     human_money_core::error::ValidationError::RedeemRequiredForExpiredIssuance { .. }
                 ) {
                     "error.transfer.bundleDelayedCreatorRedeem".to_string()
+                } else if matches!(
+                    val_err,
+                    human_money_core::error::ValidationError::DelayedGuarantorClaimPastExpiry { .. }
+                ) {
+                    "error.transfer.bundleDelayedGuarantorClaim".to_string()
                 } else {
                     let msg = val_err.to_string();
                     if let Some((c, d)) = classify_validation_message(&msg) {
@@ -1373,6 +1378,14 @@ mod tests {
             },
         ));
         assert_eq!(delayed_b.code, "error.transfer.bundleDelayedCreatorRedeem");
+
+        let delayed_c = FrontendError::from(AppFacadeError::Validation(
+            human_money_core::error::ValidationError::DelayedGuarantorClaimPastExpiry {
+                valid_until: "2028-06-01T12:00:00Z".into(),
+                tx_time: "2028-05-31T12:00:00Z".into(),
+            },
+        ));
+        assert_eq!(delayed_c.code, "error.transfer.bundleDelayedGuarantorClaim");
 
         let expired = FrontendError::from(AppFacadeError::Validation(
             human_money_core::error::ValidationError::VoucherExpired {

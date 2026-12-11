@@ -724,8 +724,9 @@ pub(crate) async fn verify_bundle_l2_precommit(
             continue;
         };
 
-        let is_creator_redeem = l2_gateway::is_creator_redeem_for_recipient(voucher, &own_user_id);
-        if is_creator_redeem && voucher.is_past_courtesy_redeem_grace(None) {
+        let is_post_expiry_settlement =
+            l2_gateway::is_post_expiry_settlement_eligible_for_recipient(voucher, &own_user_id);
+        if is_post_expiry_settlement && voucher.is_past_courtesy_redeem_grace(None) {
             return Err(FrontendError::from(human_money_core::Error::Validation(
                 human_money_core::error::ValidationError::VoucherExpired {
                     valid_until: voucher.valid_until.clone(),
@@ -738,11 +739,11 @@ pub(crate) async fn verify_bundle_l2_precommit(
             )));
         }
         let now_ms = super::now().unwrap_or(0);
-        if is_creator_redeem
+        if is_post_expiry_settlement
             && l2_gateway::is_past_l2_retention_ms(voucher, Some(&manifest), now_ms).unwrap_or(true)
         {
             let msg = format!(
-                "PoST L2 creator redeem {} is past bucket retention deadline; manual courtesy confirmation required",
+                "PoST L2 post-expiry settlement {} is past bucket retention deadline; manual courtesy confirmation required",
                 voucher.voucher_id
             );
             if past_retention_reason.is_none() {
@@ -855,7 +856,7 @@ pub(crate) async fn verify_bundle_l2_precommit(
                     &expected_nonce,
                     verified_conflicts,
                     has_equivocation,
-                    is_creator_redeem,
+                    is_post_expiry_settlement,
                     evidence.dispatch.had_retention_expired,
                     &evidence.dispatch.receipts,
                     &mut voucher_qcs,
@@ -977,7 +978,7 @@ fn classify_precommit_voucher_state(
     expected_nonce: &[u8; 32],
     verified_conflicts: Vec<(LockEntry, u32)>,
     has_equivocation: bool,
-    is_creator_redeem: bool,
+    is_post_expiry_settlement: bool,
     had_retention_expired: bool,
     receipts: &[human_money_core::humoco_proto::types::LockReceipt],
     voucher_qcs: &mut Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
@@ -1002,12 +1003,12 @@ fn classify_precommit_voucher_state(
                 voucher.voucher_id
             ));
         }
-        if is_creator_redeem
+        if is_post_expiry_settlement
             && had_retention_expired
             && !voucher.is_past_courtesy_redeem_grace(None)
         {
             return VoucherPrecommitState::PastRetentionNeedsManualReview(format!(
-                "PoST L2 committee reported 410 retention_expired for creator redeem {}; manual courtesy confirmation required",
+                "PoST L2 committee reported 410 retention_expired for post-expiry settlement {}; manual courtesy confirmation required",
                 voucher.voucher_id
             ));
         }

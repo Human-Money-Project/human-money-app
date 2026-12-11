@@ -1010,6 +1010,7 @@
   "error.sync.uploadFailed": "Deposito del messaggio sul servizio Sync non riuscito.",
   "error.transfer.bundleAlreadySpentOnL2": "Pagamento rifiutato: questo buono era già stato speso online prima di questo ripristino.",
   "error.transfer.bundleDelayedCreatorRedeem": "Questo buono restituito è rimasto in transito per oltre 72 ore e può ora essere riscattato comunque o scartato.",
+  "error.transfer.bundleDelayedGuarantorClaim": "Questa richiesta al garante è stata emessa prima della scadenza, è arrivata oltre 72 ore dopo la scadenza e può ora essere confermata comunque o scartata.",
   "error.transfer.bundleDelayedValidity": "Questo buono è rimasto in transito per oltre 72 ore e ora scende sotto la validità minima residua. Puoi accettarlo comunque oppure rifiutarlo e restituirlo al mittente.",
   "error.transfer.bundleRecoveryZone": "AVVISO CRITICO: Questa transazione proviene dalla zona di tolleranza di recupero. Alto rischio di doppia spesa.",
   "error.transfer.bundleToleranceZone": "Avviso: Questa transazione è avvenuta poco prima del recente ripristino del profilo.",

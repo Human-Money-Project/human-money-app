@@ -594,6 +594,32 @@ amount_decimal_places = 4`,
     expect(screen.queryByTestId('reject-and-return-delayed-btn')).not.toBeInTheDocument();
   });
 
+  it('opens soft tolerance modal WITHOUT reject-and-return button for delayed guarantor claim past expiry', async () => {
+    (open as Mock).mockResolvedValueOnce('/path/to/delayed-guarantor-claim.transfer');
+    const { readFile } = await import('@tauri-apps/plugin-fs');
+    const delayedBytes = new TextEncoder().encode(JSON.stringify({ c: 'TransferBundle' }));
+    (readFile as Mock).mockResolvedValueOnce(delayedBytes);
+
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_voucher_standards') return Promise.resolve(mockStandards);
+      if (cmd === 'get_app_config') return Promise.resolve(mockConfig);
+      if (cmd === 'receive_bundle') {
+        return Promise.reject({
+          code: 'error.transfer.bundleDelayedGuarantorClaim',
+          message: 'Guarantor claim arrived > 72h past expiry',
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(<ReceiveView onBack={mockOnBack} onReceiveSuccess={mockOnReceiveSuccess} />);
+    fireEvent.click(await screen.findByTestId('receive-tab-import'));
+    fireEvent.click(screen.getByRole('button', { name: /Select File/i }));
+
+    expect(await screen.findByText('Sync from Backup')).toBeInTheDocument();
+    expect(screen.queryByTestId('reject-and-return-delayed-btn')).not.toBeInTheDocument();
+  });
+
   it('shows offline return hint instead of sent-to-inbox when returnBundle has postDepositError or zero inbox deliveries', async () => {
     (open as Mock).mockResolvedValueOnce('/path/to/delayed-offline.transfer');
     const { readFile } = await import('@tauri-apps/plugin-fs');

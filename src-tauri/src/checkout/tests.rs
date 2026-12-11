@@ -3657,6 +3657,9 @@ async fn b3_3_precommit_active_creator_redeem_succeeds_when_ancestor_qc_cached()
             .l2_quorum_certificates
             .insert(init_t_id.clone(), cached_qcs);
     }
+    svc_alice
+        .flush_wallet_and_seal_for_test(Some(env.pw))
+        .unwrap();
     let state_alice = AppState::new(svc_alice);
     state_alice.set_cached_internal_lifecycle(Some(InternalLifecycleState::default()));
     let alice_session = state_alice
@@ -3781,6 +3784,9 @@ async fn b3_3_precommit_2of3_quorum_with_prior_ancestor_qc_merges_lagging_server
             .l2_quorum_certificates
             .insert(init_t_id.clone(), cached_qcs);
     }
+    svc_alice
+        .flush_wallet_and_seal_for_test(Some(env.pw))
+        .unwrap();
     let state_alice = AppState::new(svc_alice);
     state_alice.set_cached_internal_lifecycle(Some(InternalLifecycleState::default()));
     let alice_session = state_alice
@@ -4973,6 +4979,7 @@ async fn w6_02a_checkout_bundle_excludes_bucket_equivocator_across_two_vouchers(
                 child_lock: [0xEE; 32],
                 receipts: vec![fw_bad],
             });
+        svc.flush_wallet_and_seal_for_test(Some(env.pw)).unwrap();
     }
 
     let h2 =

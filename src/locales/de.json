@@ -1010,6 +1010,7 @@
   "error.sync.uploadFailed": "Hinterlegen beim Sync-Dienst fehlgeschlagen.",
   "error.transfer.bundleAlreadySpentOnL2": "Zahlung abgelehnt: Dieser Gutschein wurde vor der Wiederherstellung bereits online ausgegeben.",
   "error.transfer.bundleDelayedCreatorRedeem": "Dieser zurückfließende Gutschein lag über 72 Stunden unterwegs und kann jetzt trotzdem eingelöst oder verworfen werden.",
+  "error.transfer.bundleDelayedGuarantorClaim": "Diese Bürgen-Inanspruchnahme wurde rechtzeitig vor Ablauf ausgelöst, traf aber erst über 72 Stunden nach Ablauf ein und kann jetzt trotzdem bestätigt oder verworfen werden.",
   "error.transfer.bundleDelayedValidity": "Dieser Gutschein lag über 72 Stunden unterwegs und unterschreitet jetzt die Mindest-Restlaufzeit. Du kannst ihn trotzdem annehmen oder direkt ablehnen und an den Absender zurücksenden.",
   "error.transfer.bundleRecoveryZone": "Wichtige Warnung: Diese Zahlung fällt in den Zeitraum rund um eine Profil-Wiederherstellung. Es besteht ein hohes Risiko, dass der Gutschein doppelt ausgegeben wurde.",
   "error.transfer.bundleToleranceZone": "Warnung: Diese Transaktion fand kurz vor der letzten Profil-Wiederherstellung statt.",

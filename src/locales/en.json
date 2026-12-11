@@ -1010,6 +1010,7 @@
   "error.sync.uploadFailed": "Failed to deposit message on sync service.",
   "error.transfer.bundleAlreadySpentOnL2": "Payment rejected: This voucher was already spent online before this recovery.",
   "error.transfer.bundleDelayedCreatorRedeem": "This returned voucher was delayed in transit (>72h) and can now be redeemed anyway or discarded.",
+  "error.transfer.bundleDelayedGuarantorClaim": "This guarantor claim was issued before expiry, arrived more than 72 hours after expiry, and can now be confirmed anyway or discarded.",
   "error.transfer.bundleDelayedValidity": "This voucher was delayed in transit (>72h) and now falls below the minimum remaining validity period. You may accept it anyway or reject and return it to the sender.",
   "error.transfer.bundleRecoveryZone": "CRITICAL WARNING: This transaction is from the recovery tolerance zone. High double-spend risk.",
   "error.transfer.bundleToleranceZone": "Warning: This transaction occurred shortly before the recent profile recovery.",

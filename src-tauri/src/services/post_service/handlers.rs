@@ -580,6 +580,11 @@ async fn handle_transaction_bundle(
                         ..
                     },
                 ) => Some("delayed_creator_redeem"),
+                human_money_core::Error::Validation(
+                    human_money_core::error::ValidationError::DelayedGuarantorClaimPastExpiry {
+                        ..
+                    },
+                ) => Some("delayed_guarantor_claim"),
                 _ => None,
             };
             if let Some(zone) = tolerance_zone {

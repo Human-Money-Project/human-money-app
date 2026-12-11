@@ -441,7 +441,9 @@ pub(crate) fn summarize_bundle_redeem_and_retention<'a>(
     let mut max_expired_days = 0u64;
     let mut any_past_l2_retention = force_past_l2_retention;
     for v in vouchers {
-        if v.transactions.last().is_some_and(|t| t.t_type == "redeem")
+        if v.transactions
+            .last()
+            .is_some_and(|t| matches!(t.t_type.as_str(), "redeem" | "claim"))
             && v.is_expired(Some(&now_rfc3339))
         {
             has_expired_redeem = true;

@@ -1358,6 +1358,9 @@ mod tests {
             let intent = wallet.profile.l2_send_intents.get_mut(&local_id).unwrap();
             intent.root_valid_until_ms = now_ms().unwrap().saturating_sub(1_000);
             intent.manifest.retain_until_quarter = encode_quarter(2020, 1).unwrap();
+            service
+                .flush_wallet_and_seal_for_test(Some(password))
+                .unwrap();
         }
 
         let in_flight = Arc::new(Mutex::new(HashSet::new()));
@@ -1387,6 +1390,9 @@ mod tests {
             intent.terminal_resolution = Some(IntentTerminalResolution::Confirmed {
                 resolved_at_ms: now.saturating_sub(61_000),
             });
+            service
+                .flush_wallet_and_seal_for_test(Some(password))
+                .unwrap();
         }
 
         {
@@ -1420,6 +1426,9 @@ mod tests {
             let intent = wallet.profile.l2_send_intents.get_mut(&local_id).unwrap();
             intent.root_valid_until_ms = now_ms().unwrap().saturating_sub(1_000);
             intent.manifest.retain_until_quarter = encode_quarter(2020, 1).unwrap();
+            service
+                .flush_wallet_and_seal_for_test(Some(password))
+                .unwrap();
         }
 
         let in_flight = Arc::new(Mutex::new(HashSet::new()));
@@ -1660,6 +1669,7 @@ mod tests {
             .get_mut(&intent_id)
             .unwrap()
             .created_at_ms = now_ms().unwrap().saturating_sub(60_000);
+        svc_alice.flush_wallet_and_seal_for_test(Some(pw)).unwrap();
 
         ConflictFixture {
             _dir_alice: dir_alice,
@@ -1878,6 +1888,9 @@ mod tests {
                 lp,
                 NominatedBy::Creator,
             )];
+            service
+                .flush_wallet_and_seal_for_test(Some(password))
+                .unwrap();
         }
         state.set_cached_internal_lifecycle(Some(InternalLifecycleState::default()));
 
@@ -1901,6 +1914,9 @@ mod tests {
             let intent = wallet.profile.l2_send_intents.get_mut(&local_id).unwrap();
             intent.root_valid_until_ms = now_ms().unwrap().saturating_sub(1_000);
             intent.manifest.retain_until_quarter = encode_quarter(2020, 1).unwrap();
+            service
+                .flush_wallet_and_seal_for_test(Some(password))
+                .unwrap();
         }
         let handled_expired = reconcile_due_intents(&state, &in_flight).await.unwrap();
         assert_eq!(handled_expired, 1);
@@ -1992,6 +2008,9 @@ mod tests {
                 .profile
                 .l2_quorum_certificates
                 .insert(init_t_id.clone(), full_qcs);
+            service
+                .flush_wallet_and_seal_for_test(Some(password))
+                .unwrap();
             (
                 intent.anchor_id,
                 intent.manifest,
@@ -3356,37 +3375,36 @@ mod tests {
         let past_ms = u64::try_from(past_seal_dt.timestamp_millis()).unwrap();
         let deadline_between_ms = past_ms + 900_000; // past_seal_dt + 15m (< real now, > seal_ts, <= 1h immediate-advance window)
 
-        let (folder_name, identity, merkle_root, own_fp_hash) = {
+        let (folder_name, identity) = {
             let mut service = state.service.lock().unwrap();
+            {
+                let wallet = service.get_wallet_mut().unwrap();
+                let intent = wallet.profile.l2_send_intents.get_mut(&local_id).unwrap();
+                intent.root_valid_until_ms = deadline_between_ms;
+                intent.manifest.retain_until_quarter = encode_quarter(2020, 1).unwrap();
+            }
+            service.flush_wallet_and_seal_for_test(Some(pw)).unwrap();
             let folder = service.active_profile_folder_name().unwrap();
-            let (id, mr, fp_hash) = service
-                .with_wallet_and_identity(|w, id| {
-                    let mr = human_money_core::models::seal::calculate_voucher_merkle_root(
-                        &w.voucher_store.vouchers,
-                    );
-                    let fp_hash =
-                        human_money_core::storage::seal_service::SealService::calculate_state_hash(
-                            &w.own_fingerprints,
-                        )
-                        .unwrap();
-                    (id.clone(), mr, fp_hash)
-                })
+            let id = service
+                .with_wallet_and_identity(|_w, id| id.clone())
                 .unwrap();
             service.logout();
-            (folder, id, mr, fp_hash)
+            (folder, id)
         };
         {
             use human_money_core::storage::seal_service::SealService;
             use human_money_core::storage::{AuthMethod, FileStorage};
             let auth = AuthMethod::Password(pw);
             let mut storage = FileStorage::new(dir.0.join(&folder_name));
+            let (wallet, _) =
+                human_money_core::wallet::Wallet::load(&storage, &auth, "test-id".into()).unwrap();
             let mut seal_rec = storage.load_seal(&auth).unwrap().unwrap();
-            let comp_hash = SealService::calculate_comprehensive_state_hash(
+            let comp_hash = SealService::calculate_wallet_state_hash(
+                &wallet,
                 seal_rec.seal.payload.epoch as u64,
                 seal_rec.seal.payload.tx_nonce + 1,
-                &merkle_root,
-                &own_fp_hash,
-            );
+            )
+            .unwrap();
             seal_rec.seal = seal_rec
                 .seal
                 .update_with_timestamp(
@@ -3413,10 +3431,6 @@ mod tests {
                 .login(&folder_name, pw, false, "test-id".into())
                 .unwrap();
             service.unlock_session(pw, 600).unwrap();
-            let wallet = service.get_wallet_mut().unwrap();
-            let intent = wallet.profile.l2_send_intents.get_mut(&local_id).unwrap();
-            intent.root_valid_until_ms = deadline_between_ms;
-            intent.manifest.retain_until_quarter = encode_quarter(2020, 1).unwrap();
         }
         state.set_cached_internal_lifecycle(Some(InternalLifecycleState::default()));
 

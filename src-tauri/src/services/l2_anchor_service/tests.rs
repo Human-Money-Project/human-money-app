@@ -2900,6 +2900,7 @@ async fn setup_offline_quarantined_voucher_for_heal_test_impl(
             .get_mut(&a_lid)
             .unwrap()
             .status = human_money_core::wallet::instance::VoucherStatus::Active;
+        alice_dup.flush_wallet_and_seal_for_test(Some(pw)).unwrap();
         human_money_core::services::utils::set_mock_time(Some(
             (base_now - chrono::Duration::seconds(60))
                 .to_rfc3339_opts(chrono::SecondsFormat::Micros, true),

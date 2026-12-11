@@ -40,7 +40,8 @@ export function classifyToleranceError(err: unknown): 'Soft' | 'Critical' | null
             (err.code === 'error.transfer.bundleRecoveryZone' ||
                 err.code === 'error.transfer.bundleToleranceZone' ||
                 err.code === 'error.transfer.bundleDelayedValidity' ||
-                err.code === 'error.transfer.bundleDelayedCreatorRedeem')) ||
+                err.code === 'error.transfer.bundleDelayedCreatorRedeem' ||
+                err.code === 'error.transfer.bundleDelayedGuarantorClaim')) ||
         errStr.includes('ToleranceZone');
     if (!isTolerance) return null;
     const isCritical =
