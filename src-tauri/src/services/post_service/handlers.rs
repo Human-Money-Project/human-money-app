@@ -389,20 +389,16 @@ pub(crate) fn commit_post_transaction_bundle(
     }
 }
 
+fn is_wire_payload_future_component(component: &str) -> bool {
+    matches!(
+        component,
+        "transaction_bundle" | "voucher" | "secure_container"
+    )
+}
+
 fn unsupported_future_payload(component: &str, found: &str) -> PostDispatchOutcome {
     PostDispatchOutcome::UnsupportedPayload {
         payload_type: format!("{component}_v{found}"),
-    }
-}
-
-fn classify_commit_core_unsupported_future(
-    err: &human_money_core::Error,
-) -> Option<PostDispatchOutcome> {
-    match err {
-        human_money_core::Error::UnsupportedFutureFormat {
-            component, found, ..
-        } => Some(unsupported_future_payload(component, &found.to_string())),
-        _ => None,
     }
 }
 
@@ -433,12 +429,15 @@ async fn handle_transaction_bundle(
             ));
             return PostDispatchOutcome::Handled;
         }
-        Err(err) if err.code == "error.storage.unsupportedFutureFormat" => {
-            let component = err
-                .details
-                .get("component")
-                .map(String::as_str)
-                .unwrap_or("transaction_bundle");
+        Err(err)
+            if err.code == "error.storage.unsupportedFutureFormat"
+                && err
+                    .details
+                    .get("component")
+                    .map(String::as_str)
+                    .is_some_and(is_wire_payload_future_component) =>
+        {
+            let component = err.details["component"].as_str();
             let found = err.details.get("found").map(String::as_str).unwrap_or("?");
             return unsupported_future_payload(component, found);
         }
@@ -593,13 +592,6 @@ async fn handle_transaction_bundle(
                     l2_evidence_owned,
                 );
             }
-            if let Some(outcome) = classify_commit_core_unsupported_future(&e) {
-                stats.errors.push(format!(
-                    "Receive payment bundle requires newer app version: {}",
-                    e
-                ));
-                return outcome;
-            }
             if matches!(
                 e,
                 human_money_core::Error::BundlePredatesCurrentEpoch
@@ -650,26 +642,43 @@ fn handle_voucher_for_signing(
         ));
         return PostDispatchOutcome::Handled;
     }
-    let validated = match ctx.state.with_session(ctx.session, |service| {
+    enum SignRequestCheck {
+        Valid(bool),
+        UnsupportedFuture(PostDispatchOutcome),
+    }
+    let check = match ctx.state.with_session(ctx.session, |service| {
         match service.open_voucher_signing_request(&ctx.envelope.container_bytes, ctx.password) {
-            Ok(bundle) => Ok(bundle
-                .voucher
-                .creator_profile
-                .id
-                .as_deref()
-                .is_some_and(|cid| are_dids_equal(cid, ctx.sender_did))),
+            Ok(bundle) => Ok(SignRequestCheck::Valid(
+                bundle
+                    .voucher
+                    .creator_profile
+                    .id
+                    .as_deref()
+                    .is_some_and(|cid| are_dids_equal(cid, ctx.sender_did)),
+            )),
+            Err(human_money_core::Error::UnsupportedFutureFormat {
+                component, found, ..
+            }) if is_wire_payload_future_component(&component) => {
+                Ok(SignRequestCheck::UnsupportedFuture(
+                    unsupported_future_payload(&component, &found.to_string()),
+                ))
+            }
             Err(e) => {
                 log::warn!(
                     "Rejected malformed/unreadable voucher signing request from {}: {}",
                     ctx.sender_did,
                     e
                 );
-                Ok(false)
+                Ok(SignRequestCheck::Valid(false))
             }
         }
     }) {
         Ok(Some(res)) => res,
         Ok(None) | Err(_) => return PostDispatchOutcome::RetryLater,
+    };
+    let validated = match check {
+        SignRequestCheck::UnsupportedFuture(outcome) => return outcome,
+        SignRequestCheck::Valid(v) => v,
     };
     if !validated {
         stats.errors.push(format!(
@@ -2211,8 +2220,13 @@ mod tests {
         );
 
         // Positive baseline: invalid/unreadable non-v2 container still yields RetryLater.
-        let mut bad_envelope = envelope.clone();
-        bad_envelope.msg_id = "msg-corrupt-bundle".to_string();
+        let mut bad_envelope = humoco_market::PostEnvelope::new(
+            "msg-corrupt-bundle",
+            alice_did.as_str(),
+            1_750_000_050,
+            Vec::new(),
+            Vec::new(),
+        );
         bad_envelope.container_bytes = b"not-a-container".to_vec();
         let bad_ctx = PostEnvelopeContext {
             envelope: &bad_envelope,
@@ -2228,22 +2242,105 @@ mod tests {
         .await;
         assert_eq!(bad_outcome, PostDispatchOutcome::RetryLater);
 
-        // Secondary commit-path guard: CoreError::UnsupportedFutureFormat also maps to UnsupportedPayload.
-        assert_eq!(
-            classify_commit_core_unsupported_future(
-                &human_money_core::Error::UnsupportedFutureFormat {
-                    component: "transaction_bundle".to_string(),
-                    found: 2,
-                    max_supported: 1,
-                }
+        // Guard: local storage components must NOT be misclassified as UnsupportedPayload.
+        assert!(is_wire_payload_future_component("transaction_bundle"));
+        assert!(!is_wire_payload_future_component("seal"));
+        assert!(!is_wire_payload_future_component("voucher_standard"));
+    }
+
+    #[tokio::test]
+    async fn test_future_voucher_for_signing_schema_v2_returns_unsupported_payload() {
+        let base_dir_guard = TempDirGuard(temp_test_dir("handlers_future_sign_req_v2"));
+        let password = "TestPassword123!";
+        let service = setup_test_app(&base_dir_guard.0, "Alice", ALICE_PHRASE, password);
+        let state = create_test_state(service);
+
+        let (session, my_identity, alice_did) = {
+            let s = state.service.lock().unwrap();
+            let session = state.session_token_for_service(&s).unwrap();
+            let id = s.with_wallet_and_identity(|_, id| id.clone()).unwrap();
+            let did = id.user_id.clone();
+            (session, id, did)
+        };
+
+        let future_sign_req_json = br#"{"voucher":{"schema_version":2}}"#;
+        let container = human_money_core::models::secure_container::SecureContainer::seal(
+            &my_identity,
+            &human_money_core::models::secure_container::ContainerConfig::TargetDid(
+                String::from(alice_did.as_str()),
+                human_money_core::models::secure_container::PrivacyMode::TrialDecryption,
             ),
-            Some(PostDispatchOutcome::UnsupportedPayload {
-                payload_type: "transaction_bundle_v2".to_string(),
-            })
+            future_sign_req_json,
+            PayloadType::VoucherForSigning,
+        )
+        .unwrap();
+        let container_bytes = serde_json::to_vec(&container).unwrap();
+
+        let mut envelope = humoco_market::PostEnvelope::new(
+            "msg-future-sign-req-v2",
+            alice_did.as_str(),
+            1_750_000_060,
+            Vec::new(),
+            Vec::new(),
         );
+        envelope.container_bytes = container_bytes;
+
+        let tag16 = [10u8; 16];
+        let ctx = PostEnvelopeContext {
+            state: &state,
+            session: &session,
+            app: None,
+            extra_standards: None,
+            password: Some(password),
+            my_identity: &my_identity,
+            my_ed_sk: &my_identity.signing_key,
+            own_reply_syncs: &[],
+            sender_did: &alice_did,
+            envelope: &envelope,
+            tag16: &tag16,
+            decrypted_bytes: future_sign_req_json,
+            now_secs: 1_750_000_060,
+        };
+
+        let mut post_state = StoredPostState::default();
+        let mut baseline_post_state = StoredPostState::default();
+        let mut stats = PostDispatchStats::default();
+        let outcome = dispatch_post_payload(
+            &ctx,
+            &PayloadType::VoucherForSigning,
+            &mut post_state,
+            &mut baseline_post_state,
+            &mut stats,
+        )
+        .await;
         assert_eq!(
-            classify_commit_core_unsupported_future(&human_money_core::Error::WalletLocked),
-            None
+            outcome,
+            PostDispatchOutcome::UnsupportedPayload {
+                payload_type: "voucher_v2".to_string(),
+            }
         );
+
+        // Positive baseline: malformed non-future VoucherForSigning still drops as Handled.
+        let mut bad_envelope = humoco_market::PostEnvelope::new(
+            "msg-corrupt-sign-req",
+            alice_did.as_str(),
+            1_750_000_060,
+            Vec::new(),
+            Vec::new(),
+        );
+        bad_envelope.container_bytes = b"not-a-container".to_vec();
+        let bad_ctx = PostEnvelopeContext {
+            envelope: &bad_envelope,
+            ..ctx
+        };
+        let bad_outcome = dispatch_post_payload(
+            &bad_ctx,
+            &PayloadType::VoucherForSigning,
+            &mut post_state,
+            &mut baseline_post_state,
+            &mut stats,
+        )
+        .await;
+        assert_eq!(bad_outcome, PostDispatchOutcome::Handled);
     }
 }
