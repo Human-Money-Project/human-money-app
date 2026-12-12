@@ -29,6 +29,7 @@ pub use lock_api::{
     fetch_static_lock_entry, generate_lock_probe_nonce, normalize_lock_read_base, post_lock_batch,
     probe_lock_server, request_genesis_ticket, request_genesis_ticket_with_slot,
     verify_lock_delegation, verify_lock_probe_response, verify_lock_selftest,
+    MAX_LOCK_DELEGATION_FUTURE_SKEW_SECS,
 };
 pub use revocation::{
     canonical_revocation_message, fetch_revocation_notice, push_lock_delegation,

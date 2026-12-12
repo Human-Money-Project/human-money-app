@@ -8,7 +8,7 @@ import { HelpIcon } from "../ui/HelpIcon";
 import { Advanced } from "../ui/Advanced";
 import { Disclosure } from "../ui/Disclosure";
 import { VoucherStandardInfo, VoucherStandardDefinition, LockProtectionOverviewDto, LockServerItemDto, Contact } from "../../types";
-import { getStandardShortSummary } from "../../hooks/useVoucherCreation";
+import { getStandardShortSummary, tieredCommitteeThreshold } from "../../hooks/useVoucherCreation";
 import { translateSignatureRole } from "../../utils/signatureHints";
 
 function extractServerHost(writeUrl: string): string {
@@ -164,7 +164,9 @@ export function VoucherBasicsForm({
         )
         .filter((s): s is LockServerItemDto => Boolean(s));
     const effectiveThreshold =
-        effectiveLockPubs.length > 0 ? Math.floor(effectiveLockPubs.length / 2) + 1 : 0;
+        selectedLockPubs.length === 0 && (lockOverview?.expectedThreshold ?? 0) > 0
+            ? (lockOverview?.expectedThreshold ?? 0)
+            : tieredCommitteeThreshold(effectiveLockPubs.length);
     const requiresCosignatures =
         !nonRedeemable &&
         (minGuarantors > 0 ||

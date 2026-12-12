@@ -135,11 +135,24 @@ pub(crate) async fn try_follow_relocation_notice(
     if rep_w == normalize_sync_url(&cur_w) && rep_r == normalize_sync_url(&cur_r) {
         return None;
     }
+    let cur_issued_at = probe_cache
+        .get(&lock_hex)
+        .and_then(|c| c.delegation.as_ref())
+        .map(|d| d.issued_at)
+        .unwrap_or(expected_srv.locator_issued_at)
+        .max(expected_srv.locator_issued_at);
+    let max_allowed_issued_at = sync_client::current_unix_timestamp()
+        .saturating_add(sync_client::MAX_LOCK_DELEGATION_FUTURE_SKEW_SECS);
     if let Some(cached) = probe_cache.get(&lock_hex) {
         if cached.passed
             && cached.delegation_valid
             && normalize_sync_url(&cached.write_url) == rep_w
             && normalize_sync_url(&cached.read_url) == rep_r
+            && cached.delegation.as_ref().is_some_and(|d| {
+                d.issued_at > cur_issued_at
+                    && d.issued_at <= max_allowed_issued_at
+                    && crate::services::common::is_valid_delegation_for_entry(expected_srv, d)
+            })
         {
             return Some(cached.clone());
         }
@@ -164,6 +177,11 @@ pub(crate) fn apply_probe_to_manifest_locator(
     probe: &FrontendLockServerProbeResult,
 ) -> Option<AnchorManifest> {
     let candidate_entry = probe.to_server_entry()?;
+    let max_allowed_issued_at = sync_client::current_unix_timestamp()
+        .saturating_add(sync_client::MAX_LOCK_DELEGATION_FUTURE_SKEW_SECS);
+    if candidate_entry.locator_issued_at > max_allowed_issued_at {
+        return None;
+    }
     let anchor_id = manifest.anchor_id().ok()?;
     let mut updated = manifest.clone();
     let mut changed = false;
@@ -209,7 +227,7 @@ pub(crate) async fn refresh_manifest_locators_from_known_sources(
     password: Option<&str>,
 ) -> Result<Option<AnchorManifest>, FrontendError> {
     let anchor_hex = hex::encode(anchor_id);
-    let (base_opt, security_policy, mut lifecycle, offenders, card_store, address_book_opt) = state
+    let (base_opt, security_policy, lifecycle, offenders, card_store, address_book_opt) = state
         .with_session_required(
             session,
             "Wallet session changed during locator refresh",
@@ -249,7 +267,7 @@ pub(crate) async fn refresh_manifest_locators_from_known_sources(
         return Ok(None);
     };
     let mut updated = false;
-    let mut probe_cache_dirty = false;
+    let mut probe_cache_deltas: Vec<FrontendLockServerProbeResult> = Vec::new();
 
     // 1. Fast path: apply any already-verified newer delegation in `l2_probe_cache`.
     for srv in &manifest.servers.clone() {
@@ -331,14 +349,13 @@ pub(crate) async fn refresh_manifest_locators_from_known_sources(
                 if let Some(newer) = apply_probe_to_manifest_locator(&manifest, &probe) {
                     manifest = newer;
                     updated = true;
-                    upsert_verified_lock_probe(&mut lifecycle.l2_probe_cache, probe);
-                    probe_cache_dirty = true;
+                    probe_cache_deltas.push(probe);
                 }
             }
         }
     }
 
-    if updated || probe_cache_dirty {
+    if updated || !probe_cache_deltas.is_empty() {
         state.with_session_required(
             session,
             "Wallet session changed before saving relocated anchor manifest",
@@ -348,10 +365,19 @@ pub(crate) async fn refresh_manifest_locators_from_known_sources(
                         .update_l2_anchor_manifest(manifest.clone(), password)
                         .map_err(FrontendError::from)?;
                 }
-                if probe_cache_dirty {
-                    state
-                        .save_internal_lifecycle(service, lifecycle, password)
+                if !probe_cache_deltas.is_empty() {
+                    let mut fresh_lc = state
+                        .get_or_load_internal_lifecycle(service, password)
                         .map_err(FrontendError::from)?;
+                    let mut changed = false;
+                    for probe in probe_cache_deltas {
+                        changed |= upsert_verified_lock_probe(&mut fresh_lc.l2_probe_cache, probe);
+                    }
+                    if changed {
+                        state
+                            .save_internal_lifecycle(service, fresh_lc, password)
+                            .map_err(FrontendError::from)?;
+                    }
                 }
                 Ok(())
             },
@@ -508,5 +534,30 @@ mod tests {
             .expect("manifest must advance to v3 preserving anchor_id");
         assert_eq!(manifest_v3.anchor_id().unwrap(), aid);
         assert_eq!(manifest_v3.servers[0].write_url, v3_w);
+
+        // Finding #2: future-skewed delegation (> now + 7200s) must be rejected in BOTH
+        // `verify_lock_delegation` and `apply_probe_to_manifest_locator`.
+        let far_future_ts = sync_client::current_unix_timestamp()
+            + sync_client::MAX_LOCK_DELEGATION_FUTURE_SKEW_SECS
+            + 600;
+        let probe_future = make_probe(
+            &admin_sk,
+            lock_pub,
+            "https://future.example/sync.php",
+            "https://future.example/d",
+            far_future_ts,
+        );
+        assert!(
+            !sync_client::verify_lock_delegation(
+                &probe_future.lock_pub,
+                probe_future.delegation.as_ref().unwrap(),
+                Some(&probe_future.admin_pub),
+            ),
+            "future-skewed delegation must fail verify_lock_delegation"
+        );
+        assert!(
+            apply_probe_to_manifest_locator(&manifest_v3, &probe_future).is_none(),
+            "future-skewed delegation must never poison AnchorManifest locators"
+        );
     }
 }

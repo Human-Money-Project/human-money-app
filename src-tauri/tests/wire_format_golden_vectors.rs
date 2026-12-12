@@ -13,6 +13,13 @@ use humoco_wot::{WotError, WotLockDelegation, WotLockReceipt};
 
 const FROZEN_LOCK_ENTRY_V1_HEX: &str = "484d4c4b01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000777777777777777777777777777777777777777777777777777777777777777788888888888888888888888888888888888888888888888888888888888888889999999999999999999999999999999999999999999999999999999999999999000000000000000000000000000000000000000000000000000000000000000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc40e2010000000000";
 
+const FROZEN_LOCK_RECEIPT_V1_DIGEST_HEX: &str =
+    "fbc0d0410e5b8423bf894bc6e81db8aff31ebc3387b1303482ad69741adc8e3d";
+const FROZEN_LOCK_RECEIPT_V1_JSON: &str = r#"{"kind":"first_write","lock_pub":"d54207da194977dcf46adbfec2bc2e75b52d5a8a42184fedfdc00024f0e3e8da","bucket":"1111111111111111111111111111111111111111111111111111111111111111","slot":"2222222222222222222222222222222222222222222222222222222222222222","child_lock":"3333333333333333333333333333333333333333333333333333333333333333","entry_hash":"4444444444444444444444444444444444444444444444444444444444444444","retain_until_quarter":8111,"write_seq":42,"bucket_head":"5555555555555555555555555555555555555555555555555555555555555555","recipient_nonce":"6666666666666666666666666666666666666666666666666666666666666666","sig":"7deade070e9aa65770f6073bdda1d99869b78c11d5268aeb5f2859e5a64be95f9c9022fe60a65a5832d62d7cff7661f94e592b17ebd74f97960d1ec7a4591503"}"#;
+const FROZEN_ANCHOR_ID_V1_HEX: &str =
+    "a421f9b2687427d857890adb92fccfd0b7ba1a95c07ab383c7dbff62c70ad150";
+const FROZEN_ANCHOR_MANIFEST_V1_JSON: &str = r#"{"threshold":2,"servers":[{"write_url":"https://s1.example.org/sync.php","read_url":"https://s1.example.org/d","admin_pub":"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c","lock_pub":"d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8","locator_issued_at":1760000000,"locator_sig":"fed54faca2cc8d9b03711f6abe5b226b3eadd3b456a5f4059054a0cc931879e3237a1ce61dfb1bd43c211134cdeff04eeb9a50bdeade6bcfe4d332b9cc075100"},{"write_url":"https://s2.example.org/sync.php","read_url":"https://s2.example.org/d","admin_pub":"8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394","lock_pub":"34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746","locator_issued_at":1760000000,"locator_sig":"2cf6ac8235f00a8c2a33a7c4b0a10a507dacd39c61070cbffe248c39277dedccbaf4012362b8eac546ca5c0f8ff43aeeb5c7927aae6aa1b42a26c5c1a1c83b0d"},{"write_url":"https://s3.example.org/sync.php","read_url":"https://s3.example.org/d","admin_pub":"ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1","lock_pub":"12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da","locator_issued_at":1760000000,"locator_sig":"26d64528413bb1dfda20729c5dc45d6ed0bfabdb4e3bc96119db86feee30ee38bcb5728d7d8ccf8a11fb9204ff8a80514fae69bef3f6e1eb26148b6914b79d09"}],"creator_root_pub":"a7f6dfaf8f38b89ba8ce649b594f91e4d01fdc57f9c9493df43b5e50a9987367","issued_at_ms":1760000000000,"retain_until_quarter":8143}"#;
+
 #[test]
 fn cross_crate_kat_proto_lock_receipt_matches_wot_verifier_and_delegation() {
     let lock_sk = SigningKey::from_bytes(&[21u8; 32]);
@@ -35,14 +42,20 @@ fn cross_crate_kat_proto_lock_receipt_matches_wot_verifier_and_delegation() {
         sig: [0u8; 64],
     };
     let digest = proto_receipt.digest();
+    assert_eq!(hex::encode(digest), FROZEN_LOCK_RECEIPT_V1_DIGEST_HEX);
     proto_receipt.sig = lock_sk.sign(&digest).to_bytes();
     assert!(proto_receipt.verify_signature());
 
-    // 2. Deserialize exact JSON across crates into humoco_wot::WotLockReceipt and verify.
+    // 2. Pin frozen JSON bytes and deserialize across crates into both LockReceipt & WotLockReceipt.
     let json = serde_json::to_string(&proto_receipt).unwrap();
+    assert_eq!(json, FROZEN_LOCK_RECEIPT_V1_JSON);
     assert!(!json.contains("manifest_revision"));
-    let wot_receipt: WotLockReceipt = serde_json::from_str(&json)
-        .expect("WotLockReceipt must parse humoco-proto LockReceipt JSON");
+    let parsed_proto: LockReceipt = serde_json::from_str(FROZEN_LOCK_RECEIPT_V1_JSON)
+        .expect("LockReceipt must parse frozen V1 JSON");
+    assert_eq!(parsed_proto, proto_receipt);
+    assert!(parsed_proto.verify_signature());
+    let wot_receipt: WotLockReceipt = serde_json::from_str(FROZEN_LOCK_RECEIPT_V1_JSON)
+        .expect("WotLockReceipt must parse frozen humoco-proto LockReceipt JSON");
     assert_eq!(wot_receipt.digest(), digest);
     wot_receipt
         .verify_signature()
@@ -139,13 +152,16 @@ fn static_anchor_manifest_roundtrip_relocation_preserves_anchor_id_and_rejects_t
         .validate()
         .expect("static AnchorManifest must validate");
     let anchor_id = manifest.anchor_id().unwrap();
+    assert_eq!(hex::encode(anchor_id), FROZEN_ANCHOR_ID_V1_HEX);
 
-    // JSON roundtrip must not emit legacy rotation fields and preserves exact anchor_id.
+    // JSON roundtrip must match frozen V1 wire bytes, omit legacy rotation fields, and preserve anchor_id.
     let json = serde_json::to_string(&manifest).unwrap();
+    assert_eq!(json, FROZEN_ANCHOR_MANIFEST_V1_JSON);
     assert!(!json.contains("revision"));
     assert!(!json.contains("migration_chain"));
     assert!(!json.contains("nominated_by"));
-    let decoded: AnchorManifest = serde_json::from_str(&json).unwrap();
+    let decoded: AnchorManifest = serde_json::from_str(FROZEN_ANCHOR_MANIFEST_V1_JSON).unwrap();
+    assert_eq!(decoded, manifest);
     assert_eq!(decoded.anchor_id().unwrap(), anchor_id);
     assert_eq!(decoded.servers.len(), 3);
 

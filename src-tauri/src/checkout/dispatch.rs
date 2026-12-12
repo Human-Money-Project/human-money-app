@@ -459,11 +459,14 @@ pub(crate) async fn resolve_manifest_upgrade_after_dispatch(
         }
     }
 
-    let all_unreachable = dispatch.receipts.is_empty()
+    let distinct_receipt_pubs: HashSet<LockPubKey> =
+        dispatch.receipts.iter().map(|r| r.lock_pub).collect();
+    let quorum_unmet_with_failures = distinct_receipt_pubs.len()
+        < usize::from(current_manifest.threshold)
         && dispatch.competing_entries.is_empty()
         && !dispatch.had_retention_expired
         && (!dispatch.transport_errors.is_empty() || !dispatch.rejected_errors.is_empty());
-    if merged_candidate == *current_manifest && all_unreachable {
+    if merged_candidate == *current_manifest && quorum_unmet_with_failures {
         if let Ok(Some(refreshed)) =
             crate::l2_lifecycle::refresh_manifest_locators_from_known_sources(
                 state, session, client, anchor_id, password,

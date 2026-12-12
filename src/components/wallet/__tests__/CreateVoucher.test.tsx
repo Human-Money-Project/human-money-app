@@ -1348,4 +1348,75 @@ amount_decimal_places = 4`,
       );
     });
   });
+
+  it('Plan B: uses Rust-matching 4-of-5 threshold when 5 servers are selected', async () => {
+    const pubs = ['11', '22', '33', '44', '55'].map((b) => b.repeat(32));
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'get_lock_protection_overview') {
+        return Promise.resolve({
+          status: 'ready',
+          readyTrustedCount: 5,
+          hasOfflineCachedAnchor: false,
+          unresolvedIntentsCount: 0,
+          pendingRestoreReconciliation: false,
+          expectedLockPubs: pubs.slice(0, 4),
+          expectedThreshold: 3,
+          expectedSource: 'live',
+          servers: pubs.map((pub, idx) => ({
+            writeUrl: `https://s${idx + 1}.regional.example/sync.php`,
+            readUrl: `https://s${idx + 1}.regional.example/d`,
+            adminPub: `${idx + 1}a`.repeat(32),
+            lockPub: pub,
+            source: 'public',
+            status: 'ok',
+            trusted: true,
+            allowPowTickets: true,
+            maxRetentionQuarter: 8160,
+            probedAtSecs: 1_760_000_000,
+          })),
+        });
+      }
+      if (cmd === 'create_new_voucher') {
+        return Promise.resolve({ localInstanceId: 'v-planb-n5', status: 'Active' });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    const { container } = render(
+      <CreateVoucher onVoucherCreated={mockOnVoucherCreated} onCancel={mockOnCancel} />
+    );
+
+    await userEvent.selectOptions(await screen.findByLabelText(/Voucher Type/i), 'freetaler_v1');
+    await userEvent.type(screen.getByLabelText(/Amount \(e\.g\., 60\)/i), '10');
+    await userEvent.click(screen.getByTestId('voucher-mode-real'));
+    const warningDialog = await screen.findByRole('dialog');
+    await userEvent.click(within(warningDialog).getByRole('button', { name: /Create Real Voucher/i }));
+
+    // Add the 5th server so manual selection has N=5 -> must display 4-of-5 and send threshold: 4
+    await userEvent.click(await screen.findByTestId('voucher-lock-server-picker-toggle'));
+    await userEvent.click(screen.getByTestId(`lock-server-option-${pubs[4]}`));
+    expect(screen.getByTestId('voucher-auto-lock-notice')).toHaveTextContent(/4-of-5|4-von-5/);
+
+    const submitButton = container.querySelector('form button[type="submit"]') as HTMLButtonElement;
+    await userEvent.click(submitButton);
+    const confirmDialog = await screen.findByRole('dialog');
+    await userEvent.click(within(confirmDialog).getByRole('button', { name: /Create Voucher/i }));
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'create_new_voucher',
+        expect.objectContaining({
+          data: expect.objectContaining({
+            selectedLockPubs: pubs,
+            expectedCommittee: {
+              lockPubs: pubs,
+              threshold: 4,
+              source: 'live',
+            },
+          }),
+        }),
+      );
+    });
+  });
 });

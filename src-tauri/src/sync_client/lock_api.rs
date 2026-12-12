@@ -45,12 +45,20 @@ pub(super) fn verify_ed25519_hex_strict(pubkey_hex: &str, sig_hex: &str, msg: &[
     vk.verify_strict(msg, &sig).is_ok()
 }
 
+/// Maximum tolerated future clock skew on signed `HUMOCO-LOCK-DELEGATE-V1` delegations (2 hours),
+/// derived directly from `human_money_core::services::utils::MAX_FUTURE_GRACE_PERIOD_SECONDS`.
+pub const MAX_LOCK_DELEGATION_FUTURE_SKEW_SECS: u64 =
+    human_money_core::services::utils::MAX_FUTURE_GRACE_PERIOD_SECONDS as u64;
+
 pub fn verify_lock_delegation(
     info_lock_pub: &str,
     delegation: &SyncLockDelegationDto,
     expected_admin_pub: Option<&str>,
 ) -> bool {
+    let max_allowed_issued_at =
+        current_unix_timestamp().saturating_add(MAX_LOCK_DELEGATION_FUTURE_SKEW_SECS);
     if delegation.issued_at == 0
+        || delegation.issued_at > max_allowed_issued_at
         || has_outer_ws_or_control(&delegation.write_url)
         || has_outer_ws_or_control(&delegation.read_url)
         || has_outer_ws_or_control(&delegation.lock_pub)

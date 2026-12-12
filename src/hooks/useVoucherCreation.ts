@@ -79,6 +79,23 @@ export function getStandardShortSummary(
     );
 }
 
+export function tieredCommitteeThreshold(serverCount: number): number {
+    switch (serverCount) {
+        case 1:
+            return 1;
+        case 2:
+            return 2;
+        case 3:
+            return 2;
+        case 4:
+            return 3;
+        case 5:
+            return 4;
+        default:
+            return serverCount > 0 ? Math.floor(serverCount / 2) + 1 : 0;
+    }
+}
+
 export function useVoucherCreation() {
     const [standards, setStandards] = useState<VoucherStandardInfo[]>([]);
     const [selectedStandardId, setSelectedStandardId] = useState<string>("");
@@ -388,7 +405,7 @@ export function useVoucherCreation() {
                 ? hasManualLockSelection
                     ? {
                           lockPubs: normalizedSelectedLockPubs,
-                          threshold: Math.floor(normalizedSelectedLockPubs.length / 2) + 1,
+                          threshold: tieredCommitteeThreshold(normalizedSelectedLockPubs.length),
                           source: 'live',
                       }
                     : !requiresCosignatures
