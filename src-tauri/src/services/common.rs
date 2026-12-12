@@ -752,7 +752,7 @@ mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
     use human_money_core::humoco_proto::crypto::MAX_LOCK_POW_BITS;
-    use human_money_core::humoco_proto::manifest::{AnchorManifest, NominatedBy};
+    use human_money_core::humoco_proto::manifest::AnchorManifest;
 
     fn make_signed_delegation(
         admin_sk: &SigningKey,
@@ -899,20 +899,11 @@ mod tests {
 
         // 4. parse_and_verify_embedded_delegations must keep highest issued_at (no downgrade)
         let manifest = AnchorManifest {
-            revision: 0,
             threshold: 1,
             servers: vec![crate::sync_client::signed_server_entry_for_test(
-                write_url,
-                read_url,
-                &admin_sk,
-                lock_bytes,
-                NominatedBy::Creator,
+                write_url, read_url, &admin_sk, lock_bytes,
             )],
-            authority: human_money_core::humoco_proto::manifest::AnchorAuthority {
-                creator_mig_pub: [0x11u8; 32],
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            creator_root_pub: [0x11u8; 32],
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: 20284,
         };
@@ -1116,17 +1107,11 @@ mod tests {
             "https://fallback.example/data",
             &admin_sk,
             lock_bytes,
-            NominatedBy::Creator,
         );
         let manifest = AnchorManifest {
-            revision: 0,
             threshold: 1,
             servers: vec![manifest_entry.clone()],
-            authority: human_money_core::humoco_proto::manifest::AnchorAuthority {
-                creator_mig_pub: [0x11u8; 32],
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            creator_root_pub: [0x11u8; 32],
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: 20284,
         };

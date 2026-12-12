@@ -57,6 +57,7 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
         allowOfflineOnly,
         requiredSignatures,
         cosignerDids,
+        selectedLockPubs,
         contacts,
         identity,
         isLoading,
@@ -70,6 +71,7 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
         setAllowOfflineOnly,
         setRequiredSignatures,
         setCosignerDids,
+        setSelectedLockPubs,
         setIdentity,
         handleStandardChange,
         handleLoadProfile,
@@ -309,6 +311,8 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                         contacts={contacts}
                         cosignerDids={cosignerDids}
                         onCosignerDidsChange={setCosignerDids}
+                        selectedLockPubs={selectedLockPubs}
+                        onSelectedLockPubsChange={setSelectedLockPubs}
                     />
 
                     <CreatorIdentityForm 

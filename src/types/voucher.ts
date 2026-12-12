@@ -200,6 +200,7 @@ export interface NewVoucherData {
     explicitOfflineOnly?: boolean;
     requiredSignatures?: Record<string, number>;
     cosignerDids?: string[];
+    selectedLockPubs?: string[];
 }
 
 export interface TransactionHistoryEntry {
@@ -236,12 +237,10 @@ export interface VoucherDetails {
     displayStandardName: string;
     isTestVoucher: boolean;
     trust?: VoucherTrustDto;
-    reducedGuarantorProtection?: boolean;
     isExpired?: boolean;
     expiredDays?: number;
     pastL2Retention?: boolean;
     canCourtesyRedeem?: boolean;
-    manifestRevision?: number | null;
     anchorManifestJson?: string;
     anchorDelegationsJson?: string;
     blockingParentIntentLocalId?: string | null;
@@ -285,8 +284,6 @@ export interface VoucherL2StatusDto {
     status: "offline_only" | "no_servers" | "offline" | "inconclusive" | "unspent" | "spent" | "conflict";
     archived: boolean;
     successorTId?: string;
-    reducedGuarantorProtection?: boolean;
-    manifestRevision?: number | null;
 }
 
 export type EndorsementStatus = "active" | "draft" | "expiredOrSettled";

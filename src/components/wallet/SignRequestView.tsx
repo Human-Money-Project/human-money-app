@@ -98,12 +98,11 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
     const [isGuarantorCheckLoading, setIsGuarantorCheckLoading] = useState(false);
     const [guarantorCheckError, setGuarantorCheckError] = useState<string | null>(null);
     const [isTrustingServers, setIsTrustingServers] = useState(false);
-    const [discoveredManifestJson, setDiscoveredManifestJson] = useState<string | null>(null);
     const [signConfirmSnapshot, setSignConfirmSnapshot] = useState<SignConfirmSnapshot | null>(null);
     const signInFlightRef = useRef(false);
 
     const effectiveManifestJson =
-        anchorManifestJson ?? voucherData.anchorManifestJson ?? discoveredManifestJson;
+        anchorManifestJson ?? voucherData.anchorManifestJson ?? null;
     const effectiveDelegationsJson =
         anchorDelegationsJson ?? voucherData.anchorDelegationsJson ?? null;
 
@@ -328,24 +327,10 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
             setGuarantorCheckError(null);
             setIsGuarantorCheckLoading(true);
             const runAnchorCheck = async () => {
-                let manifestToUse = effectiveManifestJson ?? null;
-                if (!manifestToUse && voucherData.voucher.layer2Anchor && typeof settingsService?.discoverAnchorManifest === 'function') {
-                    const discovered = await settingsService
-                        .discoverAnchorManifest({
-                            anchorIdHex: voucherData.voucher.layer2Anchor,
-                            creatorDid: voucherData.voucher?.creator?.id ?? null,
-                            guarantorDids: [],
-                        })
-                        .catch(() => null);
-                    if (active && discovered?.manifestJson) {
-                        manifestToUse = discovered.manifestJson;
-                        setDiscoveredManifestJson(discovered.manifestJson);
-                    }
-                }
                 const res = await voucherService.evaluateGuarantorAnchorCheck({
                     voucher: voucherData.voucher,
                     standardTomlContent: standardContent!,
-                    manifestJson: manifestToUse,
+                    manifestJson: effectiveManifestJson,
                     anchorDelegationsJson: effectiveDelegationsJson,
                 });
                 if (!active) return;

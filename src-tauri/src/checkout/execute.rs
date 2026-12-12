@@ -75,21 +75,7 @@ fn try_replay_completed_purchase(
         return Ok(None);
     };
 
-    let mut verdict_fe: crate::models::FrontendCheckoutReleaseVerdict = completion.verdict.into();
-    if let Ok(Ok(b)) = service
-        .with_wallet_and_identity(|_, id| bundle_processor::open_and_verify_bundle(id, bundle))
-    {
-        if let Some(aid) = b.vouchers.first().and_then(|v| v.layer2_anchor) {
-            let ahex = hex::encode(aid);
-            let _ = service.with_wallet(|w| {
-                if let Some(m) = w.profile.l2_anchor_manifests.get(&ahex) {
-                    verdict_fe.reduced_guarantor_protection =
-                        m.has_reduced_cosigner_protection().unwrap_or(false);
-                    verdict_fe.manifest_revision = Some(m.revision);
-                }
-            });
-        }
-    }
+    let verdict_fe: crate::models::FrontendCheckoutReleaseVerdict = completion.verdict.into();
 
     let replay_l2_quorum = if verdict_fe.outcome == "Confirmed" {
         service
@@ -336,7 +322,7 @@ async fn prepare_checkout_bundle_requests(
                 let stored_manifest = service
                     .with_wallet(|w| w.profile.l2_anchor_manifests.get(&anchor_hex).cloned())
                     .map_err(FrontendError::from)?;
-                let manifest_opt = AnchorManifest::merge_verified_pair(
+                let manifest_opt = AnchorManifest::merge_verified_locators(
                     &anchor_id,
                     opened_bundle.anchor_manifest_for(&anchor_id),
                     stored_manifest.as_ref(),
@@ -465,20 +451,14 @@ async fn prepare_checkout_bundle_requests(
                 if !discovered_anchors.insert(anchor_id) {
                     continue;
                 }
-                let guarantor_dids: Vec<String> = voucher
+                let _guarantor_dids: Vec<String> = voucher
                     .signatures
                     .iter()
                     .filter(|s| s.role.eq_ignore_ascii_case("guarantor"))
                     .map(|s| s.signer_id.clone())
                     .collect();
-                if let Some(m) = crate::l2_lifecycle::discover_anchor_manifest(
-                    state,
-                    session,
-                    &client,
-                    &anchor_id,
-                    voucher.creator_profile.id.as_deref(),
-                    &guarantor_dids,
-                    password,
+                if let Some(m) = crate::l2_lifecycle::refresh_manifest_locators_from_known_sources(
+                    state, session, &client, &anchor_id, password,
                 )
                 .await?
                 {
@@ -614,8 +594,6 @@ fn commit_confirmed_checkout(
     client: &reqwest::Client,
     commit_ctx: CommitteeCheckoutDispatch,
     quorum_certificates: &[human_money_core::humoco_proto::types::QuorumCertificate],
-    reduced_guarantor_protection: bool,
-    manifest_revision: Option<u64>,
     password: Option<&str>,
 ) -> Result<PurchaseCompletion, FrontendError> {
     let first_manifest = commit_ctx.vouchers.first().map(|v| &v.context.manifest);
@@ -717,9 +695,7 @@ fn commit_confirmed_checkout(
         log::warn!("Checkout committed; event cache refresh failed: {}", error);
     }
 
-    let mut verdict_fe: crate::models::FrontendCheckoutReleaseVerdict = completion.verdict.into();
-    verdict_fe.reduced_guarantor_protection = reduced_guarantor_protection;
-    verdict_fe.manifest_revision = manifest_revision;
+    let verdict_fe: crate::models::FrontendCheckoutReleaseVerdict = completion.verdict.into();
 
     let is_replay = !completion.newly_committed;
     let (receive_payload, _) = build_receive_payload_and_record(
@@ -1074,17 +1050,6 @@ pub(crate) async fn checkout_bundle(
             .map(|(vid, obs)| (vid.clone(), obs.as_observed()))
             .collect();
 
-    let reduced_guarantor_protection = commit_ctx.vouchers.iter().any(|v| {
-        v.context
-            .manifest
-            .has_reduced_cosigner_protection()
-            .unwrap_or(false)
-    });
-    let manifest_revision = commit_ctx
-        .vouchers
-        .first()
-        .map(|v| v.context.manifest.revision);
-
     let mut service = state.lock_service()?;
     if !state.is_session_current(session, &service) {
         return Err(fail("Wallet changed during checkout"));
@@ -1128,15 +1093,11 @@ pub(crate) async fn checkout_bundle(
             &client,
             commit_ctx,
             quorum_certificates,
-            reduced_guarantor_protection,
-            manifest_revision,
             password,
         ),
         L2ProcessingOutcome::Yellow { reason } => {
-            let mut verdict_fe: crate::models::FrontendCheckoutReleaseVerdict =
+            let verdict_fe: crate::models::FrontendCheckoutReleaseVerdict =
                 CheckoutReleaseVerdict::new(L2ProcessingOutcome::Yellow { reason }, false).into();
-            verdict_fe.reduced_guarantor_protection = reduced_guarantor_protection;
-            verdict_fe.manifest_revision = manifest_revision;
             Ok(build_uncommitted_receive_completion(
                 state,
                 &mut service,
@@ -1150,11 +1111,9 @@ pub(crate) async fn checkout_bundle(
             ))
         }
         L2ProcessingOutcome::Quarantined { reason } => {
-            let mut verdict_fe: crate::models::FrontendCheckoutReleaseVerdict =
+            let verdict_fe: crate::models::FrontendCheckoutReleaseVerdict =
                 CheckoutReleaseVerdict::new(L2ProcessingOutcome::Quarantined { reason }, false)
                     .into();
-            verdict_fe.reduced_guarantor_protection = reduced_guarantor_protection;
-            verdict_fe.manifest_revision = manifest_revision;
             Ok(build_uncommitted_receive_completion(
                 state,
                 &mut service,

@@ -138,7 +138,7 @@ pub(crate) fn verify_and_filter_intent_dispatch(
                     ce,
                     voucher,
                     expected_local_eh.as_ref(),
-                    Some(&current_intent.manifest.authority.creator_mig_pub),
+                    Some(&current_intent.manifest.creator_root_pub),
                     DEFAULT_LOCK_POW_BASE_BITS,
                 )
                 .is_ok()
@@ -180,7 +180,6 @@ pub(crate) fn verify_and_filter_intent_dispatch(
             || r.recipient_nonce != *active_nonce
             || (r.kind == LockReceiptKind::FirstWrite && r.write_seq == 0)
             || r.retain_until_quarter != current_intent.manifest.retain_until_quarter
-            || r.manifest_revision != current_intent.manifest.revision
             || !r.verify_signature()
         {
             continue;
@@ -273,10 +272,7 @@ pub(crate) async fn ensure_missing_cosigner_genesis_tickets_for_intent(
 
         let mut auth_subset = Vec::new();
         for srv in &intent.manifest.servers {
-            if !matches!(
-                srv.nominated_by,
-                human_money_core::humoco_proto::NominatedBy::Cosigner(_)
-            ) || crate::l2_lifecycle::is_server_key_revoked(
+            if crate::l2_lifecycle::is_server_key_revoked(
                 &offenders,
                 &srv.lock_pub,
                 Some(&srv.admin_pub),
@@ -284,11 +280,10 @@ pub(crate) async fn ensure_missing_cosigner_genesis_tickets_for_intent(
                 continue;
             }
             if known_heads.contains_key(&srv.lock_pub)
-                || intent.collected_receipts.iter().any(|r| {
-                    r.lock_pub == srv.lock_pub
-                        && r.kind == LockReceiptKind::FirstWrite
-                        && r.manifest_revision == intent.manifest.revision
-                })
+                || intent
+                    .collected_receipts
+                    .iter()
+                    .any(|r| r.lock_pub == srv.lock_pub && r.kind == LockReceiptKind::FirstWrite)
             {
                 continue;
             }
@@ -736,24 +731,21 @@ pub(crate) async fn record_intent_dispatch_outcome(
             });
         }
 
-        let trust_policy_opt = if current_intent.manifest.revision == effective_manifest.revision {
-            resolved_trust.take().map(|(mut base, mut pinned, guarantors)| {
-                crate::l2_lifecycle::strip_revoked_for_manifest(
-                    &offenders,
-                    &equiv_locks,
-                    &current_intent.manifest,
-                    &mut base,
-                    &mut pinned,
-                );
-                human_money_core::models::l2_intent::IntentCheckoutTrustPolicy {
-                    base_trusted_keys: base,
-                    independently_pinned_creator_keys: pinned,
-                    trusted_guarantor_ids: guarantors,
-                }
-            })
-        } else {
-            None
-        };
+        let _ = &effective_manifest;
+        let trust_policy_opt = resolved_trust.take().map(|(mut base, mut pinned, guarantors)| {
+            crate::l2_lifecycle::strip_revoked_for_manifest(
+                &offenders,
+                &equiv_locks,
+                &current_intent.manifest,
+                &mut base,
+                &mut pinned,
+            );
+            human_money_core::models::l2_intent::IntentCheckoutTrustPolicy {
+                base_trusted_keys: base,
+                independently_pinned_creator_keys: pinned,
+                trusted_guarantor_ids: guarantors,
+            }
+        });
 
         let verified_conflict = !chosen_competing.is_empty();
         let has_matching_first_write = filtered_receipts.iter().any(|r| {
@@ -793,14 +785,25 @@ pub(crate) async fn record_intent_dispatch_outcome(
                     }
                 }
                 if let Some(res) = resolution_opt {
+                    let aid_hex = hex::encode(current_intent.anchor_id);
+                    let is_unbound_series = service
+                        .with_wallet(|w| {
+                            w.profile
+                                .l2_genesis_tickets
+                                .get(&aid_hex)
+                                .is_some_and(|t| {
+                                    !t.is_empty() && t.iter().all(|g| g.bound_root_slot.is_none())
+                                })
+                        })
+                        .unwrap_or(false);
                     if matches!(
                         res,
                         human_money_core::models::l2_intent::IntentTerminalResolution::Confirmed { .. }
-                    ) && current_intent.manifest.authority.cosigner_mig_pubs.is_empty()
+                    ) && is_unbound_series
                     {
                         crate::l2_lifecycle::record_series_anchor_usage(
                             service,
-                            &hex::encode(current_intent.anchor_id),
+                            &aid_hex,
                             u32::try_from(current_intent.entries.len().max(1)).unwrap_or(1),
                             password,
                         );
@@ -1137,7 +1140,6 @@ async fn run_reconciliation_tick_or_wake(
                 Ok(count) => log::info!("Reconciled {} unresolved L2 send intent(s)", count),
                 Err(error) => log::debug!("L2 intent reconciliation failed: {}", error.message),
             }
-            crate::l2_lifecycle::maybe_run_background_lifecycle_tick(state).await;
             0
         }
         _ = wake.notified() => {
@@ -1171,7 +1173,7 @@ mod tests {
         humoco_proto::{
             crypto::DEFAULT_LOCK_POW_BASE_BITS,
             encode_quarter,
-            manifest::{AnchorAuthority, AnchorManifest, GenesisTicket, NominatedBy},
+            manifest::{AnchorManifest, GenesisTicket},
         },
         models::{
             l2_intent::IntentTerminalResolution, profile::PublicProfile, voucher::ValueDefinition,
@@ -1214,7 +1216,7 @@ mod tests {
         let anchor_nonce = [55u8; 32];
         let creator_mig_pub = service
             .with_wallet_and_identity(|_, id| {
-                l2_gateway::derive_anchor_mig_signing_key(id, &anchor_nonce)
+                l2_gateway::derive_anchor_root_signing_key(id, &anchor_nonce)
                     .map(|k| k.verifying_key().to_bytes())
             })
             .unwrap()
@@ -1222,24 +1224,18 @@ mod tests {
         let sk1 = SigningKey::from_bytes(&[81u8; 32]);
         let retain_q = encode_quarter(2035, 4).unwrap();
         let manifest = AnchorManifest {
-            revision: 1,
             threshold: 1,
             servers: vec![crate::sync_client::signed_server_entry_for_test(
                 "https://s1.example/sync.php",
                 "https://s1.example/d",
                 &sk1,
                 sk1.verifying_key().to_bytes(),
-                NominatedBy::Creator,
             )],
-            authority: AnchorAuthority {
-                creator_mig_pub,
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            creator_root_pub: creator_mig_pub,
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
-        let anchor_id = manifest.rev1_anchor_id().unwrap();
+        let anchor_id = manifest.anchor_id().unwrap();
         let mut t = GenesisTicket {
             anchor_id,
             retain_until_quarter: retain_q,
@@ -1511,14 +1507,13 @@ mod tests {
         let anchor_nonce = [93u8; 32];
         let creator_mig_pub = svc_alice
             .with_wallet_and_identity(|_, id| {
-                l2_gateway::derive_anchor_mig_signing_key(id, &anchor_nonce)
+                l2_gateway::derive_anchor_root_signing_key(id, &anchor_nonce)
                     .map(|k| k.verifying_key().to_bytes())
             })
             .unwrap()
             .unwrap();
         let retain_q = encode_quarter(2035, 4).unwrap();
         let manifest = AnchorManifest {
-            revision: 1,
             threshold: 2,
             servers: [(&sk1, p1), (&sk2, p2)]
                 .into_iter()
@@ -1528,19 +1523,14 @@ mod tests {
                         format!("http://127.0.0.1:{}/d", port),
                         sk,
                         sk.verifying_key().to_bytes(),
-                        NominatedBy::Creator,
                     )
                 })
                 .collect(),
-            authority: AnchorAuthority {
-                creator_mig_pub,
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            creator_root_pub: creator_mig_pub,
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
-        let anchor_id = manifest.rev1_anchor_id().unwrap();
+        let anchor_id = manifest.anchor_id().unwrap();
         let tickets: Vec<GenesisTicket> = [&sk1, &sk2]
             .into_iter()
             .map(|sk| {
@@ -1752,7 +1742,6 @@ mod tests {
                     child_lock: comp.child_lock,
                     entry_hash: comp.entry_hash().unwrap(),
                     retain_until_quarter: retain_q,
-                    manifest_revision: 1,
                     write_seq: 1,
                     bucket_head: [7u8; 32],
                     recipient_nonce: req.recipient_nonce,
@@ -1886,7 +1875,6 @@ mod tests {
                 format!("http://127.0.0.1:{port}/d"),
                 &sk,
                 lp,
-                NominatedBy::Creator,
             )];
             service
                 .flush_wallet_and_seal_for_test(Some(password))
@@ -1991,7 +1979,6 @@ mod tests {
                     child_lock: [0x10; 32],
                     entry_hash: [0x20; 32],
                     retain_until_quarter: intent.manifest.retain_until_quarter,
-                    manifest_revision: 1,
                     write_seq: u64::from(i) + 1,
                     bucket_head: [0x30; 32],
                     recipient_nonce: [0x40; 32],
@@ -2030,7 +2017,6 @@ mod tests {
             child_lock: new_child,
             entry_hash: [0x42; 32],
             retain_until_quarter: manifest.retain_until_quarter,
-            manifest_revision: 1,
             write_seq: 999,
             bucket_head: [0x33; 32],
             recipient_nonce: [0x11; 32],
@@ -2107,24 +2093,18 @@ mod tests {
         let lp = anchor_sk.verifying_key().to_bytes();
         let retain_q = encode_quarter(2035, 4).unwrap();
         let manifest = AnchorManifest {
-            revision: 1,
             threshold: 1,
             servers: vec![crate::sync_client::signed_server_entry_for_test(
                 "https://catchup-preserve.example/sync.php",
                 "https://catchup-preserve.example/d",
                 &anchor_sk,
                 lp,
-                NominatedBy::Creator,
             )],
-            authority: AnchorAuthority {
-                creator_mig_pub: [0x11; 32],
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            creator_root_pub: [0x11; 32],
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
-        let anchor_id = manifest.rev1_anchor_id().unwrap();
+        let anchor_id = manifest.anchor_id().unwrap();
         {
             let mut s = state.service.lock().unwrap();
             s.update_l2_anchor_manifest(manifest.clone(), Some(pw))
@@ -2141,7 +2121,6 @@ mod tests {
             child_lock: [0xCD; 32],
             entry_hash: [0xEF; 32],
             retain_until_quarter: retain_q,
-            manifest_revision: 1,
             write_seq: 42,
             bucket_head: [0x22; 32],
             recipient_nonce: [0x33; 32],
@@ -2235,30 +2214,24 @@ mod tests {
             .lock_service()
             .unwrap()
             .with_wallet_and_identity(|_, id| {
-                l2_gateway::derive_anchor_mig_signing_key(id, &anchor_nonce)
+                l2_gateway::derive_anchor_root_signing_key(id, &anchor_nonce)
                     .map(|k| k.verifying_key().to_bytes())
             })
             .unwrap()
             .unwrap();
         let manifest = AnchorManifest {
-            revision: 1,
             threshold: 1,
             servers: vec![crate::sync_client::signed_server_entry_for_test(
                 format!("http://127.0.0.1:{port}/sync.php"),
                 format!("http://127.0.0.1:{port}/d"),
                 &sk1,
                 sk1_pub,
-                NominatedBy::Creator,
             )],
-            authority: AnchorAuthority {
-                creator_mig_pub,
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            creator_root_pub: creator_mig_pub,
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
-        let aid = manifest.rev1_anchor_id().unwrap();
+        let aid = manifest.anchor_id().unwrap();
         let mut ticket = GenesisTicket {
             anchor_id: aid,
             retain_until_quarter: retain_q,
@@ -2375,7 +2348,6 @@ mod tests {
                         child_lock: entry.child_lock,
                         entry_hash: entry.entry_hash().unwrap(),
                         retain_until_quarter: retain_q,
-                        manifest_revision: 1,
                         write_seq: seq,
                         bucket_head: [0x55; 32],
                         recipient_nonce: req.recipient_nonce,
@@ -2473,7 +2445,6 @@ mod tests {
                         child_lock: ce.child_lock,
                         entry_hash: ce.entry_hash().unwrap(),
                         retain_until_quarter: retain_q,
-                        manifest_revision: 1,
                         write_seq: 0,
                         bucket_head: [0x22; 32],
                         recipient_nonce: req.recipient_nonce,
@@ -2554,7 +2525,7 @@ mod tests {
         let retain_q = encode_quarter(2035, 4).unwrap();
         let creator_mig_pub = svc
             .with_wallet_and_identity(|_, id| {
-                l2_gateway::derive_anchor_mig_signing_key(id, &[57u8; 32])
+                l2_gateway::derive_anchor_root_signing_key(id, &[57u8; 32])
                     .map(|k| k.verifying_key().to_bytes())
             })
             .unwrap()
@@ -2576,7 +2547,6 @@ mod tests {
             .collect();
 
         let manifest = AnchorManifest {
-            revision: 1,
             threshold: 3,
             servers: [
                 (&sk1, &urls[0]),
@@ -2592,19 +2562,14 @@ mod tests {
                     u.clone(),
                     sk,
                     sk.verifying_key().to_bytes(),
-                    NominatedBy::Creator,
                 )
             })
             .collect(),
-            authority: AnchorAuthority {
-                creator_mig_pub,
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            creator_root_pub: creator_mig_pub,
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
-        let aid = manifest.rev1_anchor_id().unwrap();
+        let aid = manifest.anchor_id().unwrap();
         let tickets: Vec<GenesisTicket> = [&sk1, &sk2, &sk3, &sk4, &sk5]
             .into_iter()
             .map(|sk| {
@@ -2701,7 +2666,6 @@ mod tests {
                     child_lock: last1.child_lock,
                     entry_hash: last1.entry_hash().unwrap(),
                     retain_until_quarter: retain_q,
-                    manifest_revision: 1,
                     write_seq: 1,
                     bucket_head: [0x11; 32],
                     recipient_nonce: nonce_q,
@@ -2866,7 +2830,6 @@ mod tests {
                 child_lock,
                 entry_hash,
                 retain_until_quarter: f.retain_q,
-                manifest_revision: 1,
                 write_seq,
                 bucket_head: [0x12; 32],
                 recipient_nonce: nonce,
@@ -3002,7 +2965,6 @@ mod tests {
                                 child_lock: e.child_lock,
                                 entry_hash: e.entry_hash().unwrap(),
                                 retain_until_quarter: retain_q,
-                                manifest_revision: 1,
                                 write_seq: (i + 1) as u64,
                                 bucket_head: [0x11; 32],
                                 recipient_nonce: req.recipient_nonce,
@@ -3059,11 +3021,10 @@ mod tests {
         );
         let creator_mig = svc
             .with_wallet_and_identity(|_, id| {
-                l2_gateway::derive_anchor_mig_signing_key(id, &[75u8; 32])
+                l2_gateway::derive_anchor_root_signing_key(id, &[75u8; 32])
             })
             .unwrap()
             .unwrap();
-        let cosigner_mig = SigningKey::from_bytes(&[74u8; 32]);
         let retain_q = encode_quarter(2035, 4).unwrap();
         let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3076,7 +3037,6 @@ mod tests {
             l2.local_addr().unwrap().port()
         );
         let manifest = human_money_core::humoco_proto::AnchorManifest {
-            revision: 1,
             threshold: 2,
             servers: vec![
                 crate::sync_client::signed_server_entry_for_test(
@@ -3084,25 +3044,19 @@ mod tests {
                     u1,
                     &sk1,
                     sk1.verifying_key().to_bytes(),
-                    NominatedBy::Creator,
                 ),
                 crate::sync_client::signed_server_entry_for_test(
                     u2.clone(),
                     u2.clone(),
                     &sk2,
                     sk2.verifying_key().to_bytes(),
-                    NominatedBy::Cosigner(0),
                 ),
             ],
-            authority: human_money_core::humoco_proto::AnchorAuthority {
-                creator_mig_pub: creator_mig.verifying_key().to_bytes(),
-                cosigner_mig_pubs: vec![cosigner_mig.verifying_key().to_bytes()],
-            },
-            migration_chain: vec![],
+            creator_root_pub: creator_mig.verifying_key().to_bytes(),
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
-        let aid = manifest.rev1_anchor_id().unwrap();
+        let aid = manifest.anchor_id().unwrap();
         let mut t1 = GenesisTicket {
             anchor_id: aid,
             retain_until_quarter: retain_q,
@@ -3273,97 +3227,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn h2_verify_and_filter_drops_stale_revision_receipts_preserving_active_ones() {
-        let sk1 = SigningKey::from_bytes(&[81u8; 32]);
-        let retain_q = encode_quarter(2035, 4).unwrap();
-        let lp1 = sk1.verifying_key().to_bytes();
-        let srv1 = crate::sync_client::signed_server_entry_for_test(
-            "http://127.0.0.1:9001/sync.php",
-            "http://127.0.0.1:9001/d",
-            &sk1,
-            lp1,
-            NominatedBy::Creator,
-        );
-        let manifest_rev2 = AnchorManifest {
-            revision: 2,
-            threshold: 1,
-            servers: vec![srv1],
-            authority: AnchorAuthority {
-                creator_mig_pub: [7u8; 32],
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
-            issued_at_ms: 1_760_050_000_000,
-            retain_until_quarter: retain_q,
-        };
-        let aid = [9u8; 32];
-        let slot = [11u8; 32];
-        let entry = human_money_core::models::layer2_api::LockEntry {
-            slot,
-            parent_slot: [0u8; 32],
-            output_branch: 0,
-            depth: 0,
-            child_lock: [12u8; 32],
-            sender_pubkey: [13u8; 32],
-            receiver_pubkey_hash: [14u8; 32],
-            change_pubkey_hash: None,
-            causal_sig: [15u8; 64],
-            root_mig_sig: Some([16u8; 64]),
-            encrypted_payload: [0u8; 361],
-            pow_nonce: 0,
-        };
-        let entry_hash = entry.entry_hash().unwrap();
-        let intent = L2SendIntent {
-            local_instance_id: "h2-intent".into(),
-            anchor_id: aid,
-            entries: vec![entry.clone()],
-            manifest: manifest_rev2,
-            genesis_tickets: vec![],
-            transaction_bytes: vec![],
-            created_at_ms: 0,
-            root_valid_until_ms: 100_000,
-            collected_receipts: vec![],
-            mismatched_first_write_receipts: vec![],
-            excluded_equivocating_pubs: vec![],
-            conflict_seen_receipts: vec![],
-            created_change_local_id: None,
-            terminal_resolution: None,
-        };
-        let nonce = [22u8; 32];
-        let mut stale = human_money_core::models::layer2_api::LockReceipt {
-            kind: LockReceiptKind::FirstWrite,
-            lock_pub: lp1,
-            bucket: human_money_core::humoco_proto::derive_bucket(&aid, &lp1),
-            slot,
-            child_lock: entry.child_lock,
-            entry_hash,
-            retain_until_quarter: retain_q,
-            manifest_revision: 1,
-            write_seq: 1,
-            bucket_head: [1u8; 32],
-            recipient_nonce: nonce,
-            sig: [0u8; 64],
-        };
-        stale.sig = sk1.sign(&stale.digest()).to_bytes();
-        let mut active = stale.clone();
-        active.manifest_revision = 2;
-        active.sig = sk1.sign(&active.digest()).to_bytes();
-
-        let (filtered, competing) = verify_and_filter_intent_dispatch(
-            &aid,
-            &intent,
-            &nonce,
-            None,
-            &[],
-            &[stale, active.clone()],
-            &humoco_wot::ServerOffenderList::default(),
-        )
-        .expect("dispatch verification must succeed");
-        assert!(competing.is_empty());
-        assert_eq!(filtered, vec![active]);
-    }
-
     #[tokio::test]
     async fn wave3_f9_reconcile_due_intents_does_not_skip_when_clock_clamp_blocks_expiry() {
         let dir = temp_guard();
@@ -3487,7 +3350,6 @@ mod tests {
                             slot: [u8; 32],
                             child_lock: [u8; 32],
                             entry_hash: [u8; 32],
-                            manifest_revision: u64,
                             write_seq: u64| {
             let lp = sk.verifying_key().to_bytes();
             let mut r = human_money_core::humoco_proto::types::LockReceipt {
@@ -3498,7 +3360,6 @@ mod tests {
                 child_lock,
                 entry_hash,
                 retain_until_quarter: f.retain_q,
-                manifest_revision,
                 write_seq,
                 bucket_head: [0x12; 32],
                 recipient_nonce: nonce,
@@ -3515,7 +3376,6 @@ mod tests {
             target_entry.child_lock,
             target_entry.entry_hash().unwrap(),
             1,
-            1,
         );
         // Active signed FirstWrite from honest committee server S4 for a competing entry_hash without LockEntry
         let mismatched_fw = make_receipt(
@@ -3524,7 +3384,6 @@ mod tests {
             target_entry.slot,
             [0xAB; 32],
             [0xCD; 32],
-            1,
             2,
         );
         // Active signed ConflictSeen without competing LockEntry must also be forwarded (#1)
@@ -3534,19 +3393,19 @@ mod tests {
             target_entry.slot,
             [0xAB; 32],
             [0xCD; 32],
-            1,
             0,
         );
-        // Stale-revision ConflictSeen must still be rejected
-        let stale_conflict = make_receipt(
+        // Wrong-retention ConflictSeen must still be rejected
+        let mut bad_retention_conflict = make_receipt(
             LockReceiptKind::ConflictSeen,
             &f.sk2,
             target_entry.slot,
             [0xAB; 32],
             [0xCD; 32],
             0,
-            0,
         );
+        bad_retention_conflict.retain_until_quarter = f.retain_q.saturating_sub(1);
+        bad_retention_conflict.sig = f.sk2.sign(&bad_retention_conflict.digest()).to_bytes();
         let voucher_opt = f
             .state
             .lock_service()
@@ -3568,7 +3427,7 @@ mod tests {
                 matching_fw.clone(),
                 mismatched_fw.clone(),
                 active_conflict.clone(),
-                stale_conflict,
+                bad_retention_conflict,
             ],
             &offenders,
         )

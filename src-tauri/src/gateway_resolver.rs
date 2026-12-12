@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use human_money_core::humoco_proto::{
     causal::LockEntry,
-    manifest::{AnchorManifest, ServerEntry},
+    manifest::ServerEntry,
     types::{LockPubKey, LockReceipt, LockReceiptKind},
     EquivocationProof,
 };
@@ -35,8 +35,6 @@ pub struct CommitteeDispatchResult {
     pub rejected_errors: Vec<(LockPubKey, u16, String)>,
     pub transport_errors: Vec<(LockPubKey, String)>,
     pub pending_retries: Vec<(ServerEntry, SyncLockBatchRequest)>,
-    pub epoch_frozen_manifests: Vec<AnchorManifest>,
-    pub had_epoch_frozen: bool,
     pub had_retention_expired: bool,
     pub revoked_notices: Vec<(LockPubKey, sync_client::SyncRevocationNotice)>,
     pub equivocation_proofs: Vec<EquivocationProof>,
@@ -230,16 +228,13 @@ pub async fn dispatch_lock_committee_batches(
                 }
 
                 let final_slot = expected_entries.last().map(|(s, _, _)| *s);
-                let expected_manifest_meta = req
-                    .manifest
-                    .as_ref()
-                    .map(|m| (m.retain_until_quarter, m.revision));
+                let expected_retain_q = req.manifest.as_ref().map(|m| m.retain_until_quarter);
                 let max_receipts = req.entries.len().saturating_mul(2).clamp(2, 64);
                 let mut seen_server_receipts: HashSet<([u8; 32], [u8; 32], [u8; 32])> =
                     HashSet::new();
                 let mut covered_requested_slots: HashSet<[u8; 32]> = HashSet::new();
-                let mut healed_ancestor_conflicts: Vec<([u8; 32], u16, u64)> = Vec::new();
-                let mut final_slot_first_write_meta: Option<(u16, u64)> = None;
+                let mut healed_ancestor_conflicts: Vec<([u8; 32], u16)> = Vec::new();
+                let mut final_slot_first_write_rq: Option<u16> = None;
                 let mut valid_first_writes_for_equiv: Vec<LockReceipt> = Vec::new();
                 for receipt in body.receipts.into_iter().take(max_receipts) {
                     if matches!(receipt.kind, LockReceiptKind::ConflictSeen) {
@@ -251,17 +246,11 @@ pub async fn dispatch_lock_committee_batches(
                             && receipt.recipient_nonce == req.recipient_nonce
                             && requested_slots.contains(&receipt.slot)
                             && Some(receipt.slot) != final_slot
-                            && expected_manifest_meta.is_none_or(|(rq, rev)| {
-                                receipt.retain_until_quarter == rq
-                                    && receipt.manifest_revision == rev
-                            })
+                            && expected_retain_q.is_none_or(|rq| receipt.retain_until_quarter == rq)
                             && receipt.verify_signature()
                         {
-                            healed_ancestor_conflicts.push((
-                                receipt.slot,
-                                receipt.retain_until_quarter,
-                                receipt.manifest_revision,
-                            ));
+                            healed_ancestor_conflicts
+                                .push((receipt.slot, receipt.retain_until_quarter));
                         }
                         continue;
                     }
@@ -289,20 +278,16 @@ pub async fn dispatch_lock_committee_batches(
                     {
                         covered_requested_slots.insert(receipt.slot);
                         if Some(receipt.slot) == final_slot
-                            && expected_manifest_meta.is_none_or(|(rq, rev)| {
-                                receipt.retain_until_quarter == rq
-                                    && receipt.manifest_revision == rev
-                            })
+                            && expected_retain_q.is_none_or(|rq| receipt.retain_until_quarter == rq)
                         {
-                            final_slot_first_write_meta =
-                                Some((receipt.retain_until_quarter, receipt.manifest_revision));
+                            final_slot_first_write_rq = Some(receipt.retain_until_quarter);
                         }
                         out.receipts.push(receipt);
                     }
                 }
-                if let Some((final_rq, final_rev)) = final_slot_first_write_meta {
-                    for (slot, rq, rev) in healed_ancestor_conflicts {
-                        if rq == final_rq && rev == final_rev {
+                if let Some(final_rq) = final_slot_first_write_rq {
+                    for (slot, rq) in healed_ancestor_conflicts {
+                        if rq == final_rq {
                             covered_requested_slots.insert(slot);
                         }
                     }
@@ -348,19 +333,6 @@ pub async fn dispatch_lock_committee_batches(
                 if !had_server_receipt {
                     out.pending_retries.push((server, req));
                 }
-            }
-            Ok(Ok(SyncLockBatchOutcome::EpochFrozen {
-                status_code,
-                error,
-                latest_manifest,
-            })) => {
-                out.http_statuses.push((server.lock_pub, Some(status_code)));
-                out.had_epoch_frozen = true;
-                if let Some(m) = latest_manifest {
-                    out.epoch_frozen_manifests.push(*m);
-                }
-                out.rejected_errors
-                    .push((server.lock_pub, status_code, error));
             }
             Ok(Ok(SyncLockBatchOutcome::Revoked {
                 status_code,
@@ -409,14 +381,6 @@ pub fn is_missing_parent_422(status: u16, error: &str) -> bool {
             || error.contains("parent_not_found"))
 }
 
-fn entry_slot_from_wire_hex(wire_hex: &str) -> Option<[u8; 32]> {
-    let wire = human_money_core::humoco_proto::decode_hex_fixed::<
-        { human_money_core::humoco_proto::causal::LOCK_ENTRY_WIRE_LEN },
-    >(wire_hex)
-    .ok()?;
-    LockEntry::from_wire_bytes(&wire).ok().map(|e| e.slot)
-}
-
 fn batch_starts_after_root(req: &SyncLockBatchRequest) -> bool {
     let Some(first_hex) = req.entries.first() else {
         return false;
@@ -436,11 +400,8 @@ fn merge_dispatch_results(dst: &mut CommitteeDispatchResult, src: CommitteeDispa
     dst.http_statuses.extend(src.http_statuses);
     dst.transport_errors.extend(src.transport_errors);
     dst.pending_retries.extend(src.pending_retries);
-    dst.epoch_frozen_manifests
-        .extend(src.epoch_frozen_manifests);
     dst.revoked_notices.extend(src.revoked_notices);
     dst.equivocation_proofs.extend(src.equivocation_proofs);
-    dst.had_epoch_frozen |= src.had_epoch_frozen;
     dst.had_retention_expired |= src.had_retention_expired;
 }
 
@@ -480,9 +441,6 @@ fn update_active_locks_after_wave(
         }) {
             active_locks.remove(&r.lock_pub);
         }
-    }
-    if step_res.had_epoch_frozen {
-        active_locks.clear();
     }
 }
 
@@ -560,7 +518,7 @@ pub async fn retry_422_missing_parent_from_hop0(
     if !needs_hop0 {
         return;
     }
-    let Some((hop0_entries, hop0_qcs)) = hop0_builder() else {
+    let Some((hop0_entries, _hop0_qcs)) = hop0_builder() else {
         return;
     };
     if hop0_entries.is_empty() {
@@ -589,15 +547,10 @@ pub async fn retry_422_missing_parent_from_hop0(
         if active_locks.is_empty() {
             break;
         }
-        let wave_slots: HashSet<[u8; 32]> = chunk
-            .iter()
-            .filter_map(|hex| entry_slot_from_wire_hex(hex))
-            .collect();
         let wave_reqs: Vec<(ServerEntry, SyncLockBatchRequest)> = base_targets
             .iter()
             .filter(|(s, _)| active_locks.contains(&s.lock_pub))
             .map(|(srv, orig_req)| {
-                let active_rev = orig_req.manifest.as_ref().map(|m| m.revision);
                 let mut req = orig_req.clone();
                 if wave_idx > 0 {
                     req.manifest = None;
@@ -605,20 +558,6 @@ pub async fn retry_422_missing_parent_from_hop0(
                     req.known_head_receipt = None;
                 }
                 req.entries = chunk.to_vec();
-                req.quorum_certificates.retain(|qc| {
-                    (wave_slots.is_empty() || wave_slots.contains(&qc.slot))
-                        && active_rev.is_none_or(|rev| qc.manifest_revision().ok() == Some(rev))
-                });
-                for qc in &hop0_qcs {
-                    if (wave_slots.is_empty() || wave_slots.contains(&qc.slot))
-                        && active_rev.is_none_or(|rev| qc.manifest_revision().ok() == Some(rev))
-                        && !req.quorum_certificates.iter().any(|existing| {
-                            existing.slot == qc.slot && existing.child_lock == qc.child_lock
-                        })
-                    {
-                        req.quorum_certificates.push(qc.clone());
-                    }
-                }
                 (srv.clone(), req)
             })
             .collect();
@@ -791,7 +730,6 @@ pub fn summarize_intent_dispatch(
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use human_money_core::humoco_proto::manifest::NominatedBy;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Vec<u8> {
@@ -978,7 +916,6 @@ mod tests {
             child_lock: [4u8; 32],
             entry_hash: [5u8; 32],
             retain_until_quarter: 8159,
-            manifest_revision: 1,
             write_seq: 1,
             bucket_head: [6u8; 32],
             recipient_nonce: [7u8; 32],
@@ -995,7 +932,6 @@ mod tests {
             "https://sync.example/d",
             &adm_sk,
             [9u8; 32],
-            NominatedBy::Creator,
         );
         let req = SyncLockBatchRequest {
             anchor_id: [1u8; 32],
@@ -1005,7 +941,6 @@ mod tests {
             manifest: None,
             genesis_ticket: None,
             known_head_receipt: None,
-            quorum_certificates: Vec::new(),
         };
         let mut with_retry = ok_200.clone();
         with_retry.pending_retries.push((srv, req));
@@ -1075,7 +1010,6 @@ mod tests {
             child_lock,
             entry_hash,
             retain_until_quarter: 8159,
-            manifest_revision: 1,
             write_seq: 1,
             bucket_head: [9u8; 32],
             recipient_nonce: nonce,
@@ -1115,14 +1049,12 @@ mod tests {
             format!("http://127.0.0.1:{}/d", addr.port()),
             &adm1_sk,
             lock_pub,
-            NominatedBy::Creator,
         );
         let srv2 = crate::sync_client::signed_server_entry_for_test(
             format!("http://127.0.0.1:{}/sync.php", dead_port),
             format!("http://127.0.0.1:{}/d", dead_port),
             &adm2_sk,
             [10u8; 32],
-            NominatedBy::Creator,
         );
 
         let req1 = SyncLockBatchRequest {
@@ -1133,7 +1065,6 @@ mod tests {
             manifest: None,
             genesis_ticket: None,
             known_head_receipt: None,
-            quorum_certificates: Vec::new(),
         };
         let req2 = req1.clone();
 
@@ -1192,7 +1123,6 @@ mod tests {
                 child_lock,
                 entry_hash,
                 retain_until_quarter: 8159,
-                manifest_revision: 1,
                 write_seq: 1,
                 bucket_head: [9u8; 32],
                 recipient_nonce,
@@ -1242,7 +1172,6 @@ mod tests {
                 format!("http://127.0.0.1:{}/d", addr.port()),
                 &adm_sk,
                 lock_pub,
-                NominatedBy::Creator,
             );
             let req = SyncLockBatchRequest {
                 anchor_id,
@@ -1252,7 +1181,6 @@ mod tests {
                 manifest: None,
                 genesis_ticket: None,
                 known_head_receipt: None,
-                quorum_certificates: Vec::new(),
             };
 
             let client = sync_client::create_sync_http_client();
@@ -1354,7 +1282,6 @@ mod tests {
             child_lock: [0xEE; 32],
             entry_hash: [0xDD; 32],
             retain_until_quarter: 8159,
-            manifest_revision: 1,
             write_seq: 1,
             bucket_head: [9u8; 32],
             recipient_nonce: nonce,
@@ -1369,7 +1296,6 @@ mod tests {
             child_lock,
             entry_hash: req_entry_hash,
             retain_until_quarter: 8159,
-            manifest_revision: 1,
             write_seq: 1,
             bucket_head: [9u8; 32],
             recipient_nonce: nonce,
@@ -1384,7 +1310,6 @@ mod tests {
             child_lock,
             entry_hash: req_entry_hash,
             retain_until_quarter: 8159,
-            manifest_revision: 1,
             write_seq: 1,
             bucket_head: [9u8; 32],
             recipient_nonce: [0xAA; 32],
@@ -1399,7 +1324,6 @@ mod tests {
             child_lock,
             entry_hash: req_entry_hash,
             retain_until_quarter: 8159,
-            manifest_revision: 1,
             write_seq: 1,
             bucket_head: [9u8; 32],
             recipient_nonce: nonce,
@@ -1435,7 +1359,6 @@ mod tests {
             format!("http://127.0.0.1:{}/d", addr.port()),
             &adm_sk,
             lock_pub,
-            NominatedBy::Creator,
         );
         let req = SyncLockBatchRequest {
             anchor_id,
@@ -1445,7 +1368,6 @@ mod tests {
             manifest: None,
             genesis_ticket: None,
             known_head_receipt: None,
-            quorum_certificates: Vec::new(),
         };
 
         let client = sync_client::create_sync_http_client();
@@ -1496,7 +1418,6 @@ mod tests {
             format!("http://127.0.0.1:{}/d", addr.port()),
             &adm_sk,
             lock_sk.verifying_key().to_bytes(),
-            NominatedBy::Creator,
         );
         let req = SyncLockBatchRequest {
             anchor_id: [0xABu8; 32],
@@ -1506,7 +1427,6 @@ mod tests {
             manifest: None,
             genesis_ticket: None,
             known_head_receipt: None,
-            quorum_certificates: Vec::new(),
         };
 
         let client = sync_client::create_sync_http_client();
@@ -1544,7 +1464,6 @@ mod tests {
             format!("http://127.0.0.1:{}/d", addr.port()),
             &adm_sk,
             lock_pub,
-            NominatedBy::Creator,
         );
         let anchor_id = [0xABu8; 32];
         let bucket = human_money_core::humoco_proto::derive_bucket(&anchor_id, &lock_pub);
@@ -1587,7 +1506,6 @@ mod tests {
                             child_lock: entry.child_lock,
                             entry_hash: entry.entry_hash().unwrap(),
                             retain_until_quarter: retain_q,
-                            manifest_revision: 1,
                             write_seq: (wave_idx as u64) * 64 + (i as u64) + 1,
                             bucket_head: [0x33u8; 32],
                             recipient_nonce: req.recipient_nonce,
@@ -1646,7 +1564,6 @@ mod tests {
             manifest: None,
             genesis_ticket: None,
             known_head_receipt: None,
-            quorum_certificates: Vec::new(),
         };
         let hop0_all: Vec<String> = (0u8..66).map(|i| mk_entry(u32::from(i), i)).collect();
 
@@ -1727,7 +1644,6 @@ mod tests {
                     child_lock: entry.child_lock,
                     entry_hash: entry.entry_hash().unwrap(),
                     retain_until_quarter: retain_q,
-                    manifest_revision: 1,
                     write_seq: 1,
                     bucket_head: [0x33u8; 32],
                     recipient_nonce: nonce,
@@ -1757,14 +1673,12 @@ mod tests {
             format!("http://127.0.0.1:{}/d", addr.port()),
             &adm_sk,
             lp1,
-            NominatedBy::Creator,
         );
         let srv2 = crate::sync_client::signed_server_entry_for_test(
             "http://127.0.0.1:9/sync.php",
             "http://127.0.0.1:9/d",
             &adm_sk,
             lp2,
-            NominatedBy::Creator,
         );
         let mk_req = |slot_fill: u8| {
             let e = LockEntry {
@@ -1793,7 +1707,6 @@ mod tests {
                 manifest: None,
                 genesis_ticket: None,
                 known_head_receipt: None,
-                quorum_certificates: Vec::new(),
             }
         };
 
@@ -1860,7 +1773,6 @@ mod tests {
                 child_lock,
                 entry_hash: competing.entry_hash().unwrap(),
                 retain_until_quarter: retain_q,
-                manifest_revision: 1,
                 write_seq: 1,
                 bucket_head: [0x44u8; 32],
                 recipient_nonce: [0x55u8; 32],
@@ -1875,7 +1787,6 @@ mod tests {
             "http://127.0.0.1:9/d",
             &sk_pending,
             lp_pending,
-            NominatedBy::Creator,
         );
         let dummy_req = SyncLockBatchRequest {
             anchor_id: [0x77u8; 32],
@@ -1885,7 +1796,6 @@ mod tests {
             manifest: None,
             genesis_ticket: None,
             known_head_receipt: None,
-            quorum_certificates: vec![],
         };
 
         // FirstWrite receipt appears BEFORE ConflictSeen for the same slot, plus 410 retention_expired.
@@ -1897,7 +1807,6 @@ mod tests {
             competing_entries: vec![competing],
             pending_retries: vec![(pending_srv, dummy_req)],
             had_retention_expired: true,
-            had_epoch_frozen: false,
             ..Default::default()
         };
 
@@ -1916,22 +1825,11 @@ mod tests {
             !active_locks.contains(&lp_pending),
             "server with incomplete pending_retries must be evicted from subsequent waves"
         );
-
-        let frozen_res = CommitteeDispatchResult {
-            had_epoch_frozen: true,
-            ..Default::default()
-        };
-        update_active_locks_after_wave(&mut active_locks, &frozen_res);
-        assert!(
-            active_locks.is_empty(),
-            "had_epoch_frozen must clear remaining active_locks"
-        );
     }
 
     fn build_test_manifest_and_srv(
         port: u16,
         seed: u8,
-        revision: u64,
         retain_q: u16,
     ) -> (
         ServerEntry,
@@ -1940,32 +1838,25 @@ mod tests {
         [u8; 32],
         [u8; 32],
     ) {
-        use human_money_core::humoco_proto::manifest::{AnchorAuthority, AnchorManifest};
+        use human_money_core::humoco_proto::manifest::AnchorManifest;
         let adm_sk = SigningKey::from_bytes(&[seed; 32]);
         let lock_sk = SigningKey::from_bytes(&[seed + 1; 32]);
-        let creator_mig_sk = SigningKey::from_bytes(&[seed + 2; 32]);
+        let creator_root_sk = SigningKey::from_bytes(&[seed + 2; 32]);
         let lock_pub = lock_sk.verifying_key().to_bytes();
         let srv = crate::sync_client::signed_server_entry_for_test(
             format!("http://127.0.0.1:{port}/sync.php"),
             format!("http://127.0.0.1:{port}/d"),
             &adm_sk,
             lock_pub,
-            NominatedBy::Creator,
         );
-        let mut manifest = AnchorManifest {
-            revision: 1,
+        let manifest = AnchorManifest {
             threshold: 1,
             servers: vec![srv.clone()],
-            authority: AnchorAuthority {
-                creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            creator_root_pub: creator_root_sk.verifying_key().to_bytes(),
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
-        let anchor_id = manifest.rev1_anchor_id().unwrap();
-        manifest.revision = revision;
+        let anchor_id = manifest.anchor_id().unwrap();
         let bucket = human_money_core::humoco_proto::derive_bucket(&anchor_id, &lock_pub);
         (srv, lock_sk, manifest, anchor_id, bucket)
     }
@@ -2003,7 +1894,6 @@ mod tests {
         child_lock: [u8; 32],
         entry_hash: [u8; 32],
         retain_until_quarter: u16,
-        manifest_revision: u64,
         write_seq: u64,
         recipient_nonce: [u8; 32],
     ) -> LockReceipt {
@@ -2016,7 +1906,6 @@ mod tests {
             child_lock,
             entry_hash,
             retain_until_quarter,
-            manifest_revision,
             write_seq,
             bucket_head: [0x11u8; 32],
             recipient_nonce,
@@ -2024,6 +1913,14 @@ mod tests {
         };
         r.sig = lock_sk.sign(&r.digest()).to_bytes();
         r
+    }
+
+    fn test_entry_slot_from_wire_hex(wire_hex: &str) -> Option<[u8; 32]> {
+        let wire = human_money_core::humoco_proto::decode_hex_fixed::<
+            { human_money_core::humoco_proto::causal::LOCK_ENTRY_WIRE_LEN },
+        >(wire_hex)
+        .ok()?;
+        LockEntry::from_wire_bytes(&wire).ok().map(|e| e.slot)
     }
 
     fn format_ok_receipts_http(
@@ -2053,7 +1950,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let retain_q = human_money_core::humoco_proto::encode_quarter(2035, 4).unwrap();
         let (srv, lock_sk, manifest, anchor_id, bucket) =
-            build_test_manifest_and_srv(addr.port(), 61, 1, retain_q);
+            build_test_manifest_and_srv(addr.port(), 61, retain_q);
         let nonce = [0x44u8; 32];
         let (e0, e1, e2) = (
             make_test_lock_entry(1, 0),
@@ -2077,7 +1974,7 @@ mod tests {
                 wave_ref.lock().unwrap().push(
                     req.entries
                         .iter()
-                        .filter_map(|h| entry_slot_from_wire_hex(h))
+                        .filter_map(|h| test_entry_slot_from_wire_hex(h))
                         .collect(),
                 );
                 let receipts = if wave_idx == 0 {
@@ -2091,7 +1988,6 @@ mod tests {
                             [0xEF; 32],
                             retain_q,
                             1,
-                            1,
                             nonce,
                         ),
                         sign_test_receipt(
@@ -2102,7 +1998,6 @@ mod tests {
                             e1_c.child_lock,
                             e1_c.entry_hash().unwrap(),
                             retain_q,
-                            1,
                             2,
                             nonce,
                         ),
@@ -2116,7 +2011,6 @@ mod tests {
                         e2_c.child_lock,
                         e2_c.entry_hash().unwrap(),
                         retain_q,
-                        1,
                         3,
                         nonce,
                     )]
@@ -2136,7 +2030,6 @@ mod tests {
             manifest: Some(manifest.clone()),
             genesis_ticket: None,
             known_head_receipt: None,
-            quorum_certificates: Vec::new(),
         };
         let empty_cache = std::collections::BTreeMap::new();
         let res = dispatch_lock_committee_wave_chunks(
@@ -2186,7 +2079,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let retain_q = human_money_core::humoco_proto::encode_quarter(2035, 4).unwrap();
         let (srv, lock_sk, manifest, anchor_id, bucket) =
-            build_test_manifest_and_srv(addr.port(), 63, 2, retain_q);
+            build_test_manifest_and_srv(addr.port(), 63, retain_q);
         let nonce = [0x45u8; 32];
         let (e0, e1) = (make_test_lock_entry(10, 0), make_test_lock_entry(11, 1));
         let receipts = receipts_fn(&lock_sk, bucket, retain_q, nonce, &e0, &e1);
@@ -2205,7 +2098,6 @@ mod tests {
             manifest: with_manifest.then_some(manifest),
             genesis_ticket: None,
             known_head_receipt: None,
-            quorum_certificates: Vec::new(),
         };
         let empty_cache = std::collections::BTreeMap::new();
         let res = dispatch_lock_committee_batches(
@@ -2233,7 +2125,6 @@ mod tests {
                 [0xAA; 32],
                 [0xBB; 32],
                 rq,
-                2,
                 1,
                 n,
             )]
@@ -2245,7 +2136,7 @@ mod tests {
             .iter()
             .all(|r| !matches!(r.kind, LockReceiptKind::ConflictSeen)));
 
-        // (b) Wave > 0 (`manifest: None`): ancestor ConflictSeen with mismatched revision/retention vs final FirstWrite
+        // (b) Wave > 0 (`manifest: None`): ancestor ConflictSeen with mismatched retention vs final FirstWrite
         let res_b = run_unexcused_conflict_case(false, |sk, b, rq, n, e0, e1| {
             vec![
                 sign_test_receipt(
@@ -2257,7 +2148,6 @@ mod tests {
                     [0xBB; 32],
                     other_q,
                     1,
-                    1,
                     n,
                 ),
                 sign_test_receipt(
@@ -2268,7 +2158,6 @@ mod tests {
                     e1.child_lock,
                     e1.entry_hash().unwrap(),
                     rq,
-                    2,
                     2,
                     n,
                 ),
@@ -2292,7 +2181,6 @@ mod tests {
                     e0.child_lock,
                     e0.entry_hash().unwrap(),
                     rq,
-                    2,
                     1,
                     n,
                 ),
@@ -2304,7 +2192,6 @@ mod tests {
                     [0xAA; 32],
                     [0xBB; 32],
                     rq,
-                    2,
                     2,
                     n,
                 ),
@@ -2319,18 +2206,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_retry_422_missing_parent_from_hop0_filters_stale_revision_qcs() {
-        use human_money_core::humoco_proto::types::QuorumCertificate;
+    async fn test_retry_422_missing_parent_from_hop0_resends_full_chain_from_hop0() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let retain_q = human_money_core::humoco_proto::encode_quarter(2035, 4).unwrap();
         let (srv, lock_sk, manifest, anchor_id, bucket) =
-            build_test_manifest_and_srv(addr.port(), 65, 2, retain_q);
+            build_test_manifest_and_srv(addr.port(), 65, retain_q);
         let nonce = [0x46u8; 32];
         let (e0, e1) = (make_test_lock_entry(1, 0), make_test_lock_entry(2, 1));
         let lock_pub = lock_sk.verifying_key().to_bytes();
 
-        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Vec<u64>>::new()));
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Vec<[u8; 32]>>::new()));
         let captured_ref = std::sync::Arc::clone(&captured);
         let (e0_c, e1_c, srv_sk) = (e0.clone(), e1.clone(), lock_sk.clone());
         let server = tokio::spawn(async move {
@@ -2339,9 +2225,9 @@ mod tests {
             let sep = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
             let req: SyncLockBatchRequest = serde_json::from_slice(&raw[sep + 4..]).unwrap();
             captured_ref.lock().unwrap().push(
-                req.quorum_certificates
+                req.entries
                     .iter()
-                    .filter_map(|q| q.manifest_revision().ok())
+                    .filter_map(|h| test_entry_slot_from_wire_hex(h))
                     .collect(),
             );
             let receipts = vec![
@@ -2353,7 +2239,6 @@ mod tests {
                     e0_c.child_lock,
                     e0_c.entry_hash().unwrap(),
                     retain_q,
-                    2,
                     1,
                     nonce,
                 ),
@@ -2366,7 +2251,6 @@ mod tests {
                     e1_c.entry_hash().unwrap(),
                     retain_q,
                     2,
-                    2,
                     nonce,
                 ),
             ];
@@ -2376,22 +2260,6 @@ mod tests {
                 .unwrap();
         });
 
-        let mk_qc = |rev: u64| QuorumCertificate {
-            slot: e0.slot,
-            child_lock: e0.child_lock,
-            receipts: vec![sign_test_receipt(
-                &lock_sk,
-                LockReceiptKind::FirstWrite,
-                bucket,
-                e0.slot,
-                e0.child_lock,
-                e0.entry_hash().unwrap(),
-                retain_q,
-                rev,
-                1,
-                nonce,
-            )],
-        };
         let delta_req = SyncLockBatchRequest {
             anchor_id,
             bucket,
@@ -2400,7 +2268,6 @@ mod tests {
             manifest: Some(manifest),
             genesis_ticket: None,
             known_head_receipt: None,
-            quorum_certificates: Vec::new(),
         };
         let mut dispatch = CommitteeDispatchResult {
             rejected_errors: vec![(
@@ -2420,12 +2287,13 @@ mod tests {
             || {
                 Some((
                     vec![e0.to_wire_hex().unwrap(), e1.to_wire_hex().unwrap()],
-                    vec![mk_qc(1), mk_qc(2)],
+                    Vec::new(),
                 ))
             },
         )
         .await;
         server.await.unwrap();
-        assert_eq!(captured.lock().unwrap()[0], vec![2]);
+        assert_eq!(captured.lock().unwrap()[0], vec![e0.slot, e1.slot]);
+        assert_eq!(dispatch.receipts.len(), 2);
     }
 }

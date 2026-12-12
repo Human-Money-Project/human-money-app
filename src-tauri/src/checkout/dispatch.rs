@@ -103,24 +103,7 @@ pub(super) fn build_checkout_hop0_catchup(
     for e in entries {
         entries_hex.push(hex::encode(e.to_wire_bytes().ok()?));
     }
-    let active_qcs: Vec<human_money_core::humoco_proto::types::QuorumCertificate> = sidecars
-        .quorum_certificates
-        .into_iter()
-        .filter(|qc| {
-            let Ok(rev) = qc.manifest_revision() else {
-                return false;
-            };
-            if rev == manifest.revision {
-                true
-            } else if rev >= 1 && rev < manifest.revision {
-                manifest
-                    .committee_for_revision(rev)
-                    .is_ok_and(|c| c.threshold >= 2)
-            } else {
-                false
-            }
-        })
-        .collect();
+    let active_qcs = sidecars.quorum_certificates;
     Some((entries_hex, active_qcs))
 }
 
@@ -410,43 +393,52 @@ pub(crate) struct DispatchUpgradeResult {
     pub relocated_lock_pubs: HashSet<LockPubKey>,
 }
 
-/// Records `410 revoked` notices and resolves any verified newer `AnchorManifest` from
-/// `409 epoch_frozen` responses or manifest discovery (H7/H10 shared path for checkout, PoST & intents).
+/// Follows verified `410` domain relocation notices and refreshes locators from known sources
+/// when servers are unreachable, persisting any verified newer `HUMOCO-LOCK-DELEGATE-V1`
+/// delegation into `l2_probe_cache` AND returning the updated `AnchorManifest` for immediate
+/// persistence into `wallet.profile.l2_anchor_manifests`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn resolve_manifest_upgrade_after_dispatch(
     state: &AppState,
     session: &crate::session::SessionToken,
     client: &reqwest::Client,
     anchor_id: &[u8; 32],
-    creator_id: Option<&str>,
-    guarantor_dids: &[String],
+    _creator_id: Option<&str>,
+    _guarantor_dids: &[String],
     lifecycle: &InternalLifecycleState,
     current_manifest: &AnchorManifest,
     dispatch: &crate::gateway_resolver::CommitteeDispatchResult,
     password: Option<&str>,
 ) -> Result<DispatchUpgradeResult, FrontendError> {
-    let now_secs = sync_client::current_unix_timestamp();
     let mut relocated = false;
     let mut relocated_lock_pubs: HashSet<LockPubKey> = HashSet::new();
+    let mut merged_candidate = current_manifest.clone();
     if !dispatch.revoked_notices.is_empty() {
         let mut scratch_cache = lifecycle.l2_probe_cache.clone();
         let mut probe_cache_deltas = Vec::new();
         for (lock_pub, notice) in &dispatch.revoked_notices {
             if notice.replacement.is_some() {
-                if let Some(expected_srv) = current_manifest
+                if let Some(expected_srv) = merged_candidate
                     .servers
                     .iter()
                     .find(|s| s.lock_pub == *lock_pub)
+                    .cloned()
                 {
                     if let Some(probe) = crate::l2_lifecycle::try_follow_relocation_notice(
                         client,
                         &mut scratch_cache,
-                        expected_srv,
+                        &expected_srv,
                         notice,
                     )
                     .await
                     {
                         relocated_lock_pubs.insert(*lock_pub);
+                        if let Some(newer) = crate::l2_lifecycle::apply_probe_to_manifest_locator(
+                            &merged_candidate,
+                            &probe,
+                        ) {
+                            merged_candidate = newer;
+                        }
                         probe_cache_deltas.push(probe);
                     }
                 }
@@ -465,61 +457,25 @@ pub(crate) async fn resolve_manifest_upgrade_after_dispatch(
                 changed
             });
         }
-        let _ = state.with_session(session, |service| {
-            let _ = crate::l2_lifecycle::record_revoked_servers(
-                service,
-                anchor_id,
-                &dispatch.revoked_notices,
-                &current_manifest.servers,
-                &relocated_lock_pubs,
-                now_secs,
-                password,
-            );
-            Ok(())
-        });
-    }
-
-    let mut merged_candidate = current_manifest.clone();
-    for m in &dispatch.epoch_frozen_manifests {
-        if m.revision >= merged_candidate.revision && m.verify_anchor_id(anchor_id).is_ok() {
-            if let Ok(Some(merged)) =
-                AnchorManifest::merge_verified_pair(anchor_id, Some(&merged_candidate), Some(m))
-            {
-                merged_candidate = merged;
-            }
-        }
     }
 
     let all_unreachable = dispatch.receipts.is_empty()
         && dispatch.competing_entries.is_empty()
         && !dispatch.had_retention_expired
         && (!dispatch.transport_errors.is_empty() || !dispatch.rejected_errors.is_empty());
-    if merged_candidate == *current_manifest
-        && (all_unreachable
-            || dispatch.had_epoch_frozen
-            || !dispatch.epoch_frozen_manifests.is_empty())
-    {
-        if let Ok(Some(discovered)) = crate::l2_lifecycle::discover_anchor_manifest(
-            state,
-            session,
-            client,
-            anchor_id,
-            creator_id,
-            guarantor_dids,
-            password,
-        )
-        .await
+    if merged_candidate == *current_manifest && all_unreachable {
+        if let Ok(Some(refreshed)) =
+            crate::l2_lifecycle::refresh_manifest_locators_from_known_sources(
+                state, session, client, anchor_id, password,
+            )
+            .await
         {
-            if discovered.revision >= merged_candidate.revision
-                && discovered.verify_anchor_id(anchor_id).is_ok()
-            {
-                if let Ok(Some(merged)) = AnchorManifest::merge_verified_pair(
-                    anchor_id,
-                    Some(&merged_candidate),
-                    Some(&discovered),
-                ) {
-                    merged_candidate = merged;
-                }
+            if let Ok(Some(merged)) = AnchorManifest::merge_verified_locators(
+                anchor_id,
+                Some(&merged_candidate),
+                Some(&refreshed),
+            ) {
+                merged_candidate = merged;
             }
         }
     }

@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import {
     Shield,
-    AlertTriangle,
     Info,
     Terminal as Json,
     CheckCircle2,
@@ -275,17 +274,6 @@ export function VoucherActionsPanel({
                                             : Object.keys(details.status)[0]
                                     }
                                 />
-                                {(details.reducedGuarantorProtection ||
-                                    l2Status?.reducedGuarantorProtection) && (
-                                    <span
-                                        data-testid="reduced-guarantor-protection-badge"
-                                        title={t('voucher.reducedGuarantorProtectionHint')}
-                                        className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-100 text-amber-900 border border-amber-300"
-                                    >
-                                        <AlertTriangle size={12} />
-                                        {t('voucher.reducedGuarantorProtectionBadge')}
-                                    </span>
-                                )}
                                 {l2Status && (
                                     <Advanced>
                                         <span

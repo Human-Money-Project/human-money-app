@@ -397,7 +397,7 @@ mod tests {
         humoco_proto::{
             crypto::DEFAULT_LOCK_POW_BASE_BITS,
             encode_quarter,
-            manifest::{AnchorAuthority, AnchorManifest, GenesisTicket, NominatedBy, ServerEntry},
+            manifest::{AnchorManifest, GenesisTicket, ServerEntry},
         },
         models::{
             conflict::{ConflictRole, ProofOfDoubleSpend, ProofStoreEntry},
@@ -421,7 +421,6 @@ mod tests {
             format!("http://{addr}/d"),
             sk,
             sk.verifying_key().to_bytes(),
-            NominatedBy::Creator,
         )
     }
 
@@ -434,24 +433,19 @@ mod tests {
     ) -> (AnchorManifest, [u8; 32], String, SigningKey) {
         let mig_sk = service
             .with_wallet_and_identity(|_, id| {
-                l2_gateway::derive_anchor_mig_signing_key(id, anchor_nonce)
+                l2_gateway::derive_anchor_root_signing_key(id, anchor_nonce)
             })
             .unwrap()
             .unwrap();
         let retain_q = encode_quarter(2035, 4).unwrap();
         let manifest = AnchorManifest {
-            revision: 1,
             threshold: 1,
             servers: vec![make_creator_server_entry(addr, sk)],
-            authority: AnchorAuthority {
-                creator_mig_pub: mig_sk.verifying_key().to_bytes(),
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            creator_root_pub: mig_sk.verifying_key().to_bytes(),
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
-        let anchor_id = manifest.rev1_anchor_id().unwrap();
+        let anchor_id = manifest.anchor_id().unwrap();
         let mut ticket = GenesisTicket {
             anchor_id,
             retain_until_quarter: retain_q,
@@ -498,67 +492,6 @@ mod tests {
             .local_instance_id
             .clone();
         (manifest, anchor_id, local_id, mig_sk)
-    }
-
-    fn build_migrated_rev2_manifest(
-        manifest_rev1: &AnchorManifest,
-        anchor_id: [u8; 32],
-        sk1: &SigningKey,
-        sk2: &SigningKey,
-        creator_mig_sk: &SigningKey,
-        addr2: std::net::SocketAddr,
-    ) -> AnchorManifest {
-        let retain_q = manifest_rev1.retain_until_quarter;
-        let prop = human_money_core::services::l2_rotation::build_creator_rotation_proposal(
-            anchor_id,
-            manifest_rev1,
-            1,
-            vec![make_creator_server_entry(addr2, sk2)],
-            1_760_000_050,
-            creator_mig_sk,
-        )
-        .unwrap();
-        let state_hash = human_money_core::humoco_proto::compute_import_union_state_hash(
-            &anchor_id,
-            2,
-            None,
-            &std::collections::BTreeMap::new(),
-        )
-        .unwrap();
-        let prop_hash = prop.core_digest().unwrap();
-        let mut ack2 = human_money_core::humoco_proto::ImportAck {
-            anchor_id,
-            proposal_hash: prop_hash,
-            to_rev: 2,
-            imported_state_hash: state_hash,
-            retain_until_quarter: retain_q,
-            lock_pub: sk2.verifying_key().to_bytes(),
-            acked_at: 1_760_000_050,
-            sig: [0u8; 64],
-        };
-        ack2.sig = sk2.sign(&ack2.digest()).to_bytes();
-        let commit_d = human_money_core::humoco_proto::MigrationCert::commit_digest(
-            &anchor_id,
-            &prop_hash,
-            2,
-            &state_hash,
-        );
-        let commit_sig = human_money_core::humoco_proto::CommitteeSignature {
-            lock_pub: sk1.verifying_key().to_bytes(),
-            committed_at: 1_760_000_050,
-            sig: sk1.sign(&commit_d).to_bytes(),
-        };
-        let (manifest_rev2, _) =
-            human_money_core::services::l2_rotation::assemble_migrated_manifest(
-                manifest_rev1,
-                &anchor_id,
-                prop,
-                state_hash,
-                vec![ack2],
-                vec![commit_sig],
-            )
-            .unwrap();
-        manifest_rev2
     }
 
     fn spawn_single_http_response(
@@ -651,47 +584,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn s06_f4_f9_dispatch_intent_upgrades_on_409_and_demotes_rejected_receipts_to_pending() {
-        let dir_guard = TempDirGuard(crate::test_support::temp_test_dir("s06_f4_f9_dispatch"));
-        let pw = "pw-s06-f4";
+    async fn s06_f9_dispatch_intent_demotes_rejected_200_receipts_to_pending() {
+        let dir_guard = TempDirGuard(crate::test_support::temp_test_dir("s06_f9_dispatch"));
+        let pw = "pw-s06-f9";
         let (mut service, _) =
             test_utils::setup_service_with_profile(&dir_guard.0, &ACTORS.alice, "Alice", pw);
         service.unlock_session(pw, 600).unwrap();
 
         let sk1 = SigningKey::from_bytes(&[91u8; 32]);
-        let sk2 = SigningKey::from_bytes(&[92u8; 32]);
         let listener1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr1 = listener1.local_addr().unwrap();
-        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr2 = listener2.local_addr().unwrap();
 
-        let (manifest_rev1, anchor_id, local_id, creator_mig_sk) =
+        let (manifest, anchor_id, local_id, _creator_root_sk) =
             register_anchored_voucher(&mut service, addr1, &sk1, &[55u8; 32], pw);
-        let anchor_hex = hex::encode(anchor_id);
-        let retain_q = manifest_rev1.retain_until_quarter;
-        let manifest_rev2 = build_migrated_rev2_manifest(
-            &manifest_rev1,
-            anchor_id,
-            &sk1,
-            &sk2,
-            &creator_mig_sk,
-            addr2,
-        );
+        let retain_q = manifest.retain_until_quarter;
 
-        let s1_hits = Arc::new(AtomicUsize::new(0));
-        let s1_body = serde_json::json!({
-            "error": "epoch_frozen",
-            "latest_manifest": manifest_rev2,
-        })
-        .to_string();
-        let s1_task =
-            spawn_single_http_response(listener1, Arc::clone(&s1_hits), "409 Conflict", s1_body);
-
-        let sk2_pub = sk2.verifying_key().to_bytes();
+        let sk1_pub = sk1.verifying_key().to_bytes();
         let bad_receipt = human_money_core::humoco_proto::types::LockReceipt {
             kind: human_money_core::humoco_proto::types::LockReceiptKind::FirstWrite,
-            lock_pub: sk2_pub,
-            bucket: human_money_core::humoco_proto::derive_bucket(&anchor_id, &sk2_pub),
+            lock_pub: sk1_pub,
+            bucket: human_money_core::humoco_proto::derive_bucket(&anchor_id, &sk1_pub),
             slot: [1u8; 32],
             child_lock: [2u8; 32],
             entry_hash: [3u8; 32],
@@ -699,16 +611,15 @@ mod tests {
             write_seq: 0,
             bucket_head: [0u8; 32],
             retain_until_quarter: retain_q,
-            manifest_revision: 1,
             sig: [0u8; 64],
         };
-        let s2_hits = Arc::new(AtomicUsize::new(0));
-        let s2_body = serde_json::json!({
+        let s1_hits = Arc::new(AtomicUsize::new(0));
+        let s1_body = serde_json::json!({
             "results": [{ "status": "ok", "receipt": bad_receipt }]
         })
         .to_string();
-        let s2_task =
-            spawn_single_http_response(listener2, Arc::clone(&s2_hits), "200 OK", s2_body);
+        let s1_task =
+            spawn_single_http_response(listener1, Arc::clone(&s1_hits), "200 OK", s1_body);
 
         service
             .prepare_l2_send_intent(&local_id, DEFAULT_LOCK_POW_BASE_BITS, Some(pw))
@@ -731,25 +642,8 @@ mod tests {
         .unwrap();
 
         s1_task.abort();
-        s2_task.abort();
 
         assert_eq!(s1_hits.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            s2_hits.load(Ordering::SeqCst),
-            1,
-            "S06-F4: 409 epoch_frozen must upgrade manifest to rev=2 and retry against Server 2"
-        );
-        let stored_rev = state
-            .lock_service()
-            .unwrap()
-            .with_wallet(|w| {
-                w.profile
-                    .l2_anchor_manifests
-                    .get(&anchor_hex)
-                    .map(|m| m.revision)
-            })
-            .unwrap();
-        assert_eq!(stored_rev, Some(2));
         assert_eq!(
             obs[0].status, "pending",
             "S06-F9: rejected/unrecorded 200 OK receipts must NOT report confirmed (got {:?})",
@@ -769,20 +663,14 @@ mod tests {
                 format!("https://s{n}.example/d"),
                 sk,
                 sk.verifying_key().to_bytes(),
-                NominatedBy::Creator,
             )
         };
         AnchorManifest {
-            revision: 1,
             threshold,
             servers: vec![mk(1, s1_sk), mk(2, s2_sk), mk(3, s3_sk)],
-            authority: AnchorAuthority {
-                creator_mig_pub: SigningKey::from_bytes(&[41u8; 32])
-                    .verifying_key()
-                    .to_bytes(),
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            creator_root_pub: SigningKey::from_bytes(&[41u8; 32])
+                .verifying_key()
+                .to_bytes(),
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: encode_quarter(2035, 4).unwrap(),
         }
@@ -926,7 +814,7 @@ mod tests {
         let s2_sk = SigningKey::from_bytes(&[32u8; 32]);
         let s3_sk = SigningKey::from_bytes(&[33u8; 32]);
         let manifest_t2 = make_three_server_manifest(&s1_sk, &s2_sk, &s3_sk, 2);
-        let anchor_id = manifest_t2.rev1_anchor_id().unwrap();
+        let anchor_id = manifest_t2.anchor_id().unwrap();
         s.update_l2_anchor_manifest(manifest_t2, Some(pw)).unwrap();
 
         let missing_err = run_value_outflow_preflight(
@@ -1016,15 +904,15 @@ mod tests {
         let anchor_nonce = [9u8; 32];
         let creator_mig_sk = alice
             .with_wallet_and_identity(|_, id| {
-                human_money_core::services::l2_gateway::derive_anchor_mig_signing_key(
+                human_money_core::services::l2_gateway::derive_anchor_root_signing_key(
                     id,
                     &anchor_nonce,
                 )
             })
             .unwrap()
             .unwrap();
-        manifest.authority.creator_mig_pub = creator_mig_sk.verifying_key().to_bytes();
-        let aid = manifest.rev1_anchor_id().unwrap();
+        manifest.creator_root_pub = creator_mig_sk.verifying_key().to_bytes();
+        let aid = manifest.anchor_id().unwrap();
         let tickets: Vec<human_money_core::humoco_proto::GenesisTicket> = [&s1_sk, &s2_sk, &s3_sk]
             .iter()
             .map(|sk| {
@@ -1177,7 +1065,6 @@ mod tests {
                 child_lock: e0.child_lock,
                 entry_hash: e0_hash,
                 retain_until_quarter: retain_q,
-                manifest_revision: manifest.revision,
                 write_seq: 1,
                 bucket_head: [7u8; 32],
                 recipient_nonce: [8u8; 32],

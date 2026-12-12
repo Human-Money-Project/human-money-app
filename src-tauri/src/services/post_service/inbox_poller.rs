@@ -2048,7 +2048,6 @@ mod tests {
                     ad_count: 0,
                     allow_inquiries: false,
                     drops,
-                    cosigner_veto_pub: None,
                     _sd: vec![],
                 },
                 disclosures: std::collections::BTreeMap::new(),
@@ -2112,7 +2111,6 @@ mod tests {
                     has_peer_list: false,
                     peer_list_updated_at: None,
                     syncs: vec![contact_dir.clone()],
-                    cosigner_veto_pub: None,
                 },
             );
             crate::state::save_store(&mut s, crate::state::STORE_ADDRESS_BOOK, &ab, Some(pw))

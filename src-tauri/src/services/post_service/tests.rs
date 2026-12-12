@@ -88,7 +88,6 @@ fn save_test_contact(
         has_peer_list: false,
         peer_list_updated_at: None,
         syncs,
-        cosigner_veto_pub: None,
     };
     state.save_contact(&mut s, contact, Some(password)).unwrap();
 }
@@ -436,16 +435,12 @@ fn build_test_anchor_manifest_and_probe_cache() -> (
     std::collections::BTreeMap<String, crate::sync_client::FrontendLockServerProbeResult>,
 ) {
     use ed25519_dalek::{Signer, SigningKey};
-    use human_money_core::humoco_proto::{
-        encode_quarter, AnchorAuthority, AnchorManifest, NominatedBy,
-    };
+    use human_money_core::humoco_proto::{encode_quarter, AnchorManifest};
 
     let s1_sk = SigningKey::from_bytes(&[61u8; 32]);
     let s2_sk = SigningKey::from_bytes(&[62u8; 32]);
-    let creator_mig_sk = SigningKey::from_bytes(&[63u8; 32]);
-    let guar_mig_sk = SigningKey::from_bytes(&[64u8; 32]);
+    let creator_root_sk = SigningKey::from_bytes(&[63u8; 32]);
     let manifest = AnchorManifest {
-        revision: 1,
         threshold: 2,
         servers: vec![
             crate::sync_client::signed_server_entry_for_test(
@@ -453,25 +448,19 @@ fn build_test_anchor_manifest_and_probe_cache() -> (
                 "https://post-lock-1.example/d",
                 &s1_sk,
                 s1_sk.verifying_key().to_bytes(),
-                NominatedBy::Creator,
             ),
             crate::sync_client::signed_server_entry_for_test(
                 "https://post-lock-2.example/sync.php",
                 "https://post-lock-2.example/d",
                 &s2_sk,
                 s2_sk.verifying_key().to_bytes(),
-                NominatedBy::Cosigner(0),
             ),
         ],
-        authority: AnchorAuthority {
-            creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
-            cosigner_mig_pubs: vec![guar_mig_sk.verifying_key().to_bytes()],
-        },
-        migration_chain: vec![],
+        creator_root_pub: creator_root_sk.verifying_key().to_bytes(),
         issued_at_ms: 1_760_000_000_000,
         retain_until_quarter: encode_quarter(2035, 4).unwrap(),
     };
-    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    let anchor_id = manifest.anchor_id().unwrap();
     let mut cache = std::collections::BTreeMap::new();
     for (srv, sk) in manifest.servers.iter().zip([&s1_sk, &s2_sk]) {
         let admin_hex = hex::encode(srv.admin_pub);
@@ -2543,7 +2532,9 @@ async fn test_post_anchored_signing_request_recovers_encrypted_manifest_and_dele
         .expect("PoST signing request must recover encrypted delegations");
     assert!(manifest_json.contains("post-lock-1.example"));
     assert!(delegations_json.contains("post-lock-2.example"));
-    assert_eq!(opened.manifest_revision, Some(1));
+    let parsed_manifest: human_money_core::humoco_proto::AnchorManifest =
+        serde_json::from_str(manifest_json).expect("manifest JSON must parse");
+    assert_eq!(parsed_manifest.servers.len(), 2);
 }
 
 #[tokio::test]
@@ -3250,7 +3241,6 @@ async fn s10_f8_accept_wot_handshake_preserves_existing_contact_metadata() {
                     has_peer_list: false,
                     peer_list_updated_at: None,
                     syncs: vec![existing_sync.clone()],
-                    cosigner_veto_pub: None,
                 },
                 Some(password),
             )
@@ -4069,7 +4059,6 @@ fn wave4_counterparty_resolver_cache_and_dynamic_inbox_enrichment() {
             ad_count: 0,
             allow_inquiries: true,
             drops: vec![],
-            cosigner_veto_pub: None,
         },
         vec![(
             humoco_market::CardItem::Name {

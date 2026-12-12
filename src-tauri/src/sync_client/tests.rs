@@ -1375,12 +1375,6 @@ async fn test_s08_f2_path_traversal_query_and_read_url_guards() {
         );
     }
 
-    // get_lock_freeze_status rejects non-64-hex anchor_id
-    assert_validation_err(
-        get_lock_freeze_status(&client, write_url, "abc&x=1").await,
-        "get_lock_freeze_status anchor_id",
-    );
-
     // push_members rejects invalid channel query injection
     assert_validation_err(
         push_members(&client, write_url, &admin_sk, "card&evil=1", &[]).await,
@@ -1395,23 +1389,6 @@ async fn test_s08_f2_path_traversal_query_and_read_url_guards() {
     assert_validation_err(
         delete_media_blob(&client, write_url, &signed, Some("not-hex")).await,
         "delete_media_blob blob_id",
-    );
-
-    // anchor_manifest_candidate_urls strips query strings on write URLs and rejects invalid anchor hex
-    let cands =
-        anchor_manifest_candidate_urls("https://sync.example.org/sub/sync.php?drop=1", &valid_id)
-            .unwrap();
-    assert_eq!(
-        cands,
-        vec![format!(
-            "https://sync.example.org/sub/anchors/{}.bin",
-            valid_id
-        )]
-    );
-    assert_local_validation_contains(
-        anchor_manifest_candidate_urls(write_url, "not-64-hex"),
-        "Invalid anchor_hex",
-        "anchor_manifest_candidate_urls invalid anchor hex",
     );
 }
 
@@ -1944,7 +1921,6 @@ async fn test_s08_f10_post_lock_batch_status_outcomes() {
         conflict: None,
     })
     .unwrap();
-    let batch_409_frozen_json = r#"{"error":"epoch_frozen"}"#.to_string();
     let batch_409_other_json = r#"{"error":"double_spend_conflict"}"#.to_string();
     let batch_410_json = serde_json::json!({ "revocation": valid_rev }).to_string();
 
@@ -1954,7 +1930,6 @@ async fn test_s08_f10_post_lock_batch_status_outcomes() {
         use tokio::io::AsyncWriteExt;
         let responses = [
             (200, "", batch_200_json),
-            (409, "", batch_409_frozen_json),
             (409, "", batch_409_other_json),
             (410, "", batch_410_json),
             (429, "Retry-After: 23\r\n", String::new()),
@@ -1989,7 +1964,6 @@ async fn test_s08_f10_post_lock_batch_status_outcomes() {
         manifest: None,
         genesis_ticket: None,
         known_head_receipt: None,
-        quorum_certificates: Vec::new(),
     };
 
     assert!(matches!(
@@ -1998,15 +1972,6 @@ async fn test_s08_f10_post_lock_batch_status_outcomes() {
             .unwrap(),
         SyncLockBatchOutcome::Response {
             status_code: 200,
-            ..
-        }
-    ));
-    assert!(matches!(
-        post_lock_batch(&client, &write_url, &batch_req)
-            .await
-            .unwrap(),
-        SyncLockBatchOutcome::EpochFrozen {
-            status_code: 409,
             ..
         }
     ));
@@ -2632,24 +2597,6 @@ fn test_validate_static_lock_rel_path_and_anchor_candidates() {
             bad,
         );
     }
-
-    let aid = "ab".repeat(32);
-    assert_eq!(
-        anchor_manifest_candidate_urls("https://sync.example.org/d/locks/", &aid).unwrap(),
-        vec![
-            format!("https://sync.example.org/d/anchors/{}.bin", aid),
-            format!("https://sync.example.org/anchors/{}.bin", aid),
-        ]
-    );
-    assert_eq!(
-        anchor_manifest_candidate_urls("https://sync.example.org/", &aid).unwrap(),
-        vec![format!("https://sync.example.org/anchors/{}.bin", aid)]
-    );
-    assert_local_validation_contains(
-        anchor_manifest_candidate_urls("https://sync.example.org/d?q=1", &aid),
-        "must not contain a query string",
-        "non-sync.php read URL with query",
-    );
 }
 
 #[tokio::test]
@@ -2836,7 +2783,6 @@ async fn test_post_lock_batch_maps_non_json_200_and_409_to_retryable_invalid_pay
         manifest: None,
         genesis_ticket: None,
         known_head_receipt: None,
-        quorum_certificates: Vec::new(),
     };
 
     for label in ["HTTP 200 HTML", "HTTP 409 HTML"] {

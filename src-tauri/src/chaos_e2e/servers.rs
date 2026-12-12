@@ -263,13 +263,7 @@ impl LiveSyncServer {
             let config_path = match flavor {
                 ServerFlavor::Php => {
                     let php_src = repo_root_dir().join("humoco-sync").join("php");
-                    for fname in [
-                        "sync.php",
-                        "lock_handler.php",
-                        "lock_rotation.php",
-                        "index.html",
-                        "robots.txt",
-                    ] {
+                    for fname in ["sync.php", "lock_handler.php", "index.html", "robots.txt"] {
                         fs::copy(php_src.join(fname), server_dir.join(fname))
                             .map_err(|e| format!("Failed to copy PHP file {fname}: {e}"))?;
                     }

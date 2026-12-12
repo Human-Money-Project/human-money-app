@@ -71,12 +71,8 @@ export interface GuarantorAnchorCheckDto {
 
 export interface AnchorLifecycleDto {
     anchorId: string;
-    revision: number;
-    reducedGuarantorProtection: boolean;
     unhealthyServers: string[];
     revokedServers: string[];
-    activeRotationPhase?: string | null;
-    effectiveAtSecs?: number | null;
     lastCheckedSecs: number;
     lastError?: string | null;
 }
@@ -86,18 +82,7 @@ export interface L2LifecycleStatusDto {
     trackedAnchorsCount: number;
     guarantorRolesCount: number;
     serverOffendersCount: number;
-    autoVetoesSent: number;
-    lastVetoReason?: string | null;
     anchors: AnchorLifecycleDto[];
-}
-
-export interface AnchorDiscoveryDto {
-    anchorId: string;
-    revision: number;
-    threshold: number;
-    serverCount: number;
-    reducedGuarantorProtection: boolean;
-    manifestJson: string;
 }
 
 export interface ClaimBundleDto {

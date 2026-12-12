@@ -11,7 +11,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use human_money_core::humoco_proto::{
     crypto::DEFAULT_LOCK_POW_BASE_BITS,
     decode_hex_fixed, encode_quarter,
-    manifest::{AnchorAuthority, AnchorManifest, GenesisTicket, NominatedBy},
+    manifest::{AnchorManifest, GenesisTicket},
 };
 use human_money_core::models::layer2_api::{LockEntry, VoucherReconciliationResult};
 use human_money_core::models::profile::PublicProfile;
@@ -191,43 +191,38 @@ fn make_rev1_manifest_and_tickets(
     threshold: u8,
     retain_q: u16,
     cosigner_mig_pubs: Vec<[u8; 32]>,
-    server_specs: &[(&SigningKey, String, String, NominatedBy)],
+    server_specs: &[(&SigningKey, String, String)],
 ) -> ([u8; 32], AnchorManifest, Vec<GenesisTicket>) {
     let creator_mig_pub = svc
         .with_wallet_and_identity(|_, id| {
-            l2_gateway::derive_anchor_mig_signing_key(id, anchor_nonce)
+            l2_gateway::derive_anchor_root_signing_key(id, anchor_nonce)
                 .map(|k| k.verifying_key().to_bytes())
         })
         .unwrap()
         .unwrap();
     let servers = server_specs
         .iter()
-        .map(|(sk, write_url, read_url, nominated_by)| {
+        .map(|(sk, write_url, read_url)| {
             crate::sync_client::signed_server_entry_for_test(
                 write_url.clone(),
                 read_url.clone(),
                 sk,
                 sk.verifying_key().to_bytes(),
-                *nominated_by,
             )
         })
         .collect();
+    let _ = cosigner_mig_pubs;
     let manifest = AnchorManifest {
-        revision: 1,
         threshold,
         servers,
-        authority: AnchorAuthority {
-            creator_mig_pub,
-            cosigner_mig_pubs,
-        },
-        migration_chain: vec![],
+        creator_root_pub: creator_mig_pub,
         issued_at_ms: 1_760_000_000_000,
         retain_until_quarter: retain_q,
     };
-    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    let anchor_id = manifest.anchor_id().unwrap();
     let tickets = server_specs
         .iter()
-        .map(|(sk, _, _, _)| {
+        .map(|(sk, _, _)| {
             let mut t = GenesisTicket {
                 anchor_id,
                 retain_until_quarter: retain_q,
@@ -452,22 +447,18 @@ fn test_frontend_voucher_l2_status_dto_serialization() {
         status: "spent".to_string(),
         archived: true,
         successor_t_id: Some("succ123".to_string()),
-        reduced_guarantor_protection: true,
-        manifest_revision: Some(2),
     };
     let json = serde_json::to_string(&dto).unwrap();
     assert!(json.contains("\"status\":\"spent\""));
     assert!(json.contains("\"archived\":true"));
     assert!(json.contains("\"successorTId\":\"succ123\""));
-    assert!(json.contains("\"reducedGuarantorProtection\":true"));
-    assert!(json.contains("\"manifestRevision\":2"));
+    assert!(!json.contains("manifestRevision"));
+    assert!(!json.contains("reducedGuarantorProtection"));
 
     let unspent_dto = FrontendVoucherL2StatusDto {
         status: "unspent".to_string(),
         archived: false,
         successor_t_id: None,
-        reduced_guarantor_protection: false,
-        manifest_revision: None,
     };
     let unspent_json = serde_json::to_string(&unspent_dto).unwrap();
     assert!(unspent_json.contains("\"status\":\"unspent\""));
@@ -494,19 +485,16 @@ fn k1_reconcile_requires_quorum_404_and_survives_corrupt_candidate_entry() {
             &sk1,
             "http://127.0.0.1:18081/sync.php".to_string(),
             "http://127.0.0.1:18081/d".to_string(),
-            NominatedBy::Cosigner(0),
         ),
         (
             &sk2,
             "http://127.0.0.1:18082/sync.php".to_string(),
             "http://127.0.0.1:18082/d".to_string(),
-            NominatedBy::Cosigner(0),
         ),
         (
             &sk3,
             "http://127.0.0.1:18083/sync.php".to_string(),
             "http://127.0.0.1:18083/d".to_string(),
-            NominatedBy::Cosigner(0),
         ),
     ];
     let (anchor_id, manifest, tickets) = make_rev1_manifest_and_tickets(
@@ -709,7 +697,7 @@ async fn test_auto_committee_retry_offline_cache_and_fallback_n0() {
     // 1. S1 fails ticket with 500 -> single retry succeeds cleanly with S2 (N = 1)
     let deletable_ms = 1_760_000_000_000u64;
     let aid_retry =
-        assemble_auto_committee_for_voucher(&state, &session, deletable_ms, false, Some(pw))
+        assemble_auto_committee_for_voucher(&state, &session, deletable_ms, None, false, Some(pw))
             .await
             .unwrap()
             .expect("retry with surviving server should register N=1 committee")
@@ -744,7 +732,7 @@ async fn test_auto_committee_retry_offline_cache_and_fallback_n0() {
             .unwrap();
     }
     let aid_offline_cached =
-        assemble_auto_committee_for_voucher(&state, &session, deletable_ms, false, Some(pw))
+        assemble_auto_committee_for_voucher(&state, &session, deletable_ms, None, false, Some(pw))
             .await
             .unwrap()
             .expect("offline fallback must reuse cached rev1 creator anchor")
@@ -754,7 +742,7 @@ async fn test_auto_committee_retry_offline_cache_and_fallback_n0() {
     // 3. Offline with no matching cache (future quarter 2045 beyond 2035) -> clean N = 0 (Ok(None))
     let far_future_ms = 2_380_000_000_000u64;
     let aid_none =
-        assemble_auto_committee_for_voucher(&state, &session, far_future_ms, false, Some(pw))
+        assemble_auto_committee_for_voucher(&state, &session, far_future_ms, None, false, Some(pw))
             .await
             .unwrap();
     assert!(aid_none.is_none());
@@ -778,7 +766,6 @@ async fn test_k1_unverified_404_never_populates_verified_locator() {
         read_url.clone(),
         &admin_sk,
         lock_sk.verifying_key().to_bytes(),
-        NominatedBy::Creator,
     );
 
     let mut cache = BTreeMap::new();
@@ -962,7 +949,6 @@ fn test_h9_lock_protection_overview_excludes_revoked_offender_server() {
             child_lock: child,
             entry_hash: eh,
             retain_until_quarter: 8159,
-            manifest_revision: 1,
             write_seq: 1,
             bucket_head: [3u8; 32],
             recipient_nonce: [4u8; 32],
@@ -1158,7 +1144,6 @@ fn test_s05_f14_has_offline_cached_anchor_requires_preview_deletable_coverage() 
         &sk1,
         "https://short.example/sync.php".to_string(),
         "https://short.example/d".to_string(),
-        NominatedBy::Creator,
     )];
     let nonce_short = [132u8; 32];
     let (_, short_manifest, short_tickets) =
@@ -1201,7 +1186,6 @@ fn test_s05_f14_has_offline_cached_anchor_requires_preview_deletable_coverage() 
             &sk1,
             "https://long.example/sync.php".to_string(),
             "https://long.example/d".to_string(),
-            NominatedBy::Creator,
         )];
         let (_, long_manifest, long_tickets) = make_rev1_manifest_and_tickets(
             &s,
@@ -1326,30 +1310,24 @@ async fn test_s05_f5_check_voucher_l2_status_discovers_missing_manifest() {
     let retain_q = encode_quarter(2035, 4).unwrap();
     let creator_mig_pub = svc
         .with_wallet_and_identity(|_, id| {
-            l2_gateway::derive_anchor_mig_signing_key(id, &anchor_nonce)
+            l2_gateway::derive_anchor_root_signing_key(id, &anchor_nonce)
                 .map(|k| k.verifying_key().to_bytes())
         })
         .unwrap()
         .unwrap();
     let manifest = AnchorManifest {
-        revision: 1,
         threshold: 1,
         servers: vec![crate::sync_client::signed_server_entry_for_test(
             write_url.clone(),
             read_url.clone(),
             &admin_sk,
             lock_pub,
-            NominatedBy::Creator,
         )],
-        authority: AnchorAuthority {
-            creator_mig_pub,
-            cosigner_mig_pubs: vec![],
-        },
-        migration_chain: vec![],
+        creator_root_pub: creator_mig_pub,
         issued_at_ms: 1_760_000_000_000,
         retain_until_quarter: retain_q,
     };
-    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    let anchor_id = manifest.anchor_id().unwrap();
     let anchor_hex = hex::encode(anchor_id);
 
     let my_id = svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
@@ -1419,12 +1397,23 @@ async fn test_s05_f5_check_voucher_l2_status_discovers_missing_manifest() {
         state.save_security_policy(&mut s, sp, Some(pw)).unwrap();
     }
 
+    // Negative control: without local manifest, static L2 status reports no_servers.
+    let missing_dto = check_voucher_l2_status_impl(local_id.clone(), Some(pw.to_string()), &state)
+        .await
+        .expect("check_voucher_l2_status_impl must handle missing manifest gracefully");
+    assert_eq!(missing_dto.status, "no_servers");
+
+    // Register local manifest -> static 404 probe confirms voucher is unspent.
+    {
+        let mut s = state.lock_service().unwrap();
+        s.update_l2_anchor_manifest(manifest, Some(pw)).unwrap();
+    }
     let dto = check_voucher_l2_status_impl(local_id, Some(pw.to_string()), &state)
         .await
-        .expect("S05-F5: check_voucher_l2_status_impl must discover missing manifest instead of failing");
+        .expect("check_voucher_l2_status_impl must verify unspent status against static server");
     assert_eq!(dto.status, "unspent");
-    assert_eq!(dto.manifest_revision, Some(1));
-    assert!(!dto.reduced_guarantor_protection);
+    assert!(!dto.archived);
+    assert!(dto.successor_t_id.is_none());
 
     srv.shutdown().await;
 }
@@ -1494,7 +1483,7 @@ fn test_online_reuse_first_boundary_capacity_and_507_exclusion() {
     let creator_mig_pub = svc
         .with_authorized_identity(human_money_core::AccessMode::Full, Some(pw), |_, id| {
             Ok::<_, crate::models::FrontendError>(
-                human_money_core::services::l2_gateway::derive_anchor_mig_signing_key(
+                human_money_core::services::l2_gateway::derive_anchor_root_signing_key(
                     id,
                     &creator_nonce,
                 )
@@ -1506,7 +1495,6 @@ fn test_online_reuse_first_boundary_capacity_and_507_exclusion() {
         .unwrap()
         .unwrap();
     let manifest = AnchorManifest {
-        revision: 1,
         threshold: 2,
         servers: vec![
             crate::sync_client::signed_server_entry_for_test(
@@ -1514,25 +1502,19 @@ fn test_online_reuse_first_boundary_capacity_and_507_exclusion() {
                 read1.clone(),
                 &admin_sk1,
                 lock_sk1.verifying_key().to_bytes(),
-                NominatedBy::Creator,
             ),
             crate::sync_client::signed_server_entry_for_test(
                 write2.clone(),
                 read2.clone(),
                 &admin_sk2,
                 lock_sk2.verifying_key().to_bytes(),
-                NominatedBy::Creator,
             ),
         ],
-        authority: AnchorAuthority {
-            creator_mig_pub,
-            cosigner_mig_pubs: vec![],
-        },
-        migration_chain: vec![],
+        creator_root_pub: creator_mig_pub,
         issued_at_ms: 1_760_000_000_000,
         retain_until_quarter: retain_q,
     };
-    let aid = manifest.rev1_anchor_id().unwrap();
+    let aid = manifest.anchor_id().unwrap();
     let aid_hex = hex::encode(aid);
 
     let signed_ticket = |lck_sk: &SigningKey| {
@@ -1607,6 +1589,7 @@ fn test_online_reuse_first_boundary_capacity_and_507_exclusion() {
         &offenders,
         deletable_ms,
         2,
+        None,
         Some(pw),
     );
     assert_eq!(reused.as_ref().map(|(id, _)| *id), Some(aid));
@@ -1620,6 +1603,7 @@ fn test_online_reuse_first_boundary_capacity_and_507_exclusion() {
             &offenders,
             deletable_ms,
             3,
+            None,
             Some(pw)
         )
         .is_none(),
@@ -1639,6 +1623,7 @@ fn test_online_reuse_first_boundary_capacity_and_507_exclusion() {
             &offenders,
             deletable_ms,
             2,
+            None,
             Some(pw)
         )
         .is_none(),
@@ -1657,6 +1642,7 @@ fn test_online_reuse_first_boundary_capacity_and_507_exclusion() {
             &offenders,
             deletable_ms,
             2,
+            None,
             Some(pw)
         )
         .is_none(),
@@ -1669,9 +1655,6 @@ struct F7RestoredFixture {
     split_lid: String,
     hop_entry: LockEntry,
     hop_eh: [u8; 32],
-    anchor_id: [u8; 32],
-    rev1_manifest: AnchorManifest,
-    creator_mig_sk: SigningKey,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1704,32 +1687,11 @@ fn setup_restored_split_change_with_specs(
     svc.unlock_session(pw, 600).unwrap();
 
     let anchor_nonce = [47u8; 32];
-    let creator_mig_sk = svc
-        .with_wallet_and_identity(|_, id| {
-            l2_gateway::derive_anchor_mig_signing_key(id, &anchor_nonce)
-        })
-        .unwrap()
-        .unwrap();
     let retain_q = encode_quarter(2035, 4).unwrap();
     let specs = vec![
-        (
-            sk1,
-            urls[0].0.clone(),
-            urls[0].1.clone(),
-            NominatedBy::Creator,
-        ),
-        (
-            sk2,
-            urls[1].0.clone(),
-            urls[1].1.clone(),
-            NominatedBy::Cosigner(0),
-        ),
-        (
-            sk3,
-            urls[2].0.clone(),
-            urls[2].1.clone(),
-            NominatedBy::Cosigner(0),
-        ),
+        (sk1, urls[0].0.clone(), urls[0].1.clone()),
+        (sk2, urls[1].0.clone(), urls[1].1.clone()),
+        (sk3, urls[2].0.clone(), urls[2].1.clone()),
     ];
     let (anchor_id, manifest, tickets) = make_rev1_manifest_and_tickets(
         &svc,
@@ -1830,9 +1792,6 @@ fn setup_restored_split_change_with_specs(
         split_lid,
         hop_entry,
         hop_eh,
-        anchor_id,
-        rev1_manifest: manifest,
-        creator_mig_sk,
     }
 }
 
@@ -1874,509 +1833,145 @@ fn setup_restored_split_change_for_f7(
     (fx.restored, fx.split_lid, fx.hop_entry, fx.hop_eh)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn spawn_mock_rotation_static_server(
-    listener: tokio::net::TcpListener,
-    admin_sk: SigningKey,
-    lock_sk: SigningKey,
-    wurl: String,
-    rurl: String,
-    retain_q: u16,
-    hop_slot_hex: String,
-    hop_wire: Option<Vec<u8>>,
-    anchor_hex: String,
-    rev2_manifest_json: Option<String>,
-) -> MockServerHandle {
-    use ed25519_dalek::Signer;
-    use human_money_core::humoco_proto::{
-        causal::LOCK_ENTRY_WIRE_LEN, decode_hex_fixed, derive_bucket, LockEntry, LockReceipt,
-        LockReceiptKind,
-    };
-    use human_money_core::models::layer2_api::{SyncLockBatchRequest, SyncLockBatchResponse};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let (del, selftest) = build_signed_probe_info_parts(&admin_sk, &lock_sk, &wurl, &rurl);
-    let admin_hex = hex::encode(admin_sk.verifying_key().as_bytes());
-    let lock_pub = lock_sk.verifying_key().to_bytes();
-    let lock_hex = hex::encode(lock_pub);
-    let anchor_id_bytes = decode_hex_fixed::<32>(&anchor_hex).unwrap();
-    let bucket = derive_bucket(&anchor_id_bytes, &lock_pub);
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_flag = Arc::clone(&stop);
-
-    let join = tokio::spawn(async move {
-        loop {
-            let accept = tokio::time::timeout(Duration::from_millis(40), listener.accept()).await;
-            let Ok(Ok((mut stream, _))) = accept else {
-                if stop_flag.load(Ordering::Relaxed) {
-                    break;
-                }
-                continue;
-            };
-            let mut raw_buf = Vec::with_capacity(8192);
-            let mut tmp = [0u8; 8192];
-            let mut expected_total: Option<usize> = None;
-            loop {
-                let n = stream.read(&mut tmp).await.unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
-                raw_buf.extend_from_slice(&tmp[..n]);
-                if expected_total.is_none() {
-                    if let Some(hdr_end) = raw_buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                        let head_str = String::from_utf8_lossy(&raw_buf[..hdr_end]);
-                        let content_len = head_str
-                            .lines()
-                            .find_map(|line| {
-                                let (k, v) = line.split_once(':')?;
-                                k.trim()
-                                    .eq_ignore_ascii_case("content-length")
-                                    .then(|| v.trim().parse::<usize>().ok())
-                                    .flatten()
-                            })
-                            .unwrap_or(0);
-                        expected_total = Some(hdr_end + 4 + content_len);
-                    }
-                }
-                if let Some(total) = expected_total {
-                    if raw_buf.len() >= total {
-                        break;
-                    }
-                }
-                if raw_buf.len() >= 262_144 {
-                    break;
-                }
-            }
-            let raw = String::from_utf8_lossy(&raw_buf);
-            let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
-            let first_line = head.lines().next().unwrap_or("");
-            let method = first_line.split_whitespace().next().unwrap_or("");
-            let path = first_line.split_whitespace().nth(1).unwrap_or("");
-
-            if path.contains("info") {
-                let body = serde_json::json!({
-                    "drop_pub": admin_hex,
-                    "read_url": rurl,
-                    "lock": {
-                        "lock_pub": lock_hex,
-                        "max_retention_quarter": retain_q,
-                        "pow_base_bits": 0,
-                        "allow_pow_tickets": false,
-                        "ticket_pow_bits": 16,
-                        "used_inodes": 10,
-                        "max_inodes": 50_000,
-                        "inode_warning": false,
-                        "delegation": del,
-                        "selftest": selftest,
-                    }
-                })
-                .to_string();
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ = stream.write_all(resp.as_bytes()).await;
-            } else if path.contains(&format!("anchors/{anchor_hex}.bin")) {
-                if let Some(ref m_json) = rev2_manifest_json {
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
-                        m_json.len(),
-                        m_json
-                    );
-                    let _ = stream.write_all(resp.as_bytes()).await;
-                } else {
-                    let _ = stream
-                        .write_all(
-                            b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
-                        )
-                        .await;
-                }
-            } else if method == "POST" && path.contains("?lock") {
-                if hop_wire.is_none() {
-                    let _ = stream
-                        .write_all(
-                            b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
-                        )
-                        .await;
-                } else {
-                    let req: SyncLockBatchRequest = serde_json::from_str(body).unwrap();
-                    let req_rev = req
-                        .manifest
-                        .as_ref()
-                        .map(|m| m.revision)
-                        .or_else(|| req.known_head_receipt.as_ref().map(|r| r.manifest_revision))
-                        .unwrap_or(1);
-                    if rev2_manifest_json.is_some() && req_rev < 2 {
-                        let err_body = r#"{"error":"epoch_frozen"}"#;
-                        let resp = format!(
-                            "HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
-                            err_body.len(),
-                            err_body
-                        );
-                        let _ = stream.write_all(resp.as_bytes()).await;
-                    } else {
-                        let receipts: Vec<LockReceipt> = req
-                            .entries
-                            .iter()
-                            .enumerate()
-                            .map(|(i, hex_str)| {
-                                let wire =
-                                    decode_hex_fixed::<LOCK_ENTRY_WIRE_LEN>(hex_str).unwrap();
-                                let entry = LockEntry::from_wire_bytes(&wire).unwrap();
-                                let mut r = LockReceipt {
-                                    kind: LockReceiptKind::FirstWrite,
-                                    lock_pub,
-                                    bucket,
-                                    slot: entry.slot,
-                                    child_lock: entry.child_lock,
-                                    entry_hash: entry.entry_hash().unwrap(),
-                                    retain_until_quarter: retain_q,
-                                    manifest_revision: req_rev,
-                                    write_seq: (i as u64) + 1,
-                                    bucket_head: [9u8; 32],
-                                    recipient_nonce: req.recipient_nonce,
-                                    sig: [0u8; 64],
-                                };
-                                r.sig = lock_sk.sign(&r.digest()).to_bytes();
-                                r
-                            })
-                            .collect();
-                        let resp_body = serde_json::to_string(&SyncLockBatchResponse {
-                            status: "ok".into(),
-                            bucket,
-                            retain_until_quarter: retain_q,
-                            receipts,
-                            conflict: None,
-                        })
-                        .unwrap();
-                        let resp = format!(
-                            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
-                            resp_body.len(),
-                            resp_body
-                        );
-                        let _ = stream.write_all(resp.as_bytes()).await;
-                    }
-                }
-            } else if path.contains(&hop_slot_hex) {
-                if let Some(ref wire) = hop_wire {
-                    let head = format!(
-                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
-                        wire.len()
-                    );
-                    let _ = stream.write_all(head.as_bytes()).await;
-                    let _ = stream.write_all(wire).await;
-                } else {
-                    let _ = stream
-                        .write_all(
-                            b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
-                        )
-                        .await;
-                }
-            } else {
-                let _ = stream
-                    .write_all(
-                        b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
-                    )
-                    .await;
-            }
-        }
-    });
-
-    MockServerHandle {
-        stop,
-        join: Some(join),
-    }
-}
-
-fn build_rev2_manifest_for_rotation_test(
-    fx: &F7RestoredFixture,
-    sk2: &SigningKey,
-    sk3: &SigningKey,
-    sk4: &SigningKey,
-    u4: (String, String),
-) -> AnchorManifest {
-    use human_money_core::humoco_proto::{
-        CommitteeSignature, ImportAck, MigrationCert, MigrationProposal, ProposalInitiator,
-    };
-
-    let s4_entry = crate::sync_client::signed_server_entry_for_test(
-        u4.0,
-        u4.1,
-        sk4,
-        sk4.verifying_key().to_bytes(),
-        NominatedBy::Creator,
-    );
-    let rev2_servers = vec![
-        s4_entry,
-        fx.rev1_manifest.servers[1].clone(),
-        fx.rev1_manifest.servers[2].clone(),
-    ];
-    let retain_q = fx.rev1_manifest.retain_until_quarter;
-    let proposed_at = fx.rev1_manifest.issued_at_ms / 1000 + 60;
-    let mut proposal = MigrationProposal {
-        anchor_id: fx.anchor_id,
-        from_rev: 1,
-        to_rev: 2,
-        new_threshold: 2,
-        new_servers: rev2_servers,
-        retain_until_quarter: retain_q,
-        proposed_at,
-        initiator: ProposalInitiator::Creator,
-        proposer_sig: [0u8; 64],
-        cosigner_cosigs: vec![],
-    };
-    proposal.proposer_sig = fx
-        .creator_mig_sk
-        .sign(&proposal.core_digest().unwrap())
-        .to_bytes();
-    let prop_hash = proposal.core_digest().unwrap();
-    let imported_state_hash = [0x55u8; 32];
-    let import_acks: Vec<_> = [sk2, sk3, sk4]
-        .into_iter()
-        .map(|sk| {
-            let mut ack = ImportAck {
-                anchor_id: fx.anchor_id,
-                proposal_hash: prop_hash,
-                to_rev: 2,
-                imported_state_hash,
-                retain_until_quarter: retain_q,
-                lock_pub: sk.verifying_key().to_bytes(),
-                acked_at: proposed_at + 10,
-                sig: [0u8; 64],
-            };
-            ack.sig = sk.sign(&ack.digest()).to_bytes();
-            ack
-        })
-        .collect();
-    let commit_digest =
-        MigrationCert::commit_digest(&fx.anchor_id, &prop_hash, 2, &imported_state_hash);
-    let commit_sigs: Vec<_> = [sk2, sk3]
-        .into_iter()
-        .map(|sk| CommitteeSignature {
-            lock_pub: sk.verifying_key().to_bytes(),
-            committed_at: proposed_at + 20,
-            sig: sk.sign(&commit_digest).to_bytes(),
-        })
-        .collect();
-    MigrationCert {
-        anchor_id: fx.anchor_id,
-        genesis_manifest: Some(Box::new(fx.rev1_manifest.clone())),
-        proposal,
-        imported_state_hash,
-        import_acks,
-        commit_sigs,
-    }
-    .verify_step(&fx.anchor_id, &fx.rev1_manifest)
-    .unwrap()
-    .0
-}
-
-fn pin_trusted_mock_servers_in_app_state(
-    state: &AppState,
-    password: &str,
-    servers: &[(&SigningKey, &(String, String))],
-    retain_q: u16,
-) -> crate::session::SessionToken {
-    let mut s = state.lock_service().unwrap();
-    let mut sp = state
-        .get_or_load_security_policy(&mut s, Some(password))
-        .unwrap();
-    let mut lc = state
-        .get_or_load_internal_lifecycle(&mut s, Some(password))
-        .unwrap();
-    for (sk, (wurl, rurl)) in servers {
-        let admin_hex = hex::encode(sk.verifying_key().to_bytes());
-        sp.lock_trust_by_admin_pub.insert(admin_hex.clone(), true);
-        sp.market_selected_syncs.push(
-            humoco_market::DropDescriptor {
-                write_url: wurl.clone(),
-                read_url: rurl.clone(),
-                slot_id: None,
-                drop_pub: admin_hex.clone(),
-            }
-            .into(),
-        );
-        let (del, _) = build_signed_probe_info_parts(sk, sk, wurl, rurl);
-        let inserted = upsert_verified_lock_probe(
-            &mut lc.l2_probe_cache,
-            FrontendLockServerProbeResult {
-                write_url: wurl.clone(),
-                read_url: rurl.clone(),
-                drop_pub: admin_hex.clone(),
-                admin_pub: admin_hex,
-                lock_pub: hex::encode(sk.verifying_key().to_bytes()),
-                delegation_valid: true,
-                waf_probe_passed: true,
-                selftest_passed: true,
-                key_leak_safe: true,
-                passed: true,
-                latency_ms: 5,
-                max_retention_quarter: retain_q,
-                pow_base_bits: 0,
-                allow_pow_tickets: false,
-                ticket_pow_bits: 16,
-                inode_warning: false,
-                used_inodes: 10,
-                max_inodes: 50_000,
-                max_entries_per_bucket: Some(1024),
-                max_entries_per_bound_bucket: Some(512),
-                probed_at_secs: 1_760_000_000,
-                delegation: Some(del),
-                error: None,
-            },
-        );
-        assert!(inserted);
-    }
-    state
-        .save_security_policy(&mut s, sp, Some(password))
-        .unwrap();
-    state
-        .save_internal_lifecycle(&mut s, lc, Some(password))
-        .unwrap();
-    state.session_token_for_service(&s).unwrap()
-}
-
 #[tokio::test]
-async fn wave3_f7_partial_rotation_triggers_manifest_discovery_and_unlocks_restored_split_change() {
-    use human_money_core::wallet::instance::VoucherStatus;
+async fn test_plan_b_explicit_selected_lock_pubs_pins_exact_server_reuses_matching_series_and_fails_closed(
+) {
+    let dir = TempDirGuard::new("plan_b_selected_lock_pubs");
+    let pw = "pw-selected-locks";
+    let svc =
+        crate::test_support::setup_test_app(&dir, "Alice", crate::test_support::ALICE_PHRASE, pw);
 
-    let dir_a = TempDirGuard::new("f7_rot_a");
-    let dir_b = TempDirGuard::new("f7_rot_b");
-    let pw = "pw-f7-rot";
-
-    let sk1 = SigningKey::from_bytes(&[31u8; 32]);
-    let sk2 = SigningKey::from_bytes(&[32u8; 32]);
-    let sk3 = SigningKey::from_bytes(&[33u8; 32]);
-    let sk4 = SigningKey::from_bytes(&[34u8; 32]);
+    let admin1_sk = SigningKey::from_bytes(&[71u8; 32]);
+    let lock1_sk = SigningKey::from_bytes(&[72u8; 32]);
+    let admin2_sk = SigningKey::from_bytes(&[73u8; 32]);
+    let lock2_sk = SigningKey::from_bytes(&[74u8; 32]);
+    let lock1_hex = hex::encode(lock1_sk.verifying_key().as_bytes());
+    let lock2_hex = hex::encode(lock2_sk.verifying_key().as_bytes());
 
     let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p1 = l1.local_addr().unwrap().port();
     let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let l3 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let l4 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url_pair = |port: u16| {
-        (
-            format!("http://127.0.0.1:{port}/sync.php"),
-            format!("http://127.0.0.1:{port}/d"),
-        )
-    };
-    let u1 = url_pair(l1.local_addr().unwrap().port());
-    let u2 = url_pair(l2.local_addr().unwrap().port());
-    let u3 = url_pair(l3.local_addr().unwrap().port());
-    let u4 = url_pair(l4.local_addr().unwrap().port());
+    let p2 = l2.local_addr().unwrap().port();
 
-    let fx = setup_restored_split_change_with_specs(
-        &dir_a,
-        &dir_b,
-        pw,
-        &sk1,
-        &sk2,
-        &sk3,
-        [u1.clone(), u2.clone(), u3.clone()],
-    );
-    let rev2_manifest = build_rev2_manifest_for_rotation_test(&fx, &sk2, &sk3, &sk4, u4.clone());
+    let w1 = format!("http://127.0.0.1:{}/sync.php", p1);
+    let r1 = format!("http://127.0.0.1:{}/d", p1);
+    let w2 = format!("http://127.0.0.1:{}/sync.php", p2);
+    let r2 = format!("http://127.0.0.1:{}/d", p2);
 
-    let retain_q = fx.rev1_manifest.retain_until_quarter;
-    let hop_wire = fx.hop_entry.to_wire_bytes().unwrap();
-    let hop_file_for = |sk: &SigningKey| {
-        format!(
-            "{}.lock",
-            hex::encode(human_money_core::humoco_proto::derive_slot_file_id(
-                &fx.hop_entry.slot,
-                &sk.verifying_key().to_bytes(),
-            ))
-        )
-    };
-    let anchor_hex = hex::encode(fx.anchor_id);
-    let rev2_json = serde_json::to_string(&rev2_manifest).unwrap();
-
-    // S1 is retired/404; S2 & S3 return hop_entry (partial 2/3 match on rev 1!) AND serve rev-2 manifest;
-    // S4 serves hop_entry + rev-2 manifest (making rev 2 [S4, S2, S3] full 3/3!).
-    let h1 = spawn_mock_rotation_static_server(
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let h1 = spawn_mock_lock_committee_server(
         l1,
-        sk1.clone(),
-        sk1.clone(),
-        u1.0.clone(),
-        u1.1.clone(),
+        admin1_sk.clone(),
+        lock1_sk.clone(),
+        w1.clone(),
+        r1.clone(),
         retain_q,
-        hop_file_for(&sk1),
-        None,
-        anchor_hex.clone(),
-        None,
+        false,
     );
-    let h2 = spawn_mock_rotation_static_server(
+    let h2 = spawn_mock_lock_committee_server(
         l2,
-        sk2.clone(),
-        sk2.clone(),
-        u2.0.clone(),
-        u2.1.clone(),
+        admin2_sk.clone(),
+        lock2_sk.clone(),
+        w2.clone(),
+        r2.clone(),
         retain_q,
-        hop_file_for(&sk2),
-        Some(hop_wire.to_vec()),
-        anchor_hex.clone(),
-        Some(rev2_json.clone()),
-    );
-    let h3 = spawn_mock_rotation_static_server(
-        l3,
-        sk3.clone(),
-        sk3.clone(),
-        u3.0.clone(),
-        u3.1.clone(),
-        retain_q,
-        hop_file_for(&sk3),
-        Some(hop_wire.to_vec()),
-        anchor_hex.clone(),
-        Some(rev2_json.clone()),
-    );
-    let h4 = spawn_mock_rotation_static_server(
-        l4,
-        sk4.clone(),
-        sk4.clone(),
-        u4.0.clone(),
-        u4.1.clone(),
-        retain_q,
-        hop_file_for(&sk4),
-        Some(hop_wire.to_vec()),
-        anchor_hex.clone(),
-        Some(rev2_json),
+        false,
     );
 
-    let state = AppState::new(fx.restored);
-    let session = pin_trusted_mock_servers_in_app_state(
+    let state = AppState::new(svc);
+    {
+        let mut s = state.lock_service().unwrap();
+        let make_pub =
+            |w: &str, r: &str, admin_sk: &SigningKey| crate::settings::StoredPublicSync {
+                write_url: w.into(),
+                read_url: r.into(),
+                drop_pub: hex::encode(admin_sk.verifying_key().as_bytes()),
+                register_url: None,
+                access_pubkey: "00".repeat(32),
+                enabled: true,
+                authorized_channels: vec!["lock".into()],
+                status: "active".into(),
+                sunset_at: None,
+                revocation_reason: None,
+                replacement: None,
+                ..Default::default()
+            };
+        state
+            .mutate_security_policy(&mut s, Some(pw), |p| {
+                p.public_syncs = vec![
+                    make_pub(&w1, &r1, &admin1_sk),
+                    make_pub(&w2, &r2, &admin2_sk),
+                ];
+            })
+            .unwrap();
+    }
+    let session = {
+        let s = state.lock_service().unwrap();
+        state.session_token_for_service(&s).unwrap()
+    };
+
+    let deletable_ms = 1_760_000_000_000u64;
+    let only_s2 = vec![lock2_hex.clone()];
+    let assembled_s2 = assemble_auto_committee_for_voucher(
         &state,
-        "pw-restored",
-        &[(&sk1, &u1), (&sk2, &u2), (&sk3, &u3), (&sk4, &u4)],
-        retain_q,
-    );
-    let summary = reconcile_vouchers_via_static_locks(&state, &session, None, Some("pw-restored"))
-        .await
-        .unwrap();
-    h1.shutdown().await;
-    h2.shutdown().await;
-    h3.shutdown().await;
-    h4.shutdown().await;
+        &session,
+        deletable_ms,
+        Some(&only_s2),
+        false,
+        Some(pw),
+    )
+    .await
+    .unwrap()
+    .expect("explicit N=1 selection of healthy regional server S2 must succeed");
+    assert_eq!(assembled_s2.lock_pubs, vec![lock2_hex.clone()]);
+    assert_eq!(assembled_s2.threshold, 1);
 
-    assert!(
-        summary.all_resolved,
-        "Partial rev-1 committee overlap must trigger manifest discovery and resolve restored split change, got: {summary:?}"
-    );
-    let (status_after, rev_after, hop_after) = state
-        .lock_service()
-        .unwrap()
-        .with_wallet_and_identity(|w, id| {
-            (
-                w.voucher_store.vouchers[&fx.split_lid].status.clone(),
-                w.profile
-                    .l2_anchor_manifests
-                    .get(&anchor_hex)
-                    .map(|m| m.revision),
-                w.unfinalized_own_split_change_hop_index(id, &fx.split_lid),
-            )
-        })
-        .unwrap();
-    assert_eq!(rev_after, Some(2));
-    assert_eq!(hop_after, None);
-    assert_eq!(status_after, VoucherStatus::Active);
+    // Repeating with the exact same selection reuses the series anchor.
+    let reused_s2 = assemble_auto_committee_for_voucher(
+        &state,
+        &session,
+        deletable_ms,
+        Some(&only_s2),
+        false,
+        Some(pw),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(reused_s2.anchor_id, assembled_s2.anchor_id);
+
+    // Selecting S1 mints a distinct anchor pinned exclusively to S1 (never reuses S2).
+    let only_s1 = vec![lock1_hex.clone()];
+    let assembled_s1 = assemble_auto_committee_for_voucher(
+        &state,
+        &session,
+        deletable_ms,
+        Some(&only_s1),
+        false,
+        Some(pw),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(assembled_s1.lock_pubs, vec![lock1_hex.clone()]);
+    assert_ne!(assembled_s1.anchor_id, assembled_s2.anchor_id);
+
+    // Negative control: shutting down S1 and requesting S1 fails closed (no silent fallback to S2!).
+    h1.shutdown().await;
+    let err = assemble_auto_committee_for_voucher(
+        &state,
+        &session,
+        deletable_ms,
+        Some(&only_s1),
+        true,
+        Some(pw),
+    )
+    .await
+    .err()
+    .expect("unavailable explicitly selected lock server must fail closed");
+    assert_eq!(err.code, "error.voucher.selectedLockServerUnavailable");
+
+    h2.shutdown().await;
 }
 
 fn build_signed_chain_receipts_for_test(
@@ -2402,7 +1997,6 @@ fn build_signed_chain_receipts_for_test(
                 child_lock: entry.child_lock,
                 entry_hash: entry.entry_hash().unwrap(),
                 retain_until_quarter: manifest.retain_until_quarter,
-                manifest_revision: manifest.revision,
                 write_seq: ((s_idx * 10 + e_idx + 1) as u64),
                 bucket_head: [9u8; 32],
                 recipient_nonce: nonce,
@@ -2683,7 +2277,6 @@ fn spawn_mock_quarantine_heal_server(
                                 child_lock: entry.child_lock,
                                 entry_hash: entry.entry_hash().unwrap(),
                                 retain_until_quarter: retain_q,
-                                manifest_revision: 1,
                                 write_seq: (i as u64) + 1,
                                 bucket_head: [9u8; 32],
                                 recipient_nonce: req.recipient_nonce,
@@ -2786,12 +2379,7 @@ async fn setup_offline_quarantined_voucher_for_heal_test_impl(
         1,
         retain_q,
         vec![],
-        &[(
-            &lock_sk,
-            write_url.clone(),
-            read_url.clone(),
-            NominatedBy::Creator,
-        )],
+        &[(&lock_sk, write_url.clone(), read_url.clone())],
     );
     // Align manifest server entry's admin_pub with admin_sk and re-sign locator with admin_sk
     let mut aligned_manifest = manifest;
@@ -2800,9 +2388,8 @@ async fn setup_offline_quarantined_voucher_for_heal_test_impl(
         read_url.clone(),
         &admin_sk,
         lock_sk.verifying_key().to_bytes(),
-        NominatedBy::Creator,
     );
-    let aligned_aid = aligned_manifest.rev1_anchor_id().unwrap();
+    let aligned_aid = aligned_manifest.anchor_id().unwrap();
     let mut ticket = GenesisTicket {
         anchor_id: aligned_aid,
         retain_until_quarter: retain_q,

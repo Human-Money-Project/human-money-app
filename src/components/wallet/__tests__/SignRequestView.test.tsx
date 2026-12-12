@@ -780,13 +780,10 @@ uuid = "minuto-uuid-123"`,
     expect(screen.getByRole('button', { name: /Sign Now/i })).toBeDisabled();
   });
 
-  it('auto-discovers anchor manifest when voucher has layer2Anchor without inline manifest', async () => {
-    const discoveredManifest = JSON.stringify({ revision: 1 });
+  it('evaluates guarantor anchor check with inline anchorManifestJson when present', async () => {
+    const inlineManifest = JSON.stringify({ threshold: 1, servers: [] });
     const baseImpl = (invoke as Mock).getMockImplementation();
     (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === 'discover_anchor_manifest_cmd') {
-        return Promise.resolve({ manifestJson: discoveredManifest });
-      }
       if (cmd === 'evaluate_guarantor_anchor_check') {
         return Promise.resolve({
           required: true,
@@ -808,6 +805,7 @@ uuid = "minuto-uuid-123"`,
       <SignRequestView
         voucherData={{
           ...mockVoucherDetails,
+          anchorManifestJson: inlineManifest,
           voucher: {
             ...mockVoucherDetails.voucher,
             layer2Anchor: 'aa'.repeat(32),
@@ -821,7 +819,7 @@ uuid = "minuto-uuid-123"`,
       expect(invoke).toHaveBeenCalledWith(
         'evaluate_guarantor_anchor_check',
         expect.objectContaining({
-          manifestJson: discoveredManifest,
+          manifestJson: inlineManifest,
         })
       );
     });

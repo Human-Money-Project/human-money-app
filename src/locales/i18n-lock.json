@@ -9272,16 +9272,6 @@
       "it": "ai-translated"
     }
   },
-  "error.auth.accessDenied": {
-    "source_text": "Access denied for this action. Please unlock your profile first.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "error.auth.deviceMismatch": {
     "source_text": "Security Protocol: Device Mismatch Detected.",
     "status": {
@@ -10522,16 +10512,6 @@
       "it": "ai-translated"
     }
   },
-  "error.voucher.cosignerMissingVetoKey": {
-    "source_text": "A selected co-signer has not shared a valid co-signer protection key yet.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "error.voucher.cosignerNotFound": {
     "source_text": "Selected co-signer was not found in your contacts.",
     "status": {
@@ -10552,6 +10532,17 @@
       "it": "ai-translated"
     }
   },
+  "error.voucher.invalidSelectedLockServers": {
+    "source_text": "Please select between 1 and 5 valid sync services.",
+    "status": {
+      "en": "ai-translated",
+      "de": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Backend validation error when selectedLockPubs is empty, malformed, or exceeds 5."
+  },
   "error.voucher.l2AnchorUnavailable": {
     "source_text": "Online double-spend protection could not be established for this voucher.",
     "status": {
@@ -10571,6 +10562,17 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "error.voucher.selectedLockServerUnavailable": {
+    "source_text": "One or more selected sync services are currently unavailable or do not cover the voucher's validity period.",
+    "status": {
+      "en": "ai-translated",
+      "de": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Backend error when an explicitly chosen lock server is offline or has insufficient retention."
   },
   "error.wallet.locked": {
     "source_text": "Profile is locked. Please log in first.",
@@ -11383,26 +11385,26 @@
     }
   },
   "help.l2Protection.deepDive": {
-    "source_text": "Sync-Lock Committee Architecture:\n\n• Lock Sets: Vouchers bind to an immutable initial committee manifest (1–5 servers, majority threshold Q) via the layer2_anchor field.\n• Blind Write-Once Slots: Each transfer writes to a server-blinded write-once slot without revealing balances, amounts, or identities.\n• Green-Rule Checkout: Automatic release requires at least Q server receipts AND at least N - Q + 1 receipts from independently trusted servers.\n• Retention & Expiry: Servers commit to a retention quarter covering the voucher validity; locks purge automatically afterwards.",
+    "source_text": "Static Sync-Lock Architecture:\n\n• Pubkey-Pinned Lock Sets: Vouchers bind via layer2_anchor to a fixed committee of 1–5 servers (majority threshold Q = floor(N/2)+1). N = 1 is supported as a first-class mode for trusted neutral regional servers.\n• Blind Write-Once Slots: Each transfer writes to a server-blinded write-once slot without revealing balances, amounts, or identities.\n• Key-Based Domain Relocation: Servers are pinned by their public keys, not URLs. Signed delegations and revocation notices let wallets follow domain moves seamlessly without altering the voucher.\n• Green-Rule Checkout: Automatic release requires at least Q receipts AND at least N - Q + 1 receipts from independently trusted servers.\n• Retention & Expiry: Servers guarantee retention covering the voucher validity; expired locks purge automatically.",
     "status": {
-      "de": "ai-translated",
       "en": "ai-translated",
+      "de": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
     },
-    "ai_hint": "Technical deep dive on Layer-2 collision lock registry architecture"
+    "ai_hint": "Expert deep-dive help text for static pubkey-pinned Sync-Lock architecture."
   },
   "help.l2Protection.long": {
-    "source_text": "Online protection prevents the same voucher from being spent twice immediately when paying with an internet connection.\n\n• Independent sync services store only an encrypted lock marker — without knowing amounts, currencies, or names.\n• Multiple sync services (1 to 5) confirm each payment together so no single service can cheat.\n• Once the voucher expires, these locks are deleted automatically.\n• Vouchers without online protection work completely offline and expose double-spending automatically during the next sync.",
+    "source_text": "Online protection prevents the same voucher from being spent twice immediately when paying with an internet connection.\n\n• Trusted sync services store only an encrypted lock marker — without knowing amounts, currencies, or names.\n• Each voucher pins 1 to 5 fixed sync services by their cryptographic key (for example a single trusted regional club server, or several independent services together).\n• If a server moves to a new web address while keeping its cryptographic key, wallets follow the signed relocation automatically.\n• Once the voucher expires, these locks are deleted automatically. Vouchers without online protection work completely offline and expose double-spending automatically during the next sync.",
     "status": {
-      "de": "ai-translated",
       "en": "ai-translated",
+      "de": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
     },
-    "ai_hint": "Long description for Layer-2 protection"
+    "ai_hint": "Long help text explaining static pubkey-pinned online lock protection (N=1..=5) and key-based domain relocation."
   },
   "help.l2Protection.short": {
     "source_text": "Protects online payments immediately against double-spending — without services seeing amounts, names, or balances.",
@@ -26862,65 +26864,27 @@
       "it": "ai-translated"
     }
   },
-  "voucher.basics.cosignerMissingVetoKeyWarning": {
-    "source_text": "A selected co-signer has not shared a protection key yet — ask them to refresh their contact card.",
+  "voucher.basics.cosignerOwnServerOnlyWarning": {
+    "source_text": "Only your own sync service is selected. Co-signers/guarantors may reject vouchers protected solely by the issuer's sync service — choose a neutral regional sync service or include a co-signer.",
     "status": {
-      "de": "ai-translated",
       "en": "ai-translated",
+      "de": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
-  },
-  "voucher.basics.cosignerNoContactsForOnline": {
-    "source_text": "No contacts with a co-signer protection key yet. Add a contact first to issue this voucher with online protection.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "voucher.basics.cosignerNoVetoBadge": {
-    "source_text": "No key",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "voucher.basics.cosignerReadyBadge": {
-    "source_text": "Protected",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "voucher.basics.cosignerSelectionRequiredForOnline": {
-    "source_text": "Select at least one planned co-signer for online protection, or confirm offline-only issuance.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Soft inline warning when issuing a co-signed voucher with only the issuer's own admin sync server selected."
   },
   "voucher.basics.cosignerSelectorHint": {
-    "source_text": "Includes their lock services and protection key directly at creation.",
+    "source_text": "Optionally includes their trusted sync services at creation.",
     "status": {
-      "de": "ai-translated",
       "en": "ai-translated",
+      "de": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Subtext in optional planned co-signer selector during voucher creation."
   },
   "voucher.basics.cosignerSelectorLabel": {
     "source_text": "Planned co-signers (optional)",
@@ -27061,6 +27025,116 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "voucher.basics.l2PinnedMultiServer": {
+    "source_text": "Protected via {{threshold}}-of-{{count}} sync services: {{servers}}.",
+    "status": {
+      "en": "ai-translated",
+      "de": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Summary shown when 2-5 trusted lock servers are pinned for a new voucher."
+  },
+  "voucher.basics.l2PinnedSingleServer": {
+    "source_text": "Protected via {{server}} (1 trusted sync service).",
+    "status": {
+      "en": "ai-translated",
+      "de": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Summary shown when a single trusted lock server (N=1) is pinned for a new voucher."
+  },
+  "voucher.basics.l2ResetSelection": {
+    "source_text": "Use automatic recommendation",
+    "status": {
+      "en": "ai-translated",
+      "de": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Reset button to clear manual server selection and return to automatic recommendation."
+  },
+  "voucher.basics.l2SelectServersHint": {
+    "source_text": "Pin 1 to 5 trusted sync services for this voucher (e.g. a single neutral regional club sync service). If a service changes its web address while keeping the same key, the voucher follows automatically.",
+    "status": {
+      "en": "ai-translated",
+      "de": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Helper text inside the collapsible protection server picker."
+  },
+  "voucher.basics.l2SelectServersToggle": {
+    "source_text": "Choose sync services",
+    "status": {
+      "en": "ai-translated",
+      "de": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Disclosure toggle label for choosing 1-5 lock servers at voucher creation."
+  },
+  "voucher.basics.l2SelectedCount": {
+    "source_text": "{{count}} selected",
+    "status": {
+      "en": "ai-translated",
+      "de": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Subtitle showing how many protection servers are manually selected."
+  },
+  "voucher.basics.l2SelectionAuto": {
+    "source_text": "Automatic",
+    "status": {
+      "en": "ai-translated",
+      "de": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Subtitle indicating automatic server recommendation is active."
+  },
+  "voucher.basics.l2SourceCircle": {
+    "source_text": "Circle",
+    "status": {
+      "en": "ai-translated",
+      "de": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Short source badge for a sync server from contacts/circle."
+  },
+  "voucher.basics.l2SourceOwn": {
+    "source_text": "Own",
+    "status": {
+      "en": "ai-translated",
+      "de": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Short source badge for the user's own admin sync server."
+  },
+  "voucher.basics.l2SourcePublic": {
+    "source_text": "Trusted",
+    "status": {
+      "en": "ai-translated",
+      "de": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Short source badge for a configured trusted/public sync server."
   },
   "voucher.basics.manageStandards": {
     "source_text": "Manage standards",
@@ -29062,26 +29136,6 @@
       "it": "ai-translated"
     }
   },
-  "voucher.reducedGuarantorProtectionBadge": {
-    "source_text": "Reduced Guarantor Protection",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "voucher.reducedGuarantorProtectionHint": {
-    "source_text": "One or more guarantor-nominated sync services failed and were removed without replacement. Check voucher trust carefully.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "voucher.removeSignatureConfirm": {
     "source_text": "Are you sure you want to remove this signature? This will be recorded and might affect the voucher's validity.",
     "status": {
@@ -29354,16 +29408,6 @@
   },
   "voucher.signRequest.anchorIssue.missing_anchor_manifest": {
     "source_text": "Online protection details for this voucher could not be loaded locally.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "voucher.signRequest.anchorIssue.missing_cosigner_veto_key": {
-    "source_text": "Your co-signer protection key is missing from this setup (veto protection unavailable).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",

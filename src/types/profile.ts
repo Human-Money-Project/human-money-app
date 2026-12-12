@@ -62,7 +62,6 @@ export interface Contact {
     hasPeerList?: boolean;
     peerListUpdatedAt?: number | null;
     syncs?: FrontendSyncDescriptor[];
-    cosignerVetoPub?: string | null;
 }
 
 export interface CreatorData {

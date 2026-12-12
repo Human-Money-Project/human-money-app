@@ -723,7 +723,6 @@ fn test_resigning_card_preserves_image_token_and_decryptability() {
         ad_count: 1,
         allow_inquiries: true,
         drops: vec![],
-        cosigner_veto_pub: None,
     };
 
     let card1 = sign_sd_card(payload1, vec![(CardItem::Ad(ad.clone()), 2)], &sk).unwrap();
@@ -749,7 +748,6 @@ fn test_resigning_card_preserves_image_token_and_decryptability() {
         ad_count: 1,
         allow_inquiries: true,
         drops: vec![],
-        cosigner_veto_pub: None,
     };
 
     let card2 = sign_sd_card(payload2, vec![(CardItem::Ad(ad_renewed), 2)], &sk).unwrap();
@@ -806,7 +804,6 @@ fn test_fit_bytes_wire_filter_excludes_picture_and_ad() {
             slot_id: None,
             drop_pub: hex::encode(sk.verifying_key().as_bytes()),
         }],
-        cosigner_veto_pub: None,
     };
 
     let items = vec![

@@ -16,7 +16,7 @@ pub(crate) use overview::{
     refresh_lock_servers_impl, set_lock_server_trust_impl,
 };
 pub(crate) use sources::{
-    collect_known_sync_sources, get_seal_sync_status_impl,
+    get_seal_sync_status_impl, matches_sync_endpoint,
     resolve_ticket_auth_for_server as sources_resolve_ticket_auth_for_server,
 };
 pub(crate) use static_reconcile::{

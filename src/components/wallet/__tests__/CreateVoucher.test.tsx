@@ -1222,4 +1222,130 @@ amount_decimal_places = 4`,
       expect(sentData.creator.geo).toEqual([]);
     });
   });
+
+  it('Plan B: allows pinning a single neutral regional server (selectedLockPubs) and shows soft own-server warning for co-signed vouchers', async () => {
+    const ownPub = '11'.repeat(32);
+    const regionalPub = '22'.repeat(32);
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'get_voucher_standards') {
+        return Promise.resolve([
+          ...mockStandards,
+          {
+            id: 'minuto_v1',
+            displayName: 'Minuto',
+            content: 'name = "Minuto"\nunit = "Minuto"',
+          },
+        ]);
+      }
+      if (cmd === 'parse_standard_toml' && String(args?.tomlContent ?? '').includes('Minuto')) {
+        return Promise.resolve({
+          immutable: {
+            identity: { uuid: 'minuto-uuid', name: 'Minuto', abbreviation: 'Min' },
+            blueprint: { unit: 'Minuto', abbreviation: 'Min', amountDecimalPlaces: 0 },
+            issuance: {
+              additionalSignaturesRange: [2, 2],
+              allowedSignatureRoles: ['guarantor'],
+            },
+            features: { testOnly: false },
+            customRules: {},
+          },
+          mutable: {
+            appConfig: { defaultValidityDuration: 'P3Y' },
+            metadata: {},
+            i18n: { en: { description: 'Minuto voucher' } },
+          },
+        });
+      }
+      if (cmd === 'get_lock_protection_overview') {
+        return Promise.resolve({
+          status: 'ready',
+          readyTrustedCount: 2,
+          hasOfflineCachedAnchor: false,
+          unresolvedIntentsCount: 0,
+          pendingRestoreReconciliation: false,
+          expectedLockPubs: [ownPub],
+          expectedThreshold: 1,
+          expectedSource: 'live',
+          servers: [
+            {
+              writeUrl: 'https://my-own.example/sync.php',
+              readUrl: 'https://my-own.example/d',
+              adminPub: 'aa'.repeat(32),
+              lockPub: ownPub,
+              source: 'own',
+              status: 'ok',
+              trusted: true,
+              allowPowTickets: true,
+              maxRetentionQuarter: 8160,
+              probedAtSecs: 1_760_000_000,
+            },
+            {
+              writeUrl: 'https://regional-club.example/sync.php',
+              readUrl: 'https://regional-club.example/d',
+              adminPub: 'bb'.repeat(32),
+              lockPub: regionalPub,
+              source: 'public',
+              status: 'ok',
+              trusted: true,
+              allowPowTickets: true,
+              maxRetentionQuarter: 8160,
+              probedAtSecs: 1_760_000_000,
+            },
+          ],
+        });
+      }
+      if (cmd === 'create_new_voucher') {
+        return Promise.resolve({ localInstanceId: 'v-planb-n1', status: 'Incomplete' });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    const { container } = render(
+      <CreateVoucher onVoucherCreated={mockOnVoucherCreated} onCancel={mockOnCancel} />
+    );
+
+    // Select Minuto (co-signed standard) and switch to real voucher mode
+    await userEvent.selectOptions(await screen.findByLabelText(/Voucher Type/i), 'minuto_v1');
+    await userEvent.type(screen.getByLabelText(/Amount \(e\.g\., 60\)/i), '60');
+    await userEvent.click(screen.getByTestId('voucher-mode-real'));
+    const warningDialog = await screen.findByRole('dialog');
+    await userEvent.click(within(warningDialog).getByRole('button', { name: /Create Real Voucher/i }));
+
+    // Initially only own server is in default selection -> soft warning appears for co-signed voucher
+    expect(await screen.findByTestId('cosigner-own-server-only-warning')).toBeInTheDocument();
+    expect(screen.getByTestId('voucher-auto-lock-notice')).toHaveTextContent('my-own.example');
+
+    // Open server picker, select regional-club.example, and uncheck my-own.example -> pin N=1 neutral server
+    await userEvent.click(screen.getByTestId('voucher-lock-server-picker-toggle'));
+    await userEvent.click(screen.getByTestId(`lock-server-option-${regionalPub}`));
+    await userEvent.click(screen.getByTestId(`lock-server-option-${ownPub}`));
+
+    // Own-server warning disappears and summary shows pinned regional server
+    await waitFor(() => {
+      expect(screen.queryByTestId('cosigner-own-server-only-warning')).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId('voucher-auto-lock-notice')).toHaveTextContent('regional-club.example');
+
+    const submitButton = container.querySelector('form button[type="submit"]') as HTMLButtonElement;
+    await userEvent.click(submitButton);
+    const confirmDialog = await screen.findByRole('dialog');
+    await userEvent.click(within(confirmDialog).getByRole('button', { name: /Create Voucher/i }));
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'create_new_voucher',
+        expect.objectContaining({
+          data: expect.objectContaining({
+            selectedLockPubs: [regionalPub],
+            expectedCommittee: {
+              lockPubs: [regionalPub],
+              threshold: 1,
+              source: 'live',
+            },
+          }),
+        }),
+      );
+    });
+  });
 });

@@ -1,9 +1,9 @@
 use super::overview::probe_known_sync_sources_into_cache;
 use super::sources::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use human_money_core::humoco_proto::manifest::{AnchorAuthority, AnchorManifest, ServerEntry};
+use human_money_core::humoco_proto::manifest::{AnchorManifest, ServerEntry};
 use human_money_core::services::l2_gateway;
 use rand::RngCore;
 
@@ -28,6 +28,56 @@ pub(crate) struct BoundCosignerCommitteeSetup {
     pub lock_pubs: Vec<String>,
     pub threshold: u8,
     pub auth_candidates: Vec<(ServerEntry, LockTicketAuth, bool, u32)>,
+}
+
+/// Validates and deduplicates an optional user-selected list of 1..=5 lock server public keys.
+/// Returns `Ok(None)` when omitted or empty (automatic committee selection).
+pub(crate) fn parse_selected_lock_pubs(
+    selected: Option<&[String]>,
+) -> Result<Option<Vec<[u8; 32]>>, FrontendError> {
+    let Some(raw_list) = selected else {
+        return Ok(None);
+    };
+    let mut parsed: Vec<[u8; 32]> = Vec::new();
+    let mut seen: HashSet<[u8; 32]> = HashSet::new();
+    for raw in raw_list {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let pk = human_money_core::humoco_proto::decode_hex_fixed::<32>(trimmed).map_err(|_| {
+            FrontendError::with_code(
+                "error.voucher.invalidSelectedLockServers",
+                format!("Invalid lock server public key: {}", trimmed),
+            )
+        })?;
+        if seen.insert(pk) {
+            parsed.push(pk);
+        }
+    }
+    if parsed.is_empty() {
+        return Ok(None);
+    }
+    if parsed.len() > 5 {
+        return Err(FrontendError::with_code(
+            "error.voucher.invalidSelectedLockServers",
+            "At most 5 lock servers may be selected for a voucher.".to_string(),
+        ));
+    }
+    Ok(Some(parsed))
+}
+
+fn selected_lock_server_unavailable_err(missing_or_failed: &[String]) -> FrontendError {
+    let mut err = FrontendError::with_code(
+        "error.voucher.selectedLockServerUnavailable",
+        format!(
+            "Selected lock server(s) unavailable or untrusted: {}",
+            missing_or_failed.join(", ")
+        ),
+    );
+    err.details
+        .insert("unavailableLockPubs".into(), missing_or_failed.join(","));
+    err
 }
 
 pub(crate) async fn fetch_tickets_for_server_subset(
@@ -133,9 +183,10 @@ pub(crate) async fn fetch_tickets_for_server_subset(
 }
 
 pub(super) struct AutoCommitteeSpec {
-    creator_mig_pub: [u8; 32],
+    creator_root_pub: [u8; 32],
     anchor_nonce: [u8; 32],
     retain_until_quarter: u16,
+    strict_exact_selection: bool,
 }
 
 pub(super) async fn mint_and_register_committee(
@@ -147,18 +198,20 @@ pub(super) async fn mint_and_register_committee(
     password: Option<&str>,
 ) -> Result<Option<[u8; 32]>, FrontendError> {
     let AutoCommitteeSpec {
-        creator_mig_pub,
+        creator_root_pub,
         anchor_nonce,
         retain_until_quarter,
+        strict_exact_selection,
     } = spec;
     if candidates.is_empty() {
         log::debug!("No L2 committee candidates available");
         return Ok(None);
     }
     log::debug!(
-        "Minting L2 committee with {} candidate(s) (quarter={})",
+        "Minting static L2 committee with {} candidate(s) (quarter={}, strict={})",
         candidates.len(),
-        retain_until_quarter
+        retain_until_quarter,
+        strict_exact_selection
     );
 
     let now_secs = sync_client::current_unix_timestamp();
@@ -166,18 +219,13 @@ pub(super) async fn mint_and_register_committee(
         let (active, threshold) = select_active_committee(subset.to_vec())?;
         let servers: Vec<ServerEntry> = active.iter().map(|(s, _, _, _)| s.clone()).collect();
         let manifest = AnchorManifest {
-            revision: 1,
             threshold,
             servers,
-            authority: AnchorAuthority {
-                creator_mig_pub,
-                cosigner_mig_pubs: Vec::new(),
-            },
-            migration_chain: Vec::new(),
+            creator_root_pub,
             issued_at_ms: now_secs.saturating_mul(1000),
             retain_until_quarter,
         };
-        let aid = manifest.rev1_anchor_id().ok()?;
+        let aid = manifest.anchor_id().ok()?;
         Some((manifest, aid, active))
     };
 
@@ -196,8 +244,10 @@ pub(super) async fn mint_and_register_committee(
 
     let final_pair = if !had_failure1 && tickets1.len() == manifest.servers.len() {
         Some((manifest, tickets1))
+    } else if strict_exact_selection {
+        None
     } else {
-        let failed_locks: std::collections::HashSet<[u8; 32]> = all_failed
+        let failed_locks: HashSet<[u8; 32]> = all_failed
             .iter()
             .filter_map(|(hex_lp, _)| {
                 human_money_core::humoco_proto::decode_hex_fixed::<32>(hex_lp).ok()
@@ -249,6 +299,10 @@ pub(super) async fn mint_and_register_committee(
     }
 
     let Some((chosen_manifest, chosen_tickets)) = final_pair else {
+        if strict_exact_selection {
+            let failed_keys: Vec<String> = all_failed.into_iter().map(|(k, _)| k).collect();
+            return Err(selected_lock_server_unavailable_err(&failed_keys));
+        }
         log::warn!(
             "Failed to assemble L2 committee quorum ({} server failure(s))",
             all_failed.len()
@@ -333,13 +387,13 @@ pub(super) async fn gather_committee_candidates(
     let mut anchor_nonce = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut anchor_nonce);
 
-    let (creator_mig_pub, ranked_pairs) = state.with_session_required(
+    let (creator_root_pub, ranked_pairs) = state.with_session_required(
         session,
         "Wallet session changed while assembling lock committee",
         |service| {
-            let creator_mig_pub = service
+            let creator_root_pub = service
                 .with_wallet_and_identity(|_, id| {
-                    l2_gateway::derive_anchor_mig_signing_key(id, &anchor_nonce)
+                    l2_gateway::derive_anchor_root_signing_key(id, &anchor_nonce)
                         .map(|k| k.verifying_key().to_bytes())
                 })
                 .map_err(FrontendError::from)?
@@ -366,24 +420,26 @@ pub(super) async fn gather_committee_candidates(
                     out.push((srv, auth, probe.allow_pow_tickets, probe.ticket_pow_bits));
                 }
             }
-            Ok((creator_mig_pub, out))
+            Ok((creator_root_pub, out))
         },
     )?;
 
-    Ok((ranked_pairs, creator_mig_pub, anchor_nonce))
+    Ok((ranked_pairs, creator_root_pub, anchor_nonce))
 }
 
 pub(crate) async fn assemble_auto_committee_for_voucher(
     state: &AppState,
     session: &crate::session::SessionToken,
     deletable_ms: u64,
+    selected_lock_pubs: Option<&[String]>,
     force_reprobe: bool,
     password: Option<&str>,
 ) -> Result<Option<AssembledAutoCommittee>, FrontendError> {
+    let parsed_selection = parse_selected_lock_pubs(selected_lock_pubs)?;
     let req_quarter = required_retention_quarter(deletable_ms)?;
     let client = sync_client::create_sync_probe_client();
 
-    let (candidates, creator_mig_pub, anchor_nonce) = gather_committee_candidates(
+    let (mut candidates, creator_root_pub, anchor_nonce) = gather_committee_candidates(
         state,
         session,
         &client,
@@ -392,6 +448,30 @@ pub(crate) async fn assemble_auto_committee_for_voucher(
         password,
     )
     .await?;
+
+    let strict_selection_set: Option<HashSet<[u8; 32]>> = if let Some(ref chosen) = parsed_selection
+    {
+        let mut by_lock: HashMap<[u8; 32], (ServerEntry, LockTicketAuth, bool, u32)> = candidates
+            .into_iter()
+            .map(|item| (item.0.lock_pub, item))
+            .collect();
+        let mut ordered_chosen = Vec::with_capacity(chosen.len());
+        let mut missing = Vec::new();
+        for pk in chosen {
+            if let Some(item) = by_lock.remove(pk) {
+                ordered_chosen.push(item);
+            } else {
+                missing.push(hex::encode(pk));
+            }
+        }
+        if !missing.is_empty() {
+            return Err(selected_lock_server_unavailable_err(&missing));
+        }
+        candidates = ordered_chosen;
+        Some(chosen.iter().copied().collect())
+    } else {
+        None
+    };
 
     if !candidates.is_empty() {
         let min_active = tiered_committee_size_and_threshold(candidates.len())
@@ -415,6 +495,7 @@ pub(crate) async fn assemble_auto_committee_for_voucher(
                     &offenders,
                     deletable_ms,
                     min_active,
+                    strict_selection_set.as_ref(),
                     password,
                 )
                 .map(|(aid, m)| {
@@ -438,9 +519,10 @@ pub(crate) async fn assemble_auto_committee_for_voucher(
             session,
             &client,
             AutoCommitteeSpec {
-                creator_mig_pub,
+                creator_root_pub,
                 anchor_nonce,
                 retain_until_quarter: req_quarter,
+                strict_exact_selection: strict_selection_set.is_some(),
             },
             candidates,
             password,
@@ -475,7 +557,12 @@ pub(crate) async fn assemble_auto_committee_for_voucher(
         }
     }
 
-    // Offline / unreachable fallback: reuse any cached rev1 creator-owned anchor covering `deletable_ms`
+    if let Some(chosen) = parsed_selection {
+        let missing: Vec<String> = chosen.iter().map(hex::encode).collect();
+        return Err(selected_lock_server_unavailable_err(&missing));
+    }
+
+    // Offline / unreachable fallback (auto mode only): reuse any cached unbound creator-owned anchor
     let fallback = state.with_session_required(
         session,
         "Wallet session changed during offline anchor fallback lookup",
@@ -484,20 +571,25 @@ pub(crate) async fn assemble_auto_committee_for_voucher(
                 .get_or_load_security_policy(service, password)
                 .map_err(FrontendError::from)?;
             let offenders = state.get_or_load_server_offender_list(service, password)?;
-            Ok(
-                find_reusable_offline_anchor(service, &policy, &offenders, deletable_ms, password)
-                    .map(|(aid, m)| {
-                        let mut pks: Vec<String> =
-                            m.servers.iter().map(|s| hex::encode(s.lock_pub)).collect();
-                        pks.sort();
-                        AssembledAutoCommittee {
-                            anchor_id: aid,
-                            lock_pubs: pks,
-                            threshold: m.threshold,
-                            source: "cached",
-                        }
-                    }),
+            Ok(find_reusable_offline_anchor(
+                service,
+                &policy,
+                &offenders,
+                deletable_ms,
+                None,
+                password,
             )
+            .map(|(aid, m)| {
+                let mut pks: Vec<String> =
+                    m.servers.iter().map(|s| hex::encode(s.lock_pub)).collect();
+                pks.sort();
+                AssembledAutoCommittee {
+                    anchor_id: aid,
+                    lock_pubs: pks,
+                    threshold: m.threshold,
+                    source: "cached",
+                }
+            }))
         },
     )?;
     Ok(fallback)
@@ -522,10 +614,10 @@ pub(crate) async fn prewarm_offline_anchor_if_missing(
                 .get_or_load_security_policy(service, password)
                 .map_err(FrontendError::from)?;
             let offenders = state.get_or_load_server_offender_list(service, password)?;
-            Ok(
-                find_reusable_offline_anchor(service, &policy, &offenders, horizon_ms, password)
-                    .is_some(),
+            Ok(find_reusable_offline_anchor(
+                service, &policy, &offenders, horizon_ms, None, password,
             )
+            .is_some())
         })
         .ok()
         .flatten()
@@ -534,7 +626,7 @@ pub(crate) async fn prewarm_offline_anchor_if_missing(
         return;
     }
 
-    if let Ok((candidates, creator_mig_pub, anchor_nonce)) =
+    if let Ok((candidates, creator_root_pub, anchor_nonce)) =
         gather_committee_candidates(state, session, client, req_quarter, false, password).await
     {
         if !candidates.is_empty() {
@@ -543,9 +635,10 @@ pub(crate) async fn prewarm_offline_anchor_if_missing(
                 session,
                 client,
                 AutoCommitteeSpec {
-                    creator_mig_pub,
+                    creator_root_pub,
                     anchor_nonce,
                     retain_until_quarter: req_quarter,
+                    strict_exact_selection: false,
                 },
                 candidates,
                 password,
@@ -578,94 +671,65 @@ pub(crate) async fn prewarm_l2_checkout_impl(state: &AppState) -> Result<(), Fro
     Ok(())
 }
 
-/// Builds and registers a fresh bound rev1 `AnchorManifest` for a co-signed voucher.
-/// NEVER reuses a series anchor. Extracts co-signer veto keys (`cosigner_mig_pubs`) and probes
-/// co-signer sync servers from the address book, ensuring `creator_nominated_count < threshold`.
+/// Builds and registers a fresh bound static `AnchorManifest` (`N = 1..=5`) for a co-signed voucher.
+/// NEVER reuses a series anchor. Probes co-signer contact sync servers alongside the creator's
+/// known servers; supports `N = 1` (e.g., a single neutral regional server) and explicit
+/// `selected_lock_pubs` (fail-closed if any chosen server is unavailable).
 pub(crate) async fn assemble_bound_cosigner_committee_manifest(
     state: &AppState,
     session: &crate::session::SessionToken,
     deletable_ms: u64,
     cosigner_dids: &[String],
+    selected_lock_pubs: Option<&[String]>,
     force_reprobe: bool,
     password: Option<&str>,
 ) -> Result<Option<BoundCosignerCommitteeSetup>, FrontendError> {
     use crate::gateway_resolver::{sybil_fold_committee, SybilServerCandidate};
-    use human_money_core::humoco_proto::manifest::NominatedBy;
 
-    if cosigner_dids.is_empty() {
-        return Ok(None);
-    }
-
+    let parsed_selection = parse_selected_lock_pubs(selected_lock_pubs)?;
     let req_quarter = required_retention_quarter(deletable_ms)?;
     let client = sync_client::create_sync_probe_client();
 
-    let (cosigner_mig_pubs, cosigner_sources, cosigner_sync_urls_by_idx) = state
-        .with_session_required(
-            session,
-            "Wallet session changed while resolving co-signer veto keys",
-            |service| {
-                let book: crate::models::FrontendAddressBook = crate::state::load_store_or_default(
-                    service,
-                    crate::state::STORE_ADDRESS_BOOK,
-                    password,
-                )
-                .map_err(FrontendError::from)?;
-                let mut mig_pubs: Vec<[u8; 32]> = Vec::with_capacity(cosigner_dids.len());
-                let mut extra_sources: Vec<KnownSyncSource> = Vec::new();
-                let mut urls_by_idx: Vec<Vec<(String, String)>> =
-                    Vec::with_capacity(cosigner_dids.len());
+    let (cosigner_sources, cosigner_sync_pairs) = state.with_session_required(
+        session,
+        "Wallet session changed while resolving co-signer sync servers",
+        |service| {
+            let book: crate::models::FrontendAddressBook = crate::state::load_store_or_default(
+                service,
+                crate::state::STORE_ADDRESS_BOOK,
+                password,
+            )
+            .map_err(FrontendError::from)?;
+            let mut extra_sources: Vec<KnownSyncSource> = Vec::new();
+            let mut sync_pairs: Vec<(String, String)> = Vec::new();
 
-                for did in cosigner_dids {
-                    let contact =
-                        crate::state::find_contact_in_book(&book, did).ok_or_else(|| {
-                            FrontendError::with_code(
-                                "error.voucher.cosignerNotFound",
-                                format!("Selected co-signer {} was not found in contacts.", did),
-                            )
-                        })?;
-                    let veto_hex = contact.cosigner_veto_pub.as_deref().ok_or_else(|| {
-                        FrontendError::with_code(
-                            "error.voucher.cosignerMissingVetoKey",
-                            format!(
-                                "Contact {} has not published a co-signer protection key yet.",
-                                did
-                            ),
-                        )
-                    })?;
-                    let veto_pub =
-                        human_money_core::humoco_proto::decode_hex_fixed::<32>(veto_hex.trim())
-                            .map_err(|_| {
-                                FrontendError::with_code(
-                                    "error.voucher.cosignerMissingVetoKey",
-                                    format!(
-                                        "Contact {} has an invalid co-signer protection key.",
-                                        did
-                                    ),
-                                )
-                            })?;
-                    mig_pubs.push(veto_pub);
+            for did in cosigner_dids {
+                let contact = crate::state::find_contact_in_book(&book, did).ok_or_else(|| {
+                    FrontendError::with_code(
+                        "error.voucher.cosignerNotFound",
+                        format!("Selected co-signer {} was not found in contacts.", did),
+                    )
+                })?;
 
-                    let mut sync_list = Vec::new();
-                    for d in &contact.syncs {
-                        let wu = d.write_url.trim().to_string();
-                        if wu.is_empty() {
-                            continue;
-                        }
-                        let dp = d.drop_pub.trim().to_ascii_lowercase();
-                        sync_list.push((dp.clone(), wu.clone()));
-                        extra_sources.push(KnownSyncSource {
-                            write_url: wu,
-                            read_url: d.read_url.trim().to_string(),
-                            admin_pub: dp,
-                            source: "circle",
-                            priority: 1,
-                        });
+                for d in &contact.syncs {
+                    let wu = d.write_url.trim().to_string();
+                    if wu.is_empty() {
+                        continue;
                     }
-                    urls_by_idx.push(sync_list);
+                    let dp = d.drop_pub.trim().to_ascii_lowercase();
+                    sync_pairs.push((dp.clone(), wu.clone()));
+                    extra_sources.push(KnownSyncSource {
+                        write_url: wu,
+                        read_url: d.read_url.trim().to_string(),
+                        admin_pub: dp,
+                        source: "circle",
+                        priority: 1,
+                    });
                 }
-                Ok((mig_pubs, extra_sources, urls_by_idx))
-            },
-        )?;
+            }
+            Ok((extra_sources, sync_pairs))
+        },
+    )?;
 
     if !cosigner_sources.is_empty() {
         let _ = probe_known_sync_sources_into_cache(
@@ -678,7 +742,7 @@ pub(crate) async fn assemble_bound_cosigner_committee_manifest(
         .await;
     }
 
-    let (creator_candidates, creator_mig_pub, anchor_nonce) = gather_committee_candidates(
+    let (creator_candidates, creator_root_pub, anchor_nonce) = gather_committee_candidates(
         state,
         session,
         &client,
@@ -689,7 +753,7 @@ pub(crate) async fn assemble_bound_cosigner_committee_manifest(
     .await?;
 
     type BoundCosignerLookup = (
-        Vec<(ServerEntry, bool)>,
+        Vec<ServerEntry>,
         HashMap<[u8; 32], (LockTicketAuth, bool, u32)>,
     );
     let (combined_servers, auth_by_lock): BoundCosignerLookup = state.with_session_required(
@@ -705,56 +769,45 @@ pub(crate) async fn assemble_bound_cosigner_committee_manifest(
             let offenders = state.get_or_load_server_offender_list(service, password)?;
 
             let mut auth_map: HashMap<[u8; 32], (LockTicketAuth, bool, u32)> = HashMap::new();
-            let mut entries: Vec<(u8, ServerEntry, bool)> = Vec::new();
-            let mut seen_locks: std::collections::HashSet<[u8; 32]> =
-                std::collections::HashSet::new();
+            let mut entries: Vec<ServerEntry> = Vec::new();
+            let mut seen_locks: HashSet<[u8; 32]> = HashSet::new();
 
-            // 1. Add healthy co-signer contact servers tagged NominatedBy::Cosigner(idx)
-            for (idx, pairs) in cosigner_sync_urls_by_idx.iter().enumerate() {
-                let mut cosigner_count = 0usize;
-                for probe in fresh_lc.l2_probe_cache.values() {
-                    if cosigner_count >= 2 {
-                        break;
-                    }
-                    if !probe.passed
-                        || !probe.delegation_valid
-                        || probe.max_retention_quarter < req_quarter
+            // 1. Prioritize healthy co-signer contact servers
+            for probe in fresh_lc.l2_probe_cache.values() {
+                if !probe.passed
+                    || !probe.delegation_valid
+                    || probe.max_retention_quarter < req_quarter
+                {
+                    continue;
+                }
+                let matches_contact = cosigner_sync_pairs.iter().any(|(dp, wu)| {
+                    matches_sync_endpoint(dp, wu, &probe.admin_pub, &probe.write_url)
+                });
+                if !matches_contact {
+                    continue;
+                }
+                let Ok(lp) =
+                    human_money_core::humoco_proto::decode_hex_fixed::<32>(&probe.lock_pub)
+                else {
+                    continue;
+                };
+                let Ok(ap) =
+                    human_money_core::humoco_proto::decode_hex_fixed::<32>(&probe.admin_pub)
+                else {
+                    continue;
+                };
+                if crate::l2_lifecycle::is_server_key_revoked(&offenders, &lp, Some(&ap))
+                    || !seen_locks.insert(lp)
+                {
+                    continue;
+                }
+                if let Some(srv) = probe.to_server_entry() {
+                    if let Ok(Some(auth)) =
+                        resolve_ticket_auth_for_server(service, &policy, probe, password)
                     {
-                        continue;
+                        auth_map.insert(lp, (auth, probe.allow_pow_tickets, probe.ticket_pow_bits));
                     }
-                    let matches_contact = pairs.iter().any(|(dp, wu)| {
-                        matches_sync_endpoint(dp, wu, &probe.admin_pub, &probe.write_url)
-                    });
-                    if !matches_contact {
-                        continue;
-                    }
-                    let Ok(lp) =
-                        human_money_core::humoco_proto::decode_hex_fixed::<32>(&probe.lock_pub)
-                    else {
-                        continue;
-                    };
-                    let Ok(ap) =
-                        human_money_core::humoco_proto::decode_hex_fixed::<32>(&probe.admin_pub)
-                    else {
-                        continue;
-                    };
-                    if crate::l2_lifecycle::is_server_key_revoked(&offenders, &lp, Some(&ap))
-                        || seen_locks.contains(&lp)
-                    {
-                        continue;
-                    }
-                    let nom = NominatedBy::Cosigner(u8::try_from(idx).unwrap_or(0));
-                    if let Some(srv) = probe.to_server_entry(nom) {
-                        if let Ok(Some(auth)) =
-                            resolve_ticket_auth_for_server(service, &policy, probe, password)
-                        {
-                            auth_map
-                                .insert(lp, (auth, probe.allow_pow_tickets, probe.ticket_pow_bits));
-                        }
-                        seen_locks.insert(lp);
-                        entries.push((0, srv, false));
-                        cosigner_count += 1;
-                    }
+                    entries.push(srv);
                 }
             }
 
@@ -762,13 +815,31 @@ pub(crate) async fn assemble_bound_cosigner_committee_manifest(
             for (srv, auth, allow_pow, pow_bits) in creator_candidates {
                 if seen_locks.insert(srv.lock_pub) {
                     auth_map.insert(srv.lock_pub, (auth, allow_pow, pow_bits));
-                    entries.push((1, srv, true));
+                    entries.push(srv);
                 }
+            }
+
+            if let Some(ref chosen) = parsed_selection {
+                let mut by_lock: HashMap<[u8; 32], ServerEntry> =
+                    entries.into_iter().map(|s| (s.lock_pub, s)).collect();
+                let mut selected_entries = Vec::with_capacity(chosen.len());
+                let mut missing = Vec::new();
+                for pk in chosen {
+                    if let Some(srv) = by_lock.remove(pk) {
+                        selected_entries.push(srv);
+                    } else {
+                        missing.push(hex::encode(pk));
+                    }
+                }
+                if !missing.is_empty() {
+                    return Err(selected_lock_server_unavailable_err(&missing));
+                }
+                return Ok((selected_entries, auth_map));
             }
 
             let cands: Vec<SybilServerCandidate> = entries
                 .iter()
-                .map(|(_, s, _)| SybilServerCandidate {
+                .map(|s| SybilServerCandidate {
                     write_url: s.write_url.clone(),
                     lock_pub: s.lock_pub,
                     admin_pub: Some(s.admin_pub),
@@ -776,75 +847,30 @@ pub(crate) async fn assemble_bound_cosigner_committee_manifest(
                 })
                 .collect();
             let folded = sybil_fold_committee(&cands);
-            let allowed: std::collections::HashSet<[u8; 32]> =
-                folded.into_iter().map(|c| c.lock_pub).collect();
-            let filtered: Vec<(ServerEntry, bool)> = entries
+            let allowed: HashSet<[u8; 32]> = folded.into_iter().map(|c| c.lock_pub).collect();
+            let filtered: Vec<ServerEntry> = entries
                 .into_iter()
-                .filter(|(_, s, _)| allowed.contains(&s.lock_pub))
-                .map(|(_, s, is_creator_pool)| (s, is_creator_pool))
-                .take(7)
+                .filter(|s| allowed.contains(&s.lock_pub))
+                .take(5)
                 .collect();
             Ok((filtered, auth_map))
         },
     )?;
 
-    let Some((active_n, threshold)) = tiered_committee_size_and_threshold(combined_servers.len())
-    else {
+    let Some((servers, final_threshold)) = select_active_committee(combined_servers) else {
         return Ok(None);
     };
-
-    let has_cosigner_keys = !cosigner_mig_pubs.is_empty();
-    let max_creator_nominated = if has_cosigner_keys {
-        usize::from(threshold).saturating_sub(1)
-    } else {
-        active_n
-    };
-
-    // Reorder so co-signer servers + capped Creator servers + community fill active slots cleanly
-    let mut cosigner_pool: Vec<(ServerEntry, bool)> = Vec::new();
-    let mut creator_pool: Vec<(ServerEntry, bool)> = Vec::new();
-    for item in combined_servers {
-        if item.1 {
-            creator_pool.push(item);
-        } else {
-            cosigner_pool.push(item);
-        }
-    }
-
-    let ordered = order_bound_cosigner_committee(
-        cosigner_pool.into_iter().map(|(s, _)| s).collect(),
-        creator_pool.into_iter().map(|(s, _)| s).collect(),
-        cosigner_mig_pubs.len(),
-        active_n,
-        max_creator_nominated,
-    );
-
-    let Some((servers, final_threshold)) = select_active_committee(ordered) else {
-        return Ok(None);
-    };
-    let creator_nominated_in_active = servers
-        .iter()
-        .filter(|s| matches!(s.nominated_by, NominatedBy::Creator))
-        .count();
-    if cosigner_mig_pubs.is_empty() || creator_nominated_in_active >= usize::from(final_threshold) {
-        return Ok(None);
-    }
 
     let now_secs = sync_client::current_unix_timestamp();
     let manifest = AnchorManifest {
-        revision: 1,
         threshold: final_threshold,
         servers,
-        authority: AnchorAuthority {
-            creator_mig_pub,
-            cosigner_mig_pubs,
-        },
-        migration_chain: Vec::new(),
+        creator_root_pub,
         issued_at_ms: now_secs.saturating_mul(1000),
         retain_until_quarter: req_quarter,
     };
     let anchor_id = manifest
-        .rev1_anchor_id()
+        .anchor_id()
         .map_err(|e| FrontendError::from(format!("Invalid bound cosigner manifest: {}", e)))?;
     manifest
         .validate()
@@ -934,182 +960,38 @@ pub(crate) async fn fetch_and_register_bound_tickets_for_voucher(
     });
 }
 
-pub(super) fn order_bound_cosigner_committee(
-    cosigner_pool: Vec<ServerEntry>,
-    creator_pool: Vec<ServerEntry>,
-    cosigner_count: usize,
-    active_n: usize,
-    max_creator_nominated: usize,
-) -> Vec<ServerEntry> {
-    use human_money_core::humoco_proto::manifest::NominatedBy;
-    use std::collections::VecDeque;
-
-    if cosigner_count == 0 {
-        return creator_pool.into_iter().chain(cosigner_pool).collect();
-    }
-
-    let mut buckets: Vec<VecDeque<ServerEntry>> = vec![VecDeque::new(); cosigner_count];
-    let mut extra_cosigner: Vec<ServerEntry> = Vec::new();
-    for srv in cosigner_pool {
-        if let NominatedBy::Cosigner(idx) = srv.nominated_by {
-            if let Some(bucket) = buckets.get_mut(usize::from(idx)) {
-                bucket.push_back(srv);
-                continue;
-            }
-        }
-        extra_cosigner.push(srv);
-    }
-
-    let mut creator_queue: VecDeque<ServerEntry> = creator_pool.into_iter().collect();
-    let mut seat_counts = vec![0usize; cosigner_count];
-    let mut ordered = Vec::with_capacity(active_n.max(1));
-
-    // Phase 1: guarantee >= 1 active seat per cosigner before creator slots or truncation
-    // (`candidates.truncate(active_n)` in `select_active_committee`) can crowd any out.
-    for idx in 0..cosigner_count {
-        if ordered.len() >= active_n {
-            break;
-        }
-        if let Some(srv) = buckets[idx].pop_front() {
-            seat_counts[idx] += 1;
-            ordered.push(srv);
-        } else if let Some(mut srv) = creator_queue.pop_front() {
-            srv.nominated_by = NominatedBy::Cosigner(u8::try_from(idx).unwrap_or(0));
-            seat_counts[idx] += 1;
-            ordered.push(srv);
-        }
-    }
-
-    // Phase 2: Creator participation up to max_creator_nominated (< threshold).
-    let mut creator_used = 0usize;
-    while creator_used < max_creator_nominated && ordered.len() < active_n {
-        let Some(srv) = creator_queue.pop_front() else {
-            break;
-        };
-        ordered.push(srv);
-        creator_used += 1;
-    }
-
-    // Phase 3: Fill remaining capacity fairly round-robin across cosigner buckets, then any
-    // excess creator/community servers re-tagged across cosigners (fewest seats first).
-    while ordered.len() < active_n {
-        let next_idx = (0..cosigner_count)
-            .filter(|&i| !buckets[i].is_empty())
-            .min_by_key(|&i| (seat_counts[i], i));
-        let Some(idx) = next_idx else {
-            break;
-        };
-        if let Some(srv) = buckets[idx].pop_front() {
-            seat_counts[idx] += 1;
-            ordered.push(srv);
-        }
-    }
-    for srv in extra_cosigner {
-        ordered.push(srv);
-    }
-    for mut srv in creator_queue {
-        let chosen_idx = (0..cosigner_count)
-            .min_by_key(|&i| (seat_counts[i], i))
-            .unwrap_or(0);
-        seat_counts[chosen_idx] += 1;
-        srv.nominated_by = NominatedBy::Cosigner(u8::try_from(chosen_idx).unwrap_or(0));
-        ordered.push(srv);
-    }
-    for bucket in buckets {
-        ordered.extend(bucket);
-    }
-    ordered
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
-    use human_money_core::humoco_proto::manifest::NominatedBy;
 
-    fn mk_dummy_server(seed: u8, nominated_by: NominatedBy) -> ServerEntry {
-        let sk = SigningKey::from_bytes(&[seed; 32]);
-        crate::sync_client::signed_server_entry_for_test(
-            format!("https://s{seed}.example/sync.php"),
-            format!("https://s{seed}.example/d"),
-            &sk,
-            [seed.wrapping_add(50); 32],
-            nominated_by,
-        )
-    }
+    #[test]
+    fn parse_selected_lock_pubs_validates_count_hex_and_dedup() {
+        assert_eq!(parse_selected_lock_pubs(None).unwrap(), None);
+        assert_eq!(parse_selected_lock_pubs(Some(&[])).unwrap(), None);
 
-    fn summarize_cosigner_committee(
-        ordered: Vec<ServerEntry>,
-        cosigner_count: usize,
-    ) -> (Vec<bool>, usize, u8) {
-        let (active, threshold) = select_active_committee(ordered).expect("valid committee");
-        let present = (0..cosigner_count)
-            .map(|idx| {
-                active.iter().any(
-                    |s| matches!(s.nominated_by, NominatedBy::Cosigner(c) if usize::from(c) == idx),
-                )
-            })
-            .collect();
-        let creator_seats = active
-            .iter()
-            .filter(|s| matches!(s.nominated_by, NominatedBy::Creator))
-            .count();
-        (present, creator_seats, threshold)
+        let k1 = hex::encode([0x11u8; 32]);
+        let k2 = hex::encode([0x22u8; 32]);
+        let parsed = parse_selected_lock_pubs(Some(&[k1.clone(), k1.clone(), k2.clone()]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed, vec![[0x11u8; 32], [0x22u8; 32]]);
+
+        let bad_hex = parse_selected_lock_pubs(Some(&["not-hex".to_string()])).unwrap_err();
+        assert_eq!(bad_hex.code, "error.voucher.invalidSelectedLockServers");
+
+        let six: Vec<String> = (1u8..=6u8).map(|b| hex::encode([b; 32])).collect();
+        let too_many = parse_selected_lock_pubs(Some(&six)).unwrap_err();
+        assert_eq!(too_many.code, "error.voucher.invalidSelectedLockServers");
     }
 
     #[test]
-    fn w4_02_order_bound_cosigner_committee_covers_truncation_and_pool_depletion() {
-        // Case 1: Cosigner(0) has 2 syncs, Cosigner(1) has 0 syncs + 5 Creator syncs -> truncated to 5.
-        let ordered1 = order_bound_cosigner_committee(
-            vec![
-                mk_dummy_server(1, NominatedBy::Cosigner(0)),
-                mk_dummy_server(2, NominatedBy::Cosigner(0)),
-            ],
-            (10..15)
-                .map(|s| mk_dummy_server(s, NominatedBy::Creator))
-                .collect(),
-            2,
-            5,
-            3,
-        );
-        let (present1, creator1, threshold1) = summarize_cosigner_committee(ordered1, 2);
-        assert_eq!(present1, vec![true, true]);
-        assert!(creator1 < usize::from(threshold1));
-
-        // Case 2: Both cosigners have 2 syncs + 3 Creator syncs (total 7 -> truncated to 5).
-        let ordered2 = order_bound_cosigner_committee(
-            vec![
-                mk_dummy_server(21, NominatedBy::Cosigner(0)),
-                mk_dummy_server(22, NominatedBy::Cosigner(0)),
-                mk_dummy_server(23, NominatedBy::Cosigner(1)),
-                mk_dummy_server(24, NominatedBy::Cosigner(1)),
-            ],
-            (30..33)
-                .map(|s| mk_dummy_server(s, NominatedBy::Creator))
-                .collect(),
-            2,
-            5,
-            3,
-        );
-        let (present2, creator2, threshold2) = summarize_cosigner_committee(ordered2, 2);
-        assert_eq!(present2, vec![true, true]);
-        assert!(creator2 < usize::from(threshold2));
-
-        // Case 3: Cosigner(0) has 2 syncs, Cosigner(1) has 0 syncs + only 3 Creator syncs (exact 5).
-        let ordered3 = order_bound_cosigner_committee(
-            vec![
-                mk_dummy_server(41, NominatedBy::Cosigner(0)),
-                mk_dummy_server(42, NominatedBy::Cosigner(0)),
-            ],
-            (50..53)
-                .map(|s| mk_dummy_server(s, NominatedBy::Creator))
-                .collect(),
-            2,
-            5,
-            3,
-        );
-        let (present3, creator3, threshold3) = summarize_cosigner_committee(ordered3, 2);
-        assert_eq!(present3, vec![true, true]);
-        assert!(creator3 < usize::from(threshold3));
+    fn tiered_committee_supports_n1_through_n5() {
+        assert_eq!(tiered_committee_size_and_threshold(0), None);
+        assert_eq!(tiered_committee_size_and_threshold(1), Some((1, 1)));
+        assert_eq!(tiered_committee_size_and_threshold(2), Some((2, 2)));
+        assert_eq!(tiered_committee_size_and_threshold(3), Some((3, 2)));
+        assert_eq!(tiered_committee_size_and_threshold(4), Some((4, 3)));
+        assert_eq!(tiered_committee_size_and_threshold(5), Some((5, 4)));
+        assert_eq!(tiered_committee_size_and_threshold(7), Some((5, 4)));
     }
 }

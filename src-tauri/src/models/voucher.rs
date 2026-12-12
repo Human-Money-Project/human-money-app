@@ -104,6 +104,8 @@ pub struct FrontendNewVoucherData {
     pub required_signatures: std::collections::BTreeMap<String, u32>,
     #[serde(default)]
     pub cosigner_dids: Vec<String>,
+    #[serde(default)]
+    pub selected_lock_pubs: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -205,7 +207,6 @@ pub struct FrontendVoucherDetails {
     pub display_standard_name: String,
     pub is_test_voucher: bool,
     pub trust: super::wot::FrontendVoucherTrustDto,
-    pub reduced_guarantor_protection: bool,
     #[serde(default)]
     pub is_expired: bool,
     #[serde(default)]
@@ -214,8 +215,6 @@ pub struct FrontendVoucherDetails {
     pub past_l2_retention: bool,
     #[serde(default)]
     pub can_courtesy_redeem: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub manifest_revision: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor_manifest_json: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -266,12 +265,10 @@ impl From<human_money_core::wallet::types::VoucherDetails> for FrontendVoucherDe
             display_standard_name: d.display_standard_name,
             is_test_voucher: d.is_test_voucher,
             trust: super::wot::FrontendVoucherTrustDto::default(),
-            reduced_guarantor_protection: false,
             is_expired: false,
             expired_days: 0,
             past_l2_retention: false,
             can_courtesy_redeem: false,
-            manifest_revision: None,
             anchor_manifest_json: None,
             anchor_delegations_json: None,
             blocking_parent_intent_local_id: None,
@@ -1095,7 +1092,6 @@ mod tests {
             let fe_det = FrontendVoucherDetails::from(details);
             assert_eq!(fe_det.status, expected_str);
             assert_eq!(fe_det.current_amount, "25.00");
-            assert!(!fe_det.reduced_guarantor_protection);
             let roundtripped = Voucher::try_from(fe_det.voucher).unwrap();
             assert_eq!(roundtripped, core_voucher);
         }

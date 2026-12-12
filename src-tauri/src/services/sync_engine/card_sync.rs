@@ -1922,13 +1922,6 @@ pub(crate) fn import_decrypted_card_bundle(
                     ) {
                         *contacts_changed = true;
                     }
-                    if crate::state::apply_card_cosigner_veto_pub_to_contact(
-                        address_book,
-                        &did,
-                        stored.card.payload.cosigner_veto_pub.as_deref(),
-                    ) {
-                        *contacts_changed = true;
-                    }
                 }
             }
         }
@@ -3107,7 +3100,6 @@ mod tests {
                         has_peer_list: false,
                         peer_list_updated_at: None,
                         syncs: vec![mk_ep(&format!("{}/sync.php", server.base_url))],
-                        cosigner_veto_pub: None,
                     },
                     Some(password),
                 )
@@ -3129,7 +3121,6 @@ mod tests {
                         has_peer_list: false,
                         peer_list_updated_at: None,
                         syncs: vec![mk_ep(&format!("{}/sync.php", server.base_url))],
-                        cosigner_veto_pub: None,
                     },
                     Some(password),
                 )
@@ -3164,7 +3155,6 @@ mod tests {
                         has_peer_list: false,
                         peer_list_updated_at: None,
                         syncs: vec![],
-                        cosigner_veto_pub: None,
                     },
                     Some(password),
                 )
@@ -3388,7 +3378,6 @@ mod tests {
                             last_probed_at: Some(now.saturating_sub(120)),
                             ..Default::default()
                         }],
-                        cosigner_veto_pub: None,
                     },
                     Some(password),
                 )
@@ -3445,7 +3434,6 @@ mod tests {
                 has_peer_list: false,
                 peer_list_updated_at: None,
                 syncs: vec![],
-                cosigner_veto_pub: None,
             };
         assert_eq!(
             contact_display_label(&mk_contact(Some(" Alice "), Some(" Doe "), Some("Org"))),

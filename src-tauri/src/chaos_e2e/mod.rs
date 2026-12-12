@@ -21,7 +21,6 @@ use crate::commands::vouchers::{
     create_signing_request_bundle_impl, open_voucher_signing_request_impl,
 };
 use crate::intent_reconciliation::reconcile_due_intents_with_password;
-use crate::l2_lifecycle::run_lifecycle_tick_with_now;
 use crate::models::{
     BackupProtectionMode, CardFieldVisibility, FieldAudience, FrontendCollateralData,
     FrontendContact, FrontendCreatorData, FrontendMemberPolicyDto, FrontendNewVoucherData,
@@ -236,7 +235,6 @@ fn make_contact(
         has_peer_list: false,
         peer_list_updated_at: None,
         syncs,
-        cosigner_veto_pub: None,
     }
 }
 
@@ -744,6 +742,7 @@ impl ChaosUniverse {
             explicit_offline_only,
             required_signatures,
             cosigner_dids,
+            selected_lock_pubs: None,
         }
     }
 
@@ -2154,6 +2153,7 @@ impl ChaosUniverse {
             explicit_offline_only: offline_only,
             required_signatures: BTreeMap::new(),
             cosigner_dids: Vec::new(),
+            selected_lock_pubs: None,
         };
 
         let Ok(det) =
@@ -2598,7 +2598,7 @@ impl ChaosUniverse {
                     res,
                 );
             }
-            // 3: Unauthorized ?lock_freeze propose with fake/unauthenticated signature on closed server
+            // 3: Unauthorized lock batch submission with bogus entry on closed server
             _ => {
                 let s_idx = 1usize; // Bernd S2
                 if !self.servers[s_idx].is_running() {
@@ -2606,35 +2606,43 @@ impl ChaosUniverse {
                 }
                 let srv_name = self.servers[s_idx].name.clone();
                 let write_url = self.servers[s_idx].write_url.clone();
-                let body = serde_json::json!({
-                    "action": "propose",
-                    "anchor_id": hex::encode([0x11u8; 32]),
-                    "proposal": {
-                        "anchor_id": hex::encode([0x11u8; 32]),
-                        "from_revision": 1,
-                        "to_revision": 2,
-                        "threshold": 1,
-                        "servers": [],
-                        "retain_until_quarter": 8159,
-                        "issued_at": 1_700_000_000u64,
-                        "authority": {
-                            "creator_mig_pub": hex::encode([0x22u8; 32]),
-                            "cosigner_mig_pubs": []
-                        },
-                        "sigs": []
+                let bogus_req = human_money_core::models::layer2_api::SyncLockBatchRequest {
+                    anchor_id: [0x11u8; 32],
+                    bucket: [0x22u8; 32],
+                    recipient_nonce: [0x33u8; 32],
+                    entries: vec![
+                        "00".repeat(human_money_core::humoco_proto::causal::LOCK_ENTRY_WIRE_LEN)
+                    ],
+                    manifest: None,
+                    genesis_ticket: None,
+                    known_head_receipt: None,
+                };
+                let res = sync_client::post_lock_batch(&client, &write_url, &bogus_req).await;
+                let rejected_status = match res {
+                    Ok(sync_client::SyncLockBatchOutcome::Rejected { status_code, .. }) => {
+                        Some(status_code)
                     }
-                });
-                let res = sync_client::post_lock_freeze_action(&client, &write_url, &body).await;
-                self.record_unauthorized_http_rejection(
-                    UnauthProbeMeta {
+                    Err(e) => e.http_status(),
+                    Ok(other) => {
+                        panic!(
+                            "LAW 4 (SEED={}): unauthorized bogus lock batch on {srv_name} was NOT rejected: {:?}",
+                            self.seed, other
+                        );
+                    }
+                };
+                self.tracker.unauthorized_probes.push(
+                    crate::chaos_e2e::invariants::UnauthorizedProbeRecord {
                         round,
-                        actor: "Eve",
-                        server: &srv_name,
-                        kind: "lock_freeze_unauthorized",
-                        action_key: "unauth_freeze_rejected",
-                        allow_bad_request_or_conflict: true,
+                        actor: "Eve".to_string(),
+                        server: srv_name.clone(),
+                        kind: "unauth_lock_batch",
+                        rejected_status,
                     },
-                    res,
+                );
+                self.tracker.record_action(
+                    round,
+                    "unauth_lock_batch_rejected",
+                    format!("Eve -> {srv_name} rejected bogus lock batch ({rejected_status:?})"),
                 );
             }
         }
@@ -2645,11 +2653,12 @@ impl ChaosUniverse {
     ) -> Result<(), crate::models::FrontendError> {
         let (session, _) =
             state.authorize_and_begin_session_secret(RequiredAccess::Unlocked, Some(CHAOS_PW))?;
-        let client = sync_client::create_sync_probe_client();
-        let now_secs = sync_client::current_unix_timestamp();
-        let _ =
-            run_lifecycle_tick_with_now(state, &session, &client, now_secs, true, Some(CHAOS_PW))
-                .await?;
+        let _ = crate::services::l2_anchor_service::refresh_lock_servers_impl(
+            Some(CHAOS_PW.to_string()),
+            state,
+        )
+        .await;
+        let _ = session;
         Ok(())
     }
 

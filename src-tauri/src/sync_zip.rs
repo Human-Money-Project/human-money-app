@@ -3,7 +3,6 @@ use crc32fast::Hasher;
 
 const SYNC_PHP: &[u8] = include_bytes!("../../../humoco-sync/php/sync.php");
 const LOCK_HANDLER_PHP: &[u8] = include_bytes!("../../../humoco-sync/php/lock_handler.php");
-const LOCK_ROTATION_PHP: &[u8] = include_bytes!("../../../humoco-sync/php/lock_rotation.php");
 const CONFIG_EXAMPLE_PHP: &[u8] = include_bytes!("../../../humoco-sync/php/config.example.php");
 const HTACCESS: &[u8] = include_bytes!("../../../humoco-sync/php/.htaccess");
 const ROBOTS_TXT: &[u8] = include_bytes!("../../../humoco-sync/php/robots.txt");
@@ -210,9 +209,6 @@ allow_pow_tickets = false
 ticket_pow_bits = 16
 max_entries_per_bucket = 1024
 max_entries_per_bound_bucket = 512
-pre_freeze_ttl_secs = 1800
-proposal_timelock_secs = 259200
-creator_inactivity_secs = 2592000
 
 [security]
 # Generate via: humoco-sync-server hash-token
@@ -357,10 +353,6 @@ pub fn build_sync_zip_bytes(
             data: LOCK_HANDLER_PHP,
         },
         ZipEntry {
-            name: "lock_rotation.php",
-            data: LOCK_ROTATION_PHP,
-        },
-        ZipEntry {
             name: "config.php",
             data: config_bytes,
         },
@@ -396,10 +388,6 @@ pub fn build_sync_update_zip_bytes() -> Vec<u8> {
         ZipEntry {
             name: "lock_handler.php",
             data: LOCK_HANDLER_PHP,
-        },
-        ZipEntry {
-            name: "lock_rotation.php",
-            data: LOCK_ROTATION_PHP,
         },
         ZipEntry {
             name: "config.example.php",
@@ -556,10 +544,10 @@ mod tests {
         assert_eq!(&zip_bytes[0..4], &[0x50, 0x4b, 0x03, 0x04]);
 
         let (extracted_files, _) = extract_local_zip_entries(&zip_bytes);
-        assert_eq!(extracted_files.len(), 8);
+        assert_eq!(extracted_files.len(), 7);
+        assert!(!extracted_files.contains_key("lock_rotation.php"));
         assert_eq!(extracted_files["sync.php"], SYNC_PHP);
         assert_eq!(extracted_files["lock_handler.php"], LOCK_HANDLER_PHP);
-        assert_eq!(extracted_files["lock_rotation.php"], LOCK_ROTATION_PHP);
         assert_eq!(extracted_files[".htaccess"], HTACCESS);
         assert_eq!(extracted_files["robots.txt"], ROBOTS_TXT);
         assert_eq!(extracted_files["index.html"], INDEX_HTML);
@@ -647,7 +635,7 @@ mod tests {
             cd_offset += 46 + cd_name_len + cd_extra_len + cd_comment_len;
             cd_count += 1;
         }
-        assert_eq!(cd_count, 8);
+        assert_eq!(cd_count, 7);
         assert_eq!(cd_offset + 22, zip_bytes.len());
         assert_eq!(
             &zip_bytes[cd_offset..cd_offset + 4],
@@ -655,7 +643,7 @@ mod tests {
         );
         assert_eq!(
             u16::from_le_bytes(zip_bytes[cd_offset + 8..cd_offset + 10].try_into().unwrap()),
-            8
+            7
         );
         assert_eq!(
             u16::from_le_bytes(
@@ -663,7 +651,7 @@ mod tests {
                     .try_into()
                     .unwrap()
             ),
-            8
+            7
         );
         assert_eq!(
             u32::from_le_bytes(
@@ -796,13 +784,13 @@ mod tests {
         let zip_bytes = build_sync_update_zip_bytes();
         let (extracted, _) = extract_local_zip_entries(&zip_bytes);
 
-        assert_eq!(extracted.len(), 8);
+        assert_eq!(extracted.len(), 7);
         assert!(!extracted.contains_key("config.php"));
         assert!(!extracted.contains_key(".htaccess"));
+        assert!(!extracted.contains_key("lock_rotation.php"));
 
         assert_eq!(extracted["sync.php"], SYNC_PHP);
         assert_eq!(extracted["lock_handler.php"], LOCK_HANDLER_PHP);
-        assert_eq!(extracted["lock_rotation.php"], LOCK_ROTATION_PHP);
         assert_eq!(extracted["config.example.php"], CONFIG_EXAMPLE_PHP);
         assert_eq!(extracted[".htaccess.example"], HTACCESS);
         assert_eq!(extracted["README.md"], README_MD);

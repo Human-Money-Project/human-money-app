@@ -49,7 +49,6 @@ fn to_wot_receipt(r: &human_money_core::humoco_proto::types::LockReceipt) -> Wot
         child_lock: r.child_lock,
         entry_hash: r.entry_hash,
         retain_until_quarter: r.retain_until_quarter,
-        manifest_revision: r.manifest_revision,
         write_seq: r.write_seq,
         bucket_head: r.bucket_head,
         recipient_nonce: r.recipient_nonce,
@@ -254,25 +253,16 @@ pub(crate) fn collect_and_record_equivocations(
     Ok((all_proofs, offending_locks, offenders))
 }
 
-/// Builds a lock_pub -> admin_pub map across all active and historical revisions of `manifest`
-/// so operator-level (`revoked_admin_pubs`) bans apply to historical `commit_sigs` signers too.
+/// Builds a lock_pub -> admin_pub map for `manifest` so operator-level (`revoked_admin_pubs`)
+/// bans apply to all committee servers.
 pub(crate) fn manifest_admin_by_lock(
     manifest: &human_money_core::humoco_proto::manifest::AnchorManifest,
 ) -> std::collections::HashMap<human_money_core::humoco_proto::types::LockPubKey, [u8; 32]> {
-    let mut admin_by_lock = std::collections::HashMap::new();
-    for rev in 1..=manifest.revision {
-        if let Ok(srvs) = manifest.servers_for_revision(rev) {
-            for s in srvs {
-                admin_by_lock.entry(s.lock_pub).or_insert(s.admin_pub);
-            }
-        }
-    }
-    if admin_by_lock.is_empty() {
-        for s in &manifest.servers {
-            admin_by_lock.entry(s.lock_pub).or_insert(s.admin_pub);
-        }
-    }
-    admin_by_lock
+    manifest
+        .servers
+        .iter()
+        .map(|s| (s.lock_pub, s.admin_pub))
+        .collect()
 }
 
 /// Knot B shared helper: removes any lock keys revoked via `offenders` (including `admin_pub` bans)

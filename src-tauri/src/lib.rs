@@ -676,7 +676,6 @@ pub fn run() {
             set_lock_server_trust,
             refresh_lock_servers,
             prewarm_l2_checkout,
-            discover_anchor_manifest_cmd,
             create_guarantor_claim_bundle,
             abandon_dead_quorum_l2_intent,
             // Integrity

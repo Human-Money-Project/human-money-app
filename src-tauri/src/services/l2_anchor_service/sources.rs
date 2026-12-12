@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use human_money_core::humoco_proto::{
     decode_hex_fixed,
-    manifest::{AnchorManifest, NominatedBy, ServerEntry},
+    manifest::{AnchorManifest, ServerEntry},
     quarter_of_timestamp_ms, retention_covers,
 };
 
@@ -418,7 +418,7 @@ pub(super) fn select_expected_candidates_from_lifecycle(
                     .copied()
             })
             .unwrap_or(3);
-        let Some(srv) = probe.to_server_entry(NominatedBy::Creator) else {
+        let Some(srv) = probe.to_server_entry() else {
             continue;
         };
         let lock_pub = srv.lock_pub;
@@ -484,9 +484,11 @@ pub(crate) fn sort_cosigner_entries_guarantor_first<T>(
 pub(crate) const SERIES_BUCKET_REUSE_THRESHOLD_PCT: u32 = 80;
 pub(crate) const DEFAULT_SERIES_BUCKET_ENTRY_CAP: u32 = 1024;
 
-/// Searches for a healthy, live-verified rev1 creator-owned series anchor eligible for
-/// Online-Reuse-First (<80% entry cap, not marked 507 full, all active servers healthy & trusted,
-/// and at least `min_active_servers` active servers so stronger committees trigger fresh minting).
+/// Searches for a healthy, live-verified unbound creator-owned series anchor eligible for
+/// Online-Reuse-First (<80% entry cap, not marked 507 full, all active servers healthy & trusted).
+/// Never reuses a single-voucher bound anchor (`bound_root_slot.is_some()`). When
+/// `required_lock_pubs` is `Some`, requires exact `lock_pub` set equality.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn find_reusable_online_series_anchor(
     service: &mut human_money_core::app_service::AppService,
     policy: &SecurityPolicy,
@@ -494,6 +496,7 @@ pub(super) fn find_reusable_online_series_anchor(
     offenders: &humoco_wot::ServerOffenderList,
     deletable_ms: u64,
     min_active_servers: usize,
+    required_lock_pubs: Option<&HashSet<[u8; 32]>>,
     password: Option<&str>,
 ) -> Option<([u8; 32], AnchorManifest)> {
     let l2_lc = crate::l2_lifecycle::load_lifecycle_state(service, password).unwrap_or_default();
@@ -501,13 +504,22 @@ pub(super) fn find_reusable_online_series_anchor(
         .with_wallet(|w| {
             let mut best: Option<(u64, [u8; 32], AnchorManifest)> = None;
             for (aid_hex, manifest) in &w.profile.l2_anchor_manifests {
-                if manifest.revision != 1
-                    || !manifest.authority.cosigner_mig_pubs.is_empty()
-                    || !w.profile.l2_anchor_nonces.contains_key(aid_hex)
+                if !w.profile.l2_anchor_nonces.contains_key(aid_hex)
                     || !retention_covers(deletable_ms, manifest.retain_until_quarter)
                     || l2_lc.full_series_anchors.contains(aid_hex)
-                    || manifest.servers.len() < min_active_servers
                 {
+                    continue;
+                }
+                if let Some(chosen) = required_lock_pubs {
+                    if manifest.servers.len() != chosen.len()
+                        || !manifest
+                            .servers
+                            .iter()
+                            .all(|s| chosen.contains(&s.lock_pub))
+                    {
+                        continue;
+                    }
+                } else if manifest.servers.len() < min_active_servers {
                     continue;
                 }
                 let Ok(aid) = decode_hex_fixed::<32>(aid_hex) else {
@@ -516,17 +528,19 @@ pub(super) fn find_reusable_online_series_anchor(
                 if manifest.verify_anchor_id(&aid).is_err() {
                     continue;
                 }
-                let has_all_tickets =
-                    w.profile
-                        .l2_genesis_tickets
-                        .get(aid_hex)
-                        .is_some_and(|tickets| {
-                            manifest
+                let has_all_unbound_tickets = w
+                    .profile
+                    .l2_genesis_tickets
+                    .get(aid_hex)
+                    .is_some_and(|tickets| {
+                        !tickets.is_empty()
+                            && tickets.iter().all(|t| t.bound_root_slot.is_none())
+                            && manifest
                                 .servers
                                 .iter()
                                 .all(|s| tickets.iter().any(|t| t.lock_pub == s.lock_pub))
-                        });
-                if !has_all_tickets {
+                    });
+                if !has_all_unbound_tickets {
                     continue;
                 }
                 let mut min_cap = DEFAULT_SERIES_BUCKET_ENTRY_CAP;
@@ -584,6 +598,7 @@ pub(super) fn find_reusable_offline_anchor(
     policy: &SecurityPolicy,
     offenders: &humoco_wot::ServerOffenderList,
     deletable_ms: u64,
+    required_lock_pubs: Option<&HashSet<[u8; 32]>>,
     password: Option<&str>,
 ) -> Option<([u8; 32], AnchorManifest)> {
     let l2_lc = crate::l2_lifecycle::load_lifecycle_state(service, password).unwrap_or_default();
@@ -591,13 +606,29 @@ pub(super) fn find_reusable_offline_anchor(
         .with_wallet(|w| {
             let mut best: Option<(u64, [u8; 32], AnchorManifest)> = None;
             for (aid_hex, manifest) in &w.profile.l2_anchor_manifests {
-                if manifest.revision != 1
-                    || !manifest.authority.cosigner_mig_pubs.is_empty()
-                    || !w.profile.l2_anchor_nonces.contains_key(aid_hex)
+                if !w.profile.l2_anchor_nonces.contains_key(aid_hex)
                     || !retention_covers(deletable_ms, manifest.retain_until_quarter)
                     || l2_lc.full_series_anchors.contains(aid_hex)
                 {
                     continue;
+                }
+                // Never reuse a single-voucher bound co-signer anchor as a series anchor.
+                if w.profile
+                    .l2_genesis_tickets
+                    .get(aid_hex)
+                    .is_some_and(|tickets| tickets.iter().any(|t| t.bound_root_slot.is_some()))
+                {
+                    continue;
+                }
+                if let Some(chosen) = required_lock_pubs {
+                    if manifest.servers.len() != chosen.len()
+                        || !manifest
+                            .servers
+                            .iter()
+                            .all(|s| chosen.contains(&s.lock_pub))
+                    {
+                        continue;
+                    }
                 }
                 let Ok(aid) = decode_hex_fixed::<32>(aid_hex) else {
                     continue;

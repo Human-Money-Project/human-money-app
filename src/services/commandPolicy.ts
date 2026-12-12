@@ -87,7 +87,6 @@ export const COMMAND_ACCESS_POLICY = {
     get_lock_protection_overview: "unlocked",
     refresh_lock_servers: "unlocked",
     prewarm_l2_checkout: "unlocked",
-    discover_anchor_manifest_cmd: "unlocked",
     check_wallet_integrity: "unlocked",
     export_double_spend_proof: "unlocked",
     get_backup_status: "unlocked",

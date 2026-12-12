@@ -1889,7 +1889,6 @@ pub async fn accept_wot_handshake_impl(
                         has_peer_list: false,
                         peer_list_updated_at: None,
                         syncs: vec![],
-                        cosigner_veto_pub: None,
                     });
                 contact.trust_level = Some(trust_level);
 

@@ -105,7 +105,6 @@ fn unknown_v1x_sd_card_disclosure_is_validated_preserved_and_distance_stripped()
             ad_count: 0,
             allow_inquiries: false,
             drops: vec![],
-            cosigner_veto_pub: None,
             _sd: sd,
         })
         .unwrap(),
@@ -302,7 +301,6 @@ fn build_signed_sd_card_from_raw_disclosures(
             ad_count,
             allow_inquiries: false,
             drops: vec![],
-            cosigner_veto_pub: None,
             _sd: sd,
         })
         .unwrap(),
@@ -738,7 +736,6 @@ fn golden_ad_category_wire_format_and_strict_deserialization() {
             ad_count: 1,
             allow_inquiries: true,
             drops: vec![],
-            cosigner_veto_pub: None,
         },
         vec![(CardItem::Ad(crafts_ad.clone()), 2)],
         &sk,

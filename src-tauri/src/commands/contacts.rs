@@ -297,7 +297,6 @@ mod tests {
                 has_peer_list: false,
                 peer_list_updated_at: None,
                 syncs: vec![],
-                cosigner_veto_pub: None,
             },
         );
         book.contacts.insert(
@@ -318,7 +317,6 @@ mod tests {
                 has_peer_list: false,
                 peer_list_updated_at: None,
                 syncs: vec![],
-                cosigner_veto_pub: None,
             },
         );
 
@@ -398,7 +396,6 @@ mod tests {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![sync1.clone()],
-            cosigner_veto_pub: None,
         };
 
         state
@@ -427,7 +424,6 @@ mod tests {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![], // Empty!
-            cosigner_veto_pub: None,
         };
 
         state
@@ -649,7 +645,6 @@ mod tests {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![],
-            cosigner_veto_pub: None,
         };
 
         state

@@ -656,69 +656,34 @@ pub(crate) fn build_receive_success_payload_from_result(
         .ok()
         .flatten();
 
-    let (opened_vouchers, reduced_guarantor_protection, manifest_revision) =
-        if !involved_vouchers_ids.is_empty() {
-            service
-                .with_wallet(|w| -> Result<_, FrontendError> {
-                    let mut vouchers = Vec::with_capacity(involved_vouchers_ids.len());
-                    let mut reduced = false;
-                    let mut rev: Option<u64> = None;
-                    for id in &involved_vouchers_ids {
-                        let inst = w.get_voucher_instance(id).ok_or_else(|| {
-                            FrontendError::from(format!(
-                                "Committed voucher '{}' missing from wallet after receive",
-                                id
-                            ))
-                        })?;
-                        if let Some(anchor_id) = inst.voucher.layer2_anchor {
-                            let anchor_hex = hex::encode(anchor_id);
-                            if let Some(manifest) = w.profile.l2_anchor_manifests.get(&anchor_hex) {
-                                reduced |=
-                                    manifest.has_reduced_cosigner_protection().unwrap_or(false);
-                                rev =
-                                    Some(rev.map_or(manifest.revision, |prev| {
-                                        prev.max(manifest.revision)
-                                    }));
-                            }
-                        }
-                        vouchers.push(inst.voucher.clone());
-                    }
-                    Ok((vouchers, reduced, rev))
-                })
-                .map_err(FrontendError::from)??
-        } else {
-            let vouchers = service
-                .with_wallet_and_identity(|_, id| {
-                    human_money_core::services::bundle_processor::open_and_verify_bundle(
-                        id,
-                        bundle_data,
-                    )
-                    .map(|b| b.vouchers)
-                })
-                .map_err(FrontendError::from)?
-                .map_err(FrontendError::from)?;
-            let (reduced, rev) = service
-                .with_wallet(|w| {
-                    let mut reduced = false;
-                    let mut rev: Option<u64> = None;
-                    for v in &vouchers {
-                        if let Some(anchor_id) = v.layer2_anchor {
-                            let anchor_hex = hex::encode(anchor_id);
-                            if let Some(manifest) = w.profile.l2_anchor_manifests.get(&anchor_hex) {
-                                reduced |=
-                                    manifest.has_reduced_cosigner_protection().unwrap_or(false);
-                                rev =
-                                    Some(rev.map_or(manifest.revision, |prev| {
-                                        prev.max(manifest.revision)
-                                    }));
-                            }
-                        }
-                    }
-                    (reduced, rev)
-                })
-                .map_err(FrontendError::from)?;
-            (vouchers, reduced, rev)
-        };
+    let opened_vouchers = if !involved_vouchers_ids.is_empty() {
+        service
+            .with_wallet(|w| -> Result<_, FrontendError> {
+                let mut vouchers = Vec::with_capacity(involved_vouchers_ids.len());
+                for id in &involved_vouchers_ids {
+                    let inst = w.get_voucher_instance(id).ok_or_else(|| {
+                        FrontendError::from(format!(
+                            "Committed voucher '{}' missing from wallet after receive",
+                            id
+                        ))
+                    })?;
+                    vouchers.push(inst.voucher.clone());
+                }
+                Ok(vouchers)
+            })
+            .map_err(FrontendError::from)??
+    } else {
+        service
+            .with_wallet_and_identity(|_, id| {
+                human_money_core::services::bundle_processor::open_and_verify_bundle(
+                    id,
+                    bundle_data,
+                )
+                .map(|b| b.vouchers)
+            })
+            .map_err(FrontendError::from)?
+            .map_err(FrontendError::from)?
+    };
     let all_unanchored =
         !opened_vouchers.is_empty() && opened_vouchers.iter().all(|v| v.layer2_anchor.is_none());
     let (conflict_summaries, unrelated_open_conflicts_count) =
@@ -775,8 +740,6 @@ pub(crate) fn build_receive_success_payload_from_result(
         requires_merchant_approval: false,
         is_goods_release_authorized: !has_victim_conflict,
         merchant_warning: None,
-        reduced_guarantor_protection,
-        manifest_revision,
     });
 
     let (has_expired_redeem, max_expired_days, any_past_l2_retention) =
@@ -1488,7 +1451,7 @@ mod offline_and_degraded_transfer_tests {
     use ed25519_dalek::{Signer, SigningKey};
     use human_money_core::humoco_proto::{
         decode_hex_fixed, encode_quarter,
-        manifest::{AnchorAuthority, AnchorManifest, GenesisTicket, NominatedBy},
+        manifest::{AnchorManifest, GenesisTicket},
         types::{LockReceipt, LockReceiptKind},
     };
     use human_money_core::models::profile::PublicProfile;
@@ -1632,7 +1595,6 @@ mod offline_and_degraded_transfer_tests {
                                 child_lock: prev.child_lock,
                                 entry_hash: prev.entry_hash().unwrap(),
                                 retain_until_quarter: retain_q,
-                                manifest_revision: 1,
                                 write_seq: seq,
                                 bucket_head: [0x22; 32],
                                 recipient_nonce: req.recipient_nonce,
@@ -1659,7 +1621,6 @@ mod offline_and_degraded_transfer_tests {
                         child_lock: entry.child_lock,
                         entry_hash: entry.entry_hash().unwrap(),
                         retain_until_quarter: retain_q,
-                        manifest_revision: 1,
                         write_seq: seq,
                         bucket_head: [0x22; 32],
                         recipient_nonce: req.recipient_nonce,
@@ -1735,7 +1696,6 @@ mod offline_and_degraded_transfer_tests {
                             child_lock: entry.child_lock,
                             entry_hash: entry.entry_hash().unwrap(),
                             retain_until_quarter: retain_q,
-                            manifest_revision: 1,
                             write_seq: (i as u64) + 1,
                             bucket_head: [head_fill; 32],
                             recipient_nonce: req.recipient_nonce,
@@ -1782,30 +1742,24 @@ mod offline_and_degraded_transfer_tests {
             .unwrap();
         let mig_pub = s
             .with_wallet_and_identity(|_, id| {
-                l2_gateway::derive_anchor_mig_signing_key(id, anchor_nonce)
+                l2_gateway::derive_anchor_root_signing_key(id, anchor_nonce)
                     .map(|k| k.verifying_key().to_bytes())
             })
             .unwrap()
             .unwrap();
         let manifest = AnchorManifest {
-            revision: 1,
             threshold: 1,
             servers: vec![crate::sync_client::signed_server_entry_for_test(
                 format!("http://127.0.0.1:{}/sync.php", port),
                 format!("http://127.0.0.1:{}/d", port),
                 sk,
                 sk.verifying_key().to_bytes(),
-                NominatedBy::Creator,
             )],
-            authority: AnchorAuthority {
-                creator_mig_pub: mig_pub,
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            creator_root_pub: mig_pub,
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
-        let aid = manifest.rev1_anchor_id().unwrap();
+        let aid = manifest.anchor_id().unwrap();
         let mut ticket = GenesisTicket {
             anchor_id: aid,
             retain_until_quarter: retain_q,
@@ -1938,97 +1892,34 @@ mod offline_and_degraded_transfer_tests {
         }
     }
 
-    fn build_rev2_two_server_manifest(
+    fn build_static_two_server_manifest(
         sk1: &SigningKey,
         sk2: &SigningKey,
-        mig_sk: &SigningKey,
+        creator_sk: &SigningKey,
         retain_q: u16,
     ) -> ([u8; 32], AnchorManifest) {
-        let manifest_rev1 = AnchorManifest {
-            revision: 1,
-            threshold: 1,
-            servers: vec![crate::sync_client::signed_server_entry_for_test(
-                "https://s1.example/sync.php",
-                "https://s1.example/d",
-                sk1,
-                sk1.verifying_key().to_bytes(),
-                NominatedBy::Creator,
-            )],
-            authority: AnchorAuthority {
-                creator_mig_pub: mig_sk.verifying_key().to_bytes(),
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+        let manifest = AnchorManifest {
+            threshold: 2,
+            servers: vec![
+                crate::sync_client::signed_server_entry_for_test(
+                    "https://s1.example/sync.php",
+                    "https://s1.example/d",
+                    sk1,
+                    sk1.verifying_key().to_bytes(),
+                ),
+                crate::sync_client::signed_server_entry_for_test(
+                    "https://s2.example/sync.php",
+                    "https://s2.example/d",
+                    sk2,
+                    sk2.verifying_key().to_bytes(),
+                ),
+            ],
+            creator_root_pub: creator_sk.verifying_key().to_bytes(),
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
-        let anchor_id = manifest_rev1.rev1_anchor_id().unwrap();
-        let new_servers = vec![
-            manifest_rev1.servers[0].clone(),
-            crate::sync_client::signed_server_entry_for_test(
-                "https://s2.example/sync.php",
-                "https://s2.example/d",
-                sk2,
-                sk2.verifying_key().to_bytes(),
-                NominatedBy::Creator,
-            ),
-        ];
-        let prop = human_money_core::services::l2_rotation::build_creator_rotation_proposal(
-            anchor_id,
-            &manifest_rev1,
-            2,
-            new_servers,
-            1_760_000_020,
-            mig_sk,
-        )
-        .unwrap();
-        let state_hash = human_money_core::humoco_proto::compute_import_union_state_hash(
-            &anchor_id,
-            2,
-            None,
-            &std::collections::BTreeMap::new(),
-        )
-        .unwrap();
-        let prop_hash = prop.core_digest().unwrap();
-        let acks: Vec<_> = [sk1, sk2]
-            .iter()
-            .map(|sk| {
-                let mut ack = human_money_core::humoco_proto::ImportAck {
-                    anchor_id,
-                    proposal_hash: prop_hash,
-                    to_rev: 2,
-                    imported_state_hash: state_hash,
-                    retain_until_quarter: retain_q,
-                    lock_pub: sk.verifying_key().to_bytes(),
-                    acked_at: 1_760_000_020,
-                    sig: [0u8; 64],
-                };
-                ack.sig = sk.sign(&ack.digest()).to_bytes();
-                ack
-            })
-            .collect();
-        let commit_d = human_money_core::humoco_proto::MigrationCert::commit_digest(
-            &anchor_id,
-            &prop_hash,
-            2,
-            &state_hash,
-        );
-        let commit_sig = human_money_core::humoco_proto::CommitteeSignature {
-            lock_pub: sk1.verifying_key().to_bytes(),
-            committed_at: 1_760_000_020,
-            sig: sk1.sign(&commit_d).to_bytes(),
-        };
-        let (rev2_manifest, _) =
-            human_money_core::services::l2_rotation::assemble_migrated_manifest(
-                &manifest_rev1,
-                &anchor_id,
-                prop,
-                state_hash,
-                acks,
-                vec![commit_sig],
-            )
-            .unwrap();
-        (anchor_id, rev2_manifest)
+        let anchor_id = manifest.anchor_id().unwrap();
+        (anchor_id, manifest)
     }
 
     async fn send_simple_transfer(
@@ -3024,10 +2915,10 @@ mod offline_and_degraded_transfer_tests {
         let sk1 = SigningKey::from_bytes(&[81u8; 32]);
         let sk2 = SigningKey::from_bytes(&[82u8; 32]);
         let mig_sk = SigningKey::from_bytes(&[83u8; 32]);
-        let (anchor_id, rev2_manifest) =
-            build_rev2_two_server_manifest(&sk1, &sk2, &mig_sk, encode_quarter(2035, 4).unwrap());
+        let (anchor_id, static_manifest) =
+            build_static_two_server_manifest(&sk1, &sk2, &mig_sk, encode_quarter(2035, 4).unwrap());
         service
-            .update_l2_anchor_manifest(rev2_manifest, Some(pw))
+            .update_l2_anchor_manifest(static_manifest, Some(pw))
             .unwrap();
 
         let user_id = service
@@ -3083,7 +2974,8 @@ mod offline_and_degraded_transfer_tests {
         )
         .unwrap();
         let verdict = payload.checkout_verdict.expect("verdict must be present");
-        assert_eq!(verdict.manifest_revision, Some(2));
+        assert_eq!(verdict.outcome, "Yellow:AcceptedOnTrust");
+        assert!(verdict.is_goods_release_authorized);
     }
 
     #[tokio::test]
@@ -3536,7 +3428,6 @@ mod offline_and_degraded_transfer_tests {
                         child_lock: entry.child_lock,
                         entry_hash: entry.entry_hash().unwrap(),
                         retain_until_quarter: retain_q,
-                        manifest_revision: 1,
                         write_seq: seq,
                         bucket_head: [0x33; 32],
                         recipient_nonce: req.recipient_nonce,

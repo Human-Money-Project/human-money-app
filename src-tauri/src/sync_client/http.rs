@@ -2,7 +2,6 @@ use super::ssrf::{validate_sync_read_url, validate_sync_url};
 use super::*;
 use ed25519_dalek::SigningKey;
 use humoco_market::SignedDropHeaders;
-use serde::Serialize;
 
 pub fn generate_sync_nonce() -> String {
     let mut bytes = [0u8; 16];
@@ -350,16 +349,4 @@ pub(super) async fn handle_put_slot_response(
         }),
         _ => Err(error_from_response(resp, op).await),
     }
-}
-
-/// Validates `write_url`, sends a JSON `POST` to `?query`, and checks for non-2xx status.
-pub(super) async fn post_sync_json<T: Serialize + ?Sized>(
-    client: &reqwest::Client,
-    write_url: &str,
-    query: &str,
-    payload: &T,
-    op: &str,
-) -> Result<reqwest::Response, SyncClientError> {
-    let url = append_sync_query(write_url, query)?;
-    send_sync_request(client.post(&url).json(payload), op).await
 }

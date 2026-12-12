@@ -90,6 +90,7 @@ export function useVoucherCreation() {
     const [allowOfflineOnly, setAllowOfflineOnly] = useState(false);
     const [requiredSignatures, setRequiredSignatures] = useState<Record<string, number>>({});
     const [cosignerDids, setCosignerDids] = useState<string[]>([]);
+    const [selectedLockPubs, setSelectedLockPubs] = useState<string[]>([]);
     const [contacts, setContacts] = useState<Contact[]>([]);
 
     const [identity, setIdentity] = useState<CreatorData>(() => createEmptyIdentity());
@@ -377,23 +378,36 @@ export function useVoucherCreation() {
         const readyTrustedServers = (lockOverview?.servers ?? []).filter(
             (s) => s.trusted && s.status === 'ok' && Boolean(s.lockPub?.trim())
         );
+        const normalizedSelectedLockPubs = selectedLockPubs
+            .map((p) => p.trim())
+            .filter(Boolean);
+        const hasManualLockSelection =
+            !effectiveNonRedeemable && !effectiveOfflineOnly && normalizedSelectedLockPubs.length > 0;
         const derivedExpectedCommittee: ExpectedL2Committee | null =
-            !effectiveNonRedeemable && !effectiveOfflineOnly && !requiresCosignatures
-                ? lockOverview?.expectedLockPubs &&
-                  lockOverview.expectedLockPubs.length > 0 &&
-                  (lockOverview.expectedThreshold ?? 0) > 0 &&
-                  lockOverview.expectedSource !== 'none'
+            !effectiveNonRedeemable && !effectiveOfflineOnly
+                ? hasManualLockSelection
                     ? {
-                          lockPubs: lockOverview.expectedLockPubs,
-                          threshold: lockOverview.expectedThreshold ?? 1,
-                          source: lockOverview.expectedSource ?? 'live',
+                          lockPubs: normalizedSelectedLockPubs,
+                          threshold: Math.floor(normalizedSelectedLockPubs.length / 2) + 1,
+                          source: 'live',
                       }
-                    : readyTrustedServers.length === 1
-                      ? {
-                            lockPubs: [readyTrustedServers[0].lockPub],
-                            threshold: 1,
-                            source: 'live',
-                        }
+                    : !requiresCosignatures
+                      ? lockOverview?.expectedLockPubs &&
+                        lockOverview.expectedLockPubs.length > 0 &&
+                        (lockOverview.expectedThreshold ?? 0) > 0 &&
+                        lockOverview.expectedSource !== 'none'
+                          ? {
+                                lockPubs: lockOverview.expectedLockPubs,
+                                threshold: lockOverview.expectedThreshold ?? 1,
+                                source: lockOverview.expectedSource ?? 'live',
+                            }
+                          : readyTrustedServers.length === 1
+                            ? {
+                                  lockPubs: [readyTrustedServers[0].lockPub],
+                                  threshold: 1,
+                                  source: 'live',
+                              }
+                            : null
                       : null
                 : null;
         const expectedCommittee =
@@ -430,8 +444,9 @@ export function useVoucherCreation() {
                 ? { requiredSignatures: cleanedRequiredSignatures }
                 : {}),
             ...(cosignerDids.length > 0 ? { cosignerDids } : {}),
+            ...(hasManualLockSelection ? { selectedLockPubs: normalizedSelectedLockPubs } : {}),
         };
-    }, [identity, collateral, amount, effectiveNonRedeemable, parsedStandard, validityValue, validityUnit, allowOfflineOnly, lockOverview, requiredSignatures, cosignerDids]);
+    }, [identity, collateral, amount, effectiveNonRedeemable, parsedStandard, validityValue, validityUnit, allowOfflineOnly, lockOverview, requiredSignatures, cosignerDids, selectedLockPubs]);
 
     return {
         standards,
@@ -447,6 +462,7 @@ export function useVoucherCreation() {
         requiresOfflineOnlyConfirm,
         requiredSignatures,
         cosignerDids,
+        selectedLockPubs,
         contacts,
         identity,
         collateral,
@@ -461,6 +477,7 @@ export function useVoucherCreation() {
         setAllowOfflineOnly,
         setRequiredSignatures,
         setCosignerDids,
+        setSelectedLockPubs,
         setIdentity,
         setCollateral,
         setErrors,

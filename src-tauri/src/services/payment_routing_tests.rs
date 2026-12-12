@@ -409,7 +409,6 @@ fn save_unrated_contact(
                 has_peer_list: false,
                 peer_list_updated_at: None,
                 syncs,
-                cosigner_veto_pub: None,
             },
             Some(TEST_PW),
         )

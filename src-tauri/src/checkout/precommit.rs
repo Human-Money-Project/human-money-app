@@ -120,12 +120,7 @@ fn collect_prefix_qcs_and_build_precommit_batch(
                 })
                 .map_err(FrontendError::from)?;
 
-            let voucher_qcs: Vec<_> = sidecars
-                .quorum_certificates
-                .iter()
-                .filter(|qc| qc.manifest_revision().ok() == Some(manifest.revision))
-                .cloned()
-                .collect();
+            let voucher_qcs = sidecars.quorum_certificates.clone();
             Ok((voucher_qcs, sidecars, known_heads))
         },
     )?;
@@ -170,7 +165,7 @@ async fn resolve_voucher_precommit_manifest(
     voucher: &human_money_core::Voucher,
     anchor_id: &[u8; 32],
     guarantor_dids: &[String],
-    password: Option<&str>,
+    _password: Option<&str>,
 ) -> Result<Option<AnchorManifest>, FrontendError> {
     let anchor_hex = hex::encode(anchor_id);
     let local_manifest = state.with_session_required(
@@ -181,7 +176,7 @@ async fn resolve_voucher_precommit_manifest(
             let stored = service
                 .with_wallet(|w| w.profile.l2_anchor_manifests.get(&anchor_hex).cloned())
                 .map_err(FrontendError::from)?;
-            AnchorManifest::merge_verified_pair(anchor_id, bundled.as_ref(), stored.as_ref())
+            AnchorManifest::merge_verified_locators(anchor_id, bundled.as_ref(), stored.as_ref())
                 .map_err(|e| FrontendError::from(e.to_string()))
         },
     )?;
@@ -189,16 +184,8 @@ async fn resolve_voucher_precommit_manifest(
     match local_manifest {
         Some(m) => Ok(Some(m)),
         None => {
-            crate::l2_lifecycle::discover_anchor_manifest(
-                state,
-                session,
-                client,
-                anchor_id,
-                voucher.creator_profile.id.as_deref(),
-                guarantor_dids,
-                password,
-            )
-            .await
+            let _ = (client, voucher, guarantor_dids);
+            Ok(None)
         }
     }
 }
@@ -398,7 +385,7 @@ fn collect_verified_precommit_conflicts(
                 ce,
                 voucher,
                 expected_local_eh.as_ref(),
-                Some(&manifest.authority.creator_mig_pub),
+                Some(&manifest.creator_root_pub),
                 DEFAULT_LOCK_POW_BASE_BITS,
             )
             .is_ok()
@@ -480,7 +467,6 @@ fn verify_precommit_quorum_receipts(
                             == human_money_core::humoco_proto::derive_bucket(anchor_id, &r.lock_pub)
                         && &r.recipient_nonce == expected_nonce
                         && r.retain_until_quarter == manifest.retain_until_quarter
-                        && r.manifest_revision == manifest.revision
                         && init_deletable_at_ms.is_none_or(|del_ms| {
                             human_money_core::humoco_proto::retention_covers(
                                 del_ms,
@@ -537,10 +523,7 @@ fn verify_precommit_quorum_receipts(
                 }
                 if !is_target {
                     for qc in voucher_qcs.iter() {
-                        if qc.slot == hop_entry.slot
-                            && qc.child_lock == hop_entry.child_lock
-                            && qc.manifest_revision().ok() == Some(manifest.revision)
-                        {
+                        if qc.slot == hop_entry.slot && qc.child_lock == hop_entry.child_lock {
                             for r in &qc.receipts {
                                 if matches!(
                                     r.kind,
@@ -561,7 +544,6 @@ fn verify_precommit_quorum_receipts(
                                         )
                                     && r.recipient_nonce != [0u8; 32]
                                     && r.retain_until_quarter == manifest.retain_until_quarter
-                                    && r.manifest_revision == manifest.revision
                                     && init_deletable_at_ms.is_none_or(|del_ms| {
                                         human_money_core::humoco_proto::retention_covers(
                                             del_ms,
@@ -583,12 +565,7 @@ fn verify_precommit_quorum_receipts(
                     receipts: valid_hop_receipts,
                 };
                 if hop_qc
-                    .verify_with_anchor_and_revision(
-                        &committee,
-                        anchor_id,
-                        manifest.retain_until_quarter,
-                        manifest.revision,
-                    )
+                    .verify_with_anchor(&committee, anchor_id, manifest.retain_until_quarter)
                     .is_err()
                 {
                     return VoucherPrecommitState::Unsettled(format!(
@@ -1020,34 +997,25 @@ fn classify_precommit_voucher_state(
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use human_money_core::humoco_proto::{
-        encode_quarter,
-        manifest::{AnchorAuthority, NominatedBy},
-    };
+    use human_money_core::humoco_proto::encode_quarter;
 
     #[test]
     fn equivocation_takes_precedence_over_410_retention_expired_for_creator_redeem() {
         let sk = SigningKey::from_bytes(&[71u8; 32]);
         let retain_q = encode_quarter(2035, 4).unwrap();
         let manifest = AnchorManifest {
-            revision: 1,
             threshold: 1,
             servers: vec![crate::sync_client::signed_server_entry_for_test(
                 "https://s1.example/sync.php",
                 "https://s1.example/d",
                 &sk,
                 sk.verifying_key().to_bytes(),
-                NominatedBy::Creator,
             )],
-            authority: AnchorAuthority {
-                creator_mig_pub: [1u8; 32],
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            creator_root_pub: [1u8; 32],
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
-        let anchor_id = manifest.rev1_anchor_id().unwrap();
+        let anchor_id = manifest.anchor_id().unwrap();
         let voucher = Voucher::default();
         let mut qcs = Vec::new();
         let state = classify_precommit_voucher_state(
@@ -1090,7 +1058,6 @@ mod tests {
         let s3_sk = SigningKey::from_bytes(&[83u8; 32]);
         let retain_q = encode_quarter(2035, 4).unwrap();
         let manifest = AnchorManifest {
-            revision: 1,
             threshold: 2,
             servers: vec![
                 crate::sync_client::signed_server_entry_for_test(
@@ -1098,32 +1065,25 @@ mod tests {
                     "https://s1.example/d",
                     &s1_sk,
                     s1_sk.verifying_key().to_bytes(),
-                    NominatedBy::Creator,
                 ),
                 crate::sync_client::signed_server_entry_for_test(
                     "https://s2.example/sync.php",
                     "https://s2.example/d",
                     &s2_sk,
                     s2_sk.verifying_key().to_bytes(),
-                    NominatedBy::Creator,
                 ),
                 crate::sync_client::signed_server_entry_for_test(
                     "https://s3.example/sync.php",
                     "https://s3.example/d",
                     &s3_sk,
                     s3_sk.verifying_key().to_bytes(),
-                    NominatedBy::Creator,
                 ),
             ],
-            authority: AnchorAuthority {
-                creator_mig_pub: [1u8; 32],
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            creator_root_pub: [1u8; 32],
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
-        let anchor_id = manifest.rev1_anchor_id().unwrap();
+        let anchor_id = manifest.anchor_id().unwrap();
         let nonce = [0x44; 32];
         let entry_anc = LockEntry {
             slot: [0x10; 32],
@@ -1163,7 +1123,6 @@ mod tests {
                 child_lock: entry.child_lock,
                 entry_hash: entry.entry_hash().unwrap(),
                 retain_until_quarter: retain_q,
-                manifest_revision: 1,
                 write_seq: 1,
                 bucket_head: [0x55; 32],
                 recipient_nonce: nonce,
@@ -1185,7 +1144,6 @@ mod tests {
             child_lock: [0x99; 32],
             entry_hash: [0x98; 32],
             retain_until_quarter: retain_q,
-            manifest_revision: 1,
             write_seq: 1,
             bucket_head: [0x66; 32],
             recipient_nonce: nonce,
@@ -1310,77 +1268,6 @@ mod tests {
         entry
     }
 
-    fn build_rev2_from_base(
-        base: &AnchorManifest,
-        anchor_id: [u8; 32],
-        creator_mig_sk: &SigningKey,
-        sk1: &SigningKey,
-        sk2: &SigningKey,
-        proposed_at: u64,
-    ) -> AnchorManifest {
-        use ed25519_dalek::Signer;
-        let retain_q = base.retain_until_quarter;
-        let mut proposal = human_money_core::humoco_proto::MigrationProposal {
-            anchor_id,
-            from_rev: 1,
-            to_rev: 2,
-            new_threshold: 2,
-            new_servers: base.servers.clone(),
-            retain_until_quarter: retain_q,
-            proposed_at,
-            initiator: human_money_core::humoco_proto::ProposalInitiator::Creator,
-            proposer_sig: [0u8; 64],
-            cosigner_cosigs: vec![],
-        };
-        proposal.proposer_sig = creator_mig_sk
-            .sign(&proposal.core_digest().unwrap())
-            .to_bytes();
-        let imported_state_hash = [0x33u8; 32];
-        let prop_hash = proposal.core_digest().unwrap();
-        let import_acks: Vec<_> = [sk1, sk2]
-            .into_iter()
-            .map(|sk| {
-                let mut ack = human_money_core::humoco_proto::ImportAck {
-                    anchor_id,
-                    proposal_hash: prop_hash,
-                    to_rev: 2,
-                    imported_state_hash,
-                    retain_until_quarter: retain_q,
-                    lock_pub: sk.verifying_key().to_bytes(),
-                    acked_at: proposed_at + 10,
-                    sig: [0u8; 64],
-                };
-                ack.sig = sk.sign(&ack.digest()).to_bytes();
-                ack
-            })
-            .collect();
-        let c_digest = human_money_core::humoco_proto::MigrationCert::commit_digest(
-            &anchor_id,
-            &prop_hash,
-            2,
-            &imported_state_hash,
-        );
-        let commit_sigs: Vec<_> = [sk1, sk2]
-            .into_iter()
-            .map(|sk| human_money_core::humoco_proto::CommitteeSignature {
-                lock_pub: sk.verifying_key().to_bytes(),
-                committed_at: proposed_at + 20,
-                sig: sk.sign(&c_digest).to_bytes(),
-            })
-            .collect();
-        human_money_core::humoco_proto::MigrationCert {
-            anchor_id,
-            genesis_manifest: Some(Box::new(base.clone())),
-            proposal,
-            imported_state_hash,
-            import_acks,
-            commit_sigs,
-        }
-        .verify_step(&anchor_id, base)
-        .unwrap()
-        .0
-    }
-
     #[tokio::test]
     async fn resolve_voucher_precommit_manifest_merges_parallel_locators_and_rejects_conflict() {
         let dir = crate::services::fs_helpers::TempDirGuard(crate::test_support::temp_test_dir(
@@ -1400,7 +1287,6 @@ mod tests {
         let creator_mig_sk = SigningKey::from_bytes(&[74u8; 32]);
         let retain_q = encode_quarter(2035, 4).unwrap();
         let base = AnchorManifest {
-            revision: 1,
             threshold: 2,
             servers: vec![
                 crate::sync_client::signed_server_entry_for_test(
@@ -1408,25 +1294,19 @@ mod tests {
                     "https://s1-old.example/d",
                     &sk1,
                     sk1.verifying_key().to_bytes(),
-                    NominatedBy::Creator,
                 ),
                 crate::sync_client::signed_server_entry_for_test(
                     "https://s2-old.example/sync.php",
                     "https://s2-old.example/d",
                     &sk2,
                     sk2.verifying_key().to_bytes(),
-                    NominatedBy::Creator,
                 ),
             ],
-            authority: AnchorAuthority {
-                creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            creator_root_pub: creator_mig_sk.verifying_key().to_bytes(),
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
-        let anchor_id = base.rev1_anchor_id().unwrap();
+        let anchor_id = base.anchor_id().unwrap();
         let mut stored = base.clone();
         stored.servers[0] = resign_locator(
             stored.servers[0].clone(),
@@ -1490,20 +1370,18 @@ mod tests {
             "https://s2-new.example/sync.php"
         );
 
-        // Conflicting same-revision (rev-2) manifests sharing rev-1 genesis must error fail-closed
-        let rev2_local =
-            build_rev2_from_base(&base, anchor_id, &creator_mig_sk, &sk1, &sk2, 1_760_050_000);
-        let rev2_bundled =
-            build_rev2_from_base(&base, anchor_id, &creator_mig_sk, &sk1, &sk2, 1_760_060_000);
-        state
-            .lock_service()
-            .unwrap()
-            .update_l2_anchor_manifest(rev2_local, Some(pw))
-            .unwrap();
+        // Tampered bundled manifest (changed issued_at_ms -> valid structure, mismatched anchor_id)
+        // must NEVER overwrite verified local manifest and must fail direct merge verification.
+        let mut tampered = base.clone();
+        tampered.issued_at_ms += 1;
+        assert_eq!(
+            AnchorManifest::merge_verified_locators(&anchor_id, Some(&tampered), Some(&base)),
+            Err("manifest anchor_id mismatch")
+        );
         opened
             .anchor_manifests
-            .insert(hex::encode(anchor_id), rev2_bundled);
-        let err = resolve_voucher_precommit_manifest(
+            .insert(hex::encode(anchor_id), tampered);
+        let kept = resolve_voucher_precommit_manifest(
             &state,
             &session,
             &client,
@@ -1514,12 +1392,11 @@ mod tests {
             Some(pw),
         )
         .await
-        .expect_err("conflicting same-revision manifest must fail");
-        assert!(
-            err.message.contains("migration_chain fork"),
-            "unexpected conflict error: {}",
-            err.message
-        );
+        .unwrap()
+        .expect("verified local manifest must survive tampered bundle entry");
+        assert_eq!(kept.threshold, 2);
+        assert_eq!(kept.servers[0].write_url, "https://s1-new.example/sync.php");
+        assert_eq!(kept.servers[1].write_url, "https://s2-old.example/sync.php");
     }
 
     #[test]
@@ -1557,7 +1434,6 @@ mod tests {
                 child_lock: entry.child_lock,
                 entry_hash: entry.entry_hash().unwrap(),
                 retain_until_quarter: f.manifest.retain_until_quarter,
-                manifest_revision: 1,
                 write_seq: 1,
                 bucket_head: [0x11; 32],
                 recipient_nonce: f.nonce,

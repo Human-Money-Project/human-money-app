@@ -1,12 +1,18 @@
 ---
 project: human-money-app
-version: "0.7.3"
+version: "0.9.0"
 phase: "beta"
 health: "green"
-last_updated: "2026-12-08"
+last_updated: "2026-12-12"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "APP-088"
+    title: "Static, Pubkey-Pinned Sync-Locks without Rotation (`v0.9.0` / `humoco-market v0.5.0`, Plan B)"
+    status: "completed"
+    priority: "critical"
+    depends_on: ["APP-087", "CORE-032", "SYNC-019", "WOT-020", "PROTO-010"]
+    description: "Implemented Plan B (`STATIC_SYNC_LOCKS_PLAN.md`) across `crates/humoco-market v0.5.0`, `src-tauri v0.9.0`, React 19 UI, and 5 locales (`3080` keys): 1) Deleted 3-phase committee rotation (`l2_lifecycle/{rotation_policy,rotation_runner,discovery}.rs`, `discover_anchor_manifest_cmd`, `lock_rotation.php` from 7-file `sync_zip.rs`, `cosigner_veto_pub`, `manifest_revision`, `reduced_guarantor_protection`, `NominatedBy`); 2) Supported `N = 1..=5` static committees with `N = 1` neutral regional/HA server as a first-class normal case — explicit `selectedLockPubs` collapsible server picker (Simple & Expert mode), fail-closed selection without series reuse mismatch, co-signed own-server soft warning, and updated guarantor check (removing `servers.len() < 2` block while rejecting creator-only quorum); 3) Preserved & hardened key-based domain relocation (`l2_lifecycle/relocation.rs` 2-hop `v1 -> v2 -> v3`, persisting verified newer locators into `profile.l2_anchor_manifests`, and `admin_pub`-pinned trust across domain relocations in `checkout/trusted_keys.rs`). Verified with `cargo fmt`, `clippy --all-targets --offline -- -D warnings`, `739/739` `src-tauri` `nextest` + `humoco-market` `nextest`, `i18n:check`, `check-versions`, `eslint --max-warnings 0`, `1435/1435` Vitest tests, and `npm run build`."
   - id: "APP-087"
     title: "v1.0 Core Stabilization Packages 1–3 Integration & 480-Round Live Chaos Gate (`chaos_e2e_multi_seed`)"
     status: "completed"

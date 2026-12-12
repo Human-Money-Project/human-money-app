@@ -5,7 +5,6 @@ const MAX_JSON_META_BODY_BYTES: usize = 256 * 1024;
 pub const MAX_SYNC_LIST_JSON_BYTES: usize = 64 * 1024;
 const MAX_LOCK_BATCH_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_INDEX_JSON_BODY_BYTES: usize = 4 * 1024 * 1024;
-const MAX_FREEZE_JSON_BODY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SLOT_BLOB_BODY_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_MEDIA_BLOB_BODY_BYTES: usize = humoco_market::MAX_AD_MEDIA_BYTES + 1024;
 const MIN_RETRY_AFTER_SECS: u64 = 1;
@@ -27,9 +26,7 @@ pub use http::{
     current_unix_timestamp, extract_etag, generate_sync_nonce, parse_retry_after, slot_content_etag,
 };
 pub use lock_api::{
-    anchor_manifest_candidate_urls, fetch_anchor_manifest_bin, fetch_static_lock_entry,
-    generate_lock_probe_nonce, get_lock_freeze_status, normalize_lock_read_base, post_lock_batch,
-    post_lock_commit_finalize, post_lock_commit_sign, post_lock_freeze_action, post_lock_import,
+    fetch_static_lock_entry, generate_lock_probe_nonce, normalize_lock_read_base, post_lock_batch,
     probe_lock_server, request_genesis_ticket, request_genesis_ticket_with_slot,
     verify_lock_delegation, verify_lock_probe_response, verify_lock_selftest,
 };
@@ -52,10 +49,9 @@ pub use ssrf::{
 pub use types::{signed_lock_delegation_dto_for_test, signed_server_entry_for_test};
 pub use types::{
     validate_sync_protocol_version, FrontendLockServerProbeResult, GenesisTicketResponse,
-    IndexFetchResult, LockCommitSignOutcome, LockFreezeStatusDto, LockTicketAuth,
-    PowChallengeResponse, PowSubmitResponse, PutSlotOutcome, SlotAckReceipt, SlotFetchResult,
-    SyncCapabilityResult, SyncClientError, SyncIndexEntry, SyncLockBatchOutcome,
-    SyncLockDelegationDto, SyncLockInfoDto, SyncLockProbeResponseDto, SyncLockSelftestChecksDto,
-    SyncLockSelftestReportDto, SyncReplacementTarget, SyncRevocationNotice, SyncServerAdminStatus,
-    SyncServerInfo, SyncServerRegistrationInfo,
+    IndexFetchResult, LockTicketAuth, PowChallengeResponse, PowSubmitResponse, PutSlotOutcome,
+    SlotAckReceipt, SlotFetchResult, SyncCapabilityResult, SyncClientError, SyncIndexEntry,
+    SyncLockBatchOutcome, SyncLockDelegationDto, SyncLockInfoDto, SyncLockProbeResponseDto,
+    SyncLockSelftestChecksDto, SyncLockSelftestReportDto, SyncReplacementTarget,
+    SyncRevocationNotice, SyncServerAdminStatus, SyncServerInfo, SyncServerRegistrationInfo,
 };

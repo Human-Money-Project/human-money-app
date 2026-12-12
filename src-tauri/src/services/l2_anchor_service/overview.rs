@@ -194,8 +194,14 @@ fn resolve_expected_committee_preview(
 ) -> Result<(Vec<String>, u8, String, bool), FrontendError> {
     let now_secs = sync_client::current_unix_timestamp();
     let preview_deletable_ms = estimate_deletable_ms(now_secs, standard_toml, validity_duration);
-    let reusable_offline =
-        find_reusable_offline_anchor(service, policy, offenders, preview_deletable_ms, password);
+    let reusable_offline = find_reusable_offline_anchor(
+        service,
+        policy,
+        offenders,
+        preview_deletable_ms,
+        None,
+        password,
+    );
     let has_offline_cached_anchor = reusable_offline.is_some();
     let preview_quarter = required_retention_quarter(preview_deletable_ms).ok();
     let live_expected = if let Some(req_q) = preview_quarter {
@@ -216,6 +222,7 @@ fn resolve_expected_committee_preview(
             offenders,
             preview_deletable_ms,
             min_active,
+            None,
             password,
         ) {
             let mut pks: Vec<String> = m.servers.iter().map(|s| hex::encode(s.lock_pub)).collect();

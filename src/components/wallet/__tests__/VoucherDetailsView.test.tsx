@@ -332,29 +332,6 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
         expect(screen.getByRole('option', { name: 'Greta Guarantor' })).toBeInTheDocument();
     });
 
-    it('shows reducedGuarantorProtection badge from L2 status and hides it when false', async () => {
-        vi.mocked(settingsService.checkVoucherL2Status).mockResolvedValue({
-            status: 'unspent',
-            archived: false,
-            reducedGuarantorProtection: true,
-        });
-
-        render(
-            <UiModeProvider initialMode="expert">
-                <VoucherDetailsView />
-            </UiModeProvider>,
-        );
-
-        const headerCheckBtn = await screen.findByRole('button', { name: /Check online status/i });
-        expect(screen.queryByTestId('reduced-guarantor-protection-badge')).not.toBeInTheDocument();
-
-        fireEvent.click(headerCheckBtn);
-
-        const badges = await screen.findAllByTestId('reduced-guarantor-protection-badge');
-        expect(badges.length).toBeGreaterThanOrEqual(1);
-        expect(badges[0]).toHaveTextContent('Reduced Guarantor Protection');
-    });
-
     it('renders translated error state when voucher details fail to load', async () => {
         vi.mocked(voucherService.getDetails).mockRejectedValue({
             code: 'error.auth.sessionTimeout',

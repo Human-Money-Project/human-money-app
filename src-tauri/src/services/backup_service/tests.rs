@@ -447,7 +447,7 @@ async fn test_restore_anchored_voucher_offline_sets_pending_l2_reconciliation_an
     use ed25519_dalek::{Signer, SigningKey};
     use human_money_core::humoco_proto::{
         encode_quarter,
-        manifest::{AnchorAuthority, AnchorManifest, GenesisTicket, NominatedBy},
+        manifest::{AnchorManifest, GenesisTicket},
     };
     use human_money_core::models::profile::PublicProfile;
     use human_money_core::models::voucher::{NewVoucherData, ValueDefinition};
@@ -511,7 +511,7 @@ async fn test_restore_anchored_voucher_offline_sets_pending_l2_reconciliation_an
     let anchor_nonce = [44u8; 32];
     let creator_mig_pub = svc_l2
         .with_wallet_and_identity(|_, id| {
-            l2_gateway::derive_anchor_mig_signing_key(id, &anchor_nonce)
+            l2_gateway::derive_anchor_root_signing_key(id, &anchor_nonce)
                 .map(|k| k.verifying_key().to_bytes())
         })
         .unwrap()
@@ -519,24 +519,18 @@ async fn test_restore_anchored_voucher_offline_sets_pending_l2_reconciliation_an
     let sk = SigningKey::from_bytes(&[77u8; 32]);
     let retain_q = encode_quarter(2035, 4).unwrap();
     let manifest = AnchorManifest {
-        revision: 1,
         threshold: 1,
         servers: vec![crate::sync_client::signed_server_entry_for_test(
             format!("http://127.0.0.1:{}/sync.php", dead_port),
             format!("http://127.0.0.1:{}/d", dead_port),
             &sk,
             sk.verifying_key().to_bytes(),
-            NominatedBy::Creator,
         )],
-        authority: AnchorAuthority {
-            creator_mig_pub,
-            cosigner_mig_pubs: vec![],
-        },
-        migration_chain: vec![],
+        creator_root_pub: creator_mig_pub,
         issued_at_ms: 1_760_000_000_000,
         retain_until_quarter: retain_q,
     };
-    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    let anchor_id = manifest.anchor_id().unwrap();
     let mut ticket = GenesisTicket {
         anchor_id,
         retain_until_quarter: retain_q,
@@ -2671,7 +2665,7 @@ async fn s07_f10_f17_uncached_ack_rejected_no_tofu_and_timeout_zero_backup_statu
 async fn s07_f1_reconcile_restored_wallet_blocks_clear_when_fork_alert_with_offline_and_anchored_vouchers(
 ) {
     use crate::test_support::{create_test_state, setup_test_app, ALICE_PHRASE};
-    use human_money_core::humoco_proto::manifest::{AnchorAuthority, AnchorManifest, NominatedBy};
+    use human_money_core::humoco_proto::manifest::AnchorManifest;
     use human_money_core::models::voucher::{NewVoucherData, ValueDefinition};
 
     let base_dir = temp_test_dir("s07_f1_fork_with_anchored_and_offline");
@@ -2687,24 +2681,18 @@ async fn s07_f1_reconcile_restored_wallet_blocks_clear_when_fork_alert_with_offl
         human_money_core::humoco_proto::decode_hex_fixed::<32>(&server.lock_pubkey).unwrap();
 
     let manifest = AnchorManifest {
-        revision: 1,
         threshold: 1,
         servers: vec![crate::sync_client::signed_server_entry_for_test(
             format!("{}/sync.php", server.base_url),
             format!("{}/f1_l2", server.base_url),
             &admin_sk,
             lock_pub_bytes,
-            NominatedBy::Creator,
         )],
-        authority: AnchorAuthority {
-            creator_mig_pub: [0x22u8; 32],
-            cosigner_mig_pubs: vec![],
-        },
-        migration_chain: vec![],
+        creator_root_pub: [0x22u8; 32],
         issued_at_ms: 1_760_000_000_000,
         retain_until_quarter: 20294,
     };
-    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    let anchor_id = manifest.anchor_id().unwrap();
 
     {
         let ft_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
@@ -3481,9 +3469,7 @@ async fn setup_2of3_404_anchored_wallet(
     initial_pending_reconcile: bool,
 ) -> Mock404Setup {
     use ed25519_dalek::{Signer, SigningKey};
-    use human_money_core::humoco_proto::{
-        encode_quarter, AnchorAuthority, AnchorManifest, GenesisTicket, NominatedBy,
-    };
+    use human_money_core::humoco_proto::{encode_quarter, AnchorManifest, GenesisTicket};
     use human_money_core::models::profile::PublicProfile;
     use human_money_core::models::voucher::{NewVoucherData, ValueDefinition};
     use human_money_core::services::l2_gateway;
@@ -3506,7 +3492,7 @@ async fn setup_2of3_404_anchored_wallet(
     let anchor_nonce = [88u8; 32];
     let creator_mig_pub = svc
         .with_wallet_and_identity(|_, id| {
-            l2_gateway::derive_anchor_mig_signing_key(id, &anchor_nonce)
+            l2_gateway::derive_anchor_root_signing_key(id, &anchor_nonce)
                 .map(|k| k.verifying_key().to_bytes())
         })
         .unwrap()
@@ -3522,35 +3508,27 @@ async fn setup_2of3_404_anchored_wallet(
         format!("http://127.0.0.1:{p0}/d"),
         &sk0,
         lp0,
-        NominatedBy::Creator,
     );
     let se1 = crate::sync_client::signed_server_entry_for_test(
         format!("http://127.0.0.1:{p1}/sync.php"),
         format!("http://127.0.0.1:{p1}/d"),
         &sk1,
         lp1,
-        NominatedBy::Creator,
     );
     let se2 = crate::sync_client::signed_server_entry_for_test(
         format!("http://127.0.0.1:{p2_dead}/sync.php"),
         format!("http://127.0.0.1:{p2_dead}/d"),
         &sk2,
         sk2.verifying_key().to_bytes(),
-        NominatedBy::Creator,
     );
     let manifest = AnchorManifest {
-        revision: 1,
         threshold: 2,
         servers: vec![se0.clone(), se1.clone(), se2],
-        authority: AnchorAuthority {
-            creator_mig_pub,
-            cosigner_mig_pubs: vec![],
-        },
-        migration_chain: vec![],
+        creator_root_pub: creator_mig_pub,
         issued_at_ms: 1_760_000_000_000,
         retain_until_quarter: retain_q,
     };
-    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    let anchor_id = manifest.anchor_id().unwrap();
     let tickets: Vec<GenesisTicket> = [
         (&sk0, lp0),
         (&sk1, lp1),
@@ -4011,9 +3989,7 @@ impl Drop for PostGcSetup {
 
 async fn setup_post_gc_and_fresh_anchored_wallet(pw: &str) -> PostGcSetup {
     use ed25519_dalek::{Signer, SigningKey};
-    use human_money_core::humoco_proto::{
-        encode_quarter, AnchorAuthority, AnchorManifest, GenesisTicket, NominatedBy,
-    };
+    use human_money_core::humoco_proto::{encode_quarter, AnchorManifest, GenesisTicket};
     use human_money_core::models::profile::PublicProfile;
     use human_money_core::models::voucher::{NewVoucherData, ValueDefinition};
     use human_money_core::services::l2_gateway;
@@ -4041,7 +4017,7 @@ async fn setup_post_gc_and_fresh_anchored_wallet(pw: &str) -> PostGcSetup {
     ) {
         let cmig = svc
             .with_wallet_and_identity(|_, id| {
-                l2_gateway::derive_anchor_mig_signing_key(id, nonce)
+                l2_gateway::derive_anchor_root_signing_key(id, nonce)
                     .map(|k| k.verifying_key().to_bytes())
             })
             .unwrap()
@@ -4061,23 +4037,17 @@ async fn setup_post_gc_and_fresh_anchored_wallet(pw: &str) -> PostGcSetup {
                     format!("http://127.0.0.1:{p}/d"),
                     sk,
                     sk.verifying_key().to_bytes(),
-                    NominatedBy::Creator,
                 )
             })
             .collect();
         let manifest = AnchorManifest {
-            revision: 1,
             threshold: 2,
             servers: servers.clone(),
-            authority: AnchorAuthority {
-                creator_mig_pub: cmig,
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            creator_root_pub: cmig,
             issued_at_ms: 1_580_000_000_000,
             retain_until_quarter: retain_q,
         };
-        let aid = manifest.rev1_anchor_id().unwrap();
+        let aid = manifest.anchor_id().unwrap();
         let tickets: Vec<_> = keys
             .iter()
             .map(|sk| {

@@ -500,11 +500,7 @@ pub(crate) fn build_enriched_voucher_details(
     frontend_details.can_courtesy_redeem = can_courtesy_redeem;
     frontend_details.trust =
         state.evaluate_voucher_trust(w, creator_id, &raw_details.voucher.signatures);
-    if let Some(manifest) = manifest_opt {
-        frontend_details.reduced_guarantor_protection =
-            manifest.has_reduced_cosigner_protection().unwrap_or(false);
-        frontend_details.manifest_revision = Some(manifest.revision);
-    }
+    let _ = manifest_opt;
     frontend_details.blocking_parent_intent_local_id = w
         .profile
         .l2_send_intents
@@ -985,7 +981,6 @@ mod tests {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![],
-            cosigner_veto_pub: None,
         };
         {
             let mut s = bob_state.service.lock().unwrap();
@@ -1571,7 +1566,7 @@ mod tests {
         use ed25519_dalek::{Signer, SigningKey};
         use human_money_core::humoco_proto::{
             encode_quarter,
-            manifest::{AnchorAuthority, AnchorManifest, GenesisTicket, NominatedBy},
+            manifest::{AnchorManifest, GenesisTicket},
         };
         use human_money_core::models::profile::PublicProfile;
         use human_money_core::models::voucher::ValueDefinition;
@@ -1594,7 +1589,7 @@ mod tests {
                 let nonce = [seed; 32];
                 let creator_mig_pub = service
                     .with_wallet_and_identity(|_, id| {
-                        human_money_core::services::l2_gateway::derive_anchor_mig_signing_key(
+                        human_money_core::services::l2_gateway::derive_anchor_root_signing_key(
                             id, &nonce,
                         )
                         .map(|k| k.verifying_key().to_bytes())
@@ -1603,24 +1598,18 @@ mod tests {
                     .unwrap();
                 let retain_q = encode_quarter(year, 1).unwrap();
                 let manifest = AnchorManifest {
-                    revision: 1,
                     threshold: 1,
                     servers: vec![crate::sync_client::signed_server_entry_for_test(
                         "https://s1.example/sync.php",
                         "https://s1.example/d",
                         &sk,
                         sk.verifying_key().to_bytes(),
-                        NominatedBy::Creator,
                     )],
-                    authority: AnchorAuthority {
-                        creator_mig_pub,
-                        cosigner_mig_pubs: vec![],
-                    },
-                    migration_chain: vec![],
+                    creator_root_pub: creator_mig_pub,
                     issued_at_ms: 1_760_000_000_000,
                     retain_until_quarter: retain_q,
                 };
-                let anchor_id = manifest.rev1_anchor_id().unwrap();
+                let anchor_id = manifest.anchor_id().unwrap();
                 let mut ticket = GenesisTicket {
                     anchor_id,
                     retain_until_quarter: retain_q,
@@ -2037,14 +2026,12 @@ mod tests {
         pw: &str,
     ) -> [u8; 32] {
         use ed25519_dalek::{Signer, SigningKey};
-        use human_money_core::humoco_proto::{
-            encode_quarter, AnchorAuthority, AnchorManifest, GenesisTicket, NominatedBy,
-        };
+        use human_money_core::humoco_proto::{encode_quarter, AnchorManifest, GenesisTicket};
         let srv_sk = SigningKey::from_bytes(&[0x77u8; 32]);
         let anchor_nonce = [0x77u8; 32];
         let creator_mig_pub = alice
             .with_wallet_and_identity(|_, id| {
-                human_money_core::services::l2_gateway::derive_anchor_mig_signing_key(
+                human_money_core::services::l2_gateway::derive_anchor_root_signing_key(
                     id,
                     &anchor_nonce,
                 )
@@ -2054,24 +2041,18 @@ mod tests {
             })
             .unwrap();
         let manifest = AnchorManifest {
-            revision: 1,
             threshold: 1,
             servers: vec![test_utils::signed_server_entry(
                 "https://m7b-app.example/sync.php",
                 "https://m7b-app.example/read",
                 &srv_sk,
                 srv_sk.verifying_key().to_bytes(),
-                NominatedBy::Creator,
             )],
-            authority: AnchorAuthority {
-                creator_mig_pub,
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            creator_root_pub: creator_mig_pub,
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: encode_quarter(2035, 4).unwrap(),
         };
-        let aid = manifest.rev1_anchor_id().unwrap();
+        let aid = manifest.anchor_id().unwrap();
         let mut ticket = GenesisTicket {
             anchor_id: aid,
             retain_until_quarter: manifest.retain_until_quarter,
