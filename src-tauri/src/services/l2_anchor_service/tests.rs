@@ -1427,6 +1427,13 @@ fn test_tiered_committee_sizing_and_guarantor_priority_sorting() {
     assert_eq!(tiered_committee_size_and_threshold(4), Some((4, 3)));
     assert_eq!(tiered_committee_size_and_threshold(5), Some((5, 4)));
     assert_eq!(tiered_committee_size_and_threshold(8), Some((5, 4)));
+    assert_eq!(tiered_committee_thresholds_table(), [1, 2, 2, 3, 4]);
+    for n in 1usize..=5 {
+        assert_eq!(
+            tiered_committee_thresholds_table()[n - 1],
+            tiered_committee_size_and_threshold(n).unwrap().1
+        );
+    }
 
     // 8 distinct candidates -> capped at 5 active servers (threshold 4), zero standby successors
     let candidates: Vec<(u8, [u8; 32], [u8; 32])> = (1u8..=8)

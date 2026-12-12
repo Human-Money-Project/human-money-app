@@ -308,6 +308,7 @@ pub(crate) fn build_lock_protection_overview_from_service(
         expected_lock_pubs,
         expected_threshold,
         expected_source,
+        tiered_thresholds: tiered_committee_thresholds_table(),
     })
 }
 

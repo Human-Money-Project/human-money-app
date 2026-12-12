@@ -4,6 +4,7 @@ import {
     useVoucherCreation,
     standardRequiresCreatorGender,
     getStandardShortSummary,
+    lookupBackendTieredThreshold,
 } from '../useVoucherCreation';
 import { standardsService } from '../../services/standardsService';
 import { profileService } from '../../services/profileService';
@@ -108,6 +109,7 @@ describe('useVoucherCreation', () => {
             hasOfflineCachedAnchor: false,
             unresolvedIntentsCount: 0,
             pendingRestoreReconciliation: false,
+            tieredThresholds: [1, 2, 2, 3, 4],
         });
     });
 
@@ -282,6 +284,7 @@ describe('useVoucherCreation', () => {
             hasOfflineCachedAnchor: false,
             unresolvedIntentsCount: 0,
             pendingRestoreReconciliation: false,
+            tieredThresholds: [1, 2, 2, 3, 4],
         });
 
         const { result } = renderHook(() => useVoucherCreation());
@@ -441,5 +444,27 @@ describe('useVoucherCreation', () => {
             validationErrors = result.current.validate();
         });
         expect(validationErrors.requiredSignatures).toBeUndefined();
+    });
+
+    it('reads quorum thresholds exclusively from backend tieredThresholds and fails closed when missing', () => {
+        const customOverview = {
+            status: 'ready',
+            readyTrustedCount: 5,
+            servers: [],
+            hasOfflineCachedAnchor: false,
+            unresolvedIntentsCount: 0,
+            pendingRestoreReconciliation: false,
+            // Deliberately distinct from [1, 2, 2, 3, 4] to prove no hardcoded frontend formula is used
+            tieredThresholds: [1, 2, 3, 4, 5],
+        };
+
+        expect(lookupBackendTieredThreshold(customOverview, 1)).toBe(1);
+        expect(lookupBackendTieredThreshold(customOverview, 3)).toBe(3);
+        expect(lookupBackendTieredThreshold(customOverview, 5)).toBe(5);
+
+        // Fail-closed boundaries: zero/negative, out-of-range, or unloaded overview
+        expect(lookupBackendTieredThreshold(customOverview, 0)).toBe(0);
+        expect(lookupBackendTieredThreshold(customOverview, 6)).toBe(0);
+        expect(lookupBackendTieredThreshold(null, 3)).toBe(0);
     });
 });

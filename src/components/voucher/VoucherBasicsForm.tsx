@@ -8,7 +8,7 @@ import { HelpIcon } from "../ui/HelpIcon";
 import { Advanced } from "../ui/Advanced";
 import { Disclosure } from "../ui/Disclosure";
 import { VoucherStandardInfo, VoucherStandardDefinition, LockProtectionOverviewDto, LockServerItemDto, Contact } from "../../types";
-import { getStandardShortSummary, tieredCommitteeThreshold } from "../../hooks/useVoucherCreation";
+import { getStandardShortSummary, lookupBackendTieredThreshold } from "../../hooks/useVoucherCreation";
 import { translateSignatureRole } from "../../utils/signatureHints";
 
 function extractServerHost(writeUrl: string): string {
@@ -166,7 +166,7 @@ export function VoucherBasicsForm({
     const effectiveThreshold =
         selectedLockPubs.length === 0 && (lockOverview?.expectedThreshold ?? 0) > 0
             ? (lockOverview?.expectedThreshold ?? 0)
-            : tieredCommitteeThreshold(effectiveLockPubs.length);
+            : lookupBackendTieredThreshold(lockOverview, effectiveLockPubs.length);
     const requiresCosignatures =
         !nonRedeemable &&
         (minGuarantors > 0 ||
@@ -216,7 +216,7 @@ export function VoucherBasicsForm({
                                       server: selectedHostsSummary,
                                       defaultValue: 'Secured by {{server}} (1 trusted server).',
                                   })
-                                : effectiveLockPubs.length > 1 && selectedHostsSummary
+                                : effectiveLockPubs.length > 1 && effectiveThreshold > 0 && selectedHostsSummary
                                   ? t('voucher.basics.l2PinnedMultiServer', {
                                         threshold: effectiveThreshold,
                                         count: effectiveLockPubs.length,

@@ -76,6 +76,7 @@ vi.mock('../../../services/settingsService', () => ({
       hasOfflineCachedAnchor: false,
       unresolvedIntentsCount: 0,
       pendingRestoreReconciliation: false,
+      tieredThresholds: [1, 2, 2, 3, 4],
     }),
     setLockServerTrust: vi.fn(),
     refreshLockServers: vi.fn(),

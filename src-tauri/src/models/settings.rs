@@ -38,6 +38,7 @@ pub struct FrontendLockProtectionOverviewDto {
     pub expected_lock_pubs: Vec<String>,
     pub expected_threshold: u8,
     pub expected_source: String, // "live" | "cached" | "none"
+    pub tiered_thresholds: [u8; 5],
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

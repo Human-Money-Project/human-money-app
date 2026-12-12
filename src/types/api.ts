@@ -45,6 +45,7 @@ export interface LockProtectionOverviewDto {
     expectedLockPubs?: string[];
     expectedThreshold?: number;
     expectedSource?: 'live' | 'cached' | 'none' | string;
+    tieredThresholds: number[];
 }
 
 export interface GuarantorServerTrustDto {

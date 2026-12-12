@@ -637,6 +637,7 @@ uuid = "minuto-uuid-123"`,
           hasOfflineCachedAnchor: false,
           unresolvedIntentsCount: 0,
           pendingRestoreReconciliation: false,
+          tieredThresholds: [1, 2, 2, 3, 4],
         });
       }
       return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);

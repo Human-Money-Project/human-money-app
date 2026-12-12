@@ -462,6 +462,16 @@ pub(crate) fn tiered_committee_size_and_threshold(candidate_count: usize) -> Opt
     }
 }
 
+/// Canonical 1..=5 quorum threshold lookup table (`index = server_count - 1`) derived directly
+/// from [`tiered_committee_size_and_threshold`] so the frontend never duplicates the formula.
+pub(crate) fn tiered_committee_thresholds_table() -> [u8; 5] {
+    std::array::from_fn(|idx| {
+        tiered_committee_size_and_threshold(idx + 1)
+            .map(|(_, q)| q)
+            .unwrap_or(1)
+    })
+}
+
 /// Selects the active committee (`servers`, capped at 5) and quorum threshold from ordered
 /// Sybil-independent candidates (Law 3: zero standby `successors`).
 pub(crate) fn select_active_committee<T>(mut candidates: Vec<T>) -> Option<(Vec<T>, u8)> {

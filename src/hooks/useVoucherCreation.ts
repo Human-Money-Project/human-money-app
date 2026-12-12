@@ -79,21 +79,13 @@ export function getStandardShortSummary(
     );
 }
 
-export function tieredCommitteeThreshold(serverCount: number): number {
-    switch (serverCount) {
-        case 1:
-            return 1;
-        case 2:
-            return 2;
-        case 3:
-            return 2;
-        case 4:
-            return 3;
-        case 5:
-            return 4;
-        default:
-            return serverCount > 0 ? Math.floor(serverCount / 2) + 1 : 0;
-    }
+export function lookupBackendTieredThreshold(
+    lockOverview: LockProtectionOverviewDto | null | undefined,
+    serverCount: number,
+): number {
+    if (serverCount < 1) return 0;
+    const value = lockOverview?.tieredThresholds?.[serverCount - 1];
+    return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : 0;
 }
 
 export function useVoucherCreation() {
@@ -400,14 +392,20 @@ export function useVoucherCreation() {
             .filter(Boolean);
         const hasManualLockSelection =
             !effectiveNonRedeemable && !effectiveOfflineOnly && normalizedSelectedLockPubs.length > 0;
+        const manualThreshold = lookupBackendTieredThreshold(
+            lockOverview,
+            normalizedSelectedLockPubs.length,
+        );
         const derivedExpectedCommittee: ExpectedL2Committee | null =
             !effectiveNonRedeemable && !effectiveOfflineOnly
                 ? hasManualLockSelection
-                    ? {
-                          lockPubs: normalizedSelectedLockPubs,
-                          threshold: tieredCommitteeThreshold(normalizedSelectedLockPubs.length),
-                          source: 'live',
-                      }
+                    ? manualThreshold > 0
+                        ? {
+                              lockPubs: normalizedSelectedLockPubs,
+                              threshold: manualThreshold,
+                              source: 'live',
+                          }
+                        : null
                     : !requiresCosignatures
                       ? lockOverview?.expectedLockPubs &&
                         lockOverview.expectedLockPubs.length > 0 &&

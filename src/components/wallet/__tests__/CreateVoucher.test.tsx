@@ -468,6 +468,7 @@ amount_decimal_places = 4`,
           hasOfflineCachedAnchor: false,
           unresolvedIntentsCount: 0,
           pendingRestoreReconciliation: false,
+          tieredThresholds: [1, 2, 2, 3, 4],
         });
       }
       if (cmd === 'get_user_profile') {
@@ -555,6 +556,7 @@ amount_decimal_places = 4`,
           hasOfflineCachedAnchor: false,
           unresolvedIntentsCount: 0,
           pendingRestoreReconciliation: false,
+          tieredThresholds: [1, 2, 2, 3, 4],
         });
       }
       if (cmd === 'get_user_profile') {
@@ -649,6 +651,7 @@ amount_decimal_places = 4`,
           hasOfflineCachedAnchor: false,
           unresolvedIntentsCount: 0,
           pendingRestoreReconciliation: false,
+          tieredThresholds: [1, 2, 2, 3, 4],
         });
       }
       if (cmd === 'get_user_profile') {
@@ -749,6 +752,7 @@ amount_decimal_places = 4`,
           hasOfflineCachedAnchor: false,
           unresolvedIntentsCount: 0,
           pendingRestoreReconciliation: false,
+          tieredThresholds: [1, 2, 2, 3, 4],
         });
       }
       if (cmd === 'get_user_profile') {
@@ -823,6 +827,7 @@ amount_decimal_places = 4`,
           hasOfflineCachedAnchor: false,
           unresolvedIntentsCount: 0,
           pendingRestoreReconciliation: false,
+          tieredThresholds: [1, 2, 2, 3, 4],
         });
       }
       if (cmd === 'get_user_profile') {
@@ -1264,6 +1269,7 @@ amount_decimal_places = 4`,
           hasOfflineCachedAnchor: false,
           unresolvedIntentsCount: 0,
           pendingRestoreReconciliation: false,
+          tieredThresholds: [1, 2, 2, 3, 4],
           expectedLockPubs: [ownPub],
           expectedThreshold: 1,
           expectedSource: 'live',
@@ -1360,6 +1366,7 @@ amount_decimal_places = 4`,
           hasOfflineCachedAnchor: false,
           unresolvedIntentsCount: 0,
           pendingRestoreReconciliation: false,
+          tieredThresholds: [1, 2, 2, 3, 4],
           expectedLockPubs: pubs.slice(0, 4),
           expectedThreshold: 3,
           expectedSource: 'live',
