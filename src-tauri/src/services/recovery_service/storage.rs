@@ -6,8 +6,8 @@ use human_money_core::UserIdentity;
 use human_money_core::ValidatedUserId;
 use humoco_market::{
     canonicalize_owner_account_id, seal_post_box, DropDescriptor, GuardianLocatorUpdate,
-    GuardianRevoke, GuardianVaultStore, PostEnvelope, MAX_RECOVERY_SYNC_DESCRIPTORS,
-    PAYLOAD_GUARDIAN_LOCATOR_V1, PAYLOAD_GUARDIAN_REVOKE_V1,
+    GuardianRevoke, GuardianVaultStore, PostEnvelope, PAYLOAD_GUARDIAN_LOCATOR_V1,
+    PAYLOAD_GUARDIAN_REVOKE_V1,
 };
 
 use crate::models::{FrontendError, RecoveryOwnerState};
@@ -283,7 +283,7 @@ pub async fn enqueue_guardian_locator_updates_if_configured(
                 state,
                 service,
                 password,
-                Some(MAX_RECOVERY_SYNC_DESCRIPTORS),
+                Some(humoco_market::MAX_CARD_DROPS),
             )?;
             let policy = state
                 .get_or_load_security_policy(service, password)

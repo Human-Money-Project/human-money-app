@@ -1984,9 +1984,9 @@ pub async fn save_public_sync_with_metadata_for_generation_impl(
     })
 }
 
-async fn finalize_public_sync_local_removal(
+pub(crate) async fn finalize_public_sync_local_removal_for_session(
     state: &AppState,
-    auth: &crate::session::AuthorizedSession,
+    session: &crate::session::SessionToken,
     write_url: &str,
     canonical_url: &str,
     pw: Option<&str>,
@@ -1998,7 +1998,7 @@ async fn finalize_public_sync_local_removal(
         let _market_guard = state.market_op_lock.lock().await;
 
         state.with_session_required(
-            &auth.token,
+            session,
             "Active wallet changed before public sync could be removed",
             |service| {
                 let mut removed_urls =
@@ -2019,6 +2019,9 @@ async fn finalize_public_sync_local_removal(
                     .map(|u| normalize_sync_url(u))
                     .filter(|u| !u.is_empty())
                     .collect();
+                policy
+                    .disabled_sync_urls
+                    .retain(|u| !removed_norms.contains(&normalize_sync_url(u)));
 
                 let updated_profile = super::admin::build_resigned_own_card_profile_for_policy(
                     state, service, &policy, pw,
@@ -2091,11 +2094,22 @@ async fn finalize_public_sync_local_removal(
         )?;
     }
 
-    if state.is_generation_current(auth.generation()) {
-        let _ = enqueue_guardian_locator_updates_if_configured(state, &auth.token, pw).await;
+    if state.is_generation_current(session.generation) {
+        let _ = enqueue_guardian_locator_updates_if_configured(state, session, pw).await;
     }
 
     Ok(())
+}
+
+async fn finalize_public_sync_local_removal(
+    state: &AppState,
+    auth: &crate::session::AuthorizedSession,
+    write_url: &str,
+    canonical_url: &str,
+    pw: Option<&str>,
+) -> Result<(), FrontendError> {
+    finalize_public_sync_local_removal_for_session(state, &auth.token, write_url, canonical_url, pw)
+        .await
 }
 
 fn map_remote_delete_error(err: crate::sync_client::SyncClientError) -> FrontendError {

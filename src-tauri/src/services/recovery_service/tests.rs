@@ -2349,7 +2349,10 @@ async fn test_export_mnemonic_kit_and_guardian_reply_omit_oversized_qr_without_e
         "Oversized emergency kit must omit print QR instead of returning dense unscannable SVG"
     );
     let parsed_large_kit = inspect_emergency_kit_uri_impl(large_kit.kit_uri).unwrap();
-    assert_eq!(parsed_large_kit.sync_descriptors_json.len(), 8);
+    assert_eq!(
+        parsed_large_kit.sync_descriptors_json.len(),
+        humoco_market::MAX_CARD_DROPS
+    );
 
     // 3. Guardian approval reply with 8 sync descriptors exceeds 550 B screen QR limit ->
     // reply_qr_svg is None while reply_uri remains valid and importable.
@@ -2386,7 +2389,8 @@ async fn test_export_mnemonic_kit_and_guardian_reply_omit_oversized_qr_without_e
             .unwrap();
     assert!(
         bob_reply.reply_uri.len() > humoco_market::MAX_SCREEN_QR_BYTES,
-        "Expected 8 sync descriptors in guardian reply to exceed {} B, got {} B",
+        "Expected {} sync descriptors in guardian reply to exceed {} B, got {} B",
+        humoco_market::MAX_CARD_DROPS,
         humoco_market::MAX_SCREEN_QR_BYTES,
         bob_reply.reply_uri.len()
     );

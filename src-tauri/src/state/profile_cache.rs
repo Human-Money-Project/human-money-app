@@ -941,6 +941,25 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    pub fn is_sync_channel_quota_exceeded(&self, write_url: &str, channels: &[&str]) -> bool {
+        let key = crate::services::sync_engine::card_sync::canonical_own_sync_probe_key(write_url);
+        if key.is_empty() || channels.is_empty() {
+            return false;
+        }
+        let guard = self
+            .profile_caches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().is_some_and(|c| {
+            channels.iter().any(|ch| {
+                let clean_ch = ch.trim().to_ascii_lowercase();
+                !clean_ch.is_empty()
+                    && c.quota_exceeded_sync_urls
+                        .contains(&(key.clone(), clean_ch))
+            })
+        })
+    }
+
     pub(crate) fn write_cache_slot_for_service<T>(
         &self,
         service: &AppService,

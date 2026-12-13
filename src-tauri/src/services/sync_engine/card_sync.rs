@@ -1432,6 +1432,7 @@ pub(crate) async fn probe_contact_syncs_with_session(
                     market: unlocked_first_sync,
                     post: unlocked_first_sync,
                     sync_backup: true,
+                    sync_backup_force: true,
                     ..Default::default()
                 });
             }

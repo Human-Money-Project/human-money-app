@@ -5793,3 +5793,485 @@ fn issue5_restore_replaces_same_identity_sibling_with_corrupt_seal_and_journal()
         err.message
     );
 }
+
+struct PaketBServerEntry {
+    server: crate::test_support::MockSyncServer,
+    write_url: String,
+    read_url: String,
+    drop_pub: String,
+}
+
+async fn start_private_mock_sync(
+    tag: &str,
+    seed_byte: u8,
+    my_ed_sk: &ed25519_dalek::SigningKey,
+    channels: Option<&[&str]>,
+) -> PaketBServerEntry {
+    let (_sk, vk, _) = humoco_market::derive_drop_admin_keypair(&[seed_byte; 32], 0);
+    let drop_pub = hex::encode(vk.to_bytes());
+    let server =
+        crate::test_support::MockSyncServer::start(tag.to_string(), drop_pub.clone()).await;
+    let stealth_pk = humoco_market::derive_member_stealth_pubkey(my_ed_sk, &drop_pub).unwrap();
+    if let Some(chs) = channels {
+        let mut cm = server.channel_members.lock().unwrap();
+        for ch in chs {
+            cm.insert((*ch).to_string(), vec![stealth_pk.clone()]);
+        }
+    } else {
+        server.members.lock().unwrap().push(stealth_pk);
+    }
+    let write_url = format!("{}/sync.php", server.base_url);
+    let read_url = format!("{}/{}", server.base_url, tag);
+    PaketBServerEntry {
+        server,
+        write_url,
+        read_url,
+        drop_pub,
+    }
+}
+
+async fn start_public_mock_sync(
+    tag: &str,
+    seed_byte: u8,
+    master_seed: &[u8; 32],
+    is_starter_sync: bool,
+) -> (PaketBServerEntry, crate::settings::StoredPublicSync, String) {
+    let (_sk, vk, _) = humoco_market::derive_drop_admin_keypair(&[seed_byte; 32], 0);
+    let drop_pub = hex::encode(vk.to_bytes());
+    let server =
+        crate::test_support::MockSyncServer::start(tag.to_string(), drop_pub.clone()).await;
+    let write_url = format!("{}/sync.php", server.base_url);
+    let read_url = format!("{}/{}", server.base_url, tag);
+    let canonical_url = humoco_market::canonicalize_write_url(&write_url).unwrap();
+    let (_, _, pub_hex) =
+        humoco_market::derive_public_drop_keypair(master_seed, &canonical_url).unwrap();
+    server.members.lock().unwrap().push(pub_hex.clone());
+    let stored = crate::settings::StoredPublicSync {
+        write_url: write_url.clone(),
+        read_url: read_url.clone(),
+        drop_pub: drop_pub.clone(),
+        access_pubkey: pub_hex.clone(),
+        enabled: true,
+        authorized_channels: vec!["card".into(), "post".into(), "backup".into()],
+        status: "active".into(),
+        is_starter_sync,
+        registration_mode: Some("pow".into()),
+        backup_ttl_days: Some(90),
+        ..Default::default()
+    };
+    (
+        PaketBServerEntry {
+            server,
+            write_url,
+            read_url,
+            drop_pub,
+        },
+        stored,
+        pub_hex,
+    )
+}
+
+fn setup_paket_b_wallet(
+    name: &str,
+    password: &str,
+) -> (
+    TempDirGuard,
+    crate::AppState,
+    ed25519_dalek::SigningKey,
+    [u8; 32],
+) {
+    let dir = temp_test_dir(name);
+    let svc = crate::test_support::setup_test_app(
+        &dir.join("wallet"),
+        "Alice",
+        crate::test_support::ALICE_PHRASE,
+        password,
+    );
+    let state = crate::test_support::create_test_state(svc);
+    let (my_ed_sk, master_seed) = {
+        let s = state.service.lock().unwrap();
+        let sk = s
+            .with_wallet_and_identity(|_, id| id.signing_key.clone())
+            .unwrap();
+        let seed = sk.to_bytes();
+        (sk, seed)
+    };
+    (dir, state, my_ed_sk, master_seed)
+}
+
+fn to_contact_desc(e: &PaketBServerEntry) -> crate::models::FrontendSyncDescriptor {
+    crate::models::FrontendSyncDescriptor {
+        write_url: e.write_url.clone(),
+        read_url: e.read_url.clone(),
+        drop_pub: e.drop_pub.clone(),
+        status: "active".into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn paket_b_keeps_starter_sync_with_single_private_target() {
+    let pw = "TestPassword123!";
+    let (_dir, state, my_ed_sk, master_seed) = setup_paket_b_wallet("pb_single_priv", pw);
+    let f1 = start_private_mock_sync("f1", 0x11, &my_ed_sk, None).await;
+    let (starter, starter_stored, starter_pk) =
+        start_public_mock_sync("starter", 0x91, &master_seed, true).await;
+
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(pw), |p| {
+                p.sync_backup_enabled = true;
+                p.market_selected_syncs = vec![to_contact_desc(&f1)];
+                p.public_syncs = vec![starter_stored.clone()];
+            })
+            .unwrap();
+    }
+
+    let res = super::sync_backup_with_standards_impl(Some(pw.into()), None, HashMap::new(), &state)
+        .await
+        .unwrap();
+    assert_eq!(res.uploaded_to, 2, "errors: {:?}", res.errors);
+    assert!(starter
+        .server
+        .slots
+        .lock()
+        .unwrap()
+        .contains_key(&format!("{starter_pk}.backup")));
+    let policy = state
+        .get_or_load_security_policy(&mut state.service.lock().unwrap(), Some(pw))
+        .unwrap();
+    assert_eq!(policy.public_syncs.len(), 1);
+}
+
+#[tokio::test]
+async fn paket_b_keeps_starter_when_extra_friends_lack_backup_channel() {
+    let pw = "TestPassword123!";
+    let (_dir, state, my_ed_sk, master_seed) = setup_paket_b_wallet("pb_no_backup_ch", pw);
+    let f1 = start_private_mock_sync("f1", 0x12, &my_ed_sk, None).await;
+    let f2 = start_private_mock_sync("f2", 0x13, &my_ed_sk, Some(&["card", "post"])).await;
+    let f3 = start_private_mock_sync("f3", 0x14, &my_ed_sk, Some(&["card", "post"])).await;
+    let (starter, starter_stored, starter_pk) =
+        start_public_mock_sync("starter", 0x92, &master_seed, true).await;
+
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(pw), |p| {
+                p.sync_backup_enabled = true;
+                p.market_selected_syncs = vec![
+                    to_contact_desc(&f1),
+                    to_contact_desc(&f2),
+                    to_contact_desc(&f3),
+                ];
+                p.public_syncs = vec![starter_stored.clone()];
+            })
+            .unwrap();
+    }
+
+    let res = super::sync_backup_with_standards_impl(Some(pw.into()), None, HashMap::new(), &state)
+        .await
+        .unwrap();
+    assert_eq!(res.uploaded_to, 2, "errors: {:?}", res.errors);
+    assert!(starter
+        .server
+        .slots
+        .lock()
+        .unwrap()
+        .contains_key(&format!("{starter_pk}.backup")));
+    let policy = state
+        .get_or_load_security_policy(&mut state.service.lock().unwrap(), Some(pw))
+        .unwrap();
+    assert_eq!(policy.public_syncs.len(), 1);
+}
+
+#[tokio::test]
+async fn paket_b_keeps_starter_when_two_private_urls_share_same_drop_pub_alias() {
+    let pw = "TestPassword123!";
+    let (_dir, state, my_ed_sk, master_seed) = setup_paket_b_wallet("pb_alias_drop_pub", pw);
+    let f1 = start_private_mock_sync("f1", 0x15, &my_ed_sk, None).await;
+    // Same seed_byte 0x15 => identical drop_pub (alias server)
+    let f2_alias = start_private_mock_sync("f2a", 0x15, &my_ed_sk, None).await;
+    let (starter, starter_stored, starter_pk) =
+        start_public_mock_sync("starter", 0x93, &master_seed, true).await;
+
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(pw), |p| {
+                p.sync_backup_enabled = true;
+                p.market_selected_syncs = vec![to_contact_desc(&f1), to_contact_desc(&f2_alias)];
+                p.public_syncs = vec![starter_stored.clone()];
+            })
+            .unwrap();
+    }
+
+    let res = super::sync_backup_with_standards_impl(Some(pw.into()), None, HashMap::new(), &state)
+        .await
+        .unwrap();
+    assert_eq!(res.uploaded_to, 3, "errors: {:?}", res.errors);
+    assert!(starter
+        .server
+        .slots
+        .lock()
+        .unwrap()
+        .contains_key(&format!("{starter_pk}.backup")));
+    let policy = state
+        .get_or_load_security_policy(&mut state.service.lock().unwrap(), Some(pw))
+        .unwrap();
+    assert_eq!(policy.public_syncs.len(), 1);
+}
+
+#[tokio::test]
+async fn paket_b_blocks_retirement_on_507_then_retires_after_two_independent_uploads_with_guardian_no_deadlock(
+) {
+    use crate::models::recovery::{
+        GuardianAssignmentRecord, GuardianAssignmentStatus, RecoveryOwnerState,
+    };
+
+    let pw = "TestPassword123!";
+    let (_dir, state, my_ed_sk, master_seed) = setup_paket_b_wallet("pb_507_and_retire", pw);
+    let f1 = start_private_mock_sync("f1", 0x21, &my_ed_sk, None).await;
+    let f2 = start_private_mock_sync("f2", 0x22, &my_ed_sk, None).await;
+    let (starter, starter_stored, starter_pk) =
+        start_public_mock_sync("starter", 0x94, &master_seed, true).await;
+
+    // Seed a confirmed guardian to verify locator enqueue completes without deadlocking on backup_op_lock.
+    {
+        let owner_did = state
+            .service
+            .lock()
+            .unwrap()
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let bob_did = human_money_core::crypto::create_user_id(
+            &ed25519_dalek::SigningKey::from_bytes(&[0xBB; 32]).verifying_key(),
+        )
+        .unwrap();
+        let owner_state = RecoveryOwnerState {
+            rotation_epoch: 1,
+            threshold_m: 1,
+            question_ids: [1, 2, 3],
+            guardians: vec![GuardianAssignmentRecord {
+                user_id: bob_did,
+                display_name: "Bob".into(),
+                share_index: 1,
+                status: GuardianAssignmentStatus::Confirmed {
+                    acked_at: 1_760_000_000,
+                },
+                assigned_at: 1_760_000_000,
+                sealed_entry: humoco_market::GuardianVaultEntry {
+                    owner_did,
+                    owner_display_name: "Alice".into(),
+                    rotation_epoch: 1,
+                    threshold_m: 1,
+                    total_n: 1,
+                    share: humoco_market::ShamirShare {
+                        index: 1,
+                        y: [0x11; 32],
+                    },
+                    share_commitments: vec![[0x22; 16]],
+                    r_enc: vec![0x44; 32],
+                    kdf_params: humoco_market::RecoveryKdfParams {
+                        m_kib: 1024,
+                        t_cost: 1,
+                        p_cost: 1,
+                        salt: [0x55; 16],
+                    },
+                    question_ids: [1, 2, 3],
+                    owner_sig: [0x66; 64],
+                    backup_sync_descriptors: Vec::new(),
+                    updated_at: 1_760_000_000,
+                },
+            }],
+            ..Default::default()
+        };
+        let mut s = state.service.lock().unwrap();
+        crate::state::save_store(
+            &mut s,
+            crate::state::STORE_RECOVERY_OWNER,
+            &owner_state,
+            Some(pw),
+        )
+        .unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(pw), |p| {
+                p.sync_backup_enabled = true;
+                p.market_selected_syncs = vec![to_contact_desc(&f1), to_contact_desc(&f2)];
+                p.public_syncs = vec![starter_stored.clone()];
+            })
+            .unwrap();
+    }
+
+    // Phase 1: f2 fails PUT backup with 507 => starter must NOT retire; starter receives backup
+    f2.server
+        .fail_put_channels
+        .lock()
+        .unwrap()
+        .insert("backup".into(), 507);
+    let r1 = super::sync_backup_with_standards_impl(Some(pw.into()), None, HashMap::new(), &state)
+        .await
+        .unwrap();
+    assert_eq!(
+        r1.uploaded_to, 1,
+        "only f1 succeeded; errors: {:?}",
+        r1.errors
+    );
+    assert!(
+        state
+            .get_or_load_security_policy(&mut state.service.lock().unwrap(), Some(pw))
+            .unwrap()
+            .public_syncs
+            .len()
+            == 1
+    );
+
+    // Phase 2: f2 recovers from 507; now both private mirrors upload cleanly and starter retires.
+    f2.server.fail_put_channels.lock().unwrap().clear();
+    state.update_sync_quota_exceeded(&f2.write_url, "backup", false);
+    starter
+        .server
+        .slots
+        .lock()
+        .unwrap()
+        .insert(format!("{starter_pk}.card"), b"starter-card".to_vec());
+    let reqs_before = *starter.server.request_count.lock().unwrap();
+
+    let r2 = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        super::sync_backup_with_standards_impl(Some(pw.into()), None, HashMap::new(), &state),
+    )
+    .await
+    .expect("starter retirement with guardians must not deadlock")
+    .unwrap();
+    assert_eq!(
+        r2.uploaded_to, 2,
+        "both f1 and f2 must upload cleanly: {:?}",
+        r2.errors
+    );
+
+    // Starter must have been skipped during backup probe/upload (only 1 DELETE ?account request!)
+    let reqs_after = *starter.server.request_count.lock().unwrap();
+    assert_eq!(
+        reqs_after - reqs_before,
+        1,
+        "starter should only receive DELETE ?account, zero HEAD/PUT"
+    );
+    assert!(
+        !starter
+            .server
+            .slots
+            .lock()
+            .unwrap()
+            .contains_key(&format!("{starter_pk}.card")),
+        "DELETE ?account must wipe starter slots"
+    );
+
+    let mut s = state.service.lock().unwrap();
+    assert!(state
+        .get_or_load_security_policy(&mut s, Some(pw))
+        .unwrap()
+        .public_syncs
+        .is_empty());
+    let ps = crate::services::post_service::load_post_state_with_service(&mut s, Some(pw)).unwrap();
+    assert_eq!(
+        ps.outbox_entries.len(),
+        1,
+        "guardian locator update must be enqueued after starter retirement"
+    );
+}
+
+#[tokio::test]
+async fn paket_b_offline_starter_still_retires_locally_and_pinned_or_community_stay() {
+    let pw = "TestPassword123!";
+    let (_dir, state, my_ed_sk, master_seed) = setup_paket_b_wallet("pb_offline_and_pinned", pw);
+    let f1 = start_private_mock_sync("f1", 0x31, &my_ed_sk, None).await;
+    let f2 = start_private_mock_sync("f2", 0x32, &my_ed_sk, None).await;
+    let (mut offline_starter, offline_stored, _) =
+        start_public_mock_sync("off_starter", 0x95, &master_seed, true).await;
+    let (_pinned_starter, pinned_stored, _) =
+        start_public_mock_sync("pin_starter", 0x96, &master_seed, true).await;
+    let (_community, community_stored, _) =
+        start_public_mock_sync("comm", 0x97, &master_seed, false).await;
+
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(pw), |p| {
+                p.sync_backup_enabled = true;
+                p.market_selected_syncs = vec![to_contact_desc(&f1), to_contact_desc(&f2)];
+                p.public_syncs = vec![
+                    offline_stored.clone(),
+                    pinned_stored.clone(),
+                    community_stored.clone(),
+                ];
+                p.sync_priority_urls = vec![pinned_stored.write_url.clone()];
+            })
+            .unwrap();
+    }
+
+    // Shut down offline starter before backup sync
+    offline_starter
+        .server
+        ._shutdown_tx
+        .take()
+        .expect("starter shutdown channel must exist")
+        .send(())
+        .expect("shutdown signal must send");
+
+    let res = super::sync_backup_with_standards_impl(Some(pw.into()), None, HashMap::new(), &state)
+        .await
+        .unwrap();
+    assert!(res.uploaded_to >= 2, "errors: {:?}", res.errors);
+
+    let policy = state
+        .get_or_load_security_policy(&mut state.service.lock().unwrap(), Some(pw))
+        .unwrap();
+    let remaining_urls: Vec<&str> = policy
+        .public_syncs
+        .iter()
+        .map(|d| d.write_url.as_str())
+        .collect();
+    assert!(
+        !remaining_urls.contains(&offline_stored.write_url.as_str()),
+        "offline unpinned starter must still be removed locally"
+    );
+    assert!(
+        remaining_urls.contains(&pinned_stored.write_url.as_str()),
+        "manually pinned starter must never be auto-deleted"
+    );
+    assert!(
+        remaining_urls.contains(&community_stored.write_url.as_str()),
+        "regular community public sync (is_starter_sync=false) must never be auto-deleted"
+    );
+}
+
+#[tokio::test]
+async fn paket_b_recovery_descriptors_cap_at_top_3_max_card_drops() {
+    let pw = "TestPassword123!";
+    let (_dir, state, my_ed_sk, _) = setup_paket_b_wallet("pb_recovery_top3", pw);
+    let f1 = start_private_mock_sync("r1", 0x41, &my_ed_sk, None).await;
+    let f2 = start_private_mock_sync("r2", 0x42, &my_ed_sk, None).await;
+    let f3 = start_private_mock_sync("r3", 0x43, &my_ed_sk, None).await;
+    let f4 = start_private_mock_sync("r4", 0x44, &my_ed_sk, None).await;
+
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(pw), |p| {
+                p.market_selected_syncs = vec![
+                    to_contact_desc(&f1),
+                    to_contact_desc(&f2),
+                    to_contact_desc(&f3),
+                    to_contact_desc(&f4),
+                ];
+            })
+            .unwrap();
+    }
+
+    let kit =
+        crate::services::recovery_service::export_profile_mnemonic_impl(pw.to_string(), &state)
+            .unwrap()
+            .expect("kit must export");
+    assert_eq!(kit.sync_urls.len(), humoco_market::MAX_CARD_DROPS);
+}

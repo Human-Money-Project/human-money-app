@@ -50,6 +50,7 @@ pub async fn finalize_sync_setup(
         sync_engine::finalize_sync_setup_impl(base_url, takeover_admin, password, &state).await?;
     state.wake_sync_coordinator(crate::state::SyncWakeRequest {
         sync_backup: true,
+        sync_backup_force: true,
         ..Default::default()
     });
     Ok(status)
@@ -143,6 +144,7 @@ pub async fn set_selected_upload_syncs(
     .await?;
     state.wake_sync_coordinator(crate::state::SyncWakeRequest {
         sync_backup: true,
+        sync_backup_force: true,
         ..Default::default()
     });
     Ok(saved)

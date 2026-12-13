@@ -4,8 +4,7 @@ use super::*;
 use human_money_core::ValidatedUserId;
 use humoco_market::{
     canonicalize_owner_account_id, create_social_recovery_vault_bundle, DropDescriptor,
-    GuardianVaultEntry, RecoveryKdfParams, RecoveryMasterPayload, MAX_RECOVERY_SYNC_DESCRIPTORS,
-    PAYLOAD_GUARDIAN_ASSIGN_V1,
+    GuardianVaultEntry, RecoveryKdfParams, RecoveryMasterPayload, PAYLOAD_GUARDIAN_ASSIGN_V1,
 };
 use tauri::Manager;
 
@@ -246,7 +245,7 @@ fn build_prepared_recovery_setup(
                 state,
                 service,
                 Some(password),
-                Some(MAX_RECOVERY_SYNC_DESCRIPTORS),
+                Some(humoco_market::MAX_CARD_DROPS),
             )?;
             Ok((sp, own, bd))
         },
