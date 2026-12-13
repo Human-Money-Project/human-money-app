@@ -1958,26 +1958,15 @@ pub(crate) async fn sync_backup_with_standards_impl(
         let mut initial_errors = probe_errors;
         initial_errors.extend(std::mem::take(&mut inspection.errors));
 
-        if authorized_targets
+        let authorized_urls: std::collections::HashSet<String> = authorized_targets
+            .iter()
+            .map(|t| t.norm_write_url.clone())
+            .collect();
+
+        let (result, upload_errored_urls, check_epoch, check_tx_nonce) = if authorized_targets
             .iter()
             .all(|t| inspection.skip_urls.contains(&t.norm_write_url))
         {
-            let retire_starters = if !classification.unpinned_starters.is_empty()
-                && inspection.mirror_anomalies.is_empty()
-                && inspection.pending_sync_alert.is_none()
-                && initial_errors.is_empty()
-                && count_independent_active_private_mirrors(
-                    &classification.active_private_drop_pubs,
-                    &preflight.backup_sync_state.mirrors_by_write_url,
-                    &std::collections::HashSet::new(),
-                    preflight.preflight_epoch,
-                    preflight.preflight_tx_nonce,
-                ) >= 2
-            {
-                Some(classification.unpinned_starters)
-            } else {
-                None
-            };
             (
                 FrontendBackupSyncResult {
                     uploaded_to: 0,
@@ -1988,7 +1977,9 @@ pub(crate) async fn sync_backup_with_standards_impl(
                     retry_after_secs: probe_retry_after,
                     skipped_wifi_only: false,
                 },
-                retire_starters,
+                std::collections::HashSet::new(),
+                preflight.preflight_epoch,
+                preflight.preflight_tx_nonce,
             )
         } else {
             let max_base_bytes = authorized_targets
@@ -2056,20 +2047,6 @@ pub(crate) async fn sync_backup_with_standards_impl(
                 &stats,
             )?;
 
-            let retire_starters = if !classification.unpinned_starters.is_empty()
-                && count_independent_active_private_mirrors(
-                    &classification.active_private_drop_pubs,
-                    &preflight.backup_sync_state.mirrors_by_write_url,
-                    &stats.errored_urls,
-                    local_epoch,
-                    local_tx_nonce,
-                ) >= 2
-            {
-                Some(classification.unpinned_starters)
-            } else {
-                None
-            };
-
             (
                 FrontendBackupSyncResult {
                     uploaded_to: stats.uploaded_to,
@@ -2080,9 +2057,38 @@ pub(crate) async fn sync_backup_with_standards_impl(
                     retry_after_secs: stats.max_retry_after_secs,
                     skipped_wifi_only: false,
                 },
-                retire_starters,
+                stats.errored_urls,
+                local_epoch,
+                local_tx_nonce,
             )
+        };
+
+        let mut failed_urls = upload_errored_urls;
+        failed_urls.extend(inspection.skip_urls.iter().cloned());
+        failed_urls.extend(inspection.mirror_anomalies.keys().cloned());
+        for private_url in &classification.private_urls {
+            if !authorized_urls.contains(private_url) {
+                failed_urls.insert(private_url.clone());
+            }
         }
+
+        let retire_starters = if !classification.unpinned_starters.is_empty()
+            && inspection.mirror_anomalies.is_empty()
+            && inspection.pending_sync_alert.is_none()
+            && count_independent_active_private_mirrors(
+                &classification.active_private_drop_pubs,
+                &preflight.backup_sync_state.mirrors_by_write_url,
+                &failed_urls,
+                check_epoch,
+                check_tx_nonce,
+            ) >= 2
+        {
+            Some(classification.unpinned_starters)
+        } else {
+            None
+        };
+
+        (result, retire_starters)
     };
 
     if let Some(starters) = starters_to_retire {

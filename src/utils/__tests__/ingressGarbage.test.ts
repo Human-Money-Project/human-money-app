@@ -8,7 +8,7 @@ import {
     parsePaymentRequest,
     parseCardUri,
 } from '../humocoUri';
-import { normalizeExternalTarget } from '../externalLinks';
+import { isStrictHttpsUrl, normalizeExternalTarget } from '../externalLinks';
 
 const VALID_DID = 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK';
 
@@ -125,7 +125,9 @@ describe('AP-3 ingress garbage & boundary hardening', () => {
             'https://169.254.0.1/',
             'http://[fe80::1]/',
             'http://localhost:8080/login',
+            'http://localhost.:8080/login',
             'http://sub.localhost/test',
+            'https://sub.localhost./test',
             'http://127.0.0.1:18081/',
             'http://0.0.0.0:3000/',
             'http://[::1]:8080/',
@@ -134,6 +136,17 @@ describe('AP-3 ingress garbage & boundary hardening', () => {
         ]) {
             expect(normalizeExternalTarget(blocked, 'url')).toBeNull();
         }
+
+        for (const blockedStrictHttps of [
+            'https://169.254.169.254/latest/meta-data',
+            'https://127.0.0.1:8080/admin',
+            'https://0.0.0.0/',
+            'https://sub.localhost/login',
+            'https://localhost./login',
+        ]) {
+            expect(isStrictHttpsUrl(blockedStrictHttps)).toBe(false);
+        }
+        expect(isStrictHttpsUrl('https://hofladen.example.org/info')).toBe(true);
 
         expect(normalizeExternalTarget('https://hofladen.example.org/info', 'url')).toEqual({
             uri: 'https://hofladen.example.org/info',

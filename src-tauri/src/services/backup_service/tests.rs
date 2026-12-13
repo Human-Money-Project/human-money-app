@@ -6275,3 +6275,89 @@ async fn paket_b_recovery_descriptors_cap_at_top_3_max_card_drops() {
             .expect("kit must export");
     assert_eq!(kit.sync_urls.len(), humoco_market::MAX_CARD_DROPS);
 }
+
+#[tokio::test]
+async fn paket_b_does_not_retire_starter_when_mirror_fails_inspection() {
+    let pw = "TestPassword123!";
+    let (_dir, state, my_ed_sk, master_seed) = setup_paket_b_wallet("pb_inspect_skip_keep", pw);
+    let f1 = start_private_mock_sync("f1_insp", 0x51, &my_ed_sk, None).await;
+    let f2 = start_private_mock_sync("f2_insp", 0x52, &my_ed_sk, None).await;
+    let (_starter, starter_stored, _starter_pk) =
+        start_public_mock_sync("starter_insp", 0x97, &master_seed, true).await;
+
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(pw), |p| {
+                p.sync_backup_enabled = true;
+                p.market_selected_syncs = vec![to_contact_desc(&f1), to_contact_desc(&f2)];
+                p.public_syncs = vec![starter_stored.clone()];
+            })
+            .unwrap();
+    }
+
+    // Run 1: f1 fails PUT 507 so f2 records matching (epoch, tx_nonce) while starter remains.
+    f1.server
+        .fail_put_channels
+        .lock()
+        .unwrap()
+        .insert("backup".into(), 507);
+    let r1 = super::sync_backup_with_standards_impl(Some(pw.into()), None, HashMap::new(), &state)
+        .await
+        .unwrap();
+    assert_eq!(
+        r1.uploaded_to, 1,
+        "only f2 uploaded in Run 1; errors: {:?}",
+        r1.errors
+    );
+    f1.server.fail_put_channels.lock().unwrap().clear();
+    state.update_sync_quota_exceeded(&f1.write_url, "backup", false);
+
+    // Force remote inspection on f2 without altering its local (epoch, tx_nonce) mirror entry,
+    // and make GET backup fail with HTTP 500 so f2 lands in inspection.skip_urls.
+    {
+        let norm_f2 = crate::services::sync_endpoints::normalize_sync_url(&f2.write_url);
+        let mut s = state.service.lock().unwrap();
+        let mut st: crate::state::StoredBackupSyncState = crate::state::load_store_or_default(
+            &mut s,
+            crate::state::STORE_BACKUP_SYNC_STATE,
+            Some(pw),
+        )
+        .unwrap();
+        let entry = st.mirrors_by_write_url.get_mut(&norm_f2).unwrap();
+        entry.base_slot_etag = Some("stale-mismatch-etag".to_string());
+        crate::state::save_store(&mut s, crate::state::STORE_BACKUP_SYNC_STATE, &st, Some(pw))
+            .unwrap();
+    }
+    f2.server
+        .fail_get_channels
+        .lock()
+        .unwrap()
+        .insert("backup".into(), 500);
+
+    // Run 2: f1 uploads cleanly while f2 fails inspection; starter MUST NOT be retired.
+    let r2 = super::sync_backup_with_standards_impl(Some(pw.into()), None, HashMap::new(), &state)
+        .await
+        .unwrap();
+    assert_eq!(
+        r2.uploaded_to, 1,
+        "only f1 uploaded; errors: {:?}",
+        r2.errors
+    );
+    assert!(
+        r2.errors
+            .iter()
+            .any(|e| e.contains("Inspection skipped") && e.contains("500")),
+        "expected f2 inspection failure in errors: {:?}",
+        r2.errors
+    );
+    {
+        let mut s = state.service.lock().unwrap();
+        let pol = state.load_security_policy(&mut s, Some(pw)).unwrap();
+        assert_eq!(
+            pol.public_syncs.len(),
+            1,
+            "unpinned starter must NOT retire while second private mirror failed inspection"
+        );
+    }
+}
