@@ -728,11 +728,19 @@ describe('SyncServiceSettingsCard Component', () => {
         const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
         fireEvent.click(hostTabBtn);
 
-        const copyTomlBtn = await screen.findByRole('button', { name: /Copy Rust config\.toml/i });
+        const urlInput = await screen.findByPlaceholderText(/https:\/\/your-domain\.com\/sync|https:\/\/dein-webspace\.de\/sync/i);
+        fireEvent.change(urlInput, { target: { value: 'https://toml.humoco.test' } });
+
+        const copyTomlBtn = screen.getByRole('button', { name: /Copy Rust config\.toml/i });
         fireEvent.click(copyTomlBtn);
 
         await waitFor(() => {
-            expect(marketService.prepareSyncSetup).toHaveBeenCalled();
+            expect(marketService.prepareSyncSetup).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    publicBaseUrl: 'https://toml.humoco.test/sync.php',
+                }),
+                'mock-wallet-pw'
+            );
             expect(copyToClipboard).toHaveBeenCalledWith(sampleToml);
         });
     });

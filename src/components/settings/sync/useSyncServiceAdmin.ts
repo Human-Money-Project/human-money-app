@@ -19,6 +19,7 @@ import { notifySyncStatusUpdated, SYNC_STATUS_UPDATED_EVENT } from '../../../uti
 import { translateError } from '../../../utils/errorHelper';
 import { useRateLimitCooldown } from '../../../hooks/useRateLimitCooldown';
 import { isSyncListJsonUrl } from '../../../utils/syncUrl';
+import { normalizeSyncUrlInput } from '../../../utils/humocoUri';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import type { SyncListConnectTarget } from './StarterSyncConfirmModal';
 import {
@@ -709,8 +710,11 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         runProtected(setIsCopyingRustConfig, async (pwd) => {
             let toml = '';
             if (useWizardPolicy) {
+                const rawUrl = hostWebspaceUrl.trim();
+                const publicBaseUrl =
+                    rawUrl.length > 0 ? normalizeSyncUrlInput(rawUrl) || rawUrl : undefined;
                 const draft = await marketService.prepareSyncSetup(
-                    { policy: hostPolicy, syncIndex, ...normalizeHostQuotas(hostQuotas) },
+                    { policy: hostPolicy, syncIndex, publicBaseUrl, ...normalizeHostQuotas(hostQuotas) },
                     pwd
                 );
                 toml = draft?.rustConfigToml || '';
