@@ -498,6 +498,7 @@ mod tests {
             .create_detached_signature_response_bundle(
                 &voucher,
                 "guarantor",
+                &std_toml,
                 None,
                 None,
                 human_money_core::ContainerConfig::TargetDid(
@@ -978,6 +979,7 @@ mod tests {
             .create_detached_signature_response_bundle(
                 &voucher,
                 "guarantor",
+                &std_map[&voucher.voucher_standard.uuid],
                 None,
                 None,
                 human_money_core::ContainerConfig::TargetDid(

@@ -917,6 +917,7 @@ async fn test_async_co_signing_voucher_for_signing_to_detached_signature() {
             .create_detached_signature_response_bundle(
                 &req_bundle.voucher,
                 "guarantor",
+                &std_map[&req_bundle.voucher.voucher_standard.uuid],
                 None,
                 None,
                 config,
@@ -1007,6 +1008,7 @@ async fn law4_08_background_inbox_rejects_new_signature_on_active_voucher() {
             .create_detached_signature_response_bundle(
                 &active_voucher,
                 "guarantor",
+                &std_map[&active_voucher.voucher_standard.uuid],
                 None,
                 None,
                 config,

@@ -709,6 +709,19 @@ pub(crate) async fn create_detached_signature_response_bundle_impl(
             u32,
         )>,
     );
+    let all_standards = crate::services::common::load_all_standard_tomls(app_opt, None);
+    let std_toml = all_standards
+        .get(&core_voucher.voucher_standard.uuid)
+        .cloned()
+        .ok_or_else(|| {
+            FrontendError::with_code(
+                "error.voucher.missingStandard",
+                format!(
+                    "Missing standard definition for voucher standard '{}'",
+                    core_voucher.voucher_standard.uuid
+                ),
+            )
+        })?;
     let (session, pw_owned, ticket_fetch_plan): (
         crate::session::SessionToken,
         Option<String>,
@@ -730,20 +743,11 @@ pub(crate) async fn create_detached_signature_response_bundle_impl(
         };
 
         if !role.trim().is_empty() && core_voucher.layer2_anchor.is_some() {
-            let all_standards = crate::services::common::load_all_standard_tomls(app_opt, None);
-            let std_toml = all_standards
-                .get(&core_voucher.voucher_standard.uuid)
-                .ok_or_else(|| {
-                    FrontendError::with_code(
-                        "error.voucher.guarantorAnchorCheckFailed",
-                        "Guarantor anchor verification failed (missing standard definition for anchored voucher)",
-                    )
-                })?;
             let check = evaluate_guarantor_anchor_check_with_service(
                 state,
                 &mut service,
                 &core_voucher,
-                std_toml,
+                &std_toml,
                 anchor_manifest_json.as_deref(),
                 anchor_delegations_json.as_deref(),
                 pw,
@@ -886,6 +890,7 @@ pub(crate) async fn create_detached_signature_response_bundle_impl(
                 .create_detached_signature_response_bundle_with_tickets(
                     &core_voucher,
                     &role,
+                    &std_toml,
                     statement.as_deref(),
                     core_signer_details,
                     bound_tickets,

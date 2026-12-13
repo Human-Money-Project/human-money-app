@@ -1925,9 +1925,12 @@ async fn test_replace_local_profile_and_reset_password_via_backup() {
             )
             .expect_err("old password must be rejected after reset");
         assert!(
-            old_login_err
-                .to_string()
-                .contains("Login failed (check password)"),
+            matches!(
+                &old_login_err,
+                human_money_core::Error::Storage(
+                    human_money_core::StorageError::AuthenticationFailed
+                )
+            ),
             "unexpected login error with old password: {}",
             old_login_err
         );

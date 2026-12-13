@@ -251,6 +251,7 @@ fn test_guarantor_claim_bundle_roundtrip() {
         .create_detached_signature_response_bundle(
             &opened_req.voucher,
             "guarantor",
+            &standards[&opened_req.voucher.voucher_standard.uuid],
             None,
             None,
             human_money_core::models::secure_container::ContainerConfig::TargetDid(

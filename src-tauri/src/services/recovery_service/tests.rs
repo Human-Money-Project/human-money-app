@@ -724,9 +724,9 @@ async fn test_local_password_reset_mode() {
     assert!(
         matches!(
             &old_err,
-            human_money_core::Error::Crypto(msg) if msg.contains("Login failed (check password)")
+            human_money_core::Error::Storage(human_money_core::StorageError::AuthenticationFailed)
         ),
-        "Expected password crypto failure, got: {:?}",
+        "Expected typed AuthenticationFailed storage error, got: {:?}",
         old_err
     );
     s.login(

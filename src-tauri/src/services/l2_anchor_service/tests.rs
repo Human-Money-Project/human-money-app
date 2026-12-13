@@ -1750,6 +1750,11 @@ fn setup_restored_split_change_with_specs(
         .create_detached_signature_response(
             &ACTORS.male_guarantor.identity,
             &v,
+            &human_money_core::VoucherStandardDefinition::from_toml(
+                &standards[&v.voucher_standard.uuid],
+            )
+            .unwrap()
+            .0,
             DetachedSignature::new(gsig),
             None,
             human_money_core::ContainerConfig::Cleartext,

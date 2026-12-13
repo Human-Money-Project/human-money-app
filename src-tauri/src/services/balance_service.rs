@@ -952,6 +952,7 @@ mod tests {
             .create_detached_signature_response_bundle(
                 &draft,
                 "witness",
+                &minuto_toml,
                 Some("Seen at city hall"),
                 None,
                 human_money_core::ContainerConfig::TargetDid(
