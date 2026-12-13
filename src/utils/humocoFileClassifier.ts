@@ -175,7 +175,7 @@ function classifyJsonObject(obj: Record<string, unknown>): HumocoFileClassificat
         };
     }
 
-    if (typeof obj.c === 'string' && obj.c in CONTAINER_TYPE_MAP) {
+    if (typeof obj.c === 'string' && Object.prototype.hasOwnProperty.call(CONTAINER_TYPE_MAP, obj.c)) {
         return {
             kind: CONTAINER_TYPE_MAP[obj.c],
             source: 'magic',
@@ -236,7 +236,12 @@ function looksLikeVoucherStandardToml(text: string): boolean {
 export function classifyHumocoFile(input: ClassifyHumocoFileInput): HumocoFileClassification {
     const extKind = classifyExtension(input.fileName);
     const lowerName = (input.fileName || '').trim().toLowerCase();
-    const rawText = input.text ?? decodeUtf8Text(input.bytes);
+    const rawText =
+        typeof input.text === 'string'
+            ? input.text.length <= MAX_FULL_CLASSIFY_TEXT_BYTES
+                ? input.text
+                : null
+            : decodeUtf8Text(input.bytes);
 
     if (rawText) {
         const trimmed = rawText.trim();

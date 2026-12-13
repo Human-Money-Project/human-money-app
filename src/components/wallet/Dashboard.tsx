@@ -53,6 +53,7 @@ export function Dashboard() {
                     walletSyncAlert={data.walletSyncAlert}
                     isReconcilingSyncAlert={data.isReconcilingSyncAlert}
                     hasProtectionRisk={data.hasProtectionRisk}
+                    hasAnyVouchers={data.hasAnyVouchers}
                     isBackupOutdated={data.isBackupOutdated}
                     rehearsalSnoozed={data.rehearsalSnoozed}
                     resolveIdentity={resolveIdentity}

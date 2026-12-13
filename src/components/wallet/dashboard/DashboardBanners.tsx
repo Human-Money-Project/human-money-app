@@ -47,6 +47,7 @@ interface DashboardBannersProps {
     integrityReport: IntegrityReport | null;
     protectionStatus: RecoveryProtectionStatusDto | null;
     hasProtectionRisk: boolean;
+    hasAnyVouchers?: boolean;
     isBackupOutdated: boolean;
     rehearsalSnoozed: boolean;
     resolveIdentity: (did?: string | null, providedName?: string | null) => string;
@@ -79,6 +80,7 @@ export function DashboardBanners({
     integrityReport,
     protectionStatus,
     hasProtectionRisk,
+    hasAnyVouchers = true,
     isBackupOutdated,
     rehearsalSnoozed,
     resolveIdentity,
@@ -814,13 +816,25 @@ export function DashboardBanners({
                                 <p className="text-xs text-theme-light line-clamp-2">
                                     {!protectionStatus?.hasIdentityRecovery &&
                                     !protectionStatus?.hasVoucherBackup
-                                        ? t('dashboard.protectionWarningBoth')
+                                        ? t(
+                                              hasAnyVouchers
+                                                  ? 'dashboard.protectionWarningBoth'
+                                                  : 'dashboard.protectionWarningBothProfileOnly',
+                                          )
                                         : protectionStatus?.hasIdentityRecovery &&
                                             !protectionStatus?.hasVoucherBackup
-                                          ? t('dashboard.protectionWarningSyncOnly')
+                                          ? t(
+                                                hasAnyVouchers
+                                                    ? 'dashboard.protectionWarningSyncOnly'
+                                                    : 'dashboard.protectionWarningSyncOnlyProfileOnly',
+                                            )
                                           : !protectionStatus?.hasIdentityRecovery &&
                                               protectionStatus?.hasVoucherBackup
-                                            ? t('dashboard.protectionWarningIdentityOnly')
+                                            ? t(
+                                                  hasAnyVouchers
+                                                      ? 'dashboard.protectionWarningIdentityOnly'
+                                                      : 'dashboard.protectionWarningIdentityOnlyProfileOnly',
+                                              )
                                             : t('dashboard.backupReminderDesc')}
                                 </p>
                             </div>

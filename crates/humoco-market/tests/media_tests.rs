@@ -893,3 +893,48 @@ fn s11_x5_extract_media_bytes_rejects_oversized_base64_before_decode() {
         MAX_AD_MEDIA_BYTES
     );
 }
+
+proptest::proptest! {
+    #[test]
+    fn proptest_parse_webp_dimensions_never_panics_on_arbitrary_or_prefixed_bytes(
+        fourcc_idx in 0usize..4,
+        chunk_size in 0u32..128,
+        payload in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..256),
+    ) {
+        // 1. Completely arbitrary byte slices never panic and only yield positive dimensions
+        if let Ok((w, h)) = parse_webp_dimensions(&payload) {
+            proptest::prop_assert!(w > 0 && h > 0);
+        }
+
+        // 2. RIFF....WEBP + valid/malformed FourCC + random payload never panics and returns non-zero dims
+        let fourccs: [&[u8; 4]; 4] = [b"VP8 ", b"VP8L", b"VP8X", b"JUNK"];
+        let mut bytes = Vec::with_capacity(20 + payload.len());
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&((12 + payload.len()) as u32).to_le_bytes());
+        bytes.extend_from_slice(b"WEBP");
+        bytes.extend_from_slice(fourccs[fourcc_idx]);
+        bytes.extend_from_slice(&chunk_size.to_le_bytes());
+        bytes.extend_from_slice(&payload);
+        if let Ok((w, h)) = parse_webp_dimensions(&bytes) {
+            proptest::prop_assert!(w > 0 && h > 0);
+        }
+    }
+
+    #[test]
+    fn proptest_parse_jpeg_dimensions_never_panics_on_arbitrary_or_soi_bytes(
+        payload in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..256),
+    ) {
+        // 1. Arbitrary bytes never panic and only yield positive dimensions
+        if let Ok((w, h)) = parse_jpeg_dimensions(&payload) {
+            proptest::prop_assert!(w > 0 && h > 0);
+        }
+
+        // 2. SOI-prefixed random marker stream never panics and returns non-zero dims
+        let mut bytes = Vec::with_capacity(2 + payload.len());
+        bytes.extend_from_slice(&[0xFF, 0xD8]);
+        bytes.extend_from_slice(&payload);
+        if let Ok((w, h)) = parse_jpeg_dimensions(&bytes) {
+            proptest::prop_assert!(w > 0 && h > 0);
+        }
+    }
+}

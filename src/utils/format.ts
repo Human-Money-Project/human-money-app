@@ -2,6 +2,8 @@
  * Centralized formatting utilities for the Human Money App.
  */
 
+const STRICT_SIGNED_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+
 /**
  * Formats a numeric amount string with localized thousands separators and fixed decimal places.
  * @param amountStr The amount string or number to format
@@ -9,11 +11,20 @@
  * @returns Formatted string
  */
 export function formatAmount(amountStr: string | number, precision: number = 2): string {
-    const num = typeof amountStr === 'string' ? parseFloat(amountStr) : amountStr;
-    if (isNaN(num)) return amountStr.toString();
-    return num.toLocaleString(undefined, { 
-        minimumFractionDigits: precision, 
-        maximumFractionDigits: precision 
+    let num: number;
+    if (typeof amountStr === 'string') {
+        const trimmed = amountStr.trim();
+        if (!STRICT_SIGNED_DECIMAL_RE.test(trimmed)) {
+            return amountStr;
+        }
+        num = Number(trimmed);
+    } else {
+        num = amountStr;
+    }
+    if (!Number.isFinite(num)) return amountStr.toString();
+    return num.toLocaleString(undefined, {
+        minimumFractionDigits: precision,
+        maximumFractionDigits: precision,
     });
 }
 
@@ -70,7 +81,7 @@ export function formatSummary(
     return all.length > 0 ? all.join(', ') : '0.00';
 }
 
-const NON_NEGATIVE_DECIMAL_RE = /^\d+(?:[.,]\d+)?$/;
+export const NON_NEGATIVE_DECIMAL_RE = /^\d+(?:[.,]\d+)?$/;
 
 /**
  * Returns the fractional digit count of a decimal string (`trimmed` ignores trailing zeros).

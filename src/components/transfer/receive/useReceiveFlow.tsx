@@ -9,7 +9,7 @@ import { postService } from '../../../services/postService';
 import { backupService } from '../../../services/backupService';
 import { useSession } from '../../../context/SessionContext';
 import { useOptionalNavigation } from '../../../context/NavigationContext';
-import { openFileAsBytes, saveBytesToFile } from '../../../utils/fileIo';
+import { openFileAsBytes, readBrowserFileBounded, saveBytesToFile } from '../../../utils/fileIo';
 import {
     classifyHumocoFile,
     extractHumocoDeepLink,
@@ -473,8 +473,8 @@ export function useReceiveFlow({ onBack, onReceiveSuccess, droppedFile, onFinish
         if (files.length === 0) return;
         const file = files[0];
         try {
-            const buf = await file.arrayBuffer();
-            const handled = await processIncomingFile(file.name, Array.from(new Uint8Array(buf)));
+            const bytes = await readBrowserFileBounded(file);
+            const handled = await processIncomingFile(file.name, bytes);
             if (!handled) {
                 clearSelection();
                 setFeedbackMsg(t('transfer.importFile.invalidFileType'));

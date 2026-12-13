@@ -587,6 +587,8 @@ describe('Dashboard Component', () => {
 
         render(<Dashboard />);
         const banner = await screen.findByTestId('protection-warning-banner');
+        expect(banner).toHaveTextContent('dashboard.protectionWarningBothProfileOnly');
+        expect(banner).not.toHaveTextContent(/dashboard\.protectionWarningBoth(?!ProfileOnly)/);
         fireEvent.click(banner);
         expect(mockNavigate).toHaveBeenCalledWith({
             view: 'settings',

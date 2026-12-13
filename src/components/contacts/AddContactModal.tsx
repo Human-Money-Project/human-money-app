@@ -353,6 +353,13 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
             isOpen={isOpen}
             onClose={onClose}
             maxWidth="lg"
+            ariaLabel={
+                view === 'tiles'
+                    ? t('contacts.addModalTitle', 'Kontakt hinzufügen')
+                    : view === 'qr_scanner'
+                      ? t('contacts.addTileQrTitle', 'QR scannen')
+                      : t('contacts.addTileClipboardTitle', 'Link/Code einfügen')
+            }
             title={
                 view === 'tiles' ? (
                     t('contacts.addModalTitle', 'Kontakt hinzufügen')

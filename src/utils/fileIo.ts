@@ -1,11 +1,62 @@
 // src/utils/fileIo.ts
 import { open, save } from '@tauri-apps/plugin-dialog';
-import { readFile, writeFile } from '@tauri-apps/plugin-fs';
+import * as tauriFs from '@tauri-apps/plugin-fs';
 import type { UiPreferences } from '../types';
 import { stringifyError } from './errorHelper';
 import { logger } from './log';
 import { isAndroidPlatform } from './platform';
 import { updateLastUsedDirectory } from './settingsUtils';
+
+export const MAX_IMPORT_FILE_BYTES = 64 * 1024 * 1024;
+
+export class FileTooLargeError extends Error {
+    readonly code = 'common.fileTooLarge';
+    readonly details: { sizeBytes: number; maxBytes: number };
+
+    constructor(sizeBytes: number, maxBytes: number = MAX_IMPORT_FILE_BYTES) {
+        super('File exceeds maximum supported size (64 MiB).');
+        this.name = 'FileTooLargeError';
+        this.details = { sizeBytes, maxBytes };
+    }
+}
+
+export async function readBrowserFileBounded(
+    file: File,
+    maxBytes: number = MAX_IMPORT_FILE_BYTES,
+): Promise<number[]> {
+    if (file.size > maxBytes) {
+        throw new FileTooLargeError(file.size, maxBytes);
+    }
+    const buf = await file.arrayBuffer();
+    if (buf.byteLength > maxBytes) {
+        throw new FileTooLargeError(buf.byteLength, maxBytes);
+    }
+    return Array.from(new Uint8Array(buf));
+}
+
+export async function readTauriFileBounded(
+    path: string,
+    maxBytes: number = MAX_IMPORT_FILE_BYTES,
+): Promise<number[]> {
+    try {
+        if (typeof tauriFs.stat === 'function') {
+            const info = await tauriFs.stat(path);
+            if (typeof info?.size === 'number' && info.size > maxBytes) {
+                throw new FileTooLargeError(info.size, maxBytes);
+            }
+        }
+    } catch (err) {
+        if (err instanceof FileTooLargeError) {
+            throw err;
+        }
+        // Android content:// URIs or minimal test mocks may not define stat(); fall back to post-read cap.
+    }
+    const raw = await tauriFs.readFile(path);
+    if (raw.byteLength > maxBytes) {
+        throw new FileTooLargeError(raw.byteLength, maxBytes);
+    }
+    return Array.from(raw);
+}
 
 // Kept local because test setups mock `./settingsUtils` with `updateLastUsedDirectory` only.
 const isContentUri = (path: string | null | undefined): boolean =>
@@ -253,7 +304,7 @@ export async function saveBytesToFile(
 
     if (filePath) {
         try {
-            await writeFile(filePath, bytes);
+            await tauriFs.writeFile(filePath, bytes);
         } catch (err) {
             throw mapFileIoError(err, 'write');
         }
@@ -298,14 +349,17 @@ export async function openFileAsBytes(options: OpenFileOptions = {}): Promise<Op
         return null;
     }
     await persistLastUsedDirectory(selectedPath, options.uiPreferences, options.protectAction);
-    let fileUint8Array: Uint8Array;
+    let bytes: number[];
     try {
-        fileUint8Array = await readFile(selectedPath);
+        bytes = await readTauriFileBounded(selectedPath);
     } catch (err) {
+        if (err instanceof FileTooLargeError) {
+            throw err;
+        }
         throw mapFileIoError(err, 'read');
     }
     return {
         path: selectedPath,
-        bytes: Array.from(fileUint8Array),
+        bytes,
     };
 }

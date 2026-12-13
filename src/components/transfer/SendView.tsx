@@ -118,10 +118,12 @@ export function SendView({
                                 {t('transfer.inventoryDepleted')}
                             </h2>
                             <p className="text-xs text-theme-light leading-relaxed">
-                                {t(
-                                    'transfer.noVouchersEmptyDesc',
-                                    'Du hast aktuell noch keine ausgabefähigen Gutscheine. Du kannst selbst einen Gutschein erstellen oder Gutscheine von anderen empfangen.',
-                                )}
+                                {flow.pendingReconciliationCount > 0
+                                    ? t('error.validation.voucherPendingReconciliation')
+                                    : t(
+                                          'transfer.noVouchersEmptyDesc',
+                                          'Du hast aktuell noch keine ausgabefähigen Gutscheine. Du kannst selbst einen Gutschein erstellen oder Gutscheine von anderen empfangen.',
+                                      )}
                             </p>
                         </div>
                         <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">

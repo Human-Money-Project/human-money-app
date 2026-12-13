@@ -3059,3 +3059,142 @@ async fn test_put_slot_prefers_json_body_etag_over_mod_deflate_header_etag() {
 
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn test_fetch_sync_info_rejects_truncated_body_as_transport_error() {
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let raw_resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"server_version\":\"1.0\"";
+
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let req = read_request_non_empty(&mut stream).await;
+        assert!(req.starts_with("GET /sync.php?info"));
+        stream.write_all(raw_resp.as_bytes()).await.unwrap();
+        stream.shutdown().await.unwrap();
+    });
+
+    let client = create_sync_http_client();
+    let write_url = format!("http://127.0.0.1:{}/sync.php", addr.port());
+    let err = fetch_sync_info(&client, &write_url).await.unwrap_err();
+    assert!(
+        matches!(err, SyncClientError::Transport(_)),
+        "expected Transport error for truncated HTTP body, got: {err:?}"
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_fetch_sync_info_rejects_oversized_content_length() {
+    use tokio::io::AsyncWriteExt;
+
+    let over_cap = MAX_JSON_META_BODY_BYTES + 128;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let req = read_request_non_empty(&mut stream).await;
+        assert!(req.starts_with("GET /sync.php?info"));
+        let hdr = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {over_cap}\r\n\r\n{{}}"
+        );
+        // Client closes immediately after reading the oversized Content-Length header.
+        stream.write_all(hdr.as_bytes()).await.unwrap();
+    });
+
+    let client = create_sync_http_client();
+    let err = fetch_sync_info(
+        &client,
+        &format!("http://127.0.0.1:{}/sync.php", addr.port()),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            SyncClientError::ResponseTooLarge { max_bytes, .. } if max_bytes == MAX_JSON_META_BODY_BYTES
+        ),
+        "expected ResponseTooLarge for oversized Content-Length, got: {err:?}"
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_fetch_sync_info_rejects_oversized_streaming_json() {
+    use tokio::io::AsyncWriteExt;
+
+    let over_cap = MAX_JSON_META_BODY_BYTES + 128;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let req = read_request_non_empty(&mut stream).await;
+        assert!(req.starts_with("GET /sync.php?info"));
+        let padding = "x".repeat(over_cap);
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{{\"pad\":\"{padding}\"}}"
+        );
+        // Client drops connection once streamed bytes cross MAX_JSON_META_BODY_BYTES.
+        match stream.write_all(resp.as_bytes()).await {
+            Ok(()) => stream.shutdown().await.unwrap_or(()),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                ) => {}
+            Err(e) => panic!("unexpected mock write failure: {e}"),
+        }
+    });
+
+    let client = create_sync_http_client();
+    let err = fetch_sync_info(
+        &client,
+        &format!("http://127.0.0.1:{}/sync.php", addr.port()),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            SyncClientError::ResponseTooLarge { max_bytes, .. } if max_bytes == MAX_JSON_META_BODY_BYTES
+        ),
+        "expected ResponseTooLarge for oversized stream, got: {err:?}"
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_fetch_sync_info_rejects_malformed_json_as_invalid_payload() {
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let body = "{invalid json";
+    let raw_resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let req = read_request_non_empty(&mut stream).await;
+        assert!(req.starts_with("GET /sync.php?info"));
+        stream.write_all(raw_resp.as_bytes()).await.unwrap();
+    });
+
+    let client = create_sync_http_client();
+    let err = fetch_sync_info(
+        &client,
+        &format!("http://127.0.0.1:{}/sync.php", addr.port()),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, SyncClientError::InvalidPayload(_)),
+        "expected InvalidPayload for malformed JSON, got: {err:?}"
+    );
+    server.await.unwrap();
+}

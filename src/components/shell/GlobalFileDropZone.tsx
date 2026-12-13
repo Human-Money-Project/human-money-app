@@ -7,6 +7,7 @@ import { marketService } from '../../services/marketService';
 import { backupService } from '../../services/backupService';
 import { logger } from '../../utils/log';
 import { stringifyError, translateError } from '../../utils/errorHelper';
+import { readBrowserFileBounded } from '../../utils/fileIo';
 import {
   classifyExtension,
   classifyHumocoFile,
@@ -147,18 +148,9 @@ export function GlobalFileDropZone({ children }: GlobalFileDropZoneProps) {
     if (!files || files.length === 0) return;
 
     const file = files[0];
-    const MAX_DROP_FILE_BYTES = 64 * 1024 * 1024;
-    if (file.size > MAX_DROP_FILE_BYTES) {
-      setDropFeedback({
-        status: 'error',
-        message: t('common.fileTooLarge'),
-      });
-      return;
-    }
     let bytes: number[];
     try {
-      const buf = await file.arrayBuffer();
-      bytes = Array.from(new Uint8Array(buf));
+      bytes = await readBrowserFileBounded(file);
     } catch (err) {
       logger.error('Failed to read dropped file globally: ' + stringifyError(err));
       setDropFeedback({ status: 'error', message: translateError(err, t) });

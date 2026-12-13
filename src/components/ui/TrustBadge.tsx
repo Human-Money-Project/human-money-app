@@ -35,7 +35,9 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
   const updateCoords = useCallback(() => {
     if (badgeRef.current) {
       const rect = badgeRef.current.getBoundingClientRect();
-      const isAbove = rect.top > 220;
+      const innerHeight = typeof window !== 'undefined' ? window.innerHeight : 800;
+      const spaceBelow = innerHeight - rect.bottom;
+      const isAbove = spaceBelow < 220 && rect.top > spaceBelow;
       const innerWidth = typeof window !== 'undefined' ? window.innerWidth : 1024;
       const left = Math.max(12, Math.min(rect.left, innerWidth - 300));
       const top = isAbove ? rect.top - 8 : rect.bottom + 8;
@@ -46,8 +48,6 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
   useEffect(() => {
     if (!showPopover) return;
     updateCoords();
-    window.addEventListener('resize', updateCoords);
-    window.addEventListener('scroll', updateCoords, true);
 
     const clearCloseTimeout = () => {
       if (closeTimeoutRef.current) {
@@ -55,6 +55,14 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
         closeTimeoutRef.current = null;
       }
     };
+
+    const handleScroll = () => {
+      clearCloseTimeout();
+      setShowPopover(false);
+    };
+
+    window.addEventListener('resize', updateCoords);
+    window.addEventListener('scroll', handleScroll, true);
 
     const handleDocKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -81,7 +89,7 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
 
     return () => {
       window.removeEventListener('resize', updateCoords);
-      window.removeEventListener('scroll', updateCoords, true);
+      window.removeEventListener('scroll', handleScroll, true);
       document.removeEventListener('keydown', handleDocKeyDown);
       document.removeEventListener('mousedown', handleDocPointerDown);
       document.removeEventListener('touchstart', handleDocPointerDown);

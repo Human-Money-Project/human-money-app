@@ -8471,6 +8471,16 @@
       "it": "ai-translated"
     }
   },
+  "dashboard.protectionWarningBothProfileOnly": {
+    "source_text": "Your profile on this device is not yet backed up against device loss (neither via contacts/emergency sheet nor via a sync service).",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "dashboard.protectionWarningButton": {
     "source_text": "Secure now",
     "status": {
@@ -8491,8 +8501,28 @@
       "it": "ai-translated"
     }
   },
+  "dashboard.protectionWarningIdentityOnlyProfileOnly": {
+    "source_text": "Your profile is synced, but your profile access is not yet secured via contacts or an emergency sheet!",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "dashboard.protectionWarningSyncOnly": {
     "source_text": "Your profile is secured via your contacts/emergency sheet, but no sync service is active for your vouchers yet!",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "dashboard.protectionWarningSyncOnlyProfileOnly": {
+    "source_text": "Your profile is secured via your contacts/emergency sheet, but no sync service is active yet to back up future profile data.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",

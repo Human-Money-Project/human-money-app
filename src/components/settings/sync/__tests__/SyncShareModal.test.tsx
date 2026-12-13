@@ -49,7 +49,7 @@ describe('SyncShareModal', () => {
         });
     });
 
-    it('renders public framing when sharing a public sync endpoint', () => {
+    it('renders public framing when sharing a public sync endpoint', async () => {
         render(
             <SyncShareModal
                 isOpen={true}
@@ -60,5 +60,10 @@ describe('SyncShareModal', () => {
         );
 
         expect(screen.getByTestId('sync-share-context-notice')).toHaveTextContent('Öffentlich erreichbarer Sync-Dienst');
+        await waitFor(() => {
+            expect(encodeTextQrSvgMock).toHaveBeenCalledWith(
+                'humoco://sync?url=https%3A%2F%2Fpublic.example.org',
+            );
+        });
     });
 });

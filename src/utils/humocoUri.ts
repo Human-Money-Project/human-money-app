@@ -8,6 +8,7 @@
  */
 
 import type { TFunction } from 'i18next';
+import { NON_NEGATIVE_DECIMAL_RE } from './format';
 import { normalizeGeoList } from './geoUtils';
 import { formatShortSyncUrl, isSyncListJsonUrl } from './syncUrl';
 
@@ -281,28 +282,67 @@ export function parseContactCard(input: string): ParsedContactCard | null {
 }
 
 export const MAX_PAYMENT_NOTE_CHARS = 100;
-export const MAX_PAYMENT_AMOUNT_CHARS = 16;
+export const MAX_PAYMENT_AMOUNT_CHARS = 64;
+const MAX_CARD_URI_BASE64_CHARS = 256 * 1024;
+
+function isDisallowedControlOrBidiCodePoint(code: number): boolean {
+  return (
+    code <= 0x08 ||
+    (code >= 0x0b && code <= 0x1f) ||
+    code === 0x7f ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2066 && code <= 0x2069)
+  );
+}
+
+export function hasDisallowedControlOrBidi(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (isDisallowedControlOrBidiCodePoint(value.charCodeAt(i))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripDisallowedControlAndBidi(value?: string): string | undefined {
+  if (!value) return undefined;
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    if (!isDisallowedControlOrBidiCodePoint(value.charCodeAt(i))) {
+      out += value[i];
+    }
+  }
+  const cleaned = out.trim();
+  return cleaned || undefined;
+}
+
+/**
+ * Validates and normalizes a positive payment amount string (no scientific notation,
+ * NaN/Infinity, negative sign, or silent truncation). Returns `null` if invalid or `<= 0`.
+ */
+export function normalizePaymentAmount(raw: string | number | null | undefined): string | null {
+  if (raw === undefined || raw === null) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed || trimmed.length > MAX_PAYMENT_AMOUNT_CHARS) return null;
+  if (!NON_NEGATIVE_DECIMAL_RE.test(trimmed)) return null;
+  const normalized = trimmed.replace(',', '.');
+  if (!/[1-9]/.test(normalized)) return null;
+  return normalized;
+}
 
 /**
  * Builds the compact humoco://pay URI for QR codes and links.
  */
 export function buildPaymentRequestUri(params: PaymentRequestParams): string {
   const cleanTo = (params.to || '').trim();
-  const cleanName = params.name?.trim();
-  const cleanUnit = params.unit?.trim();
-  const cleanStdUuid = params.standardUuid?.trim();
-  const cleanStdName = params.standardName?.trim();
-  const rawNote = params.note?.trim();
+  const cleanName = stripDisallowedControlAndBidi(params.name);
+  const cleanUnit = stripDisallowedControlAndBidi(params.unit);
+  const cleanStdUuid = stripDisallowedControlAndBidi(params.standardUuid);
+  const cleanStdName = stripDisallowedControlAndBidi(params.standardName);
+  const rawNote = stripDisallowedControlAndBidi(params.note);
   const cleanNote = rawNote ? Array.from(rawNote).slice(0, MAX_PAYMENT_NOTE_CHARS).join('').trim() : undefined;
   const hasCurrencySpec = Boolean(cleanStdUuid || cleanStdName || cleanUnit);
-  const rawAmount =
-    hasCurrencySpec &&
-    params.amount !== undefined &&
-    params.amount !== null &&
-    String(params.amount).trim() !== ''
-      ? String(params.amount).trim()
-      : undefined;
-  const amountStr = rawAmount ? rawAmount.slice(0, MAX_PAYMENT_AMOUNT_CHARS) : undefined;
+  const amountStr = hasCurrencySpec ? normalizePaymentAmount(params.amount) ?? undefined : undefined;
 
   const searchParams = new URLSearchParams();
   if (cleanTo) searchParams.set('to', cleanTo);
@@ -323,19 +363,13 @@ export function buildPaymentRequestUri(params: PaymentRequestParams): string {
 export function buildPaymentRequestText(params: PaymentRequestParams, t?: TFunction): string {
   const tr = (key: string, fallback: string) => (t ? t(key, { defaultValue: fallback }) : fallback);
   const cleanTo = (params.to || '').trim();
-  const cleanName = params.name?.trim();
-  const cleanUnit = params.unit?.trim();
-  const cleanStdUuid = params.standardUuid?.trim();
-  const cleanStdName = params.standardName?.trim();
-  const cleanNote = params.note?.trim();
+  const cleanName = stripDisallowedControlAndBidi(params.name);
+  const cleanUnit = stripDisallowedControlAndBidi(params.unit);
+  const cleanStdUuid = stripDisallowedControlAndBidi(params.standardUuid);
+  const cleanStdName = stripDisallowedControlAndBidi(params.standardName);
+  const cleanNote = stripDisallowedControlAndBidi(params.note);
   const hasCurrencySpec = Boolean(cleanStdUuid || cleanStdName || cleanUnit);
-  const amountStr =
-    hasCurrencySpec &&
-    params.amount !== undefined &&
-    params.amount !== null &&
-    String(params.amount).trim() !== ''
-      ? String(params.amount).trim()
-      : undefined;
+  const amountStr = hasCurrencySpec ? normalizePaymentAmount(params.amount) ?? undefined : undefined;
 
   const uri = buildPaymentRequestUri(params);
 
@@ -429,8 +463,20 @@ export function parsePaymentRequest(input: string): ParsedPaymentRequest | null 
     const standardName = searchParams.get('stdName')?.trim() || undefined;
     const unit = searchParams.get('unit')?.trim() || undefined;
     const rawAmount = searchParams.get('amount')?.trim();
-    const amount = rawAmount ? rawAmount.replace(',', '.') : undefined;
+    let amount: string | undefined;
+    if (rawAmount) {
+      const normalizedAmount = normalizePaymentAmount(rawAmount);
+      if (normalizedAmount === null) {
+        return null;
+      }
+      amount = normalizedAmount;
+    }
     const note = searchParams.get('note')?.trim() || undefined;
+    for (const field of [name, standardUuid, standardName, unit, note]) {
+      if (field && hasDisallowedControlOrBidi(field)) {
+        return null;
+      }
+    }
 
     const testParam = searchParams.get('test');
     const isTest = testParam !== null ? (testParam === 'true' || testParam === '1') : undefined;
@@ -457,6 +503,9 @@ export function parsePaymentRequest(input: string): ParsedPaymentRequest | null 
 }
 
 function decodeBase64UrlToUtf8(rawBase64: string): string | undefined {
+  if (!rawBase64 || rawBase64.length > MAX_CARD_URI_BASE64_CHARS) {
+    return undefined;
+  }
   try {
     const b64 = rawBase64.replace(/-/g, '+').replace(/_/g, '/');
     const padLen = (4 - (b64.length % 4)) % 4;
@@ -511,7 +560,7 @@ export function parseCardUri(input: string): ParsedCardUri | null {
   try {
     const searchParams = new URLSearchParams(stripTrailingPunctuation(match[1]));
     const env = searchParams.get('env')?.trim();
-    if (!env) return null;
+    if (!env || env.length > MAX_CARD_URI_BASE64_CHARS) return null;
 
     const envelopeJson = decodeBase64UrlToUtf8(env);
 
@@ -547,7 +596,7 @@ export function extractCardPayload(raw: string): string | null {
       if (
         typeof parsed === 'object' &&
         parsed !== null &&
-        'card_wire' in parsed &&
+        Object.prototype.hasOwnProperty.call(parsed, 'card_wire') &&
         typeof parsed.card_wire === 'string' &&
         parsed.card_wire.trim().length > 0
       ) {

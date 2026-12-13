@@ -35,9 +35,9 @@ import { recoveryService } from "./services/recoveryService";
 import { backupService } from "./services/backupService";
 import { updateService } from "./services/updateService";
 import { translateError } from "./utils/errorHelper";
+import { readTauriFileBounded } from "./utils/fileIo";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { readFile } from "@tauri-apps/plugin-fs";
 import { isPublicView, type FrontendUpdateStatusDto } from "./types";
 import type { HelpTopicId } from "./help/helpTopics";
 
@@ -309,11 +309,7 @@ function AppContent() {
                 : { kind: 'uri', uri, preLogin: false };
         } else {
             try {
-                const rawBytes = await readFile(item);
-                if (rawBytes.byteLength > 64 * 1024 * 1024) {
-                    throw new Error('Launch file exceeds 64 MiB limit');
-                }
-                const bytes = Array.from(rawBytes);
+                const bytes = await readTauriFileBounded(item);
                 const fileName = item.split(/[/\\]/).pop() || 'launch.humoco';
                 const classification = classifyHumocoFile({ fileName, bytes });
                 if (classification.kind === 'deeplink' && classification.deepLink) {

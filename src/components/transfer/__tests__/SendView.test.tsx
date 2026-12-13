@@ -2309,5 +2309,41 @@ amount_decimal_places = 4`,
     const confirmBtn = within(dialog).getByRole('button', { name: /Processing|Wird verarbeitet/i });
     expect(confirmBtn).toBeDisabled();
   });
+
+  it('surfaces invalidPaymentRequest feedback on broken initialPaymentUri and PendingReconciliation hint when no spendable vouchers exist', async () => {
+    const baseImpl = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'get_voucher_summaries') {
+        return [
+          {
+            localInstanceId: 'pending-rec-1',
+            voucherId: 'v-pending-rec-1',
+            status: 'pending_reconciliation',
+            currentAmount: '60',
+            validUntil: '2028-01-01T00:00:00Z',
+            voucherStandardUuid: 'std-minuto',
+            displayCurrency: 'Minuto',
+            displayStandardName: 'Minuto',
+            isTestVoucher: false,
+            creatorId: 'did:key:z6MkCreator111',
+          },
+        ];
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <SendView initialPaymentUri="humoco://pay?to=invalid&amount=NaN" />
+      </UiModeProvider>,
+    );
+
+    const emptyCard = await screen.findByTestId('send-empty-balance-card');
+    expect(emptyCard).toHaveTextContent(/must be checked against the network/i);
+    expect(emptyCard).not.toHaveTextContent(/don't have any spendable vouchers/i);
+    expect(
+      await screen.findByText(/No valid payment request found/i),
+    ).toBeInTheDocument();
+  });
 });
 

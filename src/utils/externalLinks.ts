@@ -23,6 +23,31 @@ function hasControlChar(value: string, includeSpace: boolean): boolean {
     return false;
 }
 
+function isBlockedExternalHost(hostname: string): boolean {
+    const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host) return true;
+    if (
+        host === 'localhost' ||
+        host.endsWith('.localhost') ||
+        host === '0.0.0.0' ||
+        host === '::' ||
+        host === '::1' ||
+        host === '127.0.0.1' ||
+        host.startsWith('127.') ||
+        host.startsWith('169.254.') ||
+        /^fe[89ab][0-9a-f]:/i.test(host) ||
+        host.startsWith('::ffff:127.') ||
+        host.startsWith('::ffff:7f') ||
+        host.startsWith('::ffff:169.254.') ||
+        host.startsWith('::ffff:a9fe:') ||
+        host === '::ffff:0.0.0.0' ||
+        host === '::ffff:0:0'
+    ) {
+        return true;
+    }
+    return false;
+}
+
 export type ExternalTargetKind = 'url' | 'email' | 'phone';
 
 export interface NormalizedExternalTarget {
@@ -94,6 +119,7 @@ export function normalizeExternalTarget(
             const parsed = new URL(candidate);
             if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
             if (parsed.username || parsed.password || !parsed.hostname) return null;
+            if (isBlockedExternalHost(parsed.hostname)) return null;
             if (!hasScheme) {
                 const labels = parsed.hostname.split('.');
                 if (labels.length < 2 || labels.some((lbl) => !DNS_LABEL_REGEX.test(lbl))) {

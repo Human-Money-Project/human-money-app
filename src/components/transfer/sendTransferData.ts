@@ -26,6 +26,7 @@ export interface LoadedSendData {
     standardIdToUuidMap: Map<string, string>;
     uuidToPrecisionMap: Map<string, number>;
     availableVouchers: VoucherSummary[];
+    pendingReconciliationCount: number;
     voucherStandards: VoucherStandardInfo[];
     ownUserId: string;
     appConfig: AppConfigDto;
@@ -60,6 +61,13 @@ export async function loadSendInitialData(initialVoucherId?: string): Promise<Lo
         transferService.getActiveAssetClasses(),
         marketService.getMyMarketProfile().catch(() => null),
     ]);
+
+    const pendingReconciliationCount = summaries.filter((v: VoucherSummary) => {
+        const statusName = (
+            typeof v.status === 'string' ? v.status : Object.keys(v.status)[0] || ''
+        ).toLowerCase();
+        return statusName === 'pendingreconciliation' || statusName === 'pending_reconciliation';
+    }).length;
 
     const activeVouchers = summaries.filter((v: VoucherSummary) => {
         const statusName = typeof v.status === 'string' ? v.status : Object.keys(v.status)[0];
@@ -153,6 +161,7 @@ export async function loadSendInitialData(initialVoucherId?: string): Promise<Lo
         standardIdToUuidMap: newIdMap,
         uuidToPrecisionMap: newPrecisionMap,
         availableVouchers,
+        pendingReconciliationCount,
         voucherStandards: standards,
         ownUserId: userId,
         appConfig: config,

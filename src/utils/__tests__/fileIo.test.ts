@@ -1,15 +1,19 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { open, save } from '@tauri-apps/plugin-dialog';
-import { readFile, writeFile } from '@tauri-apps/plugin-fs';
+import { readFile, stat, writeFile } from '@tauri-apps/plugin-fs';
 
 vi.unmock('../settingsUtils');
 
 import {
+    FileTooLargeError,
+    MAX_IMPORT_FILE_BYTES,
     canRevealInDir,
     mapFileIoError,
     openFileAsBytes,
     pickDirectoryPath,
     pickFileOrDirectoryPath,
+    readBrowserFileBounded,
+    readTauriFileBounded,
     saveBytesToFile,
 } from '../fileIo';
 import { copyToClipboard, readFromClipboard } from '../clipboard';
@@ -24,6 +28,7 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
 
 vi.mock('@tauri-apps/plugin-fs', () => ({
     readFile: vi.fn(),
+    stat: vi.fn(),
     writeFile: vi.fn(),
 }));
 
@@ -381,5 +386,46 @@ describe('fileIo & settingsUtils Android content:// safety', () => {
                 Reflect.deleteProperty(window.navigator, 'userAgent');
             }
         }
+    });
+
+    it('rejects oversized browser files via readBrowserFileBounded before calling arrayBuffer()', async () => {
+        const arrayBufferSpy = vi.fn(async () => new Uint8Array([1, 2, 3]).buffer);
+        const oversizedMockFile = {
+            size: MAX_IMPORT_FILE_BYTES + 1,
+            arrayBuffer: arrayBufferSpy,
+        } as unknown as File;
+
+        await expect(readBrowserFileBounded(oversizedMockFile)).rejects.toThrowError(FileTooLargeError);
+        expect(arrayBufferSpy).not.toHaveBeenCalled();
+
+        // Positive baseline: valid file within bound reads cleanly
+        const okFile = {
+            size: 3,
+            arrayBuffer: arrayBufferSpy,
+        } as unknown as File;
+        await expect(readBrowserFileBounded(okFile)).resolves.toEqual([1, 2, 3]);
+        expect(arrayBufferSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects oversized Tauri files via stat() before readFile() and enforces Android content:// post-read cap before Array.from', async () => {
+        vi.mocked(stat).mockResolvedValueOnce({ size: MAX_IMPORT_FILE_BYTES + 1 } as Awaited<
+            ReturnType<typeof stat>
+        >);
+        await expect(readTauriFileBounded('/home/alice/huge.hmcbackup')).rejects.toThrowError(
+            FileTooLargeError,
+        );
+        expect(readFile).not.toHaveBeenCalled();
+
+        // Android content:// fallback: stat() throws, readFile() returns oversized buffer -> rejected before Array.from
+        vi.mocked(stat).mockRejectedValueOnce(new Error('stat unsupported on content://'));
+        vi.mocked(readFile).mockResolvedValueOnce(new Uint8Array(10));
+        await expect(
+            readTauriFileBounded('content://com.android.externalstorage/document/big', 9),
+        ).rejects.toThrowError(FileTooLargeError);
+
+        // Positive baseline at exact limit
+        vi.mocked(stat).mockResolvedValueOnce({ size: 9 } as Awaited<ReturnType<typeof stat>>);
+        vi.mocked(readFile).mockResolvedValueOnce(new Uint8Array([4, 5, 6]));
+        await expect(readTauriFileBounded('/home/alice/ok.hmcbackup', 9)).resolves.toEqual([4, 5, 6]);
     });
 });

@@ -71,6 +71,7 @@ export function useDashboardData() {
     const [isLoading, setIsLoading] = useState(true);
     const [voucherCountsByStandard, setVoucherCountsByStandard] = useState<Record<string, number>>({});
     const [hasProtectionRisk, setHasProtectionRisk] = useState(false);
+    const [hasAnyVouchers, setHasAnyVouchers] = useState(false);
     const [isBackupOutdated, setIsBackupOutdated] = useState(false);
     const [rehearsalSnoozed, setRehearsalSnoozed] = useState(false);
     const [isReconcilingSyncAlert, setIsReconcilingSyncAlert] = useState(false);
@@ -195,9 +196,10 @@ export function useDashboardData() {
                     (g) => (g.givenActiveCount ?? 0) > 0 || (g.receivedActiveCount ?? 0) > 0,
                 ),
             );
+            const anyVouchers = allSummaries.length > 0 || (balanceList || []).length > 0;
+            setHasAnyVouchers(anyVouchers);
             setHasProtectionRisk(
-                allSummaries.length > 0 ||
-                    (balanceList || []).length > 0 ||
+                anyVouchers ||
                     (eventHistory || []).length > 0 ||
                     (contacts || []).length > 0 ||
                     hasActiveEndorsements,
@@ -513,6 +515,7 @@ export function useDashboardData() {
         isLoading,
         voucherCountsByStandard,
         hasProtectionRisk,
+        hasAnyVouchers,
         isBackupOutdated,
         rehearsalSnoozed,
         setRehearsalSnoozed,

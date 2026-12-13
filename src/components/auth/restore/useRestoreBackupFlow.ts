@@ -1,7 +1,10 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { readFile } from '@tauri-apps/plugin-fs';
-import { pickFileOrDirectoryPath } from '../../../utils/fileIo';
+import {
+    pickFileOrDirectoryPath,
+    readBrowserFileBounded,
+    readTauriFileBounded,
+} from '../../../utils/fileIo';
 import { SeedPhraseValue } from '../SeedPhraseInput';
 import { backupService } from '../../../services/backupService';
 import { recoveryService } from '../../../services/recoveryService';
@@ -407,8 +410,8 @@ export function useRestoreBackupFlow({
             });
             if (path) {
                 if (!directory && path.trim().toLowerCase().startsWith('content://')) {
-                    const bytes = await readFile(path);
-                    const staged = await backupService.stageDroppedBackupBytes(Array.from(bytes));
+                    const bytes = await readTauriFileBounded(path);
+                    const staged = await backupService.stageDroppedBackupBytes(bytes);
                     await probeAndAdvanceFile(staged);
                 } else {
                     await probeAndAdvanceFile(path);
@@ -431,10 +434,8 @@ export function useRestoreBackupFlow({
         setFeedback(null);
         setIsBusy(true);
         try {
-            const buf = await file.arrayBuffer();
-            const staged = await backupService.stageDroppedBackupBytes(
-                Array.from(new Uint8Array(buf))
-            );
+            const bytes = await readBrowserFileBounded(file);
+            const staged = await backupService.stageDroppedBackupBytes(bytes);
             await probeAndAdvanceFile(staged);
         } catch (err) {
             setFeedback({ type: 'error', message: translateError(err, t) });

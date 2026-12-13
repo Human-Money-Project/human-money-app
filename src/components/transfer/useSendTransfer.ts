@@ -164,6 +164,7 @@ export function useSendTransfer({
     const isMountedRef = useRef(true);
 
     const [availableVouchers, setAvailableVouchers] = useState<VoucherSummary[]>([]);
+    const [pendingReconciliationCount, setPendingReconciliationCount] = useState(0);
     const [voucherStandards, setVoucherStandards] = useState<VoucherStandardInfo[]>([]);
     const [activeAssetClasses, setActiveAssetClasses] = useState<AssetClassSummary[]>([]);
     const [ownUserId, setOwnUserId] = useState('');
@@ -405,6 +406,7 @@ export function useSendTransfer({
                 setStandardIdToUuidMap(loaded.standardIdToUuidMap);
                 setUuidToPrecisionMap(loaded.uuidToPrecisionMap);
                 setAvailableVouchers(loaded.availableVouchers);
+                setPendingReconciliationCount(loaded.pendingReconciliationCount);
                 setVoucherStandards(loaded.voucherStandards);
                 setOwnUserId(loaded.ownUserId);
                 setAppConfig(loaded.appConfig);
@@ -705,7 +707,10 @@ export function useSendTransfer({
                 return false;
             }
             const res = resolvePaymentRequestInput(rawText, standardIdToUuidMap, voucherStandards, state.selectedStandardId);
-            if (!res.matched || !res.to) return false;
+            if (!res.matched || !res.to) {
+                dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.invalidPaymentRequest') });
+                return false;
+            }
             recipientGenRef.current += 1;
             setIsResolvingCard(false);
             preserveInitialVoucherRef.current = false;
@@ -782,9 +787,7 @@ export function useSendTransfer({
         }
         const parsed = parseHumocoInput(trimmed);
         if (parsed?.kind === 'payment') {
-            const ok = applyPaymentRequest(trimmed);
-            if (!ok) dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.invalidPaymentRequest') });
-            return ok;
+            return applyPaymentRequest(trimmed);
         }
         if (parsed?.kind === 'contact') {
             dispatch({ type: 'SET_FEEDBACK', msg: '' });
@@ -1122,7 +1125,7 @@ export function useSendTransfer({
     return {
         state, dispatch, navigate, goBack, isDataLoaded,
         paymentRequestSuccessMsg, isEditingSender, setIsEditingSender,
-        availableVouchers, filteredVouchers, activeAssetClasses, ownUserId, trustStatus,
+        availableVouchers, pendingReconciliationCount, filteredVouchers, activeAssetClasses, ownUserId, trustStatus,
         appConfig, contacts, standardIdToUuidMap, uuidToPrecisionMap,
         isReconcilingL2, isSpendBlocked, hasPublishedCard, sendCardOverride, setSendCardOverride,
         selectedMap, selectionStats, currentPlan, detectedPrivacy,
