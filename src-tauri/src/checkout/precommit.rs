@@ -793,6 +793,7 @@ pub(crate) async fn verify_bundle_l2_precommit(
                                 state,
                                 service,
                                 &active_lifecycle.l2_probe_cache,
+                                &[&manifest],
                                 &evidence.all_equiv_proofs,
                                 &evidence.all_receipts_for_equiv,
                                 now_secs,

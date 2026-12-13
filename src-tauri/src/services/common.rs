@@ -503,9 +503,140 @@ pub(crate) fn upsert_verified_locator_only(
     *existing != before
 }
 
+/// Verified 5-field lock delegation derived from a signed `ServerEntry`, `SyncLockDelegationDto`,
+/// or `FrontendLockServerProbeResult`. Cannot be constructed without passing signature, key-binding,
+/// timestamp, and SSRF URL checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VerifiedLockDelegation {
+    pub admin_pub: [u8; 32],
+    pub lock_pub: [u8; 32],
+    pub write_url: String,
+    pub read_url: String,
+    pub issued_at: u64,
+    pub sig: [u8; 64],
+}
+
+impl VerifiedLockDelegation {
+    /// Verifies a `SyncLockDelegationDto` against `(expected_lock, expected_admin)`, timestamp
+    /// bounds, and SSRF/URL policy.
+    pub(crate) fn from_dto(
+        del: &crate::sync_client::SyncLockDelegationDto,
+        expected_lock: [u8; 32],
+        expected_admin: [u8; 32],
+    ) -> Option<Self> {
+        let lock_hex = hex::encode(expected_lock);
+        let admin_hex = hex::encode(expected_admin);
+        if !crate::sync_client::verify_lock_delegation(&lock_hex, del, Some(&admin_hex)) {
+            return None;
+        }
+        let sig = human_money_core::humoco_proto::decode_hex_fixed::<64>(del.sig.trim()).ok()?;
+        Some(Self {
+            admin_pub: expected_admin,
+            lock_pub: expected_lock,
+            write_url: del.write_url.trim().to_string(),
+            read_url: del.read_url.trim().to_string(),
+            issued_at: del.issued_at,
+            sig,
+        })
+    }
+
+    /// Verifies the embedded `HUMOCO-LOCK-DELEGATE-V1` delegation on a manifest `ServerEntry`.
+    pub(crate) fn from_server_entry(
+        entry: &human_money_core::humoco_proto::manifest::ServerEntry,
+    ) -> Option<Self> {
+        let dto = crate::sync_client::SyncLockDelegationDto {
+            lock_pub: hex::encode(entry.lock_pub),
+            admin_pub: hex::encode(entry.admin_pub),
+            write_url: entry.write_url.clone(),
+            read_url: entry.read_url.clone(),
+            issued_at: entry.locator_issued_at,
+            sig: hex::encode(entry.locator_sig),
+        };
+        Self::from_dto(&dto, entry.lock_pub, entry.admin_pub)
+    }
+
+    pub(crate) fn to_dto(&self) -> crate::sync_client::SyncLockDelegationDto {
+        crate::sync_client::SyncLockDelegationDto {
+            lock_pub: hex::encode(self.lock_pub),
+            admin_pub: hex::encode(self.admin_pub),
+            write_url: self.write_url.clone(),
+            read_url: self.read_url.clone(),
+            issued_at: self.issued_at,
+            sig: hex::encode(self.sig),
+        }
+    }
+
+    pub(crate) fn to_wot(&self) -> humoco_wot::WotLockDelegation {
+        humoco_wot::WotLockDelegation {
+            admin_pub: self.admin_pub,
+            lock_pub: self.lock_pub,
+            write_url: self.write_url.clone(),
+            read_url: self.read_url.clone(),
+            issued_at: self.issued_at,
+            sig: self.sig,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn to_server_entry(&self) -> human_money_core::humoco_proto::manifest::ServerEntry {
+        human_money_core::humoco_proto::manifest::ServerEntry {
+            write_url: self.write_url.clone(),
+            read_url: self.read_url.clone(),
+            admin_pub: self.admin_pub,
+            lock_pub: self.lock_pub,
+            locator_issued_at: self.issued_at,
+            locator_sig: self.sig,
+        }
+    }
+}
+
+/// Resolves the newest cryptographically verified `VerifiedLockDelegation` across `entry`'s
+/// signed locator, an optional extra `SyncLockDelegationDto`, and `probe_cache`.
+/// Picks max `issued_at` so stale cache entries cannot downgrade a newer `ServerEntry` or
+/// embedded delegation (tie-break: `probe_cache > extra > entry`).
+pub(crate) fn resolve_best_verified_delegation(
+    entry: &human_money_core::humoco_proto::manifest::ServerEntry,
+    probe_cache: &std::collections::BTreeMap<
+        String,
+        crate::sync_client::FrontendLockServerProbeResult,
+    >,
+    extra: Option<&crate::sync_client::SyncLockDelegationDto>,
+) -> Option<VerifiedLockDelegation> {
+    let lock_hex = hex::encode(entry.lock_pub);
+    let admin_hex = hex::encode(entry.admin_pub);
+    let entry_cand = VerifiedLockDelegation::from_server_entry(entry);
+    let extra_cand =
+        extra.and_then(|d| VerifiedLockDelegation::from_dto(d, entry.lock_pub, entry.admin_pub));
+    let cache_cand = probe_cache.get(&lock_hex).and_then(|probe| {
+        if !probe.delegation_valid
+            || !probe.lock_pub.trim().eq_ignore_ascii_case(&lock_hex)
+            || !probe.admin_pub.trim().eq_ignore_ascii_case(&admin_hex)
+        {
+            return None;
+        }
+        let d = probe.delegation.as_ref()?;
+        if normalize_sync_url(&d.write_url) != normalize_sync_url(&probe.write_url)
+            || normalize_sync_url(&d.read_url) != normalize_sync_url(&probe.read_url)
+        {
+            return None;
+        }
+        VerifiedLockDelegation::from_dto(d, entry.lock_pub, entry.admin_pub)
+    });
+
+    let mut best: Option<VerifiedLockDelegation> = None;
+    for cand in [entry_cand, extra_cand, cache_cand].into_iter().flatten() {
+        let replace = best
+            .as_ref()
+            .is_none_or(|prev| cand.issued_at >= prev.issued_at);
+        if replace {
+            best = Some(cand);
+        }
+    }
+    best
+}
+
 /// Resolves the verified live locator `(write_url, read_url)` for a manifest `ServerEntry` from
-/// `probe_cache` ONLY when a cryptographically valid 5-field delegation matching `(lock_pub, admin_pub)`
-/// exists and passes SSRF/URL validation.
+/// its signed `HUMOCO-LOCK-DELEGATE-V1` entry or a newer matching entry in `probe_cache`.
 pub(crate) fn resolve_verified_server_locator(
     entry: &human_money_core::humoco_proto::manifest::ServerEntry,
     probe_cache: &std::collections::BTreeMap<
@@ -513,27 +644,7 @@ pub(crate) fn resolve_verified_server_locator(
         crate::sync_client::FrontendLockServerProbeResult,
     >,
 ) -> Option<(String, String)> {
-    let lock_hex = hex::encode(entry.lock_pub);
-    let admin_hex = hex::encode(entry.admin_pub);
-    let probe = probe_cache.get(&lock_hex)?;
-    let admin_matches = probe.admin_pub.trim().eq_ignore_ascii_case(&admin_hex);
-    let lock_matches = probe.lock_pub.trim().eq_ignore_ascii_case(&lock_hex);
-    let del_valid = probe.delegation_valid
-        && probe.delegation.as_ref().is_some_and(|d| {
-            crate::sync_client::verify_lock_delegation(&lock_hex, d, Some(&admin_hex))
-                && normalize_sync_url(&d.write_url) == normalize_sync_url(&probe.write_url)
-                && normalize_sync_url(&d.read_url) == normalize_sync_url(&probe.read_url)
-                && crate::sync_client::validate_sync_url(d.write_url.trim()).is_ok()
-                && crate::sync_client::validate_sync_read_url(d.read_url.trim()).is_ok()
-        });
-    if admin_matches && lock_matches && del_valid {
-        Some((
-            probe.write_url.trim().to_string(),
-            probe.read_url.trim().to_string(),
-        ))
-    } else {
-        None
-    }
+    resolve_best_verified_delegation(entry, probe_cache, None).map(|d| (d.write_url, d.read_url))
 }
 
 /// Cryptographically verifies a signed 5-field `LockDelegation` against a manifest `ServerEntry`
@@ -542,13 +653,7 @@ pub(crate) fn is_valid_delegation_for_entry(
     entry: &human_money_core::humoco_proto::manifest::ServerEntry,
     del: &crate::sync_client::SyncLockDelegationDto,
 ) -> bool {
-    let lock_hex = hex::encode(entry.lock_pub);
-    let admin_hex = hex::encode(entry.admin_pub);
-    del.lock_pub.trim().eq_ignore_ascii_case(&lock_hex)
-        && del.admin_pub.trim().eq_ignore_ascii_case(&admin_hex)
-        && crate::sync_client::verify_lock_delegation(&lock_hex, del, Some(&admin_hex))
-        && crate::sync_client::validate_sync_url(del.write_url.trim()).is_ok()
-        && crate::sync_client::validate_sync_read_url(del.read_url.trim()).is_ok()
+    VerifiedLockDelegation::from_dto(del, entry.lock_pub, entry.admin_pub).is_some()
 }
 
 /// Collects all cryptographically verified 5-field `LockDelegation`s from `probe_cache` matching
@@ -574,9 +679,12 @@ pub(crate) fn collect_verified_delegations_for_manifest(
         };
         if normalize_sync_url(&del.write_url) == normalize_sync_url(&probe.write_url)
             && normalize_sync_url(&del.read_url) == normalize_sync_url(&probe.read_url)
-            && is_valid_delegation_for_entry(entry, del)
         {
-            delegations.push(del.clone());
+            if let Some(verified) =
+                VerifiedLockDelegation::from_dto(del, entry.lock_pub, entry.admin_pub)
+            {
+                delegations.push(verified.to_dto());
+            }
         }
     }
     if delegations.is_empty() {
@@ -608,15 +716,14 @@ pub(crate) fn parse_and_verify_embedded_delegations(
             .iter()
             .find(|s| hex::encode(s.lock_pub).eq_ignore_ascii_case(del.lock_pub.trim()))
         {
-            if is_valid_delegation_for_entry(entry, &del) {
+            if let Some(v) = VerifiedLockDelegation::from_dto(&del, entry.lock_pub, entry.admin_pub)
+            {
                 let lock_hex = hex::encode(entry.lock_pub);
                 let replace = verified.get(&lock_hex).is_none_or(
-                    |prev: &crate::sync_client::SyncLockDelegationDto| {
-                        del.issued_at > prev.issued_at
-                    },
+                    |prev: &crate::sync_client::SyncLockDelegationDto| v.issued_at > prev.issued_at,
                 );
                 if replace {
-                    verified.insert(lock_hex, del);
+                    verified.insert(lock_hex, v.to_dto());
                 }
             }
         }
@@ -624,8 +731,8 @@ pub(crate) fn parse_and_verify_embedded_delegations(
     verified
 }
 
-/// Resolves a verified server `(write_url, read_url)` using EITHER local `probe_cache` OR
-/// cryptographically verified embedded delegations carried alongside an offline `.ask` request.
+/// Resolves a verified server `(write_url, read_url)` using `ServerEntry`, local `probe_cache`,
+/// and embedded delegations carried alongside an offline `.ask` request (highest `issued_at` wins).
 pub(crate) fn resolve_locator_with_delegations(
     entry: &human_money_core::humoco_proto::manifest::ServerEntry,
     probe_cache: &std::collections::BTreeMap<
@@ -637,16 +744,8 @@ pub(crate) fn resolve_locator_with_delegations(
         crate::sync_client::SyncLockDelegationDto,
     >,
 ) -> Option<(String, String)> {
-    resolve_verified_server_locator(entry, probe_cache).or_else(|| {
-        embedded_delegations
-            .get(&hex::encode(entry.lock_pub))
-            .map(|del| {
-                (
-                    del.write_url.trim().to_string(),
-                    del.read_url.trim().to_string(),
-                )
-            })
-    })
+    let extra = embedded_delegations.get(&hex::encode(entry.lock_pub));
+    resolve_best_verified_delegation(entry, probe_cache, extra).map(|d| (d.write_url, d.read_url))
 }
 
 /// Resolves the live locator `(write_url, read_url)` for a manifest `ServerEntry`, preferring
@@ -1075,7 +1174,7 @@ mod tests {
     }
 
     #[test]
-    fn test_common_did_equality_pow_bits_and_locator_delegation_resolution() {
+    fn test_common_did_equality_and_pow_bits() {
         let sk1 = SigningKey::from_bytes(&[0x15u8; 32]);
         let sk2 = SigningKey::from_bytes(&[0x16u8; 32]);
         let did1 = human_money_core::crypto::create_user_id(&sk1.verifying_key()).unwrap();
@@ -1100,111 +1199,7 @@ mod tests {
         let lock3_hex = hex::encode(lock3_bytes);
         let w_url = "https://sync.example.org/sync.php";
         let r_url = "https://sync.example.org/data";
-
-        let valid_del = make_signed_delegation(&admin_sk, &lock_hex, w_url, r_url, 200);
-        let manifest_entry = crate::sync_client::signed_server_entry_for_test(
-            "https://fallback.example/sync.php",
-            "https://fallback.example/data",
-            &admin_sk,
-            lock_bytes,
-        );
-        let manifest = AnchorManifest {
-            threshold: 1,
-            servers: vec![manifest_entry.clone()],
-            creator_root_pub: [0x11u8; 32],
-            issued_at_ms: 1_760_000_000_000,
-            retain_until_quarter: 20284,
-        };
-
-        // is_valid_delegation_for_entry: valid vs lock/admin/sig/url mismatches
-        assert!(is_valid_delegation_for_entry(&manifest_entry, &valid_del));
-        let mut bad_lock = valid_del.clone();
-        bad_lock.lock_pub = lock2_hex.clone();
-        assert!(!is_valid_delegation_for_entry(&manifest_entry, &bad_lock));
-        let mut bad_admin = valid_del.clone();
-        bad_admin.admin_pub = lock2_hex.clone();
-        assert!(!is_valid_delegation_for_entry(&manifest_entry, &bad_admin));
-        let mut bad_sig = valid_del.clone();
-        bad_sig.sig = "00".repeat(64);
-        assert!(!is_valid_delegation_for_entry(&manifest_entry, &bad_sig));
-        let mut bad_scheme =
-            make_signed_delegation(&admin_sk, &lock_hex, "http://10.0.0.1/s", r_url, 200);
-        assert!(!is_valid_delegation_for_entry(&manifest_entry, &bad_scheme));
-        bad_scheme = make_signed_delegation(&admin_sk, &lock_hex, w_url, "http://10.0.0.1/d", 200);
-        assert!(!is_valid_delegation_for_entry(&manifest_entry, &bad_scheme));
-
-        let mut cache = std::collections::BTreeMap::new();
-        assert_eq!(
-            collect_verified_delegations_for_manifest(&manifest, &cache),
-            None
-        );
-        assert_eq!(
-            resolve_verified_server_locator(&manifest_entry, &cache),
-            None
-        );
-        assert_eq!(
-            resolve_server_locator(&manifest_entry, &cache),
-            (
-                "https://fallback.example/sync.php".to_string(),
-                "https://fallback.example/data".to_string()
-            )
-        );
-
-        let embedded = std::collections::BTreeMap::from([(lock_hex.clone(), valid_del.clone())]);
-        assert_eq!(
-            resolve_locator_with_delegations(&manifest_entry, &cache, &embedded),
-            Some((w_url.to_string(), r_url.to_string()))
-        );
-
-        // Cache entry resolution + URL/delegation mismatch guards
-        cache.insert(
-            lock_hex.clone(),
-            make_probe(
-                &lock_hex,
-                &admin_hex,
-                w_url,
-                r_url,
-                true,
-                500,
-                20304,
-                14,
-                8,
-                Some(valid_del.clone()),
-            ),
-        );
-        assert_eq!(
-            resolve_verified_server_locator(&manifest_entry, &cache),
-            Some((w_url.to_string(), r_url.to_string()))
-        );
-        let collected = collect_verified_delegations_for_manifest(&manifest, &cache)
-            .expect("valid probe yields delegation JSON");
-        assert!(collected.contains(w_url));
-
-        let mut url_mismatch_cache = cache.clone();
-        url_mismatch_cache.get_mut(&lock_hex).unwrap().write_url =
-            "https://other.example/sync.php".into();
-        assert_eq!(
-            resolve_verified_server_locator(&manifest_entry, &url_mismatch_cache),
-            None
-        );
-        assert_eq!(
-            collect_verified_delegations_for_manifest(&manifest, &url_mismatch_cache),
-            None
-        );
-
-        let mut del_invalid_cache = cache.clone();
-        del_invalid_cache
-            .get_mut(&lock_hex)
-            .unwrap()
-            .delegation_valid = false;
-        assert_eq!(
-            resolve_verified_server_locator(&manifest_entry, &del_invalid_cache),
-            None
-        );
-        assert_eq!(
-            collect_verified_delegations_for_manifest(&manifest, &del_invalid_cache),
-            None
-        );
+        let valid_del = make_signed_delegation(&admin_sk, &lock_hex, w_url, r_url, 1_760_000_500);
 
         // max_pow_base_bits_for_servers: ignores !passed or !delegation_valid, clamps at MAX_LOCK_POW_BITS
         let mut lc = InternalLifecycleState::default();
@@ -1250,6 +1245,202 @@ mod tests {
         assert_eq!(
             max_pow_base_bits_for_servers(&lc, [lock_bytes, lock2_bytes, lock3_bytes]),
             14
+        );
+    }
+
+    #[test]
+    fn test_locator_delegation_verifies_inputs_and_embedded_list() {
+        let admin_sk = SigningKey::from_bytes(&[0x33u8; 32]);
+        let lock_bytes = SigningKey::from_bytes(&[0x44u8; 32])
+            .verifying_key()
+            .to_bytes();
+        let lock_hex = hex::encode(lock_bytes);
+        let lock2_hex = hex::encode(
+            SigningKey::from_bytes(&[0x45u8; 32])
+                .verifying_key()
+                .to_bytes(),
+        );
+        let w_url = "https://sync.example.org/sync.php";
+        let r_url = "https://sync.example.org/data";
+
+        let valid_del = make_signed_delegation(&admin_sk, &lock_hex, w_url, r_url, 1_760_000_500);
+        let manifest_entry = crate::sync_client::signed_server_entry_for_test(
+            "https://fallback.example/sync.php",
+            "https://fallback.example/data",
+            &admin_sk,
+            lock_bytes,
+        );
+
+        assert!(is_valid_delegation_for_entry(&manifest_entry, &valid_del));
+        let mut bad_lock = valid_del.clone();
+        bad_lock.lock_pub = lock2_hex.clone();
+        assert!(!is_valid_delegation_for_entry(&manifest_entry, &bad_lock));
+        let mut bad_admin = valid_del.clone();
+        bad_admin.admin_pub = lock2_hex;
+        assert!(!is_valid_delegation_for_entry(&manifest_entry, &bad_admin));
+        let mut bad_sig = valid_del.clone();
+        bad_sig.sig = "00".repeat(64);
+        assert!(!is_valid_delegation_for_entry(&manifest_entry, &bad_sig));
+        assert!(!is_valid_delegation_for_entry(
+            &manifest_entry,
+            &make_signed_delegation(&admin_sk, &lock_hex, "http://10.0.0.1/s", r_url, 200)
+        ));
+        assert!(!is_valid_delegation_for_entry(
+            &manifest_entry,
+            &make_signed_delegation(&admin_sk, &lock_hex, w_url, "http://10.0.0.1/d", 200)
+        ));
+
+        let cache = std::collections::BTreeMap::new();
+        let embedded = std::collections::BTreeMap::from([(lock_hex, valid_del)]);
+        assert_eq!(
+            resolve_locator_with_delegations(&manifest_entry, &cache, &embedded),
+            Some((w_url.to_string(), r_url.to_string()))
+        );
+    }
+
+    #[test]
+    fn test_locator_delegation_downgrade_and_tamper_guards() {
+        let admin_sk = SigningKey::from_bytes(&[0x33u8; 32]);
+        let admin_hex = hex::encode(admin_sk.verifying_key().as_bytes());
+        let lock_bytes = SigningKey::from_bytes(&[0x44u8; 32])
+            .verifying_key()
+            .to_bytes();
+        let lock_hex = hex::encode(lock_bytes);
+        let w_url = "https://sync.example.org/sync.php";
+        let r_url = "https://sync.example.org/data";
+        let valid_del = make_signed_delegation(&admin_sk, &lock_hex, w_url, r_url, 1_760_000_500);
+        let manifest_entry = crate::sync_client::signed_server_entry_for_test(
+            "https://fallback.example/sync.php",
+            "https://fallback.example/data",
+            &admin_sk,
+            lock_bytes,
+        );
+        let mut tampered_entry = manifest_entry.clone();
+        tampered_entry.locator_sig = [0u8; 64];
+        let manifest = AnchorManifest {
+            threshold: 1,
+            servers: vec![manifest_entry.clone()],
+            creator_root_pub: [0x11u8; 32],
+            issued_at_ms: 1_760_000_000_000,
+            retain_until_quarter: 20284,
+        };
+
+        let mut cache = std::collections::BTreeMap::new();
+        assert_eq!(
+            collect_verified_delegations_for_manifest(&manifest, &cache),
+            None
+        );
+        assert_eq!(
+            resolve_verified_server_locator(&tampered_entry, &cache),
+            None
+        );
+        assert_eq!(
+            resolve_verified_server_locator(&manifest_entry, &cache),
+            Some((
+                "https://fallback.example/sync.php".to_string(),
+                "https://fallback.example/data".to_string()
+            ))
+        );
+        assert_eq!(
+            resolve_server_locator(&manifest_entry, &cache),
+            (
+                "https://fallback.example/sync.php".to_string(),
+                "https://fallback.example/data".to_string()
+            )
+        );
+
+        // Stale cache delegation MUST NOT downgrade newer ServerEntry (1_760_000_000).
+        let stale_del = make_signed_delegation(
+            &admin_sk,
+            &lock_hex,
+            "https://stale-old.example/sync.php",
+            "https://stale-old.example/data",
+            1_759_999_000,
+        );
+        let stale_cache = std::collections::BTreeMap::from([(
+            lock_hex.clone(),
+            make_probe(
+                &lock_hex,
+                &admin_hex,
+                "https://stale-old.example/sync.php",
+                "https://stale-old.example/data",
+                true,
+                500,
+                20304,
+                14,
+                8,
+                Some(stale_del),
+            ),
+        )]);
+        assert_eq!(
+            resolve_verified_server_locator(&manifest_entry, &stale_cache),
+            Some((
+                "https://fallback.example/sync.php".to_string(),
+                "https://fallback.example/data".to_string()
+            ))
+        );
+
+        cache.insert(
+            lock_hex.clone(),
+            make_probe(
+                &lock_hex,
+                &admin_hex,
+                w_url,
+                r_url,
+                true,
+                500,
+                20304,
+                14,
+                8,
+                Some(valid_del),
+            ),
+        );
+        assert_eq!(
+            resolve_verified_server_locator(&manifest_entry, &cache),
+            Some((w_url.to_string(), r_url.to_string()))
+        );
+        let collected = collect_verified_delegations_for_manifest(&manifest, &cache)
+            .expect("valid probe yields delegation JSON");
+        assert!(collected.contains(w_url));
+
+        let mut url_mismatch_cache = cache.clone();
+        url_mismatch_cache.get_mut(&lock_hex).unwrap().write_url =
+            "https://other.example/sync.php".into();
+        assert_eq!(
+            resolve_verified_server_locator(&tampered_entry, &url_mismatch_cache),
+            None
+        );
+        assert_eq!(
+            resolve_verified_server_locator(&manifest_entry, &url_mismatch_cache),
+            Some((
+                "https://fallback.example/sync.php".to_string(),
+                "https://fallback.example/data".to_string()
+            ))
+        );
+        assert_eq!(
+            collect_verified_delegations_for_manifest(&manifest, &url_mismatch_cache),
+            None
+        );
+
+        let mut del_invalid_cache = cache;
+        del_invalid_cache
+            .get_mut(&lock_hex)
+            .unwrap()
+            .delegation_valid = false;
+        assert_eq!(
+            resolve_verified_server_locator(&tampered_entry, &del_invalid_cache),
+            None
+        );
+        assert_eq!(
+            resolve_verified_server_locator(&manifest_entry, &del_invalid_cache),
+            Some((
+                "https://fallback.example/sync.php".to_string(),
+                "https://fallback.example/data".to_string()
+            ))
+        );
+        assert_eq!(
+            collect_verified_delegations_for_manifest(&manifest, &del_invalid_cache),
+            None
         );
     }
 

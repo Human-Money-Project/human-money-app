@@ -331,11 +331,10 @@ pub(crate) async fn create_new_voucher_impl(
                     let anchor_hex = hex::encode(anchor_id);
                     let is_series = service
                         .with_wallet(|w| {
-                            w.profile.l2_anchor_manifests.contains_key(&anchor_hex)
-                                && w.profile
-                                    .l2_genesis_tickets
-                                    .get(&anchor_hex)
-                                    .is_none_or(|t| t.iter().all(|g| g.bound_root_slot.is_none()))
+                            crate::services::l2_anchor_service::has_complete_unbound_series_tickets(
+                                w,
+                                &anchor_hex,
+                            )
                         })
                         .unwrap_or(false);
                     if is_series {

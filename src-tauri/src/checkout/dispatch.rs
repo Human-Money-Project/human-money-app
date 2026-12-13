@@ -349,6 +349,7 @@ pub(super) async fn dispatch_checkout_with_upgrade_and_equivocation(
     }
 
     let now_secs = sync_client::current_unix_timestamp().max(1);
+    let manifests: Vec<&AnchorManifest> = results.iter().map(|r| &r.context.manifest).collect();
     let (_recorded_equiv_proofs, offending_locks, updated_offenders) = state
         .with_session_required(
             session,
@@ -358,6 +359,7 @@ pub(super) async fn dispatch_checkout_with_upgrade_and_equivocation(
                     state,
                     service,
                     &active_lifecycle.l2_probe_cache,
+                    &manifests,
                     &all_equiv_proofs,
                     &all_receipts_for_equiv,
                     now_secs,
@@ -469,7 +471,12 @@ pub(crate) async fn resolve_manifest_upgrade_after_dispatch(
     if merged_candidate == *current_manifest && quorum_unmet_with_failures {
         if let Ok(Some(refreshed)) =
             crate::l2_lifecycle::refresh_manifest_locators_from_known_sources(
-                state, session, client, anchor_id, password,
+                state,
+                session,
+                client,
+                anchor_id,
+                Some(&merged_candidate),
+                password,
             )
             .await
         {
@@ -483,15 +490,27 @@ pub(crate) async fn resolve_manifest_upgrade_after_dispatch(
         }
     }
     let best_upgraded = (merged_candidate != *current_manifest).then_some(merged_candidate);
+    let upgraded_manifest = if let Some(m) = best_upgraded {
+        let fresh_lifecycle = state.with_session_required(
+            session,
+            "Wallet session changed after manifest upgrade",
+            |service| {
+                state
+                    .get_or_load_internal_lifecycle(service, password)
+                    .map_err(FrontendError::from)
+            },
+        )?;
+        let pow_bits = crate::services::common::max_pow_base_bits_for_servers(
+            &fresh_lifecycle,
+            m.servers.iter().map(|s| s.lock_pub),
+        );
+        Some((m, pow_bits))
+    } else {
+        None
+    };
 
     Ok(DispatchUpgradeResult {
-        upgraded_manifest: best_upgraded.map(|m| {
-            let pow_bits = crate::services::common::max_pow_base_bits_for_servers(
-                lifecycle,
-                m.servers.iter().map(|s| s.lock_pub),
-            );
-            (m, pow_bits)
-        }),
+        upgraded_manifest,
         relocated,
         relocated_lock_pubs,
     })

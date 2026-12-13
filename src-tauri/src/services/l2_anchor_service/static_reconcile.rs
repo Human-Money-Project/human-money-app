@@ -1252,6 +1252,7 @@ async fn confirm_voucher_chain_if_needed(
                     state,
                     service,
                     probe_cache,
+                    &[&manifest],
                     &dispatch.equivocation_proofs,
                     &combined_receipts,
                     now_secs,

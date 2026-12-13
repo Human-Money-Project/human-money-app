@@ -499,6 +499,29 @@ pub(crate) const DEFAULT_SERIES_BUCKET_ENTRY_CAP: u32 = 1024;
 /// Never reuses a single-voucher bound anchor (`bound_root_slot.is_some()`). When
 /// `required_lock_pubs` is `Some`, requires exact `lock_pub` set equality.
 #[allow(clippy::too_many_arguments)]
+/// Checks whether `anchor_hex` has a manifest and at least one unbound genesis ticket covering
+/// every manifest server (a complete, unused series anchor rather than a partial/bound single anchor).
+pub(crate) fn has_complete_unbound_series_tickets(
+    wallet: &human_money_core::Wallet,
+    anchor_hex: &str,
+) -> bool {
+    let Some(manifest) = wallet.profile.l2_anchor_manifests.get(anchor_hex) else {
+        return false;
+    };
+    wallet
+        .profile
+        .l2_genesis_tickets
+        .get(anchor_hex)
+        .is_some_and(|tickets| {
+            !tickets.is_empty()
+                && tickets.iter().all(|t| t.bound_root_slot.is_none())
+                && manifest
+                    .servers
+                    .iter()
+                    .all(|s| tickets.iter().any(|t| t.lock_pub == s.lock_pub))
+        })
+}
+
 pub(super) fn find_reusable_online_series_anchor(
     service: &mut human_money_core::app_service::AppService,
     policy: &SecurityPolicy,
@@ -538,19 +561,7 @@ pub(super) fn find_reusable_online_series_anchor(
                 if manifest.verify_anchor_id(&aid).is_err() {
                     continue;
                 }
-                let has_all_unbound_tickets = w
-                    .profile
-                    .l2_genesis_tickets
-                    .get(aid_hex)
-                    .is_some_and(|tickets| {
-                        !tickets.is_empty()
-                            && tickets.iter().all(|t| t.bound_root_slot.is_none())
-                            && manifest
-                                .servers
-                                .iter()
-                                .all(|s| tickets.iter().any(|t| t.lock_pub == s.lock_pub))
-                    });
-                if !has_all_unbound_tickets {
+                if !has_complete_unbound_series_tickets(w, aid_hex) {
                     continue;
                 }
                 let mut min_cap = DEFAULT_SERIES_BUCKET_ENTRY_CAP;
@@ -622,12 +633,8 @@ pub(super) fn find_reusable_offline_anchor(
                 {
                     continue;
                 }
-                // Never reuse a single-voucher bound co-signer anchor as a series anchor.
-                if w.profile
-                    .l2_genesis_tickets
-                    .get(aid_hex)
-                    .is_some_and(|tickets| tickets.iter().any(|t| t.bound_root_slot.is_some()))
-                {
+                // Only reuse complete unbound series anchors (F06).
+                if !has_complete_unbound_series_tickets(w, aid_hex) {
                     continue;
                 }
                 if let Some(chosen) = required_lock_pubs {

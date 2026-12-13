@@ -750,9 +750,9 @@ async fn test_auto_committee_retry_offline_cache_and_fallback_n0() {
 
 #[tokio::test]
 async fn test_k1_unverified_404_never_populates_verified_locator() {
-    // Invariant: Without a verified 5-field delegation in probe_cache or from ?info,
+    // Invariant: With an unverified/tampered ServerEntry and 404 ?info,
     // resolve_verified_server_locator and verify_and_cache_static_read_locator must return None;
-    // when a verified signed delegation exists in cache, resolve_verified_server_locator returns it.
+    // when a validly signed ServerEntry or verified cached delegation exists, it resolves.
     let admin_sk = SigningKey::from_bytes(&[61u8; 32]);
     let lock_sk = SigningKey::from_bytes(&[62u8; 32]);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -767,26 +767,39 @@ async fn test_k1_unverified_404_never_populates_verified_locator() {
         &admin_sk,
         lock_sk.verifying_key().to_bytes(),
     );
+    let mut tampered_entry = srv_entry.clone();
+    tampered_entry.locator_sig = [0u8; 64];
 
     let mut cache = BTreeMap::new();
     let mut learned = Vec::new();
-    assert!(resolve_verified_server_locator(&srv_entry, &cache).is_none());
+    assert!(resolve_verified_server_locator(&tampered_entry, &cache).is_none());
+    assert_eq!(
+        resolve_verified_server_locator(&srv_entry, &cache),
+        Some((write_url.clone(), read_url.clone()))
+    );
     let client = sync_client::create_sync_probe_client();
     assert!(
-        verify_and_cache_static_read_locator(&client, &srv_entry, &mut cache, &mut learned)
+        verify_and_cache_static_read_locator(&client, &tampered_entry, &mut cache, &mut learned)
             .await
             .is_none(),
         "K1: 404 on unverified ?info/read_url must never populate verified locator"
     );
     assert!(learned.is_empty());
 
-    // Positive baseline: verified signed delegation in cache resolves the verified locator
-    let verified_probe =
-        build_signed_probe_dto(&admin_sk, &lock_sk, &write_url, &read_url, 1_760_000_010);
+    // Positive baseline: verified signed delegation in cache resolves newer verified locator
+    let new_write_url = format!("https://relocated.example:{}/sync.php", port);
+    let new_read_url = format!("https://relocated.example:{}/d", port);
+    let verified_probe = build_signed_probe_dto(
+        &admin_sk,
+        &lock_sk,
+        &new_write_url,
+        &new_read_url,
+        1_760_000_010,
+    );
     assert!(upsert_verified_lock_probe(&mut cache, verified_probe));
     let resolved = resolve_verified_server_locator(&srv_entry, &cache)
         .expect("verified cached delegation must resolve server locator");
-    assert_eq!(resolved, (write_url, read_url));
+    assert_eq!(resolved, (new_write_url, new_read_url));
 
     srv.shutdown().await;
 }
@@ -966,6 +979,7 @@ fn test_h9_lock_protection_overview_excludes_revoked_offender_server() {
         &state,
         &mut s,
         &sibling_cache,
+        &[],
         &eq,
         1_760_000_020,
         Some(pw),
@@ -2897,4 +2911,101 @@ async fn w7_11_reconcile_restored_wallet_reconciles_standalone_pending_without_g
     );
 
     srv.shutdown().await;
+}
+
+#[test]
+fn f06_has_complete_unbound_series_tickets_requires_complete_unbound_set() {
+    use human_money_core::humoco_proto::{encode_quarter, AnchorManifest, GenesisTicket};
+    use human_money_core::test_utils::{self, ACTORS};
+
+    let dir = TempDirGuard::new("f06_series_tickets");
+    let pw = "pw";
+    let (mut svc, _) = test_utils::setup_service_with_profile(&dir, &ACTORS.alice, "Alice", pw);
+    svc.unlock_session(pw, 600).unwrap();
+
+    let admin_sk = SigningKey::from_bytes(&[0x71; 32]);
+    let s1_pub = SigningKey::from_bytes(&[0x72; 32])
+        .verifying_key()
+        .to_bytes();
+    let s2_pub = SigningKey::from_bytes(&[0x73; 32])
+        .verifying_key()
+        .to_bytes();
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let e1 = crate::sync_client::signed_server_entry_for_test(
+        "https://s1.example/sync.php",
+        "https://s1.example/d",
+        &admin_sk,
+        s1_pub,
+    );
+    let e2 = crate::sync_client::signed_server_entry_for_test(
+        "https://s2.example/sync.php",
+        "https://s2.example/d",
+        &admin_sk,
+        s2_pub,
+    );
+    let manifest = AnchorManifest {
+        threshold: 2,
+        servers: vec![e1, e2],
+        creator_root_pub: [0x11; 32],
+        issued_at_ms: 1_760_000_000_000,
+        retain_until_quarter: retain_q,
+    };
+    let aid = manifest.anchor_id().unwrap();
+    let aid_hex = hex::encode(aid);
+
+    let mk_ticket = |lock_pub: [u8; 32], bound_root_slot: Option<[u8; 32]>| GenesisTicket {
+        anchor_id: aid,
+        lock_pub,
+        retain_until_quarter: retain_q,
+        issued_at: 1_760_000_000,
+        bound_root_slot,
+        sig: [0u8; 64],
+    };
+
+    {
+        let (w, _) = svc.get_unlocked_mut_for_test();
+        w.profile
+            .l2_anchor_manifests
+            .insert(aid_hex.clone(), manifest);
+    }
+    assert!(
+        !svc.with_wallet(|w| super::has_complete_unbound_series_tickets(w, &aid_hex))
+            .unwrap(),
+        "F06: manifest without tickets must not be classified as series"
+    );
+
+    // Partial tickets (only s1, missing s2) -> false
+    {
+        let (w, _) = svc.get_unlocked_mut_for_test();
+        w.profile
+            .l2_genesis_tickets
+            .insert(aid_hex.clone(), vec![mk_ticket(s1_pub, None)]);
+    }
+    assert!(!svc
+        .with_wallet(|w| super::has_complete_unbound_series_tickets(w, &aid_hex))
+        .unwrap());
+
+    // Bound ticket -> false
+    {
+        let (w, _) = svc.get_unlocked_mut_for_test();
+        w.profile.l2_genesis_tickets.insert(
+            aid_hex.clone(),
+            vec![mk_ticket(s1_pub, Some([0xAA; 32])), mk_ticket(s2_pub, None)],
+        );
+    }
+    assert!(!svc
+        .with_wallet(|w| super::has_complete_unbound_series_tickets(w, &aid_hex))
+        .unwrap());
+
+    // Complete unbound set for both manifest servers -> true
+    {
+        let (w, _) = svc.get_unlocked_mut_for_test();
+        w.profile.l2_genesis_tickets.insert(
+            aid_hex.clone(),
+            vec![mk_ticket(s1_pub, None), mk_ticket(s2_pub, None)],
+        );
+    }
+    assert!(svc
+        .with_wallet(|w| super::has_complete_unbound_series_tickets(w, &aid_hex))
+        .unwrap());
 }

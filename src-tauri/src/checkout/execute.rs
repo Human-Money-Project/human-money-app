@@ -458,7 +458,7 @@ async fn prepare_checkout_bundle_requests(
                     .map(|s| s.signer_id.clone())
                     .collect();
                 if let Some(m) = crate::l2_lifecycle::refresh_manifest_locators_from_known_sources(
-                    state, session, &client, &anchor_id, password,
+                    state, session, &client, &anchor_id, None, password,
                 )
                 .await?
                 {
@@ -917,12 +917,18 @@ pub(crate) async fn checkout_bundle(
     if !bucket_equiv_proofs.is_empty() {
         let now_secs = sync_client::current_unix_timestamp().max(1);
         let probe_cache = &commit_ctx.active_lifecycle.l2_probe_cache;
+        let manifests: Vec<&human_money_core::humoco_proto::AnchorManifest> = commit_ctx
+            .vouchers
+            .iter()
+            .map(|v| &v.context.manifest)
+            .collect();
         let _ = state.with_session(session, |service| {
             let (_proofs, offending_locks, offenders) =
                 crate::l2_lifecycle::collect_and_record_equivocations(
                     state,
                     service,
                     probe_cache,
+                    &manifests,
                     &bucket_equiv_proofs,
                     &[],
                     now_secs,

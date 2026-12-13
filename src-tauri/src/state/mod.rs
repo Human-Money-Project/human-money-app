@@ -238,6 +238,7 @@ impl AppState {
                     self,
                     service,
                     &item.probe_cache,
+                    &[&item.manifest],
                     &item.dispatch.equivocation_proofs,
                     &item.dispatch.receipts,
                     now_secs,

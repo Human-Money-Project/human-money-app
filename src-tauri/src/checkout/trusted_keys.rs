@@ -362,6 +362,23 @@ pub(crate) async fn resolve_trusted_lock_keys(
                         independently_pinned_creator_keys.insert(binding.lock_pub);
                     }
                 }
+            } else if (own_pinned_admins.contains(&s.admin_pub)
+                || contact_trusted_admins.contains(&s.admin_pub))
+                && !lifecycle
+                    .l2_probe_cache
+                    .get(&hex::encode(s.lock_pub))
+                    .is_some_and(|p| !p.delegation_valid || p.delegation.is_none())
+                && crate::services::common::resolve_best_verified_delegation(
+                    s,
+                    &lifecycle.l2_probe_cache,
+                    None,
+                )
+                .is_some()
+            {
+                base_trusted_keys.insert(s.lock_pub);
+                if own_pinned_admins.contains(&s.admin_pub) {
+                    independently_pinned_creator_keys.insert(s.lock_pub);
+                }
             } else if !norm_res.is_empty() {
                 urls_to_live_probe
                     .entry((norm_res, s.lock_pub, s.admin_pub))
@@ -444,7 +461,7 @@ pub(crate) fn summarize_bundle_redeem_and_retention<'a>(
     bundle_manifest: impl Fn(&[u8; 32]) -> Option<&'a AnchorManifest>,
     force_past_l2_retention: bool,
 ) -> (bool, u64, bool) {
-    let now_utc = chrono::Utc::now();
+    let now_utc = human_money_core::services::utils::now_utc();
     let now_ms = now_utc.timestamp_millis().max(0) as u64;
     let now_rfc3339 = now_utc.to_rfc3339();
     let mut has_expired_redeem = false;

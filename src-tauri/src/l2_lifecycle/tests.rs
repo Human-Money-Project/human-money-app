@@ -597,6 +597,7 @@ fn test_s05_f11_record_equivocation_and_refresh_cache_revokes_admin_pub_and_upda
             &state,
             &mut s,
             &probe_cache,
+            &[],
             &eq,
             1_760_000_000,
             Some(pw),
@@ -766,6 +767,7 @@ fn wave5_collect_and_record_equivocations_scopes_by_bucket_and_rejects_same_buck
         &mut service,
         &BTreeMap::new(),
         &[],
+        &[],
         &[r_anchor_a.clone(), r_anchor_b],
         1_760_000_000,
         Some(pw),
@@ -779,6 +781,7 @@ fn wave5_collect_and_record_equivocations_scopes_by_bucket_and_rejects_same_buck
         &state,
         &mut service,
         &BTreeMap::new(),
+        &[],
         &[],
         &[r_anchor_a, r_conflict_a],
         1_760_000_001,
@@ -846,4 +849,155 @@ fn w7_02_collect_all_equivocation_proofs_returns_every_offender_and_skips_honest
     assert!(pks.contains(&s1_sk.verifying_key().to_bytes()));
     assert!(pks.contains(&s2_sk.verifying_key().to_bytes()));
     assert!(!pks.contains(&honest_sk.verifying_key().to_bytes()));
+}
+
+#[test]
+fn f09_f16_equivocation_revokes_admin_via_manifest_and_revokes_finality_on_record_and_session_start(
+) {
+    use human_money_core::humoco_proto::{derive_bucket, encode_quarter, AnchorManifest};
+    use human_money_core::models::profile::{FinalizedHopEntry, PublicProfile};
+    use human_money_core::models::voucher::{NewVoucherData, ValueDefinition};
+
+    let dir = TestDir::new("f09_f16");
+    let pw = "pw";
+    let (mut svc, _) =
+        test_utils::setup_service_with_profile(dir.path(), &ACTORS.alice, "Alice", pw);
+    svc.unlock_session(pw, 600).unwrap();
+
+    let admin_sk = SigningKey::from_bytes(&[0x81; 32]);
+    let lock_sk = SigningKey::from_bytes(&[0x82; 32]);
+    let lock_pub = lock_sk.verifying_key().to_bytes();
+    let admin_pub = admin_sk.verifying_key().to_bytes();
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let srv_entry = sync_client::signed_server_entry_for_test(
+        "https://offender.example/sync.php",
+        "https://offender.example/d",
+        &admin_sk,
+        lock_pub,
+    );
+    let manifest = AnchorManifest {
+        threshold: 1,
+        servers: vec![srv_entry],
+        creator_root_pub: SigningKey::from_bytes(&[0x99; 32])
+            .verifying_key()
+            .to_bytes(),
+        issued_at_ms: 1_760_000_000_000,
+        retain_until_quarter: retain_q,
+    };
+    let aid = manifest.anchor_id().unwrap();
+    let my_id = svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let created = svc
+        .create_new_voucher(
+            human_money_core::BUILTIN_MINUTO_V1_TOML,
+            NewVoucherData {
+                creator_profile: PublicProfile {
+                    id: Some(my_id),
+                    ..Default::default()
+                },
+                nominal_value: ValueDefinition {
+                    amount: "50".into(),
+                    ..Default::default()
+                },
+                layer2_anchor: None,
+                ..Default::default()
+            },
+            Some(pw),
+        )
+        .unwrap();
+    let init_t_id = created.transactions[0].t_id.clone();
+    let hop_t_id = format!("{}_hop1", init_t_id);
+    let hop_entry = FinalizedHopEntry {
+        child_lock: hex::encode([0x11; 32]),
+        entry_hash: hex::encode([0x22; 32]),
+    };
+
+    {
+        let (w, _) = svc.get_unlocked_mut_for_test();
+        if let Some(inst) = w.voucher_store.vouchers.values_mut().next() {
+            inst.voucher.layer2_anchor = Some(aid);
+        }
+        w.profile
+            .l2_anchor_manifests
+            .insert(hex::encode(aid), manifest.clone());
+        w.profile
+            .l2_finalized_hops
+            .entry(init_t_id.clone())
+            .or_default()
+            .insert(hop_t_id.clone(), hop_entry.clone());
+    }
+    svc.flush_wallet_and_seal_for_test(Some(pw)).unwrap();
+
+    let mk_rcpt = |child_b: u8, eh_b: u8| {
+        let mut r = LockReceipt {
+            kind: LockReceiptKind::FirstWrite,
+            lock_pub,
+            bucket: derive_bucket(&aid, &lock_pub),
+            slot: [0x01; 32],
+            child_lock: [child_b; 32],
+            entry_hash: [eh_b; 32],
+            retain_until_quarter: retain_q,
+            write_seq: 1,
+            bucket_head: [0x22; 32],
+            recipient_nonce: [0x33; 32],
+            sig: [0u8; 64],
+        };
+        r.sig = lock_sk.sign(&r.digest()).to_bytes();
+        r
+    };
+    let eq = EquivocationProof {
+        receipt_a: mk_rcpt(0xAA, 0x11),
+        receipt_b: mk_rcpt(0xBB, 0x22),
+    };
+
+    let state = AppState::new(svc);
+    {
+        let mut s = state.lock_service().unwrap();
+        // F09: cold/empty probe_cache MUST still extract admin_pub from manifest!
+        let newly = record_equivocation_and_refresh_cache(
+            &state,
+            &mut s,
+            &BTreeMap::new(),
+            &[&manifest],
+            &eq,
+            1_760_000_000,
+            Some(pw),
+        )
+        .unwrap();
+        assert!(newly);
+        let cached = state
+            .get_or_load_server_offender_list(&mut s, Some(pw))
+            .unwrap();
+        assert!(
+            cached.is_admin_pub_revoked(&admin_pub),
+            "F09: admin_pub must be revoked via manifest fallback when probe_cache is empty"
+        );
+        // F16 part 1: finality revoked immediately upon recording equivocation
+        let fin_empty = s
+            .with_wallet(|w| w.profile.l2_finalized_hops.get(&init_t_id).cloned())
+            .unwrap();
+        assert!(
+            fin_empty.is_none_or(|map| !map.contains_key(&hop_t_id)),
+            "F16: L2 finality must be revoked immediately upon equivocation recording"
+        );
+
+        // Simulate backup restore re-introducing finalized hop while offender is already on disk,
+        // then run session start sweep (`initialize_profile_session`).
+        {
+            let (w, _) = s.get_unlocked_mut_for_test();
+            w.profile
+                .l2_finalized_hops
+                .entry(init_t_id.clone())
+                .or_default()
+                .insert(hop_t_id.clone(), hop_entry);
+        }
+        s.flush_wallet_and_seal_for_test(Some(pw)).unwrap();
+        state.initialize_profile_session(&mut s, pw).unwrap();
+        let after_sweep = s
+            .with_wallet(|w| w.profile.l2_finalized_hops.get(&init_t_id).cloned())
+            .unwrap();
+        assert!(
+            after_sweep.is_none_or(|map| !map.contains_key(&hop_t_id)),
+            "F16: session start must idempotently revoke restored L2 finality for known offenders"
+        );
+    }
 }

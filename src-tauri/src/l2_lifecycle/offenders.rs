@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use human_money_core::humoco_proto::{
     decode_hex_fixed,
     types::{EquivocationProof, LockPubKey, LockReceiptKind},
+    AnchorManifest,
 };
 use humoco_wot::{
     resolve_successor_chain, KeySuccessorAttestation, ServerOffenderList, ServerOffenderRecord,
@@ -127,6 +128,14 @@ fn record_equivocation_proof_inner(
             .map_err(|e| lifecycle_err(format!("Invalid lock delegation: {}", e)))?;
     }
 
+    service
+        .revoke_l2_finality_for_equivocation(
+            proof,
+            delegation_opt.as_ref().map(|d| d.admin_pub),
+            password,
+        )
+        .map_err(FrontendError::from)?;
+
     let mut list = load_server_offender_list(service, password)?;
     let lock_already = list.is_lock_pub_revoked(&offending_lock);
     let admin_already = delegation_opt
@@ -175,12 +184,14 @@ pub(crate) fn sync_delegation_to_wot(
 }
 
 /// Persists a verified `EquivocationProof`, attaching the verified `WotLockDelegation` from
-/// `probe_cache` when available (enabling ADR-10 `revoked_admin_pubs` operator bans), and updates
+/// `probe_cache` or matching `manifests` when available (enabling ADR-10 `revoked_admin_pubs`
+/// operator bans even when `probe_cache` is cold), revokes affected L2 finality, and updates
 /// `state`'s `server_offenders` cache slot atomically while `service` is held.
 pub fn record_equivocation_and_refresh_cache(
     state: &AppState,
     service: &mut human_money_core::app_service::AppService,
     probe_cache: &BTreeMap<String, FrontendLockServerProbeResult>,
+    manifests: &[&AnchorManifest],
     proof: &EquivocationProof,
     now_secs: u64,
     password: Option<&str>,
@@ -191,7 +202,15 @@ pub fn record_equivocation_and_refresh_cache(
         .filter(|probe| probe.delegation_valid)
         .and_then(|probe| probe.delegation.as_ref())
         .filter(|del| sync_client::verify_lock_delegation(&lock_hex, del, None))
-        .and_then(sync_delegation_to_wot);
+        .and_then(sync_delegation_to_wot)
+        .or_else(|| {
+            manifests
+                .iter()
+                .flat_map(|m| m.servers.iter())
+                .find(|s| s.lock_pub == proof.receipt_a.lock_pub)
+                .and_then(crate::services::common::VerifiedLockDelegation::from_server_entry)
+                .map(|v| v.to_wot())
+        });
     let (newly_recorded, updated_list) =
         record_equivocation_proof_inner(service, wot_delegation, proof, now_secs, password)?;
     state.write_cache_slot_for_service(service, |c| &mut c.server_offenders, Some(updated_list));
@@ -205,6 +224,7 @@ pub(crate) fn collect_and_record_equivocations(
     state: &AppState,
     service: &mut human_money_core::app_service::AppService,
     probe_cache: &BTreeMap<String, FrontendLockServerProbeResult>,
+    manifests: &[&AnchorManifest],
     pre_detected: &[EquivocationProof],
     receipts: &[human_money_core::humoco_proto::LockReceipt],
     now_secs: u64,
@@ -235,6 +255,7 @@ pub(crate) fn collect_and_record_equivocations(
                 state,
                 service,
                 probe_cache,
+                manifests,
                 eq,
                 now_secs.max(1),
                 password,

@@ -787,6 +787,22 @@ impl AppState {
             Some(credential)
         };
 
+        // 2b. Idempotent L2 offender finality sweep at every session start (F16): covers legacy
+        // offenders recorded before update AND any `l2_finalized_hops` restored via backup.
+        if let Ok(offenders) = self.get_or_load_server_offender_list(service, preload_pw) {
+            if !offenders.revoked_lock_pubs.is_empty() || !offenders.revoked_admin_pubs.is_empty() {
+                let revoked_locks: Vec<[u8; 32]> =
+                    offenders.revoked_lock_pubs.iter().copied().collect();
+                let revoked_admins: Vec<[u8; 32]> =
+                    offenders.revoked_admin_pubs.iter().copied().collect();
+                let _ = service.revoke_l2_finality_for_offending_servers(
+                    &revoked_locks,
+                    &revoked_admins,
+                    preload_pw,
+                );
+            }
+        }
+
         // 3. Load transaction history + canonical outgoing bundles and prune expired retained bundles (non-fatal)
         match (
             self.load_history_from_disk(service, preload_pw),
