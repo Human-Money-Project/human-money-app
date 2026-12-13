@@ -11,21 +11,24 @@ use crate::services::sync_engine;
 use crate::AppState;
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_sync_setup(
     policy: Option<FrontendMemberPolicyDto>,
     max_members: Option<usize>,
     max_total_storage_mb: Option<usize>,
     max_user_storage_mb: Option<usize>,
     sync_index: Option<u32>,
+    public_base_url: Option<String>,
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<FrontendSyncSetupDraft, FrontendError> {
-    sync_engine::prepare_sync_setup_impl(
+    sync_engine::prepare_sync_setup_with_base_url_impl(
         policy,
         max_members,
         max_total_storage_mb,
         max_user_storage_mb,
         sync_index,
+        public_base_url,
         password,
         &state,
     )

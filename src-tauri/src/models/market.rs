@@ -659,6 +659,8 @@ pub struct FrontendSyncSetupDraft {
     pub policy: FrontendMemberPolicyDto,
     pub zip_base64: String,
     #[serde(default)]
+    pub rust_zip_base64: String,
+    #[serde(default)]
     pub rust_config_toml: String,
 }
 

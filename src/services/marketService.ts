@@ -150,6 +150,7 @@ export const marketService = {
             maxTotalStorageMb?: number;
             maxUserStorageMb?: number;
             syncIndex?: number;
+            publicBaseUrl?: string;
         },
         password?: string
     ): Promise<FrontendSyncSetupDraft> => {
@@ -159,6 +160,7 @@ export const marketService = {
             maxTotalStorageMb: args?.maxTotalStorageMb,
             maxUserStorageMb: args?.maxUserStorageMb,
             syncIndex: args?.syncIndex,
+            publicBaseUrl: args?.publicBaseUrl || undefined,
             password: password || undefined,
         });
     },

@@ -558,6 +558,29 @@ pub fn prepare_sync_setup_impl(
     password: Option<String>,
     state: &AppState,
 ) -> Result<FrontendSyncSetupDraft, FrontendError> {
+    prepare_sync_setup_with_base_url_impl(
+        policy,
+        max_members,
+        max_total_storage_mb,
+        max_user_storage_mb,
+        sync_index,
+        None,
+        password,
+        state,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_sync_setup_with_base_url_impl(
+    policy: Option<FrontendMemberPolicyDto>,
+    max_members: Option<usize>,
+    max_total_storage_mb: Option<usize>,
+    max_user_storage_mb: Option<usize>,
+    sync_index: Option<u32>,
+    public_base_url: Option<String>,
+    password: Option<String>,
+    state: &AppState,
+) -> Result<FrontendSyncSetupDraft, FrontendError> {
     let drop_index = sync_index.unwrap_or(0);
     if drop_index > 15 {
         return Err(FrontendError::from(
@@ -603,6 +626,11 @@ pub fn prepare_sync_setup_impl(
 
     save_stored_sync_admin(state, &mut service, &stored_admin, password.as_deref())?;
 
+    let public_base_url_opt = public_base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     let zip_bytes = crate::sync_zip::build_sync_zip_bytes(
         &admin_pubkey,
         &data_dir,
@@ -612,13 +640,22 @@ pub fn prepare_sync_setup_impl(
         None,
     );
     let zip_base64 = base64::engine::general_purpose::STANDARD.encode(&zip_bytes);
+    let rust_zip_bytes = crate::sync_zip::build_rust_sync_bundle_zip_bytes(
+        &admin_pubkey,
+        &data_dir,
+        max_mem,
+        max_storage_mb,
+        max_user_mb,
+        public_base_url_opt,
+    );
+    let rust_zip_base64 = base64::engine::general_purpose::STANDARD.encode(&rust_zip_bytes);
     let rust_config_toml = crate::sync_zip::generate_rust_sync_config_toml(
         &admin_pubkey,
         &data_dir,
         max_mem,
         max_storage_mb,
         max_user_mb,
-        None,
+        public_base_url_opt,
     );
 
     Ok(FrontendSyncSetupDraft {
@@ -631,6 +668,7 @@ pub fn prepare_sync_setup_impl(
         max_user_storage_mb: max_user_mb,
         policy: card_policy,
         zip_base64,
+        rust_zip_base64,
         rust_config_toml,
     })
 }

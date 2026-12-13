@@ -26,7 +26,7 @@ describe('UX Glossary Linting (docs/UX_GLOSSARY.md)', () => {
     const stripPlaceholders = (text: string): string =>
         text
             .replace(/\{\{[^}]+\}\}/g, '')
-            .replace(/humoco-sync-(?:server|setup\.zip|update\.zip)/g, '')
+            .replace(/humoco-sync-(?:server|setup\.zip|rust-setup\.zip|update\.zip)/g, '')
             .replace(/humoco:\/\/[^\s)"']*/g, '');
 
     const isAllowlisted = (key: string): boolean => {

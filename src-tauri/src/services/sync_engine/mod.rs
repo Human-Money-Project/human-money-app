@@ -10,8 +10,8 @@ pub(crate) use admin::sync_channel_members_impl;
 pub use admin::{
     compute_admin_sync_members_with_stats, compute_channel_members_hash, delete_sync_admin_impl,
     finalize_sync_setup_impl, get_rust_sync_config_impl, get_sync_admin_status_impl,
-    prepare_sync_setup_impl, revoke_own_sync_server_impl, test_sync_connection_impl,
-    update_sync_admin_config_impl,
+    prepare_sync_setup_impl, prepare_sync_setup_with_base_url_impl, revoke_own_sync_server_impl,
+    test_sync_connection_impl, update_sync_admin_config_impl,
 };
 pub(crate) use card_sync::probe_contact_syncs_with_session;
 pub use card_sync::{

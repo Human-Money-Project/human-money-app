@@ -259,6 +259,7 @@ export interface FrontendSyncSetupDraft {
     maxUserStorageMb: number;
     policy: FrontendMemberPolicyDto;
     zipBase64: string;
+    rustZipBase64?: string;
     rustConfigToml?: string;
 }
 
