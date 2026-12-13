@@ -1341,4 +1341,113 @@ allowed_signature_roles = ["notary"]
       expect.anything(),
     );
   });
+
+  it('treats evaluate_signature_suitability errors fail-closed on both Sign Now and Trust & Sign', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'evaluate_signature_suitability') {
+        return Promise.reject(new Error('Impact engine failure'));
+      }
+      if (cmd === 'evaluate_guarantor_anchor_check') {
+        return Promise.resolve({
+          required: true,
+          passed: false,
+          hasLayer2Anchor: true,
+          retentionOk: true,
+          sybilIndependentCount: 2,
+          threshold: 2,
+          serverCount: 2,
+          untrustedServersCount: 1,
+          servers: [
+            {
+              lockPub: '11'.repeat(32),
+              adminPub: 'aa'.repeat(32),
+              writeUrl: 'https://s1.example/sync.php',
+              trusted: false,
+            },
+          ],
+          issues: ['insufficient_trusted_servers'],
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
+
+    expect(await screen.findByTestId('impact-error-banner')).toHaveTextContent(
+      /Impact engine failure/i,
+    );
+    expect(screen.getByRole('button', { name: /Sign Now/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Trust these services & sign/i })).toBeDisabled();
+  });
+
+  it('disables Sign Now while enabling Trust & Sign when only insufficient_trusted_servers blocks guarantor check', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'evaluate_guarantor_anchor_check') {
+        return Promise.resolve({
+          required: true,
+          passed: false,
+          hasLayer2Anchor: true,
+          retentionOk: true,
+          sybilIndependentCount: 2,
+          threshold: 2,
+          serverCount: 2,
+          untrustedServersCount: 1,
+          servers: [
+            {
+              lockPub: '11'.repeat(32),
+              adminPub: 'aa'.repeat(32),
+              writeUrl: 'https://s1.example/sync.php',
+              trusted: false,
+            },
+          ],
+          issues: ['insufficient_trusted_servers'],
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
+
+    const trustBtn = await screen.findByRole('button', { name: /Trust these services & sign/i });
+    await waitFor(() => expect(trustBtn).toBeEnabled());
+    expect(screen.getByRole('button', { name: /Sign Now/i })).toBeDisabled();
+  });
+
+  it('hides Trust & Sign and blocks Sign Now when banned_lock_server_in_manifest co-occurs with insufficient_trusted_servers', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'evaluate_guarantor_anchor_check') {
+        return Promise.resolve({
+          required: true,
+          passed: false,
+          hasLayer2Anchor: true,
+          retentionOk: true,
+          sybilIndependentCount: 2,
+          threshold: 2,
+          serverCount: 2,
+          untrustedServersCount: 1,
+          servers: [
+            {
+              lockPub: '11'.repeat(32),
+              adminPub: 'aa'.repeat(32),
+              writeUrl: 'https://s1.example/sync.php',
+              trusted: false,
+            },
+          ],
+          issues: ['insufficient_trusted_servers', 'banned_lock_server_in_manifest'],
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
+
+    await screen.findByTestId('guarantor-anchor-check');
+    expect(screen.getByRole('button', { name: /Sign Now/i })).toBeDisabled();
+    expect(
+      screen.queryByRole('button', { name: /Trust these services & sign/i }),
+    ).not.toBeInTheDocument();
+  });
 });

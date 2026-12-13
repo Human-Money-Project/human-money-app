@@ -87,6 +87,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
     const [parsedStandard, setParsedStandard] = useState<VoucherStandardDefinition | null>(null);
     const [userProfile, setUserProfile] = useState<PublicProfile | null>(null);
     const [impact, setImpact] = useState<SignatureImpact | null>(null);
+    const [impactError, setImpactError] = useState<string | null>(null);
     const [isImpactLoading, setIsImpactLoading] = useState(false);
     const [previewTrust, setPreviewTrust] = useState<VoucherTrustDto | null>(null);
     const [savedSigFilePath, setSavedSigFilePath] = useState<string | null>(null);
@@ -285,11 +286,13 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
         let active = true;
         if (!selectedRole || !standardContent) {
             setImpact(null);
+            setImpactError(null);
             return;
         }
 
         async function fetchImpact() {
             setIsImpactLoading(true);
+            setImpactError(null);
             try {
                 const impactResult = await standardsService.evaluateSignatureSuitability({
                     voucher: voucherData.voucher,
@@ -303,6 +306,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                 if (!active) return;
                 logger.error(`Failed to evaluate impact: ${stringifyError(e)}`);
                 setImpact(null);
+                setImpactError(translateError(e, t) || t('voucher.signRequest.impactUnavailable'));
             } finally {
                 if (active) setIsImpactLoading(false);
             }
@@ -371,6 +375,23 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
             (Boolean(standardContent) && !guarantorCheck) ||
             (!standardContent && Boolean(voucherData.voucher.layer2Anchor)) ||
             Boolean(guarantorCheck?.required && !guarantorCheck.passed));
+    const isImpactBlocked =
+        isImpactLoading ||
+        Boolean(impactError) ||
+        (Boolean(standardContent) && !impact) ||
+        (impact !== null &&
+            (!impact.isAllowedRole ||
+                Boolean(impact.alreadySigned) ||
+                Boolean(impact.maxSignaturesReached) ||
+                impact.fatalConflicts.length > 0));
+    const hasOnlyTrustIssue =
+        Boolean(guarantorCheck?.issues.length) &&
+        guarantorCheck!.issues.every((i) => i === 'insufficient_trusted_servers');
+    const canTrustAndSign = Boolean(
+        guarantorCheck &&
+            guarantorCheck.untrustedServersCount > 0 &&
+            (guarantorCheck.passed || hasOnlyTrustIssue)
+    );
 
     async function handleSign(
         serversToTrustBeforeSign?: Array<{ adminPub: string }>,
@@ -1455,7 +1476,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                             </span>
                                         </div>
                                     </Advanced>
-                                    {guarantorCheck.passed && guarantorCheck.untrustedServersCount > 0 && (
+                                    {canTrustAndSign && guarantorCheck && (
                                         <div className="mt-2 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-2">
                                             <p className="text-[11px] font-semibold">
                                                 {t(
@@ -1480,17 +1501,14 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                                 size="xs"
                                                 variant="primary"
                                                 disabled={
+                                                    !canTrustAndSign ||
                                                     isTrustingServers ||
                                                     isSigning ||
                                                     alreadySignedBySelf ||
                                                     !selectedRole ||
-                                                    isGuarantorAnchorBlocked ||
-                                                    isImpactLoading ||
-                                                    (impact !== null &&
-                                                        (!impact.isAllowedRole ||
-                                                            Boolean(impact.alreadySigned) ||
-                                                            Boolean(impact.maxSignaturesReached) ||
-                                                            impact.fatalConflicts.length > 0))
+                                                    isGuarantorCheckLoading ||
+                                                    Boolean(guarantorCheckError) ||
+                                                    isImpactBlocked
                                                 }
                                                 onClick={() => openSignConfirm('trustAndSign')}
                                             >
@@ -1590,6 +1608,14 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                     </div>
                                 )}
                             </div>
+                        ) : impactError ? (
+                            <div
+                                data-testid="impact-error-banner"
+                                className="p-4 bg-rose-50 border border-rose-200 rounded-2xl flex items-start gap-3"
+                            >
+                                <XCircle size={20} className="text-rose-500 shrink-0" />
+                                <p className="text-sm font-bold text-rose-800">{impactError}</p>
+                            </div>
                         ) : selectedRole ? (
                             <div className="text-center py-4">
                                 <p className="text-sm font-bold text-theme-light italic">{t('voucher.signRequest.impactUnavailable')}</p>
@@ -1612,11 +1638,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                             isTrustingServers ||
                             alreadySignedBySelf ||
                             isGuarantorAnchorBlocked ||
-                            (impact !== null &&
-                                (!impact.isAllowedRole ||
-                                    Boolean(impact.alreadySigned) ||
-                                    Boolean(impact.maxSignaturesReached) ||
-                                    impact.fatalConflicts.length > 0))
+                            isImpactBlocked
                         }
                         className="w-full py-5 rounded-3xl shadow-premium-lg text-lg gap-3 disabled:opacity-30 disabled:grayscale transition-all"
                     >

@@ -1022,10 +1022,12 @@ pub const GUARANTOR_ISSUE_RETENTION_MISMATCH: &str = "retention_does_not_cover_d
 pub const GUARANTOR_ISSUE_SYBIL_BELOW_THRESHOLD: &str = "sybil_independent_servers_below_threshold";
 pub const GUARANTOR_ISSUE_BANNED_SERVER: &str = "banned_lock_server_in_manifest";
 pub const GUARANTOR_ISSUE_CREATOR_CONTROLS_QUORUM: &str = "creator_controls_quorum_majority";
+pub const GUARANTOR_ISSUE_INSUFFICIENT_TRUSTED_SERVERS: &str = "insufficient_trusted_servers";
 
 pub const GUARANTOR_ANCHOR_ISSUE_CODES: &[&str] = &[
     GUARANTOR_ISSUE_BANNED_SERVER,
     GUARANTOR_ISSUE_CREATOR_CONTROLS_QUORUM,
+    GUARANTOR_ISSUE_INSUFFICIENT_TRUSTED_SERVERS,
     GUARANTOR_ISSUE_MANIFEST_ANCHOR_MISMATCH,
     GUARANTOR_ISSUE_MISSING_ANCHOR_MANIFEST,
     GUARANTOR_ISSUE_RETENTION_MISMATCH,
@@ -1049,18 +1051,7 @@ pub(crate) fn evaluate_guarantor_anchor_check_with_service(
         )
         .map_err(FrontendError::from)?;
 
-    let min_sigs = std_def
-        .immutable
-        .issuance
-        .additional_signatures_range
-        .first()
-        .copied()
-        .unwrap_or(0);
-    let has_voucher_cosigner_req = core_voucher
-        .required_signatures
-        .values()
-        .any(|&count| count > 0);
-    let requires_check = (min_sigs > 0 || has_voucher_cosigner_req)
+    let requires_check = core_voucher.layer2_anchor.is_some()
         && !std_def
             .immutable
             .issuance
@@ -1149,6 +1140,27 @@ pub(crate) fn evaluate_guarantor_anchor_check_with_service(
         anchor_delegations_json,
         &manifest,
     );
+    let positive_sources = crate::checkout::trusted_keys::collect_positive_lock_trust_sources(
+        state,
+        service,
+        &security_policy,
+        core_voucher.creator_profile.id.as_deref(),
+        password,
+    )?;
+
+    let mut offender_check_unverified = false;
+    let offenders = match state.get_or_load_server_offender_list(service, password) {
+        Ok(list) => list,
+        Err(err)
+            if password.is_none()
+                && (err.code == "error.auth.sessionNotActive"
+                    || err.code == "error.auth.sessionTimeout") =>
+        {
+            offender_check_unverified = true;
+            humoco_wot::ServerOffenderList::new()
+        }
+        Err(err) => return Err(err),
+    };
 
     let mut unverified_delegations_count = 0usize;
     let mut servers: Vec<FrontendGuarantorServerTrustDto> =
@@ -1169,7 +1181,28 @@ pub(crate) fn evaluate_guarantor_anchor_check_with_service(
             unverified_delegations_count += 1;
             String::new()
         });
-        let trusted = crate::settings::is_lock_admin_trusted(&security_policy, &admin_pub);
+        let norm_verified = crate::services::common::normalize_sync_url(&verified_domain_url);
+        let norm_emb = crate::services::common::normalize_sync_url(&s.write_url);
+        let in_positive_sources = positive_sources.own_pinned_admins.contains(&s.admin_pub)
+            || positive_sources
+                .contact_trusted_admins
+                .contains(&s.admin_pub)
+            || (!norm_verified.is_empty()
+                && (positive_sources.own_pinned_urls.contains(&norm_verified)
+                    || positive_sources
+                        .contact_trusted_urls
+                        .contains(&norm_verified)))
+            || (!norm_emb.is_empty()
+                && (positive_sources.own_pinned_urls.contains(&norm_emb)
+                    || positive_sources.contact_trusted_urls.contains(&norm_emb)));
+        let revoked =
+            crate::l2_lifecycle::is_server_key_revoked(&offenders, &s.lock_pub, Some(&s.admin_pub));
+        let trusted = !revoked
+            && match crate::settings::lock_admin_trust_override(&security_policy, &admin_pub) {
+                crate::settings::LockAdminTrustOverride::ExplicitlyTrusted => true,
+                crate::settings::LockAdminTrustOverride::ExplicitlyDistrusted => false,
+                crate::settings::LockAdminTrustOverride::Neutral => in_positive_sources,
+            };
         servers.push(FrontendGuarantorServerTrustDto {
             write_url: if verified_domain_url.is_empty() {
                 s.write_url.clone()
@@ -1188,6 +1221,15 @@ pub(crate) fn evaluate_guarantor_anchor_check_with_service(
         });
     }
     let untrusted_servers_count = servers.iter().filter(|s| !s.trusted).count();
+    let trusted_servers_count = servers.len().saturating_sub(untrusted_servers_count);
+    let required_trusted = manifest
+        .servers
+        .len()
+        .saturating_sub(usize::from(manifest.threshold))
+        .saturating_add(1);
+    if trusted_servers_count < required_trusted {
+        issues.push(GUARANTOR_ISSUE_INSUFFICIENT_TRUSTED_SERVERS.to_string());
+    }
 
     let folded = crate::gateway_resolver::sybil_fold_committee(&candidates);
     if folded.len() < manifest.threshold as usize {
@@ -1228,27 +1270,6 @@ pub(crate) fn evaluate_guarantor_anchor_check_with_service(
             }
         }
     }
-    let mut guarantor_configured_syncs: Vec<(String, String)> = Vec::new();
-    if let Ok(Some(own_desc)) = state.get_or_load_own_sync_descriptor(service, password) {
-        guarantor_configured_syncs.push((
-            own_desc.drop_pub.trim().to_ascii_lowercase(),
-            own_desc.write_url.trim().to_string(),
-        ));
-    }
-    for s in &security_policy.public_syncs {
-        if s.enabled && s.status != "revoked" {
-            guarantor_configured_syncs.push((
-                s.drop_pub.trim().to_ascii_lowercase(),
-                s.write_url.trim().to_string(),
-            ));
-        }
-    }
-    for s in &security_policy.market_selected_syncs {
-        guarantor_configured_syncs.push((
-            s.drop_pub.trim().to_ascii_lowercase(),
-            s.write_url.trim().to_string(),
-        ));
-    }
 
     let creator_only_count = manifest
         .servers
@@ -1263,14 +1284,9 @@ pub(crate) fn evaluate_guarantor_anchor_check_with_service(
                     &s.write_url,
                 )
             });
-            let on_guarantor = guarantor_configured_syncs.iter().any(|(dp, wu)| {
-                crate::services::l2_anchor_service::matches_sync_endpoint(
-                    dp,
-                    wu,
-                    &admin_hex,
-                    &s.write_url,
-                )
-            });
+            let norm_emb = crate::services::common::normalize_sync_url(&s.write_url);
+            let on_guarantor = positive_sources.own_pinned_admins.contains(&s.admin_pub)
+                || (!norm_emb.is_empty() && positive_sources.own_pinned_urls.contains(&norm_emb));
             on_creator && !on_guarantor
         })
         .count();
@@ -1278,19 +1294,6 @@ pub(crate) fn evaluate_guarantor_anchor_check_with_service(
         issues.push(GUARANTOR_ISSUE_CREATOR_CONTROLS_QUORUM.to_string());
     }
 
-    let mut offender_check_unverified = false;
-    let offenders = match state.get_or_load_server_offender_list(service, password) {
-        Ok(list) => list,
-        Err(err)
-            if password.is_none()
-                && (err.code == "error.auth.sessionNotActive"
-                    || err.code == "error.auth.sessionTimeout") =>
-        {
-            offender_check_unverified = true;
-            humoco_wot::ServerOffenderList::new()
-        }
-        Err(err) => return Err(err),
-    };
     if manifest.servers.iter().any(|s| {
         crate::l2_lifecycle::is_server_key_revoked(&offenders, &s.lock_pub, Some(&s.admin_pub))
     }) {
@@ -1654,6 +1657,17 @@ mod tests {
         assert!(!abbr_opened.display_standard_name.starts_with("TEST-"));
 
         let guar_state = AppState::new(svc_guarantor);
+        {
+            let mut s = guar_state.service.lock().unwrap();
+            guar_state
+                .mutate_security_policy(&mut s, Some(pw), |p| {
+                    p.lock_trust_by_admin_pub
+                        .insert(hex::encode(s1_sk.verifying_key().to_bytes()), true);
+                    p.lock_trust_by_admin_pub
+                        .insert(hex::encode(s2_sk.verifying_key().to_bytes()), true);
+                })
+                .unwrap();
+        }
         guar_state.set_cached_security_policy(Some(SecurityPolicy::default()));
         guar_state.set_cached_internal_lifecycle(Some(InternalLifecycleState::default()));
 
@@ -1676,6 +1690,36 @@ mod tests {
             .message
             .contains(GUARANTOR_ISSUE_MISSING_ANCHOR_MANIFEST));
 
+        let pre_trust = evaluate_guarantor_anchor_check_impl(
+            details.voucher.clone(),
+            minuto_toml.clone(),
+            details.anchor_manifest_json.clone(),
+            details.anchor_delegations_json.clone(),
+            None,
+            &guar_state,
+        )
+        .unwrap();
+        assert!(!pre_trust.passed);
+        assert_eq!(pre_trust.untrusted_servers_count, 2);
+        assert_eq!(
+            pre_trust.issues,
+            vec![GUARANTOR_ISSUE_INSUFFICIENT_TRUSTED_SERVERS]
+        );
+
+        let embedded_manifest: human_money_core::humoco_proto::AnchorManifest =
+            serde_json::from_str(details.anchor_manifest_json.as_deref().unwrap()).unwrap();
+        {
+            let mut s = guar_state.service.lock().unwrap();
+            guar_state
+                .mutate_security_policy(&mut s, Some(pw), |p| {
+                    for srv in &embedded_manifest.servers {
+                        p.lock_trust_by_admin_pub
+                            .insert(hex::encode(srv.admin_pub), true);
+                    }
+                })
+                .unwrap();
+        }
+
         let check = evaluate_guarantor_anchor_check_impl(
             details.voucher,
             minuto_toml,
@@ -1687,7 +1731,7 @@ mod tests {
         .unwrap();
         assert!(
             check.passed,
-            "guarantor check must pass with embedded .ask manifest, got {:?}",
+            "guarantor check must pass with embedded .ask manifest after server trust, got {:?}",
             check.issues
         );
         assert_eq!(check.untrusted_servers_count, 0);
@@ -2008,11 +2052,13 @@ mod tests {
         .unwrap();
         let dels_n1 = build_signed_delegations_json(&manifest_n1, &[&s1_sk], 1_760_000_010);
 
-        // 1. Negative control: without signed delegation, N=1 fails with unverified delegation / below threshold.
+        // 1. Negative control: tampered manifest locator_sig without signed delegation fails with unverified delegation / below threshold.
+        let mut tampered_manifest = manifest_n1;
+        tampered_manifest.servers[0].locator_sig = [0u8; 64];
         let res_no_del = evaluate_guarantor_anchor_check_impl(
             details_n1.voucher.clone(),
             minuto_toml.clone(),
-            details_n1.anchor_manifest_json.clone(),
+            Some(serde_json::to_string(&tampered_manifest).unwrap()),
             None,
             Some(pw),
             &guar_state,
@@ -2069,10 +2115,9 @@ mod tests {
         )
         .unwrap();
         assert!(!res_creator_only.passed);
-        assert_eq!(
-            res_creator_only.issues,
-            vec![GUARANTOR_ISSUE_CREATOR_CONTROLS_QUORUM]
-        );
+        assert!(res_creator_only
+            .issues
+            .contains(&GUARANTOR_ISSUE_CREATOR_CONTROLS_QUORUM.to_string()));
 
         // 3. Positive case: when the regional club N=1 server is ALSO independently configured by the guarantor,
         // N=1 passes cleanly as a first-class normal case!
@@ -2124,6 +2169,17 @@ mod tests {
             ("https://sync1.example", "https://sync2.example"),
             encode_quarter(2035, 4).unwrap(),
         );
+        {
+            let mut s = guar_state.service.lock().unwrap();
+            guar_state
+                .mutate_security_policy(&mut s, Some(pw), |p| {
+                    p.lock_trust_by_admin_pub
+                        .insert(hex::encode(s1_sk.verifying_key().to_bytes()), true);
+                    p.lock_trust_by_admin_pub
+                        .insert(hex::encode(s2_sk.verifying_key().to_bytes()), true);
+                })
+                .unwrap();
+        }
         let anchor_hex = hex::encode(anchor_id);
         svc_creator
             .update_l2_anchor_manifest(manifest_rev1.clone(), Some(pw))
@@ -2353,6 +2409,17 @@ mod tests {
         );
 
         let guar_state = AppState::new(svc_guarantor);
+        {
+            let mut s = guar_state.service.lock().unwrap();
+            guar_state
+                .mutate_security_policy(&mut s, Some(pw), |p| {
+                    p.lock_trust_by_admin_pub
+                        .insert(hex::encode(s1_sk.verifying_key().to_bytes()), true);
+                    p.lock_trust_by_admin_pub
+                        .insert(hex::encode(s2_sk.verifying_key().to_bytes()), true);
+                })
+                .unwrap();
+        }
         let sig_bytes = create_detached_signature_response_bundle_impl(
             opened_target.voucher,
             "guarantor".to_string(),
@@ -2416,24 +2483,28 @@ mod tests {
         assert!(opened_test.display_standard_name.starts_with("TEST-"));
         assert!(!opened_test.display_standard_name.starts_with("TEST-TEST-"));
 
-        // Non-guarantor standard -> check not required
-        let non_guar = evaluate_guarantor_anchor_check_impl(
+        // Anchored FreeTaler (allowed_signature_roles = ["guarantor"]) STILL requires check under F02
+        let anchored_ft = evaluate_guarantor_anchor_check_impl(
             opened_test.voucher.clone(),
-            ft_toml,
+            ft_toml.clone(),
             None,
             None,
             Some(pw),
             &guar_state,
         )
         .unwrap();
-        assert!(!non_guar.required);
-        assert!(non_guar.passed);
+        assert!(anchored_ft.required);
+        assert!(!anchored_ft.passed);
+        assert_eq!(
+            anchored_ft.issues,
+            vec![GUARANTOR_ISSUE_MISSING_ANCHOR_MANIFEST]
+        );
 
         // Unanchored Minuto -> check not required
         let mut unanchored = opened_test.voucher.clone();
         unanchored.layer2_anchor = None;
         let unanch_res = evaluate_guarantor_anchor_check_impl(
-            unanchored,
+            unanchored.clone(),
             minuto_toml.clone(),
             None,
             None,
@@ -2444,6 +2515,43 @@ mod tests {
         assert!(!unanch_res.required);
         assert!(!unanch_res.has_layer2_anchor);
         assert!(unanch_res.passed);
+
+        // No-cosigner-roles standard on an anchored voucher -> check not required
+        let (mut no_roles_def, _) =
+            human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(
+                &ft_toml,
+            )
+            .unwrap();
+        let old_sig = no_roles_def.signature.as_ref().unwrap().signature.clone();
+        no_roles_def
+            .immutable
+            .issuance
+            .allowed_signature_roles
+            .clear();
+        let new_sig = no_roles_def
+            .sign(
+                &human_money_core::test_utils::TEST_ISSUER
+                    .identity
+                    .signing_key,
+            )
+            .unwrap();
+        let no_roles_toml = ft_toml
+            .replace(
+                "allowed_signature_roles = [\"guarantor\"]",
+                "allowed_signature_roles = []",
+            )
+            .replace(&old_sig, &new_sig);
+        let no_roles_res = evaluate_guarantor_anchor_check_impl(
+            opened_test.voucher.clone(),
+            no_roles_toml,
+            None,
+            None,
+            Some(pw),
+            &guar_state,
+        )
+        .unwrap();
+        assert!(!no_roles_res.required);
+        assert!(no_roles_res.passed);
 
         // Missing manifest -> explicit MISSING issue
         let missing_res = evaluate_guarantor_anchor_check_impl(
@@ -2466,6 +2574,12 @@ mod tests {
         {
             let mut s = guar_state.service.lock().unwrap();
             s.update_l2_anchor_manifest(manifest, Some(pw)).unwrap();
+            guar_state
+                .mutate_security_policy(&mut s, Some(pw), |p| {
+                    p.lock_trust_by_admin_pub
+                        .insert(hex::encode(s2_sk.verifying_key().to_bytes()), true);
+                })
+                .unwrap();
             let mut offenders = humoco_wot::ServerOffenderList::new();
             offenders
                 .revoked_lock_pubs
@@ -2678,6 +2792,14 @@ mod tests {
             ("https://lock1.example", "https://lock2.example"),
             encode_quarter(2035, 4).unwrap(),
         );
+        let guar_policy = SecurityPolicy {
+            lock_trust_by_admin_pub: std::collections::BTreeMap::from([
+                (hex::encode(s1_sk.verifying_key().to_bytes()), true),
+                (hex::encode(s2_sk.verifying_key().to_bytes()), true),
+            ]),
+            ..Default::default()
+        };
+        guar_state.set_cached_security_policy(Some(guar_policy));
         let manifest_json = serde_json::to_string(&manifest).unwrap();
         let dels_json = build_signed_delegations_json(&manifest, &[&s1_sk, &s2_sk], 1_760_000_000);
         let minuto_toml = load_minuto_standard_toml();
@@ -2845,7 +2967,20 @@ mod tests {
         assert!(!with_case_variant.passed);
 
         anchored.required_signatures.clear();
-        let without_req = evaluate_guarantor_anchor_check_impl(
+        let optional_anchored = evaluate_guarantor_anchor_check_impl(
+            anchored.clone(),
+            ft_toml.clone(),
+            None,
+            None,
+            Some(pw),
+            &state,
+        )
+        .expect("anchored optional cosigner check must evaluate");
+        assert!(optional_anchored.required);
+        assert!(!optional_anchored.passed);
+
+        anchored.layer2_anchor = None;
+        let unanchored_baseline = evaluate_guarantor_anchor_check_impl(
             anchored,
             ft_toml.clone(),
             None,
@@ -2853,9 +2988,9 @@ mod tests {
             Some(pw),
             &state,
         )
-        .expect("baseline check without required_signatures must evaluate");
-        assert!(!without_req.required);
-        assert!(without_req.passed);
+        .expect("unanchored baseline check must evaluate");
+        assert!(!unanchored_baseline.required);
+        assert!(unanchored_baseline.passed);
 
         // 3. Max boundary (12) succeeds and out-of-bounds (13) fails closed before persisting
         let mut max_data = make_freetaler_voucher_data(&profile, "25.00", true, true);
@@ -2936,7 +3071,7 @@ mod tests {
         // Forbidden Unicode BiDi override must fail closed with validation error
         let bidi_err = create_detached_signature_response_bundle_impl(
             fe_voucher.clone(),
-            "witness".into(),
+            "guarantor".into(),
             None,
             ContainerConfig::TargetDid(creator_id.clone(), PrivacyMode::TrialDecryption),
             Some(pw.into()),
@@ -2958,7 +3093,7 @@ mod tests {
         // Valid statement is trimmed, persisted in Endorsed local archive, and returned in overview
         let sig_bytes = create_detached_signature_response_bundle_impl(
             fe_voucher,
-            "witness".into(),
+            "guarantor".into(),
             None,
             ContainerConfig::TargetDid(creator_id, PrivacyMode::TrialDecryption),
             Some(pw.into()),
@@ -3072,13 +3207,13 @@ mod tests {
         )
         .unwrap();
         assert!(!bad_res.passed);
-        assert_eq!(
-            bad_res.issues,
-            vec![GUARANTOR_ISSUE_CREATOR_CONTROLS_QUORUM]
-        );
+        assert!(bad_res
+            .issues
+            .contains(&GUARANTOR_ISSUE_CREATOR_CONTROLS_QUORUM.to_string()));
 
-        // Positive baseline: once guarantor independently configures s2 (shared club server),
-        // only 1 server is creator-only (< threshold 2) -> passes cleanly!
+        // Positive baseline: once guarantor independently configures s2 (shared club server)
+        // and trusts the third server s3 (`N=3, Q=2 -> N-Q+1=2` trusted),
+        // only s1 is creator-only (< threshold 2) -> passes cleanly!
         {
             let mut s = guar_state.service.lock().unwrap();
             guar_state
@@ -3091,6 +3226,8 @@ mod tests {
                         status: "active".into(),
                         ..Default::default()
                     });
+                    p.lock_trust_by_admin_pub
+                        .insert(hex::encode(s3.admin_pub), true);
                 })
                 .unwrap();
         }

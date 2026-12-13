@@ -8,7 +8,9 @@ use human_money_core::humoco_proto::decode_hex_fixed;
 use crate::{
     models::{FrontendError, FrontendLockProtectionOverviewDto, FrontendLockServerItemDto},
     services::common::{normalize_sync_url, upsert_verified_lock_probe},
-    settings::{is_lock_admin_trusted, InternalLifecycleState, SecurityPolicy},
+    settings::{
+        lock_admin_trust_override, InternalLifecycleState, LockAdminTrustOverride, SecurityPolicy,
+    },
     sync_client::{self, FrontendLockServerProbeResult},
     AppState,
 };
@@ -110,7 +112,8 @@ fn collect_overview_servers(
         let trusted = if admin_pub.is_empty() {
             true
         } else {
-            is_lock_admin_trusted(policy, &admin_pub)
+            lock_admin_trust_override(policy, &admin_pub)
+                != LockAdminTrustOverride::ExplicitlyDistrusted
         };
         let status = match probe_opt {
             Some(p) => item_status_from_probe(p, revoked),
@@ -152,11 +155,8 @@ fn collect_overview_servers(
             continue;
         }
         let revoked = is_offender_hex(offenders, &lp, &ap);
-        let trusted = if ap.is_empty() {
-            true
-        } else {
-            is_lock_admin_trusted(policy, &ap)
-        };
+        let trusted = !ap.is_empty()
+            && lock_admin_trust_override(policy, &ap) == LockAdminTrustOverride::ExplicitlyTrusted;
         let status = item_status_from_probe(probe, revoked);
         if status == "ok" && trusted && !revoked {
             ready_trusted_count += 1;
@@ -352,11 +352,7 @@ pub(crate) fn set_lock_server_trust_impl(
         state.authorize_and_lock(crate::state::RequiredAccess::Full, password.as_deref())?;
     let policy = state
         .mutate_security_policy(&mut service, password.as_deref(), |policy| {
-            if trusted {
-                policy.lock_trust_by_admin_pub.remove(&admin_lower);
-            } else {
-                policy.lock_trust_by_admin_pub.insert(admin_lower, false);
-            }
+            policy.lock_trust_by_admin_pub.insert(admin_lower, trusted);
         })
         .map_err(FrontendError::from)?;
     let lifecycle = state

@@ -755,111 +755,146 @@ pub(crate) async fn assemble_bound_cosigner_committee_manifest(
     type BoundCosignerLookup = (
         Vec<ServerEntry>,
         HashMap<[u8; 32], (LockTicketAuth, bool, u32)>,
+        Option<humoco_market::DropDescriptor>,
     );
-    let (combined_servers, auth_by_lock): BoundCosignerLookup = state.with_session_required(
-        session,
-        "Wallet session changed while assembling co-signer committee",
-        |service| {
-            let policy = state
-                .get_or_load_security_policy(service, password)
-                .map_err(FrontendError::from)?;
-            let fresh_lc = state
-                .get_or_load_internal_lifecycle(service, password)
-                .map_err(FrontendError::from)?;
-            let offenders = state.get_or_load_server_offender_list(service, password)?;
+    let (combined_servers, auth_by_lock, own_sync_opt): BoundCosignerLookup = state
+        .with_session_required(
+            session,
+            "Wallet session changed while assembling co-signer committee",
+            |service| {
+                let policy = state
+                    .get_or_load_security_policy(service, password)
+                    .map_err(FrontendError::from)?;
+                let own_sync_opt = state
+                    .get_or_load_own_sync_descriptor(service, password)
+                    .ok()
+                    .flatten();
+                let fresh_lc = state
+                    .get_or_load_internal_lifecycle(service, password)
+                    .map_err(FrontendError::from)?;
+                let offenders = state.get_or_load_server_offender_list(service, password)?;
 
-            let mut auth_map: HashMap<[u8; 32], (LockTicketAuth, bool, u32)> = HashMap::new();
-            let mut entries: Vec<ServerEntry> = Vec::new();
-            let mut seen_locks: HashSet<[u8; 32]> = HashSet::new();
+                let mut auth_map: HashMap<[u8; 32], (LockTicketAuth, bool, u32)> = HashMap::new();
+                let mut entries: Vec<ServerEntry> = Vec::new();
+                let mut seen_locks: HashSet<[u8; 32]> = HashSet::new();
 
-            // 1. Prioritize healthy co-signer contact servers
-            for probe in fresh_lc.l2_probe_cache.values() {
-                if !probe.passed
-                    || !probe.delegation_valid
-                    || probe.max_retention_quarter < req_quarter
-                {
-                    continue;
-                }
-                let matches_contact = cosigner_sync_pairs.iter().any(|(dp, wu)| {
-                    matches_sync_endpoint(dp, wu, &probe.admin_pub, &probe.write_url)
-                });
-                if !matches_contact {
-                    continue;
-                }
-                let Ok(lp) =
-                    human_money_core::humoco_proto::decode_hex_fixed::<32>(&probe.lock_pub)
-                else {
-                    continue;
-                };
-                let Ok(ap) =
-                    human_money_core::humoco_proto::decode_hex_fixed::<32>(&probe.admin_pub)
-                else {
-                    continue;
-                };
-                if crate::l2_lifecycle::is_server_key_revoked(&offenders, &lp, Some(&ap))
-                    || !seen_locks.insert(lp)
-                {
-                    continue;
-                }
-                if let Some(srv) = probe.to_server_entry() {
-                    if let Ok(Some(auth)) =
-                        resolve_ticket_auth_for_server(service, &policy, probe, password)
+                // 1. Prioritize healthy non-distrusted co-signer contact servers
+                for probe in fresh_lc.l2_probe_cache.values() {
+                    if !probe.passed
+                        || !probe.delegation_valid
+                        || probe.max_retention_quarter < req_quarter
+                        || crate::settings::lock_admin_trust_override(&policy, &probe.admin_pub)
+                            == crate::settings::LockAdminTrustOverride::ExplicitlyDistrusted
                     {
-                        auth_map.insert(lp, (auth, probe.allow_pow_tickets, probe.ticket_pow_bits));
+                        continue;
                     }
-                    entries.push(srv);
-                }
-            }
-
-            // 2. Append creator/community candidates
-            for (srv, auth, allow_pow, pow_bits) in creator_candidates {
-                if seen_locks.insert(srv.lock_pub) {
-                    auth_map.insert(srv.lock_pub, (auth, allow_pow, pow_bits));
-                    entries.push(srv);
-                }
-            }
-
-            if let Some(ref chosen) = parsed_selection {
-                let mut by_lock: HashMap<[u8; 32], ServerEntry> =
-                    entries.into_iter().map(|s| (s.lock_pub, s)).collect();
-                let mut selected_entries = Vec::with_capacity(chosen.len());
-                let mut missing = Vec::new();
-                for pk in chosen {
-                    if let Some(srv) = by_lock.remove(pk) {
-                        selected_entries.push(srv);
-                    } else {
-                        missing.push(hex::encode(pk));
+                    let matches_contact = cosigner_sync_pairs.iter().any(|(dp, wu)| {
+                        matches_sync_endpoint(dp, wu, &probe.admin_pub, &probe.write_url)
+                    });
+                    if !matches_contact {
+                        continue;
+                    }
+                    let Ok(lp) =
+                        human_money_core::humoco_proto::decode_hex_fixed::<32>(&probe.lock_pub)
+                    else {
+                        continue;
+                    };
+                    let Ok(ap) =
+                        human_money_core::humoco_proto::decode_hex_fixed::<32>(&probe.admin_pub)
+                    else {
+                        continue;
+                    };
+                    if crate::l2_lifecycle::is_server_key_revoked(&offenders, &lp, Some(&ap))
+                        || !seen_locks.insert(lp)
+                    {
+                        continue;
+                    }
+                    if let Some(srv) = probe.to_server_entry() {
+                        if let Ok(Some(auth)) =
+                            resolve_ticket_auth_for_server(service, &policy, probe, password)
+                        {
+                            auth_map
+                                .insert(lp, (auth, probe.allow_pow_tickets, probe.ticket_pow_bits));
+                        }
+                        entries.push(srv);
                     }
                 }
-                if !missing.is_empty() {
-                    return Err(selected_lock_server_unavailable_err(&missing));
-                }
-                return Ok((selected_entries, auth_map));
-            }
 
-            let cands: Vec<SybilServerCandidate> = entries
-                .iter()
-                .map(|s| SybilServerCandidate {
-                    write_url: s.write_url.clone(),
-                    lock_pub: s.lock_pub,
-                    admin_pub: Some(s.admin_pub),
-                    asn: None,
-                })
-                .collect();
-            let folded = sybil_fold_committee(&cands);
-            let allowed: HashSet<[u8; 32]> = folded.into_iter().map(|c| c.lock_pub).collect();
-            let filtered: Vec<ServerEntry> = entries
-                .into_iter()
-                .filter(|s| allowed.contains(&s.lock_pub))
-                .take(5)
-                .collect();
-            Ok((filtered, auth_map))
-        },
-    )?;
+                // 2. Append creator/community candidates
+                for (srv, auth, allow_pow, pow_bits) in creator_candidates {
+                    if seen_locks.insert(srv.lock_pub) {
+                        auth_map.insert(srv.lock_pub, (auth, allow_pow, pow_bits));
+                        entries.push(srv);
+                    }
+                }
+
+                if let Some(ref chosen) = parsed_selection {
+                    let mut by_lock: HashMap<[u8; 32], ServerEntry> =
+                        entries.into_iter().map(|s| (s.lock_pub, s)).collect();
+                    let mut selected_entries = Vec::with_capacity(chosen.len());
+                    let mut missing = Vec::new();
+                    for pk in chosen {
+                        if let Some(srv) = by_lock.remove(pk) {
+                            selected_entries.push(srv);
+                        } else {
+                            missing.push(hex::encode(pk));
+                        }
+                    }
+                    if !missing.is_empty() {
+                        return Err(selected_lock_server_unavailable_err(&missing));
+                    }
+                    return Ok((selected_entries, auth_map, own_sync_opt));
+                }
+
+                let cands: Vec<SybilServerCandidate> = entries
+                    .iter()
+                    .map(|s| SybilServerCandidate {
+                        write_url: s.write_url.clone(),
+                        lock_pub: s.lock_pub,
+                        admin_pub: Some(s.admin_pub),
+                        asn: None,
+                    })
+                    .collect();
+                let folded = sybil_fold_committee(&cands);
+                let allowed: HashSet<[u8; 32]> = folded.into_iter().map(|c| c.lock_pub).collect();
+                let filtered: Vec<ServerEntry> = entries
+                    .into_iter()
+                    .filter(|s| allowed.contains(&s.lock_pub))
+                    .take(5)
+                    .collect();
+                Ok((filtered, auth_map, own_sync_opt))
+            },
+        )?;
 
     let Some((servers, final_threshold)) = select_active_committee(combined_servers) else {
         return Ok(None);
     };
+    if parsed_selection.is_none() {
+        if let Some(ref own) = own_sync_opt {
+            let own_only_count = servers
+                .iter()
+                .filter(|s| {
+                    let admin_hex = hex::encode(s.admin_pub);
+                    let on_own = matches_sync_endpoint(
+                        &own.drop_pub,
+                        &own.write_url,
+                        &admin_hex,
+                        &s.write_url,
+                    );
+                    let on_cosigner = cosigner_sync_pairs
+                        .iter()
+                        .any(|(dp, wu)| matches_sync_endpoint(dp, wu, &admin_hex, &s.write_url));
+                    on_own && !on_cosigner
+                })
+                .count();
+            if own_only_count >= usize::from(final_threshold) {
+                return Err(FrontendError::with_code(
+                    "error.voucher.ownSyncOnlyCosignerCommittee",
+                    "Cannot create an online vouched voucher using only your own sync server. Add an independent community or co-signer sync server, or create an offline (N=0) voucher instead.".to_string(),
+                ));
+            }
+        }
+    }
 
     let now_secs = sync_client::current_unix_timestamp();
     let manifest = AnchorManifest {

@@ -653,14 +653,34 @@ fn handle_voucher_for_signing(
     }
     let check = match ctx.state.with_session(ctx.session, |service| {
         match service.open_voucher_signing_request(&ctx.envelope.container_bytes, ctx.password) {
-            Ok(bundle) => Ok(SignRequestCheck::Valid(
-                bundle
+            Ok(bundle) => {
+                let mut valid = bundle
                     .voucher
                     .creator_profile
                     .id
                     .as_deref()
-                    .is_some_and(|cid| are_dids_equal(cid, ctx.sender_did)),
-            )),
+                    .is_some_and(|cid| are_dids_equal(cid, ctx.sender_did));
+                if valid {
+                    let all_standards = load_all_standard_tomls(ctx.app, ctx.extra_standards);
+                    if let Some(std_toml) =
+                        all_standards.get(&bundle.voucher.voucher_standard.uuid)
+                    {
+                        if let Ok((std_def, _)) =
+                            human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(std_toml)
+                        {
+                            if let Err(err) = human_money_core::services::voucher_validation::validate_voucher_draft_against_standard(&bundle.voucher, &std_def) {
+                                log::warn!(
+                                    "Rejected invalid voucher draft signing request from {}: {}",
+                                    ctx.sender_did,
+                                    err
+                                );
+                                valid = false;
+                            }
+                        }
+                    }
+                }
+                Ok(SignRequestCheck::Valid(valid))
+            }
             Err(human_money_core::Error::UnsupportedFutureFormat {
                 component, found, ..
             }) if is_wire_payload_future_component(&component) => {
@@ -2347,5 +2367,104 @@ mod tests {
         )
         .await;
         assert_eq!(bad_outcome, PostDispatchOutcome::Handled);
+    }
+
+    #[tokio::test]
+    async fn f03_handle_voucher_for_signing_rejects_invalid_draft_against_standard() {
+        let base_dir_guard = TempDirGuard(temp_test_dir("handlers_f03_invalid_draft"));
+        let password = "TestPassword123!";
+        let mut service = setup_test_app(&base_dir_guard.0, "Alice", ALICE_PHRASE, password);
+        service.unlock_session(password, 600).unwrap();
+
+        let creator_id = service
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let mut v_data = human_money_core::test_utils::create_minuto_voucher_data(
+            human_money_core::models::profile::PublicProfile {
+                id: Some(creator_id.clone()),
+                ..Default::default()
+            },
+        );
+        v_data.validity_duration = Some("P3Y".to_string());
+        let mut voucher = service
+            .create_new_voucher(
+                human_money_core::BUILTIN_MINUTO_V1_TOML,
+                v_data,
+                Some(password),
+            )
+            .unwrap();
+        // Tamper draft amount to 0 so standard validation rejects it
+        voucher.nominal_value.amount = "0".to_string();
+
+        let state = create_test_state(service);
+        let (session, my_identity, bytes) = {
+            let s = state.service.lock().unwrap();
+            let session = state.session_token_for_service(&s).unwrap();
+            let id = s.with_wallet_and_identity(|_, id| id.clone()).unwrap();
+            let bundle = human_money_core::models::signature::SigningRequestBundle {
+                voucher,
+                anchor_manifest: None,
+                anchor_delegations_json: None,
+            };
+            let payload_bytes = serde_json::to_vec(&bundle).unwrap();
+            let container = human_money_core::models::secure_container::SecureContainer::seal(
+                &id,
+                &human_money_core::models::secure_container::ContainerConfig::TargetDid(
+                    creator_id.clone(),
+                    human_money_core::models::secure_container::PrivacyMode::TrialDecryption,
+                ),
+                &payload_bytes,
+                PayloadType::VoucherForSigning,
+            )
+            .unwrap();
+            (session, id, serde_json::to_vec(&container).unwrap())
+        };
+
+        let mut envelope = humoco_market::PostEnvelope::new(
+            "msg-f03-invalid-draft",
+            &creator_id,
+            1_750_000_060,
+            Vec::new(),
+            Vec::new(),
+        );
+        envelope.container_bytes = bytes;
+        let tag16 = [11u8; 16];
+        let ctx = PostEnvelopeContext {
+            state: &state,
+            session: &session,
+            app: None,
+            extra_standards: None,
+            password: Some(password),
+            my_identity: &my_identity,
+            my_ed_sk: &my_identity.signing_key,
+            own_reply_syncs: &[],
+            sender_did: &creator_id,
+            envelope: &envelope,
+            tag16: &tag16,
+            decrypted_bytes: &[],
+            now_secs: 1_750_000_060,
+        };
+
+        let mut post_state = StoredPostState::default();
+        let mut baseline_post_state = StoredPostState::default();
+        let mut stats = PostDispatchStats::default();
+        let outcome = dispatch_post_payload(
+            &ctx,
+            &PayloadType::VoucherForSigning,
+            &mut post_state,
+            &mut baseline_post_state,
+            &mut stats,
+        )
+        .await;
+        assert_eq!(outcome, PostDispatchOutcome::Handled);
+        assert!(
+            post_state.pending_sign_requests.is_empty(),
+            "F03: invalid voucher draft must NOT enter pending_sign_requests"
+        );
+        assert!(
+            stats.errors.iter().any(|e| e.contains("Dropped invalid")),
+            "expected invalid-draft drop log, got {:?}",
+            stats.errors
+        );
     }
 }

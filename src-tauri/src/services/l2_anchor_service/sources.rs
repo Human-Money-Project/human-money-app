@@ -10,7 +10,9 @@ use crate::{
     gateway_resolver::{sybil_fold_committee, SybilServerCandidate},
     models::FrontendError,
     services::common::{get_wallet_master_seed, normalize_sync_url},
-    settings::{is_lock_admin_trusted, InternalLifecycleState, SecurityPolicy},
+    settings::{
+        lock_admin_trust_override, InternalLifecycleState, LockAdminTrustOverride, SecurityPolicy,
+    },
     sync_client::{FrontendLockServerProbeResult, LockTicketAuth},
     AppState,
 };
@@ -390,10 +392,11 @@ pub(super) fn select_expected_candidates_from_lifecycle(
         FrontendLockServerProbeResult,
     )> = Vec::new();
     for probe in lifecycle.l2_probe_cache.values() {
+        let trust_override = lock_admin_trust_override(policy, &probe.admin_pub);
         if !probe.passed
             || !probe.delegation_valid
             || probe.max_retention_quarter < req_quarter
-            || !is_lock_admin_trusted(policy, &probe.admin_pub)
+            || trust_override == LockAdminTrustOverride::ExplicitlyDistrusted
         {
             continue;
         }
@@ -409,7 +412,7 @@ pub(super) fn select_expected_candidates_from_lifecycle(
         if !has_usable_ticket_auth(state, service, policy, probe, password)? {
             continue;
         }
-        let prio = source_prio_by_url
+        let Some(prio) = source_prio_by_url
             .get(&normalize_sync_url(&probe.write_url))
             .copied()
             .or_else(|| {
@@ -417,7 +420,10 @@ pub(super) fn select_expected_candidates_from_lifecycle(
                     .get(&probe.admin_pub.trim().to_ascii_lowercase())
                     .copied()
             })
-            .unwrap_or(3);
+            .or_else(|| (trust_override == LockAdminTrustOverride::ExplicitlyTrusted).then_some(2))
+        else {
+            continue;
+        };
         let Some(srv) = probe.to_server_entry() else {
             continue;
         };
@@ -568,7 +574,8 @@ pub(super) fn find_reusable_online_series_anchor(
                 let all_servers_healthy = manifest.servers.iter().all(|s| {
                     let admin_hex = hex::encode(s.admin_pub);
                     let lock_hex = hex::encode(s.lock_pub);
-                    if !is_lock_admin_trusted(policy, &admin_hex)
+                    if lock_admin_trust_override(policy, &admin_hex)
+                        == LockAdminTrustOverride::ExplicitlyDistrusted
                         || crate::l2_lifecycle::is_server_key_revoked(
                             offenders,
                             &s.lock_pub,
@@ -657,7 +664,8 @@ pub(super) fn find_reusable_offline_anchor(
                     .servers
                     .iter()
                     .filter(|s| {
-                        is_lock_admin_trusted(policy, &hex::encode(s.admin_pub))
+                        lock_admin_trust_override(policy, &hex::encode(s.admin_pub))
+                            != LockAdminTrustOverride::ExplicitlyDistrusted
                             && !crate::l2_lifecycle::is_server_key_revoked(
                                 offenders,
                                 &s.lock_pub,

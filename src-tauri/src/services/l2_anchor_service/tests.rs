@@ -937,7 +937,25 @@ fn test_h9_lock_protection_overview_excludes_revoked_offender_server() {
     assert_eq!(overview_unsigned.ready_trusted_count, 0);
     assert_eq!(overview_unsigned.servers[0].status, "unverified");
 
-    // Positive baseline before revocation
+    // Negative baseline before explicit trust: Neutral cache-only server MUST NOT be counted as trusted (F04)
+    let overview_untrusted = build_lock_protection_overview_from_service(
+        &state,
+        &mut s,
+        &policy,
+        &lc,
+        None,
+        None,
+        Some(pw),
+    )
+    .unwrap();
+    assert_eq!(overview_untrusted.ready_trusted_count, 0);
+    assert!(!overview_untrusted.servers[0].trusted);
+
+    // Positive baseline before revocation: explicit trust override marks the cache server trusted
+    let mut policy = policy;
+    policy
+        .lock_trust_by_admin_pub
+        .insert(hex::encode(admin_sk.verifying_key().as_bytes()), true);
     let overview_before = build_lock_protection_overview_from_service(
         &state,
         &mut s,
@@ -951,6 +969,7 @@ fn test_h9_lock_protection_overview_excludes_revoked_offender_server() {
     assert_eq!(overview_before.ready_trusted_count, 1);
     assert_eq!(overview_before.status, "ready");
     assert_eq!(overview_before.servers[0].status, "ok");
+    assert!(overview_before.servers[0].trusted);
 
     // Revoke admin_pub via real EquivocationProof on sibling lock server (refreshing offender cache)
     let make_rcpt = |child: [u8; 32], eh: [u8; 32]| {
@@ -3008,4 +3027,195 @@ fn f06_has_complete_unbound_series_tickets_requires_complete_unbound_set() {
     assert!(svc
         .with_wallet(|w| super::has_complete_unbound_series_tickets(w, &aid_hex))
         .unwrap());
+}
+
+#[test]
+fn f02_select_expected_candidates_rejects_stranger_cache_probe_and_distrusted_server() {
+    let dir = TempDirGuard::new("f02_no_prio3");
+    let pw = "pw";
+    let mut svc =
+        crate::test_support::setup_test_app(&dir, "Alice", crate::test_support::ALICE_PHRASE, pw);
+    svc.unlock_session(pw, 600).unwrap();
+
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let admin_stranger_sk = SigningKey::from_bytes(&[0x41; 32]);
+    let lock_stranger_sk = SigningKey::from_bytes(&[0x42; 32]);
+    let admin_distrusted_sk = SigningKey::from_bytes(&[0x43; 32]);
+    let lock_distrusted_sk = SigningKey::from_bytes(&[0x44; 32]);
+    let admin_ok_sk = SigningKey::from_bytes(&[0x45; 32]);
+    let lock_ok_sk = SigningKey::from_bytes(&[0x46; 32]);
+
+    let stranger_probe = build_signed_probe_dto(
+        &admin_stranger_sk,
+        &lock_stranger_sk,
+        "https://stranger.example/sync.php",
+        "https://stranger.example/d",
+        1_760_000_010,
+    );
+    let distrusted_probe = build_signed_probe_dto(
+        &admin_distrusted_sk,
+        &lock_distrusted_sk,
+        "https://distrusted.example/sync.php",
+        "https://distrusted.example/d",
+        1_760_000_010,
+    );
+    let ok_probe = build_signed_probe_dto(
+        &admin_ok_sk,
+        &lock_ok_sk,
+        "https://trusted-pub.example/sync.php",
+        "https://trusted-pub.example/d",
+        1_760_000_010,
+    );
+
+    let mut policy = SecurityPolicy::default();
+    for (url, read_url, adm_sk) in [
+        (
+            "https://distrusted.example/sync.php",
+            "https://distrusted.example/d",
+            &admin_distrusted_sk,
+        ),
+        (
+            "https://trusted-pub.example/sync.php",
+            "https://trusted-pub.example/d",
+            &admin_ok_sk,
+        ),
+    ] {
+        let desc = humoco_market::DropDescriptor {
+            write_url: url.to_string(),
+            read_url: read_url.to_string(),
+            slot_id: Some(hex::encode(adm_sk.verifying_key().as_bytes())),
+            drop_pub: hex::encode(adm_sk.verifying_key().as_bytes()),
+        };
+        policy.market_selected_syncs.push(desc.into());
+    }
+    policy.lock_trust_by_admin_pub.insert(
+        hex::encode(admin_distrusted_sk.verifying_key().as_bytes()),
+        false,
+    );
+
+    let lc = InternalLifecycleState {
+        l2_probe_cache: BTreeMap::from([
+            (stranger_probe.lock_pub.clone(), stranger_probe),
+            (distrusted_probe.lock_pub.clone(), distrusted_probe),
+            (ok_probe.lock_pub.clone(), ok_probe),
+        ]),
+        ..Default::default()
+    };
+
+    let state = AppState::new(svc);
+    let mut s = state.lock_service().unwrap();
+    let sources = collect_known_sync_sources(&state, &mut s, &policy, Some(pw));
+    let selected = select_expected_candidates_from_lifecycle(
+        &state,
+        &mut s,
+        &policy,
+        &lc,
+        &humoco_wot::ServerOffenderList::new(),
+        &sources,
+        retain_q,
+        Some(pw),
+    )
+    .unwrap();
+    let lock_pubs: Vec<[u8; 32]> = selected.iter().map(|(srv, _)| srv.lock_pub).collect();
+    assert_eq!(lock_pubs, vec![lock_ok_sk.verifying_key().to_bytes()]);
+}
+
+#[tokio::test]
+async fn f02_cosigner_committee_rejects_own_sync_only_with_actionable_error() {
+    let dir = TempDirGuard::new("f02_own_sync_only");
+    let pw = "pw";
+    let mut svc =
+        crate::test_support::setup_test_app(&dir, "Alice", crate::test_support::ALICE_PHRASE, pw);
+    svc.unlock_session(pw, 600).unwrap();
+
+    let own_admin_sk = SigningKey::from_bytes(&[0x55; 32]);
+    let own_lock_sk = SigningKey::from_bytes(&[0x56; 32]);
+    let own_w = "https://own-sync.example/sync.php";
+    let own_r = "https://own-sync.example/d";
+    let own_probe =
+        build_signed_probe_dto(&own_admin_sk, &own_lock_sk, own_w, own_r, 1_760_000_010);
+
+    let bob_did = human_money_core::crypto::create_user_id(
+        &SigningKey::from_bytes(&[0x57; 32]).verifying_key(),
+    )
+    .unwrap();
+    let state = AppState::new(svc);
+    let session = {
+        let mut s = state.lock_service().unwrap();
+        let own_admin = crate::state::StoredSyncAdmin {
+            descriptor: humoco_market::DropDescriptor {
+                write_url: own_w.to_string(),
+                read_url: own_r.to_string(),
+                slot_id: None,
+                drop_pub: hex::encode(own_admin_sk.verifying_key().as_bytes()),
+            },
+            sync_index: 0,
+            data_dir: String::new(),
+            max_members: 0,
+            max_total_storage_mb: 0,
+            max_user_storage_mb: 0,
+            policies: Default::default(),
+            allow: Vec::new(),
+            last_members_hash: Default::default(),
+            revocation: None,
+        };
+        crate::state::save_store(
+            &mut s,
+            crate::state::STORE_SYNC_ADMIN,
+            &Some(own_admin.clone()),
+            Some(pw),
+        )
+        .unwrap();
+        state.write_cache_slot_for_service(
+            &mut s,
+            |c| &mut c.own_sync_descriptor,
+            Some(crate::state::active_own_sync_descriptor(Some(&own_admin))),
+        );
+        let mut lc = state
+            .get_or_load_internal_lifecycle(&mut s, Some(pw))
+            .unwrap();
+        lc.l2_probe_cache
+            .insert(own_probe.lock_pub.clone(), own_probe);
+        state.save_internal_lifecycle(&mut s, lc, Some(pw)).unwrap();
+
+        let book = crate::models::FrontendAddressBook {
+            contacts: std::collections::HashMap::from([(
+                bob_did.clone(),
+                crate::models::FrontendContact {
+                    did: bob_did.clone(),
+                    profile: Default::default(),
+                    tags: Vec::new(),
+                    added_at: String::new(),
+                    notes: None,
+                    trust_level: Some(2),
+                    desired_hops: None,
+                    has_peer_list: false,
+                    peer_list_updated_at: None,
+                    syncs: Vec::new(),
+                },
+            )]),
+            ..Default::default()
+        };
+        crate::state::save_store(&mut s, crate::state::STORE_ADDRESS_BOOK, &book, Some(pw))
+            .unwrap();
+        state.session_token_for_service(&s).unwrap()
+    };
+
+    let horizon_ms = sync_client::current_unix_timestamp()
+        .saturating_add(2 * 365 * 86_400)
+        .saturating_mul(1000);
+    let err = assemble_bound_cosigner_committee_manifest(
+        &state,
+        &session,
+        horizon_ms,
+        &[bob_did],
+        None,
+        false,
+        Some(pw),
+    )
+    .await
+    .err()
+    .expect("F02: own_sync-only co-signer committee must fail with actionable guidance error");
+    assert_eq!(err.code, "error.voucher.ownSyncOnlyCosignerCommittee");
+    assert!(err.message.contains("offline"));
 }

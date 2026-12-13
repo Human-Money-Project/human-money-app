@@ -189,18 +189,29 @@ impl Default for SecurityPolicy {
     }
 }
 
-/// Returns whether a sync server identified by `admin_pub_hex` is trusted for Sync-Locks
-/// (trusted by default unless explicitly opted out via `false`).
-pub fn is_lock_admin_trusted(policy: &SecurityPolicy, admin_pub_hex: &str) -> bool {
+/// Explicit user trust override for a sync server identified by its `admin_pub` hex key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockAdminTrustOverride {
+    ExplicitlyTrusted,
+    ExplicitlyDistrusted,
+    Neutral,
+}
+
+/// Returns the user's explicit trust override for `admin_pub_hex` (`Some(true)` -> `ExplicitlyTrusted`,
+/// `Some(false)` -> `ExplicitlyDistrusted`, absent -> `Neutral`). Empty keys map to `ExplicitlyDistrusted`.
+pub fn lock_admin_trust_override(
+    policy: &SecurityPolicy,
+    admin_pub_hex: &str,
+) -> LockAdminTrustOverride {
     let key = admin_pub_hex.trim().to_ascii_lowercase();
     if key.is_empty() {
-        return false;
+        return LockAdminTrustOverride::ExplicitlyDistrusted;
     }
-    policy
-        .lock_trust_by_admin_pub
-        .get(&key)
-        .copied()
-        .unwrap_or(true)
+    match policy.lock_trust_by_admin_pub.get(&key).copied() {
+        Some(true) => LockAdminTrustOverride::ExplicitlyTrusted,
+        Some(false) => LockAdminTrustOverride::ExplicitlyDistrusted,
+        None => LockAdminTrustOverride::Neutral,
+    }
 }
 
 /// Warning surfaced in the UI when backup sync detects a stale local copy, fork,
@@ -696,11 +707,26 @@ mod tests {
         assert!(policy.auto_backup_enabled);
         assert!(policy.sync_backup_enabled);
 
-        assert!(!is_lock_admin_trusted(&policy, ""));
-        assert!(!is_lock_admin_trusted(&policy, "   "));
-        assert!(!is_lock_admin_trusted(&policy, "  AABB "));
-        assert!(is_lock_admin_trusted(&policy, "CCDD"));
-        assert!(is_lock_admin_trusted(&policy, "eeff"));
+        assert_eq!(
+            lock_admin_trust_override(&policy, ""),
+            LockAdminTrustOverride::ExplicitlyDistrusted
+        );
+        assert_eq!(
+            lock_admin_trust_override(&policy, "   "),
+            LockAdminTrustOverride::ExplicitlyDistrusted
+        );
+        assert_eq!(
+            lock_admin_trust_override(&policy, "  AABB "),
+            LockAdminTrustOverride::ExplicitlyDistrusted
+        );
+        assert_eq!(
+            lock_admin_trust_override(&policy, "CCDD"),
+            LockAdminTrustOverride::ExplicitlyTrusted
+        );
+        assert_eq!(
+            lock_admin_trust_override(&policy, "eeff"),
+            LockAdminTrustOverride::Neutral
+        );
 
         let alert = WalletSyncAlert {
             kind: "fork_detected".to_string(),

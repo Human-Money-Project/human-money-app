@@ -11,7 +11,9 @@ use human_money_core::services::bundle_processor;
 
 use crate::{
     models::FrontendError,
-    settings::{InternalLifecycleState, SecurityPolicy},
+    settings::{
+        lock_admin_trust_override, InternalLifecycleState, LockAdminTrustOverride, SecurityPolicy,
+    },
     sync_client, AppState,
 };
 
@@ -144,6 +146,169 @@ pub(crate) fn resolve_trusted_guarantor_ids(
 /// - Excludes sync URLs contributed solely by a foreign `voucher.creator_profile.id` so stranger
 ///   merchants do not trust creator-nominated servers via contact cards alone.
 #[allow(clippy::too_many_arguments)]
+pub(crate) struct PositiveLockTrustSources {
+    pub own_pinned_urls: HashSet<String>,
+    pub own_pinned_admins: HashSet<[u8; 32]>,
+    pub contact_trusted_urls: HashSet<String>,
+    pub contact_trusted_admins: HashSet<[u8; 32]>,
+}
+
+/// Unified positive lock-trust collector shared by L2 checkout (`resolve_trusted_lock_keys`)
+/// and co-signer preflight verification (`evaluate_guarantor_anchor_check_with_service`).
+///
+/// Collects:
+/// - `own_pinned`: own sync, `market_selected_syncs`, enabled non-revoked `public_syncs` (excluding `ExplicitlyDistrusted`)
+/// - `contact_trusted`: contacts with `trust_level >= 1` or WoT-trusted (`KnownOffender` excluded,
+///   with LÜCKE-03 exclusion of `creator_id` when not self), falling back to disk `STORE_ADDRESS_BOOK`
+///   when `profile_caches.contacts` is unloaded.
+pub(crate) fn collect_positive_lock_trust_sources(
+    state: &AppState,
+    service: &mut human_money_core::app_service::AppService,
+    security_policy: &SecurityPolicy,
+    creator_id: Option<&str>,
+    password: Option<&str>,
+) -> Result<PositiveLockTrustSources, FrontendError> {
+    let mut own_pinned_urls: HashSet<String> = HashSet::new();
+    let mut own_pinned_admins: HashSet<[u8; 32]> = HashSet::new();
+
+    if let Ok(Some(desc)) = state.get_or_load_own_sync_descriptor(service, password) {
+        if lock_admin_trust_override(security_policy, &desc.drop_pub)
+            != LockAdminTrustOverride::ExplicitlyDistrusted
+        {
+            let norm = crate::services::common::normalize_sync_url(&desc.write_url);
+            if !norm.is_empty() {
+                own_pinned_urls.insert(norm);
+            }
+            if let Ok(admin_pub) = decode_hex_fixed::<32>(desc.drop_pub.trim()) {
+                own_pinned_admins.insert(admin_pub);
+            }
+        }
+    }
+    for d in &security_policy.market_selected_syncs {
+        if lock_admin_trust_override(security_policy, &d.drop_pub)
+            != LockAdminTrustOverride::ExplicitlyDistrusted
+        {
+            let norm = crate::services::common::normalize_sync_url(&d.write_url);
+            if !norm.is_empty() {
+                own_pinned_urls.insert(norm);
+            }
+            if let Ok(admin_pub) = decode_hex_fixed::<32>(d.drop_pub.trim()) {
+                own_pinned_admins.insert(admin_pub);
+            }
+        }
+    }
+    for s in &security_policy.public_syncs {
+        if s.enabled
+            && s.status != "revoked"
+            && lock_admin_trust_override(security_policy, &s.drop_pub)
+                != LockAdminTrustOverride::ExplicitlyDistrusted
+        {
+            let norm = crate::services::common::normalize_sync_url(&s.write_url);
+            if !norm.is_empty() {
+                own_pinned_urls.insert(norm);
+            }
+            if let Ok(admin_pub) = decode_hex_fixed::<32>(s.drop_pub.trim()) {
+                own_pinned_admins.insert(admin_pub);
+            }
+        }
+    }
+
+    let cached_book_none = state
+        .profile_caches
+        .lock()
+        .ok()
+        .is_none_or(|g| g.as_ref().and_then(|c| c.contacts.as_ref()).is_none());
+    let disk_book_opt = if cached_book_none {
+        crate::state::load_store_opt::<crate::models::FrontendAddressBook>(
+            service,
+            crate::state::STORE_ADDRESS_BOOK,
+            password,
+        )
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+
+    let canonical_creator = creator_id.and_then(|c| canonicalize_did(c).ok());
+    let (contact_candidates, contact_admin_candidates): (Vec<String>, Vec<[u8; 32]>) = service
+        .with_wallet(|w| {
+            // Lock order strictly `service -> profile_caches`
+            let caches_guard = state.profile_caches.lock().ok();
+            let caches_ref = caches_guard.as_ref().and_then(|g| g.as_ref());
+            let book_opt = caches_ref
+                .and_then(|c| c.contacts.as_ref())
+                .or(disk_book_opt.as_ref());
+            let wot_ref = caches_ref.and_then(|c| c.wot.as_ref());
+
+            let self_did = wot_ref
+                .map(|r| r.self_did.clone())
+                .or_else(|| canonicalize_did(w.get_user_id()).ok());
+
+            let is_known_offender =
+                |did: &str| matches!(w.check_reputation(did), TrustStatus::KnownOffender(_));
+
+            let mut urls = Vec::new();
+            let mut admins = Vec::new();
+            if let Some(book) = book_opt {
+                for contact in book.contacts.values() {
+                    if is_known_offender(&contact.did) {
+                        continue;
+                    }
+                    let can_contact = canonicalize_did(&contact.did).ok();
+                    // LÜCKE-03: Never accept creator's own card syncs for stranger merchants.
+                    if let (Some(can_c), Some(can_cr)) = (&can_contact, &canonical_creator) {
+                        if can_c == can_cr && self_did.as_ref() != Some(can_cr) {
+                            continue;
+                        }
+                    }
+
+                    let mut contact_trusted =
+                        contact.trust_level.map(|lvl| lvl >= 1).unwrap_or(false);
+                    if !contact_trusted {
+                        if let (Some(reg), Some(can_c)) = (wot_ref, can_contact.as_ref()) {
+                            contact_trusted = is_did_wot_trusted(can_c, reg, &is_known_offender);
+                        }
+                    }
+
+                    if contact_trusted {
+                        for sync in &contact.syncs {
+                            if sync.status != "revoked" {
+                                let norm =
+                                    crate::services::common::normalize_sync_url(&sync.write_url);
+                                if !norm.is_empty() {
+                                    urls.push(norm);
+                                }
+                                if let Ok(admin_pub) = decode_hex_fixed::<32>(sync.drop_pub.trim())
+                                {
+                                    admins.push(admin_pub);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            (urls, admins)
+        })
+        .map_err(FrontendError::from)?;
+
+    let mut contact_trusted_urls: HashSet<String> = HashSet::new();
+    let mut contact_trusted_admins: HashSet<[u8; 32]> = HashSet::new();
+    for u in contact_candidates {
+        contact_trusted_urls.insert(u);
+    }
+    for a in contact_admin_candidates {
+        contact_trusted_admins.insert(a);
+    }
+
+    Ok(PositiveLockTrustSources {
+        own_pinned_urls,
+        own_pinned_admins,
+        contact_trusted_urls,
+        contact_trusted_admins,
+    })
+}
+
 pub(crate) async fn resolve_trusted_lock_keys(
     state: &AppState,
     session: &crate::session::SessionToken,
@@ -159,7 +324,8 @@ pub(crate) async fn resolve_trusted_lock_keys(
     for probe in lifecycle.l2_probe_cache.values() {
         if !probe.passed
             || !probe.delegation_valid
-            || !crate::settings::is_lock_admin_trusted(security_policy, &probe.admin_pub)
+            || lock_admin_trust_override(security_policy, &probe.admin_pub)
+                == LockAdminTrustOverride::ExplicitlyDistrusted
         {
             continue;
         }
@@ -188,142 +354,32 @@ pub(crate) async fn resolve_trusted_lock_keys(
         }
     }
 
-    let mut own_pinned_urls: HashSet<String> = HashSet::new();
-    let mut own_pinned_admins: HashSet<[u8; 32]> = HashSet::new();
-    let mut contact_trusted_urls: HashSet<String> = HashSet::new();
-    let mut contact_trusted_admins: HashSet<[u8; 32]> = HashSet::new();
+    let (positive_sources, offenders) = state.with_session_required(
+        session,
+        "Wallet session changed while resolving trust sources for checkout",
+        |svc| {
+            let sources = collect_positive_lock_trust_sources(
+                state,
+                svc,
+                security_policy,
+                creator_id,
+                password,
+            )?;
+            let offenders = state.get_or_load_server_offender_list(svc, password)?;
+            Ok((sources, offenders))
+        },
+    )?;
+
     let mut base_trusted_keys: HashSet<LockPubKey> = HashSet::new();
     let mut independently_pinned_creator_keys: HashSet<LockPubKey> = HashSet::new();
-
-    if let Ok(Some(Some(desc))) = state.with_session(session, |svc| {
-        state.get_or_load_own_sync_descriptor(svc, password)
-    }) {
-        if crate::settings::is_lock_admin_trusted(security_policy, &desc.drop_pub) {
-            let norm = crate::services::common::normalize_sync_url(&desc.write_url);
-            if !norm.is_empty() {
-                own_pinned_urls.insert(norm);
-            }
-            if let Ok(admin_pub) = decode_hex_fixed::<32>(desc.drop_pub.trim()) {
-                own_pinned_admins.insert(admin_pub);
-            }
-        }
-    }
-    for d in &security_policy.market_selected_syncs {
-        if crate::settings::is_lock_admin_trusted(security_policy, &d.drop_pub) {
-            let norm = crate::services::common::normalize_sync_url(&d.write_url);
-            if !norm.is_empty() {
-                own_pinned_urls.insert(norm);
-            }
-            if let Ok(admin_pub) = decode_hex_fixed::<32>(d.drop_pub.trim()) {
-                own_pinned_admins.insert(admin_pub);
-            }
-        }
-    }
-    for s in &security_policy.public_syncs {
-        if s.enabled
-            && s.status != "revoked"
-            && crate::settings::is_lock_admin_trusted(security_policy, &s.drop_pub)
-        {
-            let norm = crate::services::common::normalize_sync_url(&s.write_url);
-            if !norm.is_empty() {
-                own_pinned_urls.insert(norm);
-            }
-            if let Ok(admin_pub) = decode_hex_fixed::<32>(s.drop_pub.trim()) {
-                own_pinned_admins.insert(admin_pub);
-            }
-        }
-    }
-
-    let canonical_creator = creator_id.and_then(|c| canonicalize_did(c).ok());
-    let (contact_candidates, contact_admin_candidates): (Vec<String>, Vec<[u8; 32]>) = state
-        .with_session_required(
-            session,
-            "Wallet session changed while resolving contact trust for checkout",
-            |s| {
-                s.with_wallet(|w| {
-                    // Lock order strictly `service -> profile_caches`
-                    let caches_guard = state.profile_caches.lock().ok();
-                    let caches_ref = caches_guard.as_ref().and_then(|g| g.as_ref());
-                    let book_opt = caches_ref.and_then(|c| c.contacts.as_ref());
-                    let wot_ref = caches_ref.and_then(|c| c.wot.as_ref());
-
-                    let self_did = wot_ref
-                        .map(|r| r.self_did.clone())
-                        .or_else(|| canonicalize_did(w.get_user_id()).ok());
-
-                    let is_known_offender = |did: &str| {
-                        matches!(w.check_reputation(did), TrustStatus::KnownOffender(_))
-                    };
-
-                    let mut urls = Vec::new();
-                    let mut admins = Vec::new();
-                    if let Some(book) = book_opt {
-                        for contact in book.contacts.values() {
-                            if is_known_offender(&contact.did) {
-                                continue;
-                            }
-                            let can_contact = canonicalize_did(&contact.did).ok();
-                            // LÜCKE-03: Never accept creator's own card syncs for stranger merchants.
-                            if let (Some(can_c), Some(can_cr)) = (&can_contact, &canonical_creator)
-                            {
-                                if can_c == can_cr && self_did.as_ref() != Some(can_cr) {
-                                    continue;
-                                }
-                            }
-
-                            let mut contact_trusted =
-                                contact.trust_level.map(|lvl| lvl >= 1).unwrap_or(false);
-                            if !contact_trusted {
-                                if let (Some(reg), Some(can_c)) = (wot_ref, can_contact.as_ref()) {
-                                    contact_trusted =
-                                        is_did_wot_trusted(can_c, reg, &is_known_offender);
-                                }
-                            }
-
-                            if contact_trusted {
-                                for sync in &contact.syncs {
-                                    if sync.status != "revoked" {
-                                        let norm = crate::services::common::normalize_sync_url(
-                                            &sync.write_url,
-                                        );
-                                        if !norm.is_empty() {
-                                            urls.push(norm);
-                                        }
-                                        if let Ok(admin_pub) =
-                                            decode_hex_fixed::<32>(sync.drop_pub.trim())
-                                        {
-                                            admins.push(admin_pub);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    (urls, admins)
-                })
-                .map_err(FrontendError::from)
-            },
-        )?;
-
-    for u in contact_candidates {
-        contact_trusted_urls.insert(u);
-    }
-    for a in contact_admin_candidates {
-        contact_trusted_admins.insert(a);
-    }
-
-    let offenders = state.with_session_required(
-        session,
-        "Wallet session changed while loading server offenders for checkout",
-        |svc| state.get_or_load_server_offender_list(svc, password),
-    )?;
 
     let mut urls_to_live_probe: HashMap<(String, LockPubKey, [u8; 32]), (String, bool)> =
         HashMap::new();
     if let Some(m) = manifest {
         for s in &m.servers {
             let expected_admin_hex = hex::encode(s.admin_pub);
-            if !crate::settings::is_lock_admin_trusted(security_policy, &expected_admin_hex)
+            let override_state = lock_admin_trust_override(security_policy, &expected_admin_hex);
+            if override_state == LockAdminTrustOverride::ExplicitlyDistrusted
                 || crate::l2_lifecycle::is_server_key_revoked(
                     &offenders,
                     &s.lock_pub,
@@ -336,13 +392,23 @@ pub(crate) async fn resolve_trusted_lock_keys(
                 crate::services::common::resolve_server_locator(s, &lifecycle.l2_probe_cache);
             let norm_emb = crate::services::common::normalize_sync_url(&s.write_url);
             let norm_res = crate::services::common::normalize_sync_url(&resolved_url);
-            let is_own_pinned = own_pinned_urls.contains(&norm_emb)
-                || own_pinned_urls.contains(&norm_res)
-                || own_pinned_admins.contains(&s.admin_pub);
-            let is_contact_trusted = contact_trusted_urls.contains(&norm_emb)
-                || contact_trusted_urls.contains(&norm_res)
-                || contact_trusted_admins.contains(&s.admin_pub);
-            if !is_own_pinned && !is_contact_trusted {
+            let is_explicitly_trusted = override_state == LockAdminTrustOverride::ExplicitlyTrusted;
+            let is_own_pinned = positive_sources.own_pinned_urls.contains(&norm_emb)
+                || positive_sources.own_pinned_urls.contains(&norm_res)
+                || positive_sources.own_pinned_admins.contains(&s.admin_pub);
+            let is_contact_trusted = positive_sources.contact_trusted_urls.contains(&norm_emb)
+                || positive_sources.contact_trusted_urls.contains(&norm_res)
+                || positive_sources
+                    .contact_trusted_admins
+                    .contains(&s.admin_pub);
+            if !is_explicitly_trusted && !is_own_pinned && !is_contact_trusted {
+                continue;
+            }
+            let has_explicit_unsigned_probe = lifecycle
+                .l2_probe_cache
+                .get(&hex::encode(s.lock_pub))
+                .is_some_and(|p| !p.delegation_valid || p.delegation.is_none());
+            if has_explicit_unsigned_probe {
                 continue;
             }
             if let Some(binding) = known_url_to_binding
@@ -362,12 +428,11 @@ pub(crate) async fn resolve_trusted_lock_keys(
                         independently_pinned_creator_keys.insert(binding.lock_pub);
                     }
                 }
-            } else if (own_pinned_admins.contains(&s.admin_pub)
-                || contact_trusted_admins.contains(&s.admin_pub))
-                && !lifecycle
-                    .l2_probe_cache
-                    .get(&hex::encode(s.lock_pub))
-                    .is_some_and(|p| !p.delegation_valid || p.delegation.is_none())
+            } else if (is_explicitly_trusted
+                || positive_sources.own_pinned_admins.contains(&s.admin_pub)
+                || positive_sources
+                    .contact_trusted_admins
+                    .contains(&s.admin_pub))
                 && crate::services::common::resolve_best_verified_delegation(
                     s,
                     &lifecycle.l2_probe_cache,
@@ -376,7 +441,7 @@ pub(crate) async fn resolve_trusted_lock_keys(
                 .is_some()
             {
                 base_trusted_keys.insert(s.lock_pub);
-                if own_pinned_admins.contains(&s.admin_pub) {
+                if positive_sources.own_pinned_admins.contains(&s.admin_pub) {
                     independently_pinned_creator_keys.insert(s.lock_pub);
                 }
             } else if !norm_res.is_empty() {
@@ -437,7 +502,8 @@ pub(crate) async fn resolve_trusted_lock_keys(
         }
         while let Some(res) = join_set.join_next().await {
             if let Ok(Some((pk, admin_pk, admin_hex, is_own_pinned))) = res {
-                if crate::settings::is_lock_admin_trusted(security_policy, &admin_hex)
+                if lock_admin_trust_override(security_policy, &admin_hex)
+                    != LockAdminTrustOverride::ExplicitlyDistrusted
                     && !crate::l2_lifecycle::is_server_key_revoked(&offenders, &pk, Some(&admin_pk))
                 {
                     base_trusted_keys.insert(pk);

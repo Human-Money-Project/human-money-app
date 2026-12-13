@@ -10593,6 +10593,26 @@
       "it": "ai-translated"
     }
   },
+  "error.voucher.missingStandard": {
+    "source_text": "Voucher standard definition could not be found locally.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "error.voucher.ownSyncOnlyCosignerCommittee": {
+    "source_text": "Cannot create an online vouched voucher using only your own sync server. Add an independent community or co-signer sync server, or create an offline voucher instead.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "error.voucher.selectedLockServerUnavailable": {
     "source_text": "One or more selected sync services are currently unavailable or do not cover the voucher's validity period.",
     "status": {
@@ -29418,6 +29438,16 @@
   },
   "voucher.signRequest.anchorIssue.creator_controls_quorum_majority": {
     "source_text": "Issuer controls too many sync services in the online protection setup (majority threshold unprotected).",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.signRequest.anchorIssue.insufficient_trusted_servers": {
+    "source_text": "Not enough sync services in this online protection setup are trusted on this device yet.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
