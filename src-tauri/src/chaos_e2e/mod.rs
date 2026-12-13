@@ -1961,7 +1961,10 @@ impl ChaosUniverse {
             )
             .await
             {
-                let dispatch_confirmed = bundle.l2_dispatch.iter().any(|d| d.status == "confirmed");
+                let dispatch_confirmed = bundle
+                    .l2_dispatch
+                    .iter()
+                    .any(|d| d.status == crate::gateway_resolver::IntentDispatchStatus::Confirmed);
                 let recv = Self::receive_bundle_with_offline_confirm(
                     bundle.bundle_data,
                     &self.standards,

@@ -1058,7 +1058,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_ne!(res1.l2_dispatch[0].status, "confirmed");
+        assert_ne!(
+            res1.l2_dispatch[0].status,
+            crate::gateway_resolver::IntentDispatchStatus::Confirmed
+        );
         let change_id = {
             let s = holder_state.service.lock().unwrap();
             let u = s.unresolved_l2_send_intents().unwrap();

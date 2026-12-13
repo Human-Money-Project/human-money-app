@@ -444,7 +444,9 @@ async fn prepare_checkout_bundle_requests(
 
     let prepared_pairs = match first_prepare {
         Ok(pairs) => pairs,
-        Err(_) => {
+        Err(human_money_core::Error::Validation(
+            human_money_core::error::ValidationError::MissingAnchorManifest,
+        )) => {
             let mut discovered_anchors = HashSet::new();
             for voucher in &opened_bundle.vouchers {
                 let anchor_id = voucher.layer2_anchor.expect("checked anchored");
@@ -482,14 +484,6 @@ async fn prepare_checkout_bundle_requests(
                 "Wallet changed during checkout",
                 |service| {
                     let (heads_by_anchor, _) = load_heads_and_pow(service)?;
-                    let all_have_manifest = opened_bundle.vouchers.iter().all(|v| {
-                        let aid = v.layer2_anchor.expect("checked anchored");
-                        let ahex = hex::encode(aid);
-                        service
-                            .with_wallet(|w| w.profile.l2_anchor_manifests.contains_key(&ahex))
-                            .unwrap_or(false)
-                            || opened_bundle.anchor_manifest_for(&aid).is_some()
-                    });
                     match service.prepare_multi_checkout_request_chunks(
                         purchase_id,
                         bundle,
@@ -499,7 +493,11 @@ async fn prepare_checkout_bundle_requests(
                         password,
                     ) {
                         Ok(pairs) => Ok(Ok(pairs)),
-                        Err(e) if !all_have_manifest => Ok(Err(e)),
+                        Err(human_money_core::Error::Validation(
+                            human_money_core::error::ValidationError::MissingAnchorManifest,
+                        )) => Ok(Err(human_money_core::Error::Validation(
+                            human_money_core::error::ValidationError::MissingAnchorManifest,
+                        ))),
                         Err(e) => Err(FrontendError::from(e)),
                     }
                 },
@@ -540,6 +538,7 @@ async fn prepare_checkout_bundle_requests(
                 }
             }
         }
+        Err(other) => return Err(FrontendError::from(other)),
     };
 
     let vouchers = opened_bundle

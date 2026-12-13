@@ -18,21 +18,27 @@ pub struct OwnedGreenCheckout {
     pub manifest: AnchorManifest,
     pub expected_recipient_nonce: [u8; 32],
     pub receipts: Vec<human_money_core::humoco_proto::types::LockReceipt>,
+}
+
+/// Live-resolved trust & exclusion state computed in RAM from `OwnedGreenCheckout` right before
+/// committing into `VoucherStore` (F10: non-serializable so stale trust snapshots cannot persist).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedGreenCheckout {
+    pub stored: OwnedGreenCheckout,
     pub base_trusted_servers: Vec<LockPubKey>,
     pub independently_pinned_creator_keys: Vec<LockPubKey>,
     pub trusted_guarantor_ids: Vec<String>,
-    #[serde(default)]
     pub extra_excluded_pubs: Vec<LockPubKey>,
 }
 
-impl OwnedGreenCheckout {
+impl ResolvedGreenCheckout {
     pub(crate) fn as_borrowed(&self) -> human_money_core::ReceiveGreenCheckout<'_> {
         human_money_core::ReceiveGreenCheckout {
-            voucher_init_t_id: &self.voucher_init_t_id,
-            voucher_tip_t_id: &self.voucher_tip_t_id,
-            manifest: &self.manifest,
-            expected_recipient_nonce: &self.expected_recipient_nonce,
-            receipts: &self.receipts,
+            voucher_init_t_id: &self.stored.voucher_init_t_id,
+            voucher_tip_t_id: &self.stored.voucher_tip_t_id,
+            manifest: &self.stored.manifest,
+            expected_recipient_nonce: &self.stored.expected_recipient_nonce,
+            receipts: &self.stored.receipts,
             base_trusted_servers: &self.base_trusted_servers,
             independently_pinned_creator_keys: &self.independently_pinned_creator_keys,
             trusted_guarantor_ids: &self.trusted_guarantor_ids,
@@ -41,7 +47,127 @@ impl OwnedGreenCheckout {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[allow(clippy::too_many_arguments)]
+async fn resolve_green_checkout_live_for_voucher(
+    state: &AppState,
+    session: &crate::session::SessionToken,
+    client: &reqwest::Client,
+    security_policy: &crate::settings::SecurityPolicy,
+    active_lifecycle: &crate::settings::InternalLifecycleState,
+    offenders: &humoco_wot::ServerOffenderList,
+    extra_equiv_locks: &HashSet<LockPubKey>,
+    voucher_opt: Option<&Voucher>,
+    stored: OwnedGreenCheckout,
+    password: Option<&str>,
+) -> Result<ResolvedGreenCheckout, FrontendError> {
+    let trusted_guarantor_ids = match voucher_opt {
+        Some(v) => super::trusted_keys::resolve_trusted_guarantor_ids(state, session, v)?,
+        None => Vec::new(),
+    };
+    let creator_id = voucher_opt.and_then(|v| v.creator_profile.id.as_deref());
+    let (mut base_trusted, mut pinned_creator) = super::trusted_keys::resolve_trusted_lock_keys(
+        state,
+        session,
+        security_policy,
+        active_lifecycle,
+        client,
+        creator_id,
+        Some(&stored.manifest),
+        password,
+    )
+    .await?;
+    crate::l2_lifecycle::strip_revoked_for_manifest(
+        offenders,
+        extra_equiv_locks,
+        &stored.manifest,
+        &mut base_trusted,
+        &mut pinned_creator,
+    );
+    let mut extra_excluded_pubs: Vec<LockPubKey> = extra_equiv_locks.iter().copied().collect();
+    let admin_by_lock = crate::l2_lifecycle::manifest_admin_by_lock(&stored.manifest);
+    if let Ok(committee) = stored.manifest.committee() {
+        for lock_pub in &committee.members {
+            if crate::l2_lifecycle::is_server_key_revoked(
+                offenders,
+                lock_pub,
+                admin_by_lock.get(lock_pub),
+            ) && !extra_excluded_pubs.contains(lock_pub)
+            {
+                extra_excluded_pubs.push(*lock_pub);
+            }
+        }
+    }
+    Ok(ResolvedGreenCheckout {
+        stored,
+        base_trusted_servers: base_trusted,
+        independently_pinned_creator_keys: pinned_creator,
+        trusted_guarantor_ids,
+        extra_excluded_pubs,
+    })
+}
+
+/// Re-resolves parked `OwnedGreenCheckout` trust & `ServerOffenderList` state against current
+/// session policy right before tolerance acceptance commits into `VoucherStore`.
+pub(crate) async fn resolve_stored_green_checkouts_live(
+    state: &AppState,
+    session: &crate::session::SessionToken,
+    container_bytes: &[u8],
+    stored_green: &[OwnedGreenCheckout],
+    password: Option<&str>,
+) -> Result<Vec<ResolvedGreenCheckout>, FrontendError> {
+    if stored_green.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (opened_bundle, security_policy, active_lifecycle, offenders) = state
+        .with_session_required(
+            session,
+            "Wallet session changed before resolving stored L2 green checkouts",
+            |service| {
+                let bundle = service
+                    .with_wallet_and_identity(|_, identity| {
+                        bundle_processor::open_and_verify_bundle(identity, container_bytes)
+                    })
+                    .map_err(FrontendError::from)?
+                    .map_err(FrontendError::from)?;
+                let sp = state
+                    .get_or_load_security_policy(service, password)
+                    .map_err(FrontendError::from)?;
+                let lc = state
+                    .get_or_load_internal_lifecycle(service, password)
+                    .map_err(FrontendError::from)?;
+                let off = state.get_or_load_server_offender_list(service, password)?;
+                Ok((bundle, sp, lc, off))
+            },
+        )?;
+    let client = sync_client::create_sync_http_client();
+    let empty_equiv = HashSet::new();
+    let mut resolved = Vec::with_capacity(stored_green.len());
+    for stored in stored_green {
+        let voucher_opt = opened_bundle.vouchers.iter().find(|v| {
+            v.transactions
+                .first()
+                .is_some_and(|t| t.t_id == stored.voucher_init_t_id)
+        });
+        resolved.push(
+            resolve_green_checkout_live_for_voucher(
+                state,
+                session,
+                &client,
+                &security_policy,
+                &active_lifecycle,
+                &offenders,
+                &empty_equiv,
+                voucher_opt,
+                stored.clone(),
+                password,
+            )
+            .await?,
+        );
+    }
+    Ok(resolved)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PrecommitL2Verification {
     OfflineOnly,
     CleanQuorum {
@@ -49,8 +175,7 @@ pub(crate) enum PrecommitL2Verification {
             String,
             Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
         )>,
-        #[serde(default)]
-        green_checkouts: Vec<OwnedGreenCheckout>,
+        green_checkouts: Vec<ResolvedGreenCheckout>,
     },
     PastRetentionNeedsManualReview {
         quorum_certificates: Vec<(
@@ -266,24 +391,19 @@ async fn dispatch_voucher_precommit_with_retry(
     .await?;
     if upgrade.upgraded_manifest.is_some() || upgrade.relocated {
         let upgraded = upgrade.upgraded_manifest.is_some();
-        let (fresh_lifecycle, latest_offenders) = state.with_session_required(
-            session,
-            "Wallet session changed during pre-commit manifest upgrade",
-            |service| {
-                if let Some((newer_manifest, upgraded_pow_bits)) = upgrade.upgraded_manifest {
+        let (fresh_lifecycle, latest_offenders, _) =
+            super::dispatch::apply_manifest_upgrade_in_session(
+                state,
+                session,
+                password,
+                "Wallet session changed during pre-commit manifest upgrade",
+                upgrade.upgraded_manifest.as_ref(),
+                |_service, _off, newer_manifest, upgraded_pow_bits| {
                     *manifest = newer_manifest.clone();
                     *pow_base_bits = (*pow_base_bits).max(upgraded_pow_bits);
-                    service
-                        .update_l2_anchor_manifest(newer_manifest, password)
-                        .map_err(FrontendError::from)?;
-                }
-                let lc = state
-                    .get_or_load_internal_lifecycle(service, password)
-                    .map_err(FrontendError::from)?;
-                let off = state.get_or_load_server_offender_list(service, password)?;
-                Ok((lc, off))
-            },
-        )?;
+                    Ok(())
+                },
+            )?;
         *active_lifecycle = fresh_lifecycle;
         if upgraded {
             let rebuilt = collect_prefix_qcs_and_build_precommit_batch(
@@ -304,49 +424,28 @@ async fn dispatch_voucher_precommit_with_retry(
                 &mut request_chunks,
                 &latest_offenders,
             );
-            let dispatch2 = crate::gateway_resolver::dispatch_wave_chunks_with_hop0_catchup(
-                client,
-                &request_chunks,
-                CHECKOUT_BATCH_TIMEOUT,
-                &active_lifecycle.l2_probe_cache,
-                || {
-                    super::dispatch::build_checkout_hop0_catchup(
-                        state,
-                        session,
-                        voucher,
-                        opened_bundle,
-                        anchor_id,
-                        manifest,
-                        *pow_base_bits,
-                    )
-                },
-            )
-            .await;
-            evidence.record_from_result(&dispatch2);
-            evidence.dispatch = dispatch2;
-        } else {
-            crate::gateway_resolver::retry_relocated_and_pending_chunks(
-                client,
-                CHECKOUT_BATCH_TIMEOUT,
-                &active_lifecycle.l2_probe_cache,
-                &request_chunks,
-                &upgrade.relocated_lock_pubs,
-                &latest_offenders,
-                &mut evidence,
-                || {
-                    super::dispatch::build_checkout_hop0_catchup(
-                        state,
-                        session,
-                        voucher,
-                        opened_bundle,
-                        anchor_id,
-                        manifest,
-                        *pow_base_bits,
-                    )
-                },
-            )
-            .await;
         }
+        super::dispatch::execute_upgrade_followup_wave(
+            client,
+            active_lifecycle,
+            &request_chunks,
+            upgraded,
+            &upgrade.relocated_lock_pubs,
+            &latest_offenders,
+            &mut evidence,
+            || {
+                super::dispatch::build_checkout_hop0_catchup(
+                    state,
+                    session,
+                    voucher,
+                    opened_bundle,
+                    anchor_id,
+                    manifest,
+                    *pow_base_bits,
+                )
+            },
+        )
+        .await;
     }
 
     Ok(PrecommitDispatchEvidence {
@@ -659,7 +758,7 @@ pub(crate) async fn verify_bundle_l2_precommit(
         String,
         Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
     )> = Vec::new();
-    let mut green_checkouts: Vec<OwnedGreenCheckout> = Vec::new();
+    let mut green_checkouts: Vec<ResolvedGreenCheckout> = Vec::new();
     let mut competing_entries: Vec<(LockEntry, u32)> = Vec::new();
     let mut retry_reason: Option<String> = None;
     let mut past_retention_reason: Option<String> = None;
@@ -859,41 +958,27 @@ pub(crate) async fn verify_bundle_l2_precommit(
                             receipts_for_green.extend(qc.receipts.iter().cloned());
                         }
                     }
-                    let trusted_guarantor_ids = super::trusted_keys::resolve_trusted_guarantor_ids(
-                        state, session, voucher,
-                    )?;
-                    let (mut base_trusted, mut pinned_creator) =
-                        super::trusted_keys::resolve_trusted_lock_keys(
+                    green_checkouts.push(
+                        resolve_green_checkout_live_for_voucher(
                             state,
                             session,
+                            &client,
                             &security_policy,
                             &active_lifecycle,
-                            &client,
-                            voucher.creator_profile.id.as_deref(),
-                            Some(&manifest),
+                            &voucher_offenders,
+                            &voucher_equiv_locks,
+                            Some(voucher),
+                            OwnedGreenCheckout {
+                                voucher_init_t_id: init_t_id.clone(),
+                                voucher_tip_t_id: tip_t_id,
+                                manifest,
+                                expected_recipient_nonce: expected_nonce,
+                                receipts: receipts_for_green,
+                            },
                             password,
                         )
-                        .await?;
-                    crate::l2_lifecycle::strip_revoked_for_manifest(
-                        &voucher_offenders,
-                        &voucher_equiv_locks,
-                        &manifest,
-                        &mut base_trusted,
-                        &mut pinned_creator,
+                        .await?,
                     );
-                    let extra_excluded_pubs: Vec<LockPubKey> =
-                        voucher_equiv_locks.into_iter().collect();
-                    green_checkouts.push(OwnedGreenCheckout {
-                        voucher_init_t_id: init_t_id.clone(),
-                        voucher_tip_t_id: tip_t_id,
-                        manifest,
-                        expected_recipient_nonce: expected_nonce,
-                        receipts: receipts_for_green,
-                        base_trusted_servers: base_trusted,
-                        independently_pinned_creator_keys: pinned_creator,
-                        trusted_guarantor_ids,
-                        extra_excluded_pubs,
-                    });
                 }
             }
             VoucherPrecommitState::PastRetentionNeedsManualReview(reason) => {

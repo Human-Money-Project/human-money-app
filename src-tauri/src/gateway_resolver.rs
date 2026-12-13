@@ -17,12 +17,21 @@ use serde::Serialize;
 
 use crate::sync_client::{self, SyncLockBatchOutcome};
 
+/// Typed dispatch state for an L2 intent wave (`F14`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IntentDispatchStatus {
+    Conflicted,
+    Confirmed,
+    Pending,
+}
+
 /// Per-server fan-out status DTO returned to callers after outbound dispatch.
 #[derive(Debug, Clone, serde::Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IntentDispatchObservation {
     pub local_instance_id: String,
-    pub status: String,
+    pub status: IntentDispatchStatus,
     pub http_status: Option<u16>,
 }
 
@@ -712,11 +721,11 @@ pub fn summarize_intent_dispatch(
     let first_http = res.http_statuses.iter().find_map(|(_, s)| *s);
 
     let status = if any_conflict {
-        "conflicted".to_string()
+        IntentDispatchStatus::Conflicted
     } else if any_ok && res.pending_retries.is_empty() && res.rejected_errors.is_empty() {
-        "confirmed".to_string()
+        IntentDispatchStatus::Confirmed
     } else {
-        "pending".to_string()
+        IntentDispatchStatus::Pending
     };
 
     IntentDispatchObservation {
@@ -878,13 +887,13 @@ mod tests {
         ok_200.http_statuses.push(([1u8; 32], Some(200)));
         let obs_200 = summarize_intent_dispatch("inst-200", &ok_200);
         assert_eq!(obs_200.local_instance_id, "inst-200");
-        assert_eq!(obs_200.status, "confirmed");
+        assert_eq!(obs_200.status, IntentDispatchStatus::Confirmed);
         assert_eq!(obs_200.http_status, Some(200));
 
         let mut ok_201 = CommitteeDispatchResult::default();
         ok_201.http_statuses.push(([1u8; 32], Some(201)));
         let obs_201 = summarize_intent_dispatch("inst-201", &ok_201);
-        assert_eq!(obs_201.status, "confirmed");
+        assert_eq!(obs_201.status, IntentDispatchStatus::Confirmed);
         assert_eq!(obs_201.http_status, Some(201));
 
         let mut conflict_entry = ok_200.clone();
@@ -904,7 +913,7 @@ mod tests {
         });
         assert_eq!(
             summarize_intent_dispatch("inst-ce", &conflict_entry).status,
-            "conflicted"
+            IntentDispatchStatus::Conflicted
         );
 
         let mut conflict_receipt = CommitteeDispatchResult::default();
@@ -923,7 +932,7 @@ mod tests {
         });
         assert_eq!(
             summarize_intent_dispatch("inst-cr", &conflict_receipt).status,
-            "conflicted"
+            IntentDispatchStatus::Conflicted
         );
 
         let adm_sk = SigningKey::from_bytes(&[8u8; 32]);
@@ -946,7 +955,7 @@ mod tests {
         with_retry.pending_retries.push((srv, req));
         assert_eq!(
             summarize_intent_dispatch("inst-retry", &with_retry).status,
-            "pending"
+            IntentDispatchStatus::Pending
         );
 
         let mut with_rejected = ok_200;
@@ -955,20 +964,36 @@ mod tests {
             .push(([1u8; 32], 400, "bad".into()));
         assert_eq!(
             summarize_intent_dispatch("inst-rej", &with_rejected).status,
-            "pending"
+            IntentDispatchStatus::Pending
         );
 
         let mut mixed_none_500 = CommitteeDispatchResult::default();
         mixed_none_500.http_statuses.push(([1u8; 32], None));
         mixed_none_500.http_statuses.push(([2u8; 32], Some(500)));
         let obs_500 = summarize_intent_dispatch("inst-500", &mixed_none_500);
-        assert_eq!(obs_500.status, "pending");
+        assert_eq!(obs_500.status, IntentDispatchStatus::Pending);
         assert_eq!(obs_500.http_status, Some(500));
 
         let obs_empty =
             summarize_intent_dispatch("inst-empty", &CommitteeDispatchResult::default());
-        assert_eq!(obs_empty.status, "pending");
+        assert_eq!(obs_empty.status, IntentDispatchStatus::Pending);
         assert_eq!(obs_empty.http_status, None);
+    }
+
+    #[test]
+    fn f14_intent_dispatch_status_serializes_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&IntentDispatchStatus::Confirmed).unwrap(),
+            "\"confirmed\""
+        );
+        assert_eq!(
+            serde_json::to_string(&IntentDispatchStatus::Conflicted).unwrap(),
+            "\"conflicted\""
+        );
+        assert_eq!(
+            serde_json::to_string(&IntentDispatchStatus::Pending).unwrap(),
+            "\"pending\""
+        );
     }
 
     #[tokio::test]

@@ -3861,7 +3861,7 @@ async fn k2_post_precommit_green_checkout_establishes_pool2_l2_finalized_hops() 
     let init_t_id = alice_v.transactions[0].t_id.clone();
     let bundle = env.send_sources_to(&env.bob_id.clone(), &[(&lid_alice, "30")]);
 
-    let (l2_evidence, target_slot_hex, target_child_hex) =
+    let (l2_evidence, resolved_green, target_slot_hex, target_child_hex) =
         match verify_bundle_l2_precommit(&env.state_bob, &env.bob_session, &bundle, Some(env.pw))
             .await
             .expect("PoST precommit must verify cleanly")
@@ -3872,6 +3872,7 @@ async fn k2_post_precommit_green_checkout_establishes_pool2_l2_finalized_hops() 
             } => {
                 assert_eq!(green_checkouts.len(), 1);
                 let tip_receipt = green_checkouts[0]
+                    .stored
                     .receipts
                     .last()
                     .expect("green checkout must include tip hop receipt");
@@ -3882,8 +3883,9 @@ async fn k2_post_precommit_green_checkout_establishes_pool2_l2_finalized_hops() 
                         quorum_certificates,
                         competing_entries: Vec::new(),
                         is_conflict: false,
-                        green_checkouts,
+                        green_checkouts: green_checkouts.iter().map(|g| g.stored.clone()).collect(),
                     },
+                    green_checkouts,
                     s_hex,
                     c_hex,
                 )
@@ -3900,6 +3902,7 @@ async fn k2_post_precommit_green_checkout_establishes_pool2_l2_finalized_hops() 
         &bundle,
         &env.standards,
         Some(&l2_evidence),
+        &resolved_green,
         &[],
         false,
         Some(env.pw),
@@ -3974,7 +3977,7 @@ async fn k2_post_precommit_does_not_launder_transported_pool1_qc_without_live_ch
             assert_eq!(green_checkouts.len(), 1);
             (
                 quorum_certificates,
-                green_checkouts[0].expected_recipient_nonce,
+                green_checkouts[0].stored.expected_recipient_nonce,
             )
         }
         other => panic!("expected CleanQuorum baseline, got {other:?}"),
@@ -4039,7 +4042,7 @@ async fn k2_post_precommit_does_not_launder_transported_pool1_qc_without_live_ch
         } => {
             assert_eq!(green_checkouts.len(), 1);
             assert_ne!(
-                green_checkouts[0].expected_recipient_nonce, pool1_nonce,
+                green_checkouts[0].stored.expected_recipient_nonce, pool1_nonce,
                 "live PoST precommit must challenge with a fresh recipient nonce rather than copying the transported Pool-1 nonce"
             );
         }
@@ -4812,4 +4815,184 @@ async fn plan_b_checkout_follows_410_relocation_persists_locator_and_survives_de
     assert!(charlie_res.verdict.can_release_goods_automatically);
 
     new_srv_handle.abort();
+}
+
+#[tokio::test]
+async fn f10_owned_green_checkout_ignores_legacy_trust_fields_and_live_recheck_degrades_banned_to_yellow(
+) {
+    let mut env = TwoPartyEnv::new("f10-live-recheck-green");
+    let adm_sk = SigningKey::from_bytes(&[191u8; 32]);
+    let lock_sk = SigningKey::from_bytes(&[192u8; 32]);
+    let lock_pub = lock_sk.verifying_key().to_bytes();
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let srv = spawn_first_write_server(lock_sk.clone(), retain_q).await;
+    trust_servers_in_bob_state(&env.state_bob, retain_q, &[(srv.port, &adm_sk, &lock_sk)]);
+
+    let nonce = [0xA1u8; 32];
+    let (manifest, anchor_id, tickets) = make_rev1_manifest_and_tickets(
+        &env.svc_alice,
+        &nonce,
+        retain_q,
+        1,
+        &[(&adm_sk, &lock_sk, srv.port)],
+        vec![],
+    );
+    env.svc_alice
+        .register_l2_anchor_template_with_nonce(manifest, tickets, Some(&nonce), Some(env.pw))
+        .unwrap();
+
+    let (alice_v, lid_alice) = env.issue_voucher("30", Some(anchor_id));
+    let init_t_id = alice_v.transactions[0].t_id.clone();
+    let bundle = env.send_sources_to(&env.bob_id.clone(), &[(&lid_alice, "30")]);
+
+    let (quorum_certificates, stored_green) =
+        match verify_bundle_l2_precommit(&env.state_bob, &env.bob_session, &bundle, Some(env.pw))
+            .await
+            .expect("baseline PoST precommit must verify cleanly")
+        {
+            PrecommitL2Verification::CleanQuorum {
+                quorum_certificates,
+                green_checkouts,
+            } => {
+                assert_eq!(green_checkouts.len(), 1);
+                (quorum_certificates, green_checkouts[0].stored.clone())
+            }
+            other => panic!("expected CleanQuorum baseline, got {other:?}"),
+        };
+
+    // 1. Legacy persisted JSON carrying removed trust snapshot fields must still deserialize cleanly.
+    let mut legacy_val = serde_json::to_value(&stored_green).unwrap();
+    let obj = legacy_val.as_object_mut().unwrap();
+    obj.insert("base_trusted_servers".to_string(), serde_json::json!([]));
+    obj.insert(
+        "independently_pinned_creator_keys".to_string(),
+        serde_json::json!([]),
+    );
+    obj.insert("trusted_guarantor_ids".to_string(), serde_json::json!([]));
+    obj.insert("extra_excluded_pubs".to_string(), serde_json::json!([]));
+    let parsed_legacy: OwnedGreenCheckout = serde_json::from_value(legacy_val)
+        .expect("F10: legacy OwnedGreenCheckout JSON must deserialize cleanly without migration");
+    assert_eq!(parsed_legacy, stored_green);
+
+    // 2. Ban the previously trusted lock server BEFORE tolerance acceptance; live re-resolution
+    // must strip it so tolerance commit succeeds cleanly WITHOUT promoting Pool-2 finality.
+    env.state_bob
+        .with_session_required(&env.bob_session, "test", |service| {
+            let mut offenders = env
+                .state_bob
+                .get_or_load_server_offender_list(service, Some(env.pw))?;
+            offenders.revoked_lock_pubs.insert(lock_pub);
+            let mut batch = crate::state::ProfileBatchCommit::new();
+            batch.server_offenders(offenders);
+            batch
+                .commit(&env.state_bob, service, Some(env.pw))
+                .map_err(crate::models::FrontendError::from)
+        })
+        .unwrap();
+
+    let resolved_after_ban = resolve_stored_green_checkouts_live(
+        &env.state_bob,
+        &env.bob_session,
+        &bundle,
+        std::slice::from_ref(&stored_green),
+        Some(env.pw),
+    )
+    .await
+    .expect("live recheck of stored green checkout must succeed");
+    assert_eq!(resolved_after_ban.len(), 1);
+    assert!(
+        !resolved_after_ban[0]
+            .base_trusted_servers
+            .contains(&lock_pub),
+        "live recheck must exclude banned server from trusted servers"
+    );
+
+    let l2_evidence = crate::state::StoredPrecommitL2Evidence {
+        quorum_certificates,
+        competing_entries: Vec::new(),
+        is_conflict: false,
+        green_checkouts: vec![stored_green],
+    };
+    let baseline = crate::state::StoredPostState::default();
+    let mut svc_bob = env.state_bob.lock_service().unwrap();
+    let commit_res = crate::services::post_service::handlers::commit_post_transaction_bundle(
+        &mut svc_bob,
+        &env.state_bob,
+        None,
+        &bundle,
+        &env.standards,
+        Some(&l2_evidence),
+        &resolved_after_ban,
+        &[],
+        true,
+        Some(env.pw),
+        &baseline,
+        &baseline,
+        |_, _| {},
+    )
+    .expect("tolerance accept with revoked green checkout must still commit as Yellow");
+    assert!(
+        matches!(
+            commit_res,
+            crate::services::post_service::handlers::PostBundleCommitResult::Committed { .. }
+        ),
+        "expected Committed Yellow downgrade"
+    );
+
+    let finalized_hops = svc_bob
+        .with_wallet(|w| w.profile.l2_finalized_hops.get(&init_t_id).cloned())
+        .unwrap();
+    assert!(
+        finalized_hops.as_ref().is_none_or(|m| m.is_empty()),
+        "F10: banned server must NOT promote Pool-2 l2_finalized_hops on tolerance accept (got {finalized_hops:?})"
+    );
+    srv.handle.abort();
+}
+
+#[test]
+fn f11_merge_receipts_dedup_keeps_distinct_nonce_or_kind() {
+    use human_money_core::humoco_proto::types::{LockReceipt, LockReceiptKind};
+
+    let base = LockReceipt {
+        kind: LockReceiptKind::FirstWrite,
+        lock_pub: [1u8; 32],
+        bucket: [2u8; 32],
+        slot: [3u8; 32],
+        child_lock: [4u8; 32],
+        entry_hash: [5u8; 32],
+        retain_until_quarter: 8159,
+        write_seq: 1,
+        bucket_head: [6u8; 32],
+        recipient_nonce: [7u8; 32],
+        sig: [0u8; 64],
+    };
+    let mut distinct_nonce = base.clone();
+    distinct_nonce.recipient_nonce = [8u8; 32];
+    let mut distinct_kind = base.clone();
+    distinct_kind.kind = LockReceiptKind::ConflictSeen;
+
+    let mut target = vec![base.clone()];
+    crate::checkout::merge_receipts_dedup(&mut target, vec![base, distinct_nonce, distinct_kind]);
+    assert_eq!(
+        target.len(),
+        3,
+        "F11: identical receipt must dedup while distinct recipient_nonce or kind must remain distinct"
+    );
+}
+
+#[tokio::test]
+async fn f13_execute_propagates_non_manifest_errors_without_discovery() {
+    let env = TwoPartyEnv::new("f13-non-manifest-err");
+    let err = checkout_bundle(
+        &env.state_bob,
+        &env.bob_session,
+        "f13-corrupt-bundle",
+        b"not-a-valid-bundle-container",
+        &env.standards,
+        false,
+        Some(env.pw),
+    )
+    .await
+    .expect_err("F13: non-manifest bundle parse error must fail directly without Yellow fallback");
+    assert_eq!(err.code, "error.file.invalidFormat");
 }

@@ -310,7 +310,7 @@ pub async fn dispatch_l2_send_intents(
                 );
                 l2_dispatch.push(IntentDispatchObservation {
                     local_instance_id: local_id.clone(),
-                    status: "pending".into(),
+                    status: crate::gateway_resolver::IntentDispatchStatus::Pending,
                     http_status: None,
                 });
                 continue;
@@ -372,14 +372,14 @@ pub async fn dispatch_l2_send_intents(
 
         let mut obs = summarize_intent_dispatch(local_id, &outcome.evidence.dispatch);
         if !record_out.receipts_recorded_ok {
-            obs.status = "pending".to_string();
+            obs.status = crate::gateway_resolver::IntentDispatchStatus::Pending;
         } else if record_out.has_verified_conflict {
-            obs.status = "conflict".to_string();
-        } else if obs.status == "conflict" {
+            obs.status = crate::gateway_resolver::IntentDispatchStatus::Conflicted;
+        } else if obs.status == crate::gateway_resolver::IntentDispatchStatus::Conflicted {
             obs.status = if record_out.has_verified_ok {
-                "confirmed".to_string()
+                crate::gateway_resolver::IntentDispatchStatus::Confirmed
             } else {
-                "pending".to_string()
+                crate::gateway_resolver::IntentDispatchStatus::Pending
             };
         }
         l2_dispatch.push(obs);
@@ -645,7 +645,8 @@ mod tests {
 
         assert_eq!(s1_hits.load(Ordering::SeqCst), 1);
         assert_eq!(
-            obs[0].status, "pending",
+            obs[0].status,
+            crate::gateway_resolver::IntentDispatchStatus::Pending,
             "S06-F9: rejected/unrecorded 200 OK receipts must NOT report confirmed (got {:?})",
             obs[0]
         );

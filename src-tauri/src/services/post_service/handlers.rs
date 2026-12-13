@@ -258,6 +258,7 @@ pub(crate) fn commit_post_transaction_bundle(
     container_bytes: &[u8],
     all_standards: &HashMap<String, String>,
     l2_evidence: Option<&crate::state::StoredPrecommitL2Evidence>,
+    resolved_green_checkouts: &[crate::checkout::ResolvedGreenCheckout],
     outgoing_slot_states: &[(String, human_money_core::ObservedSlotState<'_>)],
     force_accept_tolerance_bundle: bool,
     password: Option<&str>,
@@ -279,21 +280,22 @@ pub(crate) fn commit_post_transaction_bundle(
         &mut candidate_post_state,
         password,
     )?;
-    let borrowed_green: Vec<human_money_core::ReceiveGreenCheckout<'_>> = l2_evidence
-        .map(|ev| ev.green_checkouts.iter().map(|g| g.as_borrowed()).collect())
-        .unwrap_or_default();
-    let core_l2_evidence = (l2_evidence.is_some() || !outgoing_slot_states.is_empty()).then(|| {
-        human_money_core::ReceiveL2Evidence {
-            quorum_certificates: l2_evidence
-                .map(|ev| ev.quorum_certificates.as_slice())
-                .unwrap_or(&[]),
-            competing_entries: l2_evidence
-                .map(|ev| ev.competing_entries.as_slice())
-                .unwrap_or(&[]),
-            outgoing_slot_states,
-            green_checkouts: &borrowed_green,
-        }
-    });
+    let borrowed_green: Vec<human_money_core::ReceiveGreenCheckout<'_>> = resolved_green_checkouts
+        .iter()
+        .map(|g| g.as_borrowed())
+        .collect();
+    let core_l2_evidence =
+        (l2_evidence.is_some() || !outgoing_slot_states.is_empty() || !borrowed_green.is_empty())
+            .then(|| human_money_core::ReceiveL2Evidence {
+                quorum_certificates: l2_evidence
+                    .map(|ev| ev.quorum_certificates.as_slice())
+                    .unwrap_or(&[]),
+                competing_entries: l2_evidence
+                    .map(|ev| ev.competing_entries.as_slice())
+                    .unwrap_or(&[]),
+                outgoing_slot_states,
+                green_checkouts: &borrowed_green,
+            });
     let next_history_cell = std::cell::RefCell::new(None::<Vec<TransactionRecord>>);
     let post_state_cell = std::cell::RefCell::new(Some(candidate_post_state));
     let update_cell = std::cell::RefCell::new(Some(update_post_state));
@@ -450,17 +452,20 @@ async fn handle_transaction_bundle(
         }
     };
 
-    let l2_evidence_owned = match verification {
-        crate::checkout::PrecommitL2Verification::OfflineOnly => None,
+    let (l2_evidence_owned, resolved_green_checkouts) = match verification {
+        crate::checkout::PrecommitL2Verification::OfflineOnly => (None, Vec::new()),
         crate::checkout::PrecommitL2Verification::CleanQuorum {
             quorum_certificates,
             green_checkouts,
-        } => Some(crate::state::StoredPrecommitL2Evidence {
-            quorum_certificates,
-            competing_entries: Vec::new(),
-            is_conflict: false,
+        } => (
+            Some(crate::state::StoredPrecommitL2Evidence {
+                quorum_certificates,
+                competing_entries: Vec::new(),
+                is_conflict: false,
+                green_checkouts: green_checkouts.iter().map(|g| g.stored.clone()).collect(),
+            }),
             green_checkouts,
-        }),
+        ),
         crate::checkout::PrecommitL2Verification::PastRetentionNeedsManualReview {
             quorum_certificates,
             reason,
@@ -485,12 +490,15 @@ async fn handle_transaction_bundle(
         crate::checkout::PrecommitL2Verification::ConflictDetected {
             quorum_certificates,
             competing_entries,
-        } => Some(crate::state::StoredPrecommitL2Evidence {
-            quorum_certificates,
-            competing_entries,
-            is_conflict: true,
-            green_checkouts: Vec::new(),
-        }),
+        } => (
+            Some(crate::state::StoredPrecommitL2Evidence {
+                quorum_certificates,
+                competing_entries,
+                is_conflict: true,
+                green_checkouts: Vec::new(),
+            }),
+            Vec::new(),
+        ),
         crate::checkout::PrecommitL2Verification::RetryLater { .. } => unreachable!(),
     };
     let is_conflict = l2_evidence_owned.as_ref().is_some_and(|e| e.is_conflict);
@@ -509,6 +517,7 @@ async fn handle_transaction_bundle(
                 &ctx.envelope.container_bytes,
                 &all_standards,
                 l2_evidence_owned.as_ref(),
+                &resolved_green_checkouts,
                 &[],
                 false,
                 ctx.password,

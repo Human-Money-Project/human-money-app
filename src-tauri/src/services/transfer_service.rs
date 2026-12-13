@@ -451,7 +451,7 @@ pub async fn create_transfer_bundle_impl(
                 .iter()
                 .map(|i| crate::gateway_resolver::IntentDispatchObservation {
                     local_instance_id: i.local_instance_id.clone(),
-                    status: "pending".to_string(),
+                    status: crate::gateway_resolver::IntentDispatchStatus::Pending,
                     http_status: None,
                 })
                 .collect()
@@ -2051,7 +2051,10 @@ mod offline_and_degraded_transfer_tests {
             send_simple_transfer(&alice_state, &bob_did, &v1_id, "30", &std_map, password).await;
 
         assert_eq!(res1.l2_dispatch.len(), 1);
-        assert_eq!(res1.l2_dispatch[0].status, "confirmed");
+        assert_eq!(
+            res1.l2_dispatch[0].status,
+            crate::gateway_resolver::IntentDispatchStatus::Confirmed
+        );
         let unresolved = alice_state
             .service
             .lock()
@@ -3535,7 +3538,10 @@ mod offline_and_degraded_transfer_tests {
             password,
         )
         .await;
-        assert_ne!(res3.l2_dispatch[0].status, "confirmed");
+        assert_ne!(
+            res3.l2_dispatch[0].status,
+            crate::gateway_resolver::IntentDispatchStatus::Confirmed
+        );
         let change_id_2 = {
             let s = alice_state.service.lock().unwrap();
             let u = s.unresolved_l2_send_intents().unwrap();
@@ -4162,7 +4168,10 @@ mod offline_and_degraded_transfer_tests {
         )
         .await
         .unwrap();
-        assert_eq!(first_tx.l2_dispatch[0].status, "confirmed");
+        assert_eq!(
+            first_tx.l2_dispatch[0].status,
+            crate::gateway_resolver::IntentDispatchStatus::Confirmed
+        );
 
         // Second conflicting delayed spend from the original Alice wallet to Bob.
         let conflict_tx = create_transfer_bundle_impl(

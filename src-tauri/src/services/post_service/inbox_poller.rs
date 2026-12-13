@@ -130,7 +130,7 @@ pub async fn confirm_pending_post_payment_impl(
     let _post_guard = state.post_op_lock.lock().await;
     let now_secs = sync_client::current_unix_timestamp();
 
-    let probe_container_bytes = state.with_session_required(
+    let (probe_container_bytes, stored_green_checkouts) = state.with_session_required(
         &session,
         "Active wallet session changed before probing pending tolerance payment",
         |service| {
@@ -143,16 +143,35 @@ pub async fn confirm_pending_post_payment_impl(
                     FrontendError::from("Pending tolerance payment not found".to_string())
                 })?;
             use base64::Engine as _;
-            base64::engine::general_purpose::STANDARD
+            let bytes = base64::engine::general_purpose::STANDARD
                 .decode(&item.container_b64)
                 .map_err(|e| {
                     FrontendError::from(format!(
                         "Corrupt stored pending tolerance payment bytes: {}",
                         e
                     ))
-                })
+                })?;
+            let green = item
+                .l2_evidence
+                .as_ref()
+                .map(|ev| ev.green_checkouts.clone())
+                .unwrap_or_default();
+            Ok((bytes, green))
         },
     )?;
+
+    let resolved_green_checkouts = if stored_green_checkouts.is_empty() {
+        Vec::new()
+    } else {
+        crate::checkout::resolve_stored_green_checkouts_live(
+            state,
+            &session,
+            &probe_container_bytes,
+            &stored_green_checkouts,
+            pw,
+        )
+        .await?
+    };
 
     let owned_outgoing_states =
         crate::services::l2_anchor_service::probe_incoming_bundle_outgoing_slots(
@@ -257,6 +276,7 @@ pub async fn confirm_pending_post_payment_impl(
                 &container_bytes,
                 &all_standards,
                 item.l2_evidence.as_ref(),
+                &resolved_green_checkouts,
                 &borrowed_outgoing_states,
                 true,
                 pw,

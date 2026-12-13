@@ -54,6 +54,88 @@ pub(super) struct CommitteeCheckoutDispatch {
     pub(super) all_receipts_for_equiv: Vec<human_money_core::humoco_proto::types::LockReceipt>,
 }
 
+pub(super) fn apply_manifest_upgrade_in_session<T>(
+    state: &AppState,
+    session: &crate::session::SessionToken,
+    password: Option<&str>,
+    session_changed_msg: &str,
+    upgraded_manifest: Option<&(AnchorManifest, u32)>,
+    on_upgraded: impl FnOnce(
+        &mut human_money_core::app_service::AppService,
+        &humoco_wot::ServerOffenderList,
+        &AnchorManifest,
+        u32,
+    ) -> Result<T, FrontendError>,
+) -> Result<
+    (
+        InternalLifecycleState,
+        humoco_wot::ServerOffenderList,
+        Option<T>,
+    ),
+    FrontendError,
+> {
+    state.with_session_required(session, session_changed_msg, |service| {
+        let off = state.get_or_load_server_offender_list(service, password)?;
+        let callback_out = if let Some((newer_manifest, upgraded_pow_bits)) = upgraded_manifest {
+            service
+                .update_l2_anchor_manifest(newer_manifest.clone(), password)
+                .map_err(FrontendError::from)?;
+            Some(on_upgraded(
+                service,
+                &off,
+                newer_manifest,
+                *upgraded_pow_bits,
+            )?)
+        } else {
+            None
+        };
+        let lc = state
+            .get_or_load_internal_lifecycle(service, password)
+            .map_err(FrontendError::from)?;
+        Ok((lc, off, callback_out))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn execute_upgrade_followup_wave(
+    client: &reqwest::Client,
+    active_lifecycle: &InternalLifecycleState,
+    request_chunks: &[RequestChunk],
+    upgraded: bool,
+    relocated_lock_pubs: &HashSet<LockPubKey>,
+    latest_offenders: &humoco_wot::ServerOffenderList,
+    evidence: &mut crate::gateway_resolver::WaveDispatchEvidence,
+    hop0_builder: impl FnOnce() -> Option<(
+        Vec<String>,
+        Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+    )>,
+) {
+    if upgraded {
+        let dispatch2 = crate::gateway_resolver::dispatch_wave_chunks_with_hop0_catchup(
+            client,
+            request_chunks,
+            CHECKOUT_BATCH_TIMEOUT,
+            &active_lifecycle.l2_probe_cache,
+            hop0_builder,
+        )
+        .await;
+        evidence.record_from_result(&dispatch2);
+        evidence.dispatch = dispatch2;
+    } else {
+        crate::gateway_resolver::retry_relocated_and_pending_chunks(
+            client,
+            CHECKOUT_BATCH_TIMEOUT,
+            &active_lifecycle.l2_probe_cache,
+            request_chunks,
+            relocated_lock_pubs,
+            latest_offenders,
+            evidence,
+            hop0_builder,
+        )
+        .await;
+    }
+}
+
 pub(super) fn build_checkout_hop0_catchup(
     state: &AppState,
     session: &crate::session::SessionToken,
@@ -227,49 +309,43 @@ pub(super) async fn dispatch_checkout_with_upgrade_and_equivocation(
         .await?;
         if upgrade.upgraded_manifest.is_some() || upgrade.relocated {
             let upgraded = upgrade.upgraded_manifest.is_some();
-            let (fresh_lifecycle, latest_offenders) = state.with_session_required(
+            let (fresh_lifecycle, latest_offenders, _) = apply_manifest_upgrade_in_session(
+                state,
                 session,
+                password,
                 "Wallet changed during checkout",
-                |service| {
-                    let off = state.get_or_load_server_offender_list(service, password)?;
-                    if let Some((newer_manifest, upgraded_pow_bits)) = upgrade.upgraded_manifest {
-                        item.pow_base_bits = item.pow_base_bits.max(upgraded_pow_bits);
-                        pending_upgrades_by_anchor.insert(item.anchor_id, item.pow_base_bits);
-                        service
-                            .update_l2_anchor_manifest(newer_manifest, password)
-                            .map_err(FrontendError::from)?;
-                        let mut heads = HashMap::new();
-                        heads.insert(
-                            item.anchor_id,
-                            crate::state::load_known_head_receipts_for_anchor(
-                                service,
-                                &item.anchor_id,
-                                password,
-                            )?,
-                        );
-                        let mut pairs = service
-                            .prepare_multi_checkout_request_chunks(
-                                purchase_id,
-                                bundle,
-                                item.pow_base_bits,
-                                super::now()?,
-                                &heads,
-                                password,
-                            )
-                            .map_err(FrontendError::from)?;
-                        if let Some((ctx, chunks)) = pairs.get_mut(v_idx) {
-                            item.context = ctx.clone();
-                            item.request_chunks = std::mem::take(chunks);
-                        }
-                        crate::intent_reconciliation::filter_offender_servers_from_chunks(
-                            &mut item.request_chunks,
-                            &off,
-                        );
-                    }
-                    let lc = state
-                        .get_or_load_internal_lifecycle(service, password)
+                upgrade.upgraded_manifest.as_ref(),
+                |service, off, _newer_manifest, upgraded_pow_bits| {
+                    item.pow_base_bits = item.pow_base_bits.max(upgraded_pow_bits);
+                    pending_upgrades_by_anchor.insert(item.anchor_id, item.pow_base_bits);
+                    let mut heads = HashMap::new();
+                    heads.insert(
+                        item.anchor_id,
+                        crate::state::load_known_head_receipts_for_anchor(
+                            service,
+                            &item.anchor_id,
+                            password,
+                        )?,
+                    );
+                    let mut pairs = service
+                        .prepare_multi_checkout_request_chunks(
+                            purchase_id,
+                            bundle,
+                            item.pow_base_bits,
+                            super::now()?,
+                            &heads,
+                            password,
+                        )
                         .map_err(FrontendError::from)?;
-                    Ok((lc, off))
+                    if let Some((ctx, chunks)) = pairs.get_mut(v_idx) {
+                        item.context = ctx.clone();
+                        item.request_chunks = std::mem::take(chunks);
+                    }
+                    crate::intent_reconciliation::filter_offender_servers_from_chunks(
+                        &mut item.request_chunks,
+                        off,
+                    );
+                    Ok(())
                 },
             )?;
             active_lifecycle = fresh_lifecycle;
@@ -286,50 +362,27 @@ pub(super) async fn dispatch_checkout_with_upgrade_and_equivocation(
             .await?;
             base_trusted_keys = keys.0;
             independently_pinned_creator_keys = keys.1;
-            if upgraded {
-                let dispatch2 = crate::gateway_resolver::dispatch_wave_chunks_with_hop0_catchup(
-                    &client,
-                    &item.request_chunks,
-                    CHECKOUT_BATCH_TIMEOUT,
-                    &active_lifecycle.l2_probe_cache,
-                    || {
-                        build_checkout_hop0_catchup(
-                            state,
-                            session,
-                            &item.voucher,
-                            &opened_bundle,
-                            &item.anchor_id,
-                            &item.context.manifest,
-                            item.pow_base_bits,
-                        )
-                    },
-                )
-                .await;
-                evidence.record_from_result(&dispatch2);
-                evidence.dispatch = dispatch2;
-            } else {
-                crate::gateway_resolver::retry_relocated_and_pending_chunks(
-                    &client,
-                    CHECKOUT_BATCH_TIMEOUT,
-                    &active_lifecycle.l2_probe_cache,
-                    &item.request_chunks,
-                    &upgrade.relocated_lock_pubs,
-                    &latest_offenders,
-                    &mut evidence,
-                    || {
-                        build_checkout_hop0_catchup(
-                            state,
-                            session,
-                            &item.voucher,
-                            &opened_bundle,
-                            &item.anchor_id,
-                            &item.context.manifest,
-                            item.pow_base_bits,
-                        )
-                    },
-                )
-                .await;
-            }
+            execute_upgrade_followup_wave(
+                &client,
+                &active_lifecycle,
+                &item.request_chunks,
+                upgraded,
+                &upgrade.relocated_lock_pubs,
+                &latest_offenders,
+                &mut evidence,
+                || {
+                    build_checkout_hop0_catchup(
+                        state,
+                        session,
+                        &item.voucher,
+                        &opened_bundle,
+                        &item.anchor_id,
+                        &item.context.manifest,
+                        item.pow_base_bits,
+                    )
+                },
+            )
+            .await;
         }
         all_competing_entries.extend(evidence.all_competing_entries);
         all_receipts_for_equiv.extend(evidence.all_receipts_for_equiv);
