@@ -3198,3 +3198,65 @@ async fn test_fetch_sync_info_rejects_malformed_json_as_invalid_payload() {
     );
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn test_fetch_sync_info_accepts_exact_max_json_meta_body_bytes() {
+    use tokio::io::AsyncWriteExt;
+
+    let drop_pub = "aa".repeat(32);
+    let prefix = format!(
+        "{{\"protocol_version\":1,\"drop_pub\":\"{drop_pub}\",\"read_url\":\"https://sync.example.org/drop\",\"channels\":[\"card\"],\"pad\":\""
+    );
+    let suffix = "\"}";
+    let pad_len = MAX_JSON_META_BODY_BYTES - prefix.len() - suffix.len();
+    let exact_body = format!("{prefix}{}{suffix}", "x".repeat(pad_len));
+    assert_eq!(exact_body.len(), MAX_JSON_META_BODY_BYTES);
+
+    let client = create_sync_http_client();
+
+    // 1. Exact cap with explicit Content-Length header
+    let listener1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr1 = listener1.local_addr().unwrap();
+    let body1 = exact_body.clone();
+    let srv1 = tokio::spawn(async move {
+        let (mut stream, _) = listener1.accept().await.unwrap();
+        let req = read_request_non_empty(&mut stream).await;
+        assert!(req.starts_with("GET /sync.php?info"));
+        let raw_resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body1.len(),
+            body1
+        );
+        stream.write_all(raw_resp.as_bytes()).await.unwrap();
+    });
+    let info1 = fetch_sync_info(
+        &client,
+        &format!("http://127.0.0.1:{}/sync.php", addr1.port()),
+    )
+    .await
+    .expect("exact MAX_JSON_META_BODY_BYTES with Content-Length must succeed");
+    assert_eq!(info1.drop_pub, drop_pub);
+    srv1.await.unwrap();
+
+    // 2. Exact cap streamed without Content-Length
+    let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let srv2 = tokio::spawn(async move {
+        let (mut stream, _) = listener2.accept().await.unwrap();
+        let req = read_request_non_empty(&mut stream).await;
+        assert!(req.starts_with("GET /sync.php?info"));
+        let raw_resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{exact_body}"
+        );
+        stream.write_all(raw_resp.as_bytes()).await.unwrap();
+        stream.shutdown().await.unwrap();
+    });
+    let info2 = fetch_sync_info(
+        &client,
+        &format!("http://127.0.0.1:{}/sync.php", addr2.port()),
+    )
+    .await
+    .expect("exact MAX_JSON_META_BODY_BYTES stream must succeed");
+    assert_eq!(info2.drop_pub, drop_pub);
+    srv2.await.unwrap();
+}

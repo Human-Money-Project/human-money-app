@@ -6361,3 +6361,17 @@ async fn paket_b_does_not_retire_starter_when_mirror_fails_inspection() {
         );
     }
 }
+
+#[tokio::test]
+async fn paket_b_quota_exceeded_helper_rejects_empty_and_matches_case_insensitively() {
+    let pw = "TestPassword123!";
+    let (_dir, state, _my_ed_sk, _master_seed) = setup_paket_b_wallet("pb_quota_helper", pw);
+    let url = "https://sync.example.org/sync.php";
+
+    assert!(!state.is_sync_channel_quota_exceeded("", &["backup"]));
+    assert!(!state.is_sync_channel_quota_exceeded(url, &[]));
+
+    state.update_sync_quota_exceeded(url, "backup", true);
+    assert!(state.is_sync_channel_quota_exceeded(url, &["wot", "  BACKUP "]));
+    assert!(!state.is_sync_channel_quota_exceeded(url, &["wot", ""]));
+}
