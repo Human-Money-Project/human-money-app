@@ -613,6 +613,7 @@ pub fn run() {
             unlock_session,
             lock_session,
             refresh_session_activity,
+            confirm_forward_clock_advance,
             generate_mnemonic,
             get_bip39_wordlist,
             get_voucher_standards,

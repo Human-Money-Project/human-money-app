@@ -229,6 +229,7 @@ pub fn calculate_aggregated_balances_with_rules(
     let mut seen_redeemed_tx: HashMap<(String, String, bool), HashSet<(String, String)>> =
         HashMap::new();
 
+    let now_rfc3339 = human_money_core::services::utils::now_utc().to_rfc3339();
     for instance in w.voucher_store.vouchers.values() {
         let is_own = instance.voucher.creator_profile.id.as_deref() == Some(&id.user_id);
         if !is_own {
@@ -247,7 +248,7 @@ pub fn calculate_aggregated_balances_with_rules(
         ) {
             continue;
         }
-        if instance.voucher.is_expired(None) {
+        if instance.voucher.is_expired(Some(&now_rfc3339)) {
             continue;
         }
 
@@ -448,33 +449,17 @@ pub(crate) fn build_enriched_voucher_details(
         .id
         .as_deref()
         .unwrap_or("");
-    let now_utc = chrono::DateTime::parse_from_rfc3339(
-        &human_money_core::services::utils::get_current_timestamp(),
-    )
-    .map(|dt| dt.with_timezone(&chrono::Utc))
-    .unwrap_or_else(|_| chrono::Utc::now());
+    let now_utc = human_money_core::services::utils::now_utc();
     let now_rfc3339 = now_utc.to_rfc3339();
     let is_expired = matches!(
         raw_details.status,
         human_money_core::wallet::instance::VoucherStatus::Expired
     ) || raw_details.voucher.is_expired(Some(&now_rfc3339));
-    let has_terminal_tx = raw_details
-        .voucher
-        .transactions
-        .iter()
-        .any(|tx| tx.t_type == "redeem" || tx.t_type == "claim");
-    let can_courtesy_redeem = is_expired
-        && matches!(
-            raw_details.status,
-            human_money_core::wallet::instance::VoucherStatus::Active
-                | human_money_core::wallet::instance::VoucherStatus::Expired
-        )
-        && !raw_details.voucher.is_to_creator(&id.user_id)
-        && !has_terminal_tx
-        && parse_fixed_point(&frontend_details.current_amount).is_some_and(|v| v > 0)
-        && !raw_details
-            .voucher
-            .is_past_courtesy_redeem_grace(Some(&now_rfc3339));
+    let can_courtesy_redeem = w
+        .voucher_store
+        .vouchers
+        .get(local_id)
+        .is_some_and(|inst| w.can_courtesy_redeem_voucher(local_id, inst, id, now_utc));
     let expired_days = if is_expired {
         chrono::DateTime::parse_from_rfc3339(&raw_details.voucher.valid_until)
             .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_days().max(0) as u64)
@@ -533,6 +518,7 @@ pub fn compute_creator_balances(
         expired_count: usize,
     }
 
+    let now_rfc3339 = human_money_core::services::utils::now_utc().to_rfc3339();
     let mut by_creator: BTreeMap<String, BTreeMap<(String, String, bool), Bucket>> =
         BTreeMap::new();
 
@@ -560,8 +546,8 @@ pub fn compute_creator_balances(
             continue;
         }
 
-        let is_expired =
-            matches!(inst.status, VoucherStatus::Expired) || inst.voucher.is_expired(None);
+        let is_expired = matches!(inst.status, VoucherStatus::Expired)
+            || inst.voucher.is_expired(Some(&now_rfc3339));
 
         let val = w
             .resolve_last_tx_spendable_amount(id, &inst.voucher)
@@ -951,7 +937,7 @@ mod tests {
         bob_svc
             .create_detached_signature_response_bundle(
                 &draft,
-                "witness",
+                "guarantor",
                 &minuto_toml,
                 Some("Seen at city hall"),
                 None,
@@ -992,8 +978,8 @@ mod tests {
             .expect("Unlocked wallet should return overview");
         assert_eq!(overview.groups.len(), 1);
         let g = &overview.groups[0];
-        assert_eq!(g.role, "witness");
-        assert!(!g.carries_liability);
+        assert_eq!(g.role, "guarantor");
+        assert!(g.carries_liability);
         assert_eq!(g.counterparties.len(), 1);
         assert_eq!(
             g.counterparties[0].counterparty_name.as_deref(),

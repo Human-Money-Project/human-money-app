@@ -33,6 +33,7 @@ import { classifyExtension, classifyHumocoFile, extractHumocoDeepLink, formatCar
 import { marketService } from "./services/marketService";
 import { recoveryService } from "./services/recoveryService";
 import { backupService } from "./services/backupService";
+import { authService } from "./services/authService";
 import { updateService } from "./services/updateService";
 import { translateError } from "./utils/errorHelper";
 import { readTauriFileBounded } from "./utils/fileIo";
@@ -73,6 +74,8 @@ function AppContent() {
         isAuthenticated,
         protectAction,
         clockDriftDetected,
+        forwardClockDriftDetected,
+        refreshSessionStatus,
     } = useSession();
     const isLoggedIn = isAuthenticated;
     const isAuthReady = isLoggedIn && appState.view !== 'needs_profile';
@@ -112,6 +115,27 @@ function AppContent() {
     const [pendingDeepLinkSync, setPendingDeepLinkSync] = useState<{ url: string; isList: boolean } | null>(null);
     const [isProbingDeepLinkSync, setIsProbingDeepLinkSync] = useState(false);
     const [pendingDeepLinkList, setPendingDeepLinkList] = useState<SyncListConnectTarget | null>(null);
+    const [confirmingForwardClock, setConfirmingForwardClock] = useState(false);
+    const [clockAdvanceError, setClockAdvanceError] = useState<string | null>(null);
+
+    const handleConfirmForwardClockAdvance = useCallback(async () => {
+        if (confirmingForwardClock) return;
+        setConfirmingForwardClock(true);
+        setClockAdvanceError(null);
+        try {
+            const status = await protectAction(
+                async (password) => authService.confirmForwardClockAdvance(password ?? undefined),
+                { requireFullAccess: true },
+            );
+            if (status) {
+                await refreshSessionStatus?.();
+            }
+        } catch (err) {
+            setClockAdvanceError(translateError(err));
+        } finally {
+            setConfirmingForwardClock(false);
+        }
+    }, [confirmingForwardClock, protectAction, refreshSessionStatus]);
 
     useEffect(() => {
         let mounted = true;
@@ -640,10 +664,37 @@ function AppContent() {
                                         <AlertBanner
                                             variant="warning"
                                             title={t('auth.clockDriftTitle', 'Geräteuhr weicht ab')}
+                                            action={
+                                                forwardClockDriftDetected ? (
+                                                    <Button
+                                                        size="sm"
+                                                        variant="secondary"
+                                                        onClick={handleConfirmForwardClockAdvance}
+                                                        disabled={confirmingForwardClock}
+                                                        data-testid="confirm-forward-clock-btn"
+                                                    >
+                                                        {confirmingForwardClock
+                                                            ? t('auth.clockDriftConfirming', 'Wird bestätigt…')
+                                                            : t('auth.clockDriftConfirmAction', 'Neues Datum bestätigen')}
+                                                    </Button>
+                                                ) : undefined
+                                            }
                                         >
-                                            {t(
-                                                'auth.clockDriftDescription',
-                                                'Deine Geräteuhr weicht deutlich vom letzten bekannten Stand ab. Automatisches Aufräumen und Ablaufen sind zum Schutz deiner Daten pausiert, bis Datum und Uhrzeit auf diesem Gerät wieder stimmen.',
+                                            <p>
+                                                {forwardClockDriftDetected
+                                                    ? t(
+                                                        'auth.clockDriftForwardDescription',
+                                                        'Deine Geräteuhr liegt ungewöhnlich weit voraus. Wenn das aktuelle Datum stimmt, bestätige es hier, damit Ablauf- und Aufräumregeln wieder normal laufen.',
+                                                    )
+                                                    : t(
+                                                        'auth.clockDriftDescription',
+                                                        'Deine Geräteuhr weicht deutlich vom letzten bekannten Stand ab. Automatisches Aufräumen und Ablaufen sind zum Schutz deiner Daten pausiert, bis Datum und Uhrzeit auf diesem Gerät wieder stimmen.',
+                                                    )}
+                                            </p>
+                                            {clockAdvanceError && (
+                                                <p className="mt-1.5 text-xs font-medium text-rose-700" data-testid="clock-drift-confirm-error">
+                                                    {clockAdvanceError}
+                                                </p>
                                             )}
                                         </AlertBanner>
                                     </div>

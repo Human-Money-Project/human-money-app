@@ -135,7 +135,9 @@ pub fn get_market_view_impl(
     password: Option<String>,
     state: &AppState,
 ) -> Result<FrontendMarketSnapshot, FrontendError> {
-    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let now = human_money_core::services::utils::now_utc()
+        .timestamp()
+        .max(0) as u64;
     let (mut service, resolved_pw) = state
         .authorize_and_lock_secret(crate::state::RequiredAccess::Unlocked, password.as_deref())?;
     let pw = resolved_pw.as_deref().map(String::as_str);
@@ -160,11 +162,15 @@ pub fn get_market_view_impl(
     let mut store = state
         .load_card_store_or_cached(&mut service, pw)
         .map_err(FrontendError::from)?;
-    let before_count = store.cards.len();
-    store.cards.retain(|_, c| c.card.payload.valid_until > now);
-    if store.cards.len() != before_count && can_persist {
-        if let Err(e) = state.save_card_store(&mut service, &store, pw) {
-            log::warn!("Failed to persist pruned expired market cards: {}", e);
+    if let Some(cleanup_now) = service.conservative_cleanup_now_secs() {
+        let before_count = store.cards.len();
+        store
+            .cards
+            .retain(|_, c| c.card.payload.valid_until > cleanup_now);
+        if store.cards.len() != before_count && can_persist {
+            if let Err(e) = state.save_card_store(&mut service, &store, pw) {
+                log::warn!("Failed to persist pruned expired market cards: {}", e);
+            }
         }
     }
 

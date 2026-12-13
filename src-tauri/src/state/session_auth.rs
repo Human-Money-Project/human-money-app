@@ -810,7 +810,6 @@ impl AppState {
         ) {
             (Ok(mut history), Ok(mut outgoing)) => {
                 let retention_duration = Duration::days(BUNDLE_RETENTION_DAYS);
-                let now = Utc::now();
 
                 let mut history_changed = false;
                 for record in &mut history {
@@ -820,13 +819,15 @@ impl AppState {
                     }
                 }
                 let prev_outgoing_len = outgoing.bundles.len();
-                outgoing.bundles.retain(|_, entry| {
-                    entry
-                        .created_at
-                        .parse::<chrono::DateTime<Utc>>()
-                        .map(|ts| now.signed_duration_since(ts) <= retention_duration)
-                        .unwrap_or(true)
-                });
+                if let Some(cleanup_now) = service.conservative_cleanup_now_utc() {
+                    outgoing.bundles.retain(|_, entry| {
+                        entry
+                            .created_at
+                            .parse::<chrono::DateTime<Utc>>()
+                            .map(|ts| cleanup_now.signed_duration_since(ts) <= retention_duration)
+                            .unwrap_or(true)
+                    });
+                }
                 let outgoing_changed = outgoing.bundles.len() != prev_outgoing_len;
 
                 if history_changed || outgoing_changed {
@@ -1013,5 +1014,104 @@ impl AppState {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{StoredOutgoingBundle, StoredOutgoingBundles};
+
+    #[test]
+    fn f19_session_init_conservative_cleanup_preserves_non_expired_outgoing_under_forward_jump() {
+        struct MockTimeReset;
+        impl Drop for MockTimeReset {
+            fn drop(&mut self) {
+                human_money_core::services::utils::set_mock_time(None);
+            }
+        }
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                if self.0.exists() {
+                    std::fs::remove_dir_all(&self.0).expect("clean up test temp dir");
+                }
+            }
+        }
+        let _guard = MockTimeReset;
+        let t0 = chrono::Utc::now() - Duration::days(BUNDLE_RETENTION_DAYS + 20);
+        human_money_core::services::utils::set_mock_time(Some(t0.to_rfc3339()));
+
+        let dir = TempDirGuard(crate::test_support::temp_test_dir("f19_session_cleanup"));
+        let wallet_dir = dir.0.join("wallet_data");
+        std::fs::create_dir_all(&wallet_dir).unwrap();
+        let pw = "StrongTestPass123!";
+        let mut service = human_money_core::app_service::AppService::new(&wallet_dir).unwrap();
+        let mnemonic = human_money_core::app_service::AppService::generate_mnemonic(
+            12,
+            human_money_core::MnemonicLanguage::English,
+        )
+        .unwrap();
+        service
+            .create_profile(
+                "F19Tester",
+                &mnemonic,
+                None,
+                pw,
+                human_money_core::MnemonicLanguage::English,
+                "dev-f19".to_string(),
+                false,
+                human_money_core::ProfileCreationOrigin::Fresh,
+            )
+            .unwrap();
+        let folder = service.list_profiles().unwrap()[0].folder_name.clone();
+        service
+            .login(&folder, pw, false, "dev-f19".to_string())
+            .unwrap();
+
+        let state =
+            AppState::new(human_money_core::app_service::AppService::new(&wallet_dir).unwrap());
+        let mut store = StoredOutgoingBundles::default();
+        store.bundles.insert(
+            "recent-at-seal".to_string(),
+            StoredOutgoingBundle {
+                bundle_id: "recent-at-seal".to_string(),
+                recipient_id: "bob@example".to_string(),
+                created_at: (t0 - Duration::days(5)).to_rfc3339(),
+                bundle_bytes: vec![1, 2, 3],
+            },
+        );
+        store.bundles.insert(
+            "old-before-seal".to_string(),
+            StoredOutgoingBundle {
+                bundle_id: "old-before-seal".to_string(),
+                recipient_id: "bob@example".to_string(),
+                created_at: (t0 - Duration::days(BUNDLE_RETENTION_DAYS + 5)).to_rfc3339(),
+                bundle_bytes: vec![4, 5, 6],
+            },
+        );
+        let mut batch = ProfileBatchCommit::new();
+        batch.outgoing_bundles(store);
+        batch.commit(&state, &mut service, Some(pw)).unwrap();
+        service.logout();
+
+        // Restore mock time to real Utc::now() (BUNDLE_RETENTION_DAYS + 20d ahead of seal_ts = t0),
+        // so raw Utc::now() would see "recent-at-seal" as expired while conservative_cleanup_now_utc
+        // clamps to seal_ts = t0 (and skips cleanup entirely if jump > 5y).
+        human_money_core::services::utils::set_mock_time(Some(chrono::Utc::now().to_rfc3339()));
+        service
+            .login(&folder, pw, false, "dev-f19".to_string())
+            .unwrap();
+        state.initialize_profile_session(&mut service, pw).unwrap();
+
+        let remaining = load_outgoing_bundles(&mut service, Some(pw)).unwrap();
+        assert!(
+            remaining.bundles.contains_key("recent-at-seal"),
+            "F19: conservative cleanup clamped to seal_ts must keep bundle not expired at seal_ts"
+        );
+        assert!(
+            !remaining.bundles.contains_key("old-before-seal"),
+            "F19 positive control: bundle already expired relative to seal_ts must be pruned"
+        );
     }
 }

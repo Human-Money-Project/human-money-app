@@ -171,6 +171,7 @@ export const COMMAND_ACCESS_POLICY = {
     disable_profile_pin: "full",
     change_profile_password: "full",
     delete_profile: "full",
+    confirm_forward_clock_advance: "full",
     create_new_voucher: "full",
     patch_security_policy: "full",
     create_detached_signature_response_bundle: "full",

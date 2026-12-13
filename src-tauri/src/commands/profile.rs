@@ -29,32 +29,18 @@ fn compact_sync_url_for_contact_uri(raw: &str) -> String {
 
 fn resolve_profile_name_fallback(
     service: &human_money_core::app_service::AppService,
-    app: Option<&tauri::AppHandle>,
+    _app: Option<&tauri::AppHandle>,
 ) -> Option<String> {
-    use tauri::Manager;
     let profiles = service.list_profiles().unwrap_or_default();
-    let candidate = if let Some(app_handle) = app {
-        app_handle
-            .path()
-            .app_data_dir()
-            .ok()
-            .and_then(|app_dir| {
-                let wallet_dir = app_dir.join("wallet_data");
-                crate::commands::auth::resolve_active_profile_folder(service, None, &wallet_dir)
-                    .ok()
-            })
-            .and_then(|folder| {
-                profiles
-                    .iter()
-                    .find(|p| p.folder_name == folder)
-                    .map(|p| p.profile_name.clone())
-            })
-    } else if profiles.len() == 1 {
-        Some(profiles[0].profile_name.clone())
-    } else {
-        None
-    };
-    candidate
+    service
+        .active_profile_folder_name()
+        .ok()
+        .and_then(|folder| {
+            profiles
+                .iter()
+                .find(|p| p.folder_name == folder)
+                .map(|p| p.profile_name.clone())
+        })
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
 }

@@ -43,6 +43,7 @@ export interface SessionContextType {
     isScreenLocked?: boolean;
     sessionTimeoutSeconds?: number | null;
     clockDriftDetected?: boolean;
+    forwardClockDriftDetected?: boolean;
     refreshSessionStatus?: () => Promise<void>;
 }
 

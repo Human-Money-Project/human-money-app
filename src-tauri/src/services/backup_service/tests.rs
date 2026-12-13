@@ -5713,7 +5713,7 @@ fn issue5_restore_replaces_same_identity_sibling_with_corrupt_seal_and_journal()
 
     let mut service = setup_test_app(&wallet_dir, "Alice Primary", password);
     let old_folder = service.active_profile_folder_name().unwrap();
-    let alice_identity = service
+    let _alice_identity = service
         .with_wallet_and_identity(|_, id| id.clone())
         .unwrap();
 
@@ -5753,7 +5753,7 @@ fn issue5_restore_replaces_same_identity_sibling_with_corrupt_seal_and_journal()
         passphrase: None,
         language: human_money_core::MnemonicLanguage::English,
     };
-    let (outcome, name, _) = restore_backup_impl(
+    let (outcome, _name, _) = restore_backup_impl(
         &sync_dir,
         creds,
         "NewPassword123!",
@@ -5763,11 +5763,9 @@ fn issue5_restore_replaces_same_identity_sibling_with_corrupt_seal_and_journal()
     .unwrap();
 
     let final_name = super::restore::replace_local_profile_with_restored(
+        &mut restore_service,
         &wallet_dir,
         &old_folder,
-        &outcome.folder_name,
-        &alice_identity,
-        name,
     )
     .expect("restore replacement must succeed via integrity record even if sibling seal/wallet is corrupt");
     assert_eq!(final_name, "Alice Primary");
@@ -5783,11 +5781,9 @@ fn issue5_restore_replaces_same_identity_sibling_with_corrupt_seal_and_journal()
     fs::write(rogue_dir.join("seal.enc"), b"{corrupt").unwrap();
     fs::write(rogue_dir.join("storage_integrity.json"), b"{corrupt").unwrap();
     let err = super::restore::replace_local_profile_with_restored(
+        &mut restore_service,
         &wallet_dir,
         "rogue_corrupt",
-        &outcome.folder_name,
-        &alice_identity,
-        "Alice Primary".to_string(),
     )
     .expect_err("replacement must fail closed when neither seal nor integrity proves ownership");
     assert!(

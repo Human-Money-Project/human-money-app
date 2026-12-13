@@ -59,6 +59,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const [isScreenLocked, setIsScreenLocked] = useState(false);
     const [sessionTimeoutSeconds, setSessionTimeoutSeconds] = useState<number | null>(null);
     const [clockDriftDetected, setClockDriftDetected] = useState(false);
+    const [forwardClockDriftDetected, setForwardClockDriftDetected] = useState(false);
 
     const lastHeartbeatRef = useRef(0);
     const accessModeRef = useRef<SessionAccessMode>('full');
@@ -136,6 +137,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             setBaseAccessMode(nextBase);
             setHasCachedSession(nextCached);
             setClockDriftDetected(Boolean(status.isUnlocked && status.clockDriftDetected));
+            setForwardClockDriftDetected(Boolean(status.isUnlocked && status.forwardClockDriftDetected));
 
             if (nextCached && isAuthenticatedRef.current) {
                 lastHeartbeatRef.current = Date.now();
@@ -505,6 +507,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                 isScreenLocked,
                 sessionTimeoutSeconds,
                 clockDriftDetected,
+                forwardClockDriftDetected,
                 refreshSessionStatus,
             }}
         >
