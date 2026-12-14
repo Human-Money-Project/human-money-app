@@ -220,6 +220,7 @@ pub fn record_equivocation_and_refresh_cache(
 /// Knot B shared post-processing helper: combines pre-detected `EquivocationProof`s with any
 /// additional proofs discovered across `receipts`, records every proof into `ServerOffenderList` +
 /// state cache, and returns `(all_proofs, offending_lock_pubs, latest_offenders)`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn collect_and_record_equivocations(
     state: &AppState,
     service: &mut human_money_core::app_service::AppService,

@@ -309,6 +309,7 @@ pub(crate) fn collect_positive_lock_trust_sources(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn resolve_trusted_lock_keys(
     state: &AppState,
     session: &crate::session::SessionToken,

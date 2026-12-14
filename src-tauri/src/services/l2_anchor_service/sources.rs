@@ -528,6 +528,7 @@ pub(crate) fn has_complete_unbound_series_tickets(
         })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn find_reusable_online_series_anchor(
     service: &mut human_money_core::app_service::AppService,
     policy: &SecurityPolicy,

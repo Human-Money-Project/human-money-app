@@ -225,9 +225,7 @@ pub(crate) async fn try_follow_relocation_notice(
         else {
             return None;
         };
-        let Some(next_notice) = info.revocation.filter(|r| r.replacement.is_some()) else {
-            return None;
-        };
+        let next_notice = info.revocation.filter(|r| r.replacement.is_some())?;
         cur_old_w = rep.write_url.trim().to_string();
         cur_r = rep.read_url.trim().to_string();
         cur_notice = next_notice;

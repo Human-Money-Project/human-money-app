@@ -3167,7 +3167,7 @@ async fn f02_cosigner_committee_rejects_own_sync_only_with_actionable_error() {
         )
         .unwrap();
         state.write_cache_slot_for_service(
-            &mut s,
+            &s,
             |c| &mut c.own_sync_descriptor,
             Some(crate::state::active_own_sync_descriptor(Some(&own_admin))),
         );
@@ -3194,7 +3194,6 @@ async fn f02_cosigner_committee_rejects_own_sync_only_with_actionable_error() {
                     syncs: Vec::new(),
                 },
             )]),
-            ..Default::default()
         };
         crate::state::save_store(&mut s, crate::state::STORE_ADDRESS_BOOK, &book, Some(pw))
             .unwrap();
