@@ -1112,4 +1112,33 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
             expect(screen.queryByTestId('voucher-blocking-l2-intent-banner')).not.toBeInTheDocument();
         });
     });
+
+    it('renders calm sunset notice line only when onlineProtectionSunsetAt is present', async () => {
+        const sunsetTs = 1_820_000_000;
+        vi.mocked(voucherService.getDetails).mockResolvedValueOnce({
+            ...mockAnchoredDetails,
+            onlineProtectionSunsetAt: sunsetTs,
+        });
+
+        const first = render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+        const notice = await screen.findByTestId('voucher-l2-sunset-notice');
+        expect(notice).toHaveTextContent(new Date(sunsetTs * 1000).toLocaleDateString());
+        first.unmount();
+
+        vi.mocked(voucherService.getDetails).mockResolvedValueOnce({
+            ...mockAnchoredDetails,
+            onlineProtectionSunsetAt: null,
+        });
+        render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+        await screen.findAllByText(/FreeTaler/);
+        expect(screen.queryByTestId('voucher-l2-sunset-notice')).not.toBeInTheDocument();
+    });
 });

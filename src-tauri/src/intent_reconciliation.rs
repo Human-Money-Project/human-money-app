@@ -314,6 +314,7 @@ pub(crate) async fn ensure_missing_genesis_ticket_for_intent(
                 max_entries_per_bound_bucket: None,
                 probed_at_secs: now_secs,
                 delegation: None,
+                sunset_at: None,
                 error: None,
             }
         });
@@ -1774,6 +1775,7 @@ mod tests {
                 max_inodes: 50000,
                 probed_at_secs: 1,
                 delegation: None,
+                sunset_at: None,
                 error: None,
                 max_entries_per_bucket: None,
                 max_entries_per_bound_bucket: None,
@@ -2831,6 +2833,7 @@ mod tests {
                 max_entries_per_bound_bucket: None,
                 probed_at_secs: 1_760_000_000,
                 delegation: None,
+                sunset_at: None,
                 error: None,
             },
         );

@@ -753,12 +753,13 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
 
     const handleRevokeServer = (opts: {
         clearRevocation: boolean;
+        effectiveAt?: number;
         reason?: string;
         replacementUrl?: string;
     }) =>
         runProtected(setIsRevokingServer, async (pwd) => {
             const nowSec = Math.floor(Date.now() / 1000);
-            const effectiveAt = opts.clearRevocation ? null : nowSec;
+            const effectiveAt = opts.clearRevocation ? null : (opts.effectiveAt ?? nowSec);
             const updated = await marketService.revokeOwnSyncServer(
                 effectiveAt,
                 opts.clearRevocation ? undefined : opts.reason?.trim() || undefined,

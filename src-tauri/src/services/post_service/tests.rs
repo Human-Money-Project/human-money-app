@@ -495,6 +495,7 @@ fn build_test_anchor_manifest_and_probe_cache() -> (
                     issued_at: 1_760_000_000,
                     sig,
                 }),
+                sunset_at: None,
                 error: None,
                 max_entries_per_bucket: None,
                 max_entries_per_bound_bucket: None,

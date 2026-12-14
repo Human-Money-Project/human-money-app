@@ -27,7 +27,9 @@ pub use contacts_repo::{
     apply_revocation_notice_to_address_book, clear_revocation, is_revocation_effective,
     merge_contact_syncs,
 };
-pub(crate) use profile_cache::{active_own_sync_descriptor, ProfileBatchCommit};
+pub(crate) use profile_cache::{
+    active_own_sync_descriptor, active_own_sync_sunset_at, ProfileBatchCommit,
+};
 pub use session_auth::{PendingProfileLock, ProfileSessionLock, RequiredAccess};
 pub(crate) use storage::{apply_app_notices_update, merge_btree_map_3way, merge_sync_state_3way};
 pub use storage::{

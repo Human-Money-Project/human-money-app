@@ -210,4 +210,94 @@ describe('HostSyncAdminPanel Stage 4B 2-step relocation', () => {
       /lock\.enabled = false/,
     );
   });
+
+  it('starts and cancels orderly sunset draining mode with safe quarter date', async () => {
+    const onRevokeServer = vi.fn().mockResolvedValue(true);
+    // Quarter 8160 -> year 2040, Q1 (Mar 31 2040 + 30d = Apr 30 2040)
+    const statusWithLock = makeAdminStatus({ maxActiveLockQuarter: 8160 });
+
+    const first = render(
+      <HostSyncAdminPanel
+        adminStatus={statusWithLock}
+        hostPolicy={basePolicy}
+        onHostPolicyChange={vi.fn()}
+        hostQuotas={{ maxTotalStorageMb: 100, maxMembers: 50, maxUserStorageMb: 5 }}
+        onHostQuotasChange={vi.fn()}
+        isUpdatingPolicy={false}
+        isCopyingRustConfig={false}
+        isRevokingServer={false}
+        isDeletingAdmin={false}
+        onUpdateHostPolicy={vi.fn()}
+        onCopyRustConfig={vi.fn()}
+        onRevokeServer={onRevokeServer}
+        onCompleteRelocation={vi.fn()}
+        onDeleteHost={vi.fn()}
+        syncLatestVersion="0.4.0"
+      />,
+    );
+
+    await userEvent.click(screen.getByTestId('sync-host-sunset-button'));
+    expect(screen.getByTestId('sync-host-sunset-safe-date')).toHaveTextContent(/Q1 2040/);
+
+    const dateInput = screen.getByTestId('sync-host-sunset-date-input') as HTMLInputElement;
+    expect(dateInput.value).toBe('2040-05-01');
+    await userEvent.type(screen.getByTestId('sync-host-sunset-reason-input'), 'Group closing');
+    await userEvent.click(screen.getByTestId('sync-host-sunset-confirm-button'));
+
+    await waitFor(() => {
+      expect(onRevokeServer).toHaveBeenCalledWith({
+        clearRevocation: false,
+        effectiveAt: Math.floor(new Date('2040-05-01T23:59:59Z').getTime() / 1000),
+        reason: 'Group closing',
+        replacementUrl: '',
+      });
+    });
+    first.unmount();
+
+    // When future sunset is active without relocation, show abort banner and no relocation input
+    const futureSec = Math.floor(Date.now() / 1000) + 10 * 86400;
+    const drainingStatus = makeAdminStatus({
+      revocation: {
+        dropPub: 'aa'.repeat(32),
+        writeUrl: 'https://old.example/sync.php',
+        issuedAt: futureSec - 100,
+        effectiveAt: futureSec,
+        reason: 'Group closing',
+        replacement: null,
+        signature: 'ff'.repeat(64),
+      },
+      relocation: null,
+    });
+
+    render(
+      <HostSyncAdminPanel
+        adminStatus={drainingStatus}
+        hostPolicy={basePolicy}
+        onHostPolicyChange={vi.fn()}
+        hostQuotas={{ maxTotalStorageMb: 100, maxMembers: 50, maxUserStorageMb: 5 }}
+        onHostQuotasChange={vi.fn()}
+        isUpdatingPolicy={false}
+        isCopyingRustConfig={false}
+        isRevokingServer={false}
+        isDeletingAdmin={false}
+        onUpdateHostPolicy={vi.fn()}
+        onCopyRustConfig={vi.fn()}
+        onRevokeServer={onRevokeServer}
+        onCompleteRelocation={vi.fn()}
+        onDeleteHost={vi.fn()}
+        syncLatestVersion="0.4.0"
+      />,
+    );
+
+    expect(screen.getByTestId('sync-host-sunset-banner')).toBeInTheDocument();
+    expect(screen.queryByTestId('sync-host-relocation-banner')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('sync-host-sunset-cancel-button'));
+    await waitFor(() => {
+      expect(onRevokeServer).toHaveBeenCalledWith({
+        clearRevocation: true,
+        reason: '',
+        replacementUrl: '',
+      });
+    });
+  });
 });

@@ -53,6 +53,35 @@ function isServerVersionOlder(current?: string | null, latest?: string | null): 
     return false;
 }
 
+export function formatQuarterLabel(q: number): string {
+    const year = Math.floor(q / 4);
+    const qn = (q % 4) + 1;
+    return `Q${qn} ${year}`;
+}
+
+export function quarterToSafeShutdownDate(q: number): Date {
+    const year = Math.floor(q / 4);
+    const qn = q % 4;
+    // End of quarter UTC: Mar 31 / Jun 30 / Sep 30 / Dec 31, plus 30 days grace
+    const nextQuarterStartUtc = new Date(Date.UTC(year, (qn + 1) * 3, 1, 0, 0, 0));
+    const safeUtcMs = nextQuarterStartUtc.getTime() + 30 * 86_400_000;
+    return new Date(safeUtcMs);
+}
+
+function toIsoDateInputValue(d: Date): string {
+    const y = d.getUTCFullYear();
+    const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(d.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+}
+
+function computeDefaultSunsetDateStr(maxActiveLockQuarter?: number | null): string {
+    const minDefaultMs = Date.now() + 90 * 86_400_000;
+    const safeMs =
+        maxActiveLockQuarter != null ? quarterToSafeShutdownDate(maxActiveLockQuarter).getTime() : 0;
+    return toIsoDateInputValue(new Date(Math.max(minDefaultMs, safeMs)));
+}
+
 export interface HostSyncAdminPanelProps {
     adminStatus: FrontendSyncAdminStatus;
     hostPolicy: FrontendMemberPolicyDto;
@@ -68,6 +97,7 @@ export interface HostSyncAdminPanelProps {
     onCopyRustConfig: (useWizardPolicy: boolean) => void;
     onRevokeServer: (opts: {
         clearRevocation: boolean;
+        effectiveAt?: number;
         reason?: string;
         replacementUrl?: string;
     }) => Promise<boolean>;
@@ -106,6 +136,11 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
     const [isRevokeModalOpen, setIsRevokeModalOpen] = useState(false);
     const [revokeReplacementUrl, setRevokeReplacementUrl] = useState('');
     const [revokeReason, setRevokeReason] = useState('');
+    const [isSunsetPanelOpen, setIsSunsetPanelOpen] = useState(false);
+    const [sunsetDate, setSunsetDate] = useState(() =>
+        computeDefaultSunsetDateStr(adminStatus.maxActiveLockQuarter),
+    );
+    const [sunsetReason, setSunsetReason] = useState('');
     const [relocationTargetUrl, setRelocationTargetUrl] = useState(
         adminStatus.relocation?.plannedWriteUrl || adminStatus.revocation?.replacement?.writeUrl || ''
     );
@@ -227,6 +262,29 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
         });
         if (ok) setIsRevokeModalOpen(false);
     };
+
+    const handleSubmitSunset = async () => {
+        const parsedMs = new Date(`${sunsetDate}T23:59:59Z`).getTime();
+        if (!Number.isFinite(parsedMs)) return;
+        const effectiveAt = Math.floor(parsedMs / 1000);
+        const ok = await onRevokeServer({
+            clearRevocation: false,
+            effectiveAt,
+            reason: sunsetReason,
+            replacementUrl: '',
+        });
+        if (ok) setIsSunsetPanelOpen(false);
+    };
+
+    const isOrderlySunset = Boolean(
+        adminStatus.revocation &&
+            !adminStatus.relocation &&
+            adminStatus.revocation.effectiveAt * 1000 > Date.now(),
+    );
+    const safeShutdownDate =
+        adminStatus.maxActiveLockQuarter != null
+            ? quarterToSafeShutdownDate(adminStatus.maxActiveLockQuarter)
+            : null;
 
     const handleSubmitCompleteRelocation = async () => {
         if (!onCompleteRelocation || !relocationTargetUrl.trim()) return;
@@ -409,7 +467,37 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                 </div>
             )}
 
-            {(adminStatus.revocation || adminStatus.relocation) && (
+            {isOrderlySunset && adminStatus.revocation && (
+                <div
+                    data-testid="sync-host-sunset-banner"
+                    className="p-4 bg-sky-50 border border-sky-200 rounded-2xl text-xs text-sky-950 space-y-2"
+                >
+                    <div className="font-semibold flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                            {t('settings.syncHostSunsetActiveTitle', {
+                                date: new Date(adminStatus.revocation.effectiveAt * 1000).toLocaleDateString(),
+                                defaultValue: 'Auslauf-Modus aktiv — Abschaltung am {{date}}',
+                            })}
+                        </span>
+                        <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            data-testid="sync-host-sunset-cancel-button"
+                            onClick={() => handleSubmitRevoke(true)}
+                            disabled={isRevokingServer || isCompletingRelocation}
+                            className="text-xs"
+                        >
+                            {t('settings.syncHostSunsetCancelButton', 'Abschaltung abbrechen')}
+                        </Button>
+                    </div>
+                    {adminStatus.revocation.reason && (
+                        <p className="text-sky-900">{adminStatus.revocation.reason}</p>
+                    )}
+                </div>
+            )}
+
+            {(adminStatus.revocation || adminStatus.relocation) && !isOrderlySunset && (
                 <div
                     data-testid="sync-host-relocation-banner"
                     className="p-4 bg-amber-50 border border-amber-300 rounded-2xl text-xs text-amber-900 space-y-3"
@@ -549,7 +637,24 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                     type="button"
                     variant="secondary"
                     size="sm"
-                    onClick={() => setIsRevokeModalOpen(true)}
+                    onClick={() => {
+                        setIsSunsetPanelOpen((prev) => !prev);
+                        setIsRevokeModalOpen(false);
+                    }}
+                    data-testid="sync-host-sunset-button"
+                    className="gap-1.5 text-xs"
+                >
+                    <AlertTriangle size={13} />
+                    <span>{t('settings.syncHostSunsetButton', 'Geordnet beenden (auslaufen lassen)')}</span>
+                </Button>
+                <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                        setIsRevokeModalOpen(true);
+                        setIsSunsetPanelOpen(false);
+                    }}
                     className="gap-1.5 text-xs"
                 >
                     <AlertTriangle size={13} />
@@ -566,6 +671,81 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                     <span>{t('settings.syncHostDelete')}</span>
                 </Button>
             </div>
+
+            {isSunsetPanelOpen && (
+                <div
+                    data-testid="sync-host-sunset-panel"
+                    className="p-4 bg-sky-50/70 border border-sky-200 rounded-2xl space-y-3 text-xs"
+                >
+                    <h4 className="font-bold text-sky-950">
+                        {t('settings.syncHostSunsetPanelTitle', 'Sync-Dienst geordnet beenden')}
+                    </h4>
+                    <p className="text-[11px] text-sky-900 leading-relaxed" data-testid="sync-host-sunset-safe-date">
+                        {adminStatus.maxActiveLockQuarter != null && safeShutdownDate
+                            ? t('settings.syncHostSunsetSafeDate', {
+                                  quarter: formatQuarterLabel(adminStatus.maxActiveLockQuarter),
+                                  date: safeShutdownDate.toLocaleDateString(),
+                                  defaultValue:
+                                      'Aktive Gutscheine laufen bis max. {{quarter}} — sicher abschaltbar ab {{date}}.',
+                              })
+                            : t(
+                                  'settings.syncHostSunsetNoActiveVouchers',
+                                  'Keine aktiven Gutscheine — Abschaltdatum kann frei gewählt werden.'
+                              )}
+                    </p>
+                    <div className="space-y-1">
+                        <label className="block font-semibold text-theme-secondary">
+                            {t('settings.syncHostSunsetDateLabel', 'Geplantes Abschaltdatum')}
+                        </label>
+                        <input
+                            type="date"
+                            data-testid="sync-host-sunset-date-input"
+                            value={sunsetDate}
+                            onChange={(e) => setSunsetDate(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl border border-theme-subtle bg-white text-xs font-mono"
+                        />
+                    </div>
+                    <div className="space-y-1">
+                        <label className="block font-semibold text-theme-secondary">
+                            {t('settings.syncHostRevokeReasonLabel', 'Grund (optional)')}
+                        </label>
+                        <input
+                            type="text"
+                            maxLength={200}
+                            data-testid="sync-host-sunset-reason-input"
+                            value={sunsetReason}
+                            onChange={(e) => setSunsetReason(e.target.value)}
+                            placeholder={t('settings.syncHostSunsetReasonPlaceholder', 'z. B. Gruppe löst sich auf')}
+                            className="w-full px-3 py-2 rounded-xl border border-theme-subtle bg-white text-xs"
+                        />
+                    </div>
+                    <div className="flex items-center gap-2 pt-1">
+                        <Button
+                            type="button"
+                            variant="primary"
+                            size="sm"
+                            data-testid="sync-host-sunset-confirm-button"
+                            onClick={() => void handleSubmitSunset()}
+                            disabled={isRevokingServer || !sunsetDate}
+                            className="text-xs"
+                        >
+                            {isRevokingServer
+                                ? t('common.saving', 'Speichern…')
+                                : t('settings.syncHostSunsetConfirmButton', 'Auslauf-Modus starten')}
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setIsSunsetPanelOpen(false)}
+                            disabled={isRevokingServer}
+                            className="text-xs"
+                        >
+                            {t('common.cancel', 'Abbrechen')}
+                        </Button>
+                    </div>
+                </div>
+            )}
 
             {isRevokeModalOpen && (
                 <div className="p-4 bg-amber-50/70 border border-amber-200 rounded-2xl space-y-3 text-xs">

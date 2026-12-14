@@ -275,6 +275,7 @@ pub async fn probe_lock_server(
         max_entries_per_bound_bucket: None,
         probed_at_secs: now_secs,
         delegation: None,
+        sunset_at: None,
         error: None,
     };
 
@@ -324,13 +325,15 @@ pub async fn probe_lock_server(
             .unwrap_or_else(|| failed.drop_pub.clone());
         if !rev_admin.is_empty()
             && verify_revocation_notice(rev, &rev_admin, &clean_write_url).is_ok()
-            && rev.effective_at <= now_secs
         {
-            failed.admin_pub = rev_admin;
-            failed.passed = false;
-            failed.error = Some("Server is revoked".to_string());
-            failed.latency_ms = start.elapsed().as_millis() as u64;
-            return failed;
+            failed.sunset_at = Some(rev.effective_at);
+            if rev.effective_at <= now_secs {
+                failed.admin_pub = rev_admin;
+                failed.passed = false;
+                failed.error = Some("Server is revoked".to_string());
+                failed.latency_ms = start.elapsed().as_millis() as u64;
+                return failed;
+            }
         }
     }
 

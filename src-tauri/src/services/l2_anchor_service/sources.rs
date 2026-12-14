@@ -46,22 +46,33 @@ pub(crate) fn collect_known_sync_sources(
     let mut by_url: BTreeMap<String, KnownSyncSource> = BTreeMap::new();
 
     if let Ok(Some(desc)) = state.get_or_load_own_sync_descriptor(service, password) {
-        let norm = normalize_sync_url(&desc.write_url);
-        if !norm.is_empty() {
-            by_url.insert(
-                norm,
-                KnownSyncSource {
-                    write_url: desc.write_url.trim().to_string(),
-                    read_url: desc.read_url.trim().to_string(),
-                    admin_pub: desc.drop_pub.trim().to_ascii_lowercase(),
-                    source: "own",
-                    priority: 0,
-                },
-            );
+        let own_sunset = state
+            .get_or_load_own_sync_sunset_at(service, password)
+            .ok()
+            .flatten();
+        if own_sunset.is_none() {
+            let norm = normalize_sync_url(&desc.write_url);
+            if !norm.is_empty() {
+                by_url.insert(
+                    norm,
+                    KnownSyncSource {
+                        write_url: desc.write_url.trim().to_string(),
+                        read_url: desc.read_url.trim().to_string(),
+                        admin_pub: desc.drop_pub.trim().to_ascii_lowercase(),
+                        source: "own",
+                        priority: 0,
+                    },
+                );
+            }
         }
     }
 
     for d in &policy.market_selected_syncs {
+        if crate::services::sync_endpoints::is_endpoint_revoked(&d.status)
+            || crate::services::sync_endpoints::is_endpoint_deprecating(&d.status)
+        {
+            continue;
+        }
         let norm = normalize_sync_url(&d.write_url);
         if !norm.is_empty() && !by_url.contains_key(&norm) {
             let (source, priority) = if d.slot_id.is_some() {
@@ -83,7 +94,10 @@ pub(crate) fn collect_known_sync_sources(
     }
 
     for s in &policy.public_syncs {
-        if !s.enabled || s.status == "revoked" {
+        if !s.enabled
+            || crate::services::sync_endpoints::is_endpoint_revoked(&s.status)
+            || crate::services::sync_endpoints::is_endpoint_deprecating(&s.status)
+        {
             continue;
         }
         let norm = normalize_sync_url(&s.write_url);
@@ -372,6 +386,51 @@ pub(crate) fn lock_selection_priority(source: &str) -> u8 {
     }
 }
 
+pub(super) fn is_probe_draining_or_revoked(
+    probe: &FrontendLockServerProbeResult,
+    policy: &SecurityPolicy,
+    own_desc_opt: Option<&humoco_market::DropDescriptor>,
+    own_sunset_opt: Option<u64>,
+) -> bool {
+    if probe.sunset_at.is_some() {
+        return true;
+    }
+    if own_sunset_opt.is_some()
+        && own_desc_opt.is_some_and(|d| {
+            matches_sync_endpoint(
+                &d.drop_pub,
+                &d.write_url,
+                &probe.admin_pub,
+                &probe.write_url,
+            )
+        })
+    {
+        return true;
+    }
+    if policy.market_selected_syncs.iter().any(|d| {
+        (crate::services::sync_endpoints::is_endpoint_deprecating(&d.status)
+            || crate::services::sync_endpoints::is_endpoint_revoked(&d.status))
+            && matches_sync_endpoint(
+                &d.drop_pub,
+                &d.write_url,
+                &probe.admin_pub,
+                &probe.write_url,
+            )
+    }) {
+        return true;
+    }
+    policy.public_syncs.iter().any(|ps| {
+        (crate::services::sync_endpoints::is_endpoint_deprecating(&ps.status)
+            || crate::services::sync_endpoints::is_endpoint_revoked(&ps.status))
+            && matches_sync_endpoint(
+                &ps.drop_pub,
+                &ps.write_url,
+                &probe.admin_pub,
+                &probe.write_url,
+            )
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn select_expected_candidates_from_lifecycle(
     state: &AppState,
@@ -383,6 +442,11 @@ pub(super) fn select_expected_candidates_from_lifecycle(
     req_quarter: u16,
     password: Option<&str>,
 ) -> Result<Vec<(ServerEntry, FrontendLockServerProbeResult)>, FrontendError> {
+    let own_desc_opt = state.get_or_load_own_sync_descriptor(service, password)?;
+    let own_sunset_opt = state
+        .get_or_load_own_sync_sunset_at(service, password)
+        .ok()
+        .flatten();
     let mut best_prio_by_url: HashMap<String, u8> = HashMap::new();
     let mut best_prio_by_admin: HashMap<String, u8> = HashMap::new();
     for s in sources {
@@ -402,7 +466,8 @@ pub(super) fn select_expected_candidates_from_lifecycle(
     let mut entries: Vec<(u8, u64, ServerEntry, FrontendLockServerProbeResult)> = Vec::new();
     for probe in lifecycle.l2_probe_cache.values() {
         let trust_override = lock_admin_trust_override(policy, &probe.admin_pub);
-        if !probe.passed
+        if is_probe_draining_or_revoked(probe, policy, own_desc_opt.as_ref(), own_sunset_opt)
+            || !probe.passed
             || !probe.delegation_valid
             || probe.max_retention_quarter < req_quarter
             || trust_override == LockAdminTrustOverride::ExplicitlyDistrusted

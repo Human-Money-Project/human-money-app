@@ -112,6 +112,11 @@ fn save_stored_sync_admin(
         |c| &mut c.own_sync_descriptor,
         Some(crate::state::active_own_sync_descriptor(Some(admin))),
     );
+    state.write_cache_slot_for_service(
+        service,
+        |c| &mut c.own_sync_sunset_at,
+        Some(crate::state::active_own_sync_sunset_at(Some(admin))),
+    );
     state.write_cache_slot_for_service(service, |c| &mut c.own_sync_unreachable_url, None);
     Ok(())
 }
@@ -187,6 +192,7 @@ fn build_admin_status_dto(
         server_version,
         protocol_version,
         server_runtime,
+        max_active_lock_quarter,
     ) = match remote_status {
         Some(s) => (
             Some(s.used_bytes),
@@ -198,6 +204,7 @@ fn build_admin_status_dto(
             s.server_version,
             s.protocol_version,
             s.runtime,
+            s.max_active_lock_quarter,
         ),
         None => (
             None,
@@ -206,6 +213,7 @@ fn build_admin_status_dto(
             admin.max_members,
             admin.max_total_storage_mb,
             admin.max_user_storage_mb,
+            None,
             None,
             None,
             None,
@@ -230,6 +238,7 @@ fn build_admin_status_dto(
         server_version,
         protocol_version,
         server_runtime,
+        max_active_lock_quarter,
     }
 }
 
@@ -1508,7 +1517,10 @@ pub async fn revoke_own_sync_server_impl(
         .await
         .map_err(FrontendError::from)?;
 
-        // Reload fresh admin & atomically preserve relocation source details for Step 2 / rollback.
+        let is_orderly_sunset = eff > now_secs && planned_write_url.is_none();
+
+        // Reload fresh admin & atomically preserve relocation source details for Step 2 / rollback,
+        // or persist orderly draining state without detaching sync when sunset is in the future.
         state.with_session_required(
             session,
             "Active wallet session changed before revocation state could be saved",
@@ -1523,36 +1535,62 @@ pub async fn revoke_own_sync_server_impl(
                         "Sync admin configuration changed concurrently".to_string(),
                     ));
                 }
-                let preserved_expected_lock = expected_lock_pub.clone().or_else(|| {
-                    fresh_admin
+                fresh_admin.revocation = Some(notice);
+                let mut policy_update = None;
+                if is_orderly_sunset {
+                    fresh_admin.relocation = None;
+                } else {
+                    let preserved_expected_lock = expected_lock_pub.clone().or_else(|| {
+                        fresh_admin
+                            .relocation
+                            .as_ref()
+                            .and_then(|r| r.expected_lock_pub.clone())
+                    });
+                    let old_write_url = fresh_admin
                         .relocation
                         .as_ref()
-                        .and_then(|r| r.expected_lock_pub.clone())
-                });
-                let old_write_url = fresh_admin
-                    .relocation
-                    .as_ref()
-                    .map(|r| r.old_write_url.clone())
-                    .unwrap_or_else(|| fresh_admin.descriptor.write_url.clone());
-                let old_read_url = fresh_admin
-                    .relocation
-                    .as_ref()
-                    .map(|r| r.old_read_url.clone())
-                    .unwrap_or_else(|| fresh_admin.descriptor.read_url.clone());
-                fresh_admin.revocation = Some(notice);
-                fresh_admin.relocation = Some(crate::state::StoredSyncRelocationState {
-                    old_write_url,
-                    old_read_url,
-                    expected_lock_pub: preserved_expected_lock,
-                    planned_write_url: planned_write_url.clone(),
-                });
+                        .map(|r| r.old_write_url.clone())
+                        .unwrap_or_else(|| fresh_admin.descriptor.write_url.clone());
+                    let old_read_url = fresh_admin
+                        .relocation
+                        .as_ref()
+                        .map(|r| r.old_read_url.clone())
+                        .unwrap_or_else(|| fresh_admin.descriptor.read_url.clone());
+                    fresh_admin.relocation = Some(crate::state::StoredSyncRelocationState {
+                        old_write_url,
+                        old_read_url,
+                        expected_lock_pub: preserved_expected_lock,
+                        planned_write_url: planned_write_url.clone(),
+                    });
+                    policy_update = prepare_policy_without_sync(
+                        state,
+                        service,
+                        &fresh_admin.descriptor.read_url,
+                        pw,
+                    )?;
+                }
 
-                let policy_update = prepare_policy_without_sync(
-                    state,
-                    service,
-                    &fresh_admin.descriptor.read_url,
-                    pw,
-                )?;
+                let norm_own_w = normalize_sync_url(&fresh_admin.descriptor.write_url);
+                let own_drop = fresh_admin.descriptor.drop_pub.trim().to_ascii_lowercase();
+                let mut lifecycle = state
+                    .get_or_load_internal_lifecycle(service, pw)
+                    .map_err(FrontendError::from)?;
+                let mut lifecycle_changed = false;
+                if is_orderly_sunset && !lifecycle.backup_dirty {
+                    lifecycle.backup_dirty = true;
+                    lifecycle_changed = true;
+                }
+                for p in lifecycle.l2_probe_cache.values_mut() {
+                    if (p.admin_pub.trim().eq_ignore_ascii_case(&own_drop)
+                        || p.drop_pub.trim().eq_ignore_ascii_case(&own_drop)
+                        || (!norm_own_w.is_empty()
+                            && normalize_sync_url(&p.write_url) == norm_own_w))
+                        && p.sunset_at != Some(eff)
+                    {
+                        p.sunset_at = Some(eff);
+                        lifecycle_changed = true;
+                    }
+                }
 
                 let mut batch = ProfileBatchCommit::new();
                 batch.sync_admin(fresh_admin);
@@ -1562,11 +1600,20 @@ pub async fn revoke_own_sync_server_impl(
                         batch.own_market_profile(prof);
                     }
                 }
+                if lifecycle_changed {
+                    batch.internal_lifecycle(lifecycle);
+                }
                 batch
                     .commit(state, service, pw)
                     .map_err(FrontendError::from)
             },
         )?;
+        if is_orderly_sunset {
+            state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+                sync_backup: true,
+                ..Default::default()
+            });
+        }
     } else {
         if !state.is_generation_current(session.generation) {
             return Err(FrontendError::from(
@@ -1601,6 +1648,35 @@ pub async fn revoke_own_sync_server_impl(
                 }
                 fresh_admin.revocation = None;
                 fresh_admin.relocation = None;
+
+                let norm_own_w = normalize_sync_url(&fresh_admin.descriptor.write_url);
+                let own_drop = fresh_admin.descriptor.drop_pub.trim().to_ascii_lowercase();
+                let mut updated_lifecycle = None;
+                if let Ok(mut lc) = state.get_or_load_internal_lifecycle(service, pw) {
+                    let mut lc_changed = false;
+                    for p in lc.l2_probe_cache.values_mut() {
+                        if (p.admin_pub.trim().eq_ignore_ascii_case(&own_drop)
+                            || p.drop_pub.trim().eq_ignore_ascii_case(&own_drop)
+                            || (!norm_own_w.is_empty()
+                                && normalize_sync_url(&p.write_url) == norm_own_w))
+                            && p.sunset_at.is_some()
+                        {
+                            p.sunset_at = None;
+                            lc_changed = true;
+                        }
+                    }
+                    if lc_changed {
+                        updated_lifecycle = Some(lc);
+                    }
+                }
+                if let Some(lc) = updated_lifecycle {
+                    let mut batch = ProfileBatchCommit::new();
+                    batch.sync_admin(fresh_admin.clone());
+                    batch.internal_lifecycle(lc);
+                    batch
+                        .commit(state, service, pw)
+                        .map_err(FrontendError::from)?;
+                }
                 save_stored_sync_admin(state, service, &fresh_admin, pw)
             },
         )?;
@@ -2038,9 +2114,11 @@ mod tests {
             protocol_version: Some(1),
             server_version: Some("0.1.5".to_string()),
             runtime: Some("php".to_string()),
+            max_active_lock_quarter: Some(8160),
         };
 
         let dto_remote = build_admin_status_dto(admin.clone(), stats.clone(), Some(remote));
+        assert_eq!(dto_remote.max_active_lock_quarter, Some(8160));
         assert_eq!(dto_remote.used_bytes, Some(2_097_152));
         assert_eq!(dto_remote.max_bytes, Some(67_108_864));
         assert!(dto_remote.soft_warning);

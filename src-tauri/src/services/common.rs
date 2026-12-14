@@ -244,40 +244,61 @@ pub(crate) fn load_standard_selection_rules(
     standard_rules
 }
 
-/// Loads the active own sync descriptor normalized for priority resolution (`status` defaults to `"active"`).
+fn own_sync_to_frontend_descriptor(
+    d: &humoco_market::DropDescriptor,
+    own_sunset_at: Option<u64>,
+) -> Option<crate::models::FrontendSyncDescriptor> {
+    let now_secs = crate::sync_client::current_unix_timestamp();
+    let mut fe: crate::models::FrontendSyncDescriptor = d.clone().into();
+    if let Some(ts) = own_sunset_at {
+        if ts <= now_secs {
+            return None;
+        }
+        fe.status = "deprecating".to_string();
+        fe.sunset_at = Some(ts);
+    } else if fe.status.trim().is_empty() || fe.status.eq_ignore_ascii_case("unverified") {
+        fe.status = "active".to_string();
+    }
+    Some(fe)
+}
+
+/// Loads the active or future-sunset own sync descriptor normalized for priority resolution.
 pub(crate) fn load_active_own_sync_descriptor(
     state: &AppState,
     service: &mut AppService,
     password: Option<&str>,
 ) -> Option<crate::models::FrontendSyncDescriptor> {
-    state
+    let desc = state
         .get_or_load_own_sync_descriptor(service, password)
         .ok()
-        .flatten()
-        .map(|d| {
-            let mut fe: crate::models::FrontendSyncDescriptor = d.into();
-            if fe.status.trim().is_empty() || fe.status.eq_ignore_ascii_case("unverified") {
-                fe.status = "active".to_string();
-            }
-            fe
-        })
+        .flatten()?;
+    let sunset = state
+        .get_or_load_own_sync_sunset_at(service, password)
+        .ok()
+        .flatten();
+    own_sync_to_frontend_descriptor(&desc, sunset)
 }
 
-/// Collects active, non-revoked, non-paused URL-validated backup sync descriptors in deterministic
-/// priority order (`sync_priority_urls` if customized, else `own` -> `market_selected_syncs` ->
-/// `public_syncs`), deduplicated by normalized `write_url`.
+/// Collects active/deprecating, non-revoked, non-paused URL-validated backup sync descriptors in
+/// deterministic priority order (`sync_priority_urls` if customized, else healthy before `deprecating`,
+/// `own` -> `market_selected_syncs` -> `public_syncs`), deduplicated by normalized `write_url`.
+#[cfg(test)]
 pub(crate) fn collect_backup_sync_targets(
     security_policy: &crate::settings::SecurityPolicy,
     own_sync_descriptor: Option<&humoco_market::DropDescriptor>,
     max_count: Option<usize>,
 ) -> Vec<humoco_market::DropDescriptor> {
-    let own_fe: Option<crate::models::FrontendSyncDescriptor> = own_sync_descriptor.map(|d| {
-        let mut fe: crate::models::FrontendSyncDescriptor = d.clone().into();
-        if fe.status.trim().is_empty() || fe.status.eq_ignore_ascii_case("unverified") {
-            fe.status = "active".to_string();
-        }
-        fe
-    });
+    collect_backup_sync_targets_with_sunset(security_policy, own_sync_descriptor, None, max_count)
+}
+
+pub(crate) fn collect_backup_sync_targets_with_sunset(
+    security_policy: &crate::settings::SecurityPolicy,
+    own_sync_descriptor: Option<&humoco_market::DropDescriptor>,
+    own_sunset_at: Option<u64>,
+    max_count: Option<usize>,
+) -> Vec<humoco_market::DropDescriptor> {
+    let own_fe: Option<crate::models::FrontendSyncDescriptor> =
+        own_sync_descriptor.and_then(|d| own_sync_to_frontend_descriptor(d, own_sunset_at));
     let resolved = crate::services::sync_endpoints::resolve_active_prioritized_sync_descriptors(
         security_policy,
         own_fe.as_ref(),
@@ -308,9 +329,11 @@ pub(crate) fn collect_backup_sync_targets_with_service(
         .get_or_load_security_policy(service, password)
         .map_err(FrontendError::from)?;
     let own_desc = state.get_or_load_own_sync_descriptor(service, password)?;
-    Ok(collect_backup_sync_targets(
+    let own_sunset = state.get_or_load_own_sync_sunset_at(service, password)?;
+    Ok(collect_backup_sync_targets_with_sunset(
         &security_policy,
         own_desc.as_ref(),
+        own_sunset,
         max_count,
     ))
 }
@@ -406,6 +429,7 @@ pub(crate) fn upsert_verified_lock_probe(
             existing.max_inodes = probe.max_inodes;
         }
         existing.probed_at_secs = probe.probed_at_secs;
+        existing.sunset_at = probe.sunset_at;
         existing.error = probe.error;
     }
 
@@ -498,6 +522,9 @@ pub(crate) fn upsert_verified_locator_only(
         existing.inode_warning = probe.inode_warning;
         existing.used_inodes = probe.used_inodes;
         existing.max_inodes = probe.max_inodes;
+    }
+    if probe.probed_at_secs >= existing.probed_at_secs || probe.sunset_at.is_some() {
+        existing.sunset_at = probe.sunset_at;
     }
 
     *existing != before
@@ -907,6 +934,7 @@ mod tests {
             max_inodes: 100,
             probed_at_secs,
             delegation,
+            sunset_at: None,
             error: None,
             max_entries_per_bucket: None,
             max_entries_per_bound_bucket: None,

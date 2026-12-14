@@ -556,6 +556,19 @@ export function VoucherDetailsView() {
                             </div>
                         </Card>
 
+                        {details.onlineProtectionSunsetAt != null && details.onlineProtectionSunsetAt > 0 && (
+                            <p
+                                data-testid="voucher-l2-sunset-notice"
+                                className="px-3.5 py-2.5 rounded-2xl bg-sky-50/80 border border-sky-200 text-xs text-sky-900 leading-relaxed"
+                            >
+                                {t('voucher.l2SunsetNotice', {
+                                    date: new Date(details.onlineProtectionSunsetAt * 1000).toLocaleDateString(),
+                                    defaultValue:
+                                        'Online-Schutz aktiv bis {{date}} (danach weiterhin offline nutzbar — bei Bedarf vorher einlösen oder umtauschen).',
+                                })}
+                            </p>
+                        )}
+
                         {Boolean(voucher.layer2Anchor) &&
                             (state.l2Status?.status === 'offline' ||
                                 state.l2Status?.status === 'no_servers' ||

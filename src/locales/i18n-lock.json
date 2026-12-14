@@ -8911,6 +8911,28 @@
       "it": "ai-translated"
     }
   },
+  "dashboard.soleDeprecatingSyncDesc": {
+    "source_text": "Your only sync service will shut down on {{date}}. Connect another sync service in time.",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Banner description on dashboard when user has no other healthy sync service."
+  },
+  "dashboard.soleDeprecatingSyncTitle": {
+    "source_text": "Your sync service is winding down",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Banner title on dashboard when user has only a deprecating sync service."
+  },
   "dashboard.stepsProgress": {
     "source_text": "{{completed}} of {{total}} completed",
     "status": {
@@ -21998,6 +22020,105 @@
       "it": "ai-translated"
     }
   },
+  "settings.syncHostSunsetActiveTitle": {
+    "source_text": "Draining mode active — shutdown on {{date}}",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Status banner title in host admin panel while draining mode is active."
+  },
+  "settings.syncHostSunsetButton": {
+    "source_text": "Wind down orderly (sunset)",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Button opening the orderly server sunset panel."
+  },
+  "settings.syncHostSunsetCancelButton": {
+    "source_text": "Cancel shutdown",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Button aborting an active future shutdown before its effective date."
+  },
+  "settings.syncHostSunsetConfirmButton": {
+    "source_text": "Start draining mode",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Submit button starting future-dated orderly shutdown."
+  },
+  "settings.syncHostSunsetDateLabel": {
+    "source_text": "Planned shutdown date",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Form label for selecting the future shutdown date."
+  },
+  "settings.syncHostSunsetNoActiveVouchers": {
+    "source_text": "No active vouchers — you can choose any shutdown date.",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Info line when GET ?status reports maxActiveLockQuarter == null."
+  },
+  "settings.syncHostSunsetPanelTitle": {
+    "source_text": "Orderly shutdown of your sync service",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Heading inside the orderly sunset panel."
+  },
+  "settings.syncHostSunsetReasonPlaceholder": {
+    "source_text": "e.g. local group is closing",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Placeholder for optional shutdown note."
+  },
+  "settings.syncHostSunsetSafeDate": {
+    "source_text": "Active vouchers run until at most {{quarter}} — safe to shut down from {{date}}.",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Shows latest active lock quarter and recommended safe shutdown date."
+  },
   "settings.syncHostTakeoverAdminBtn": {
     "source_text": "Take over admin management",
     "status": {
@@ -28876,6 +28997,17 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "voucher.l2SunsetNotice": {
+    "source_text": "Online protection active until {{date}} (usable offline afterwards — redeem or exchange earlier if needed).",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Calm info line in voucher details when online protection ends before voucher expiry."
   },
   "voucher.l2UnreachableDesc": {
     "source_text": "Online protection for this voucher is currently unreachable. Your voucher remains valid — right now it can still be transferred offline (based on personal trust) or returned to the issuer.",

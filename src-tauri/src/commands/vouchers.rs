@@ -559,6 +559,7 @@ pub(crate) fn open_voucher_signing_request_impl(
                 anchor_manifest_json,
                 anchor_delegations_json,
                 blocking_parent_intent_local_id: None,
+                online_protection_sunset_at: None,
             })
         }
         Err(e) => Err(FrontendError::from(e)),
@@ -763,6 +764,7 @@ pub(crate) async fn create_detached_signature_response_bundle_impl(
                         max_entries_per_bound_bucket: None,
                         probed_at_secs: now_secs,
                         delegation: None,
+                        sunset_at: None,
                         error: None,
                     }
                 });
@@ -1336,6 +1338,7 @@ mod tests {
                 max_inodes: 50_000,
                 probed_at_secs: issued_at,
                 delegation: Some(del),
+                sunset_at: None,
                 error: None,
                 max_entries_per_bucket: None,
                 max_entries_per_bound_bucket: None,

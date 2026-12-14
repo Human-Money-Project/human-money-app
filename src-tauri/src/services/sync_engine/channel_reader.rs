@@ -259,6 +259,7 @@ pub(crate) async fn check_revocations(
                 sync_state
                     .last_revocation_check_at
                     .insert(rev_key, now_secs);
+                let mut newly_deprecating = false;
                 let committed = state.with_session(session, |service| {
                     let mut batch = ProfileBatchCommit::new();
                     let mut updated_policy_local: Option<SecurityPolicy> = None;
@@ -285,7 +286,14 @@ pub(crate) async fn check_revocations(
                                     d.revocation_reason = None;
                                     d.replacement = None;
                                 } else {
+                                    let was_dep_or_rev = crate::services::sync_endpoints::is_endpoint_deprecating(&d.status)
+                                        || is_endpoint_revoked(&d.status);
                                     apply_revocation_notice(d, &notice, now_secs);
+                                    if !was_dep_or_rev
+                                        && crate::services::sync_endpoints::is_endpoint_deprecating(&d.status)
+                                    {
+                                        newly_deprecating = true;
+                                    }
                                     revoked_own_syncs.push(d.clone());
                                 }
                                 policy_changed = true;
@@ -310,7 +318,14 @@ pub(crate) async fn check_revocations(
                                     ps.revocation_reason = None;
                                     ps.replacement = None;
                                 } else {
+                                    let was_dep_or_rev = crate::services::sync_endpoints::is_endpoint_deprecating(&ps.status)
+                                        || is_endpoint_revoked(&ps.status);
                                     apply_revocation_notice(ps, &notice, now_secs);
+                                    if !was_dep_or_rev
+                                        && crate::services::sync_endpoints::is_endpoint_deprecating(&ps.status)
+                                    {
+                                        newly_deprecating = true;
+                                    }
                                     if is_endpoint_revoked(&ps.status) {
                                         ps.enabled = false;
                                     }
@@ -332,6 +347,33 @@ pub(crate) async fn check_revocations(
                         if policy_changed {
                             updated_policy_local = Some(fresh_policy.clone());
                             batch.security_policy(fresh_policy);
+                        }
+                    }
+
+                    if let Ok(mut lc) = state.get_or_load_internal_lifecycle(service, password) {
+                        let mut lc_changed = false;
+                        if newly_deprecating && !lc.backup_dirty {
+                            lc.backup_dirty = true;
+                            lc_changed = true;
+                        }
+                        let target_sunset = if verified_relocation.is_some() {
+                            None
+                        } else {
+                            Some(notice.effective_at)
+                        };
+                        for p in lc.l2_probe_cache.values_mut() {
+                            if (drop_pub_matches(&p.admin_pub, &rev_drop_pub)
+                                || drop_pub_matches(&p.drop_pub, &rev_drop_pub)
+                                || normalize_sync_url(&p.write_url) == norm_write
+                                || normalize_sync_url(&p.read_url) == norm_target)
+                                && p.sunset_at != target_sunset
+                            {
+                                p.sunset_at = target_sunset;
+                                lc_changed = true;
+                            }
+                        }
+                        if lc_changed {
+                            batch.internal_lifecycle(lc);
                         }
                     }
 
@@ -362,7 +404,14 @@ pub(crate) async fn check_revocations(
                     }
                     Ok(())
                 });
-                if !matches!(committed, Ok(Some(()))) {
+                if matches!(committed, Ok(Some(()))) {
+                    if newly_deprecating {
+                        state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+                            sync_backup: true,
+                            ..Default::default()
+                        });
+                    }
+                } else {
                     break;
                 }
             }
@@ -404,6 +453,24 @@ pub(crate) async fn check_revocations(
                         if policy_changed {
                             updated_policy_local = Some(fresh_policy.clone());
                             batch.security_policy(fresh_policy);
+                        }
+                    }
+
+                    if let Ok(mut lc) = state.get_or_load_internal_lifecycle(service, password) {
+                        let mut lc_changed = false;
+                        for p in lc.l2_probe_cache.values_mut() {
+                            if (drop_pub_matches(&p.admin_pub, &rev_drop_pub)
+                                || drop_pub_matches(&p.drop_pub, &rev_drop_pub)
+                                || normalize_sync_url(&p.write_url) == norm_write
+                                || normalize_sync_url(&p.read_url) == norm_target)
+                                && p.sunset_at.is_some()
+                            {
+                                p.sunset_at = None;
+                                lc_changed = true;
+                            }
+                        }
+                        if lc_changed {
+                            batch.internal_lifecycle(lc);
                         }
                     }
 
@@ -4400,5 +4467,151 @@ mod tests {
         new_tx.send(()).unwrap();
         old_srv.await.unwrap();
         new_srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_draining_transition_marks_backup_dirty_and_sets_probe_sunset_at() {
+        let dir_guard = TempDirGuard(crate::test_support::temp_test_dir("draining_transition"));
+        let pw = "StrongPassword123!";
+        let svc = crate::test_support::setup_test_app(
+            &dir_guard.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let state = crate::test_support::create_test_state(svc);
+        let auth = state
+            .authorize_session(crate::state::RequiredAccess::Unlocked, Some(pw))
+            .unwrap();
+
+        let admin_sk = SigningKey::from_bytes(&[0x53u8; 32]);
+        let drop_pub = hex::encode(admin_sk.verifying_key().to_bytes());
+        let future_sunset = 1_760_500_000u64;
+        let (wu, ru, tx, srv) = spawn_revocation_mock_server(|w| {
+            sync_client::sign_revocation_notice(
+                &admin_sk,
+                w,
+                1_760_000_010,
+                future_sunset,
+                Some("planned closing".into()),
+                None,
+            )
+            .unwrap()
+        })
+        .await;
+
+        let lock_pub_hex = crate::test_support::test_ed25519_pub_hex(0x63);
+        let mut policy = SecurityPolicy {
+            market_selected_syncs: vec![FrontendSyncDescriptor {
+                write_url: wu.clone(),
+                read_url: ru.clone(),
+                slot_id: None,
+                drop_pub: drop_pub.clone(),
+                status: "active".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        {
+            let mut s = state.lock_service().unwrap();
+            let pol_clone = policy.clone();
+            state
+                .mutate_security_policy(&mut s, Some(pw), |p| *p = pol_clone)
+                .unwrap();
+            let mut lc = state
+                .get_or_load_internal_lifecycle(&mut s, Some(pw))
+                .unwrap();
+            lc.backup_dirty = false;
+            lc.l2_probe_cache.insert(
+                lock_pub_hex.clone(),
+                crate::sync_client::FrontendLockServerProbeResult {
+                    write_url: wu.clone(),
+                    read_url: ru.clone(),
+                    drop_pub: drop_pub.clone(),
+                    admin_pub: drop_pub.clone(),
+                    lock_pub: lock_pub_hex.clone(),
+                    delegation_valid: true,
+                    waf_probe_passed: true,
+                    selftest_passed: true,
+                    key_leak_safe: true,
+                    passed: true,
+                    latency_ms: 5,
+                    max_retention_quarter: 8160,
+                    pow_base_bits: 0,
+                    allow_pow_tickets: false,
+                    ticket_pow_bits: 16,
+                    inode_warning: false,
+                    used_inodes: 0,
+                    max_inodes: 1000,
+                    max_entries_per_bucket: None,
+                    max_entries_per_bound_bucket: None,
+                    probed_at_secs: 1_760_000_000,
+                    delegation: None,
+                    sunset_at: None,
+                    error: None,
+                },
+            );
+            state.save_internal_lifecycle(&mut s, lc, Some(pw)).unwrap();
+        }
+
+        let client = sync_client::create_sync_http_client();
+        let mut sync_state = StoredSyncState::default();
+        let out = check_revocations(
+            &client,
+            &state,
+            &auth.token,
+            &mut policy,
+            &mut sync_state,
+            1_760_000_020,
+            Some(pw),
+        )
+        .await;
+        assert_eq!(out.len(), 1);
+        assert_eq!(policy.market_selected_syncs[0].status, "deprecating");
+        assert_eq!(
+            policy.market_selected_syncs[0].sunset_at,
+            Some(future_sunset)
+        );
+        {
+            let mut s = state.lock_service().unwrap();
+            let mut lc = state
+                .get_or_load_internal_lifecycle(&mut s, Some(pw))
+                .unwrap();
+            assert!(
+                lc.backup_dirty,
+                "transition to deprecating must mark backup_dirty"
+            );
+            assert_eq!(
+                lc.l2_probe_cache
+                    .get(&lock_pub_hex)
+                    .and_then(|p| p.sunset_at),
+                Some(future_sunset)
+            );
+            // Re-checking once already deprecating must stay idempotent without re-dirtying backup.
+            lc.backup_dirty = false;
+            state.save_internal_lifecycle(&mut s, lc, Some(pw)).unwrap();
+        }
+
+        let out2 = check_revocations(
+            &client,
+            &state,
+            &auth.token,
+            &mut policy,
+            &mut sync_state,
+            1_760_000_020 + 90_000,
+            Some(pw),
+        )
+        .await;
+        assert_eq!(out2.len(), 1);
+        {
+            let mut s = state.lock_service().unwrap();
+            let lc = state
+                .get_or_load_internal_lifecycle(&mut s, Some(pw))
+                .unwrap();
+            assert!(!lc.backup_dirty);
+        }
+
+        tx.send(()).unwrap();
+        srv.await.unwrap();
     }
 }

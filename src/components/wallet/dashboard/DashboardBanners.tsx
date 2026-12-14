@@ -49,6 +49,7 @@ interface DashboardBannersProps {
     hasProtectionRisk: boolean;
     hasAnyVouchers?: boolean;
     isBackupOutdated: boolean;
+    soleDeprecatingSunsetAt?: number | null;
     rehearsalSnoozed: boolean;
     resolveIdentity: (did?: string | null, providedName?: string | null) => string;
     onNavigate: NavigateFn;
@@ -82,6 +83,7 @@ export function DashboardBanners({
     hasProtectionRisk,
     hasAnyVouchers = true,
     isBackupOutdated,
+    soleDeprecatingSunsetAt = null,
     rehearsalSnoozed,
     resolveIdentity,
     onNavigate,
@@ -848,6 +850,42 @@ export function DashboardBanners({
                         </Button>
                     </Card>
                 )}
+
+            {soleDeprecatingSunsetAt != null && soleDeprecatingSunsetAt > 0 && (
+                <Card
+                    variant="glass"
+                    className="py-3 px-4 flex flex-wrap gap-3 items-center justify-between border-l-4 border-l-sky-500 bg-sky-50/40"
+                    data-testid="dashboard-sole-deprecating-sync-banner"
+                >
+                    <div className="flex items-center gap-4 min-w-0">
+                        <div className="p-2 rounded-xl bg-sky-600 text-white shrink-0">
+                            <Clock size={20} />
+                        </div>
+                        <div className="min-w-0">
+                            <p className="font-bold text-sm text-theme-secondary">
+                                {t('dashboard.soleDeprecatingSyncTitle', 'Dein Sync-Dienst läuft aus')}
+                            </p>
+                            <p className="text-xs text-theme-light">
+                                {t('dashboard.soleDeprecatingSyncDesc', {
+                                    date: new Date(soleDeprecatingSunsetAt * 1000).toLocaleDateString(),
+                                    defaultValue:
+                                        'Dein einziger Sync-Dienst wird am {{date}} abgeschaltet. Verbinde rechtzeitig einen weiteren Sync-Dienst.',
+                                })}
+                            </p>
+                        </div>
+                    </div>
+                    <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        data-testid="dashboard-sole-deprecating-sync-btn"
+                        onClick={() => onNavigate({ view: 'settings', initialSection: 'sync' })}
+                        className="shrink-0"
+                    >
+                        {t('dashboard.syncAlertOpenSync', 'Sync-Dienste öffnen')}
+                    </Button>
+                </Card>
+            )}
 
             {protectionStatus?.rehearsalDue &&
                 protectionStatus?.questionIds &&

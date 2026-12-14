@@ -179,6 +179,7 @@ fn build_signed_probe_dto(
         max_inodes: 1000,
         probed_at_secs,
         delegation: Some(del),
+        sunset_at: None,
         error: None,
         max_entries_per_bucket: None,
         max_entries_per_bound_bucket: None,
@@ -809,6 +810,7 @@ fn test_h9_negative_health_probe_overwrites_stale_passed_preserving_delegation()
         max_inodes: 0,
         probed_at_secs: 1_760_000_100,
         delegation: None,
+        sunset_at: None,
         error: Some("connection refused".into()),
         max_entries_per_bucket: None,
         max_entries_per_bound_bucket: None,
@@ -1056,6 +1058,7 @@ fn test_s05_f12_ticket_auth_rejects_mismatched_admin_pub_on_same_url() {
         max_inodes: 1000,
         probed_at_secs: 1_760_000_000,
         delegation: None,
+        sunset_at: None,
         error: None,
         max_entries_per_bucket: None,
         max_entries_per_bound_bucket: None,
@@ -1510,6 +1513,7 @@ fn test_online_reuse_first_boundary_capacity_and_507_exclusion() {
                 max_entries_per_bound_bucket: Some(512),
                 probed_at_secs: 1_760_000_000,
                 delegation: Some(del),
+                sunset_at: None,
                 error: None,
             };
             assert!(upsert_verified_lock_probe(&mut lc.l2_probe_cache, probe));
@@ -2603,6 +2607,7 @@ async fn setup_offline_quarantined_voucher_for_heal_test_impl(
                 max_entries_per_bound_bucket: Some(512),
                 probed_at_secs: 1_760_000_000,
                 delegation: Some(del),
+                sunset_at: None,
                 error: None,
             },
         ));
@@ -3109,5 +3114,99 @@ async fn f02_bound_single_anchor_allows_creator_own_server() {
     assert_eq!(
         err.manifest.server.lock_pub,
         own_lock_sk.verifying_key().to_bytes()
+    );
+}
+
+#[test]
+fn test_draining_server_excluded_from_candidates_and_overview() {
+    let dir = TempDirGuard(crate::test_support::temp_test_dir("draining_l2_exclude"));
+    let pw = "pw";
+    let svc =
+        crate::test_support::setup_test_app(&dir.0, "Alice", crate::test_support::ALICE_PHRASE, pw);
+    let state = crate::test_support::create_test_state(svc);
+    let session = {
+        let mut s = state.lock_service().unwrap();
+        s.unlock_session(pw, 600).unwrap();
+        state.session_token_for_service(&s).unwrap()
+    };
+
+    let drain_adm = SigningKey::from_bytes(&[0x71u8; 32]);
+    let drain_lck = SigningKey::from_bytes(&[0x72u8; 32]);
+    let drain_w = "https://draining.example/sync.php";
+    let drain_r = "https://draining.example/d";
+    let mut drain_probe =
+        build_signed_probe_dto(&drain_adm, &drain_lck, drain_w, drain_r, 1_760_000_000);
+    drain_probe.sunset_at = Some(1_800_000_000);
+
+    let active_adm = SigningKey::from_bytes(&[0x73u8; 32]);
+    let active_lck = SigningKey::from_bytes(&[0x74u8; 32]);
+    let active_w = "https://healthy.example/sync.php";
+    let active_r = "https://healthy.example/d";
+    let active_probe =
+        build_signed_probe_dto(&active_adm, &active_lck, active_w, active_r, 1_760_000_000);
+
+    let policy = SecurityPolicy {
+        market_selected_syncs: vec![
+            crate::models::FrontendSyncDescriptor {
+                write_url: drain_w.into(),
+                read_url: drain_r.into(),
+                drop_pub: drain_probe.admin_pub.clone(),
+                status: "deprecating".into(),
+                sunset_at: Some(1_800_000_000),
+                ..Default::default()
+            },
+            crate::models::FrontendSyncDescriptor {
+                write_url: active_w.into(),
+                read_url: active_r.into(),
+                drop_pub: active_probe.admin_pub.clone(),
+                status: "active".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let mut lc = InternalLifecycleState::default();
+    lc.l2_probe_cache
+        .insert(drain_probe.lock_pub.clone(), drain_probe);
+    lc.l2_probe_cache
+        .insert(active_probe.lock_pub.clone(), active_probe);
+
+    {
+        let mut s = state.lock_service().unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(pw), |p| *p = policy.clone())
+            .unwrap();
+        state
+            .save_internal_lifecycle(&mut s, lc.clone(), Some(pw))
+            .unwrap();
+        let overview = build_lock_protection_overview_from_service(
+            &state,
+            &mut s,
+            &policy,
+            &lc,
+            None,
+            None,
+            Some(pw),
+        )
+        .unwrap();
+        assert_eq!(overview.servers.len(), 1);
+        assert_eq!(
+            overview.servers[0].lock_pub,
+            hex::encode(active_lck.verifying_key().to_bytes())
+        );
+    }
+
+    let cands = super::anchor::collect_ordered_candidates_from_cache(
+        &state,
+        &session,
+        8160,
+        None,
+        Some(pw),
+    )
+    .unwrap();
+    assert_eq!(cands.len(), 1);
+    assert_eq!(
+        cands[0].server.lock_pub,
+        active_lck.verifying_key().to_bytes()
     );
 }

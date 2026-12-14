@@ -356,6 +356,8 @@ pub struct FrontendLockServerProbeResult {
     pub probed_at_secs: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation: Option<SyncLockDelegationDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sunset_at: Option<u64>,
     pub error: Option<String>,
 }
 
@@ -537,6 +539,8 @@ pub struct SyncServerAdminStatus {
     pub server_version: Option<String>,
     #[serde(default)]
     pub runtime: Option<String>,
+    #[serde(default)]
+    pub max_active_lock_quarter: Option<u16>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -618,6 +622,7 @@ mod to_server_entry_tests {
             max_inodes: 50_000,
             probed_at_secs: 1_760_000_000,
             delegation: Some(del.clone()),
+            sunset_at: None,
             error: None,
             max_entries_per_bucket: None,
             max_entries_per_bound_bucket: None,

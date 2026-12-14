@@ -2036,4 +2036,14 @@ mod tests {
         assert_eq!(captured.lock().unwrap()[0], vec![e0.slot, e1.slot]);
         assert_eq!(dispatch.receipts.len(), 2);
     }
+
+    #[test]
+    fn test_server_draining_422_does_not_trigger_missing_parent_retry() {
+        assert!(is_missing_parent_422(
+            422,
+            human_money_core::humoco_proto::LOCK_ERR_MISSING_PARENT
+        ));
+        assert!(!is_missing_parent_422(422, "server_draining"));
+        assert!(!is_missing_parent_422(500, "missing_parent"));
+    }
 }

@@ -55,6 +55,7 @@ export function Dashboard() {
                     hasProtectionRisk={data.hasProtectionRisk}
                     hasAnyVouchers={data.hasAnyVouchers}
                     isBackupOutdated={data.isBackupOutdated}
+                    soleDeprecatingSunsetAt={data.syncOverview?.soleDeprecatingSunsetAt ?? null}
                     rehearsalSnoozed={data.rehearsalSnoozed}
                     resolveIdentity={resolveIdentity}
                     onNavigate={data.navigate}

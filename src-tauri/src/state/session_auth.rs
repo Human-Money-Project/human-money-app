@@ -965,6 +965,13 @@ impl AppState {
                     |c| &mut c.own_sync_descriptor,
                     Some(super::active_own_sync_descriptor(admin_opt.as_ref())),
                 );
+                self.write_cache_slot_for_service(
+                    service,
+                    |c| &mut c.own_sync_sunset_at,
+                    Some(super::profile_cache::active_own_sync_sunset_at(
+                        admin_opt.as_ref(),
+                    )),
+                );
             }
             Err(e) => {
                 log::warn!("Failed to pre-load own sync descriptor: {}", e.message);

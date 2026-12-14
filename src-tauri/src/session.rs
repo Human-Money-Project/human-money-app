@@ -71,6 +71,7 @@ pub struct ActiveProfileCaches {
     pub app_notices: Option<StoredAppNotices>,
     pub server_offenders: Option<humoco_wot::ServerOffenderList>,
     pub own_sync_descriptor: Option<Option<humoco_market::DropDescriptor>>,
+    pub own_sync_sunset_at: Option<Option<u64>>,
     /// Normalized write_url of own sync endpoint if last probe failed (session-scoped).
     pub own_sync_unreachable_url: Option<String>,
     /// Canonical write_url keys of public sync endpoints whose last probe/sync failed (session-scoped).

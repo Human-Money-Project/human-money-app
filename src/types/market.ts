@@ -288,6 +288,7 @@ export interface FrontendSyncAdminStatus {
     protocolVersion?: number | null;
     serverVersion?: string | null;
     serverRuntime?: string | null;
+    maxActiveLockQuarter?: number | null;
 }
 
 export interface FrontendSyncRelocationResult {
@@ -329,6 +330,7 @@ export interface FrontendSyncOverviewStatus {
     isStarterOnly?: boolean;
     quotaExceededHosts?: string[];
     starterBackupTtlDays?: number | null;
+    soleDeprecatingSunsetAt?: number | null;
 }
 
 export type FrontendProbeSyncOrListResult =

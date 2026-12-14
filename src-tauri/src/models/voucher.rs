@@ -209,6 +209,8 @@ pub struct FrontendVoucherDetails {
     pub anchor_delegations_json: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocking_parent_intent_local_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub online_protection_sunset_at: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -260,6 +262,7 @@ impl From<human_money_core::wallet::types::VoucherDetails> for FrontendVoucherDe
             anchor_manifest_json: None,
             anchor_delegations_json: None,
             blocking_parent_intent_local_id: None,
+            online_protection_sunset_at: None,
         }
     }
 }

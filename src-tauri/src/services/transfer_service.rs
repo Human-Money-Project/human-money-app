@@ -1895,6 +1895,7 @@ mod offline_and_degraded_transfer_tests {
                     issued_at: 1_760_000_000,
                     sig: del_sig,
                 }),
+                sunset_at: None,
                 error: None,
                 max_entries_per_bucket: None,
                 max_entries_per_bound_bucket: None,

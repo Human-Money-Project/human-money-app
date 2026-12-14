@@ -62,6 +62,8 @@ fn collect_overview_servers(
     lifecycle: &InternalLifecycleState,
     policy: &SecurityPolicy,
     offenders: &humoco_wot::ServerOffenderList,
+    own_desc_opt: Option<&humoco_market::DropDescriptor>,
+    own_sunset_opt: Option<u64>,
 ) -> (Vec<FrontendLockServerItemDto>, usize) {
     let mut probe_by_write_norm: BTreeMap<String, &FrontendLockServerProbeResult> = BTreeMap::new();
     let mut probe_by_admin: BTreeMap<String, &FrontendLockServerProbeResult> = BTreeMap::new();
@@ -109,6 +111,11 @@ fn collect_overview_servers(
         seen_admin_or_url.insert(norm_w);
 
         let revoked = is_offender_hex(offenders, &lock_pub, &admin_pub);
+        if probe_opt
+            .is_some_and(|p| is_probe_draining_or_revoked(p, policy, own_desc_opt, own_sunset_opt))
+        {
+            continue;
+        }
         let trusted = if admin_pub.is_empty() {
             true
         } else {
@@ -151,6 +158,7 @@ fn collect_overview_servers(
         if seen_admin_or_url.contains(&lp)
             || (!ap.is_empty() && seen_admin_or_url.contains(&ap))
             || (!wn.is_empty() && seen_admin_or_url.contains(&wn))
+            || is_probe_draining_or_revoked(probe, policy, own_desc_opt, own_sunset_opt)
         {
             continue;
         }
@@ -252,9 +260,20 @@ pub(crate) fn build_lock_protection_overview_from_service(
     password: Option<&str>,
 ) -> Result<FrontendLockProtectionOverviewDto, FrontendError> {
     let offenders = state.get_or_load_server_offender_list(service, password)?;
+    let own_desc_opt = state.get_or_load_own_sync_descriptor(service, password)?;
+    let own_sunset_opt = state
+        .get_or_load_own_sync_sunset_at(service, password)
+        .ok()
+        .flatten();
     let sources = collect_known_sync_sources(state, service, policy, password);
-    let (servers, ready_trusted_count) =
-        collect_overview_servers(&sources, lifecycle, policy, &offenders);
+    let (servers, ready_trusted_count) = collect_overview_servers(
+        &sources,
+        lifecycle,
+        policy,
+        &offenders,
+        own_desc_opt.as_ref(),
+        own_sunset_opt,
+    );
     let (expected_lock_pub, expected_source, has_offline_cached_anchor) =
         resolve_expected_anchor_preview(
             state,

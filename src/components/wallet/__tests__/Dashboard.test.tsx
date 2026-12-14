@@ -844,4 +844,40 @@ describe('Dashboard Component', () => {
         await screen.findByTestId('first-steps-checklist');
         expect(screen.queryByTestId('dashboard-zero-sync-card')).not.toBeInTheDocument();
     });
+
+    it('renders calm deprecating sync banner only when soleDeprecatingSunsetAt is set', async () => {
+        const sunsetTs = 1_820_000_000;
+        vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValueOnce({
+            connectedCount: 1,
+            pendingCount: 0,
+            failingCount: 0,
+            friendSyncs: 0,
+            publicSyncs: 1,
+            hasOwnSync: false,
+            lastSyncAt: 1700000100,
+            soleDeprecatingSunsetAt: sunsetTs,
+        });
+
+        const first = render(<Dashboard />);
+        const banner = await screen.findByTestId('dashboard-sole-deprecating-sync-banner');
+        expect(banner).toHaveTextContent('Dein Sync-Dienst läuft aus');
+        expect(banner).toHaveTextContent('dashboard.soleDeprecatingSyncDesc');
+        fireEvent.click(screen.getByTestId('dashboard-sole-deprecating-sync-btn'));
+        expect(mockNavigate).toHaveBeenCalledWith({ view: 'settings', initialSection: 'sync' });
+        first.unmount();
+
+        vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValueOnce({
+            connectedCount: 1,
+            pendingCount: 0,
+            failingCount: 0,
+            friendSyncs: 0,
+            publicSyncs: 1,
+            hasOwnSync: false,
+            lastSyncAt: 1700000100,
+            soleDeprecatingSunsetAt: null,
+        });
+        render(<Dashboard />);
+        await screen.findByTestId('first-steps-checklist');
+        expect(screen.queryByTestId('dashboard-sole-deprecating-sync-banner')).not.toBeInTheDocument();
+    });
 });

@@ -236,6 +236,7 @@ export interface VoucherDetails {
     anchorManifestJson?: string;
     anchorDelegationsJson?: string;
     blockingParentIntentLocalId?: string | null;
+    onlineProtectionSunsetAt?: number | null;
 }
 
 export interface CreatorCurrencyBalance {

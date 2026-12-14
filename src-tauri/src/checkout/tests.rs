@@ -1218,6 +1218,7 @@ fn make_signed_probe_for_test(
             issued_at: 1_760_000_000,
             sig,
         }),
+        sunset_at: None,
         error: None,
         max_entries_per_bucket: None,
         max_entries_per_bound_bucket: None,

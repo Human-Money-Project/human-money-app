@@ -17,13 +17,27 @@ use crate::session::{ActiveProfileCaches, SessionToken};
 use crate::settings::{AppConfigDto, InternalLifecycleState, SecurityPolicy, UiPreferences};
 use human_money_core::app_service::{AppFacadeError, AppService};
 
-/// Returns the active own-sync `DropDescriptor` when configured and not revoked.
+/// Returns the active or future-sunset own-sync `DropDescriptor` when configured and not effectively revoked.
 pub(crate) fn active_own_sync_descriptor(
     admin: Option<&StoredSyncAdmin>,
 ) -> Option<humoco_market::DropDescriptor> {
+    let now_secs = crate::sync_client::current_unix_timestamp();
     admin
-        .filter(|a| a.revocation.is_none())
+        .filter(|a| {
+            a.revocation
+                .as_ref()
+                .is_none_or(|r| r.effective_at > now_secs)
+        })
         .map(|a| a.descriptor.clone())
+}
+
+/// Returns the future sunset timestamp when the own sync server is in orderly draining mode (`effective_at > now`).
+pub(crate) fn active_own_sync_sunset_at(admin: Option<&StoredSyncAdmin>) -> Option<u64> {
+    let now_secs = crate::sync_client::current_unix_timestamp();
+    admin
+        .and_then(|a| a.revocation.as_ref())
+        .map(|r| r.effective_at)
+        .filter(|&eff| eff > now_secs)
 }
 
 /// Typed tier-aware batch persistence builder replacing `EncryptedBatchCommit`.
@@ -644,6 +658,7 @@ fn apply_sealed_fields(
     }
     if let Some(val) = sync_admin {
         caches.own_sync_descriptor = Some(active_own_sync_descriptor(val.as_ref()));
+        caches.own_sync_sunset_at = Some(active_own_sync_sunset_at(val.as_ref()));
         caches.own_sync_unreachable_url = None;
     }
     if let Some(val) = wot {
@@ -996,12 +1011,31 @@ impl AppState {
         let admin =
             crate::services::sync_engine::admin::load_stored_sync_admin_opt(service, password)?;
         let desc = active_own_sync_descriptor(admin.as_ref());
+        let sunset = active_own_sync_sunset_at(admin.as_ref());
         self.write_cache_slot_for_service(
             service,
             |c| &mut c.own_sync_descriptor,
             Some(desc.clone()),
         );
+        self.write_cache_slot_for_service(service, |c| &mut c.own_sync_sunset_at, Some(sunset));
         Ok(desc)
+    }
+
+    pub fn get_or_load_own_sync_sunset_at(
+        &self,
+        service: &mut AppService,
+        password: Option<&str>,
+    ) -> Result<Option<u64>, crate::models::FrontendError> {
+        if let Some(cached) = self.read_cache_slot_for_service(service, |c| &c.own_sync_sunset_at) {
+            return Ok(cached);
+        }
+        let admin =
+            crate::services::sync_engine::admin::load_stored_sync_admin_opt(service, password)?;
+        let desc = active_own_sync_descriptor(admin.as_ref());
+        let sunset = active_own_sync_sunset_at(admin.as_ref());
+        self.write_cache_slot_for_service(service, |c| &mut c.own_sync_descriptor, Some(desc));
+        self.write_cache_slot_for_service(service, |c| &mut c.own_sync_sunset_at, Some(sunset));
+        Ok(sunset)
     }
 
     pub fn cache_contacts(&self) -> Option<FrontendAddressBook> {

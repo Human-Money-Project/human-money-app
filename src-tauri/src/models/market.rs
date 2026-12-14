@@ -748,6 +748,8 @@ pub struct FrontendSyncAdminStatus {
     pub protocol_version: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_runtime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_active_lock_quarter: Option<u16>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
@@ -796,6 +798,8 @@ pub struct FrontendSyncOverviewStatus {
     pub quota_exceeded_hosts: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starter_backup_ttl_days: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sole_deprecating_sunset_at: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -1077,6 +1081,7 @@ mod s11_tests {
             server_version: Some("0.1.5".to_string()),
             protocol_version: Some(1),
             server_runtime: Some("php".to_string()),
+            max_active_lock_quarter: None,
         };
         let v = serde_json::to_value(&status).unwrap();
         let rev = v.get("revocation").expect("revocation serialized");

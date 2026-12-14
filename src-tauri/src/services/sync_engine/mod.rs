@@ -622,20 +622,27 @@ pub fn get_sync_overview_status_impl(
         .read_caches_for_service(&service, |c| c.unreachable_public_sync_urls.clone())
         .unwrap_or_default();
 
-    let (security_policy, own_desc_opt, contacts, sync_state) =
+    let (security_policy, own_desc_opt, own_sunset_at, contacts, sync_state) =
         if pw.is_some() || service.is_session_active() {
             let security_policy = state
                 .get_or_load_security_policy(&mut service, pw)
                 .map_err(FrontendError::from)?;
             let admin_opt = admin::load_stored_sync_admin_opt(&mut service, pw)?;
             let own_desc_opt = crate::state::active_own_sync_descriptor(admin_opt.as_ref());
+            let own_sunset_at = crate::state::active_own_sync_sunset_at(admin_opt.as_ref());
             let contacts = state
                 .load_contacts(&mut service, pw)
                 .map_err(FrontendError::from)?;
             let sync_state = state
                 .load_sync_state_or_cached(&mut service, pw)
                 .map_err(FrontendError::from)?;
-            (security_policy, own_desc_opt, contacts, Some(sync_state))
+            (
+                security_policy,
+                own_desc_opt,
+                own_sunset_at,
+                contacts,
+                Some(sync_state),
+            )
         } else {
             // timeout == 0 graceful cache fallback
             let security_policy = state
@@ -644,12 +651,21 @@ pub fn get_sync_overview_status_impl(
             let own_desc_opt = state
                 .read_cache_slot_for_service(&service, |c| &c.own_sync_descriptor)
                 .flatten();
+            let own_sunset_at = state
+                .read_cache_slot_for_service(&service, |c| &c.own_sync_sunset_at)
+                .flatten();
             let contacts = state
                 .read_cache_slot_for_service(&service, |c| &c.contacts)
                 .map(|ab| ab.contacts.into_values().collect())
                 .unwrap_or_default();
             let sync_state = state.read_cache_slot_for_service(&service, |c| &c.sync_state);
-            (security_policy, own_desc_opt, contacts, sync_state)
+            (
+                security_policy,
+                own_desc_opt,
+                own_sunset_at,
+                contacts,
+                sync_state,
+            )
         };
 
     let disabled_set: HashSet<String> = security_policy
@@ -777,6 +793,53 @@ pub fn get_sync_overview_status_impl(
         && friend_syncs == 0
         && public_syncs > 0
         && active_public_syncs.iter().all(|d| d.is_starter_sync);
+    let now_secs = sync_client::current_unix_timestamp();
+    let reachable_non_deprecating_public = active_public_syncs
+        .iter()
+        .filter(|d| !crate::services::sync_endpoints::is_endpoint_deprecating(&d.status))
+        .filter(|d| {
+            !d.status.eq_ignore_ascii_case("unreachable")
+                && !unreachable_public
+                    .contains(&card_sync::canonical_own_sync_probe_key(&d.write_url))
+        })
+        .count();
+    let own_healthy = has_own_sync && own_sunset_at.is_none();
+    let healthy_active_count =
+        usize::from(own_healthy) + friend_syncs + reachable_non_deprecating_public;
+    let sole_deprecating_sunset_at = if healthy_active_count == 0 {
+        let mut sunsets = Vec::new();
+        if let Some(ts) = own_sunset_at.filter(|&ts| ts > now_secs) {
+            if !is_own_disabled && own_desc_opt.is_some() {
+                sunsets.push(ts);
+            }
+        }
+        for d in &security_policy.market_selected_syncs {
+            if !crate::services::sync_endpoints::is_url_in_disabled_set(&disabled_set, d)
+                && crate::services::sync_endpoints::is_endpoint_deprecating(&d.status)
+            {
+                if let Some(ts) = d.sunset_at.filter(|&ts| ts > now_secs) {
+                    sunsets.push(ts);
+                }
+            }
+        }
+        for ps in &security_policy.public_syncs {
+            let nw = normalize_sync_url(&ps.write_url);
+            let nr = normalize_sync_url(&ps.read_url);
+            let paused = (!nw.is_empty() && disabled_set.contains(&nw))
+                || (!nr.is_empty() && disabled_set.contains(&nr));
+            if ps.enabled
+                && !paused
+                && crate::services::sync_endpoints::is_endpoint_deprecating(&ps.status)
+            {
+                if let Some(ts) = ps.sunset_at.filter(|&ts| ts > now_secs) {
+                    sunsets.push(ts);
+                }
+            }
+        }
+        sunsets.into_iter().min()
+    } else {
+        None
+    };
     let starter_backup_ttl_days = if is_starter_only {
         active_public_syncs
             .iter()
@@ -843,6 +906,7 @@ pub fn get_sync_overview_status_impl(
         is_starter_only,
         quota_exceeded_hosts: quota_hosts,
         starter_backup_ttl_days,
+        sole_deprecating_sunset_at,
     })
 }
 

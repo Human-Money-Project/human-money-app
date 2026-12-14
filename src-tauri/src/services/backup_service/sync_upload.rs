@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     models::{BackupDeltaContainer, FrontendAutoBackupStatusDto, FrontendBackupSyncResult},
     services::{
-        common::{collect_backup_sync_targets, normalize_sync_url, DropChannelSigner},
+        common::{normalize_sync_url, DropChannelSigner},
         fs_helpers::collect_custom_standards,
     },
     AppState,
@@ -1884,14 +1884,15 @@ pub(crate) async fn sync_backup_with_standards_impl(
             BackupSyncPrep::Ready(boxed) => *boxed,
         };
 
-        // Gather active non-revoked backup sync targets via canonical helper (own -> friend -> public).
-        let own_desc_opt = prep
-            .own_admin_opt
-            .as_ref()
-            .filter(|a| a.revocation.is_none())
-            .map(|a| &a.descriptor);
-        let candidate_targets =
-            collect_backup_sync_targets(&prep.security_policy, own_desc_opt, None);
+        // Gather active/deprecating backup sync targets via canonical helper (healthy before deprecating; own -> friend -> public).
+        let own_desc_opt = crate::state::active_own_sync_descriptor(prep.own_admin_opt.as_ref());
+        let own_sunset_at = crate::state::active_own_sync_sunset_at(prep.own_admin_opt.as_ref());
+        let candidate_targets = crate::services::common::collect_backup_sync_targets_with_sunset(
+            &prep.security_policy,
+            own_desc_opt.as_ref(),
+            own_sunset_at,
+            None,
+        );
 
         if candidate_targets.is_empty() {
             return Ok(FrontendBackupSyncResult {
@@ -1905,8 +1906,11 @@ pub(crate) async fn sync_backup_with_standards_impl(
             });
         }
 
-        let classification =
-            classify_backup_targets(&prep.security_policy, own_desc_opt, &candidate_targets);
+        let classification = classify_backup_targets(
+            &prep.security_policy,
+            own_desc_opt.as_ref(),
+            &candidate_targets,
+        );
 
         // Probe which candidate drops authorize channel "backup"
         let probe_client = crate::sync_client::create_sync_probe_client();

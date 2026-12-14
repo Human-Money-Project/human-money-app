@@ -1220,6 +1220,7 @@ async fn setup_authorized_backup_mirror(
                         max_inodes: 1000,
                         probed_at_secs: 1_760_000_000,
                         delegation: None,
+                        sunset_at: None,
                         error: None,
                         max_entries_per_bucket: None,
                         max_entries_per_bound_bucket: None,
@@ -3598,6 +3599,7 @@ async fn setup_unreachable_anchored_wallet(
                     issued_at: se.locator_issued_at,
                     sig: hex::encode(se.locator_sig),
                 }),
+                sunset_at: None,
                 error: None,
             }
         };
@@ -4152,6 +4154,7 @@ async fn setup_post_gc_and_fresh_anchored_wallet(pw: &str) -> PostGcSetup {
                     issued_at: se.locator_issued_at,
                     sig: hex::encode(se.locator_sig),
                 }),
+                sunset_at: None,
                 error: None,
             }
         };

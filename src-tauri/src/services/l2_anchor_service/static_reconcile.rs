@@ -214,6 +214,7 @@ pub(super) async fn verify_and_cache_static_read_locator(
         max_inodes: lock_info.max_inodes,
         probed_at_secs: sync_client::current_unix_timestamp(),
         delegation: Some(del),
+        sunset_at: None,
         error: None,
         max_entries_per_bucket: None,
         max_entries_per_bound_bucket: None,

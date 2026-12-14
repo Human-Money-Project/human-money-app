@@ -621,15 +621,107 @@ pub fn get_creator_balances_impl(
     Ok(list)
 }
 
+pub(crate) fn compute_online_protection_sunset_at(
+    valid_until: &str,
+    manifest_opt: Option<&human_money_core::humoco_proto::manifest::AnchorManifest>,
+    lifecycle_opt: Option<&crate::settings::InternalLifecycleState>,
+    policy_opt: Option<&crate::settings::SecurityPolicy>,
+    own_desc_opt: Option<&humoco_market::DropDescriptor>,
+    own_sunset_opt: Option<u64>,
+) -> Option<u64> {
+    let manifest = manifest_opt?;
+    let valid_until_dt = chrono::DateTime::parse_from_rfc3339(valid_until).ok()?;
+    let valid_until_secs: u64 = valid_until_dt.timestamp().try_into().ok()?;
+
+    let srv = &manifest.server;
+    let lock_hex = hex::encode(srv.lock_pub);
+    let admin_hex = hex::encode(srv.admin_pub);
+    let norm_srv_w = crate::services::common::normalize_sync_url(&srv.write_url);
+
+    let matches_srv = |drop_or_admin: &str, write_url: &str| {
+        crate::services::sync_endpoints::drop_pub_matches(drop_or_admin, &admin_hex)
+            || (!norm_srv_w.is_empty()
+                && crate::services::common::normalize_sync_url(write_url) == norm_srv_w)
+    };
+
+    let sunset = lifecycle_opt
+        .and_then(|lc| {
+            lc.l2_probe_cache
+                .get(&lock_hex)
+                .and_then(|p| p.sunset_at)
+                .or_else(|| {
+                    lc.l2_probe_cache
+                        .values()
+                        .find(|p| matches_srv(&p.admin_pub, &p.write_url))
+                        .and_then(|p| p.sunset_at)
+                })
+        })
+        .or_else(|| {
+            policy_opt.and_then(|pol| {
+                pol.market_selected_syncs
+                    .iter()
+                    .find(|d| {
+                        crate::services::sync_endpoints::is_endpoint_deprecating(&d.status)
+                            && matches_srv(&d.drop_pub, &d.write_url)
+                    })
+                    .and_then(|d| d.sunset_at)
+                    .or_else(|| {
+                        pol.public_syncs
+                            .iter()
+                            .find(|ps| {
+                                crate::services::sync_endpoints::is_endpoint_deprecating(&ps.status)
+                                    && matches_srv(&ps.drop_pub, &ps.write_url)
+                            })
+                            .and_then(|ps| ps.sunset_at)
+                    })
+            })
+        })
+        .or_else(|| {
+            own_sunset_opt
+                .filter(|_| own_desc_opt.is_some_and(|d| matches_srv(&d.drop_pub, &d.write_url)))
+        })?;
+
+    (sunset > 0 && sunset < valid_until_secs).then_some(sunset)
+}
+
 pub fn get_voucher_details_impl(
     local_id: String,
     state: &AppState,
 ) -> Result<crate::models::FrontendVoucherDetails, FrontendError> {
-    let service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
-    let details = service
-        .with_wallet_and_identity(|w, id| build_enriched_voucher_details(state, w, id, &local_id))
+    let mut service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
+    let lifecycle = state
+        .get_or_load_internal_lifecycle(&mut service, None)
+        .ok();
+    let policy = state.get_or_load_security_policy(&mut service, None).ok();
+    let own_desc = state
+        .get_or_load_own_sync_descriptor(&mut service, None)
+        .ok()
+        .flatten();
+    let own_sunset = state
+        .get_or_load_own_sync_sunset_at(&mut service, None)
+        .ok()
+        .flatten();
+    let (mut details, valid_until, manifest_opt) = service
+        .with_wallet_and_identity(|w, id| {
+            let det = build_enriched_voucher_details(state, w, id, &local_id)?;
+            let raw = w.get_voucher_details(&local_id)?;
+            let manifest = raw
+                .voucher
+                .layer2_anchor
+                .and_then(|aid| w.profile.l2_anchor_manifests.get(&hex::encode(aid)))
+                .cloned();
+            Ok::<_, human_money_core::Error>((det, raw.voucher.valid_until, manifest))
+        })
         .map_err(FrontendError::from)?
         .map_err(FrontendError::from)?;
+    details.online_protection_sunset_at = compute_online_protection_sunset_at(
+        &valid_until,
+        manifest_opt.as_ref(),
+        lifecycle.as_ref(),
+        policy.as_ref(),
+        own_desc.as_ref(),
+        own_sunset,
+    );
     Ok(details)
 }
 
@@ -2445,6 +2537,105 @@ mod tests {
             parse_fixed_point(&bal[0].own_circulating_amount),
             parse_fixed_point("13"),
             "#17a.3: guarantor claim reduces circulating amount once (deduped), while Quarantined redemptions are ignored"
+        );
+    }
+
+    #[test]
+    fn test_compute_online_protection_sunset_at_requires_strictly_before_valid_until() {
+        use ed25519_dalek::{Signer, SigningKey};
+        use human_money_core::humoco_proto::manifest::{AnchorManifest, ServerEntry};
+
+        let admin_sk = SigningKey::from_bytes(&[0x41u8; 32]);
+        let admin_pub = admin_sk.verifying_key().to_bytes();
+        let lock_pub = [0x42u8; 32];
+        let wu = "https://sunset.example/sync.php".to_string();
+        let ru = "https://sunset.example/d".to_string();
+        let admin_hex = hex::encode(admin_pub);
+        let lock_hex = hex::encode(lock_pub);
+        let del_msg = human_money_core::humoco_proto::format_lock_delegate_hex_message(
+            &admin_hex,
+            &lock_hex,
+            &wu,
+            &ru,
+            1_760_000_000,
+        );
+        let manifest = AnchorManifest {
+            server: ServerEntry {
+                write_url: wu.clone(),
+                read_url: ru.clone(),
+                admin_pub,
+                lock_pub,
+                locator_issued_at: 1_760_000_000,
+                locator_sig: admin_sk.sign(del_msg.as_bytes()).to_bytes(),
+            },
+            creator_root_pub: [0x43u8; 32],
+            issued_at_ms: 1_760_000_000_000,
+            retain_until_quarter: 8200,
+        };
+
+        let valid_until_secs = 1_800_000_000i64;
+        let valid_until_str = chrono::DateTime::<chrono::Utc>::from_timestamp(valid_until_secs, 0)
+            .unwrap()
+            .to_rfc3339();
+
+        // No manifest -> None
+        assert_eq!(
+            compute_online_protection_sunset_at(&valid_until_str, None, None, None, None, None),
+            None
+        );
+
+        let policy_with_sunset = |ts: u64| crate::settings::SecurityPolicy {
+            market_selected_syncs: vec![crate::models::FrontendSyncDescriptor {
+                write_url: wu.clone(),
+                read_url: ru.clone(),
+                drop_pub: admin_hex.clone(),
+                status: "deprecating".into(),
+                sunset_at: Some(ts),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let before = (valid_until_secs as u64) - 86_400;
+        assert_eq!(
+            compute_online_protection_sunset_at(
+                &valid_until_str,
+                Some(&manifest),
+                None,
+                Some(&policy_with_sunset(before)),
+                None,
+                None,
+            ),
+            Some(before),
+            "sunset strictly before valid_until must be surfaced"
+        );
+
+        let exact = valid_until_secs as u64;
+        assert_eq!(
+            compute_online_protection_sunset_at(
+                &valid_until_str,
+                Some(&manifest),
+                None,
+                Some(&policy_with_sunset(exact)),
+                None,
+                None,
+            ),
+            None,
+            "sunset equal to valid_until must not trigger calm sunset notice"
+        );
+
+        let after = (valid_until_secs as u64) + 86_400;
+        assert_eq!(
+            compute_online_protection_sunset_at(
+                &valid_until_str,
+                Some(&manifest),
+                None,
+                Some(&policy_with_sunset(after)),
+                None,
+                None,
+            ),
+            None,
+            "sunset after valid_until must not trigger calm sunset notice"
         );
     }
 }

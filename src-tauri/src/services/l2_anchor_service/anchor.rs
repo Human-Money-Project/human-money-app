@@ -99,8 +99,8 @@ pub(crate) async fn fetch_ticket_for_server(
     }
 }
 
-struct CandidateWithAuth {
-    server: ServerEntry,
+pub(super) struct CandidateWithAuth {
+    pub(super) server: ServerEntry,
     auth: LockTicketAuth,
     allow_pow_tickets: bool,
     ticket_pow_bits: u32,
@@ -131,7 +131,7 @@ async fn probe_known_syncs_for_anchor(
     Ok(())
 }
 
-fn collect_ordered_candidates_from_cache(
+pub(super) fn collect_ordered_candidates_from_cache(
     state: &AppState,
     session: &crate::session::SessionToken,
     req_quarter: u16,
@@ -149,6 +149,11 @@ fn collect_ordered_candidates_from_cache(
                 .get_or_load_internal_lifecycle(service, password)
                 .map_err(FrontendError::from)?;
             let offenders = state.get_or_load_server_offender_list(service, password)?;
+            let own_desc_opt = state.get_or_load_own_sync_descriptor(service, password)?;
+            let own_sunset_opt = state
+                .get_or_load_own_sync_sunset_at(service, password)
+                .ok()
+                .flatten();
             let sources = collect_known_sync_sources(state, service, &policy, password);
 
             let mut best_prio_by_url: std::collections::HashMap<String, u8> =
@@ -171,6 +176,14 @@ fn collect_ordered_candidates_from_cache(
 
             let mut ordered: Vec<(u8, u64, CandidateWithAuth)> = Vec::new();
             for probe in lifecycle.l2_probe_cache.values() {
+                if is_probe_draining_or_revoked(
+                    probe,
+                    &policy,
+                    own_desc_opt.as_ref(),
+                    own_sunset_opt,
+                ) {
+                    continue;
+                }
                 let Some(srv) = probe.to_server_entry() else {
                     continue;
                 };
