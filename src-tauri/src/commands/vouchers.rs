@@ -1181,20 +1181,8 @@ pub(crate) fn evaluate_guarantor_anchor_check_with_service(
             unverified_delegations_count += 1;
             String::new()
         });
-        let norm_verified = crate::services::common::normalize_sync_url(&verified_domain_url);
-        let norm_emb = crate::services::common::normalize_sync_url(&s.write_url);
-        let in_positive_sources = positive_sources.own_pinned_admins.contains(&s.admin_pub)
-            || positive_sources
-                .contact_trusted_admins
-                .contains(&s.admin_pub)
-            || (!norm_verified.is_empty()
-                && (positive_sources.own_pinned_urls.contains(&norm_verified)
-                    || positive_sources
-                        .contact_trusted_urls
-                        .contains(&norm_verified)))
-            || (!norm_emb.is_empty()
-                && (positive_sources.own_pinned_urls.contains(&norm_emb)
-                    || positive_sources.contact_trusted_urls.contains(&norm_emb)));
+        let in_positive_sources =
+            positive_sources.is_positively_trusted_verified(s, &verified_domain_url, &probe_cache);
         let revoked =
             crate::l2_lifecycle::is_server_key_revoked(&offenders, &s.lock_pub, Some(&s.admin_pub));
         let trusted = !revoked
@@ -1274,7 +1262,8 @@ pub(crate) fn evaluate_guarantor_anchor_check_with_service(
     let creator_only_count = manifest
         .servers
         .iter()
-        .filter(|s| {
+        .zip(candidates.iter())
+        .filter(|(s, cand)| {
             let admin_hex = hex::encode(s.admin_pub);
             let on_creator = creator_sync_endpoints.iter().any(|(dp, wu)| {
                 crate::services::l2_anchor_service::matches_sync_endpoint(
@@ -1284,9 +1273,8 @@ pub(crate) fn evaluate_guarantor_anchor_check_with_service(
                     &s.write_url,
                 )
             });
-            let norm_emb = crate::services::common::normalize_sync_url(&s.write_url);
-            let on_guarantor = positive_sources.own_pinned_admins.contains(&s.admin_pub)
-                || (!norm_emb.is_empty() && positive_sources.own_pinned_urls.contains(&norm_emb));
+            let on_guarantor =
+                positive_sources.is_own_pinned_verified(s, &cand.write_url, &probe_cache);
             on_creator && !on_guarantor
         })
         .count();
@@ -3445,5 +3433,134 @@ mod tests {
             .await
             .expect("#14e: unsecured standard must allow creation despite FrontendCollateralData");
         assert!(details.voucher.collateral.is_none());
+    }
+
+    #[test]
+    fn review_f1_guarantor_preflight_rejects_spoofed_write_url_with_attacker_keys() {
+        let pw = "pw-review-f1";
+        let (dir_guard, mut svc_creator, svc_guar, creator_id, _) =
+            setup_creator_and_guarantor("vouchers_review_f1", pw);
+        assert!(dir_guard.0.exists());
+        let guar_state = AppState::new(svc_guar);
+
+        let shared_base = "https://shared-club.example";
+        let (s_honest, sk_honest) = make_server_entry(31, shared_base);
+        let (s_attacker, sk_attacker) = make_server_entry(32, shared_base);
+        let retain_q = encode_quarter(2035, 4).unwrap();
+        let make_n1_voucher = |svc: &mut human_money_core::app_service::AppService,
+                               srv: &ServerEntry,
+                               root_seed: u8| {
+            let root_sk = SigningKey::from_bytes(&[root_seed; 32]);
+            let manifest = AnchorManifest {
+                threshold: 1,
+                servers: vec![srv.clone()],
+                creator_root_pub: root_sk.verifying_key().to_bytes(),
+                issued_at_ms: 1_760_000_000_000 + u64::from(root_seed),
+                retain_until_quarter: retain_q,
+            };
+            let aid = manifest.anchor_id().unwrap();
+            let mut v_data = test_utils::create_minuto_voucher_data(
+                human_money_core::models::profile::PublicProfile {
+                    id: Some(creator_id.clone()),
+                    ..Default::default()
+                },
+            );
+            v_data.layer2_anchor = Some(aid);
+            let voucher = svc
+                .create_new_voucher(&load_minuto_standard_toml(), v_data, Some(pw))
+                .unwrap();
+            (voucher, manifest)
+        };
+
+        let (v_honest, m_honest) = make_n1_voucher(&mut svc_creator, &s_honest, 41);
+        let (v_spoof, m_spoof) = make_n1_voucher(&mut svc_creator, &s_attacker, 42);
+        let honest_cache = build_signed_probe_cache(&m_honest, &[&sk_honest], 1_760_000_010);
+        let dels_honest = build_signed_delegations_json(&m_honest, &[&sk_honest], 1_760_000_010);
+        let dels_spoof = build_signed_delegations_json(&m_spoof, &[&sk_attacker], 1_760_000_010);
+
+        {
+            let mut s = guar_state.service.lock().unwrap();
+            let club_drop_pub = hex::encode(
+                SigningKey::from_bytes(&[99u8; 32])
+                    .verifying_key()
+                    .to_bytes(),
+            );
+            guar_state
+                .mutate_security_policy(&mut s, Some(pw), |p| {
+                    p.market_selected_syncs
+                        .push(crate::models::FrontendSyncDescriptor {
+                            write_url: s_honest.write_url.clone(),
+                            read_url: s_honest.read_url.clone(),
+                            drop_pub: club_drop_pub,
+                            status: "active".into(),
+                            ..Default::default()
+                        });
+                })
+                .unwrap();
+            let mut lc = guar_state
+                .get_or_load_internal_lifecycle(&mut s, Some(pw))
+                .unwrap();
+            lc.l2_probe_cache = honest_cache;
+            guar_state
+                .save_internal_lifecycle(&mut s, lc, Some(pw))
+                .unwrap();
+            let mut book = crate::models::FrontendAddressBook::default();
+            book.contacts.insert(
+                creator_id.clone(),
+                crate::models::FrontendContact {
+                    did: creator_id.clone(),
+                    profile: Default::default(),
+                    tags: vec![],
+                    added_at: String::new(),
+                    notes: None,
+                    trust_level: Some(1),
+                    desired_hops: None,
+                    has_peer_list: false,
+                    peer_list_updated_at: None,
+                    syncs: vec![crate::models::FrontendSyncDescriptor {
+                        write_url: s_attacker.write_url.clone(),
+                        read_url: s_attacker.read_url.clone(),
+                        drop_pub: hex::encode(s_attacker.admin_pub),
+                        status: "active".into(),
+                        ..Default::default()
+                    }],
+                },
+            );
+            crate::state::save_store(&mut s, crate::state::STORE_ADDRESS_BOOK, &book, Some(pw))
+                .unwrap();
+        }
+
+        let minuto_toml = load_minuto_standard_toml();
+        let pos = evaluate_guarantor_anchor_check_impl(
+            v_honest.into(),
+            minuto_toml.clone(),
+            Some(serde_json::to_string(&m_honest).unwrap()),
+            Some(dels_honest),
+            Some(pw),
+            &guar_state,
+        )
+        .unwrap();
+        assert!(pos.passed, "positive control must pass: {:?}", pos.issues);
+        assert!(pos.servers[0].trusted);
+
+        let atk = evaluate_guarantor_anchor_check_impl(
+            v_spoof.into(),
+            minuto_toml,
+            Some(serde_json::to_string(&m_spoof).unwrap()),
+            Some(dels_spoof),
+            Some(pw),
+            &guar_state,
+        )
+        .unwrap();
+        assert!(
+            !atk.passed && !atk.servers[0].trusted,
+            "Finding 1: spoofed write_url with attacker keys must not be trusted (got {atk:?})"
+        );
+        assert!(atk
+            .issues
+            .contains(&GUARANTOR_ISSUE_INSUFFICIENT_TRUSTED_SERVERS.to_string()));
+        assert!(atk
+            .issues
+            .contains(&GUARANTOR_ISSUE_CREATOR_CONTROLS_QUORUM.to_string()));
     }
 }

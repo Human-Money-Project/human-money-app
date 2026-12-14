@@ -153,6 +153,82 @@ pub(crate) struct PositiveLockTrustSources {
     pub contact_trusted_admins: HashSet<[u8; 32]>,
 }
 
+impl PositiveLockTrustSources {
+    fn matches_verified_url_binding(
+        urls: &HashSet<String>,
+        s: &human_money_core::humoco_proto::ServerEntry,
+        verified_domain_url: &str,
+        probe_cache: &std::collections::BTreeMap<
+            String,
+            crate::sync_client::FrontendLockServerProbeResult,
+        >,
+    ) -> bool {
+        let norm_verified = crate::services::common::normalize_sync_url(verified_domain_url);
+        let norm_emb = crate::services::common::normalize_sync_url(&s.write_url);
+        let Some(p) = probe_cache.get(&hex::encode(s.lock_pub)) else {
+            return false;
+        };
+        if !p.passed || !p.delegation_valid {
+            return false;
+        }
+        let norm_probe = crate::services::common::normalize_sync_url(&p.write_url);
+        if norm_probe.is_empty() || !urls.contains(&norm_probe) {
+            return false;
+        }
+        if norm_verified != norm_probe && norm_emb != norm_probe {
+            return false;
+        }
+        p.delegation
+            .as_ref()
+            .and_then(|d| {
+                crate::services::common::VerifiedLockDelegation::from_dto(
+                    d,
+                    s.lock_pub,
+                    s.admin_pub,
+                )
+            })
+            .filter(|v| crate::services::common::normalize_sync_url(&v.write_url) == norm_probe)
+            .is_some()
+    }
+
+    pub(crate) fn is_own_pinned_verified(
+        &self,
+        s: &human_money_core::humoco_proto::ServerEntry,
+        verified_domain_url: &str,
+        probe_cache: &std::collections::BTreeMap<
+            String,
+            crate::sync_client::FrontendLockServerProbeResult,
+        >,
+    ) -> bool {
+        self.own_pinned_admins.contains(&s.admin_pub)
+            || Self::matches_verified_url_binding(
+                &self.own_pinned_urls,
+                s,
+                verified_domain_url,
+                probe_cache,
+            )
+    }
+
+    pub(crate) fn is_positively_trusted_verified(
+        &self,
+        s: &human_money_core::humoco_proto::ServerEntry,
+        verified_domain_url: &str,
+        probe_cache: &std::collections::BTreeMap<
+            String,
+            crate::sync_client::FrontendLockServerProbeResult,
+        >,
+    ) -> bool {
+        self.is_own_pinned_verified(s, verified_domain_url, probe_cache)
+            || self.contact_trusted_admins.contains(&s.admin_pub)
+            || Self::matches_verified_url_binding(
+                &self.contact_trusted_urls,
+                s,
+                verified_domain_url,
+                probe_cache,
+            )
+    }
+}
+
 /// Unified positive lock-trust collector shared by L2 checkout (`resolve_trusted_lock_keys`)
 /// and co-signer preflight verification (`evaluate_guarantor_anchor_check_with_service`).
 ///
