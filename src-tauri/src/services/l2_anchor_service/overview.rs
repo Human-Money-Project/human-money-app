@@ -1,4 +1,4 @@
-use super::committee::*;
+use super::anchor::*;
 use super::sources::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
@@ -181,7 +181,7 @@ fn collect_overview_servers(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn resolve_expected_committee_preview(
+fn resolve_expected_anchor_preview(
     state: &AppState,
     service: &mut human_money_core::app_service::AppService,
     policy: &SecurityPolicy,
@@ -191,7 +191,7 @@ fn resolve_expected_committee_preview(
     standard_toml: Option<&str>,
     validity_duration: Option<&str>,
     password: Option<&str>,
-) -> Result<(Vec<String>, u8, String, bool), FrontendError> {
+) -> Result<(Option<String>, String, bool), FrontendError> {
     let now_secs = sync_client::current_unix_timestamp();
     let preview_deletable_ms = estimate_deletable_ms(now_secs, standard_toml, validity_duration);
     let reusable_offline = find_reusable_offline_anchor(
@@ -211,47 +211,32 @@ fn resolve_expected_committee_preview(
     } else {
         Vec::new()
     };
-    let (expected_lock_pubs, expected_threshold, expected_source) = if !live_expected.is_empty() {
-        let min_active = tiered_committee_size_and_threshold(live_expected.len())
-            .map(|(n, _)| n)
-            .unwrap_or(0);
-        if let Some((_, m)) = find_reusable_online_series_anchor(
+    let (expected_lock_pub, expected_source) = if let Some((best_srv, _)) = live_expected.first() {
+        let best_lp = best_srv.lock_pub;
+        let pk_hex = if let Some((_, m)) = find_reusable_online_series_anchor(
             service,
             policy,
             lifecycle,
             offenders,
             preview_deletable_ms,
-            min_active,
-            None,
+            Some(best_lp),
             password,
         ) {
-            let mut pks: Vec<String> = m.servers.iter().map(|s| hex::encode(s.lock_pub)).collect();
-            pks.sort();
-            (pks, m.threshold, "live".to_string())
-        } else if let Some((active, thr)) = select_active_committee(live_expected) {
-            let mut pks: Vec<String> = active
-                .iter()
-                .map(|(s, _)| hex::encode(s.lock_pub))
-                .collect();
-            pks.sort();
-            (pks, thr, "live".to_string())
+            hex::encode(m.server.lock_pub)
         } else {
-            (Vec::new(), 0, "none".to_string())
-        }
+            hex::encode(best_lp)
+        };
+        (Some(pk_hex), "live".to_string())
     } else if let Some((_, manifest)) = reusable_offline {
-        let mut pks: Vec<String> = manifest
-            .servers
-            .iter()
-            .map(|s| hex::encode(s.lock_pub))
-            .collect();
-        pks.sort();
-        (pks, manifest.threshold, "cached".to_string())
+        (
+            Some(hex::encode(manifest.server.lock_pub)),
+            "cached".to_string(),
+        )
     } else {
-        (Vec::new(), 0, "none".to_string())
+        (None, "none".to_string())
     };
     Ok((
-        expected_lock_pubs,
-        expected_threshold,
+        expected_lock_pub,
         expected_source,
         has_offline_cached_anchor,
     ))
@@ -270,8 +255,8 @@ pub(crate) fn build_lock_protection_overview_from_service(
     let sources = collect_known_sync_sources(state, service, policy, password);
     let (servers, ready_trusted_count) =
         collect_overview_servers(&sources, lifecycle, policy, &offenders);
-    let (expected_lock_pubs, expected_threshold, expected_source, has_offline_cached_anchor) =
-        resolve_expected_committee_preview(
+    let (expected_lock_pub, expected_source, has_offline_cached_anchor) =
+        resolve_expected_anchor_preview(
             state,
             service,
             policy,
@@ -305,10 +290,8 @@ pub(crate) fn build_lock_protection_overview_from_service(
         has_offline_cached_anchor,
         unresolved_intents_count,
         pending_restore_reconciliation: lifecycle.pending_restore_l2_reconciliation,
-        expected_lock_pubs,
-        expected_threshold,
+        expected_lock_pub,
         expected_source,
-        tiered_thresholds: tiered_committee_thresholds_table(),
     })
 }
 

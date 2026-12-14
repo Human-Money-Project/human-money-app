@@ -4,7 +4,6 @@ import {
     useVoucherCreation,
     standardRequiresCreatorGender,
     getStandardShortSummary,
-    lookupBackendTieredThreshold,
 } from '../useVoucherCreation';
 import { standardsService } from '../../services/standardsService';
 import { profileService } from '../../services/profileService';
@@ -105,11 +104,11 @@ describe('useVoucherCreation', () => {
         vi.mocked(settingsService.getLockProtectionOverview).mockResolvedValue({
             status: 'none',
             readyTrustedCount: 0,
+            expectedSource: 'none',
             servers: [],
             hasOfflineCachedAnchor: false,
             unresolvedIntentsCount: 0,
             pendingRestoreReconciliation: false,
-            tieredThresholds: [1, 2, 2, 3, 4],
         });
     });
 
@@ -256,7 +255,7 @@ describe('useVoucherCreation', () => {
         expect(result.current.identity.geo).toEqual(['51.11:10.93:5']);
     });
 
-    it('prepares voucher payload with decimal normalization, live committee, and clears state on empty or failed standard parse', async () => {
+    it('prepares voucher payload with decimal normalization, single N=1 server selection, and clears state on empty or failed standard parse', async () => {
         const defA = makeDefinition('uuid-a', 'Standard A', 'P2Y');
         vi.mocked(standardsService.parseStandard).mockImplementation(async (content) => {
             if (content === 'toml-a') return defA;
@@ -264,8 +263,10 @@ describe('useVoucherCreation', () => {
         });
 
         vi.mocked(settingsService.getLockProtectionOverview).mockResolvedValue({
-            status: 'ok',
+            status: 'ready',
             readyTrustedCount: 1,
+            expectedLockPub: 'pub-trusted-1',
+            expectedSource: 'live',
             servers: [
                 {
                     writeUrl: 'https://sync.example/write',
@@ -284,7 +285,6 @@ describe('useVoucherCreation', () => {
             hasOfflineCachedAnchor: false,
             unresolvedIntentsCount: 0,
             pendingRestoreReconciliation: false,
-            tieredThresholds: [1, 2, 2, 3, 4],
         });
 
         const { result } = renderHook(() => useVoucherCreation());
@@ -311,11 +311,8 @@ describe('useVoucherCreation', () => {
         expect(prepared.collateral.amount).toBe('5.25');
         expect(prepared.validityDuration).toBe('P2Y');
         expect(prepared.creator.gender).toBe('0');
-        expect(prepared.expectedCommittee).toEqual({
-            lockPubs: ['pub-trusted-1'],
-            threshold: 1,
-            source: 'live',
-        });
+        expect(prepared.selectedLockPub).toBe('pub-trusted-1');
+        expect(prepared.allowOfflineOnly).toBe(false);
 
         await act(async () => {
             await result.current.handleStandardChange('');
@@ -446,25 +443,4 @@ describe('useVoucherCreation', () => {
         expect(validationErrors.requiredSignatures).toBeUndefined();
     });
 
-    it('reads quorum thresholds exclusively from backend tieredThresholds and fails closed when missing', () => {
-        const customOverview = {
-            status: 'ready',
-            readyTrustedCount: 5,
-            servers: [],
-            hasOfflineCachedAnchor: false,
-            unresolvedIntentsCount: 0,
-            pendingRestoreReconciliation: false,
-            // Deliberately distinct from [1, 2, 2, 3, 4] to prove no hardcoded frontend formula is used
-            tieredThresholds: [1, 2, 3, 4, 5],
-        };
-
-        expect(lookupBackendTieredThreshold(customOverview, 1)).toBe(1);
-        expect(lookupBackendTieredThreshold(customOverview, 3)).toBe(3);
-        expect(lookupBackendTieredThreshold(customOverview, 5)).toBe(5);
-
-        // Fail-closed boundaries: zero/negative, out-of-range, or unloaded overview
-        expect(lookupBackendTieredThreshold(customOverview, 0)).toBe(0);
-        expect(lookupBackendTieredThreshold(customOverview, 6)).toBe(0);
-        expect(lookupBackendTieredThreshold(null, 3)).toBe(0);
-    });
 });

@@ -2960,6 +2960,7 @@ mod tests {
                 replacement: None,
                 signature: "00".repeat(64),
             }),
+            relocation: None,
         };
 
         {
@@ -3342,6 +3343,7 @@ mod tests {
                 replacement: None,
                 signature: "00".repeat(64),
             }),
+            relocation: None,
         };
 
         let now = sync_client::current_unix_timestamp();
@@ -3815,6 +3817,7 @@ mod tests {
             allow: vec![],
             last_members_hash: Default::default(),
             revocation: None,
+            relocation: None,
         };
 
         {

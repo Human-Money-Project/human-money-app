@@ -178,12 +178,6 @@ export interface VoucherSignature {
     details?: PublicProfile;
 }
 
-export interface ExpectedL2Committee {
-    lockPubs: string[];
-    threshold: number;
-    source: string;
-}
-
 export interface NewVoucherData {
     validityDuration: string | null;
     nonRedeemableTestVoucher: boolean;
@@ -195,12 +189,10 @@ export interface NewVoucherData {
     creator: Omit<CreatorData, 'address'> & { address?: Address };
     layer2Anchor?: string | null;
     allowOfflineOnly?: boolean;
-    expectedCommittee?: ExpectedL2Committee | null;
     forceReprobe?: boolean;
     explicitOfflineOnly?: boolean;
     requiredSignatures?: Record<string, number>;
-    cosignerDids?: string[];
-    selectedLockPubs?: string[];
+    selectedLockPub?: string | null;
 }
 
 export interface TransactionHistoryEntry {

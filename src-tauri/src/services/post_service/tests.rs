@@ -438,31 +438,23 @@ fn build_test_anchor_manifest_and_probe_cache() -> (
     use human_money_core::humoco_proto::{encode_quarter, AnchorManifest};
 
     let s1_sk = SigningKey::from_bytes(&[61u8; 32]);
-    let s2_sk = SigningKey::from_bytes(&[62u8; 32]);
     let creator_root_sk = SigningKey::from_bytes(&[63u8; 32]);
     let manifest = AnchorManifest {
-        threshold: 2,
-        servers: vec![
-            crate::sync_client::signed_server_entry_for_test(
-                "https://post-lock-1.example/sync.php",
-                "https://post-lock-1.example/d",
-                &s1_sk,
-                s1_sk.verifying_key().to_bytes(),
-            ),
-            crate::sync_client::signed_server_entry_for_test(
-                "https://post-lock-2.example/sync.php",
-                "https://post-lock-2.example/d",
-                &s2_sk,
-                s2_sk.verifying_key().to_bytes(),
-            ),
-        ],
+        server: crate::sync_client::signed_server_entry_for_test(
+            "https://post-lock-1.example/sync.php",
+            "https://post-lock-1.example/d",
+            &s1_sk,
+            s1_sk.verifying_key().to_bytes(),
+        ),
         creator_root_pub: creator_root_sk.verifying_key().to_bytes(),
         issued_at_ms: 1_760_000_000_000,
         retain_until_quarter: encode_quarter(2035, 4).unwrap(),
     };
     let anchor_id = manifest.anchor_id().unwrap();
     let mut cache = std::collections::BTreeMap::new();
-    for (srv, sk) in manifest.servers.iter().zip([&s1_sk, &s2_sk]) {
+    {
+        let srv = &manifest.server;
+        let sk = &s1_sk;
         let admin_hex = hex::encode(srv.admin_pub);
         let lock_hex = hex::encode(srv.lock_pub);
         let msg = humoco_market::format_lock_delegate_signature_message(
@@ -2533,10 +2525,13 @@ async fn test_post_anchored_signing_request_recovers_encrypted_manifest_and_dele
         .as_deref()
         .expect("PoST signing request must recover encrypted delegations");
     assert!(manifest_json.contains("post-lock-1.example"));
-    assert!(delegations_json.contains("post-lock-2.example"));
+    assert!(delegations_json.contains("post-lock-1.example"));
     let parsed_manifest: human_money_core::humoco_proto::AnchorManifest =
         serde_json::from_str(manifest_json).expect("manifest JSON must parse");
-    assert_eq!(parsed_manifest.servers.len(), 2);
+    assert_eq!(
+        parsed_manifest.server.write_url,
+        "https://post-lock-1.example/sync.php"
+    );
 }
 
 #[tokio::test]

@@ -238,8 +238,7 @@ pub async fn create_transfer_bundle_impl(
                                     if let Some(manifest) =
                                         wallet.profile.l2_anchor_manifests.get(&anchor_hex)
                                     {
-                                        lock_pubs
-                                            .extend(manifest.servers.iter().map(|s| s.lock_pub));
+                                        lock_pubs.push(manifest.server.lock_pub);
                                     } else {
                                         all_have_manifest = false;
                                     }
@@ -585,6 +584,34 @@ pub(crate) fn apply_receive_companion_side_effects(
     result: &human_money_core::wallet::types::ProcessBundleResult,
     password: Option<&str>,
 ) -> Option<usize> {
+    if !result.detected_equivocation_proofs.is_empty() {
+        let probe_cache = state
+            .get_or_load_internal_lifecycle(service, password)
+            .map(|lc| lc.l2_probe_cache)
+            .unwrap_or_default();
+        let manifests_owned: Vec<human_money_core::humoco_proto::AnchorManifest> = service
+            .with_wallet(|w| w.profile.l2_anchor_manifests.values().cloned().collect())
+            .unwrap_or_default();
+        let manifest_refs: Vec<&human_money_core::humoco_proto::AnchorManifest> =
+            manifests_owned.iter().collect();
+        let now_secs = crate::sync_client::current_unix_timestamp().max(1);
+        if let Err(err) = crate::l2_lifecycle::collect_and_record_equivocations(
+            state,
+            service,
+            &probe_cache,
+            &manifest_refs,
+            &result.detected_equivocation_proofs,
+            &[],
+            now_secs,
+            password,
+        ) {
+            error!(
+                "Failed to persist detected L2 equivocation proof(s) after receive_bundle: {}",
+                err.message
+            );
+        }
+    }
+
     if let Err(e) = state.refresh_events_cache(service, password) {
         error!("Failed to refresh events cache after receive_bundle: {}", e);
     }
@@ -856,7 +883,7 @@ pub async fn receive_bundle_impl(
             .collect();
     let core_l2_evidence =
         (!borrowed_outgoing_states.is_empty()).then_some(human_money_core::ReceiveL2Evidence {
-            quorum_certificates: &[],
+            lock_receipts: &[],
             competing_entries: &[],
             outgoing_slot_states: &borrowed_outgoing_states,
             green_checkouts: &[],
@@ -1748,13 +1775,12 @@ mod offline_and_degraded_transfer_tests {
             .unwrap()
             .unwrap();
         let manifest = AnchorManifest {
-            threshold: 1,
-            servers: vec![crate::sync_client::signed_server_entry_for_test(
+            server: crate::sync_client::signed_server_entry_for_test(
                 format!("http://127.0.0.1:{}/sync.php", port),
                 format!("http://127.0.0.1:{}/d", port),
                 sk,
                 sk.verifying_key().to_bytes(),
-            )],
+            ),
             creator_root_pub: mig_pub,
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
@@ -1892,28 +1918,18 @@ mod offline_and_degraded_transfer_tests {
         }
     }
 
-    fn build_static_two_server_manifest(
+    fn build_static_single_server_manifest(
         sk1: &SigningKey,
-        sk2: &SigningKey,
         creator_sk: &SigningKey,
         retain_q: u16,
     ) -> ([u8; 32], AnchorManifest) {
         let manifest = AnchorManifest {
-            threshold: 2,
-            servers: vec![
-                crate::sync_client::signed_server_entry_for_test(
-                    "https://s1.example/sync.php",
-                    "https://s1.example/d",
-                    sk1,
-                    sk1.verifying_key().to_bytes(),
-                ),
-                crate::sync_client::signed_server_entry_for_test(
-                    "https://s2.example/sync.php",
-                    "https://s2.example/d",
-                    sk2,
-                    sk2.verifying_key().to_bytes(),
-                ),
-            ],
+            server: crate::sync_client::signed_server_entry_for_test(
+                "https://s1.example/sync.php",
+                "https://s1.example/d",
+                sk1,
+                sk1.verifying_key().to_bytes(),
+            ),
             creator_root_pub: creator_sk.verifying_key().to_bytes(),
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
@@ -2916,10 +2932,9 @@ mod offline_and_degraded_transfer_tests {
         );
 
         let sk1 = SigningKey::from_bytes(&[81u8; 32]);
-        let sk2 = SigningKey::from_bytes(&[82u8; 32]);
         let mig_sk = SigningKey::from_bytes(&[83u8; 32]);
         let (anchor_id, static_manifest) =
-            build_static_two_server_manifest(&sk1, &sk2, &mig_sk, encode_quarter(2035, 4).unwrap());
+            build_static_single_server_manifest(&sk1, &mig_sk, encode_quarter(2035, 4).unwrap());
         service
             .update_l2_anchor_manifest(static_manifest, Some(pw))
             .unwrap();
@@ -4223,5 +4238,84 @@ mod offline_and_degraded_transfer_tests {
             "quarantined conflict must never import Active voucher"
         );
         srv.abort();
+    }
+
+    #[test]
+    fn apply_receive_companion_side_effects_persists_detected_equivocation_proofs() {
+        use ed25519_dalek::{Signer, SigningKey};
+        use human_money_core::humoco_proto::types::{
+            EquivocationProof, LockReceipt, LockReceiptKind,
+        };
+        use human_money_core::models::profile::{TransactionBundleHeader, TransactionDirection};
+        use human_money_core::wallet::types::{DoubleSpendCheckResult, ProcessBundleResult};
+
+        let dir_guard = crate::services::fs_helpers::TempDirGuard(
+            crate::test_support::temp_test_dir("gap_b_receive_equiv"),
+        );
+        let pw = "StrongPassword123!";
+        let mut svc = crate::test_support::setup_test_app(
+            &dir_guard.0,
+            "Bob",
+            crate::test_support::BOB_PHRASE,
+            pw,
+        );
+        svc.unlock_session(pw, 600).unwrap();
+        let state = crate::test_support::create_test_state(svc);
+        let sk = SigningKey::from_bytes(&[181u8; 32]);
+        let lock_pub = sk.verifying_key().to_bytes();
+        let mk_receipt = |entry_byte: u8| {
+            let mut r = LockReceipt {
+                kind: LockReceiptKind::FirstWrite,
+                lock_pub,
+                bucket: [0x11u8; 32],
+                slot: [0x22u8; 32],
+                child_lock: [entry_byte; 32],
+                entry_hash: [entry_byte; 32],
+                retain_until_quarter: 8159,
+                write_seq: 1,
+                bucket_head: [0x33u8; 32],
+                recipient_nonce: [0x44u8; 32],
+                sig: [0u8; 64],
+            };
+            r.sig = sk.sign(&r.digest()).to_bytes();
+            r
+        };
+        let proof = EquivocationProof {
+            receipt_a: mk_receipt(0xAA),
+            receipt_b: mk_receipt(0xBB),
+        };
+        assert!(proof.verify().is_ok());
+        let result = ProcessBundleResult {
+            header: TransactionBundleHeader {
+                bundle_id: "b-equiv".into(),
+                sender_id: "did:key:zSender".into(),
+                recipient_id: "did:key:zRecipient".into(),
+                voucher_ids: vec![],
+                timestamp: "2026-06-01T12:00:00Z".into(),
+                notes: None,
+                sender_signature: "sig".into(),
+                direction: TransactionDirection::Received,
+                sender_profile_name: None,
+            },
+            check_result: DoubleSpendCheckResult::default(),
+            transfer_summary: Default::default(),
+            involved_vouchers: vec![],
+            involved_vouchers_details: vec![],
+            wot_sync_json: None,
+            contact_card_json: None,
+            detected_equivocation_proofs: vec![proof],
+        };
+
+        let mut svc_state = state.lock_service().unwrap();
+        let wot_imported =
+            apply_receive_companion_side_effects(&mut svc_state, &state, &result, Some(pw));
+        assert_eq!(wot_imported, None);
+        let offenders = state
+            .get_or_load_server_offender_list(&mut svc_state, Some(pw))
+            .unwrap();
+        assert!(
+            offenders.revoked_lock_pubs.contains(&lock_pub),
+            "Gap B: receive companion side effects must persist equivocating lock_pub in ServerOffenderList"
+        );
     }
 }

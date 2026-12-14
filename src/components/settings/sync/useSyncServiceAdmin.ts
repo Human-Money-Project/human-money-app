@@ -87,6 +87,7 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
     const [isUpdatingPolicy, setIsUpdatingPolicy] = useState(false);
     const [isDeletingAdmin, setIsDeletingAdmin] = useState(false);
     const [isRevokingServer, setIsRevokingServer] = useState(false);
+    const [isCompletingRelocation, setIsCompletingRelocation] = useState(false);
 
     const mountedRef = useRef(true);
     const loadSeqRef = useRef(0);
@@ -752,14 +753,12 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
 
     const handleRevokeServer = (opts: {
         clearRevocation: boolean;
-        graceDays?: '30' | '14' | '0';
         reason?: string;
         replacementUrl?: string;
     }) =>
         runProtected(setIsRevokingServer, async (pwd) => {
             const nowSec = Math.floor(Date.now() / 1000);
-            const days = parseInt(opts.graceDays || '0', 10) || 0;
-            const effectiveAt = opts.clearRevocation ? null : days > 0 ? nowSec + days * 86400 : nowSec;
+            const effectiveAt = opts.clearRevocation ? null : nowSec;
             const updated = await marketService.revokeOwnSyncServer(
                 effectiveAt,
                 opts.clearRevocation ? undefined : opts.reason?.trim() || undefined,
@@ -776,6 +775,24 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
             });
         }, protectCommandOptions('revoke_own_sync_server'));
 
+    const handleCompleteRelocation = async (newWriteUrl: string) => {
+        let completedResult: import('../../../types').FrontendSyncRelocationResult | null = null;
+        const ok = await runProtected(setIsCompletingRelocation, async (pwd) => {
+            const res = await marketService.completeOwnSyncRelocation(newWriteUrl, pwd);
+            completedResult = res;
+            setAdminStatus(res.status);
+            notifySyncStatusUpdated();
+            setFeedback({
+                type: 'success',
+                message: t(
+                    'settings.syncHostRelocateCompleted',
+                    'Umzug abgeschlossen: Der neue Sync-Dienst ist jetzt aktiv.'
+                ),
+            });
+        }, protectCommandOptions('complete_own_sync_relocation'));
+        return ok ? completedResult : null;
+    };
+
     return {
         isLoading, feedback, setFeedback,
         discoveredDrops, configuredPublicDrops, unifiedSyncs, hasCustomPriority,
@@ -788,11 +805,11 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         adminStatus, setAdminStatus,
         hostPolicy, setHostPolicy: setHostPolicyDraft, hostQuotas, setHostQuotas: setHostQuotasDraft,
         hostWebspaceUrl, setHostWebspaceUrl,
-        isCopyingRustConfig, isUpdatingPolicy, isDeletingAdmin, isRevokingServer,
+        isCopyingRustConfig, isUpdatingPolicy, isDeletingAdmin, isRevokingServer, isCompletingRelocation,
         handleProbeAndAdd, handleActivateDiscoveredSync, handleTogglePublicDrop, handleRemovePublicSync, handleDeletePublicSyncAccount,
         handleConnectAsMemberFromHost, handleAdoptReplacementUrl,
         handleCheckPublicDropAuth, handleProbeContactSyncs, handleToggleDiscoveredDrop,
         handleMoveSync, handleToggleSyncPause, handleResetSyncPriority,
-        handleCopyRustConfig, handleUpdateHostPolicy, handleDeleteHost, handleRevokeServer,
+        handleCopyRustConfig, handleUpdateHostPolicy, handleDeleteHost, handleRevokeServer, handleCompleteRelocation,
     };
 }

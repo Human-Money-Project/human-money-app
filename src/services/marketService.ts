@@ -13,6 +13,7 @@ import {
     FrontendMemberPolicyDto,
     FrontendSyncSetupDraft,
     FrontendSyncAdminStatus,
+    FrontendSyncRelocationResult,
     FrontendSyncAdminUpdateRequest,
     FrontendSyncConnectionTestResult,
     FrontendDiscoveredSync,
@@ -303,6 +304,16 @@ export const marketService = {
             effectiveAt,
             reason: reason || undefined,
             replacementWriteUrl: replacementWriteUrl || undefined,
+            password: password || undefined,
+        });
+    },
+
+    completeOwnSyncRelocation: async (
+        newWriteUrl: string,
+        password?: string
+    ): Promise<FrontendSyncRelocationResult> => {
+        return await invoke<FrontendSyncRelocationResult>("complete_own_sync_relocation", {
+            newWriteUrl,
             password: password || undefined,
         });
     },

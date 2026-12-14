@@ -876,8 +876,7 @@ fn f09_f16_equivocation_revokes_admin_via_manifest_and_revokes_finality_on_recor
         lock_pub,
     );
     let manifest = AnchorManifest {
-        threshold: 1,
-        servers: vec![srv_entry],
+        server: srv_entry,
         creator_root_pub: SigningKey::from_bytes(&[0x99; 32])
             .verifying_key()
             .to_bytes(),

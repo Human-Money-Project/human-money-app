@@ -227,6 +227,35 @@ pub(crate) async fn check_revocations(
             .await
         {
             Ok(Some(notice)) => {
+                // Stage 4b: Check if notice carries a verified same-drop_pub live replacement
+                // so queued inbox/sync channels migrate automatically without manual re-add.
+                let mut verified_relocation: Option<(String, String)> = None;
+                if let Some(ref rep) = notice.replacement {
+                    if canonical_drop_pub_hex(&rep.drop_pub).ok().as_deref()
+                        == Some(rev_drop_pub.as_str())
+                        && sync_client::validate_sync_url(&rep.write_url).is_ok()
+                        && sync_client::validate_sync_read_url(&rep.read_url).is_ok()
+                    {
+                        if let Ok(info) = sync_client::fetch_sync_info(client, &rep.write_url).await
+                        {
+                            let info_drop_ok =
+                                canonical_drop_pub_hex(&info.drop_pub).ok().as_deref()
+                                    == Some(rev_drop_pub.as_str());
+                            let info_not_revoked = info.revocation.is_none();
+                            let info_read_norm = normalize_sync_url(&info.read_url);
+                            if info_drop_ok
+                                && info_not_revoked
+                                && !info_read_norm.is_empty()
+                                && sync_client::validate_sync_read_url(&info_read_norm).is_ok()
+                            {
+                                let new_w = humoco_market::canonicalize_write_url(&rep.write_url)
+                                    .unwrap_or_else(|_| rep.write_url.trim().to_string());
+                                verified_relocation = Some((new_w, info_read_norm));
+                            }
+                        }
+                    }
+                }
+
                 sync_state
                     .last_revocation_check_at
                     .insert(rev_key, now_secs);
@@ -242,8 +271,23 @@ pub(crate) async fn check_revocations(
                             if normalize_sync_url(&d.read_url) == norm_target
                                 && drop_pub_matches(&d.drop_pub, &notice.drop_pub)
                             {
-                                apply_revocation_notice(d, &notice, now_secs);
-                                revoked_own_syncs.push(d.clone());
+                                if let Some((ref new_w, ref new_r)) = verified_relocation {
+                                    log::info!(
+                                        "Auto-migrated relocated same-operator sync endpoint {} -> {}",
+                                        d.write_url,
+                                        new_w
+                                    );
+                                    d.write_url = new_w.clone();
+                                    d.read_url = new_r.clone();
+                                    let _ = clear_revocation(d, "active", now_secs);
+                                    d.status = "active".to_string();
+                                    d.sunset_at = None;
+                                    d.revocation_reason = None;
+                                    d.replacement = None;
+                                } else {
+                                    apply_revocation_notice(d, &notice, now_secs);
+                                    revoked_own_syncs.push(d.clone());
+                                }
                                 policy_changed = true;
                             }
                         }
@@ -251,21 +295,37 @@ pub(crate) async fn check_revocations(
                             if normalize_sync_url(&ps.read_url) == norm_target
                                 && drop_pub_matches(&ps.drop_pub, &notice.drop_pub)
                             {
-                                apply_revocation_notice(ps, &notice, now_secs);
-                                if is_endpoint_revoked(&ps.status) {
-                                    ps.enabled = false;
+                                if let Some((ref new_w, ref new_r)) = verified_relocation {
+                                    ps.write_url = new_w.clone();
+                                    ps.read_url = new_r.clone();
+                                    ps.enabled = true;
+                                    let fallback = if ps.authorized_channels.is_empty() {
+                                        "pending_auth"
+                                    } else {
+                                        "active"
+                                    };
+                                    let _ = clear_revocation(ps, fallback, now_secs);
+                                    ps.status = fallback.to_string();
+                                    ps.sunset_at = None;
+                                    ps.revocation_reason = None;
+                                    ps.replacement = None;
+                                } else {
+                                    apply_revocation_notice(ps, &notice, now_secs);
+                                    if is_endpoint_revoked(&ps.status) {
+                                        ps.enabled = false;
+                                    }
+                                    revoked_own_syncs.push(FrontendSyncDescriptor {
+                                        write_url: ps.write_url.clone(),
+                                        read_url: ps.read_url.clone(),
+                                        slot_id: None,
+                                        drop_pub: ps.drop_pub.clone(),
+                                        status: ps.status.clone(),
+                                        sunset_at: ps.sunset_at,
+                                        revocation_reason: ps.revocation_reason.clone(),
+                                        replacement: ps.replacement.clone(),
+                                        ..Default::default()
+                                    });
                                 }
-                                revoked_own_syncs.push(FrontendSyncDescriptor {
-                                    write_url: ps.write_url.clone(),
-                                    read_url: ps.read_url.clone(),
-                                    slot_id: None,
-                                    drop_pub: ps.drop_pub.clone(),
-                                    status: ps.status.clone(),
-                                    sunset_at: ps.sunset_at,
-                                    revocation_reason: ps.revocation_reason.clone(),
-                                    replacement: ps.replacement.clone(),
-                                    ..Default::default()
-                                });
                                 policy_changed = true;
                             }
                         }
@@ -4255,5 +4315,90 @@ mod tests {
             "unchanged entry.etag must skip static GET even when server emits opaque Apache ETag"
         );
         srv_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn stage4b_check_revocations_auto_migrates_verified_same_drop_pub_replacement() {
+        let dir_guard = TempDirGuard(crate::test_support::temp_test_dir("stage4b_auto_migrate"));
+        let pw = "StrongPassword123!";
+        let svc = crate::test_support::setup_test_app(
+            &dir_guard.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let state = crate::test_support::create_test_state(svc);
+        let auth = state
+            .authorize_session(crate::state::RequiredAccess::Unlocked, Some(pw))
+            .unwrap();
+
+        let admin_sk = SigningKey::from_bytes(&[0x52u8; 32]);
+        let drop_pub = hex::encode(admin_sk.verifying_key().to_bytes());
+        let mode = Arc::new(Mutex::new("active"));
+        let (new_wu, new_ru, new_tx, new_srv) =
+            spawn_public_sync_mock_server(admin_sk.clone(), drop_pub.clone(), mode, 1_760_000_000)
+                .await;
+
+        let (nw_rep, nr_rep, dp_rep) = (new_wu.clone(), new_ru.clone(), drop_pub.clone());
+        let (old_wu, old_ru, old_tx, old_srv) = spawn_revocation_mock_server(|old_w| {
+            sync_client::sign_revocation_notice(
+                &admin_sk,
+                old_w,
+                1_760_000_010,
+                1_760_000_010,
+                Some("migrated host".into()),
+                Some(sync_client::SyncReplacementTarget {
+                    write_url: nw_rep,
+                    read_url: nr_rep,
+                    drop_pub: dp_rep,
+                }),
+            )
+            .unwrap()
+        })
+        .await;
+
+        let mut policy = SecurityPolicy {
+            market_selected_syncs: vec![FrontendSyncDescriptor {
+                write_url: old_wu,
+                read_url: old_ru,
+                slot_id: None,
+                drop_pub: drop_pub.clone(),
+                status: "active".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        {
+            let mut s = state.lock_service().unwrap();
+            let pol_clone = policy.clone();
+            state
+                .mutate_security_policy(&mut s, Some(pw), |p| *p = pol_clone)
+                .unwrap();
+        }
+
+        let client = sync_client::create_sync_http_client();
+        let mut sync_state = StoredSyncState::default();
+        let revoked_out = check_revocations(
+            &client,
+            &state,
+            &auth.token,
+            &mut policy,
+            &mut sync_state,
+            1_760_000_020,
+            Some(pw),
+        )
+        .await;
+        assert!(
+            revoked_out.is_empty(),
+            "verified same-drop_pub live replacement should auto-migrate instead of leaving endpoint revoked"
+        );
+        assert_eq!(policy.market_selected_syncs[0].write_url, new_wu);
+        assert_eq!(policy.market_selected_syncs[0].read_url, new_ru);
+        assert_eq!(policy.market_selected_syncs[0].status, "active");
+
+        old_tx.send(()).unwrap();
+        new_tx.send(()).unwrap();
+        old_srv.await.unwrap();
+        new_srv.await.unwrap();
     }
 }

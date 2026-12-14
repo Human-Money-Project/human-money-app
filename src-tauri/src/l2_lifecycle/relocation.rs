@@ -249,20 +249,14 @@ pub(crate) fn apply_probe_to_manifest_locator(
     }
     let anchor_id = manifest.anchor_id().ok()?;
     let mut updated = manifest.clone();
-    let mut changed = false;
-    for srv in &mut updated.servers {
-        if srv.lock_pub == candidate_entry.lock_pub
-            && srv.admin_pub == candidate_entry.admin_pub
-            && candidate_entry.locator_issued_at > srv.locator_issued_at
-        {
-            *srv = candidate_entry.clone();
-            changed = true;
-            break;
-        }
-    }
-    if !changed {
+    let srv = &mut updated.server;
+    if !(srv.lock_pub == candidate_entry.lock_pub
+        && srv.admin_pub == candidate_entry.admin_pub
+        && candidate_entry.locator_issued_at > srv.locator_issued_at)
+    {
         return None;
     }
+    *srv = candidate_entry;
     updated.verify_anchor_id(&anchor_id).ok()?;
     Some(updated)
 }
@@ -356,10 +350,8 @@ pub(crate) async fn refresh_manifest_locators_from_known_sources(
     let mut probe_cache_deltas: Vec<FrontendLockServerProbeResult> = Vec::new();
 
     // 1. Fast path: apply any already-verified newer delegation in `l2_probe_cache`.
-    for srv in &manifest.servers.clone() {
-        if is_server_key_revoked(&offenders, &srv.lock_pub, Some(&srv.admin_pub)) {
-            continue;
-        }
+    let srv = &manifest.server;
+    if !is_server_key_revoked(&offenders, &srv.lock_pub, Some(&srv.admin_pub)) {
         let lock_hex = hex::encode(srv.lock_pub);
         if let Some(cached) = lifecycle.l2_probe_cache.get(&lock_hex) {
             if let Some(newer) = apply_probe_to_manifest_locator(&manifest, cached) {
@@ -369,15 +361,17 @@ pub(crate) async fn refresh_manifest_locators_from_known_sources(
         }
     }
 
-    // 2. Collect candidate write_urls matching any manifest server's `admin_pub` from known sources.
+    // 2. Collect candidate write_urls matching the manifest server's `admin_pub` from known sources.
     let mut urls_by_admin: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut seen_by_admin: BTreeMap<String, HashSet<String>> = BTreeMap::new();
-    let manifest_admins: HashSet<String> = manifest
-        .servers
-        .iter()
-        .filter(|s| !is_server_key_revoked(&offenders, &s.lock_pub, Some(&s.admin_pub)))
-        .map(|s| hex::encode(s.admin_pub))
-        .collect();
+    let manifest_admins: HashSet<String> = (!is_server_key_revoked(
+        &offenders,
+        &manifest.server.lock_pub,
+        Some(&manifest.server.admin_pub),
+    ))
+    .then(|| hex::encode(manifest.server.admin_pub))
+    .into_iter()
+    .collect();
 
     let mut add_candidate = |admin_hex: &str, write_url: &str| {
         let admin_lower = admin_hex.trim().to_ascii_lowercase();
@@ -415,13 +409,10 @@ pub(crate) async fn refresh_manifest_locators_from_known_sources(
         }
     }
 
-    // 3. Probe candidate URLs for matching servers when they differ from current manifest URL.
-    for srv in &manifest.servers.clone() {
-        let admin_hex = hex::encode(srv.admin_pub);
-        let cur_norm = normalize_sync_url(&srv.write_url);
-        let Some(candidates) = urls_by_admin.get(&admin_hex) else {
-            continue;
-        };
+    // 3. Probe candidate URLs for the pinned server when they differ from current manifest URL.
+    let admin_hex = hex::encode(manifest.server.admin_pub);
+    let cur_norm = normalize_sync_url(&manifest.server.write_url);
+    if let Some(candidates) = urls_by_admin.get(&admin_hex) {
         for url in candidates {
             if normalize_sync_url(url) == cur_norm {
                 continue;
@@ -538,8 +529,7 @@ mod tests {
 
         let srv_v1 = sync_client::signed_server_entry_for_test(v1_w, v1_r, &admin_sk, lock_pub);
         let manifest_v1 = AnchorManifest {
-            threshold: 1,
-            servers: vec![srv_v1.clone()],
+            server: srv_v1.clone(),
             creator_root_pub: creator_sk.verifying_key().to_bytes(),
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
@@ -570,7 +560,7 @@ mod tests {
         let manifest_v2 = apply_probe_to_manifest_locator(&manifest_v1, &applied_v2)
             .expect("manifest must update to v2");
         assert_eq!(manifest_v2.anchor_id().unwrap(), aid);
-        assert_eq!(manifest_v2.servers[0].write_url, v2_w);
+        assert_eq!(manifest_v2.server.write_url, v2_w);
 
         // Negative control: forged notice signed by wrong admin key must be rejected
         let forged_notice = sync_client::sign_revocation_notice(
@@ -622,7 +612,7 @@ mod tests {
         let manifest_v3 = apply_probe_to_manifest_locator(&manifest_v2, &applied_v3)
             .expect("manifest must advance to v3 preserving anchor_id");
         assert_eq!(manifest_v3.anchor_id().unwrap(), aid);
-        assert_eq!(manifest_v3.servers[0].write_url, v3_w);
+        assert_eq!(manifest_v3.server.write_url, v3_w);
 
         // Finding #2: future-skewed delegation (> now + 7200s) must be rejected in BOTH
         // `verify_lock_delegation` and `apply_probe_to_manifest_locator`.
@@ -985,8 +975,7 @@ mod tests {
             lock_pub,
         );
         let base_manifest = AnchorManifest {
-            threshold: 1,
-            servers: vec![old_srv],
+            server: old_srv,
             creator_root_pub: SigningKey::from_bytes(&[0x12; 32])
                 .verifying_key()
                 .to_bytes(),
@@ -1031,7 +1020,7 @@ mod tests {
         .unwrap()
         .expect("F08b: base_manifest fallback must yield updated manifest");
         assert_eq!(
-            refreshed.servers[0].write_url,
+            refreshed.server.write_url,
             "https://new-own.example/sync.php"
         );
         assert_eq!(refreshed.anchor_id().unwrap(), aid);

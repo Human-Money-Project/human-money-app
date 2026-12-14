@@ -1,4 +1,11 @@
-mod committee;
+//! App-layer Sync-Lock anchor selection, probing, overview, and static reconciliation.
+//!
+//! Paradigm (Phase 1 / v1.0): cooperative single-server (`N = 1`) protection for groups and
+//! regions. A Sync-Lock server never holds funds and cannot forge transactions; equivocation is
+//! deterred and exposed via `EquivocationProof` plus Layer-1 SST V5 double-spend extraction.
+//! Multi-server availability and high-value BFT consensus belong strictly in HMNN v2 (Phase 2).
+
+mod anchor;
 mod overview;
 mod sources;
 mod static_reconcile;
@@ -6,10 +13,10 @@ mod static_reconcile;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use committee::{
-    assemble_auto_committee_for_voucher, assemble_bound_cosigner_committee_manifest,
-    fetch_and_register_bound_tickets_for_voucher, fetch_tickets_for_server_subset,
-    prewarm_l2_checkout_impl, BoundCosignerCommitteeSetup,
+pub(crate) use anchor::{
+    assemble_bound_single_anchor_manifest, assemble_single_anchor_for_voucher,
+    fetch_and_register_bound_ticket_for_voucher, fetch_ticket_for_server, prewarm_l2_checkout_impl,
+    BoundSingleAnchorSetup,
 };
 pub(crate) use overview::{
     get_lock_protection_overview_impl, refresh_lock_servers_for_coordinator,

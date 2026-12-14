@@ -42,10 +42,8 @@ export interface LockProtectionOverviewDto {
     hasOfflineCachedAnchor: boolean;
     unresolvedIntentsCount: number;
     pendingRestoreReconciliation: boolean;
-    expectedLockPubs?: string[];
-    expectedThreshold?: number;
-    expectedSource?: 'live' | 'cached' | 'none' | string;
-    tieredThresholds: number[];
+    expectedLockPub?: string | null;
+    expectedSource: 'live' | 'cached' | 'none' | string;
 }
 
 export interface GuarantorServerTrustDto {
@@ -53,6 +51,9 @@ export interface GuarantorServerTrustDto {
     adminPub: string;
     lockPub: string;
     trusted: boolean;
+    delegationVerified: boolean;
+    isBanned: boolean;
+    isCreatorOwnServer: boolean;
 }
 
 export interface GuarantorAnchorCheckDto {
@@ -60,13 +61,8 @@ export interface GuarantorAnchorCheckDto {
     passed: boolean;
     hasLayer2Anchor: boolean;
     retentionOk?: boolean | null;
-    sybilIndependentCount: number;
-    threshold: number;
-    serverCount: number;
-    untrustedServersCount: number;
-    unverifiedDelegationsCount?: number;
-    offenderCheckUnverified?: boolean;
-    servers: GuarantorServerTrustDto[];
+    offenderCheckUnverified: boolean;
+    server?: GuarantorServerTrustDto | null;
     issues: string[];
 }
 

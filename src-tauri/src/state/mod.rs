@@ -36,7 +36,7 @@ pub use storage::{
     record_known_head_receipts, BackupMirrorState, CompanionBlobBatch, KnownLockHeadsState,
     OutboxMessageClass, OutgoingCompanionBatch, PostOutboxEntry, StoredBackupSyncState,
     StoredPendingTolerancePayment, StoredPostPollCache, StoredPostState, StoredPrecommitL2Evidence,
-    StoredSyncAdmin, StoredSyncState,
+    StoredSyncAdmin, StoredSyncRelocationState, StoredSyncState,
 };
 pub use store_registry::*;
 pub use wot_repo::{canonicalize_did, DidWotSigner};
@@ -46,17 +46,6 @@ use wot_repo::truncate_did;
 
 pub(in crate::state) fn app_state_err(message: String) -> AppFacadeError {
     AppFacadeError::App(human_money_core::error::AppError::StateConflict { message })
-}
-
-#[derive(Debug, Clone)]
-pub struct PendingCheckoutCatchup {
-    pub session_generation: u64,
-    pub anchor_id: [u8; 32],
-    pub manifest: human_money_core::humoco_proto::manifest::AnchorManifest,
-    pub init_t_id: Option<String>,
-    pub probe_cache:
-        std::collections::BTreeMap<String, crate::sync_client::FrontendLockServerProbeResult>,
-    pub dispatch: crate::gateway_resolver::CommitteeDispatchResult,
 }
 
 pub const MAX_APP_NOTICES: usize = 50;
@@ -156,7 +145,6 @@ pub struct AppState {
     pub sync_coordinator_wake: std::sync::Arc<tokio::sync::Notify>,
     pub intent_reconciliation_wake: std::sync::Arc<tokio::sync::Notify>,
     pub intent_reconciliation_in_flight: std::sync::Arc<Mutex<std::collections::HashSet<String>>>,
-    pub pending_checkout_catchups: std::sync::Arc<Mutex<Vec<PendingCheckoutCatchup>>>,
     pub sync_connect_cancel: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
     pub(in crate::state) session_lock_dir: Option<std::path::PathBuf>,
     pub(in crate::state) active_profile_lock: Mutex<Option<ProfileSessionLock>>,
@@ -189,88 +177,11 @@ impl AppState {
             intent_reconciliation_in_flight: std::sync::Arc::new(Mutex::new(
                 std::collections::HashSet::new(),
             )),
-            pending_checkout_catchups: std::sync::Arc::new(Mutex::new(Vec::new())),
             sync_connect_cancel: Mutex::new(None),
             session_lock_dir: None,
             active_profile_lock: Mutex::new(None),
             one_shot_pin_grant: Mutex::new(None),
         }
-    }
-
-    pub fn drain_pending_checkout_catchups(
-        &self,
-        service: &mut AppService,
-        expected_generation: u64,
-        password: Option<&str>,
-    ) -> usize {
-        if !self.is_generation_current(expected_generation)
-            || (password.is_none() && !service.is_session_active())
-        {
-            return 0;
-        }
-        let items: Vec<PendingCheckoutCatchup> = {
-            let Ok(mut guard) = self.pending_checkout_catchups.lock() else {
-                return 0;
-            };
-            std::mem::take(&mut *guard)
-        };
-        if items.is_empty() {
-            return 0;
-        }
-        let mut processed_count = 0usize;
-        let mut wallet_changed = false;
-        for item in items {
-            if item.session_generation != expected_generation {
-                continue;
-            }
-            processed_count += 1;
-            if !item.dispatch.receipts.is_empty() {
-                let _ = record_known_head_receipts(
-                    service,
-                    &item.anchor_id,
-                    &item.dispatch.receipts,
-                    password,
-                );
-            }
-            if !item.dispatch.equivocation_proofs.is_empty() || !item.dispatch.receipts.is_empty() {
-                let now_secs = crate::sync_client::current_unix_timestamp().max(1);
-                if let Ok((recorded, _, _)) = crate::l2_lifecycle::collect_and_record_equivocations(
-                    self,
-                    service,
-                    &item.probe_cache,
-                    &[&item.manifest],
-                    &item.dispatch.equivocation_proofs,
-                    &item.dispatch.receipts,
-                    now_secs,
-                    password,
-                ) {
-                    if !recorded.is_empty() {
-                        wallet_changed = true;
-                    }
-                }
-            }
-            if let Some(ref init_key) = item.init_t_id {
-                if matches!(
-                    service.merge_l2_receipts_for_voucher(
-                        init_key,
-                        &item.anchor_id,
-                        &item.manifest,
-                        &item.dispatch.receipts,
-                        password,
-                    ),
-                    Ok(true)
-                ) {
-                    wallet_changed = true;
-                }
-            }
-        }
-        if wallet_changed {
-            self.wake_sync_coordinator(SyncWakeRequest {
-                seal: true,
-                ..Default::default()
-            });
-        }
-        processed_count
     }
 
     /// Cancels any previous in-flight starter/list connect attempt and returns a fresh per-attempt flag.

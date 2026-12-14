@@ -5,7 +5,6 @@ use super::dispatch::{
 use super::trusted_keys::build_receive_payload_and_record;
 use super::*;
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
 
 use human_money_core::humoco_proto::{
     crypto::DEFAULT_LOCK_POW_BASE_BITS, manifest::AnchorManifest,
@@ -82,11 +81,11 @@ fn try_replay_completed_purchase(
             .with_wallet_and_identity(|w, id| {
                 let b = bundle_processor::open_and_verify_bundle(id, bundle).ok()?;
                 let aid = b.vouchers.first()?.layer2_anchor?;
-                let manifest = w.profile.l2_anchor_manifests.get(&hex::encode(aid))?;
+                let _manifest = w.profile.l2_anchor_manifests.get(&hex::encode(aid))?;
                 Some(crate::models::FrontendL2QuorumDto {
                     status: "final".to_string(),
-                    signer_count: Some(manifest.threshold as usize),
-                    active_nodes_count: Some(manifest.servers.len()),
+                    signer_count: Some(1),
+                    active_nodes_count: Some(1),
                     details: None,
                 })
             })
@@ -409,7 +408,7 @@ async fn prepare_checkout_bundle_requests(
                     .map(|m| {
                         crate::services::common::max_pow_base_bits_for_servers(
                             &active_lifecycle,
-                            m.servers.iter().map(|s| s.lock_pub),
+                            std::iter::once(m.server.lock_pub),
                         )
                     })
                     .unwrap_or(DEFAULT_LOCK_POW_BASE_BITS)
@@ -466,7 +465,7 @@ async fn prepare_checkout_bundle_requests(
                 {
                     let extra_pow = crate::services::common::max_pow_base_bits_for_servers(
                         &active_lifecycle,
-                        m.servers.iter().map(|s| s.lock_pub),
+                        std::iter::once(m.server.lock_pub),
                     );
                     let cur = pow_by_anchor
                         .entry(anchor_id)
@@ -583,24 +582,20 @@ async fn prepare_checkout_bundle_requests(
 #[allow(clippy::too_many_arguments)]
 fn commit_confirmed_checkout(
     state: &AppState,
-    session: &crate::session::SessionToken,
+    _session: &crate::session::SessionToken,
     mut service: std::sync::MutexGuard<'_, human_money_core::app_service::AppService>,
     purchase_id: &str,
     bundle: &[u8],
     standards: &HashMap<String, String>,
     force_accept_tolerance_bundle: bool,
     outgoing_slot_states: &[(String, human_money_core::ObservedSlotState<'_>)],
-    client: &reqwest::Client,
+    _client: &reqwest::Client,
     commit_ctx: CommitteeCheckoutDispatch,
-    quorum_certificates: &[human_money_core::humoco_proto::types::QuorumCertificate],
+    lock_receipts: &[human_money_core::humoco_proto::types::LockReceipt],
     password: Option<&str>,
 ) -> Result<PurchaseCompletion, FrontendError> {
-    let first_manifest = commit_ctx.vouchers.first().map(|v| &v.context.manifest);
-    let signer_count = quorum_certificates
-        .last()
-        .map(|qc| qc.receipts.len())
-        .or_else(|| first_manifest.map(|m| m.threshold as usize));
-    let active_nodes_count = first_manifest.map(|m| m.servers.len());
+    let signer_count = (!lock_receipts.is_empty()).then_some(1);
+    let active_nodes_count = commit_ctx.vouchers.first().map(|_| 1);
     let l2_quorum = Some(crate::models::FrontendL2QuorumDto {
         status: "final".to_string(),
         signer_count,
@@ -710,74 +705,6 @@ fn commit_confirmed_checkout(
         false,
         password,
     )?;
-
-    // Catch-up background completion for any committee servers that timed out during Green checkout
-    let offenders = if commit_ctx
-        .vouchers
-        .iter()
-        .any(|v| !v.pending_retries.is_empty())
-    {
-        Some(
-            state
-                .get_or_load_server_offender_list(&mut service, password)
-                .unwrap_or_default(),
-        )
-    } else {
-        None
-    };
-    for v_res in commit_ctx.vouchers {
-        if v_res.pending_retries.is_empty() {
-            continue;
-        }
-        let offenders_ref = offenders.as_ref().expect("loaded above");
-        let retries: Vec<_> = v_res
-            .pending_retries
-            .into_iter()
-            .filter(|(s, _)| {
-                !crate::l2_lifecycle::is_server_key_revoked(
-                    offenders_ref,
-                    &s.lock_pub,
-                    Some(&s.admin_pub),
-                )
-            })
-            .collect();
-        if retries.is_empty() {
-            continue;
-        }
-        let retry_client = client.clone();
-        let retry_probe_cache = commit_ctx.active_lifecycle.l2_probe_cache.clone();
-        let catchup_queue = std::sync::Arc::clone(&state.pending_checkout_catchups);
-        let wake = std::sync::Arc::clone(&state.intent_reconciliation_wake);
-        let session_generation = session.generation;
-        let bg_anchor_id = v_res.anchor_id;
-        let bg_manifest = v_res.context.manifest;
-        let bg_init_t_id = v_res.voucher.transactions.first().map(|t| t.t_id.clone());
-        tokio::spawn(async move {
-            let bg_res = crate::gateway_resolver::dispatch_lock_committee_batches(
-                &retry_client,
-                &retries,
-                Duration::from_secs(4),
-                &retry_probe_cache,
-            )
-            .await;
-            if bg_res.receipts.is_empty() && bg_res.equivocation_proofs.is_empty() {
-                return;
-            }
-            if let Ok(mut guard) = catchup_queue.lock() {
-                if guard.len() < 64 {
-                    guard.push(crate::state::PendingCheckoutCatchup {
-                        session_generation,
-                        anchor_id: bg_anchor_id,
-                        manifest: bg_manifest,
-                        init_t_id: bg_init_t_id,
-                        probe_cache: retry_probe_cache,
-                        dispatch: bg_res,
-                    });
-                }
-            }
-            wake.notify_one();
-        });
-    }
 
     drop(service);
 
@@ -889,9 +816,7 @@ pub(crate) async fn checkout_bundle(
         let bucket = bucket_receipts.entry(v_res.anchor_id).or_default();
         bucket.extend(v_res.receipts.iter().cloned());
         bucket.extend(sidecars.all_slot_receipts.iter().cloned());
-        for qc in &sidecars.quorum_certificates {
-            bucket.extend(qc.receipts.iter().cloned());
-        }
+        bucket.extend(sidecars.lock_receipts.iter().cloned());
         prepared_vouchers.push((v_res, sidecars, finalized_hops));
     }
 
@@ -941,14 +866,14 @@ pub(crate) async fn checkout_bundle(
         });
     }
 
-    let mut combined_qcs = Vec::new();
+    let mut combined_receipts = Vec::new();
     let mut final_outcome: Option<L2ProcessingOutcome> = None;
     let mut force_past_l2_retention = false;
     for (v_res, sidecars, finalized_hops) in prepared_vouchers {
-        let mut combined_receipts = v_res.receipts.clone();
-        for qc in &sidecars.quorum_certificates {
-            if qc.slot != v_res.context.target_slot {
-                combined_receipts.extend(qc.receipts.iter().cloned());
+        let mut voucher_receipts = v_res.receipts.clone();
+        for r in &sidecars.lock_receipts {
+            if r.slot != v_res.context.target_slot {
+                voucher_receipts.push(r.clone());
             }
         }
 
@@ -976,7 +901,7 @@ pub(crate) async fn checkout_bundle(
                 &expected_hops,
                 finalized_hops.as_ref(),
                 &v_res.context.recipient_nonce,
-                &combined_receipts,
+                &voucher_receipts,
                 &commit_ctx.all_competing_entries,
                 l2_gateway::CheckoutTrustPolicy {
                     merchant_id: &merchant_id,
@@ -1005,10 +930,8 @@ pub(crate) async fn checkout_bundle(
             force_past_l2_retention = true;
         }
         match v_outcome {
-            L2ProcessingOutcome::Confirmed {
-                quorum_certificates,
-            } => {
-                combined_qcs.extend(quorum_certificates);
+            L2ProcessingOutcome::Confirmed { receipts } => {
+                super::merge_receipts_dedup(&mut combined_receipts, receipts);
             }
             L2ProcessingOutcome::Quarantined { .. } => {
                 final_outcome = Some(v_outcome);
@@ -1035,7 +958,7 @@ pub(crate) async fn checkout_bundle(
         }
         Some(o) => o,
         None => L2ProcessingOutcome::Confirmed {
-            quorum_certificates: combined_qcs,
+            receipts: combined_receipts,
         },
     };
 
@@ -1084,9 +1007,7 @@ pub(crate) async fn checkout_bundle(
     }
 
     match outcome {
-        L2ProcessingOutcome::Confirmed {
-            ref quorum_certificates,
-        } => commit_confirmed_checkout(
+        L2ProcessingOutcome::Confirmed { ref receipts } => commit_confirmed_checkout(
             state,
             session,
             service,
@@ -1097,7 +1018,7 @@ pub(crate) async fn checkout_bundle(
             &borrowed_outgoing_states,
             &client,
             commit_ctx,
-            quorum_certificates,
+            receipts,
             password,
         ),
         L2ProcessingOutcome::Yellow { reason } => {

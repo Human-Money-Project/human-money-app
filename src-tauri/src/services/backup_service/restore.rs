@@ -723,17 +723,11 @@ pub(crate) async fn reconcile_restored_wallet_l2_impl(
                         )?;
                     let mut all_unlocked = true;
                     if cleared_fork {
-                        for (local_id, responded_404, total_servers, threshold) in
-                            &summary.unspent_safe_proofs
-                        {
+                        for local_id in &summary.unspent_safe_proofs {
                             let rec = service
                                 .reconcile_voucher_state(
                                     local_id,
-                                    human_money_core::models::layer2_api::ObservedSlotState::ConfirmedEmpty {
-                                        responded_404: *responded_404,
-                                        total_servers: *total_servers,
-                                        threshold: *threshold,
-                                    },
+                                    human_money_core::models::layer2_api::ObservedSlotState::ConfirmedEmpty,
                                     None,
                                     human_money_core::humoco_proto::crypto::DEFAULT_LOCK_POW_BASE_BITS,
                                     pw,

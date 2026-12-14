@@ -298,10 +298,9 @@ struct NewVoucherSpec<'a> {
     unit: &'a str,
     validity: &'a str,
     is_test: bool,
-    cosigner_dids: Vec<String>,
     required_signatures: BTreeMap<String, u32>,
     explicit_offline_only: bool,
-    selected_lock_pubs: Option<Vec<String>>,
+    selected_lock_pub: Option<String>,
 }
 
 struct CosignedVoucherSpec {
@@ -705,10 +704,9 @@ impl ChaosUniverse {
             unit,
             validity,
             is_test,
-            cosigner_dids,
             required_signatures,
             explicit_offline_only,
-            selected_lock_pubs,
+            selected_lock_pub,
         } = spec;
         let w = &self.wallets[creator_idx];
         FrontendNewVoucherData {
@@ -739,12 +737,10 @@ impl ChaosUniverse {
             },
             layer2_anchor: None,
             allow_offline_only: true,
-            expected_committee: None,
             force_reprobe: false,
             explicit_offline_only,
             required_signatures,
-            cosigner_dids,
-            selected_lock_pubs,
+            selected_lock_pub,
         }
     }
 
@@ -775,31 +771,30 @@ impl ChaosUniverse {
                 manifest_opt,
             ) {
                 let root_slot = human_money_core::humoco_proto::derive_slot(&aid, &ds);
-                for srv in &manifest.servers {
-                    if let Some(s_idx) = self
-                        .servers
-                        .iter()
-                        .position(|s| s.write_url == srv.write_url)
-                    {
-                        self.bound_root_slots_seen.push((
-                            s_idx,
-                            aid,
-                            manifest.retain_until_quarter,
-                            root_slot,
-                        ));
-                    }
+                let srv = &manifest.server;
+                if let Some(s_idx) = self
+                    .servers
+                    .iter()
+                    .position(|s| s.write_url == srv.write_url)
+                {
+                    self.bound_root_slots_seen.push((
+                        s_idx,
+                        aid,
+                        manifest.retain_until_quarter,
+                        root_slot,
+                    ));
                 }
             }
         }
     }
 
-    fn select_n1_lock_pubs(&mut self, creator_idx: usize) -> Option<Vec<String>> {
+    fn select_n1_lock_pub(&mut self, creator_idx: usize) -> Option<String> {
         for idx in [creator_idx, 4] {
             if idx < self.servers.len()
                 && self.servers[idx].is_running()
                 && !self.servers[idx].lock_pubkey.is_empty()
             {
-                return Some(vec![self.servers[idx].lock_pubkey.clone()]);
+                return Some(self.servers[idx].lock_pubkey.clone());
             }
         }
         None
@@ -810,22 +805,21 @@ impl ChaosUniverse {
         let amount = ["20.00", "50.00", "100.00"][self.rng.gen_range(3)];
         let offline_only = self.rng.gen_bool(1, 6);
         let use_n1 = !offline_only && self.rng.gen_bool(3, 10);
-        let selected_lock_pubs = if use_n1 {
-            self.select_n1_lock_pubs(creator_idx)
+        let selected_lock_pub = if use_n1 {
+            self.select_n1_lock_pub(creator_idx)
         } else {
             None
         };
-        let n1_mode = selected_lock_pubs.is_some();
+        let n1_mode = selected_lock_pub.is_some();
         let data = self.make_new_voucher_data(NewVoucherSpec {
             creator_idx,
             amount,
             unit: "Taler",
             validity: "P1Y",
             is_test: false,
-            cosigner_dids: Vec::new(),
             required_signatures: BTreeMap::new(),
             explicit_offline_only: offline_only,
-            selected_lock_pubs,
+            selected_lock_pub,
         });
         let res = create_new_voucher_impl(
             self.regio_toml.clone(),
@@ -928,27 +922,22 @@ impl ChaosUniverse {
             }
         };
 
-        let cosigner_dids: Vec<String> = cosigners
-            .iter()
-            .map(|(idx, _)| self.wallets[*idx].did.clone())
-            .collect();
         let use_n1 = !is_test && self.rng.gen_bool(3, 10);
-        let selected_lock_pubs = if use_n1 {
-            self.select_n1_lock_pubs(creator_idx)
+        let selected_lock_pub = if use_n1 {
+            self.select_n1_lock_pub(creator_idx)
         } else {
             None
         };
-        let n1_mode = selected_lock_pubs.is_some();
+        let n1_mode = selected_lock_pub.is_some();
         let data = self.make_new_voucher_data(NewVoucherSpec {
             creator_idx,
             amount,
             unit,
             validity,
             is_test,
-            cosigner_dids,
             required_signatures: roles,
             explicit_offline_only: false,
-            selected_lock_pubs,
+            selected_lock_pub,
         });
 
         let Ok(mut det) = create_new_voucher_impl(
@@ -1556,10 +1545,9 @@ impl ChaosUniverse {
                         unit: "Taler",
                         validity: "P1Y",
                         is_test: false,
-                        cosigner_dids: Vec::new(),
                         required_signatures: BTreeMap::new(),
                         explicit_offline_only: true, // historical offline voucher avoids wall-clock L2 timestamp skew
-                        selected_lock_pubs: None,
+                        selected_lock_pub: None,
                     });
                     let det = create_new_voucher_impl(
                         self.regio_toml.clone(),
@@ -1739,10 +1727,9 @@ impl ChaosUniverse {
                         unit: "Taler",
                         validity: "P1Y",
                         is_test: false,
-                        cosigner_dids: Vec::new(),
                         required_signatures: BTreeMap::new(),
                         explicit_offline_only: true, // offline-only historical voucher
-                        selected_lock_pubs: None,
+                        selected_lock_pub: None,
                     });
                     let det = create_new_voucher_impl(
                         self.regio_toml.clone(),
@@ -2185,12 +2172,10 @@ impl ChaosUniverse {
             },
             layer2_anchor: None,
             allow_offline_only: true,
-            expected_committee: None,
             force_reprobe: false,
             explicit_offline_only: offline_only,
             required_signatures: BTreeMap::new(),
-            cosigner_dids: Vec::new(),
-            selected_lock_pubs: None,
+            selected_lock_pub: None,
         };
 
         let Ok(det) =
@@ -2953,10 +2938,9 @@ impl ChaosUniverse {
                 unit: "Taler",
                 validity: "P1Y",
                 is_test: false,
-                cosigner_dids: Vec::new(),
                 required_signatures: BTreeMap::new(),
                 explicit_offline_only: false,
-                selected_lock_pubs: None,
+                selected_lock_pub: None,
             });
             let det = create_new_voucher_impl(
                 self.regio_toml.clone(),

@@ -27,7 +27,7 @@ import {
     WifiOff
 } from "lucide-react";
 
-import type { VoucherDetails, ExpectedL2Committee, FrontendLifecycleStateDto } from "../../types";
+import type { VoucherDetails, FrontendLifecycleStateDto } from "../../types";
 import { evaluateWalletSyncAlert } from "../../utils/walletSyncAlert";
 import { useVoucherCreation, standardRequiresCreatorGender } from "../../hooks/useVoucherCreation";
 import { translateSignatureRole } from "../../utils/signatureHints";
@@ -56,22 +56,18 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
         nonRedeemable,
         allowOfflineOnly,
         requiredSignatures,
-        cosignerDids,
-        selectedLockPubs,
-        contacts,
+        selectedLockPub,
         identity,
         isLoading,
         errors,
         lockOverview,
-        refreshLockOverview,
         setAmount,
         setValidityValue,
         setValidityUnit,
         setNonRedeemable,
         setAllowOfflineOnly,
         setRequiredSignatures,
-        setCosignerDids,
-        setSelectedLockPubs,
+        setSelectedLockPub,
         setIdentity,
         handleStandardChange,
         handleLoadProfile,
@@ -87,13 +83,6 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
     const [showConfirm, setShowConfirm] = useState(false);
     const [showTestVoucherWarning, setShowTestVoucherWarning] = useState(false);
     const [showL2UnavailableModal, setShowL2UnavailableModal] = useState(false);
-    const [l2CommitteeChangedInfo, setL2CommitteeChangedInfo] = useState<{
-        expectedThreshold: string;
-        expectedCount: string;
-        actualThreshold: string;
-        actualCount: string;
-        actualCommittee: ExpectedL2Committee;
-    } | null>(null);
 
     const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const feedbackRef = useRef<HTMLDivElement | null>(null);
@@ -190,7 +179,6 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
     async function executeCreation(
         forceAllowOfflineOnly = false,
         forceReprobe = false,
-        expectedCommitteeOverride?: ExpectedL2Committee | null,
     ) {
         const selectedStandard = standards.find(s => s.id === selectedStandardId);
         if (!selectedStandard || isParsingStandard) {
@@ -198,13 +186,11 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
         }
         setIsLoading(true);
         setShowL2UnavailableModal(false);
-        setL2CommitteeChangedInfo(null);
         const voucherData = prepareVoucherData(
             forceAllowOfflineOnly ? true : undefined,
             {
                 forceReprobe,
                 explicitOfflineOnly: forceAllowOfflineOnly ? true : allowOfflineOnly,
-                expectedCommitteeOverride,
             },
         );
         
@@ -225,31 +211,6 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
             if (!forceAllowOfflineOnly && isBackendError(e) && e.code === 'error.voucher.l2AnchorUnavailable') {
                 setShowConfirm(false);
                 setShowL2UnavailableModal(true);
-            } else if (!forceAllowOfflineOnly && isBackendError(e) && e.code === 'error.voucher.l2CommitteeChanged') {
-                setShowConfirm(false);
-                void refreshLockOverview();
-                const details = e.details ?? {};
-                const actualPubs = String(details.actualLockPubs ?? '')
-                    .split(',')
-                    .map((s) => s.trim())
-                    .filter(Boolean);
-                const actualThreshold = Math.max(1, parseInt(String(details.actualThreshold ?? '1'), 10) || 1);
-                const actualSource = String(details.actualSource ?? 'live');
-                if (actualPubs.length === 0 || actualSource === 'none') {
-                    setShowL2UnavailableModal(true);
-                    return;
-                }
-                setL2CommitteeChangedInfo({
-                    expectedThreshold: String(details.expectedThreshold ?? '0'),
-                    expectedCount: String(details.expectedCount ?? '0'),
-                    actualThreshold: String(actualThreshold),
-                    actualCount: String(details.actualCount ?? actualPubs.length),
-                    actualCommittee: {
-                        lockPubs: actualPubs,
-                        threshold: actualThreshold,
-                        source: actualSource,
-                    },
-                });
             } else {
                 setFeedback({type: 'error', msg: t('voucher.create.failed', { error: translateError(e, t) })});
                 setShowConfirm(false);
@@ -308,11 +269,8 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                         lockOverview={lockOverview}
                         requiredSignatures={requiredSignatures}
                         onRequiredSignaturesChange={setRequiredSignatures}
-                        contacts={contacts}
-                        cosignerDids={cosignerDids}
-                        onCosignerDidsChange={setCosignerDids}
-                        selectedLockPubs={selectedLockPubs}
-                        onSelectedLockPubsChange={setSelectedLockPubs}
+                        selectedLockPub={selectedLockPub}
+                        onSelectedLockPubChange={setSelectedLockPub}
                     />
 
                     <CreatorIdentityForm 
@@ -497,31 +455,6 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                         </Button>
                     </div>
                 }
-            />
-
-            <ConfirmationModal
-                isOpen={l2CommitteeChangedInfo !== null}
-                title={t('voucher.create.l2CommitteeChangedTitle')}
-                description={
-                    l2CommitteeChangedInfo ? (
-                        <p className="text-sm font-medium text-theme-secondary leading-relaxed">
-                            {t('voucher.create.l2CommitteeChangedDesc', {
-                                expectedThreshold: l2CommitteeChangedInfo.expectedThreshold,
-                                expectedCount: l2CommitteeChangedInfo.expectedCount,
-                                actualThreshold: l2CommitteeChangedInfo.actualThreshold,
-                                actualCount: l2CommitteeChangedInfo.actualCount,
-                            })}
-                        </p>
-                    ) : null
-                }
-                confirmText={t('voucher.create.l2CommitteeChangedAccept')}
-                cancelText={t('common.cancel')}
-                isProcessing={isLoading}
-                onConfirm={() => {
-                    if (!l2CommitteeChangedInfo) return;
-                    void executeCreation(false, false, l2CommitteeChangedInfo.actualCommittee);
-                }}
-                onCancel={() => setL2CommitteeChangedInfo(null)}
             />
 
             <ConfirmationModal

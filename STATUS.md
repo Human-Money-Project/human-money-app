@@ -3,10 +3,16 @@ project: human-money-app
 version: "0.9.0"
 phase: "beta"
 health: "green"
-last_updated: "2026-12-12"
+last_updated: "2026-12-14"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "APP-089"
+    title: "Strict N = 1 Cooperative Sync-Locks, Equivocation Gaps A & B & Stage 4B Guided Server Relocation"
+    status: "completed"
+    priority: "critical"
+    depends_on: ["APP-088", "CORE-033", "SYNC-020", "PROTO-011"]
+    description: "Completed the pre-v1.0 KISS / zero-compat simplification to strictly N = 1 cooperative Sync-Locks, closed Equivocation Gaps A & B, and delivered Stage 4B guided 2-step host relocation + 20-day inbox auto-migration across `src-tauri`, React 19 UI, and all 5 locales (`3090` keys): 1) N = 1 Anchor Simplification (`src-tauri`): replaced `l2_anchor_service/committee.rs` with single-server `l2_anchor_service/anchor.rs` (prioritizing neutral regional/public services, soft own-server warning on guaranteed vouchers, fail-closed explicit `selectedLockPub`, cold-cache reprobe fix), simplified `checkout/{precommit,execute,dispatch,trusted_keys}.rs`, `gateway_resolver.rs`, `intent_reconciliation.rs` (removing Sybil folding and `PendingCompletion`), and `commands/vouchers.rs` (`GuarantorAnchorCheckDto` single `server`, 4 checks without redundant issues), updated golden vector `FROZEN_ANCHOR_ID_V1_HEX`; 2) Equivocation Gaps A & B: persisted cryptographic `EquivocationProof` records on conflicting local vs. live `LockReceipt`s in `checkout/precommit.rs` (Gap A) and during offline/PoST companion side-effects in `services/transfer_service.rs` (Gap B); 3) Stage 4B Guided 2-Step Admin Relocation & 20-Day Inbox Fix: allowed Step 1 immediate freeze revocation before the target exists (`admin.rs`) with safe rollback, added `complete_own_sync_relocation` enforcing `drop_pub == admin_pub` AND `lock_pub == old_lock_pub` + signed `PUT ?lock_delegate` + `PUT ?revoke` (`clear: true`) + old signpost update, added verified same-`drop_pub` auto-migration in `channel_reader.rs` and read-only `GET` inbox polling on revoked hosts in `inbox_poller.rs`; 4) React 19 UI & 5 Locales: compact 1-line single-select radio picker (`VoucherBasicsForm.tsx`), single-server status line (`SignRequestView.tsx`), Stage 4B 2-step relocation panel (`HostSyncAdminPanel.tsx` / `useSyncServiceAdmin.ts`), and honest N = 1 collusion disclosure in `help.l2Protection.deepDive`. Verified with `cargo fmt --check`, `cargo clippy --all-targets --offline -- -D warnings` (0 warnings), `cargo nextest` (`772` passed, `0` failed, `3` skipped), `4/4` Revert-Red proofs, `./node_modules/.bin/tsc --noEmit`, `eslint --max-warnings 0`, `npm run i18n:check` (`3090` keys), Vitest (`138/138` files, `1453/1453` tests), and `npm run build`."
   - id: "APP-088"
     title: "Static, Pubkey-Pinned Sync-Locks without Rotation (`v0.9.0` / `humoco-market v0.5.0`, Plan B)"
     status: "completed"

@@ -206,7 +206,7 @@ pub fn record_equivocation_and_refresh_cache(
         .or_else(|| {
             manifests
                 .iter()
-                .flat_map(|m| m.servers.iter())
+                .map(|m| &m.server)
                 .find(|s| s.lock_pub == proof.receipt_a.lock_pub)
                 .and_then(crate::services::common::VerifiedLockDelegation::from_server_entry)
                 .map(|v| v.to_wot())
@@ -280,11 +280,7 @@ pub(crate) fn collect_and_record_equivocations(
 pub(crate) fn manifest_admin_by_lock(
     manifest: &human_money_core::humoco_proto::manifest::AnchorManifest,
 ) -> std::collections::HashMap<human_money_core::humoco_proto::types::LockPubKey, [u8; 32]> {
-    manifest
-        .servers
-        .iter()
-        .map(|s| (s.lock_pub, s.admin_pub))
-        .collect()
+    std::iter::once((manifest.server.lock_pub, manifest.server.admin_pub)).collect()
 }
 
 /// Knot B shared helper: removes any lock keys revoked via `offenders` (including `admin_pub` bans)

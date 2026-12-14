@@ -287,8 +287,8 @@ pub(crate) fn commit_post_transaction_bundle(
     let core_l2_evidence =
         (l2_evidence.is_some() || !outgoing_slot_states.is_empty() || !borrowed_green.is_empty())
             .then(|| human_money_core::ReceiveL2Evidence {
-                quorum_certificates: l2_evidence
-                    .map(|ev| ev.quorum_certificates.as_slice())
+                lock_receipts: l2_evidence
+                    .map(|ev| ev.lock_receipts.as_slice())
                     .unwrap_or(&[]),
                 competing_entries: l2_evidence
                     .map(|ev| ev.competing_entries.as_slice())
@@ -455,11 +455,11 @@ async fn handle_transaction_bundle(
     let (l2_evidence_owned, resolved_green_checkouts) = match verification {
         crate::checkout::PrecommitL2Verification::OfflineOnly => (None, Vec::new()),
         crate::checkout::PrecommitL2Verification::CleanQuorum {
-            quorum_certificates,
+            lock_receipts,
             green_checkouts,
         } => (
             Some(crate::state::StoredPrecommitL2Evidence {
-                quorum_certificates,
+                lock_receipts,
                 competing_entries: Vec::new(),
                 is_conflict: false,
                 green_checkouts: green_checkouts.iter().map(|g| g.stored.clone()).collect(),
@@ -467,17 +467,16 @@ async fn handle_transaction_bundle(
             green_checkouts,
         ),
         crate::checkout::PrecommitL2Verification::PastRetentionNeedsManualReview {
-            quorum_certificates,
+            lock_receipts,
             reason,
         } => {
-            let ev = (!quorum_certificates.is_empty()).then_some(
-                crate::state::StoredPrecommitL2Evidence {
-                    quorum_certificates,
+            let ev =
+                (!lock_receipts.is_empty()).then_some(crate::state::StoredPrecommitL2Evidence {
+                    lock_receipts,
                     competing_entries: Vec::new(),
                     is_conflict: false,
                     green_checkouts: Vec::new(),
-                },
-            );
+                });
             return park_pending_manual_review_payment(
                 ctx,
                 post_state,
@@ -488,11 +487,11 @@ async fn handle_transaction_bundle(
             );
         }
         crate::checkout::PrecommitL2Verification::ConflictDetected {
-            quorum_certificates,
+            lock_receipts,
             competing_entries,
         } => (
             Some(crate::state::StoredPrecommitL2Evidence {
-                quorum_certificates,
+                lock_receipts,
                 competing_entries,
                 is_conflict: true,
                 green_checkouts: Vec::new(),

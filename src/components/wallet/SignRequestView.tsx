@@ -387,9 +387,12 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
     const hasOnlyTrustIssue =
         Boolean(guarantorCheck?.issues.length) &&
         guarantorCheck!.issues.every((i) => i === 'insufficient_trusted_servers');
+    const guarantorServer = guarantorCheck?.server ?? null;
     const canTrustAndSign = Boolean(
         guarantorCheck &&
-            guarantorCheck.untrustedServersCount > 0 &&
+            guarantorServer &&
+            !guarantorServer.trusted &&
+            !guarantorServer.isBanned &&
             (guarantorCheck.passed || hasOnlyTrustIssue)
     );
 
@@ -546,8 +549,8 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
             return;
         }
         const untrustedCount =
-            mode === 'trustAndSign'
-                ? (guarantorCheck?.servers.filter((s) => !s.trusted).length ?? 0)
+            mode === 'trustAndSign' && guarantorCheck?.server && !guarantorCheck.server.trusted
+                ? 1
                 : 0;
         if (mode === 'trustAndSign' && untrustedCount === 0) {
             return;
@@ -598,7 +601,10 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
 
         try {
             if (snapshot.mode === 'trustAndSign') {
-                const untrusted = guarantorCheck?.servers.filter((s) => !s.trusted) ?? [];
+                const untrusted =
+                    guarantorCheck?.server && !guarantorCheck.server.trusted
+                        ? [guarantorCheck.server]
+                        : [];
                 if (untrusted.length === 0) return;
                 setIsTrustingServers(true);
                 const succeededAdminPubs = new Set<string>();
@@ -609,17 +615,10 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                 } finally {
                     if (succeededAdminPubs.size > 0) {
                         setGuarantorCheck((prev) => {
-                            if (!prev) return prev;
-                            const updatedServers = prev.servers.map((s) =>
-                                succeededAdminPubs.has(s.adminPub)
-                                    ? { ...s, trusted: true }
-                                    : s
-                            );
-                            return {
-                                ...prev,
-                                untrustedServersCount: updatedServers.filter((s) => !s.trusted).length,
-                                servers: updatedServers,
-                            };
+                            if (!prev || !prev.server) return prev;
+                            return succeededAdminPubs.has(prev.server.adminPub)
+                                ? { ...prev, server: { ...prev.server, trusted: true } }
+                                : prev;
                         });
                     }
                     setIsTrustingServers(false);
@@ -1443,11 +1442,32 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                                 {t('voucher.signRequest.guarantorAnchorTitle')}
                                             </Advanced>
                                         </span>
-                                        <Advanced>
-                                            <span className="text-[11px] font-mono font-bold">
-                                                Sybil: {guarantorCheck.sybilIndependentCount}/{guarantorCheck.threshold}
+                                        {guarantorCheck.server && (
+                                            <span
+                                                data-testid="guarantor-anchor-status-line"
+                                                className="text-[11px] font-bold"
+                                            >
+                                                {guarantorCheck.server.isBanned
+                                                    ? t(
+                                                          'voucher.signRequest.anchorStatusBanned',
+                                                          'Blocked / compromised'
+                                                      )
+                                                    : guarantorCheck.server.isCreatorOwnServer
+                                                      ? t(
+                                                            'voucher.signRequest.anchorStatusCreatorOwn',
+                                                            'Creator-only service (not trusted)'
+                                                        )
+                                                      : guarantorCheck.server.trusted
+                                                        ? t('voucher.signRequest.anchorStatusTrusted', {
+                                                              service: guarantorCheck.server.writeUrl,
+                                                              defaultValue: 'Trusted: {{service}}',
+                                                          })
+                                                        : t('voucher.signRequest.anchorStatusUnknown', {
+                                                              service: guarantorCheck.server.writeUrl,
+                                                              defaultValue: 'Not yet trusted: {{service}}',
+                                                          })}
                                             </span>
-                                        </Advanced>
+                                        )}
                                     </div>
                                     <Advanced
                                         fallback={
@@ -1469,32 +1489,25 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                             {guarantorCheck.retentionOk !== null && guarantorCheck.retentionOk !== undefined && (
                                                 <span>Retention: {guarantorCheck.retentionOk ? '✓' : '✕'}</span>
                                             )}
-                                            <span>
-                                                {t('voucher.signRequest.serversCount', '{{count}} Services', {
-                                                    count: guarantorCheck.serverCount,
-                                                })}
-                                            </span>
+                                            {guarantorCheck.server && (
+                                                <span className="font-mono truncate max-w-full">
+                                                    {guarantorCheck.server.writeUrl}
+                                                </span>
+                                            )}
                                         </div>
                                     </Advanced>
-                                    {canTrustAndSign && guarantorCheck && (
+                                    {canTrustAndSign && guarantorCheck.server && (
                                         <div className="mt-2 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-2">
                                             <p className="text-[11px] font-semibold">
                                                 {t(
                                                     'voucher.signRequest.untrustedServersHint',
-                                                    '{{count}} protection services in this voucher are not yet marked as trusted for Sync-Locks.',
-                                                    { count: guarantorCheck.untrustedServersCount }
+                                                    'The protection service in this voucher is not yet marked as trusted.',
                                                 )}
                                             </p>
                                             <Advanced>
-                                                <ul className="text-[10px] font-mono space-y-0.5 text-amber-800">
-                                                    {guarantorCheck.servers
-                                                        .filter((s) => !s.trusted)
-                                                        .map((s) => (
-                                                            <li key={s.lockPub} className="truncate">
-                                                                • {s.writeUrl}
-                                                            </li>
-                                                        ))}
-                                                </ul>
+                                                <p className="text-[10px] font-mono text-amber-800 truncate">
+                                                    • {guarantorCheck.server.writeUrl}
+                                                </p>
                                             </Advanced>
                                             <Button
                                                 type="button"
@@ -1514,7 +1527,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                             >
                                                 {t(
                                                     'voucher.signRequest.trustAndSignBtn',
-                                                    'Trust these services & sign'
+                                                    'Trust this service & sign'
                                                 )}
                                             </Button>
                                         </div>

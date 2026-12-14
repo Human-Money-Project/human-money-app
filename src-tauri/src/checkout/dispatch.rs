@@ -26,10 +26,10 @@ pub(super) struct PreparedCheckoutContext {
     pub(super) vouchers: Vec<PreparedVoucherContext>,
 }
 
-pub(super) type RequestChunk = Vec<(
+pub(super) type RequestChunk = (
     human_money_core::humoco_proto::ServerEntry,
     human_money_core::models::layer2_api::SyncLockBatchRequest,
-)>;
+);
 
 pub(super) struct VoucherDispatchResult {
     pub(super) voucher: human_money_core::Voucher,
@@ -37,10 +37,6 @@ pub(super) struct VoucherDispatchResult {
     pub(super) context: human_money_core::app_service::checkout::CheckoutChallengeContext,
     pub(super) receipts: Vec<human_money_core::humoco_proto::types::LockReceipt>,
     pub(super) had_retention_expired: bool,
-    pub(super) pending_retries: Vec<(
-        human_money_core::humoco_proto::ServerEntry,
-        human_money_core::models::layer2_api::SyncLockBatchRequest,
-    )>,
     pub(super) base_trusted_keys: Vec<LockPubKey>,
     pub(super) independently_pinned_creator_keys: Vec<LockPubKey>,
     pub(super) trusted_guarantor_ids: Vec<String>,
@@ -107,7 +103,7 @@ pub(super) async fn execute_upgrade_followup_wave(
     evidence: &mut crate::gateway_resolver::WaveDispatchEvidence,
     hop0_builder: impl FnOnce() -> Option<(
         Vec<String>,
-        Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+        Vec<human_money_core::humoco_proto::types::LockReceipt>,
     )>,
 ) {
     if upgraded {
@@ -146,7 +142,7 @@ pub(super) fn build_checkout_hop0_catchup(
     pow_base_bits: u32,
 ) -> Option<(
     Vec<String>,
-    Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+    Vec<human_money_core::humoco_proto::types::LockReceipt>,
 )> {
     let sidecars = state
         .with_session(session, |service| {
@@ -185,8 +181,7 @@ pub(super) fn build_checkout_hop0_catchup(
     for e in entries {
         entries_hex.push(hex::encode(e.to_wire_bytes().ok()?));
     }
-    let active_qcs = sidecars.quorum_certificates;
-    Some((entries_hex, active_qcs))
+    Some((entries_hex, sidecars.lock_receipts))
 }
 
 pub(super) async fn dispatch_checkout_with_upgrade_and_equivocation(
@@ -209,9 +204,7 @@ pub(super) async fn dispatch_checkout_with_upgrade_and_equivocation(
     let mut all_competing_entries = Vec::new();
     let mut all_receipts_for_equiv = Vec::new();
     let mut all_equiv_proofs = Vec::new();
-    for qc in &opened_bundle.quorum_certificates {
-        all_receipts_for_equiv.extend(qc.receipts.iter().cloned());
-    }
+    all_receipts_for_equiv.extend(opened_bundle.lock_receipts.iter().cloned());
     let mut results: Vec<VoucherDispatchResult> = Vec::with_capacity(vouchers.len());
     let mut pending_upgrades_by_anchor: HashMap<[u8; 32], u32> = HashMap::new();
 
@@ -394,7 +387,6 @@ pub(super) async fn dispatch_checkout_with_upgrade_and_equivocation(
             context: item.context,
             receipts: evidence.dispatch.receipts,
             had_retention_expired: evidence.dispatch.had_retention_expired,
-            pending_retries: evidence.dispatch.pending_retries,
             base_trusted_keys,
             independently_pinned_creator_keys,
             trusted_guarantor_ids,
@@ -472,30 +464,23 @@ pub(crate) async fn resolve_manifest_upgrade_after_dispatch(
         let mut scratch_cache = lifecycle.l2_probe_cache.clone();
         let mut probe_cache_deltas = Vec::new();
         for (lock_pub, notice) in &dispatch.revoked_notices {
-            if notice.replacement.is_some() {
-                if let Some(expected_srv) = merged_candidate
-                    .servers
-                    .iter()
-                    .find(|s| s.lock_pub == *lock_pub)
-                    .cloned()
+            if notice.replacement.is_some() && merged_candidate.server.lock_pub == *lock_pub {
+                if let Some(probe) = crate::l2_lifecycle::try_follow_relocation_notice(
+                    client,
+                    &mut scratch_cache,
+                    &merged_candidate.server,
+                    notice,
+                )
+                .await
                 {
-                    if let Some(probe) = crate::l2_lifecycle::try_follow_relocation_notice(
-                        client,
-                        &mut scratch_cache,
-                        &expected_srv,
-                        notice,
-                    )
-                    .await
-                    {
-                        relocated_lock_pubs.insert(*lock_pub);
-                        if let Some(newer) = crate::l2_lifecycle::apply_probe_to_manifest_locator(
-                            &merged_candidate,
-                            &probe,
-                        ) {
-                            merged_candidate = newer;
-                        }
-                        probe_cache_deltas.push(probe);
+                    relocated_lock_pubs.insert(*lock_pub);
+                    if let Some(newer) = crate::l2_lifecycle::apply_probe_to_manifest_locator(
+                        &merged_candidate,
+                        &probe,
+                    ) {
+                        merged_candidate = newer;
                     }
+                    probe_cache_deltas.push(probe);
                 }
             }
         }
@@ -514,14 +499,15 @@ pub(crate) async fn resolve_manifest_upgrade_after_dispatch(
         }
     }
 
-    let distinct_receipt_pubs: HashSet<LockPubKey> =
-        dispatch.receipts.iter().map(|r| r.lock_pub).collect();
-    let quorum_unmet_with_failures = distinct_receipt_pubs.len()
-        < usize::from(current_manifest.threshold)
+    let server_receipt_ok = dispatch
+        .receipts
+        .iter()
+        .any(|r| r.lock_pub == current_manifest.server.lock_pub);
+    let server_unmet_with_failures = !server_receipt_ok
         && dispatch.competing_entries.is_empty()
         && !dispatch.had_retention_expired
         && (!dispatch.transport_errors.is_empty() || !dispatch.rejected_errors.is_empty());
-    if merged_candidate == *current_manifest && quorum_unmet_with_failures {
+    if merged_candidate == *current_manifest && server_unmet_with_failures {
         if let Ok(Some(refreshed)) =
             crate::l2_lifecycle::refresh_manifest_locators_from_known_sources(
                 state,
@@ -555,7 +541,7 @@ pub(crate) async fn resolve_manifest_upgrade_after_dispatch(
         )?;
         let pow_bits = crate::services::common::max_pow_base_bits_for_servers(
             &fresh_lifecycle,
-            m.servers.iter().map(|s| s.lock_pub),
+            std::iter::once(m.server.lock_pub),
         );
         Some((m, pow_bits))
     } else {

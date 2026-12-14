@@ -737,6 +737,7 @@ pub fn run() {
             update_sync_admin_config,
             delete_sync_admin,
             revoke_own_sync_server,
+            complete_own_sync_relocation,
             discover_available_syncs,
             probe_contact_syncs,
             set_selected_upload_syncs,

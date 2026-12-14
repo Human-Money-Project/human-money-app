@@ -2286,6 +2286,7 @@ fn make_own_sync_admin(
         allow: vec![],
         last_members_hash: Default::default(),
         revocation,
+        relocation: None,
     }
 }
 

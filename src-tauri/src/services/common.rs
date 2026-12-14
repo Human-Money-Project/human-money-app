@@ -666,24 +666,20 @@ pub(crate) fn collect_verified_delegations_for_manifest(
     >,
 ) -> Option<String> {
     let mut delegations = Vec::new();
-    for entry in &manifest.servers {
-        let lock_hex = hex::encode(entry.lock_pub);
-        let Some(probe) = probe_cache.get(&lock_hex) else {
-            continue;
-        };
-        if !probe.delegation_valid {
-            continue;
-        }
-        let Some(ref del) = probe.delegation else {
-            continue;
-        };
-        if normalize_sync_url(&del.write_url) == normalize_sync_url(&probe.write_url)
-            && normalize_sync_url(&del.read_url) == normalize_sync_url(&probe.read_url)
-        {
-            if let Some(verified) =
-                VerifiedLockDelegation::from_dto(del, entry.lock_pub, entry.admin_pub)
-            {
-                delegations.push(verified.to_dto());
+    let entry = &manifest.server;
+    let lock_hex = hex::encode(entry.lock_pub);
+    if let Some(probe) = probe_cache.get(&lock_hex) {
+        if probe.delegation_valid {
+            if let Some(ref del) = probe.delegation {
+                if normalize_sync_url(&del.write_url) == normalize_sync_url(&probe.write_url)
+                    && normalize_sync_url(&del.read_url) == normalize_sync_url(&probe.read_url)
+                {
+                    if let Some(verified) =
+                        VerifiedLockDelegation::from_dto(del, entry.lock_pub, entry.admin_pub)
+                    {
+                        delegations.push(verified.to_dto());
+                    }
+                }
             }
         }
     }
@@ -694,7 +690,7 @@ pub(crate) fn collect_verified_delegations_for_manifest(
     }
 }
 
-/// Parses and cryptographically verifies embedded 5-field `LockDelegation`s from JSON against `manifest.servers`.
+/// Parses and cryptographically verifies embedded 5-field `LockDelegation`s from JSON against `manifest.server`.
 pub(crate) fn parse_and_verify_embedded_delegations(
     raw_json: Option<&str>,
     manifest: &human_money_core::humoco_proto::manifest::AnchorManifest,
@@ -710,20 +706,17 @@ pub(crate) fn parse_and_verify_embedded_delegations(
     else {
         return verified;
     };
+    let entry = &manifest.server;
+    let entry_lock_hex = hex::encode(entry.lock_pub);
     for del in list {
-        if let Some(entry) = manifest
-            .servers
-            .iter()
-            .find(|s| hex::encode(s.lock_pub).eq_ignore_ascii_case(del.lock_pub.trim()))
-        {
+        if entry_lock_hex.eq_ignore_ascii_case(del.lock_pub.trim()) {
             if let Some(v) = VerifiedLockDelegation::from_dto(&del, entry.lock_pub, entry.admin_pub)
             {
-                let lock_hex = hex::encode(entry.lock_pub);
-                let replace = verified.get(&lock_hex).is_none_or(
+                let replace = verified.get(&entry_lock_hex).is_none_or(
                     |prev: &crate::sync_client::SyncLockDelegationDto| v.issued_at > prev.issued_at,
                 );
                 if replace {
-                    verified.insert(lock_hex, v.to_dto());
+                    verified.insert(entry_lock_hex.clone(), v.to_dto());
                 }
             }
         }
@@ -998,10 +991,9 @@ mod tests {
 
         // 4. parse_and_verify_embedded_delegations must keep highest issued_at (no downgrade)
         let manifest = AnchorManifest {
-            threshold: 1,
-            servers: vec![crate::sync_client::signed_server_entry_for_test(
+            server: crate::sync_client::signed_server_entry_for_test(
                 write_url, read_url, &admin_sk, lock_bytes,
-            )],
+            ),
             creator_root_pub: [0x11u8; 32],
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: 20284,
@@ -1318,8 +1310,7 @@ mod tests {
         let mut tampered_entry = manifest_entry.clone();
         tampered_entry.locator_sig = [0u8; 64];
         let manifest = AnchorManifest {
-            threshold: 1,
-            servers: vec![manifest_entry.clone()],
+            server: manifest_entry.clone(),
             creator_root_pub: [0x11u8; 32],
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: 20284,

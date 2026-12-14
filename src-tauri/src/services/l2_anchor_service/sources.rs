@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use human_money_core::humoco_proto::{
     decode_hex_fixed,
@@ -7,7 +7,6 @@ use human_money_core::humoco_proto::{
 };
 
 use crate::{
-    gateway_resolver::{sybil_fold_committee, SybilServerCandidate},
     models::FrontendError,
     services::common::{get_wallet_master_seed, normalize_sync_url},
     settings::{
@@ -363,6 +362,16 @@ pub(super) fn estimate_deletable_ms(
     u64::try_from(deletable_dt.timestamp_millis().max(0)).unwrap_or(fallback_ms)
 }
 
+/// Lock-server default selection priority (`N = 1`):
+/// prefer neutral regional/public club servers (0) -> circle servers (1) -> own private server (2).
+pub(crate) fn lock_selection_priority(source: &str) -> u8 {
+    match source {
+        "public" => 0,
+        "circle" => 1,
+        _ => 2,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn select_expected_candidates_from_lifecycle(
     state: &AppState,
@@ -374,23 +383,23 @@ pub(super) fn select_expected_candidates_from_lifecycle(
     req_quarter: u16,
     password: Option<&str>,
 ) -> Result<Vec<(ServerEntry, FrontendLockServerProbeResult)>, FrontendError> {
-    let source_prio_by_url: HashMap<String, u8> = sources
-        .iter()
-        .map(|s| (normalize_sync_url(&s.write_url), s.priority))
-        .collect();
-    let source_prio_by_admin: HashMap<String, u8> = sources
-        .iter()
-        .filter(|s| !s.admin_pub.is_empty())
-        .map(|s| (s.admin_pub.clone(), s.priority))
-        .collect();
+    let mut best_prio_by_url: HashMap<String, u8> = HashMap::new();
+    let mut best_prio_by_admin: HashMap<String, u8> = HashMap::new();
+    for s in sources {
+        let p = lock_selection_priority(s.source);
+        best_prio_by_url
+            .entry(normalize_sync_url(&s.write_url))
+            .and_modify(|cur| *cur = (*cur).min(p))
+            .or_insert(p);
+        if !s.admin_pub.is_empty() {
+            best_prio_by_admin
+                .entry(s.admin_pub.clone())
+                .and_modify(|cur| *cur = (*cur).min(p))
+                .or_insert(p);
+        }
+    }
 
-    let mut entries: Vec<(
-        u8,
-        u64,
-        SybilServerCandidate,
-        ServerEntry,
-        FrontendLockServerProbeResult,
-    )> = Vec::new();
+    let mut entries: Vec<(u8, u64, ServerEntry, FrontendLockServerProbeResult)> = Vec::new();
     for probe in lifecycle.l2_probe_cache.values() {
         let trust_override = lock_admin_trust_override(policy, &probe.admin_pub);
         if !probe.passed
@@ -412,89 +421,34 @@ pub(super) fn select_expected_candidates_from_lifecycle(
         if !has_usable_ticket_auth(state, service, policy, probe, password)? {
             continue;
         }
-        let Some(prio) = source_prio_by_url
+        let Some(prio) = best_prio_by_url
             .get(&normalize_sync_url(&probe.write_url))
             .copied()
             .or_else(|| {
-                source_prio_by_admin
+                best_prio_by_admin
                     .get(&probe.admin_pub.trim().to_ascii_lowercase())
                     .copied()
             })
-            .or_else(|| (trust_override == LockAdminTrustOverride::ExplicitlyTrusted).then_some(2))
+            .or_else(|| (trust_override == LockAdminTrustOverride::ExplicitlyTrusted).then_some(1))
         else {
             continue;
         };
         let Some(srv) = probe.to_server_entry() else {
             continue;
         };
-        let lock_pub = srv.lock_pub;
-        let admin_pub = srv.admin_pub;
-        let cand = SybilServerCandidate {
-            write_url: srv.write_url.clone(),
-            lock_pub,
-            admin_pub: Some(admin_pub),
-            asn: None,
-        };
-        entries.push((prio, probe.latency_ms, cand, srv, probe.clone()));
+        entries.push((prio, probe.latency_ms, srv, probe.clone()));
     }
 
     entries.sort_by(|a, b| {
         a.0.cmp(&b.0)
             .then(a.1.cmp(&b.1))
-            .then_with(|| a.3.lock_pub.cmp(&b.3.lock_pub))
+            .then_with(|| a.2.lock_pub.cmp(&b.2.lock_pub))
     });
-    let cands: Vec<SybilServerCandidate> = entries.iter().map(|e| e.2.clone()).collect();
-    let folded = sybil_fold_committee(&cands);
-    let allowed_keys: HashSet<[u8; 32]> = folded.into_iter().map(|c| c.lock_pub).collect();
     let selected: Vec<(ServerEntry, FrontendLockServerProbeResult)> = entries
         .into_iter()
-        .filter(|(_, _, c, _, _)| allowed_keys.contains(&c.lock_pub))
-        .map(|(_, _, _, srv, probe)| (srv, probe))
-        .take(7)
+        .map(|(_, _, srv, probe)| (srv, probe))
         .collect();
     Ok(selected)
-}
-
-/// Tiered Sync-Lock committee sizing (PLAN-03):
-/// 5+ candidates -> 4-of-5, 4 -> 3-of-4, 3 -> 2-of-3, 2 -> 2-of-2, 1 -> 1-of-1.
-pub(crate) fn tiered_committee_size_and_threshold(candidate_count: usize) -> Option<(usize, u8)> {
-    match candidate_count {
-        0 => None,
-        1 => Some((1, 1)),
-        2 => Some((2, 2)),
-        3 => Some((3, 2)),
-        4 => Some((4, 3)),
-        _ => Some((5, 4)),
-    }
-}
-
-/// Canonical 1..=5 quorum threshold lookup table (`index = server_count - 1`) derived directly
-/// from [`tiered_committee_size_and_threshold`] so the frontend never duplicates the formula.
-pub(crate) fn tiered_committee_thresholds_table() -> [u8; 5] {
-    std::array::from_fn(|idx| {
-        tiered_committee_size_and_threshold(idx + 1)
-            .map(|(_, q)| q)
-            .unwrap_or(1)
-    })
-}
-
-/// Selects the active committee (`servers`, capped at 5) and quorum threshold from ordered
-/// Sybil-independent candidates (Law 3: zero standby `successors`).
-pub(crate) fn select_active_committee<T>(mut candidates: Vec<T>) -> Option<(Vec<T>, u8)> {
-    let (active_n, threshold) = tiered_committee_size_and_threshold(candidates.len())?;
-    candidates.truncate(active_n);
-    Some((candidates, threshold))
-}
-
-/// App-level co-signer server selection priority (Law 3): guarantors (`role == "guarantor"`)
-/// sort ahead of other co-signer roles (`witness`, `notary`, `approver`, etc.) without any
-/// wire-protocol role branching in `humoco-proto` / `humoco-sync`.
-#[allow(dead_code)]
-pub(crate) fn sort_cosigner_entries_guarantor_first<T>(
-    entries: &mut [T],
-    is_guarantor: impl Fn(&T) -> bool,
-) {
-    entries.sort_by_key(|item| if is_guarantor(item) { 0u8 } else { 1u8 });
 }
 
 pub(crate) const SERIES_BUCKET_REUSE_THRESHOLD_PCT: u32 = 80;
@@ -521,10 +475,9 @@ pub(crate) fn has_complete_unbound_series_tickets(
         .is_some_and(|tickets| {
             !tickets.is_empty()
                 && tickets.iter().all(|t| t.bound_root_slot.is_none())
-                && manifest
-                    .servers
+                && tickets
                     .iter()
-                    .all(|s| tickets.iter().any(|t| t.lock_pub == s.lock_pub))
+                    .any(|t| t.lock_pub == manifest.server.lock_pub)
         })
 }
 
@@ -535,8 +488,7 @@ pub(super) fn find_reusable_online_series_anchor(
     lifecycle: &InternalLifecycleState,
     offenders: &humoco_wot::ServerOffenderList,
     deletable_ms: u64,
-    min_active_servers: usize,
-    required_lock_pubs: Option<&HashSet<[u8; 32]>>,
+    required_lock_pub: Option<[u8; 32]>,
     password: Option<&str>,
 ) -> Option<([u8; 32], AnchorManifest)> {
     let l2_lc = crate::l2_lifecycle::load_lifecycle_state(service, password).unwrap_or_default();
@@ -550,17 +502,10 @@ pub(super) fn find_reusable_online_series_anchor(
                 {
                     continue;
                 }
-                if let Some(chosen) = required_lock_pubs {
-                    if manifest.servers.len() != chosen.len()
-                        || !manifest
-                            .servers
-                            .iter()
-                            .all(|s| chosen.contains(&s.lock_pub))
-                    {
+                if let Some(chosen) = required_lock_pub {
+                    if manifest.server.lock_pub != chosen {
                         continue;
                     }
-                } else if manifest.servers.len() < min_active_servers {
-                    continue;
                 }
                 let Ok(aid) = decode_hex_fixed::<32>(aid_hex) else {
                     continue;
@@ -571,41 +516,38 @@ pub(super) fn find_reusable_online_series_anchor(
                 if !has_complete_unbound_series_tickets(w, aid_hex) {
                     continue;
                 }
-                let mut min_cap = DEFAULT_SERIES_BUCKET_ENTRY_CAP;
-                let all_servers_healthy = manifest.servers.iter().all(|s| {
-                    let admin_hex = hex::encode(s.admin_pub);
-                    let lock_hex = hex::encode(s.lock_pub);
-                    if lock_admin_trust_override(policy, &admin_hex)
-                        == LockAdminTrustOverride::ExplicitlyDistrusted
-                        || crate::l2_lifecycle::is_server_key_revoked(
-                            offenders,
-                            &s.lock_pub,
-                            Some(&s.admin_pub),
-                        )
-                    {
-                        return false;
-                    }
-                    let Some(probe) = lifecycle.l2_probe_cache.get(&lock_hex) else {
-                        return false;
-                    };
-                    if let Some(cap) = probe.max_entries_per_bucket {
-                        if cap > 0 {
-                            min_cap = min_cap.min(cap);
-                        }
-                    }
-                    probe.passed
-                        && probe.delegation_valid
-                        && probe.max_retention_quarter >= manifest.retain_until_quarter
-                });
-                if !all_servers_healthy {
+                let s = &manifest.server;
+                let admin_hex = hex::encode(s.admin_pub);
+                let lock_hex = hex::encode(s.lock_pub);
+                if lock_admin_trust_override(policy, &admin_hex)
+                    == LockAdminTrustOverride::ExplicitlyDistrusted
+                    || crate::l2_lifecycle::is_server_key_revoked(
+                        offenders,
+                        &s.lock_pub,
+                        Some(&s.admin_pub),
+                    )
+                {
                     continue;
                 }
+                let Some(probe) = lifecycle.l2_probe_cache.get(&lock_hex) else {
+                    continue;
+                };
+                if !(probe.passed
+                    && probe.delegation_valid
+                    && probe.max_retention_quarter >= manifest.retain_until_quarter)
+                {
+                    continue;
+                }
+                let cap = probe
+                    .max_entries_per_bucket
+                    .filter(|c| *c > 0)
+                    .unwrap_or(DEFAULT_SERIES_BUCKET_ENTRY_CAP);
                 let used = l2_lc
                     .series_anchor_entries_used
                     .get(aid_hex)
                     .copied()
                     .unwrap_or(0);
-                let reuse_limit = (min_cap.saturating_mul(SERIES_BUCKET_REUSE_THRESHOLD_PCT)) / 100;
+                let reuse_limit = (cap.saturating_mul(SERIES_BUCKET_REUSE_THRESHOLD_PCT)) / 100;
                 if used >= reuse_limit {
                     continue;
                 }
@@ -627,7 +569,7 @@ pub(super) fn find_reusable_offline_anchor(
     policy: &SecurityPolicy,
     offenders: &humoco_wot::ServerOffenderList,
     deletable_ms: u64,
-    required_lock_pubs: Option<&HashSet<[u8; 32]>>,
+    required_lock_pub: Option<[u8; 32]>,
     password: Option<&str>,
 ) -> Option<([u8; 32], AnchorManifest)> {
     let l2_lc = crate::l2_lifecycle::load_lifecycle_state(service, password).unwrap_or_default();
@@ -645,13 +587,8 @@ pub(super) fn find_reusable_offline_anchor(
                 if !has_complete_unbound_series_tickets(w, aid_hex) {
                     continue;
                 }
-                if let Some(chosen) = required_lock_pubs {
-                    if manifest.servers.len() != chosen.len()
-                        || !manifest
-                            .servers
-                            .iter()
-                            .all(|s| chosen.contains(&s.lock_pub))
-                    {
+                if let Some(chosen) = required_lock_pub {
+                    if manifest.server.lock_pub != chosen {
                         continue;
                     }
                 }
@@ -661,20 +598,15 @@ pub(super) fn find_reusable_offline_anchor(
                 if manifest.verify_anchor_id(&aid).is_err() {
                     continue;
                 }
-                let healthy_trusted = manifest
-                    .servers
-                    .iter()
-                    .filter(|s| {
-                        lock_admin_trust_override(policy, &hex::encode(s.admin_pub))
-                            != LockAdminTrustOverride::ExplicitlyDistrusted
-                            && !crate::l2_lifecycle::is_server_key_revoked(
-                                offenders,
-                                &s.lock_pub,
-                                Some(&s.admin_pub),
-                            )
-                    })
-                    .count();
-                if healthy_trusted >= usize::from(manifest.threshold)
+                let s = &manifest.server;
+                let server_ok = lock_admin_trust_override(policy, &hex::encode(s.admin_pub))
+                    != LockAdminTrustOverride::ExplicitlyDistrusted
+                    && !crate::l2_lifecycle::is_server_key_revoked(
+                        offenders,
+                        &s.lock_pub,
+                        Some(&s.admin_pub),
+                    );
+                if server_ok
                     && best
                         .as_ref()
                         .is_none_or(|(ts, _, _)| manifest.issued_at_ms > *ts)

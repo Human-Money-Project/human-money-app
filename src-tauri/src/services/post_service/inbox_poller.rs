@@ -538,8 +538,10 @@ fn push_sync_poll_target(
     disabled_set: &HashSet<String>,
 ) {
     for d in descriptors {
-        if is_endpoint_revoked(&d.status)
-            || crate::services::sync_endpoints::is_url_in_disabled_set(disabled_set, d)
+        // Stage 4b: Never skip read-only GET inbox polling solely because an endpoint is `revoked`
+        // (queued 20-day messages must remain fetchable until migrated/expired; uploads stay 410-blocked
+        // and local ETag / `processed_msg_ids` dedup prevents duplicate delivery).
+        if crate::services::sync_endpoints::is_url_in_disabled_set(disabled_set, d)
             || sync_client::validate_sync_read_url(&d.read_url).is_err()
         {
             continue;
@@ -651,9 +653,9 @@ fn collect_candidate_slot_sources(
                 &disabled_set,
             );
 
-            let is_public_enabled = |pd: &crate::settings::StoredPublicSync| -> bool {
-                if !pd.enabled
-                    || is_endpoint_revoked(&pd.status)
+            let is_public_pollable = |pd: &crate::settings::StoredPublicSync| -> bool {
+                let is_revoked = is_endpoint_revoked(&pd.status);
+                if (!pd.enabled && !is_revoked)
                     || pd.status.trim().eq_ignore_ascii_case("pending_auth")
                     || pd.access_pubkey.trim().is_empty()
                     || pd.read_url.trim().is_empty()
@@ -680,8 +682,9 @@ fn collect_candidate_slot_sources(
                 .filter(|u| !u.is_empty())
                 .collect();
             let is_active_public_slot = |pd: &crate::settings::StoredPublicSync| -> bool {
-                is_public_enabled(pd)
-                    && active_top3_norm_writes.contains(&normalize_sync_url(&pd.write_url))
+                is_public_pollable(pd)
+                    && (is_endpoint_revoked(&pd.status)
+                        || active_top3_norm_writes.contains(&normalize_sync_url(&pd.write_url)))
             };
 
             for pd in &security_policy.public_syncs {
@@ -2235,5 +2238,70 @@ mod tests {
             download_post_slots(&state, &client, targets, false, &empty, &empty, &empty).await;
         assert!(!out.errors.is_empty());
         assert!(!out.had_trusted_incomplete_poll);
+    }
+
+    #[test]
+    fn stage4b_revoked_endpoint_remains_readable_for_post_inbox_polling() {
+        let dir = TempDirGuard(crate::test_support::temp_test_dir("stage4b_revoked_get"));
+        let pw = "StrongPassword123!";
+        let mut svc = crate::test_support::setup_test_app(
+            &dir.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        svc.unlock_session(pw, 600).unwrap();
+        let state = crate::test_support::create_test_state(svc);
+        let auth = state
+            .authorize_session(crate::state::RequiredAccess::Unlocked, Some(pw))
+            .unwrap();
+
+        let rev_drop = crate::test_support::test_ed25519_pub_hex(0x31);
+        let rev_access = crate::test_support::test_ed25519_pub_hex(0x32);
+        let policy = crate::settings::SecurityPolicy {
+            market_selected_syncs: vec![crate::models::FrontendSyncDescriptor {
+                write_url: "https://revoked-own.example/sync.php".to_string(),
+                read_url: "https://revoked-own.example/d".to_string(),
+                slot_id: None,
+                drop_pub: rev_drop.clone(),
+                status: "revoked".to_string(),
+                ..Default::default()
+            }],
+            public_syncs: vec![crate::settings::StoredPublicSync {
+                write_url: "https://revoked-pub.example/sync.php".to_string(),
+                read_url: "https://revoked-pub.example/d".to_string(),
+                drop_pub: rev_drop,
+                access_pubkey: rev_access.clone(),
+                enabled: false,
+                status: "revoked".to_string(),
+                authorized_channels: vec!["post".to_string()],
+                register_url: None,
+                sunset_at: Some(1_760_000_000),
+                revocation_reason: Some("relocated".to_string()),
+                replacement: None,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let targets = collect_candidate_slot_sources(
+            &state,
+            &auth.token,
+            &PollSourceParams {
+                security_policy: &policy,
+                ui_prefs: &crate::settings::UiPreferences::default(),
+                post_state: &crate::state::StoredPostState::default(),
+                now_secs: 1_760_000_010,
+                password: Some(pw),
+            },
+        )
+        .unwrap();
+        assert!(targets.tier1_own.contains(&PostPollTarget::Index {
+            read_url: "https://revoked-own.example/d".to_string(),
+        }));
+        assert!(targets.tier1_own.contains(&PostPollTarget::Direct {
+            read_url: "https://revoked-pub.example/d".to_string(),
+            slot_id: rev_access,
+        }));
     }
 }

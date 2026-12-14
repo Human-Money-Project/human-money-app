@@ -263,6 +263,13 @@ export interface FrontendSyncSetupDraft {
     rustConfigToml?: string;
 }
 
+export interface FrontendSyncRelocationState {
+    oldWriteUrl: string;
+    oldReadUrl: string;
+    expectedLockPub?: string | null;
+    plannedWriteUrl?: string | null;
+}
+
 export interface FrontendSyncAdminStatus {
     descriptor: FrontendSyncDescriptor;
     adminPubkey: string;
@@ -277,9 +284,17 @@ export interface FrontendSyncAdminStatus {
     allow: string[];
     totalMemberCount: number;
     revocation?: SyncRevocationNotice | null;
+    relocation?: FrontendSyncRelocationState | null;
     protocolVersion?: number | null;
     serverVersion?: string | null;
     serverRuntime?: string | null;
+}
+
+export interface FrontendSyncRelocationResult {
+    status: FrontendSyncAdminStatus;
+    oldWriteUrl?: string | null;
+    oldSignpostUpdated: boolean;
+    lockPubVerified: boolean;
 }
 
 export interface FrontendSyncAdminUpdateRequest {

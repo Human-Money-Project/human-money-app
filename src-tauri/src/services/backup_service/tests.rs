@@ -519,13 +519,12 @@ async fn test_restore_anchored_voucher_offline_sets_pending_l2_reconciliation_an
     let sk = SigningKey::from_bytes(&[77u8; 32]);
     let retain_q = encode_quarter(2035, 4).unwrap();
     let manifest = AnchorManifest {
-        threshold: 1,
-        servers: vec![crate::sync_client::signed_server_entry_for_test(
+        server: crate::sync_client::signed_server_entry_for_test(
             format!("http://127.0.0.1:{}/sync.php", dead_port),
             format!("http://127.0.0.1:{}/d", dead_port),
             &sk,
             sk.verifying_key().to_bytes(),
-        )],
+        ),
         creator_root_pub: creator_mig_pub,
         issued_at_ms: 1_760_000_000_000,
         retain_until_quarter: retain_q,
@@ -2634,6 +2633,7 @@ async fn s07_f10_f17_uncached_ack_rejected_no_tofu_and_timeout_zero_backup_statu
             allow: vec![],
             last_members_hash: Default::default(),
             revocation: None,
+            relocation: None,
         };
         crate::state::save_store(
             &mut s,
@@ -2684,13 +2684,12 @@ async fn s07_f1_reconcile_restored_wallet_blocks_clear_when_fork_alert_with_offl
         human_money_core::humoco_proto::decode_hex_fixed::<32>(&server.lock_pubkey).unwrap();
 
     let manifest = AnchorManifest {
-        threshold: 1,
-        servers: vec![crate::sync_client::signed_server_entry_for_test(
+        server: crate::sync_client::signed_server_entry_for_test(
             format!("{}/sync.php", server.base_url),
             format!("{}/f1_l2", server.base_url),
             &admin_sk,
             lock_pub_bytes,
-        )],
+        ),
         creator_root_pub: [0x22u8; 32],
         issued_at_ms: 1_760_000_000_000,
         retain_until_quarter: 20294,
@@ -3450,27 +3449,18 @@ async fn spawn_static_404_http_server() -> (u16, tokio::task::JoinHandle<()>) {
     (port, handle)
 }
 
-struct Mock404Setup {
+struct MockUnreachableSetup {
     _dir: TempDirGuard,
-    tasks: Vec<tokio::task::JoinHandle<()>>,
     state: crate::state::AppState,
     lid: String,
 }
 
-impl Drop for Mock404Setup {
-    fn drop(&mut self) {
-        for h in &self.tasks {
-            h.abort();
-        }
-    }
-}
-
-async fn setup_2of3_404_anchored_wallet(
+async fn setup_unreachable_anchored_wallet(
     name: &str,
     pw: &str,
     set_fork_lock: bool,
     initial_pending_reconcile: bool,
-) -> Mock404Setup {
+) -> MockUnreachableSetup {
     use ed25519_dalek::{Signer, SigningKey};
     use human_money_core::humoco_proto::{encode_quarter, AnchorManifest, GenesisTicket};
     use human_money_core::models::profile::PublicProfile;
@@ -3478,17 +3468,14 @@ async fn setup_2of3_404_anchored_wallet(
     use human_money_core::services::l2_gateway;
 
     let dir_guard = temp_test_dir(name);
-    let (p0, h0) = spawn_static_404_http_server().await;
-    let (p1, h1) = spawn_static_404_http_server().await;
-
     let dead_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let p2_dead = dead_listener.local_addr().unwrap().port();
+    let p_dead = dead_listener.local_addr().unwrap().port();
     drop(dead_listener);
 
     let (mut svc, _) = human_money_core::test_utils::setup_service_with_profile(
         &dir_guard.0,
         &human_money_core::test_utils::ACTORS.alice,
-        "Alice2of3",
+        "AliceN1Unreach",
         pw,
     );
     let uid = svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
@@ -3502,55 +3489,35 @@ async fn setup_2of3_404_anchored_wallet(
         .unwrap();
     let retain_q = encode_quarter(2035, 4).unwrap();
     let sk0 = SigningKey::from_bytes(&[81u8; 32]);
-    let sk1 = SigningKey::from_bytes(&[82u8; 32]);
-    let sk2 = SigningKey::from_bytes(&[83u8; 32]);
     let lp0 = sk0.verifying_key().to_bytes();
-    let lp1 = sk1.verifying_key().to_bytes();
     let se0 = crate::sync_client::signed_server_entry_for_test(
-        format!("http://127.0.0.1:{p0}/sync.php"),
-        format!("http://127.0.0.1:{p0}/d"),
+        format!("http://127.0.0.1:{p_dead}/sync.php"),
+        format!("http://127.0.0.1:{p_dead}/d"),
         &sk0,
         lp0,
     );
-    let se1 = crate::sync_client::signed_server_entry_for_test(
-        format!("http://127.0.0.1:{p1}/sync.php"),
-        format!("http://127.0.0.1:{p1}/d"),
-        &sk1,
-        lp1,
-    );
-    let se2 = crate::sync_client::signed_server_entry_for_test(
-        format!("http://127.0.0.1:{p2_dead}/sync.php"),
-        format!("http://127.0.0.1:{p2_dead}/d"),
-        &sk2,
-        sk2.verifying_key().to_bytes(),
-    );
     let manifest = AnchorManifest {
-        threshold: 2,
-        servers: vec![se0.clone(), se1.clone(), se2],
+        server: se0.clone(),
         creator_root_pub: creator_mig_pub,
         issued_at_ms: 1_760_000_000_000,
         retain_until_quarter: retain_q,
     };
     let anchor_id = manifest.anchor_id().unwrap();
-    let tickets: Vec<GenesisTicket> = [
-        (&sk0, lp0),
-        (&sk1, lp1),
-        (&sk2, sk2.verifying_key().to_bytes()),
-    ]
-    .into_iter()
-    .map(|(sk, lp)| {
-        let mut t = GenesisTicket {
-            anchor_id,
-            retain_until_quarter: retain_q,
-            issued_at: 1_760_000_000,
-            lock_pub: lp,
-            sig: [0u8; 64],
-            bound_root_slot: None,
-        };
-        t.sig = sk.sign(&t.digest()).to_bytes();
-        t
-    })
-    .collect();
+    let tickets: Vec<GenesisTicket> = [(&sk0, lp0)]
+        .into_iter()
+        .map(|(sk, lp)| {
+            let mut t = GenesisTicket {
+                anchor_id,
+                retain_until_quarter: retain_q,
+                issued_at: 1_760_000_000,
+                lock_pub: lp,
+                sig: [0u8; 64],
+                bound_root_slot: None,
+            };
+            t.sig = sk.sign(&t.digest()).to_bytes();
+            t
+        })
+        .collect();
     svc.register_l2_anchor_template_with_nonce(
         manifest.clone(),
         tickets,
@@ -3639,8 +3606,6 @@ async fn setup_2of3_404_anchored_wallet(
                 lc.pending_restore_l2_reconciliation = true;
                 lc.l2_probe_cache
                     .insert(hex::encode(se0.lock_pub), make_probe(&se0));
-                lc.l2_probe_cache
-                    .insert(hex::encode(se1.lock_pub), make_probe(&se1));
                 if set_fork_lock {
                     lc.wallet_sync_alert = Some(crate::settings::WalletSyncAlert {
                         kind: "fork_detected".to_string(),
@@ -3656,9 +3621,8 @@ async fn setup_2of3_404_anchored_wallet(
             })
             .unwrap();
     }
-    Mock404Setup {
+    MockUnreachableSetup {
         _dir: dir_guard,
-        tasks: vec![h0, h1],
         state,
         lid,
     }
@@ -3667,37 +3631,41 @@ async fn setup_2of3_404_anchored_wallet(
 #[tokio::test]
 async fn test_10c_cleared_fork_inconclusive_404_keeps_restore_lock_and_returns_partial() {
     let pw = "Pw10cPartial!";
-    let setup = setup_2of3_404_anchored_wallet("10c_cleared_fork_partial", pw, true, false).await;
+    let setup =
+        setup_unreachable_anchored_wallet("10c_cleared_fork_partial", pw, true, false).await;
 
     let res = super::reconcile_restored_wallet_l2_impl(Some(pw.to_string()), &setup.state)
         .await
         .unwrap();
     assert!(
         res.pending_restore_l2_reconciliation,
-        "2-of-3 404 after ForkDetected clear is Inconclusive and MUST keep pending_restore_l2_reconciliation=true"
+        "unreachable N=1 protection server after ForkDetected clear is Inconclusive and MUST keep pending_restore_l2_reconciliation=true"
     );
-    assert_eq!(res.l2_reconciliation_status, "partial");
+    assert_eq!(res.l2_reconciliation_status, "offline");
 
     let s = setup.state.lock_service().unwrap();
     let v_status = s
         .with_wallet(|w| w.voucher_store.vouchers[&setup.lid].status.clone())
         .unwrap();
     assert!(
+        matches!(v_status, human_money_core::VoucherStatus::Active),
+        "voucher status stays Active under global ForkDetected/restore spend lock when N=1 server is offline, got {v_status:?}"
+    );
+    assert!(
         matches!(
-            v_status,
-            human_money_core::VoucherStatus::PendingReconciliation {
-                has_l2_anchor: true,
-                restore_status: human_money_core::wallet::instance::PendingRestoreStatus::Active,
-            }
+            s.get_seal_lock_reason(Some(pw)),
+            Ok(Some(
+                human_money_core::models::seal::SealLockReason::ForkDetected
+            ))
         ),
-        "voucher must transition to PendingReconciliation on partial 2-of-3 404, got {v_status:?}"
+        "ForkDetected seal lock must remain intact while N=1 protection server is unreachable"
     );
 }
 
 #[tokio::test]
 async fn test_10c_reconcile_if_pending_refuses_clear_when_anchored_pending_remains() {
     let pw = "Pw10cIfPending!";
-    let setup = setup_2of3_404_anchored_wallet("10c_if_pending_partial", pw, false, true).await;
+    let setup = setup_unreachable_anchored_wallet("10c_if_pending_partial", pw, false, true).await;
     let session = {
         let s = setup.state.lock_service().unwrap();
         setup.state.session_token_for_service(&s).unwrap()
@@ -4025,56 +3993,39 @@ async fn setup_post_gc_and_fresh_anchored_wallet(pw: &str) -> PostGcSetup {
             })
             .unwrap()
             .unwrap();
-        let keys = [
-            SigningKey::from_bytes(&[seed; 32]),
-            SigningKey::from_bytes(&[seed + 1; 32]),
-            SigningKey::from_bytes(&[seed + 2; 32]),
-        ];
-        let ports = [p0, p1, p2];
-        let servers: Vec<_> = keys
-            .iter()
-            .zip(ports)
-            .map(|(sk, p)| {
-                crate::sync_client::signed_server_entry_for_test(
-                    format!("http://127.0.0.1:{p}/sync.php"),
-                    format!("http://127.0.0.1:{p}/d"),
-                    sk,
-                    sk.verifying_key().to_bytes(),
-                )
-            })
-            .collect();
+        let sk = SigningKey::from_bytes(&[seed; 32]);
+        let _ = (p1, p2);
+        let server = crate::sync_client::signed_server_entry_for_test(
+            format!("http://127.0.0.1:{p0}/sync.php"),
+            format!("http://127.0.0.1:{p0}/d"),
+            &sk,
+            sk.verifying_key().to_bytes(),
+        );
         let manifest = AnchorManifest {
-            threshold: 2,
-            servers: servers.clone(),
+            server: server.clone(),
             creator_root_pub: cmig,
             issued_at_ms: 1_580_000_000_000,
             retain_until_quarter: retain_q,
         };
         let aid = manifest.anchor_id().unwrap();
-        let tickets: Vec<_> = keys
-            .iter()
-            .map(|sk| {
-                let mut t = GenesisTicket {
-                    anchor_id: aid,
-                    retain_until_quarter: retain_q,
-                    issued_at: 1_580_000_000,
-                    lock_pub: sk.verifying_key().to_bytes(),
-                    sig: [0u8; 64],
-                    bound_root_slot: None,
-                };
-                t.sig = sk.sign(&t.digest()).to_bytes();
-                t
-            })
-            .collect();
+        let mut ticket = GenesisTicket {
+            anchor_id: aid,
+            retain_until_quarter: retain_q,
+            issued_at: 1_580_000_000,
+            lock_pub: sk.verifying_key().to_bytes(),
+            sig: [0u8; 64],
+            bound_root_slot: None,
+        };
+        ticket.sig = sk.sign(&ticket.digest()).to_bytes();
         svc.register_l2_anchor_template_with_nonce(
             manifest.clone(),
-            tickets,
+            vec![ticket],
             Some(nonce),
             Some(pw),
         )
         .unwrap();
         svc.update_l2_anchor_manifest(manifest, Some(pw)).unwrap();
-        (aid, servers, retain_q)
+        (aid, vec![server], retain_q)
     };
 
     let (aid_gc, servers_gc, retain_q_gc) =

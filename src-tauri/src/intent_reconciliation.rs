@@ -6,10 +6,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use human_money_core::humoco_proto::{
-    causal::LockEntry,
-    crypto::DEFAULT_LOCK_POW_BASE_BITS,
-    types::{LockPubKey, LockReceiptKind},
-    ServerEntry,
+    causal::LockEntry, crypto::DEFAULT_LOCK_POW_BASE_BITS, types::LockReceiptKind, ServerEntry,
 };
 use human_money_core::models::l2_intent::L2SendIntent;
 use tauri::Manager;
@@ -151,16 +148,13 @@ pub(crate) fn verify_and_filter_intent_dispatch(
         }
     }
 
-    let committee = current_intent.manifest.committee().ok()?;
-    let admin_by_lock: HashMap<LockPubKey, [u8; 32]> = current_intent
-        .manifest
-        .servers
-        .iter()
-        .map(|s| (s.lock_pub, s.admin_pub))
-        .collect();
+    let srv = &current_intent.manifest.server;
+    if current_intent.manifest.validate().is_err() {
+        return None;
+    }
 
     // Filter across ALL slots in `current_intent.entries` (never only `.last()`), rejecting
-    // malformed, revoked, or unverified-conflict receipts so 1 rogue server cannot abort the tx.
+    // malformed, revoked, or unverified-conflict receipts.
     let mut filtered_receipts = Vec::new();
     let mut chosen_competing: Vec<LockEntry> = Vec::new();
     for r in receipts {
@@ -170,11 +164,11 @@ pub(crate) fn verify_and_filter_intent_dispatch(
         let Ok(matched_entry_hash) = matched_entry.entry_hash() else {
             continue;
         };
-        if !committee.contains(&r.lock_pub)
+        if r.lock_pub != srv.lock_pub
             || crate::l2_lifecycle::is_server_key_revoked(
                 offenders,
                 &r.lock_pub,
-                admin_by_lock.get(&r.lock_pub),
+                Some(&srv.admin_pub),
             )
             || r.bucket != human_money_core::humoco_proto::derive_bucket(anchor_id, &r.lock_pub)
             || r.recipient_nonce != *active_nonce
@@ -202,18 +196,15 @@ pub(crate) fn verify_and_filter_intent_dispatch(
 }
 
 pub(crate) fn filter_offender_servers_from_chunks<T>(
-    chunks: &mut Vec<Vec<(ServerEntry, T)>>,
+    chunks: &mut Vec<(ServerEntry, T)>,
     offenders: &humoco_wot::ServerOffenderList,
 ) {
-    for wave in chunks.iter_mut() {
-        wave.retain(|(s, _)| {
-            !crate::l2_lifecycle::is_server_key_revoked(offenders, &s.lock_pub, Some(&s.admin_pub))
-        });
-    }
-    chunks.retain(|wave| !wave.is_empty());
+    chunks.retain(|(s, _)| {
+        !crate::l2_lifecycle::is_server_key_revoked(offenders, &s.lock_pub, Some(&s.admin_pub))
+    });
 }
 
-pub(crate) async fn ensure_missing_cosigner_genesis_tickets_for_intent(
+pub(crate) async fn ensure_missing_genesis_ticket_for_intent(
     state: &AppState,
     session: &crate::session::SessionToken,
     client: &reqwest::Client,
@@ -270,121 +261,115 @@ pub(crate) async fn ensure_missing_cosigner_genesis_tickets_for_intent(
             return Ok(None);
         };
 
-        let mut auth_subset = Vec::new();
-        for srv in &intent.manifest.servers {
-            if crate::l2_lifecycle::is_server_key_revoked(
-                &offenders,
-                &srv.lock_pub,
-                Some(&srv.admin_pub),
-            ) {
-                continue;
-            }
-            if known_heads.contains_key(&srv.lock_pub)
-                || intent
-                    .collected_receipts
-                    .iter()
-                    .any(|r| r.lock_pub == srv.lock_pub && r.kind == LockReceiptKind::FirstWrite)
-            {
-                continue;
-            }
-            let has_ticket = existing_tickets.iter().any(|t| {
-                t.lock_pub == srv.lock_pub
-                    && human_money_core::services::l2_gateway::is_valid_genesis_ticket_for_manifest_and_slots(
-                        t,
-                        &intent.anchor_id,
-                        &intent.manifest,
-                        &[root_slot],
-                    )
-            });
-            if has_ticket {
-                continue;
-            }
-            let lock_hex = hex::encode(srv.lock_pub);
-            let matched_probe = probe_cache.get(&lock_hex).cloned().unwrap_or_else(|| {
-                crate::sync_client::FrontendLockServerProbeResult {
-                    write_url: srv.write_url.clone(),
-                    read_url: srv.read_url.clone(),
-                    drop_pub: hex::encode(srv.admin_pub),
-                    admin_pub: hex::encode(srv.admin_pub),
-                    lock_pub: lock_hex,
-                    delegation_valid: true,
-                    waf_probe_passed: true,
-                    selftest_passed: true,
-                    key_leak_safe: true,
-                    passed: true,
-                    latency_ms: 0,
-                    max_retention_quarter: intent.manifest.retain_until_quarter,
-                    pow_base_bits: 0,
-                    allow_pow_tickets: false,
-                    ticket_pow_bits: 16,
-                    inode_warning: false,
-                    used_inodes: 0,
-                    max_inodes: 0,
-                    max_entries_per_bucket: None,
-                    max_entries_per_bound_bucket: None,
-                    probed_at_secs: now_secs,
-                    delegation: None,
-                    error: None,
-                }
-            });
-            if let Ok(Some(auth)) =
-                crate::services::l2_anchor_service::sources_resolve_ticket_auth_for_server(
-                    service,
-                    &policy,
-                    &matched_probe,
-                    password,
-                )
-            {
-                auth_subset.push((
-                    srv.clone(),
-                    auth,
-                    matched_probe.allow_pow_tickets,
-                    matched_probe.ticket_pow_bits,
-                ));
-            }
+        let srv = &intent.manifest.server;
+        if crate::l2_lifecycle::is_server_key_revoked(
+            &offenders,
+            &srv.lock_pub,
+            Some(&srv.admin_pub),
+        ) {
+            return Ok(None);
         }
-        if auth_subset.is_empty() {
-            Ok(None)
-        } else {
+        if known_heads.contains_key(&srv.lock_pub)
+            || intent
+                .collected_receipts
+                .iter()
+                .any(|r| r.lock_pub == srv.lock_pub && r.kind == LockReceiptKind::FirstWrite)
+        {
+            return Ok(None);
+        }
+        let has_ticket = existing_tickets.iter().any(|t| {
+            t.lock_pub == srv.lock_pub
+                && human_money_core::services::l2_gateway::is_valid_genesis_ticket_for_manifest_and_slots(
+                    t,
+                    &intent.anchor_id,
+                    &intent.manifest,
+                    &[root_slot],
+                )
+        });
+        if has_ticket {
+            return Ok(None);
+        }
+        let lock_hex = hex::encode(srv.lock_pub);
+        let matched_probe = probe_cache.get(&lock_hex).cloned().unwrap_or_else(|| {
+            crate::sync_client::FrontendLockServerProbeResult {
+                write_url: srv.write_url.clone(),
+                read_url: srv.read_url.clone(),
+                drop_pub: hex::encode(srv.admin_pub),
+                admin_pub: hex::encode(srv.admin_pub),
+                lock_pub: lock_hex,
+                delegation_valid: true,
+                waf_probe_passed: true,
+                selftest_passed: true,
+                key_leak_safe: true,
+                passed: true,
+                latency_ms: 0,
+                max_retention_quarter: intent.manifest.retain_until_quarter,
+                pow_base_bits: 0,
+                allow_pow_tickets: false,
+                ticket_pow_bits: 16,
+                inode_warning: false,
+                used_inodes: 0,
+                max_inodes: 0,
+                max_entries_per_bucket: None,
+                max_entries_per_bound_bucket: None,
+                probed_at_secs: now_secs,
+                delegation: None,
+                error: None,
+            }
+        });
+        if let Ok(Some(auth)) =
+            crate::services::l2_anchor_service::sources_resolve_ticket_auth_for_server(
+                service,
+                &policy,
+                &matched_probe,
+                password,
+            )
+        {
             Ok(Some((
                 intent.anchor_id,
                 intent.manifest.retain_until_quarter,
                 root_slot,
-                auth_subset,
+                srv.clone(),
+                auth,
+                matched_probe.allow_pow_tickets,
+                matched_probe.ticket_pow_bits,
             )))
+        } else {
+            Ok(None)
         }
     });
 
-    let Ok(Some(Some((anchor_id, retain_q, root_slot, auth_subset)))) = plan_opt else {
+    let Ok(Some(Some((anchor_id, retain_q, root_slot, srv, auth, allow_pow, pow_bits)))) = plan_opt
+    else {
         return;
     };
-    let (tickets, _, failed, _) =
-        crate::services::l2_anchor_service::fetch_tickets_for_server_subset(
-            client,
-            anchor_id,
-            retain_q,
-            Some(root_slot),
-            auth_subset,
-        )
-        .await;
-    if !failed.is_empty() {
-        log::debug!(
-            "S3-9 cosigner GenesisTicket refresh partial failures for {}: {:?}",
-            local_id,
-            failed
-        );
-    }
-    if !tickets.is_empty() {
-        if let Err(err) = state.with_session(session, |service| {
-            service
-                .register_l2_genesis_tickets(anchor_id, tickets, password)
-                .map_err(FrontendError::from)
-        }) {
-            log::warn!(
-                "S3-9 failed to register fetched cosigner GenesisTickets for {}: {}",
-                local_id,
-                err.message
-            );
+    match crate::services::l2_anchor_service::fetch_ticket_for_server(
+        client,
+        &srv,
+        anchor_id,
+        retain_q,
+        Some(root_slot),
+        auth,
+        allow_pow,
+        pow_bits,
+    )
+    .await
+    {
+        Ok(ticket) => {
+            if let Err(err) = state.with_session(session, |service| {
+                service
+                    .register_l2_genesis_tickets(anchor_id, vec![ticket], password)
+                    .map_err(FrontendError::from)
+            }) {
+                log::warn!(
+                    "Failed to register fetched GenesisTicket for {}: {}",
+                    local_id,
+                    err.message
+                );
+            }
+        }
+        Err(err) => {
+            log::debug!("GenesisTicket refresh failed for {}: {}", local_id, err);
         }
     }
 }
@@ -414,10 +399,10 @@ pub(crate) async fn dispatch_intent_waves_with_upgrade(
     lifecycle: &mut InternalLifecycleState,
     intent: &L2SendIntent,
     initial_nonce: [u8; 32],
-    initial_chunks: &[Vec<(
+    initial_chunks: &[(
         ServerEntry,
         human_money_core::models::layer2_api::SyncLockBatchRequest,
-    )>],
+    )],
     creator_id: Option<&str>,
     guarantor_dids: &[String],
     mut pow_bits: u32,
@@ -478,7 +463,7 @@ pub(crate) async fn dispatch_intent_waves_with_upgrade(
                 .unwrap_or(false);
             if persist_ok {
                 effective_manifest = newer_manifest;
-                ensure_missing_cosigner_genesis_tickets_for_intent(
+                ensure_missing_genesis_ticket_for_intent(
                     state, session, client, local_id, password,
                 )
                 .await;
@@ -493,10 +478,11 @@ pub(crate) async fn dispatch_intent_waves_with_upgrade(
                         &intent.anchor_id,
                         password,
                     )?;
-                    match service.build_intent_committee_request_chunks(
+                    let known_head = known_heads.get(&effective_manifest.server.lock_pub);
+                    match service.build_intent_lock_request_chunks(
                         local_id,
                         &next_nonce,
-                        &known_heads,
+                        known_head,
                         true,
                         pow_bits,
                     ) {
@@ -839,12 +825,11 @@ async fn reconcile_due_intent(
 ) -> Result<(), FrontendError> {
     let local_id = &intent.local_instance_id;
     let client = sync_client::create_sync_http_client();
-    ensure_missing_cosigner_genesis_tickets_for_intent(state, session, &client, local_id, password)
-        .await;
+    ensure_missing_genesis_ticket_for_intent(state, session, &client, local_id, password).await;
     let initial_nonce = crate::checkout::random_non_zero_nonce();
     let pow_bits = crate::services::common::max_pow_base_bits_for_servers(
         lifecycle,
-        intent.manifest.servers.iter().map(|s| s.lock_pub),
+        std::iter::once(intent.manifest.server.lock_pub),
     );
 
     let Some((request_chunks, creator_id, guarantor_dids)) =
@@ -855,11 +840,12 @@ async fn reconcile_due_intent(
                 password,
             )?;
             let offenders = state.get_or_load_server_offender_list(service, password)?;
+            let known_head = known_heads.get(&intent.manifest.server.lock_pub);
             let mut reqs = service
-                .build_intent_committee_request_chunks(
+                .build_intent_lock_request_chunks(
                     local_id,
                     &initial_nonce,
-                    &known_heads,
+                    known_head,
                     true,
                     pow_bits,
                 )
@@ -956,8 +942,7 @@ pub(crate) fn collect_blocking_unresolved_intent_ids(
                 let blocks_change = intent
                     .created_change_local_id
                     .as_deref()
-                    .is_some_and(|cid| local_ids.contains(&cid))
-                    && !intent.has_target_slot_quorum();
+                    .is_some_and(|cid| local_ids.contains(&cid));
                 if blocks_direct || blocks_change {
                     ids.insert(intent.local_instance_id.clone());
                 }
@@ -1019,7 +1004,6 @@ async fn reconcile_due_intents_with_options(
         if password.is_none() && !service.is_session_active() {
             return Ok(0);
         }
-        state.drain_pending_checkout_catchups(&mut service, session.generation, password);
         if let Err(error) = service.cleanup_terminal_intents(TERMINAL_RETENTION_MS, now, password) {
             log::debug!("Failed to clean up terminal L2 send intents: {}", error);
         }
@@ -1119,49 +1103,21 @@ pub async fn reconcile_due_intents(
     reconcile_due_intents_with_options(state, in_flight, None, None, false).await
 }
 
-pub(crate) fn drain_pending_checkout_catchups_now(state: &AppState) -> usize {
-    let Ok(mut service) = state.lock_service() else {
-        return 0;
-    };
-    let Ok(session) = state.session_token_for_service(&service) else {
-        return 0;
-    };
-    state.drain_pending_checkout_catchups(&mut service, session.generation, None)
-}
-
-async fn run_reconciliation_tick_or_wake(
-    state: &AppState,
-    in_flight: &Arc<Mutex<HashSet<String>>>,
-    interval: &mut tokio::time::Interval,
-    wake: &tokio::sync::Notify,
-) -> usize {
-    tokio::select! {
-        _ = interval.tick() => {
-            match reconcile_due_intents(state, in_flight).await {
-                Ok(0) => {}
-                Ok(count) => log::info!("Reconciled {} unresolved L2 send intent(s)", count),
-                Err(error) => log::debug!("L2 intent reconciliation failed: {}", error.message),
-            }
-            0
-        }
-        _ = wake.notified() => {
-            drain_pending_checkout_catchups_now(state)
-        }
-    }
-}
-
 pub fn spawn_intent_reconciliation_worker(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         let in_flight = Arc::clone(&app.state::<AppState>().intent_reconciliation_in_flight);
         let mut interval =
             tokio::time::interval(std::time::Duration::from_secs(RECONCILIATION_INTERVAL_SECS));
         interval.tick().await;
-        let wake = Arc::clone(&app.state::<AppState>().intent_reconciliation_wake);
+        let _wake = Arc::clone(&app.state::<AppState>().intent_reconciliation_wake);
         loop {
+            interval.tick().await;
             let state = app.state::<AppState>();
-            let _ =
-                run_reconciliation_tick_or_wake(state.inner(), &in_flight, &mut interval, &wake)
-                    .await;
+            match reconcile_due_intents(state.inner(), &in_flight).await {
+                Ok(0) => {}
+                Ok(count) => log::info!("Reconciled {} unresolved L2 send intent(s)", count),
+                Err(error) => log::debug!("L2 intent reconciliation failed: {}", error.message),
+            }
         }
     });
 }
@@ -1226,13 +1182,12 @@ mod tests {
         let sk1 = SigningKey::from_bytes(&[81u8; 32]);
         let retain_q = encode_quarter(2035, 4).unwrap();
         let manifest = AnchorManifest {
-            threshold: 1,
-            servers: vec![crate::sync_client::signed_server_entry_for_test(
+            server: crate::sync_client::signed_server_entry_for_test(
                 "https://s1.example/sync.php",
                 "https://s1.example/d",
                 &sk1,
                 sk1.verifying_key().to_bytes(),
-            )],
+            ),
             creator_root_pub: creator_mig_pub,
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
@@ -1464,9 +1419,7 @@ mod tests {
         _svc_clone: AppService,
         _svc_bob: AppService,
         sk1: SigningKey,
-        sk2: SigningKey,
         l1: tokio::net::TcpListener,
-        l2: tokio::net::TcpListener,
         p1: u16,
         retain_q: u16,
         forged_comp: LockEntry,
@@ -1474,7 +1427,7 @@ mod tests {
         intent_id: String,
     }
 
-    async fn setup_two_server_conflict_fixture() -> ConflictFixture {
+    async fn setup_single_server_conflict_fixture() -> ConflictFixture {
         use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
         use human_money_core::wallet::types::{MultiTransferRequest, SourceTransfer};
 
@@ -1500,11 +1453,8 @@ mod tests {
         let standards = HashMap::from([(std_def.immutable.identity.uuid, std_toml.clone())]);
 
         let sk1 = SigningKey::from_bytes(&[91u8; 32]);
-        let sk2 = SigningKey::from_bytes(&[92u8; 32]);
         let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let p1 = l1.local_addr().unwrap().port();
-        let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let p2 = l2.local_addr().unwrap().port();
 
         let anchor_nonce = [93u8; 32];
         let creator_mig_pub = svc_alice
@@ -1516,42 +1466,30 @@ mod tests {
             .unwrap();
         let retain_q = encode_quarter(2035, 4).unwrap();
         let manifest = AnchorManifest {
-            threshold: 2,
-            servers: [(&sk1, p1), (&sk2, p2)]
-                .into_iter()
-                .map(|(sk, port)| {
-                    crate::sync_client::signed_server_entry_for_test(
-                        format!("http://127.0.0.1:{}/sync.php", port),
-                        format!("http://127.0.0.1:{}/d", port),
-                        sk,
-                        sk.verifying_key().to_bytes(),
-                    )
-                })
-                .collect(),
+            server: crate::sync_client::signed_server_entry_for_test(
+                format!("http://127.0.0.1:{}/sync.php", p1),
+                format!("http://127.0.0.1:{}/d", p1),
+                &sk1,
+                sk1.verifying_key().to_bytes(),
+            ),
             creator_root_pub: creator_mig_pub,
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
         let anchor_id = manifest.anchor_id().unwrap();
-        let tickets: Vec<GenesisTicket> = [&sk1, &sk2]
-            .into_iter()
-            .map(|sk| {
-                let mut t = GenesisTicket {
-                    anchor_id,
-                    retain_until_quarter: retain_q,
-                    issued_at: 1_760_000_000,
-                    lock_pub: sk.verifying_key().to_bytes(),
-                    sig: [0u8; 64],
-                    bound_root_slot: None,
-                };
-                t.sig = sk.sign(&t.digest()).to_bytes();
-                t
-            })
-            .collect();
+        let mut t1 = GenesisTicket {
+            anchor_id,
+            retain_until_quarter: retain_q,
+            issued_at: 1_760_000_000,
+            lock_pub: sk1.verifying_key().to_bytes(),
+            sig: [0u8; 64],
+            bound_root_slot: None,
+        };
+        t1.sig = sk1.sign(&t1.digest()).to_bytes();
         svc_alice
             .register_l2_anchor_template_with_nonce(
                 manifest,
-                tickets,
+                vec![t1],
                 Some(&anchor_nonce),
                 Some(pw),
             )
@@ -1671,9 +1609,7 @@ mod tests {
             _svc_clone: svc_clone,
             _svc_bob: svc_bob,
             sk1,
-            sk2,
             l1,
-            l2,
             p1,
             retain_q,
             forged_comp,
@@ -1777,11 +1713,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_s04_f5_skips_forged_competing_entry_and_reconciles_valid_conflict_at_default_pow()
-    {
-        let fx = setup_two_server_conflict_fixture().await;
+    async fn test_n1_forged_competing_entry_blocks_confirmation_without_quarantine() {
+        let fx = setup_single_server_conflict_fixture().await;
         let h1 = spawn_conflict_lock_server(fx.l1, fx.sk1.clone(), fx.forged_comp, fx.retain_q);
-        let h2 = spawn_conflict_lock_server(fx.l2, fx.sk2, fx.valid_comp, fx.retain_q);
+        let state = state_with(fx.svc_alice, Some(InternalLifecycleState::default()));
+        let in_flight = Arc::new(Mutex::new(HashSet::new()));
+
+        let handled = reconcile_due_intents(&state, &in_flight).await.unwrap();
+        assert_eq!(handled, 1);
+
+        let service = state.service.lock().unwrap();
+        let intent = service.pending_l2_send_intent(&fx.intent_id).unwrap();
+        assert!(
+            intent.terminal_resolution.is_none(),
+            "N=1 false-quarantine protection: ConflictSeen without valid cryptographic competing_entry must NOT quarantine; got {:?}",
+            intent.terminal_resolution
+        );
+        let not_quarantined = service
+            .with_wallet(|w| {
+                !w.voucher_store.vouchers.values().any(|v| {
+                    matches!(
+                        v.status,
+                        human_money_core::VoucherStatus::Quarantined { .. }
+                    )
+                })
+            })
+            .unwrap();
+        assert!(not_quarantined);
+        h1.abort();
+    }
+
+    #[tokio::test]
+    async fn test_s04_f5_reconciles_valid_conflict_at_default_pow() {
+        let fx = setup_single_server_conflict_fixture().await;
+        let h1 = spawn_conflict_lock_server(fx.l1, fx.sk1.clone(), fx.valid_comp, fx.retain_q);
 
         // High live pow_base_bits=18 in probe cache must NOT prevent verifying 8-bit historical conflict.
         let mut lc = InternalLifecycleState::default();
@@ -1827,12 +1792,11 @@ mod tests {
                 intent.terminal_resolution,
                 Some(IntentTerminalResolution::Conflicted { .. })
             ),
-            "S04-F5: intent must transition to Conflicted using valid entry at index 1 despite forged index 0 and high live PoW; got {:?}",
+            "S04-F5: intent must transition to Conflicted using valid entry even with high live PoW; got {:?}",
             intent.terminal_resolution
         );
 
         h1.abort();
-        h2.abort();
     }
 
     #[tokio::test]
@@ -1872,12 +1836,12 @@ mod tests {
             intent.manifest.retain_until_quarter = encode_quarter(2090, 1).unwrap();
             let sk = SigningKey::from_bytes(&[81u8; 32]);
             let lp = sk.verifying_key().to_bytes();
-            intent.manifest.servers = vec![crate::sync_client::signed_server_entry_for_test(
+            intent.manifest.server = crate::sync_client::signed_server_entry_for_test(
                 format!("http://127.0.0.1:{port}/sync.php"),
                 format!("http://127.0.0.1:{port}/d"),
                 &sk,
                 lp,
-            )];
+            );
             service
                 .flush_wallet_and_seal_for_test(Some(password))
                 .unwrap();
@@ -1923,251 +1887,6 @@ mod tests {
         }
 
         srv_410.abort();
-    }
-
-    #[tokio::test]
-    async fn checkout_catchup_wake_drains_immediately_and_merges_receipt_even_when_qc_cache_full() {
-        use human_money_core::humoco_proto::{
-            derive_bucket,
-            types::{LockReceipt, LockReceiptKind, QuorumCertificate},
-        };
-        use human_money_core::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER;
-
-        let path = temp_guard();
-        let password = "catchup-wake-pw";
-        let (state, local_id) = unlocked_fixture(&path.0, password);
-
-        let sk1 = SigningKey::from_bytes(&[81u8; 32]);
-        let lp1 = sk1.verifying_key().to_bytes();
-        let (anchor_id, manifest, init_t_id, active_intent_slot, session_generation) = {
-            let mut service = state.service.lock().unwrap();
-            let session_gen = state
-                .session_token_for_service(&service)
-                .unwrap()
-                .generation;
-            let wallet = service.get_wallet_mut().unwrap();
-            let intent = wallet
-                .profile
-                .l2_send_intents
-                .get(&local_id)
-                .unwrap()
-                .clone();
-            let active_intent_slot = intent.entries[0].slot;
-            let init_t_id = wallet
-                .voucher_store
-                .vouchers
-                .values()
-                .find(|v| v.voucher.layer2_anchor == Some(intent.anchor_id))
-                .and_then(|v| v.voucher.transactions.first())
-                .map(|t| t.t_id.clone())
-                .unwrap();
-
-            // Pre-fill QC storage to the exact 257 cap: 1 open intent frontier slot + 256 old archived slots.
-            let mut full_qcs = Vec::with_capacity(MAX_QUORUM_CERTIFICATES_PER_VOUCHER);
-            for i in 0u16..(MAX_QUORUM_CERTIFICATES_PER_VOUCHER as u16) {
-                let slot = if i == 0 {
-                    active_intent_slot
-                } else {
-                    let mut s = [0u8; 32];
-                    s[0..2].copy_from_slice(&i.to_le_bytes());
-                    s[2] = 0x55;
-                    s
-                };
-                let mut r = LockReceipt {
-                    kind: LockReceiptKind::FirstWrite,
-                    lock_pub: lp1,
-                    bucket: derive_bucket(&intent.anchor_id, &lp1),
-                    slot,
-                    child_lock: [0x10; 32],
-                    entry_hash: [0x20; 32],
-                    retain_until_quarter: intent.manifest.retain_until_quarter,
-                    write_seq: u64::from(i) + 1,
-                    bucket_head: [0x30; 32],
-                    recipient_nonce: [0x40; 32],
-                    sig: [0; 64],
-                };
-                r.sig = sk1.sign(&r.digest()).to_bytes();
-                full_qcs.push(QuorumCertificate {
-                    slot,
-                    child_lock: [0x10; 32],
-                    receipts: vec![r],
-                });
-            }
-            wallet
-                .profile
-                .l2_quorum_certificates
-                .insert(init_t_id.clone(), full_qcs);
-            service
-                .flush_wallet_and_seal_for_test(Some(password))
-                .unwrap();
-            (
-                intent.anchor_id,
-                intent.manifest,
-                init_t_id,
-                active_intent_slot,
-                session_gen,
-            )
-        };
-
-        let new_slot = [0xCD; 32];
-        let new_child = [0xAB; 32];
-        let mut late_receipt = LockReceipt {
-            kind: LockReceiptKind::FirstWrite,
-            lock_pub: lp1,
-            bucket: derive_bucket(&anchor_id, &lp1),
-            slot: new_slot,
-            child_lock: new_child,
-            entry_hash: [0x42; 32],
-            retain_until_quarter: manifest.retain_until_quarter,
-            write_seq: 999,
-            bucket_head: [0x33; 32],
-            recipient_nonce: [0x11; 32],
-            sig: [0; 64],
-        };
-        late_receipt.sig = sk1.sign(&late_receipt.digest()).to_bytes();
-
-        state.pending_checkout_catchups.lock().unwrap().push(
-            crate::state::PendingCheckoutCatchup {
-                session_generation,
-                anchor_id,
-                manifest,
-                init_t_id: Some(init_t_id.clone()),
-                probe_cache: std::collections::BTreeMap::new(),
-                dispatch: crate::gateway_resolver::CommitteeDispatchResult {
-                    receipts: vec![late_receipt],
-                    ..Default::default()
-                },
-            },
-        );
-        state.intent_reconciliation_wake.notify_one();
-
-        let in_flight = Arc::new(Mutex::new(HashSet::new()));
-        let mut long_interval = tokio::time::interval(std::time::Duration::from_secs(60));
-        long_interval.tick().await;
-        let processed = tokio::time::timeout(
-            std::time::Duration::from_millis(500),
-            run_reconciliation_tick_or_wake(
-                &state,
-                &in_flight,
-                &mut long_interval,
-                &state.intent_reconciliation_wake,
-            ),
-        )
-        .await
-        .expect("catchup wake must run immediately instead of waiting for 60s interval");
-        assert_eq!(processed, 1);
-        assert!(state.pending_checkout_catchups.lock().unwrap().is_empty());
-
-        let stored = state
-            .lock_service()
-            .unwrap()
-            .with_wallet(|w| w.profile.l2_quorum_certificates.get(&init_t_id).cloned())
-            .unwrap()
-            .unwrap_or_default();
-        assert_eq!(stored.len(), MAX_QUORUM_CERTIFICATES_PER_VOUCHER);
-        assert!(
-            stored.iter().any(|qc| qc.slot == active_intent_slot),
-            "open intent frontier QC must survive catchup pruning"
-        );
-        assert!(
-            stored
-                .iter()
-                .any(|qc| qc.slot == new_slot && qc.child_lock == new_child),
-            "late catchup receipt must merge via core pruning even when QC cache was full"
-        );
-        let (_, pending_wake) = state.take_sync_coordinator_snapshot();
-        assert!(
-            pending_wake.seal,
-            "catchup wallet persistence must wake sync coordinator seal/backup check"
-        );
-    }
-
-    #[test]
-    fn drain_pending_checkout_catchups_preserves_queue_when_session_cache_inactive() {
-        let dir = temp_guard();
-        let pw = "StrongPassword123!";
-        let (state, init_t_id) = unlocked_fixture(&dir.0, pw);
-        let session_gen = state
-            .session_generation
-            .load(std::sync::atomic::Ordering::SeqCst);
-
-        let anchor_sk = SigningKey::from_bytes(&[0x5A; 32]);
-        let lp = anchor_sk.verifying_key().to_bytes();
-        let retain_q = encode_quarter(2035, 4).unwrap();
-        let manifest = AnchorManifest {
-            threshold: 1,
-            servers: vec![crate::sync_client::signed_server_entry_for_test(
-                "https://catchup-preserve.example/sync.php",
-                "https://catchup-preserve.example/d",
-                &anchor_sk,
-                lp,
-            )],
-            creator_root_pub: [0x11; 32],
-            issued_at_ms: 1_760_000_000_000,
-            retain_until_quarter: retain_q,
-        };
-        let anchor_id = manifest.anchor_id().unwrap();
-        {
-            let mut s = state.service.lock().unwrap();
-            s.update_l2_anchor_manifest(manifest.clone(), Some(pw))
-                .unwrap();
-            s.lock_session();
-            assert!(!s.is_session_active());
-        }
-
-        let mut receipt = human_money_core::humoco_proto::types::LockReceipt {
-            kind: LockReceiptKind::FirstWrite,
-            lock_pub: lp,
-            bucket: human_money_core::humoco_proto::derive_bucket(&anchor_id, &lp),
-            slot: [0xAB; 32],
-            child_lock: [0xCD; 32],
-            entry_hash: [0xEF; 32],
-            retain_until_quarter: retain_q,
-            write_seq: 42,
-            bucket_head: [0x22; 32],
-            recipient_nonce: [0x33; 32],
-            sig: [0; 64],
-        };
-        receipt.sig = anchor_sk.sign(&receipt.digest()).to_bytes();
-
-        state.pending_checkout_catchups.lock().unwrap().push(
-            crate::state::PendingCheckoutCatchup {
-                session_generation: session_gen,
-                anchor_id,
-                manifest,
-                init_t_id: Some(init_t_id),
-                probe_cache: std::collections::BTreeMap::new(),
-                dispatch: crate::gateway_resolver::CommitteeDispatchResult {
-                    receipts: vec![receipt],
-                    ..Default::default()
-                },
-            },
-        );
-
-        // 1. Inactive session + password = None MUST leave queued items untouched (0 processed, len == 1).
-        let processed_no_pw = {
-            let mut s = state.lock_service().unwrap();
-            state.drain_pending_checkout_catchups(&mut s, session_gen, None)
-        };
-        assert_eq!(processed_no_pw, 0);
-        assert_eq!(
-            state.pending_checkout_catchups.lock().unwrap().len(),
-            1,
-            "pending_checkout_catchups must NOT be silently dropped when session cache is inactive"
-        );
-
-        // 2. Subsequent drain with Some(pw) processes the preserved item and persists known_head_receipts.
-        let processed_with_pw = {
-            let mut s = state.lock_service().unwrap();
-            state.drain_pending_checkout_catchups(&mut s, session_gen, Some(pw))
-        };
-        assert_eq!(processed_with_pw, 1);
-        assert!(state.pending_checkout_catchups.lock().unwrap().is_empty());
-        let heads = {
-            let mut s = state.lock_service().unwrap();
-            crate::state::load_known_head_receipts_for_anchor(&mut s, &anchor_id, Some(pw)).unwrap()
-        };
-        assert_eq!(heads.get(&lp).map(|r| r.write_seq), Some(42));
     }
 
     #[test]
@@ -2222,13 +1941,12 @@ mod tests {
             .unwrap()
             .unwrap();
         let manifest = AnchorManifest {
-            threshold: 1,
-            servers: vec![crate::sync_client::signed_server_entry_for_test(
+            server: crate::sync_client::signed_server_entry_for_test(
                 format!("http://127.0.0.1:{port}/sync.php"),
                 format!("http://127.0.0.1:{port}/d"),
                 &sk1,
                 sk1_pub,
-            )],
+            ),
             creator_root_pub: creator_mig_pub,
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
@@ -2492,38 +2210,29 @@ mod tests {
         })
     }
 
-    struct FiveSrvIntentFixture {
+    struct SingleSrvIntentFixture {
         _dir: TempDirGuard,
         state: AppState,
         intent1: L2SendIntent,
-        change2: String,
+        change1: String,
         comp_entry: LockEntry,
         sk1: SigningKey,
-        sk2: SigningKey,
-        sk3: SigningKey,
-        sk4: SigningKey,
-        sk5: SigningKey,
+        sk_revoked: SigningKey,
         retain_q: u16,
         l1: tokio::net::TcpListener,
-        l2: tokio::net::TcpListener,
-        l3: tokio::net::TcpListener,
-        l4: tokio::net::TcpListener,
-        l5: tokio::net::TcpListener,
     }
 
-    async fn setup_re_spent_split_change_5srv_fixture(pw: &str) -> FiveSrvIntentFixture {
+    async fn setup_re_spent_split_change_1srv_fixture(
+        pw: &str,
+        revoke_server: bool,
+    ) -> SingleSrvIntentFixture {
         let dir = temp_guard();
         let (mut svc, _) =
             test_utils::setup_service_with_profile(&dir.0, &ACTORS.test_user, "Intent18a12", pw);
         svc.unlock_session(pw, 600).unwrap();
 
-        let (sk1, sk2, sk3, sk4, sk5) = (
-            SigningKey::from_bytes(&[0x6B; 32]),
-            SigningKey::from_bytes(&[0x6C; 32]),
-            SigningKey::from_bytes(&[0x6D; 32]),
-            SigningKey::from_bytes(&[0x6E; 32]),
-            SigningKey::from_bytes(&[0x6F; 32]),
-        );
+        let sk1 = SigningKey::from_bytes(&[0x6B; 32]);
+        let sk_revoked = SigningKey::from_bytes(&[0x6C; 32]);
         let retain_q = encode_quarter(2035, 4).unwrap();
         let creator_mig_pub = svc
             .with_wallet_and_identity(|_, id| {
@@ -2534,60 +2243,33 @@ mod tests {
             .unwrap();
 
         let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let l3 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let l4 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let l5 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let urls: Vec<String> = [&l1, &l2, &l3, &l4, &l5]
-            .into_iter()
-            .map(|l| {
-                format!(
-                    "http://127.0.0.1:{}/sync.php",
-                    l.local_addr().unwrap().port()
-                )
-            })
-            .collect();
+        let u1 = format!(
+            "http://127.0.0.1:{}/sync.php",
+            l1.local_addr().unwrap().port()
+        );
 
         let manifest = AnchorManifest {
-            threshold: 3,
-            servers: [
-                (&sk1, &urls[0]),
-                (&sk2, &urls[1]),
-                (&sk3, &urls[2]),
-                (&sk4, &urls[3]),
-                (&sk5, &urls[4]),
-            ]
-            .into_iter()
-            .map(|(sk, u)| {
-                crate::sync_client::signed_server_entry_for_test(
-                    u.clone(),
-                    u.clone(),
-                    sk,
-                    sk.verifying_key().to_bytes(),
-                )
-            })
-            .collect(),
+            server: crate::sync_client::signed_server_entry_for_test(
+                u1.clone(),
+                u1,
+                &sk1,
+                sk1.verifying_key().to_bytes(),
+            ),
             creator_root_pub: creator_mig_pub,
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
         let aid = manifest.anchor_id().unwrap();
-        let tickets: Vec<GenesisTicket> = [&sk1, &sk2, &sk3, &sk4, &sk5]
-            .into_iter()
-            .map(|sk| {
-                let mut t = GenesisTicket {
-                    anchor_id: aid,
-                    retain_until_quarter: retain_q,
-                    issued_at: 1_760_000_000,
-                    lock_pub: sk.verifying_key().to_bytes(),
-                    sig: [0; 64],
-                    bound_root_slot: None,
-                };
-                t.sig = sk.sign(&t.digest()).to_bytes();
-                t
-            })
-            .collect();
-        svc.register_l2_anchor_template_with_nonce(manifest, tickets, Some(&[57u8; 32]), Some(pw))
+        let mut t1 = GenesisTicket {
+            anchor_id: aid,
+            retain_until_quarter: retain_q,
+            issued_at: 1_760_000_000,
+            lock_pub: sk1.verifying_key().to_bytes(),
+            sig: [0; 64],
+            bound_root_slot: None,
+        };
+        t1.sig = sk1.sign(&t1.digest()).to_bytes();
+        svc.register_l2_anchor_template_with_nonce(manifest, vec![t1], Some(&[57u8; 32]), Some(pw))
             .unwrap();
 
         let uid = svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
@@ -2654,53 +2336,32 @@ mod tests {
         .unwrap();
         let intent1 = svc.pending_l2_send_intent(&v_lid).unwrap();
         let change1 = intent1.created_change_local_id.clone().unwrap();
-        let nonce_q = [0x99; 32];
-        let last1 = intent1.entries.last().unwrap();
-        let q_recs: Vec<_> = [&sk1, &sk4, &sk5]
-            .into_iter()
-            .map(|sk| {
-                let lp = sk.verifying_key().to_bytes();
-                let mut r = human_money_core::humoco_proto::types::LockReceipt {
-                    kind: LockReceiptKind::FirstWrite,
-                    lock_pub: lp,
-                    bucket: human_money_core::humoco_proto::derive_bucket(&aid, &lp),
-                    slot: last1.slot,
-                    child_lock: last1.child_lock,
-                    entry_hash: last1.entry_hash().unwrap(),
-                    retain_until_quarter: retain_q,
-                    write_seq: 1,
-                    bucket_head: [0x11; 32],
-                    recipient_nonce: nonce_q,
-                    sig: [0; 64],
-                };
-                r.sig = sk.sign(&r.digest()).to_bytes();
-                r
-            })
-            .collect();
-        svc.record_intent_server_receipts(&v_lid, &nonce_q, &q_recs, &[], 100, Some(pw))
-            .unwrap();
 
-        let charlie_did = did_of(0xCD);
-        svc.create_transfer_bundle_with_l2_intents(
-            human_money_core::wallet::types::MultiTransferRequest::new(
-                charlie_did.clone(),
-                vec![human_money_core::wallet::types::SourceTransfer {
-                    local_instance_id: change1.clone(),
-                    amount_to_send: "20".into(),
-                }],
+        // Core enforces that `change1` cannot be spent while parent `intent1` is unresolved.
+        let blocked_err = svc
+            .create_transfer_bundle_with_l2_intents(
+                human_money_core::wallet::types::MultiTransferRequest::new(
+                    did_of(0xCD),
+                    vec![human_money_core::wallet::types::SourceTransfer {
+                        local_instance_id: change1.clone(),
+                        amount_to_send: "20".into(),
+                    }],
+                ),
+                &standards,
+                None,
+                Some(pw),
+                0,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                blocked_err,
+                human_money_core::Error::Validation(
+                    human_money_core::error::ValidationError::SecurityViolation(ref msg)
+                ) if msg == "Split change voucher is blocked by unresolved or conflicted parent intent"
             ),
-            &standards,
-            None,
-            Some(pw),
-            0,
-        )
-        .unwrap();
-        let change2 = svc
-            .pending_l2_send_intent(&change1)
-            .unwrap()
-            .created_change_local_id
-            .clone()
-            .unwrap();
+            "expected split-change block while parent intent1 unresolved, got: {blocked_err:?}"
+        );
 
         let (comp_v, _) = v_init
             .create_transaction(
@@ -2708,7 +2369,7 @@ mod tests {
                 &ACTORS.test_user.identity.user_id,
                 &ACTORS.test_user.identity.signing_key,
                 &holder_k,
-                &charlie_did,
+                &did_of(0xCD),
                 "100",
                 Some(false),
             )
@@ -2728,52 +2389,77 @@ mod tests {
         .next()
         .unwrap();
 
+        let revoked_pk = if revoke_server {
+            sk1.verifying_key().to_bytes()
+        } else {
+            sk_revoked.verifying_key().to_bytes()
+        };
         let offenders = humoco_wot::ServerOffenderList {
-            revoked_lock_pubs: std::collections::BTreeSet::from([sk2.verifying_key().to_bytes()]),
+            revoked_lock_pubs: std::collections::BTreeSet::from([revoked_pk]),
             ..Default::default()
         };
         crate::l2_lifecycle::save_server_offender_list(&mut svc, &offenders, Some(pw)).unwrap();
 
-        FiveSrvIntentFixture {
+        SingleSrvIntentFixture {
             _dir: dir,
             state: state_with(svc, Some(InternalLifecycleState::default())),
             intent1,
-            change2,
+            change1,
             comp_entry,
             sk1,
-            sk2,
-            sk3,
-            sk4,
-            sk5,
+            sk_revoked,
             retain_q,
             l1,
-            l2,
-            l3,
-            l4,
-            l5,
         }
     }
 
     #[tokio::test]
-    async fn reconcile_due_intent_resolves_re_spent_split_change_conflict_and_skips_revoked_server()
-    {
+    async fn reconcile_due_intent_resolves_re_spent_split_change_conflict() {
+        let pw = "StrongPassword123!";
+        let f = setup_re_spent_split_change_1srv_fixture(pw, false).await;
+        let t1 =
+            spawn_intent_conflict_or_ok_server(f.l1, f.sk1, f.retain_q, None, Some(f.comp_entry));
+
+        let session = f.state.begin_session_op().unwrap();
+        let mut lc = InternalLifecycleState::default();
+        reconcile_due_intent(
+            &f.state,
+            &session,
+            &mut lc,
+            &f.intent1,
+            now_ms().unwrap(),
+            Some(pw),
+        )
+        .await
+        .unwrap();
+
+        f.state
+            .lock_service()
+            .unwrap()
+            .with_wallet(|w| {
+                assert!(matches!(
+                    w.voucher_store.vouchers[&f.change1].status,
+                    human_money_core::wallet::instance::VoucherStatus::Quarantined { .. }
+                ));
+            })
+            .unwrap();
+        t1.abort();
+    }
+
+    #[tokio::test]
+    async fn reconcile_due_intent_skips_revoked_server() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let pw = "StrongPassword123!";
-        let f = setup_re_spent_split_change_5srv_fixture(pw).await;
-        let s2_hits = Arc::new(AtomicUsize::new(0));
-        let t1 = spawn_intent_conflict_or_ok_server(f.l1, f.sk1, f.retain_q, None, None);
-        let t2 = spawn_intent_conflict_or_ok_server(
-            f.l2,
-            f.sk2,
+        let f = setup_re_spent_split_change_1srv_fixture(pw, true).await;
+        let s1_hits = Arc::new(AtomicUsize::new(0));
+        let t1 = spawn_intent_conflict_or_ok_server(
+            f.l1,
+            f.sk1,
             f.retain_q,
-            Some(Arc::clone(&s2_hits)),
+            Some(Arc::clone(&s1_hits)),
             None,
         );
-        let t3 =
-            spawn_intent_conflict_or_ok_server(f.l3, f.sk3, f.retain_q, None, Some(f.comp_entry));
-        let t4 = spawn_intent_conflict_or_ok_server(f.l4, f.sk4, f.retain_q, None, None);
-        let t5 = spawn_intent_conflict_or_ok_server(f.l5, f.sk5, f.retain_q, None, None);
 
         let session = f.state.begin_session_op().unwrap();
         let mut lc = InternalLifecycleState::default();
@@ -2789,32 +2475,18 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            s2_hits.load(Ordering::SeqCst),
+            s1_hits.load(Ordering::SeqCst),
             0,
-            "#12 B: revoked server S2 in ServerOffenderList MUST receive 0 HTTP requests"
+            "#12 B: revoked server in ServerOffenderList MUST receive 0 HTTP requests"
         );
-        f.state
-            .lock_service()
-            .unwrap()
-            .with_wallet(|w| {
-                assert!(matches!(
-                    w.voucher_store.vouchers[&f.change2].status,
-                    human_money_core::wallet::instance::VoucherStatus::Quarantined { .. }
-                ));
-            })
-            .unwrap();
         t1.abort();
-        t2.abort();
-        t3.abort();
-        t4.abort();
-        t5.abort();
     }
 
     #[tokio::test]
     async fn filter_intent_dispatch_receipts_rejects_zero_write_seq_first_write_and_accepts_zero_seq_conflict(
     ) {
         let pw = "StrongPassword123!";
-        let f = setup_re_spent_split_change_5srv_fixture(pw).await;
+        let f = setup_re_spent_split_change_1srv_fixture(pw, false).await;
         let nonce = [0x44u8; 32];
         let target_entry = f.intent1.entries.last().unwrap();
         let make_receipt = |kind: LockReceiptKind,
@@ -2851,7 +2523,7 @@ mod tests {
         );
         let valid_fw = make_receipt(
             LockReceiptKind::FirstWrite,
-            &f.sk4,
+            &f.sk1,
             target_entry.slot,
             target_entry.child_lock,
             target_entry.entry_hash().unwrap(),
@@ -2859,7 +2531,7 @@ mod tests {
         );
         let revoked_fw = make_receipt(
             LockReceiptKind::FirstWrite,
-            &f.sk2,
+            &f.sk_revoked,
             target_entry.slot,
             target_entry.child_lock,
             target_entry.entry_hash().unwrap(),
@@ -2867,7 +2539,7 @@ mod tests {
         );
         let zero_conflict = make_receipt(
             LockReceiptKind::ConflictSeen,
-            &f.sk3,
+            &f.sk1,
             f.comp_entry.slot,
             f.comp_entry.child_lock,
             f.comp_entry.entry_hash().unwrap(),
@@ -3017,10 +2689,7 @@ mod tests {
             pw,
         );
         svc.unlock_session(pw, 600).unwrap();
-        let (sk1, sk2) = (
-            SigningKey::from_bytes(&[71u8; 32]),
-            SigningKey::from_bytes(&[72u8; 32]),
-        );
+        let sk1 = SigningKey::from_bytes(&[71u8; 32]);
         let creator_mig = svc
             .with_wallet_and_identity(|_, id| {
                 l2_gateway::derive_anchor_root_signing_key(id, &[75u8; 32])
@@ -3029,47 +2698,30 @@ mod tests {
             .unwrap();
         let retain_q = encode_quarter(2035, 4).unwrap();
         let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let u1 = format!(
             "http://127.0.0.1:{}/sync.php",
             l1.local_addr().unwrap().port()
         );
-        let u2 = format!(
-            "http://127.0.0.1:{}/sync.php",
-            l2.local_addr().unwrap().port()
-        );
+        let _ = l1;
         let manifest = human_money_core::humoco_proto::AnchorManifest {
-            threshold: 2,
-            servers: vec![
-                crate::sync_client::signed_server_entry_for_test(
-                    u1.clone(),
-                    u1,
-                    &sk1,
-                    sk1.verifying_key().to_bytes(),
-                ),
-                crate::sync_client::signed_server_entry_for_test(
-                    u2.clone(),
-                    u2.clone(),
-                    &sk2,
-                    sk2.verifying_key().to_bytes(),
-                ),
-            ],
+            server: crate::sync_client::signed_server_entry_for_test(
+                u1.clone(),
+                u1.clone(),
+                &sk1,
+                sk1.verifying_key().to_bytes(),
+            ),
             creator_root_pub: creator_mig.verifying_key().to_bytes(),
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
         let aid = manifest.anchor_id().unwrap();
-        let mut t1 = GenesisTicket {
-            anchor_id: aid,
-            retain_until_quarter: retain_q,
-            issued_at: 1_760_000_000,
-            lock_pub: sk1.verifying_key().to_bytes(),
-            bound_root_slot: None,
-            sig: [0; 64],
-        };
-        t1.sig = sk1.sign(&t1.digest()).to_bytes();
-        svc.register_l2_anchor_template_with_nonce(manifest, vec![t1], Some(&[75u8; 32]), Some(pw))
-            .unwrap();
+        svc.register_l2_anchor_template_with_nonce(
+            manifest,
+            Vec::new(),
+            Some(&[75u8; 32]),
+            Some(pw),
+        )
+        .unwrap();
         let uid = svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
         let stds = HashMap::from([(
             test_utils::REGULAR_TEST_STANDARD
@@ -3143,27 +2795,25 @@ mod tests {
         )
         .unwrap();
         let intent = svc.pending_l2_send_intent(&lid).unwrap();
-        let s2_saw_ticket = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (t1, t2) = (
-            spawn_ticket_and_lock_mock_server(l1, aid, retain_q, sk1, None),
-            spawn_ticket_and_lock_mock_server(
-                l2,
-                aid,
-                retain_q,
-                sk2.clone(),
-                Some(Arc::clone(&s2_saw_ticket)),
-            ),
+        let s1_saw_ticket = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let t1 = spawn_ticket_and_lock_mock_server(
+            l1,
+            aid,
+            retain_q,
+            sk1.clone(),
+            Some(Arc::clone(&s1_saw_ticket)),
         );
+        let _ = l1;
         let mut lc = InternalLifecycleState::default();
-        let s2_hex = hex::encode(sk2.verifying_key().to_bytes());
+        let s1_hex = hex::encode(sk1.verifying_key().to_bytes());
         lc.l2_probe_cache.insert(
-            s2_hex.clone(),
+            s1_hex.clone(),
             crate::sync_client::FrontendLockServerProbeResult {
-                write_url: u2.clone(),
-                read_url: u2,
-                drop_pub: s2_hex.clone(),
-                admin_pub: s2_hex.clone(),
-                lock_pub: s2_hex,
+                write_url: u1.clone(),
+                read_url: u1,
+                drop_pub: s1_hex.clone(),
+                admin_pub: s1_hex.clone(),
+                lock_pub: s1_hex,
                 delegation_valid: true,
                 waf_probe_passed: true,
                 selftest_passed: true,
@@ -3203,12 +2853,11 @@ mod tests {
         .await
         .unwrap();
         t1.abort();
-        t2.abort();
         assert!(
-            s2_saw_ticket.load(std::sync::atomic::Ordering::SeqCst),
-            "S3-9: missing cosigner ticket must be attached to POST ?lock"
+            s1_saw_ticket.load(std::sync::atomic::Ordering::SeqCst),
+            "S3-9: missing server ticket must be attached to POST ?lock"
         );
-        let s2_stored = state
+        let s1_stored = state
             .lock_service()
             .unwrap()
             .with_wallet(|w| {
@@ -3217,15 +2866,15 @@ mod tests {
                     .get(&hex::encode(aid))
                     .is_some_and(|ts| {
                         ts.iter().any(|t| {
-                            t.lock_pub == sk2.verifying_key().to_bytes()
+                            t.lock_pub == sk1.verifying_key().to_bytes()
                                 && t.bound_root_slot == Some(root_slot)
                         })
                     })
             })
             .unwrap();
         assert!(
-            s2_stored,
-            "S3-9: fetched cosigner GenesisTicket must be persisted in wallet"
+            s1_stored,
+            "S3-9: fetched server GenesisTicket must be persisted in wallet"
         );
     }
 
@@ -3344,7 +2993,7 @@ mod tests {
     async fn wave6_verify_and_filter_intent_dispatch_forwards_mismatched_first_write_and_active_conflict_seen(
     ) {
         let pw = "StrongPassword123!";
-        let f = setup_re_spent_split_change_5srv_fixture(pw).await;
+        let f = setup_re_spent_split_change_1srv_fixture(pw, false).await;
         let nonce = [0x45u8; 32];
         let target_entry = f.intent1.entries.last().unwrap();
         let make_receipt = |kind: LockReceiptKind,
@@ -3379,10 +3028,10 @@ mod tests {
             target_entry.entry_hash().unwrap(),
             1,
         );
-        // Active signed FirstWrite from honest committee server S4 for a competing entry_hash without LockEntry
+        // Active signed FirstWrite from the manifest server for a competing entry_hash without LockEntry
         let mismatched_fw = make_receipt(
             LockReceiptKind::FirstWrite,
-            &f.sk4,
+            &f.sk1,
             target_entry.slot,
             [0xAB; 32],
             [0xCD; 32],
@@ -3391,7 +3040,7 @@ mod tests {
         // Active signed ConflictSeen without competing LockEntry must also be forwarded (#1)
         let active_conflict = make_receipt(
             LockReceiptKind::ConflictSeen,
-            &f.sk3,
+            &f.sk1,
             target_entry.slot,
             [0xAB; 32],
             [0xCD; 32],
@@ -3400,14 +3049,14 @@ mod tests {
         // Wrong-retention ConflictSeen must still be rejected
         let mut bad_retention_conflict = make_receipt(
             LockReceiptKind::ConflictSeen,
-            &f.sk2,
+            &f.sk1,
             target_entry.slot,
             [0xAB; 32],
             [0xCD; 32],
             0,
         );
         bad_retention_conflict.retain_until_quarter = f.retain_q.saturating_sub(1);
-        bad_retention_conflict.sig = f.sk2.sign(&bad_retention_conflict.digest()).to_bytes();
+        bad_retention_conflict.sig = f.sk1.sign(&bad_retention_conflict.digest()).to_bytes();
         let voucher_opt = f
             .state
             .lock_service()

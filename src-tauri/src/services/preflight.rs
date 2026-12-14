@@ -83,24 +83,13 @@ pub fn run_value_outflow_preflight(
         manifest
             .verify_anchor_id(&anchor_id)
             .map_err(|e| FrontendError::from(format!("Invalid anchor manifest: {e}")))?;
-        let committee = manifest
-            .committee()
-            .map_err(|e| FrontendError::from(format!("Invalid anchor committee: {e}")))?;
 
         let offenders = state.get_or_load_server_offender_list(service, password)?;
-        let healthy_servers = manifest
-            .servers
-            .iter()
-            .filter(|s| !is_server_key_revoked(&offenders, &s.lock_pub, Some(&s.admin_pub)))
-            .count();
-        let threshold = usize::from(committee.threshold);
-        if healthy_servers < threshold {
+        let srv = &manifest.server;
+        if is_server_key_revoked(&offenders, &srv.lock_pub, Some(&srv.admin_pub)) {
             return Err(FrontendError::with_code(
                 "error.l2.anchorQuorumUnhealthy",
-                format!(
-                    "Anchor quorum has only {healthy_servers}/{} non-banned servers (threshold {threshold})",
-                    manifest.servers.len()
-                ),
+                "Pinned protection server is revoked/banned",
             ));
         }
     }
@@ -108,21 +97,21 @@ pub fn run_value_outflow_preflight(
     Ok(())
 }
 
-/// Builds a full hop-0 catch-up `entries` list and verified heal QCs from `intent.entries`
-/// (and optional wallet profile `l2_quorum_certificates`) when `intent.entries` already starts at
+/// Builds a full hop-0 catch-up `entries` list and verified heal receipts from `intent.entries`
+/// (and optional wallet profile `l2_lock_receipts`) when `intent.entries` already starts at
 /// hop 0 and a lagging server returned HTTP `422` (`missing_parent`).
 pub(crate) fn build_hop0_catchup_for_intent(
     intent: &L2SendIntent,
     pow_base_bits: u32,
-    profile_qcs: Option<
+    profile_receipts: Option<
         &std::collections::BTreeMap<
             String,
-            Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+            Vec<human_money_core::humoco_proto::types::LockReceipt>,
         >,
     >,
 ) -> Option<(
     Vec<String>,
-    Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+    Vec<human_money_core::humoco_proto::types::LockReceipt>,
 )> {
     if intent.entries.first().map(|e| e.depth) != Some(0) {
         return None;
@@ -157,15 +146,15 @@ pub(crate) fn build_hop0_catchup_for_intent(
         let wire = entry.to_wire_bytes().ok()?;
         entries_hex.push(hex::encode(wire));
     }
-    let empty_qcs = std::collections::BTreeMap::new();
-    let qcs = human_money_core::services::l2_gateway::collect_verified_intent_heal_qcs(
+    let empty_receipts = std::collections::BTreeMap::new();
+    let receipts = human_money_core::services::l2_gateway::collect_verified_intent_heal_receipts(
         intent,
-        profile_qcs.unwrap_or(&empty_qcs),
+        profile_receipts.unwrap_or(&empty_receipts),
     );
-    Some((entries_hex, qcs))
+    Some((entries_hex, receipts))
 }
 
-/// Lazily loads profile `l2_quorum_certificates` from the unlocked wallet session (if still
+/// Lazily loads profile `l2_lock_receipts` from the unlocked wallet session (if still
 /// active) and builds a hop-0 catch-up payload for `intent`.
 pub(crate) fn build_hop0_catchup_from_session(
     state: &AppState,
@@ -174,7 +163,7 @@ pub(crate) fn build_hop0_catchup_from_session(
     pow_base_bits: u32,
 ) -> Option<(
     Vec<String>,
-    Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+    Vec<human_money_core::humoco_proto::types::LockReceipt>,
 )> {
     if intent.entries.first().map(|e| e.depth) != Some(0) {
         return None;
@@ -186,7 +175,7 @@ pub(crate) fn build_hop0_catchup_from_session(
                     build_hop0_catchup_for_intent(
                         intent,
                         pow_base_bits,
-                        Some(&w.profile.l2_quorum_certificates),
+                        Some(&w.profile.l2_lock_receipts),
                     )
                 })
                 .map_err(FrontendError::from)
@@ -237,7 +226,7 @@ pub async fn dispatch_l2_send_intents(
 
     for intent in intents {
         let local_id = &intent.local_instance_id;
-        crate::intent_reconciliation::ensure_missing_cosigner_genesis_tickets_for_intent(
+        crate::intent_reconciliation::ensure_missing_genesis_ticket_for_intent(
             state, session, &client, local_id, password,
         )
         .await;
@@ -264,11 +253,12 @@ pub async fn dispatch_l2_send_intents(
                             Default::default()
                         }
                     };
+                    let known_head = known_heads.get(&intent.manifest.server.lock_pub);
                     let reqs_res = service
-                        .build_intent_committee_request_chunks(
+                        .build_intent_lock_request_chunks(
                             local_id,
                             &nonce,
-                            &known_heads,
+                            known_head,
                             true,
                             pow_base_bits,
                         )
@@ -439,8 +429,7 @@ mod tests {
             .unwrap();
         let retain_q = encode_quarter(2035, 4).unwrap();
         let manifest = AnchorManifest {
-            threshold: 1,
-            servers: vec![make_creator_server_entry(addr, sk)],
+            server: make_creator_server_entry(addr, sk),
             creator_root_pub: mig_sk.verifying_key().to_bytes(),
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
@@ -652,23 +641,14 @@ mod tests {
         );
     }
 
-    fn make_three_server_manifest(
-        s1_sk: &SigningKey,
-        s2_sk: &SigningKey,
-        s3_sk: &SigningKey,
-        threshold: u8,
-    ) -> AnchorManifest {
-        let mk = |n: u8, sk: &SigningKey| {
-            crate::sync_client::signed_server_entry_for_test(
-                format!("https://s{n}.example/sync.php"),
-                format!("https://s{n}.example/d"),
-                sk,
-                sk.verifying_key().to_bytes(),
-            )
-        };
+    fn make_single_server_manifest(s1_sk: &SigningKey) -> AnchorManifest {
         AnchorManifest {
-            threshold,
-            servers: vec![mk(1, s1_sk), mk(2, s2_sk), mk(3, s3_sk)],
+            server: crate::sync_client::signed_server_entry_for_test(
+                "https://s1.example/sync.php",
+                "https://s1.example/d",
+                s1_sk,
+                s1_sk.verifying_key().to_bytes(),
+            ),
             creator_root_pub: SigningKey::from_bytes(&[41u8; 32])
                 .verifying_key()
                 .to_bytes(),
@@ -812,11 +792,9 @@ mod tests {
         ));
         let mut s = state.lock_service().unwrap();
         let s1_sk = SigningKey::from_bytes(&[31u8; 32]);
-        let s2_sk = SigningKey::from_bytes(&[32u8; 32]);
-        let s3_sk = SigningKey::from_bytes(&[33u8; 32]);
-        let manifest_t2 = make_three_server_manifest(&s1_sk, &s2_sk, &s3_sk, 2);
-        let anchor_id = manifest_t2.anchor_id().unwrap();
-        s.update_l2_anchor_manifest(manifest_t2, Some(pw)).unwrap();
+        let manifest_n1 = make_single_server_manifest(&s1_sk);
+        let anchor_id = manifest_n1.anchor_id().unwrap();
+        s.update_l2_anchor_manifest(manifest_n1, Some(pw)).unwrap();
 
         let missing_err = run_value_outflow_preflight(
             &state,
@@ -833,18 +811,7 @@ mod tests {
         .expect_err("Missing anchor manifest must fail preflight");
         assert_eq!(missing_err.code, "error.l2.anchorManifestMissing");
 
-        // 1 banned -> 2 healthy == threshold 2 passes exact boundary.
-        let mut offenders = humoco_wot::ServerOffenderList::new();
-        offenders
-            .revoked_lock_pubs
-            .insert(s1_sk.verifying_key().to_bytes());
-        crate::l2_lifecycle::save_server_offender_list(&mut s, &offenders, Some(pw)).unwrap();
-        state.write_cache_slot_for_service(
-            &s,
-            |c| &mut c.server_offenders,
-            Some(offenders.clone()),
-        );
-
+        // Non-banned server passes health preflight.
         run_value_outflow_preflight(
             &state,
             &mut s,
@@ -857,12 +824,13 @@ mod tests {
                 preverified_anchor_manifest: None,
             },
         )
-        .expect("2 healthy == threshold 2 must satisfy quorum health");
+        .expect("Healthy pinned server must pass preflight");
 
-        // 2 banned -> 1 healthy < threshold 2 must fail with anchorQuorumUnhealthy.
+        // Revoked pinned server must fail with anchorQuorumUnhealthy.
+        let mut offenders = humoco_wot::ServerOffenderList::new();
         offenders
             .revoked_lock_pubs
-            .insert(s2_sk.verifying_key().to_bytes());
+            .insert(s1_sk.verifying_key().to_bytes());
         crate::l2_lifecycle::save_server_offender_list(&mut s, &offenders, Some(pw)).unwrap();
         state.write_cache_slot_for_service(&s, |c| &mut c.server_offenders, Some(offenders));
 
@@ -878,7 +846,7 @@ mod tests {
                 preverified_anchor_manifest: None,
             },
         )
-        .expect_err("1 healthy / threshold 2 must return anchorQuorumUnhealthy");
+        .expect_err("Revoked pinned server must return anchorQuorumUnhealthy");
         assert_eq!(unhealthy_err.code, "error.l2.anchorQuorumUnhealthy");
     }
 
@@ -897,9 +865,7 @@ mod tests {
         alice.unlock_session(pw, 600).unwrap();
 
         let s1_sk = SigningKey::from_bytes(&[71u8; 32]);
-        let s2_sk = SigningKey::from_bytes(&[72u8; 32]);
-        let s3_sk = SigningKey::from_bytes(&[73u8; 32]);
-        let mut manifest = make_three_server_manifest(&s1_sk, &s2_sk, &s3_sk, 2);
+        let mut manifest = make_single_server_manifest(&s1_sk);
         let retain_q = human_money_core::humoco_proto::encode_quarter(2035, 4).unwrap();
         manifest.retain_until_quarter = retain_q;
         let anchor_nonce = [9u8; 32];
@@ -914,21 +880,18 @@ mod tests {
             .unwrap();
         manifest.creator_root_pub = creator_mig_sk.verifying_key().to_bytes();
         let aid = manifest.anchor_id().unwrap();
-        let tickets: Vec<human_money_core::humoco_proto::GenesisTicket> = [&s1_sk, &s2_sk, &s3_sk]
-            .iter()
-            .map(|sk| {
-                let mut t = human_money_core::humoco_proto::GenesisTicket {
-                    anchor_id: aid,
-                    retain_until_quarter: retain_q,
-                    issued_at: 1_760_000_000,
-                    lock_pub: sk.verifying_key().to_bytes(),
-                    bound_root_slot: None,
-                    sig: [0u8; 64],
-                };
-                t.sig = sk.sign(&t.digest()).to_bytes();
-                t
-            })
-            .collect();
+        let tickets: Vec<human_money_core::humoco_proto::GenesisTicket> = {
+            let mut t = human_money_core::humoco_proto::GenesisTicket {
+                anchor_id: aid,
+                retain_until_quarter: retain_q,
+                issued_at: 1_760_000_000,
+                lock_pub: s1_sk.verifying_key().to_bytes(),
+                bound_root_slot: None,
+                sig: [0u8; 64],
+            };
+            t.sig = s1_sk.sign(&t.digest()).to_bytes();
+            vec![t]
+        };
         alice
             .register_l2_anchor_template_with_nonce(
                 manifest.clone(),
@@ -1052,11 +1015,11 @@ mod tests {
             "depth > 0 intent entries must not produce a hop-0 catchup batch"
         );
 
-        // Positive + Negative QC filtering: verified hop-0 QC from profile_qcs MUST be preserved,
-        // while a forged-signature QC MUST be dropped.
+        // Positive + Negative receipt filtering: verified hop-0 receipt from profile_receipts MUST be preserved,
+        // while a forged-signature receipt MUST be dropped.
         let e0 = &intent.entries[0];
         let e0_hash = e0.entry_hash().unwrap();
-        let make_qc_receipt = |sk: &SigningKey, sig_override: Option<[u8; 64]>| {
+        let make_receipt = |sk: &SigningKey, sig_override: Option<[u8; 64]>| {
             let lp = sk.verifying_key().to_bytes();
             let mut r = human_money_core::humoco_proto::types::LockReceipt {
                 kind: human_money_core::humoco_proto::types::LockReceiptKind::FirstWrite,
@@ -1074,21 +1037,21 @@ mod tests {
             r.sig = sig_override.unwrap_or_else(|| sk.sign(&r.digest()).to_bytes());
             r
         };
-        let valid_qc = human_money_core::humoco_proto::types::QuorumCertificate {
-            slot: e0.slot,
-            child_lock: e0.child_lock,
-            receipts: vec![make_qc_receipt(&s1_sk, None), make_qc_receipt(&s2_sk, None)],
-        };
-        let mut forged_qc = valid_qc.clone();
-        forged_qc.child_lock = [0x99; 32];
-        let mut profile_qcs = std::collections::BTreeMap::new();
-        profile_qcs.insert(init.t_id.clone(), vec![forged_qc, valid_qc.clone()]);
-        let (_, returned_qcs) = build_hop0_catchup_for_intent(&intent, 8, Some(&profile_qcs))
-            .expect("hop-0 catchup with profile QCs must succeed");
+        let valid_receipt = make_receipt(&s1_sk, None);
+        let mut forged_receipt = valid_receipt.clone();
+        forged_receipt.child_lock = [0x99; 32];
+        let mut profile_receipts = std::collections::BTreeMap::new();
+        profile_receipts.insert(
+            init.t_id.clone(),
+            vec![forged_receipt, valid_receipt.clone()],
+        );
+        let (_, returned_receipts) =
+            build_hop0_catchup_for_intent(&intent, 8, Some(&profile_receipts))
+                .expect("hop-0 catchup with profile receipts must succeed");
         assert_eq!(
-            returned_qcs,
-            vec![valid_qc],
-            "hop-0 catchup must preserve verified profile QC and filter forged QC"
+            returned_receipts,
+            vec![valid_receipt],
+            "hop-0 catchup must preserve verified profile receipt and filter forged receipt"
         );
     }
 }

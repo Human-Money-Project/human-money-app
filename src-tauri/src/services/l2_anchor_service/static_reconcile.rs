@@ -21,31 +21,19 @@ use crate::{
 #[derive(Debug, Clone)]
 pub(crate) enum OwnedOutgoingSlotObservation {
     Entry(Box<LockEntry>),
-    ConfirmedEmpty {
-        responded_404: usize,
-        total_servers: usize,
-        threshold: u16,
-    },
+    ConfirmedEmpty,
 }
 
 impl OwnedOutgoingSlotObservation {
     pub(crate) fn as_observed(&self) -> ObservedSlotState<'_> {
         match self {
             Self::Entry(entry) => ObservedSlotState::Entry(entry.as_ref()),
-            Self::ConfirmedEmpty {
-                responded_404,
-                total_servers,
-                threshold,
-            } => ObservedSlotState::ConfirmedEmpty {
-                responded_404: *responded_404,
-                total_servers: *total_servers,
-                threshold: *threshold,
-            },
+            Self::ConfirmedEmpty => ObservedSlotState::ConfirmedEmpty,
         }
     }
 }
 
-/// Probes static `N` committee servers read-only for outgoing slot `k+1` of every anchored voucher
+/// Probes the pinned static Sync-Lock server read-only for outgoing slot `k+1` of every anchored voucher
 /// in an incoming bundle prior to committing a recovery tolerance import (`force_accept = true`).
 pub(crate) async fn probe_incoming_bundle_outgoing_slots(
     state: &AppState,
@@ -124,14 +112,7 @@ pub(crate) async fn probe_incoming_bundle_outgoing_slots(
                         OwnedOutgoingSlotObservation::Entry(Box::new(entry)),
                     ));
                 } else if probe.any_server_answered {
-                    observations.push((
-                        voucher_id,
-                        OwnedOutgoingSlotObservation::ConfirmedEmpty {
-                            responded_404: probe.responded_404,
-                            total_servers: probe.total_servers,
-                            threshold: probe.threshold,
-                        },
-                    ));
+                    observations.push((voucher_id, OwnedOutgoingSlotObservation::ConfirmedEmpty));
                 }
             }
             Ok(observations)
@@ -146,14 +127,12 @@ pub(crate) struct StaticReconcileSummary {
     pub reconciled_spent_count: usize,
     pub all_resolved: bool,
     pub status: String, // "no_servers" | "no_anchored_vouchers" | "offline" | "partial" | "reconciled"
-    pub unspent_safe_proofs: Vec<(String, usize, usize, u16)>,
+    pub unspent_safe_proofs: Vec<String>,
 }
 
 pub(super) struct StaticSlotProbeResult {
     pub(super) candidate_entries: Vec<LockEntry>,
-    pub(super) responded_404: usize,
-    pub(super) total_servers: usize,
-    pub(super) threshold: u16,
+    pub(super) responded_404: bool,
     pub(super) any_server_answered: bool,
 }
 
@@ -251,51 +230,35 @@ pub(super) async fn probe_voucher_static_lock(
     offenders: &humoco_wot::ServerOffenderList,
     learned_probes: &mut Vec<FrontendLockServerProbeResult>,
 ) -> StaticSlotProbeResult {
-    let mut seen_lock_pubs: HashSet<[u8; 32]> = HashSet::new();
-    let mut dedup_paths = Vec::with_capacity(target.server_paths.len());
-    for (srv, rel_path) in &target.server_paths {
-        if seen_lock_pubs.insert(srv.lock_pub) {
-            dedup_paths.push((srv, rel_path));
-        }
-    }
-    let total_servers = dedup_paths.len();
+    let srv = &target.server;
+    let rel_path = &target.rel_path;
     let mut candidate_entries = Vec::new();
-    let mut responded_404 = 0usize;
+    let mut responded_404 = false;
     let mut any_server_answered = false;
 
-    for (srv, rel_path) in dedup_paths {
-        if crate::l2_lifecycle::is_server_key_revoked(
-            offenders,
-            &srv.lock_pub,
-            Some(&srv.admin_pub),
-        ) {
-            continue;
-        }
-        let Some(verified_read_url) =
+    if !crate::l2_lifecycle::is_server_key_revoked(offenders, &srv.lock_pub, Some(&srv.admin_pub)) {
+        if let Some(verified_read_url) =
             verify_and_cache_static_read_locator(client, srv, probe_cache, learned_probes).await
-        else {
-            continue;
-        };
-        match sync_client::fetch_static_lock_entry(client, &verified_read_url, rel_path).await {
-            Ok(Some(entry)) => {
-                any_server_answered = true;
-                if entry.slot == target.slot {
-                    candidate_entries.push(entry);
+        {
+            match sync_client::fetch_static_lock_entry(client, &verified_read_url, rel_path).await {
+                Ok(Some(entry)) => {
+                    any_server_answered = true;
+                    if entry.slot == target.slot {
+                        candidate_entries.push(entry);
+                    }
                 }
+                Ok(None) => {
+                    any_server_answered = true;
+                    responded_404 = true;
+                }
+                Err(_) => {}
             }
-            Ok(None) => {
-                any_server_answered = true;
-                responded_404 += 1;
-            }
-            Err(_) => {}
         }
     }
 
     StaticSlotProbeResult {
         candidate_entries,
         responded_404,
-        total_servers,
-        threshold: target.threshold,
         any_server_answered,
     }
 }
@@ -334,52 +297,27 @@ pub(super) fn reconcile_static_probe_on_service(
         }
     }
 
-    let is_pending_reconciliation = service
-        .with_wallet(|wallet| {
-            wallet.get_voucher_instance(local_id).is_some_and(|inst| {
-                matches!(
-                    inst.status,
-                    human_money_core::wallet::instance::VoucherStatus::PendingReconciliation { .. }
-                )
-            })
-        })
-        .unwrap_or(true);
-    let coverage_res = if is_pending_reconciliation {
-        ObservedSlotState::verify_full_committee_404_coverage(
-            probe.responded_404,
-            probe.total_servers,
-            probe.threshold,
-        )
+    if probe.responded_404 {
+        match service.reconcile_voucher_state(
+            local_id,
+            ObservedSlotState::ConfirmedEmpty,
+            None,
+            pow_bits,
+            password,
+        ) {
+            Ok(outcome) => Ok(StaticVoucherReconcileOutcome::Resolved(Box::new(outcome))),
+            Err(err) => Err(FrontendError::from(err)),
+        }
     } else {
-        ObservedSlotState::verify_quorum_404_coverage(
-            probe.responded_404,
-            probe.total_servers,
-            probe.threshold,
-        )
-    };
-    match coverage_res {
-        Ok(()) => {
-            let observed = ObservedSlotState::ConfirmedEmpty {
-                responded_404: probe.responded_404,
-                total_servers: probe.total_servers,
-                threshold: probe.threshold,
-            };
-            match service.reconcile_voucher_state(local_id, observed, None, pow_bits, password) {
-                Ok(outcome) => Ok(StaticVoucherReconcileOutcome::Resolved(Box::new(outcome))),
-                Err(err) => Err(FrontendError::from(err)),
-            }
-        }
-        Err(coverage_reason) => {
-            let reason = if had_entry_error {
-                first_error_reason.unwrap_or(coverage_reason)
-            } else {
-                coverage_reason
-            };
-            Ok(StaticVoucherReconcileOutcome::Inconclusive {
-                reason,
-                any_reachable: probe.any_server_answered,
-            })
-        }
+        let reason = if had_entry_error {
+            first_error_reason.unwrap_or_else(|| "Static lock candidate entry rejected".to_string())
+        } else {
+            "Pinned Sync Lock server unreachable or returned no 404/entry".to_string()
+        };
+        Ok(StaticVoucherReconcileOutcome::Inconclusive {
+            reason,
+            any_reachable: probe.any_server_answered,
+        })
     }
 }
 
@@ -651,12 +589,7 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
                     reconciled_spent_count += 1;
                 }
                 VoucherReconciliationResult::UnspentSafe => {
-                    unspent_safe_proofs.push((
-                        local_id.clone(),
-                        probe.responded_404,
-                        probe.total_servers,
-                        probe.threshold,
-                    ));
+                    unspent_safe_proofs.push(local_id.clone());
                 }
                 VoucherReconciliationResult::Inconclusive { reason } => {
                     log::debug!(
@@ -963,12 +896,10 @@ type UnfinalizedChainBatchChunks = (
     human_money_core::Voucher,
     human_money_core::humoco_proto::manifest::AnchorManifest,
     [u8; 32],
-    Vec<
-        Vec<(
-            ServerEntry,
-            human_money_core::models::layer2_api::SyncLockBatchRequest,
-        )>,
-    >,
+    Vec<(
+        ServerEntry,
+        human_money_core::models::layer2_api::SyncLockBatchRequest,
+    )>,
     crate::settings::SecurityPolicy,
     InternalLifecycleState,
 );
@@ -1042,9 +973,9 @@ fn extract_unfinalized_chain_batch(
                     &anchor_id,
                     &manifest,
                 );
-            let qcs = wallet
+            let receipts = wallet
                 .profile
-                .l2_quorum_certificates
+                .l2_lock_receipts
                 .get(init_t_id)
                 .map(|v| v.as_slice())
                 .unwrap_or(&[]);
@@ -1057,7 +988,7 @@ fn extract_unfinalized_chain_batch(
                     wallet.profile.l2_causal_outputs.clone(),
                     init_mig_sig,
                     genesis_tickets,
-                    qcs.to_vec(),
+                    receipts.to_vec(),
                 )),
             ))
         })
@@ -1066,8 +997,15 @@ fn extract_unfinalized_chain_batch(
     if !needs_chain_confirm {
         return Ok(None);
     }
-    let Some((voucher, manifest, anchor_id, causal_outputs, init_mig_sig, genesis_tickets, qcs)) =
-        voucher_and_anchor
+    let Some((
+        voucher,
+        manifest,
+        anchor_id,
+        causal_outputs,
+        init_mig_sig,
+        genesis_tickets,
+        receipts,
+    )) = voucher_and_anchor
     else {
         return Ok(Some((true, None)));
     };
@@ -1079,7 +1017,7 @@ fn extract_unfinalized_chain_batch(
         .map_err(FrontendError::from)?;
     let pow_bits = crate::services::common::max_pow_base_bits_for_servers(
         &lc,
-        manifest.servers.iter().map(|s| s.lock_pub),
+        std::iter::once(manifest.server.lock_pub),
     );
     let entries = human_money_core::services::l2_gateway::build_voucher_lock_batch(
         &voucher,
@@ -1090,21 +1028,21 @@ fn extract_unfinalized_chain_batch(
     )
     .map_err(FrontendError::from)?;
     let known_heads = crate::state::load_known_head_receipts_for_anchor(service, &anchor_id, pw)?;
+    let known_head_receipt = known_heads.get(&manifest.server.lock_pub);
     let nonce = crate::checkout::random_non_zero_nonce();
-    let request_chunks =
-        human_money_core::services::l2_gateway::build_per_server_chunked_batch_requests(
-            &anchor_id,
-            &manifest,
-            &genesis_tickets,
-            &entries,
-            &nonce,
-            &known_heads,
-            &qcs,
-            &[],
-            false,
-            0,
-        )
-        .map_err(FrontendError::from)?;
+    let request_chunks = human_money_core::services::l2_gateway::build_chunked_batch_requests(
+        &anchor_id,
+        &manifest,
+        &genesis_tickets,
+        &entries,
+        &nonce,
+        known_head_receipt,
+        &receipts,
+        &[],
+        false,
+        0,
+    )
+    .map_err(FrontendError::from)?;
     Ok(Some((
         true,
         Some((voucher, manifest, nonce, request_chunks, sp, lc)),
@@ -1181,11 +1119,11 @@ async fn confirm_voucher_chain_if_needed(
         let mut local_cache = probe_cache.clone();
         let mut relocated = Vec::new();
         for (lock_pub, notice) in &dispatch.revoked_notices {
-            if let Some(srv) = manifest.servers.iter().find(|s| s.lock_pub == *lock_pub) {
+            if manifest.server.lock_pub == *lock_pub {
                 if let Some(probe) = crate::l2_lifecycle::try_follow_relocation_notice(
                     client,
                     &mut local_cache,
-                    srv,
+                    &manifest.server,
                     notice,
                 )
                 .await
@@ -1236,16 +1174,14 @@ async fn confirm_voucher_chain_if_needed(
         "Wallet session changed while recording L2 chain confirmation",
         |service| {
             let mut combined_receipts = dispatch.receipts.clone();
-            if let Ok(stored_qcs) = service.with_wallet(|w| {
+            if let Ok(stored_receipts) = service.with_wallet(|w| {
                 w.profile
-                    .l2_quorum_certificates
+                    .l2_lock_receipts
                     .get(&init_t_id)
                     .cloned()
                     .unwrap_or_default()
             }) {
-                for qc in stored_qcs {
-                    combined_receipts.extend(qc.receipts);
-                }
+                combined_receipts.extend(stored_receipts);
             }
             let (_recorded_proofs, offending_locks, current_offenders) =
                 crate::l2_lifecycle::collect_and_record_equivocations(
@@ -1399,14 +1335,6 @@ pub(crate) async fn check_voucher_l2_status_impl(
             successor_t_id: None,
         });
     };
-
-    if probe.total_servers == 0 {
-        return Ok(FrontendVoucherL2StatusDto {
-            status: "no_servers".to_string(),
-            archived: is_currently_archived,
-            successor_t_id: None,
-        });
-    }
 
     let outcome = state.with_session_required(
         &session,

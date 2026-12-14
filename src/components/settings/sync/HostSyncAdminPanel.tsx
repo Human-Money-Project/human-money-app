@@ -17,7 +17,7 @@ import {
     Share2,
 } from 'lucide-react';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { FrontendMemberPolicyDto, FrontendSyncAdminStatus } from '../../../types';
+import { FrontendMemberPolicyDto, FrontendSyncAdminStatus, FrontendSyncRelocationResult } from '../../../types';
 import { marketService } from '../../../services/marketService';
 import { updateService } from '../../../services/updateService';
 import { copyToClipboard } from '../../../utils/clipboard';
@@ -62,15 +62,16 @@ export interface HostSyncAdminPanelProps {
     isUpdatingPolicy: boolean;
     isCopyingRustConfig: boolean;
     isRevokingServer: boolean;
+    isCompletingRelocation?: boolean;
     isDeletingAdmin: boolean;
     onUpdateHostPolicy: () => void;
     onCopyRustConfig: (useWizardPolicy: boolean) => void;
     onRevokeServer: (opts: {
         clearRevocation: boolean;
-        graceDays?: '30' | '14' | '0';
         reason?: string;
         replacementUrl?: string;
     }) => Promise<boolean>;
+    onCompleteRelocation?: (newWriteUrl: string) => Promise<FrontendSyncRelocationResult | null>;
     onDeleteHost: () => Promise<boolean>;
     syncLatestVersion?: string | null;
     syncReleaseUrl?: string | null;
@@ -88,10 +89,12 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
     isUpdatingPolicy,
     isCopyingRustConfig,
     isRevokingServer,
+    isCompletingRelocation = false,
     isDeletingAdmin,
     onUpdateHostPolicy,
     onCopyRustConfig,
     onRevokeServer,
+    onCompleteRelocation,
     onDeleteHost,
     syncLatestVersion: propSyncLatestVersion,
     syncReleaseUrl: propSyncReleaseUrl,
@@ -101,9 +104,13 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
     const [isShareModalOpen, setIsShareModalOpen] = useState(false);
     const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
     const [isRevokeModalOpen, setIsRevokeModalOpen] = useState(false);
-    const [revokeGraceDays, setRevokeGraceDays] = useState<'30' | '14' | '0'>('30');
     const [revokeReplacementUrl, setRevokeReplacementUrl] = useState('');
     const [revokeReason, setRevokeReason] = useState('');
+    const [relocationTargetUrl, setRelocationTargetUrl] = useState(
+        adminStatus.relocation?.plannedWriteUrl || adminStatus.revocation?.replacement?.writeUrl || ''
+    );
+    const [completedRelocation, setCompletedRelocation] =
+        useState<FrontendSyncRelocationResult | null>(null);
     const [manifestSyncInfo, setManifestSyncInfo] = useState<{
         syncLatestVersion: string | null;
         syncReleaseUrl: string | null;
@@ -203,14 +210,30 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
         }
     };
 
+    useEffect(() => {
+        const planned =
+            adminStatus.relocation?.plannedWriteUrl ||
+            adminStatus.revocation?.replacement?.writeUrl;
+        if (planned) {
+            setRelocationTargetUrl(planned);
+        }
+    }, [adminStatus.relocation?.plannedWriteUrl, adminStatus.revocation?.replacement?.writeUrl]);
+
     const handleSubmitRevoke = async (clearRevocation: boolean) => {
         const ok = await onRevokeServer({
             clearRevocation,
-            graceDays: revokeGraceDays,
             reason: revokeReason,
             replacementUrl: revokeReplacementUrl,
         });
         if (ok) setIsRevokeModalOpen(false);
+    };
+
+    const handleSubmitCompleteRelocation = async () => {
+        if (!onCompleteRelocation || !relocationTargetUrl.trim()) return;
+        const res = await onCompleteRelocation(relocationTargetUrl.trim());
+        if (res) {
+            setCompletedRelocation(res);
+        }
     };
 
     const handleConfirmDelete = async () => {
@@ -386,32 +409,96 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                 </div>
             )}
 
-            {adminStatus.revocation && (
-                <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-2xl text-xs text-amber-900 space-y-2">
-                    <div className="font-semibold flex items-center justify-between gap-2">
+            {(adminStatus.revocation || adminStatus.relocation) && (
+                <div
+                    data-testid="sync-host-relocation-banner"
+                    className="p-4 bg-amber-50 border border-amber-300 rounded-2xl text-xs text-amber-900 space-y-3"
+                >
+                    <div className="font-semibold flex flex-wrap items-center justify-between gap-2">
                         <span>
-                            {t('settings.syncHostRevokeActiveTitle', 'Abkündigung aktiv')} (
-                            {new Date(adminStatus.revocation.effectiveAt * 1000).toLocaleDateString()})
+                            {t('settings.syncHostRevokeActiveTitle', 'Dienst eingefroren / Umzug läuft')}
+                            {adminStatus.revocation
+                                ? ` (${new Date(adminStatus.revocation.effectiveAt * 1000).toLocaleDateString()})`
+                                : ''}
                         </span>
                         <Button
                             type="button"
                             variant="secondary"
                             size="sm"
+                            data-testid="sync-host-revoke-rollback-button"
                             onClick={() => handleSubmitRevoke(true)}
-                            disabled={isRevokingServer}
+                            disabled={isRevokingServer || isCompletingRelocation}
                             className="text-xs"
                         >
-                            {t('settings.syncHostRevokeCancel', 'Abkündigung aufheben')}
+                            {t(
+                                'settings.syncHostRevokeCancel',
+                                'Umzug abbrechen / Alt-Dienst aktivieren'
+                            )}
                         </Button>
                     </div>
-                    {adminStatus.revocation.reason && (
+                    {adminStatus.revocation?.reason && (
                         <p className="text-amber-800">{adminStatus.revocation.reason}</p>
                     )}
-                    {adminStatus.revocation.replacement?.writeUrl && (
-                        <p className="font-mono text-[11px] break-all text-amber-800">
-                            → {adminStatus.revocation.replacement.writeUrl}
-                        </p>
+                    {onCompleteRelocation && (
+                        <div className="pt-2 border-t border-amber-200/80 space-y-2">
+                            <p className="text-[11px] font-medium text-amber-900 leading-relaxed">
+                                {t(
+                                    'settings.syncHostRelocateStep2Hint',
+                                    'Schritt 2: Stoppe den alten Dienst, kopiere Sperrschlüssel UND Datenverzeichnis (db.redb) gemeinsam auf den neuen Host und schalte ihn dann frei.'
+                                )}
+                            </p>
+                            <div className="flex flex-col sm:flex-row gap-2">
+                                <input
+                                    type="url"
+                                    data-testid="sync-host-relocate-target-input"
+                                    value={relocationTargetUrl}
+                                    onChange={(e) => setRelocationTargetUrl(e.target.value)}
+                                    placeholder={t('settings.syncHostUrlPlaceholder')}
+                                    className="flex-1 px-3 py-2 rounded-xl border border-amber-300 bg-white text-xs font-mono"
+                                />
+                                <Button
+                                    type="button"
+                                    variant="primary"
+                                    size="sm"
+                                    data-testid="sync-host-relocate-complete-button"
+                                    onClick={() => void handleSubmitCompleteRelocation()}
+                                    disabled={
+                                        isCompletingRelocation ||
+                                        isRevokingServer ||
+                                        !relocationTargetUrl.trim()
+                                    }
+                                    className="text-xs shrink-0"
+                                >
+                                    {isCompletingRelocation
+                                        ? t('common.saving', 'Prüfe…')
+                                        : t(
+                                              'settings.syncHostRelocateCompleteButton',
+                                              'Prüfen & freischalten'
+                                          )}
+                                </Button>
+                            </div>
+                        </div>
                     )}
+                </div>
+            )}
+
+            {completedRelocation && (
+                <div
+                    data-testid="sync-host-relocation-completed"
+                    className="p-4 bg-emerald-50 border border-emerald-300 rounded-2xl text-xs text-emerald-950 space-y-1.5"
+                >
+                    <p className="font-bold">
+                        {t(
+                            'settings.syncHostRelocateChecklistTitle',
+                            'Umzug aktiv — letzte Schritte auf dem alten Host:'
+                        )}
+                    </p>
+                    <p className="leading-relaxed">
+                        {t(
+                            'settings.syncHostRelocateChecklistBody',
+                            'Deaktiviere auf dem alten Host lock.enabled = false, lösche dort den privaten Sperrschlüssel und lasse den alten Host noch einige Wochen als Wegweiser (410 Gone) laufen.'
+                        )}
+                    </p>
                 </div>
             )}
 
@@ -485,23 +572,15 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                     <h4 className="font-bold text-amber-900">
                         {t('settings.syncHostRevokeModalTitle', 'Sync-Dienst abkündigen oder umziehen')}
                     </h4>
+                    <p className="text-[11px] text-amber-800 leading-relaxed">
+                        {t(
+                            'settings.syncHostRevokeImmediateHint',
+                            'Schritt 1 friert Schreibzugriffe auf diesem Dienst sofort sicher ein (410 Gone), noch bevor der neue Host eingerichtet sein muss. Solange Schritt 2 nicht ausgelöst wurde, kannst du dies jederzeit abbrechen.'
+                        )}
+                    </p>
                     <div className="space-y-1">
                         <label className="block font-semibold text-theme-secondary">
-                            {t('settings.syncHostRevokeGraceLabel', 'Übergangsfrist')}
-                        </label>
-                        <select
-                            value={revokeGraceDays}
-                            onChange={(e) => setRevokeGraceDays(e.target.value as '30' | '14' | '0')}
-                            className="w-full px-3 py-2 rounded-xl border border-theme-subtle bg-white text-xs"
-                        >
-                            <option value="30">{t('settings.syncHostRevoke30Days', '30 Tage Übergangsfrist (empfohlen)')}</option>
-                            <option value="14">{t('settings.syncHostRevoke14Days', '14 Tage Übergangsfrist')}</option>
-                            <option value="0">{t('settings.syncHostRevokeNow', 'Sofort abschalten')}</option>
-                        </select>
-                    </div>
-                    <div className="space-y-1">
-                        <label className="block font-semibold text-theme-secondary">
-                            {t('settings.syncHostRevokeReplacementLabel', 'Neue Sync-Dienst-Adresse (optional)')}
+                            {t('settings.syncHostRevokeReplacementLabel', 'Geplante neue Sync-Adresse (optional)')}
                         </label>
                         <input
                             type="url"

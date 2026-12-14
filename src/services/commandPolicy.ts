@@ -189,6 +189,7 @@ export const COMMAND_ACCESS_POLICY = {
     update_sync_admin_config: "full",
     delete_sync_admin: "full",
     revoke_own_sync_server: "full",
+    complete_own_sync_relocation: "full",
     set_selected_upload_syncs: "full",
     save_public_sync: "full",
     connect_starter_sync: "full",

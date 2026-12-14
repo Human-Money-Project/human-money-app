@@ -113,6 +113,15 @@ pub async fn revoke_own_sync_server(
 }
 
 #[tauri::command]
+pub async fn complete_own_sync_relocation(
+    new_write_url: String,
+    password: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<crate::models::FrontendSyncRelocationResult, FrontendError> {
+    sync_engine::complete_own_sync_relocation_impl(new_write_url, password, &state).await
+}
+
+#[tauri::command]
 pub async fn discover_available_syncs(
     password: Option<String>,
     state: State<'_, AppState>,

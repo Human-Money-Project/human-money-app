@@ -453,18 +453,16 @@ pub(crate) async fn resolve_trusted_lock_keys(
     let mut urls_to_live_probe: HashMap<(String, LockPubKey, [u8; 32]), (String, bool)> =
         HashMap::new();
     if let Some(m) = manifest {
-        for s in &m.servers {
-            let expected_admin_hex = hex::encode(s.admin_pub);
-            let override_state = lock_admin_trust_override(security_policy, &expected_admin_hex);
-            if override_state == LockAdminTrustOverride::ExplicitlyDistrusted
-                || crate::l2_lifecycle::is_server_key_revoked(
-                    &offenders,
-                    &s.lock_pub,
-                    Some(&s.admin_pub),
-                )
-            {
-                continue;
-            }
+        let s = &m.server;
+        let expected_admin_hex = hex::encode(s.admin_pub);
+        let override_state = lock_admin_trust_override(security_policy, &expected_admin_hex);
+        if override_state != LockAdminTrustOverride::ExplicitlyDistrusted
+            && !crate::l2_lifecycle::is_server_key_revoked(
+                &offenders,
+                &s.lock_pub,
+                Some(&s.admin_pub),
+            )
+        {
             let (resolved_url, _) =
                 crate::services::common::resolve_server_locator(s, &lifecycle.l2_probe_cache);
             let norm_emb = crate::services::common::normalize_sync_url(&s.write_url);
@@ -478,54 +476,52 @@ pub(crate) async fn resolve_trusted_lock_keys(
                 || positive_sources
                     .contact_trusted_admins
                     .contains(&s.admin_pub);
-            if !is_explicitly_trusted && !is_own_pinned && !is_contact_trusted {
-                continue;
-            }
-            let has_explicit_unsigned_probe = lifecycle
-                .l2_probe_cache
-                .get(&hex::encode(s.lock_pub))
-                .is_some_and(|p| !p.delegation_valid || p.delegation.is_none());
-            if has_explicit_unsigned_probe {
-                continue;
-            }
-            if let Some(binding) = known_url_to_binding
-                .get(&norm_res)
-                .or_else(|| known_url_to_binding.get(&norm_emb))
-            {
-                if binding.lock_pub == s.lock_pub
-                    && binding.admin_pub == s.admin_pub
-                    && !crate::l2_lifecycle::is_server_key_revoked(
-                        &offenders,
-                        &binding.lock_pub,
-                        Some(&binding.admin_pub),
-                    )
-                {
-                    base_trusted_keys.insert(binding.lock_pub);
-                    if is_own_pinned {
-                        independently_pinned_creator_keys.insert(binding.lock_pub);
+            if is_explicitly_trusted || is_own_pinned || is_contact_trusted {
+                let has_explicit_unsigned_probe = lifecycle
+                    .l2_probe_cache
+                    .get(&hex::encode(s.lock_pub))
+                    .is_some_and(|p| !p.delegation_valid || p.delegation.is_none());
+                if !has_explicit_unsigned_probe {
+                    if let Some(binding) = known_url_to_binding
+                        .get(&norm_res)
+                        .or_else(|| known_url_to_binding.get(&norm_emb))
+                    {
+                        if binding.lock_pub == s.lock_pub
+                            && binding.admin_pub == s.admin_pub
+                            && !crate::l2_lifecycle::is_server_key_revoked(
+                                &offenders,
+                                &binding.lock_pub,
+                                Some(&binding.admin_pub),
+                            )
+                        {
+                            base_trusted_keys.insert(binding.lock_pub);
+                            if is_own_pinned {
+                                independently_pinned_creator_keys.insert(binding.lock_pub);
+                            }
+                        }
+                    } else if (is_explicitly_trusted
+                        || positive_sources.own_pinned_admins.contains(&s.admin_pub)
+                        || positive_sources
+                            .contact_trusted_admins
+                            .contains(&s.admin_pub))
+                        && crate::services::common::resolve_best_verified_delegation(
+                            s,
+                            &lifecycle.l2_probe_cache,
+                            None,
+                        )
+                        .is_some()
+                    {
+                        base_trusted_keys.insert(s.lock_pub);
+                        if positive_sources.own_pinned_admins.contains(&s.admin_pub) {
+                            independently_pinned_creator_keys.insert(s.lock_pub);
+                        }
+                    } else if !norm_res.is_empty() {
+                        urls_to_live_probe
+                            .entry((norm_res, s.lock_pub, s.admin_pub))
+                            .and_modify(|(_, pinned)| *pinned |= is_own_pinned)
+                            .or_insert((expected_admin_hex, is_own_pinned));
                     }
                 }
-            } else if (is_explicitly_trusted
-                || positive_sources.own_pinned_admins.contains(&s.admin_pub)
-                || positive_sources
-                    .contact_trusted_admins
-                    .contains(&s.admin_pub))
-                && crate::services::common::resolve_best_verified_delegation(
-                    s,
-                    &lifecycle.l2_probe_cache,
-                    None,
-                )
-                .is_some()
-            {
-                base_trusted_keys.insert(s.lock_pub);
-                if positive_sources.own_pinned_admins.contains(&s.admin_pub) {
-                    independently_pinned_creator_keys.insert(s.lock_pub);
-                }
-            } else if !norm_res.is_empty() {
-                urls_to_live_probe
-                    .entry((norm_res, s.lock_pub, s.admin_pub))
-                    .and_modify(|(_, pinned)| *pinned |= is_own_pinned)
-                    .or_insert((expected_admin_hex, is_own_pinned));
             }
         }
     }

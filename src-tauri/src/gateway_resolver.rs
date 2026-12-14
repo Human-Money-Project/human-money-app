@@ -49,134 +49,6 @@ pub struct CommitteeDispatchResult {
     pub equivocation_proofs: Vec<EquivocationProof>,
 }
 
-/// Candidate lock server metadata considered for Sybil folding (`assemble_anchor_template` & Bürgen-Check).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SybilServerCandidate {
-    pub write_url: String,
-    pub lock_pub: LockPubKey,
-    pub admin_pub: Option<[u8; 32]>,
-    pub asn: Option<u32>,
-}
-
-/// Extracts a normalized registrable domain key for Sybil folding (IP literals stay distinct by host,
-/// loopback addresses retain their port in dev/test mode, DNS hosts collapse to their last 2 labels).
-pub fn extract_registrable_domain(raw_url: &str) -> Option<String> {
-    let parsed = reqwest::Url::parse(raw_url.trim()).ok()?;
-    let host = parsed
-        .host_str()?
-        .trim_matches(|c| c == '[' || c == ']')
-        .to_ascii_lowercase();
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        if ip.is_loopback() {
-            return Some(format!(
-                "{}:{}",
-                host,
-                parsed.port_or_known_default().unwrap_or(0)
-            ));
-        }
-        return Some(host);
-    }
-    if host == "localhost" || host.ends_with(".localhost") {
-        return Some(format!(
-            "{}:{}",
-            host,
-            parsed.port_or_known_default().unwrap_or(0)
-        ));
-    }
-    let parts: Vec<&str> = host.split('.').filter(|p| !p.is_empty()).collect();
-    if parts.len() >= 3 {
-        let last_two = format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
-        const TWO_LEVEL_CCTLDS: &[&str] = &[
-            "co.uk", "org.uk", "ac.uk", "com.au", "net.au", "co.jp", "ne.jp", "co.nz", "com.br",
-            "co.za", "gv.at", "co.at", "or.at", "com.cn", "co.in", "com.mx",
-        ];
-        if TWO_LEVEL_CCTLDS.contains(&last_two.as_str()) {
-            return Some(format!("{}.{}", parts[parts.len() - 3], last_two));
-        }
-    }
-    if parts.len() >= 2 {
-        Some(format!(
-            "{}.{}",
-            parts[parts.len() - 2],
-            parts[parts.len() - 1]
-        ))
-    } else {
-        Some(host)
-    }
-}
-
-/// Folds committee server candidates sharing the same `lock_pub`, `admin_pub`, registrable domain,
-/// or optional AS number (`asn`) so correlated servers count at most once against quorum safety.
-pub fn sybil_fold_committee(candidates: &[SybilServerCandidate]) -> Vec<SybilServerCandidate> {
-    let mut seen_lock_pubs: HashSet<LockPubKey> = HashSet::new();
-    let mut seen_admin_pubs: HashSet<[u8; 32]> = HashSet::new();
-    let mut seen_domains: HashSet<String> = HashSet::new();
-    let mut seen_asns: HashSet<u32> = HashSet::new();
-    let mut folded = Vec::new();
-
-    for cand in candidates {
-        if seen_lock_pubs.contains(&cand.lock_pub) {
-            continue;
-        }
-        if let Some(admin) = cand.admin_pub {
-            if seen_admin_pubs.contains(&admin) {
-                continue;
-            }
-        }
-        let Some(domain_key) = extract_registrable_domain(&cand.write_url) else {
-            continue;
-        };
-        if seen_domains.contains(&domain_key) {
-            continue;
-        }
-        if let Some(asn) = cand.asn {
-            if seen_asns.contains(&asn) {
-                continue;
-            }
-        }
-
-        seen_lock_pubs.insert(cand.lock_pub);
-        if let Some(admin) = cand.admin_pub {
-            seen_admin_pubs.insert(admin);
-        }
-        seen_domains.insert(domain_key);
-        if let Some(asn) = cand.asn {
-            seen_asns.insert(asn);
-        }
-        folded.push(cand.clone());
-    }
-
-    folded
-}
-
-/// Warms DNS/TCP/TLS connections and checks `?info` readiness across Sync Lock URLs.
-pub async fn prewarm_lock_urls(client: &reqwest::Client, write_urls: &[String]) {
-    let unique: Vec<String> = write_urls
-        .iter()
-        .map(|u| u.trim().to_string())
-        .filter(|u| !u.is_empty())
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-
-    if unique.is_empty() {
-        return;
-    }
-
-    let mut join_set = tokio::task::JoinSet::new();
-    for url in unique {
-        let c = client.clone();
-        join_set.spawn(async move {
-            let _ = tokio::time::timeout(
-                Duration::from_secs(2),
-                sync_client::fetch_sync_info(&c, &url),
-            )
-            .await;
-        });
-    }
-    while join_set.join_next().await.is_some() {}
-}
-
 /// Fans out pre-built per-server `SyncLockBatchRequest` payloads in parallel across a committee
 /// within a bounded per-server timeout.
 ///
@@ -453,11 +325,11 @@ fn update_active_locks_after_wave(
     }
 }
 
-/// Dispatches ordered `<= 64`-entry wave chunks sequentially per committee server.
+/// Dispatches ordered `<= 64`-entry wave chunks sequentially for the pinned `N = 1` server.
 /// Earlier waves establish causal parents before later waves execute.
 pub async fn dispatch_lock_committee_wave_chunks(
     client: &reqwest::Client,
-    waves: &[Vec<(ServerEntry, SyncLockBatchRequest)>],
+    waves: &[(ServerEntry, SyncLockBatchRequest)],
     timeout: Duration,
     probe_cache: &std::collections::BTreeMap<
         String,
@@ -468,27 +340,23 @@ pub async fn dispatch_lock_committee_wave_chunks(
         return CommitteeDispatchResult::default();
     }
     if waves.len() == 1 {
-        return dispatch_lock_committee_batches(client, &waves[0], timeout, probe_cache).await;
+        return dispatch_lock_committee_batches(client, waves, timeout, probe_cache).await;
     }
 
     let mut aggregate = CommitteeDispatchResult::default();
-    let mut active_locks: HashSet<LockPubKey> =
-        waves[0].iter().map(|(srv, _)| srv.lock_pub).collect();
+    let mut active_locks: HashSet<LockPubKey> = waves.iter().map(|(srv, _)| srv.lock_pub).collect();
 
     for wave in waves {
-        if active_locks.is_empty() {
+        if !active_locks.contains(&wave.0.lock_pub) {
             break;
         }
-        let step_reqs: Vec<(ServerEntry, SyncLockBatchRequest)> = wave
-            .iter()
-            .filter(|(srv, _)| active_locks.contains(&srv.lock_pub))
-            .cloned()
-            .collect();
-        if step_reqs.is_empty() {
-            break;
-        }
-        let step_res =
-            dispatch_lock_committee_batches(client, &step_reqs, timeout, probe_cache).await;
+        let step_res = dispatch_lock_committee_batches(
+            client,
+            std::slice::from_ref(wave),
+            timeout,
+            probe_cache,
+        )
+        .await;
         update_active_locks_after_wave(&mut active_locks, &step_res);
         merge_dispatch_results(&mut aggregate, step_res);
     }
@@ -496,7 +364,7 @@ pub async fn dispatch_lock_committee_wave_chunks(
     aggregate
 }
 
-/// Performs a bounded hop-0 catch-up retry in chunks of up to 64 entries for lagging servers that
+/// Performs a bounded hop-0 catch-up retry in chunks of up to 64 entries for a lagging server that
 /// returned HTTP `422` (`missing_parent` / `parent_not_found`) on a delta batch starting at `depth > 0`.
 pub async fn retry_422_missing_parent_from_hop0(
     client: &reqwest::Client,
@@ -507,10 +375,7 @@ pub async fn retry_422_missing_parent_from_hop0(
     >,
     requests: &[(ServerEntry, SyncLockBatchRequest)],
     dispatch: &mut CommitteeDispatchResult,
-    hop0_builder: impl FnOnce() -> Option<(
-        Vec<String>,
-        Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
-    )>,
+    hop0_builder: impl FnOnce() -> Option<(Vec<String>, Vec<LockReceipt>)>,
 ) {
     let target_locks: HashSet<LockPubKey> = dispatch
         .rejected_errors
@@ -527,7 +392,7 @@ pub async fn retry_422_missing_parent_from_hop0(
     if !needs_hop0 {
         return;
     }
-    let Some((hop0_entries, _hop0_qcs)) = hop0_builder() else {
+    let Some((hop0_entries, _hop0_receipts)) = hop0_builder() else {
         return;
     };
     if hop0_entries.is_empty() {
@@ -578,7 +443,7 @@ pub async fn retry_422_missing_parent_from_hop0(
     }
 }
 
-/// Shared wave-dispatch evidence accumulator (Knot B): collects initial + retry
+/// Shared wave-dispatch evidence accumulator: collects initial + retry
 /// dispatch outputs for downstream equivocation and conflict correlation.
 #[derive(Debug, Clone, Default)]
 pub struct WaveDispatchEvidence {
@@ -607,36 +472,31 @@ impl WaveDispatchEvidence {
 }
 
 /// Dispatches ordered `<= 64`-entry wave chunks and performs a bounded hop-0 catch-up
-/// retry for lagging servers that returned HTTP `422` (`missing_parent` / `parent_not_found`).
+/// retry for a lagging server that returned HTTP `422` (`missing_parent` / `parent_not_found`).
 pub async fn dispatch_wave_chunks_with_hop0_catchup(
     client: &reqwest::Client,
-    waves: &[Vec<(ServerEntry, SyncLockBatchRequest)>],
+    waves: &[(ServerEntry, SyncLockBatchRequest)],
     timeout: Duration,
     probe_cache: &std::collections::BTreeMap<
         String,
         crate::sync_client::FrontendLockServerProbeResult,
     >,
-    hop0_builder: impl FnOnce() -> Option<(
-        Vec<String>,
-        Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
-    )>,
+    hop0_builder: impl FnOnce() -> Option<(Vec<String>, Vec<LockReceipt>)>,
 ) -> CommitteeDispatchResult {
     if waves.is_empty() {
         return CommitteeDispatchResult::default();
     }
     let mut dispatch =
         dispatch_lock_committee_wave_chunks(client, waves, timeout, probe_cache).await;
-    if let Some(wave0) = waves.first() {
-        retry_422_missing_parent_from_hop0(
-            client,
-            timeout,
-            probe_cache,
-            wave0,
-            &mut dispatch,
-            hop0_builder,
-        )
-        .await;
-    }
+    retry_422_missing_parent_from_hop0(
+        client,
+        timeout,
+        probe_cache,
+        std::slice::from_ref(&waves[0]),
+        &mut dispatch,
+        hop0_builder,
+    )
+    .await;
     dispatch
 }
 
@@ -650,14 +510,11 @@ pub async fn retry_relocated_and_pending_chunks(
         String,
         crate::sync_client::FrontendLockServerProbeResult,
     >,
-    request_chunks: &[Vec<(ServerEntry, SyncLockBatchRequest)>],
+    request_chunks: &[(ServerEntry, SyncLockBatchRequest)],
     relocated_lock_pubs: &HashSet<LockPubKey>,
     offenders: &humoco_wot::ServerOffenderList,
     evidence: &mut WaveDispatchEvidence,
-    hop0_builder: impl FnOnce() -> Option<(
-        Vec<String>,
-        Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
-    )>,
+    hop0_builder: impl FnOnce() -> Option<(Vec<String>, Vec<LockReceipt>)>,
 ) {
     let equiv_locks: HashSet<LockPubKey> = evidence
         .all_equiv_proofs
@@ -673,15 +530,10 @@ pub async fn retry_relocated_and_pending_chunks(
     let mut retried_pubs = relocated_lock_pubs.clone();
     retried_pubs.extend(pending_retry_pubs);
     retried_pubs.retain(|lp| !equiv_locks.contains(lp));
-    let mut retry_chunks: Vec<Vec<(ServerEntry, SyncLockBatchRequest)>> = request_chunks
+    let mut retry_chunks: Vec<(ServerEntry, SyncLockBatchRequest)> = request_chunks
         .iter()
-        .map(|wave| {
-            wave.iter()
-                .filter(|(s, _)| retried_pubs.contains(&s.lock_pub))
-                .cloned()
-                .collect::<Vec<_>>()
-        })
-        .filter(|wave| !wave.is_empty())
+        .filter(|(s, _)| retried_pubs.contains(&s.lock_pub))
+        .cloned()
         .collect();
     crate::intent_reconciliation::filter_offender_servers_from_chunks(&mut retry_chunks, offenders);
     if retry_chunks.is_empty() {
@@ -773,110 +625,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn test_sybil_fold_committee_dedupes_domains_admins_and_asns() {
-        let a1 = SybilServerCandidate {
-            write_url: "https://s1.evil-host.example/sync.php".into(),
-            lock_pub: [1u8; 32],
-            admin_pub: Some([10u8; 32]),
-            asn: Some(64500),
-        };
-        // Different URL, admin_pub, ASN, same lock_pub -> folded!
-        let a1_dup_lock = SybilServerCandidate {
-            write_url: "https://completely-different.example/sync.php".into(),
-            lock_pub: [1u8; 32],
-            admin_pub: Some([99u8; 32]),
-            asn: Some(64555),
-        };
-        // Different lock_pub, different admin_pub, same registrable domain -> folded!
-        let a2 = SybilServerCandidate {
-            write_url: "https://s2.evil-host.example/sync.php".into(),
-            lock_pub: [2u8; 32],
-            admin_pub: Some([11u8; 32]),
-            asn: Some(64501),
-        };
-        // Different domain, same admin_pub -> folded!
-        let a3 = SybilServerCandidate {
-            write_url: "https://unrelated.org/sync.php".into(),
-            lock_pub: [3u8; 32],
-            admin_pub: Some([10u8; 32]),
-            asn: Some(64502),
-        };
-        // Different domain, different admin_pub, same ASN -> folded!
-        let a4 = SybilServerCandidate {
-            write_url: "https://another.org/sync.php".into(),
-            lock_pub: [4u8; 32],
-            admin_pub: Some([12u8; 32]),
-            asn: Some(64500),
-        };
-        // Truly independent operator -> kept!
-        let b1 = SybilServerCandidate {
-            write_url: "https://honest.coop/sync.php".into(),
-            lock_pub: [5u8; 32],
-            admin_pub: Some([13u8; 32]),
-            asn: Some(64599),
-        };
-
-        let folded = sybil_fold_committee(&[a1, a1_dup_lock, a2, a3, a4, b1]);
-        assert_eq!(folded.len(), 2);
-        assert_eq!(folded[0].lock_pub, [1u8; 32]);
-        assert_eq!(folded[1].lock_pub, [5u8; 32]);
-    }
-
-    #[test]
-    fn test_extract_registrable_domain_edge_cases() {
-        assert_eq!(
-            extract_registrable_domain("http://127.0.0.1:8080/sync.php").as_deref(),
-            Some("127.0.0.1:8080")
-        );
-        assert_eq!(
-            extract_registrable_domain("http://127.0.0.1/sync.php").as_deref(),
-            Some("127.0.0.1:80")
-        );
-        assert_eq!(
-            extract_registrable_domain("http://[::1]:9000/sync.php").as_deref(),
-            Some("::1:9000")
-        );
-        assert_eq!(
-            extract_registrable_domain("https://93.184.216.34:8443/sync.php").as_deref(),
-            Some("93.184.216.34")
-        );
-        assert_eq!(
-            extract_registrable_domain("https://[2001:db8::1]:8443/sync.php").as_deref(),
-            Some("2001:db8::1")
-        );
-        assert_eq!(
-            extract_registrable_domain("http://localhost:3000/sync.php").as_deref(),
-            Some("localhost:3000")
-        );
-        assert_eq!(
-            extract_registrable_domain("http://sub.localhost:3001/sync.php").as_deref(),
-            Some("sub.localhost:3001")
-        );
-        assert_eq!(
-            extract_registrable_domain("https://a.b.co.uk/sync.php").as_deref(),
-            Some("b.co.uk")
-        );
-        assert_eq!(
-            extract_registrable_domain("https://x.y.com.au/sync.php").as_deref(),
-            Some("y.com.au")
-        );
-        assert_eq!(
-            extract_registrable_domain("https://a.b.example.org/sync.php").as_deref(),
-            Some("example.org")
-        );
-        assert_eq!(
-            extract_registrable_domain("HTTPS://Sub.Example.ORG./sync.php").as_deref(),
-            Some("example.org")
-        );
-        assert_eq!(
-            extract_registrable_domain("http://intranet/sync.php").as_deref(),
-            Some("intranet")
-        );
-        assert_eq!(extract_registrable_domain(""), None);
-        assert_eq!(extract_registrable_domain("not-a-valid-url"), None);
     }
 
     #[test]
@@ -1232,35 +980,6 @@ mod tests {
             );
             server.await.unwrap();
         }
-    }
-
-    #[test]
-    fn test_s04_f4_sybil_fold_skips_candidates_without_registrable_domain() {
-        let c_empty = SybilServerCandidate {
-            write_url: String::new(),
-            lock_pub: [1u8; 32],
-            admin_pub: Some([11u8; 32]),
-            asn: None,
-        };
-        let c_invalid = SybilServerCandidate {
-            write_url: "not-a-valid-url".to_string(),
-            lock_pub: [2u8; 32],
-            admin_pub: Some([12u8; 32]),
-            asn: None,
-        };
-        let c_valid = SybilServerCandidate {
-            write_url: "https://honest.example/sync.php".to_string(),
-            lock_pub: [3u8; 32],
-            admin_pub: Some([13u8; 32]),
-            asn: None,
-        };
-        let folded = sybil_fold_committee(&[c_empty, c_invalid, c_valid]);
-        assert_eq!(
-            folded.len(),
-            1,
-            "S04-F4: candidates without a registrable domain must be excluded"
-        );
-        assert_eq!(folded[0].lock_pub, [3u8; 32]);
     }
 
     #[tokio::test]
@@ -1735,10 +1454,7 @@ mod tests {
             }
         };
 
-        let waves = vec![
-            vec![(srv1.clone(), mk_req(1))],
-            vec![(srv1.clone(), mk_req(2))],
-        ];
+        let waves = vec![(srv1.clone(), mk_req(1)), (srv1.clone(), mk_req(2))];
         let client = sync_client::create_sync_http_client();
         let empty_cache = std::collections::BTreeMap::new();
         let mut res = dispatch_lock_committee_wave_chunks(
@@ -1875,8 +1591,7 @@ mod tests {
             lock_pub,
         );
         let manifest = AnchorManifest {
-            threshold: 1,
-            servers: vec![srv.clone()],
+            server: srv.clone(),
             creator_root_pub: creator_root_sk.verifying_key().to_bytes(),
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
@@ -2060,11 +1775,11 @@ mod tests {
         let res = dispatch_lock_committee_wave_chunks(
             &sync_client::create_sync_http_client(),
             &[
-                vec![(
+                (
                     srv.clone(),
                     mk_req(vec![e0.to_wire_hex().unwrap(), e1.to_wire_hex().unwrap()]),
-                )],
-                vec![(srv, mk_req(vec![e2.to_wire_hex().unwrap()]))],
+                ),
+                (srv, mk_req(vec![e2.to_wire_hex().unwrap()])),
             ],
             Duration::from_secs(2),
             &empty_cache,

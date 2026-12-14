@@ -694,6 +694,37 @@ impl From<crate::sync_client::SyncRevocationNotice> for FrontendSyncRevocationNo
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct FrontendSyncRelocationState {
+    pub old_write_url: String,
+    pub old_read_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_lock_pub: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planned_write_url: Option<String>,
+}
+
+impl From<crate::state::StoredSyncRelocationState> for FrontendSyncRelocationState {
+    fn from(s: crate::state::StoredSyncRelocationState) -> Self {
+        Self {
+            old_write_url: s.old_write_url,
+            old_read_url: s.old_read_url,
+            expected_lock_pub: s.expected_lock_pub,
+            planned_write_url: s.planned_write_url,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendSyncRelocationResult {
+    pub status: FrontendSyncAdminStatus,
+    pub old_write_url: Option<String>,
+    pub old_signpost_updated: bool,
+    pub lock_pub_verified: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct FrontendSyncAdminStatus {
     pub descriptor: FrontendSyncDescriptor,
     pub admin_pubkey: String,
@@ -709,6 +740,8 @@ pub struct FrontendSyncAdminStatus {
     pub total_member_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revocation: Option<FrontendSyncRevocationNotice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relocation: Option<FrontendSyncRelocationState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1040,6 +1073,7 @@ mod s11_tests {
             allow: vec![],
             total_member_count: 0,
             revocation: Some(notice.into()),
+            relocation: None,
             server_version: Some("0.1.5".to_string()),
             protocol_version: Some(1),
             server_runtime: Some("php".to_string()),

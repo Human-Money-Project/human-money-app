@@ -141,7 +141,7 @@ pub(crate) async fn create_guarantor_claim_bundle_impl(
                     .map(|m| {
                         crate::services::common::max_pow_base_bits_for_servers(
                             &lifecycle,
-                            m.servers.iter().map(|s| s.lock_pub),
+                            std::iter::once(m.server.lock_pub),
                         )
                     })
                     .unwrap_or(human_money_core::humoco_proto::crypto::DEFAULT_LOCK_POW_BASE_BITS)
@@ -356,7 +356,7 @@ pub fn abandon_dead_quorum_l2_intent_impl(
     }
     let now_ms = human_money_core::services::utils::current_unix_timestamp_ms();
     service
-        .abandon_dead_quorum_l2_intent(local_instance_id, now_ms, pw)
+        .abandon_unreachable_l2_intent(local_instance_id, now_ms, pw)
         .map_err(FrontendError::from)?;
     Ok("abandoned_by_user".to_string())
 }
@@ -926,13 +926,12 @@ mod tests {
             .unwrap()
             .unwrap();
         let manifest = AnchorManifest {
-            threshold: 1,
-            servers: vec![crate::sync_client::signed_server_entry_for_test(
+            server: crate::sync_client::signed_server_entry_for_test(
                 format!("http://127.0.0.1:{p1}/sync.php"),
                 format!("http://127.0.0.1:{p1}/d"),
                 &sk1,
                 sk1.verifying_key().to_bytes(),
-            )],
+            ),
             creator_root_pub: mig_pub,
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,

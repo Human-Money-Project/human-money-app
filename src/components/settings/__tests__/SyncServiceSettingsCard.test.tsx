@@ -874,7 +874,9 @@ describe('SyncServiceSettingsCard Component', () => {
         fireEvent.click(hostTabBtn);
 
         expect(await screen.findByText('Server migration to new host')).toBeInTheDocument();
-        expect(screen.getByText(/→ https:\/\/replacement\.example\/sync\.php/)).toBeInTheDocument();
+        expect(screen.getByTestId('sync-host-relocate-target-input')).toHaveValue(
+            'https://replacement.example/sync.php',
+        );
     });
 
     it('probes contact syncs at most once on mount even when discovered drops are unverified', async () => {

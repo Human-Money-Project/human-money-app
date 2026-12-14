@@ -1,14 +1,15 @@
 // src/components/voucher/VoucherBasicsForm.tsx
 
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Coins, AlertCircle, AlertTriangle, FlaskConical, FileSignature, Clock, ShieldCheck, Server, WifiOff } from "lucide-react";
+import { Coins, AlertCircle, AlertTriangle, FlaskConical, FileSignature, Clock, ShieldCheck, WifiOff } from "lucide-react";
 import { Card } from "../ui/Card";
 import { Input } from "../ui/Input";
 import { HelpIcon } from "../ui/HelpIcon";
 import { Advanced } from "../ui/Advanced";
 import { Disclosure } from "../ui/Disclosure";
-import { VoucherStandardInfo, VoucherStandardDefinition, LockProtectionOverviewDto, LockServerItemDto, Contact } from "../../types";
-import { getStandardShortSummary, lookupBackendTieredThreshold } from "../../hooks/useVoucherCreation";
+import { VoucherStandardInfo, VoucherStandardDefinition, LockProtectionOverviewDto, LockServerItemDto } from "../../types";
+import { getStandardShortSummary } from "../../hooks/useVoucherCreation";
 import { translateSignatureRole } from "../../utils/signatureHints";
 
 function extractServerHost(writeUrl: string): string {
@@ -44,11 +45,8 @@ interface VoucherBasicsFormProps {
     lockOverview?: LockProtectionOverviewDto | null;
     requiredSignatures?: Record<string, number>;
     onRequiredSignaturesChange?: (val: Record<string, number>) => void;
-    contacts?: Contact[];
-    cosignerDids?: string[];
-    onCosignerDidsChange?: (dids: string[]) => void;
-    selectedLockPubs?: string[];
-    onSelectedLockPubsChange?: (pubs: string[]) => void;
+    selectedLockPub?: string | null;
+    onSelectedLockPubChange?: (pub: string | null) => void;
 }
 
 export function VoucherBasicsForm({
@@ -76,13 +74,11 @@ export function VoucherBasicsForm({
     lockOverview = null,
     requiredSignatures = {},
     onRequiredSignaturesChange,
-    contacts = [],
-    cosignerDids = [],
-    onCosignerDidsChange,
-    selectedLockPubs = [],
-    onSelectedLockPubsChange,
+    selectedLockPub = null,
+    onSelectedLockPubChange,
 }: VoucherBasicsFormProps) {
     const { t, i18n } = useTranslation();
+    const [isLockPickerOpen, setIsLockPickerOpen] = useState(false);
 
     const additionalSignaturesRange = parsedStandard?.immutable?.issuance?.additionalSignaturesRange;
     const minGuarantors = additionalSignaturesRange && additionalSignaturesRange[0] !== undefined ? additionalSignaturesRange[0] : 0;
@@ -150,90 +146,93 @@ export function VoucherBasicsForm({
     const readyTrustedServers: LockServerItemDto[] = (lockOverview?.servers ?? []).filter(
         (s) => s.trusted && s.status === 'ok' && Boolean(s.lockPub?.trim())
     );
-    const effectiveLockPubs: string[] =
-        selectedLockPubs.length > 0
-            ? selectedLockPubs
-            : lockOverview?.expectedLockPubs && lockOverview.expectedLockPubs.length > 0
-              ? lockOverview.expectedLockPubs
-              : readyTrustedServers.slice(0, 5).map((s) => s.lockPub);
-    const effectiveSelectedServers: LockServerItemDto[] = effectiveLockPubs
-        .map((pub) =>
-            readyTrustedServers.find(
-                (s) => s.lockPub.toLowerCase() === pub.toLowerCase()
-            )
-        )
-        .filter((s): s is LockServerItemDto => Boolean(s));
-    const effectiveThreshold =
-        selectedLockPubs.length === 0 && (lockOverview?.expectedThreshold ?? 0) > 0
-            ? (lockOverview?.expectedThreshold ?? 0)
-            : lookupBackendTieredThreshold(lockOverview, effectiveLockPubs.length);
+    const activeTargetPub =
+        selectedLockPub?.trim() ||
+        lockOverview?.expectedLockPub?.trim() ||
+        readyTrustedServers[0]?.lockPub?.trim() ||
+        null;
+    const effectiveSelectedServer: LockServerItemDto | null =
+        !allowOfflineOnly && activeTargetPub
+            ? (readyTrustedServers.find(
+                  (s) => s.lockPub.toLowerCase() === activeTargetPub.toLowerCase()
+              ) ?? null)
+            : null;
     const requiresCosignatures =
         !nonRedeemable &&
-        (minGuarantors > 0 ||
-            cosignerDids.length > 0 ||
-            Object.values(requiredSignatures).some((count) => count > 0));
+        (minGuarantors > 0 || Object.values(requiredSignatures).some((count) => count > 0));
     const onlyOwnServersSelectedForCosigned =
         requiresCosignatures &&
-        effectiveSelectedServers.length > 0 &&
-        effectiveSelectedServers.every((s) => s.source === 'own');
-    const selectedHostsSummary = effectiveSelectedServers
-        .map((s) => extractServerHost(s.writeUrl))
-        .join(', ');
-
-    const toggleLockServer = (lockPub: string) => {
-        if (!onSelectedLockPubsChange) return;
-        const normalized = lockPub.toLowerCase();
-        const current = [...effectiveLockPubs];
-        const existsIdx = current.findIndex((p) => p.toLowerCase() === normalized);
-        if (existsIdx >= 0) {
-            if (current.length <= 1) return;
-            current.splice(existsIdx, 1);
-        } else {
-            if (current.length >= 5) return;
-            current.push(lockPub);
-        }
-        onSelectedLockPubsChange(current);
-    };
+        !allowOfflineOnly &&
+        effectiveSelectedServer !== null &&
+        effectiveSelectedServer.source === 'own';
+    const selectedHost = effectiveSelectedServer
+        ? extractServerHost(effectiveSelectedServer.writeUrl)
+        : null;
 
     const anchorSelectorSection = !nonRedeemable ? (
         hasLiveOnline || hasOfflineCached ? (
             <div className="space-y-2 p-4 rounded-3xl border border-theme-subtle bg-white/70">
-                <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-black text-theme-light uppercase tracking-widest">
-                        {t('voucher.basics.l2AnchorLabel', 'Online Lock Protection')}
-                    </span>
-                    <HelpIcon topic="l2Protection" size={14} />
+                <div
+                    data-testid="voucher-auto-lock-notice"
+                    className={`rounded-xl p-2.5 border flex items-center justify-between gap-2 text-[11px] font-medium ${
+                        allowOfflineOnly
+                            ? 'text-amber-900 bg-amber-50 border-amber-200'
+                            : 'text-emerald-900 bg-emerald-50 border-emerald-200'
+                    }`}
+                >
+                    <div className="flex items-center gap-2 min-w-0">
+                        {allowOfflineOnly ? (
+                            <WifiOff size={14} className="shrink-0 text-amber-600" />
+                        ) : (
+                            <ShieldCheck size={14} className="shrink-0 text-emerald-600" />
+                        )}
+                        <span className="truncate font-semibold">
+                            {allowOfflineOnly
+                                ? t(
+                                      'voucher.basics.l2SelectedOfflineOnly',
+                                      'Online protection: None (offline-only)'
+                                  )
+                                : selectedHost
+                                  ? t('voucher.basics.l2SelectedSingleLine', {
+                                        service: selectedHost,
+                                        defaultValue: 'Online protection: {{service}}',
+                                    })
+                                  : hasLiveOnline
+                                    ? t(
+                                          'voucher.basics.l2AutoProtectedLive',
+                                          'Online protection: Active automatically'
+                                      )
+                                    : t(
+                                          'voucher.basics.l2AutoProtectedCached',
+                                          'Online protection: Offline-cached protection set'
+                                      )}
+                        </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                        {(readyTrustedServers.length > 0 || onAllowOfflineOnlyChange) && (
+                            <button
+                                type="button"
+                                data-testid="voucher-lock-server-picker-toggle"
+                                disabled={isLoading}
+                                onClick={() => setIsLockPickerOpen((v) => !v)}
+                                className="px-2 py-1 rounded-lg bg-white/80 hover:bg-white border border-current/20 text-[10px] font-bold cursor-pointer transition-colors"
+                            >
+                                {isLockPickerOpen
+                                    ? t('common.done', 'Done')
+                                    : t('common.change', 'Change')}
+                            </button>
+                        )}
+                        <HelpIcon topic="l2Protection" size={14} />
+                    </div>
                 </div>
                 <p
-                    data-testid="voucher-auto-lock-notice"
-                    className="text-[11px] text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 flex items-start gap-2 font-medium"
+                    data-testid="voucher-l2-simple-hint"
+                    className="text-[11px] text-theme-secondary leading-snug px-1"
                 >
-                    <ShieldCheck size={14} className="shrink-0 mt-0.5 text-emerald-600" />
-                    <span className="min-w-0 break-words">
-                        {hasLiveOnline
-                            ? effectiveLockPubs.length === 1 && selectedHostsSummary
-                                ? t('voucher.basics.l2PinnedSingleServer', {
-                                      server: selectedHostsSummary,
-                                      defaultValue: 'Secured by {{server}} (1 trusted server).',
-                                  })
-                                : effectiveLockPubs.length > 1 && effectiveThreshold > 0 && selectedHostsSummary
-                                  ? t('voucher.basics.l2PinnedMultiServer', {
-                                        threshold: effectiveThreshold,
-                                        count: effectiveLockPubs.length,
-                                        servers: selectedHostsSummary,
-                                        defaultValue:
-                                            'Secured by {{threshold}}-of-{{count}} servers: {{servers}}.',
-                                    })
-                                  : t(
-                                        'voucher.basics.l2AutoProtectedLive',
-                                        'Automatic online double-spend protection is active ({{count}} trusted services).',
-                                        { count: lockOverview?.readyTrustedCount ?? 0 }
-                                    )
-                            : t(
-                                  'voucher.basics.l2AutoProtectedCached',
-                                  'Automatic online double-spend protection will use your pre-warmed protection set.'
-                              )}
-                    </span>
+                    {t(
+                        'voucher.basics.l2SimpleExplanation',
+                        'Helps prevent accidental double spending. The service cannot see balances or names, cannot freeze accounts, and vouchers remain usable offline if it is temporarily unreachable.'
+                    )}
                 </p>
                 {onlyOwnServersSelectedForCosigned && (
                     <p
@@ -244,64 +243,49 @@ export function VoucherBasicsForm({
                         <span>
                             {t(
                                 'voucher.basics.cosignerOwnServerOnlyWarning',
-                                'Only your own sync server is selected. Co-signers/guarantors may reject vouchers protected solely by the issuer’s server — choose a neutral regional server or include a co-signer.'
+                                'You selected your own private protection service. For guaranteed vouchers, a neutral regional or club service is recommended so guarantors can trust it independently.'
                             )}
                         </span>
                     </p>
                 )}
-                {readyTrustedServers.length > 0 && onSelectedLockPubsChange && (
-                    <Disclosure
-                        title={
-                            <span className="text-[11px] font-bold text-theme-secondary">
-                                {t('voucher.basics.l2SelectServersToggle', 'Choose protection servers')}
-                            </span>
-                        }
-                        subtitle={
-                            selectedLockPubs.length > 0
-                                ? t('voucher.basics.l2SelectedCount', {
-                                      count: selectedLockPubs.length,
-                                      defaultValue: '{{count}} selected',
-                                  })
-                                : t('voucher.basics.l2SelectionAuto', 'Automatic')
-                        }
-                        icon={<Server size={13} className="text-theme-primary" />}
-                        toggleTestId="voucher-lock-server-picker-toggle"
-                        contentTestId="voucher-lock-server-picker-content"
-                        className="border border-theme-subtle/80 rounded-2xl overflow-hidden bg-white/80"
-                        buttonClassName="w-full flex items-center justify-between gap-2 px-3 py-2 bg-slate-50/70 hover:bg-slate-100/70 transition-colors text-left cursor-pointer"
-                        contentClassName="p-2.5 border-t border-theme-subtle/70 bg-white space-y-2"
+                {isLockPickerOpen && (readyTrustedServers.length > 0 || onAllowOfflineOnlyChange) && (
+                    <div
+                        data-testid="voucher-lock-server-picker-content"
+                        className="p-2.5 border border-theme-subtle/80 rounded-2xl bg-white space-y-2"
                     >
                         <p className="text-[10px] text-theme-secondary leading-snug">
                             {t(
                                 'voucher.basics.l2SelectServersHint',
-                                'Pin 1 to 5 trusted servers for this voucher (e.g. a single neutral regional club server). If the server changes its domain with the same key, the voucher follows automatically.'
+                                'Choose a single fixed protection service for this voucher (preferably a neutral regional or club service) or issue it offline-only.'
                             )}
                         </p>
-                        <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                        <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
                             {readyTrustedServers.map((server) => {
-                                const isChecked = effectiveLockPubs.some(
-                                    (p) => p.toLowerCase() === server.lockPub.toLowerCase()
-                                );
-                                const disableUncheck = isChecked && effectiveLockPubs.length <= 1;
-                                const disableCheck = !isChecked && effectiveLockPubs.length >= 5;
-                                const isDisabled = isLoading || disableUncheck || disableCheck;
+                                const isChecked =
+                                    !allowOfflineOnly &&
+                                    effectiveSelectedServer?.lockPub.toLowerCase() ===
+                                        server.lockPub.toLowerCase();
                                 return (
                                     <label
                                         key={server.lockPub}
                                         className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-[11px] border bg-slate-50/60 ${
-                                            isDisabled
+                                            isLoading
                                                 ? 'opacity-60 cursor-not-allowed'
                                                 : 'cursor-pointer hover:bg-white'
                                         } border-theme-subtle/70`}
                                     >
                                         <span className="flex items-center gap-2 min-w-0">
                                             <input
-                                                type="checkbox"
+                                                type="radio"
+                                                name="voucher-lock-server-choice"
                                                 data-testid={`lock-server-option-${server.lockPub}`}
                                                 checked={isChecked}
-                                                disabled={isDisabled}
-                                                onChange={() => toggleLockServer(server.lockPub)}
-                                                className="rounded border-theme-subtle text-theme-primary focus:ring-theme-primary"
+                                                disabled={isLoading}
+                                                onChange={() => {
+                                                    onAllowOfflineOnlyChange?.(false);
+                                                    onSelectedLockPubChange?.(server.lockPub);
+                                                }}
+                                                className="border-theme-subtle text-theme-primary focus:ring-theme-primary"
                                             />
                                             <span className="font-semibold text-theme-primary truncate">
                                                 {extractServerHost(server.writeUrl)}
@@ -317,19 +301,52 @@ export function VoucherBasicsForm({
                                     </label>
                                 );
                             })}
+                            {onAllowOfflineOnlyChange && (
+                                <label
+                                    className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-[11px] border bg-slate-50/60 ${
+                                        isLoading
+                                            ? 'opacity-60 cursor-not-allowed'
+                                            : 'cursor-pointer hover:bg-white'
+                                    } border-theme-subtle/70`}
+                                >
+                                    <span className="flex items-center gap-2 min-w-0">
+                                        <input
+                                            type="radio"
+                                            name="voucher-lock-server-choice"
+                                            data-testid="lock-server-option-offline-only"
+                                            checked={allowOfflineOnly}
+                                            disabled={isLoading}
+                                            onChange={() => {
+                                                onAllowOfflineOnlyChange(true);
+                                                onSelectedLockPubChange?.(null);
+                                            }}
+                                            className="border-theme-subtle text-theme-primary focus:ring-theme-primary"
+                                        />
+                                        <span className="font-semibold text-theme-secondary truncate">
+                                            {t(
+                                                'voucher.basics.l2OptionOfflineOnly',
+                                                'Without online protection (offline-only)'
+                                            )}
+                                        </span>
+                                    </span>
+                                </label>
+                            )}
                         </div>
-                        {selectedLockPubs.length > 0 && (
+                        {(selectedLockPub || allowOfflineOnly) && onSelectedLockPubChange && (
                             <button
                                 type="button"
                                 data-testid="voucher-lock-servers-reset"
                                 disabled={isLoading}
-                                onClick={() => onSelectedLockPubsChange([])}
+                                onClick={() => {
+                                    onAllowOfflineOnlyChange?.(false);
+                                    onSelectedLockPubChange(null);
+                                }}
                                 className="text-[10px] font-bold text-theme-primary hover:underline cursor-pointer"
                             >
                                 {t('voucher.basics.l2ResetSelection', 'Use automatic recommendation')}
                             </button>
                         )}
-                    </Disclosure>
+                    </div>
                 )}
             </div>
         ) : (
@@ -467,74 +484,6 @@ export function VoucherBasicsForm({
                                 const fallback = isSingleRole ? minGuarantors : 0;
                                 return acc + (requiredSignatures[role] ?? fallback);
                             }, 0);
-                            const cosignerSelectorBlock =
-                                !nonRedeemable &&
-                                onCosignerDidsChange &&
-                                contacts.length > 0 &&
-                                (minGuarantors > 0 || totalSelected > 0) ? (
-                                    <div
-                                        data-testid="cosigner-contact-selector"
-                                        className="mt-2.5 pt-2.5 border-t border-amber-500/20 space-y-1.5"
-                                    >
-                                        <p className="text-[11px] font-bold text-amber-950">
-                                            {t('voucher.basics.cosignerSelectorLabel', 'Planned co-signers (optional)')}
-                                        </p>
-                                        <p className="text-[10px] text-amber-800/80 leading-snug">
-                                            {t(
-                                                'voucher.basics.cosignerSelectorHint',
-                                                'Optionally includes their trusted sync services at creation.'
-                                            )}
-                                        </p>
-                                        <div className="max-h-32 overflow-y-auto space-y-1 pr-1">
-                                            {contacts.map((contact) => {
-                                                const isSelected = cosignerDids.includes(contact.did);
-                                                const displayName =
-                                                    [contact.profile?.firstName, contact.profile?.lastName]
-                                                        .filter(Boolean)
-                                                        .join(' ')
-                                                        .trim() || `${contact.did.slice(0, 18)}…`;
-                                                const disabled =
-                                                    isLoading || (!isSelected && cosignerDids.length >= 4);
-                                                return (
-                                                    <label
-                                                        key={contact.did}
-                                                        className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-[11px] border bg-white/70 ${
-                                                            disabled
-                                                                ? 'opacity-50 cursor-not-allowed'
-                                                                : 'cursor-pointer hover:bg-white'
-                                                        } border-amber-200/70`}
-                                                    >
-                                                        <span className="flex items-center gap-2 min-w-0">
-                                                            <input
-                                                                type="checkbox"
-                                                                checked={isSelected}
-                                                                disabled={disabled}
-                                                                onChange={(e) => {
-                                                                    if (e.target.checked) {
-                                                                        onCosignerDidsChange([
-                                                                            ...cosignerDids,
-                                                                            contact.did,
-                                                                        ]);
-                                                                    } else {
-                                                                        onCosignerDidsChange(
-                                                                            cosignerDids.filter(
-                                                                                (d) => d !== contact.did
-                                                                            )
-                                                                        );
-                                                                    }
-                                                                }}
-                                                                className="rounded border-amber-400 text-theme-primary focus:ring-theme-primary"
-                                                            />
-                                                            <span className="font-semibold text-amber-950 truncate">
-                                                                {displayName}
-                                                            </span>
-                                                        </span>
-                                                    </label>
-                                                );
-                                            })}
-                                        </div>
-                                    </div>
-                                ) : null;
                             if (isFixedSingleRole) {
                                 return (
                                     <div
@@ -551,7 +500,6 @@ export function VoucherBasicsForm({
                                                     ? t('voucher.basics.guarantorRequirementMinuto')
                                                     : t('voucher.basics.guarantorRequirementGeneric', { count: minGuarantors })}
                                             </p>
-                                            {cosignerSelectorBlock}
                                         </div>
                                     </div>
                                 );
@@ -642,7 +590,6 @@ export function VoucherBasicsForm({
                                                 : t('voucher.basics.optionalSignaturesTitle', 'Require additional signatures')}
                                         </p>
                                         {stepperContent}
-                                        {cosignerSelectorBlock}
                                     </div>
                                 </div>
                             );

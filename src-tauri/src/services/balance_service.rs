@@ -493,7 +493,6 @@ pub(crate) fn build_enriched_voucher_details(
         .find(|intent| {
             intent.created_change_local_id.as_deref() == Some(local_id)
                 && intent.terminal_resolution.is_none()
-                && !intent.has_target_slot_quorum()
         })
         .map(|intent| intent.local_instance_id.clone());
     Ok(frontend_details)
@@ -1585,13 +1584,12 @@ mod tests {
                     .unwrap();
                 let retain_q = encode_quarter(year, 1).unwrap();
                 let manifest = AnchorManifest {
-                    threshold: 1,
-                    servers: vec![crate::sync_client::signed_server_entry_for_test(
+                    server: crate::sync_client::signed_server_entry_for_test(
                         "https://s1.example/sync.php",
                         "https://s1.example/d",
                         &sk,
                         sk.verifying_key().to_bytes(),
-                    )],
+                    ),
                     creator_root_pub: creator_mig_pub,
                     issued_at_ms: 1_760_000_000_000,
                     retain_until_quarter: retain_q,
@@ -2028,13 +2026,12 @@ mod tests {
             })
             .unwrap();
         let manifest = AnchorManifest {
-            threshold: 1,
-            servers: vec![test_utils::signed_server_entry(
+            server: test_utils::signed_server_entry(
                 "https://m7b-app.example/sync.php",
                 "https://m7b-app.example/read",
                 &srv_sk,
                 srv_sk.verifying_key().to_bytes(),
-            )],
+            ),
             creator_root_pub: creator_mig_pub,
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: encode_quarter(2035, 4).unwrap(),

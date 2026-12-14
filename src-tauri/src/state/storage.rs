@@ -42,9 +42,9 @@ pub struct PostOutboxEntry {
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct StoredPrecommitL2Evidence {
-    pub quorum_certificates: Vec<(
+    pub lock_receipts: Vec<(
         String,
-        Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+        Vec<human_money_core::humoco_proto::types::LockReceipt>,
     )>,
     pub competing_entries: Vec<(human_money_core::models::layer2_api::LockEntry, u32)>,
     pub is_conflict: bool,
@@ -115,6 +115,16 @@ pub struct StoredPostPollCache {
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct StoredSyncRelocationState {
+    pub old_write_url: String,
+    pub old_read_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_lock_pub: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planned_write_url: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct StoredSyncAdmin {
     pub descriptor: humoco_market::DropDescriptor,
     #[serde(default)]
@@ -128,6 +138,8 @@ pub struct StoredSyncAdmin {
     pub last_members_hash: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revocation: Option<crate::sync_client::SyncRevocationNotice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relocation: Option<StoredSyncRelocationState>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]

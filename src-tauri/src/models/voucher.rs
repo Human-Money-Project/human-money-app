@@ -75,14 +75,6 @@ impl From<human_money_core::models::profile::PublicProfile> for FrontendCreatorD
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct FrontendExpectedL2Committee {
-    pub lock_pubs: Vec<String>,
-    pub threshold: u8,
-    pub source: String, // "live" | "cached" | "none"
-}
-
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct FrontendNewVoucherData {
@@ -95,17 +87,13 @@ pub struct FrontendNewVoucherData {
     #[serde(default)]
     pub allow_offline_only: bool,
     #[serde(default)]
-    pub expected_committee: Option<FrontendExpectedL2Committee>,
-    #[serde(default)]
     pub force_reprobe: bool,
     #[serde(default)]
     pub explicit_offline_only: bool,
     #[serde(default)]
     pub required_signatures: std::collections::BTreeMap<String, u32>,
     #[serde(default)]
-    pub cosigner_dids: Vec<String>,
-    #[serde(default)]
-    pub selected_lock_pubs: Option<Vec<String>>,
+    pub selected_lock_pub: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
