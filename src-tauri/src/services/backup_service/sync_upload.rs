@@ -696,16 +696,24 @@ fn canonical_drop_pub_key(raw: &str) -> String {
 fn classify_backup_targets(
     policy: &crate::settings::SecurityPolicy,
     own_desc_opt: Option<&humoco_market::DropDescriptor>,
+    own_sunset_at: Option<u64>,
     candidate_targets: &[humoco_market::DropDescriptor],
 ) -> BackupTargetClassification {
     let mut private_urls = std::collections::HashSet::new();
     if let Some(own) = own_desc_opt {
-        let norm = normalize_sync_url(&own.write_url);
-        if !norm.is_empty() {
-            private_urls.insert(norm);
+        if own_sunset_at.is_none() {
+            let norm = normalize_sync_url(&own.write_url);
+            if !norm.is_empty() {
+                private_urls.insert(norm);
+            }
         }
     }
     for contact_sync in &policy.market_selected_syncs {
+        if crate::services::sync_endpoints::is_endpoint_deprecating(&contact_sync.status)
+            || crate::services::sync_endpoints::is_endpoint_revoked(&contact_sync.status)
+        {
+            continue;
+        }
         let norm = normalize_sync_url(&contact_sync.write_url);
         if !norm.is_empty() {
             private_urls.insert(norm);
@@ -1909,6 +1917,7 @@ pub(crate) async fn sync_backup_with_standards_impl(
         let classification = classify_backup_targets(
             &prep.security_policy,
             own_desc_opt.as_ref(),
+            own_sunset_at,
             &candidate_targets,
         );
 
@@ -2354,5 +2363,56 @@ mod tests {
             ),
             2
         );
+    }
+
+    #[test]
+    fn classify_backup_targets_excludes_draining_private_mirrors() {
+        let own_desc = humoco_market::DropDescriptor {
+            write_url: "https://own.example/sync.php".to_string(),
+            read_url: "https://own.example/d".to_string(),
+            slot_id: None,
+            drop_pub: "aa".repeat(32),
+        };
+        let policy = crate::settings::SecurityPolicy {
+            market_selected_syncs: vec![crate::models::FrontendSyncDescriptor {
+                write_url: "https://friend-draining.example/sync.php".to_string(),
+                read_url: "https://friend-draining.example/d".to_string(),
+                drop_pub: "bb".repeat(32),
+                status: "deprecating".to_string(),
+                sunset_at: Some(1_850_000_000),
+                ..Default::default()
+            }],
+            public_syncs: vec![crate::settings::StoredPublicSync {
+                write_url: "https://starter.example/sync.php".to_string(),
+                read_url: "https://starter.example/d".to_string(),
+                drop_pub: "cc".repeat(32),
+                access_pubkey: "dd".repeat(32),
+                enabled: true,
+                is_starter_sync: true,
+                authorized_channels: vec!["backup".to_string()],
+                status: "active".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let starter_desc = humoco_market::DropDescriptor {
+            write_url: "https://starter.example/sync.php".to_string(),
+            read_url: "https://starter.example/d".to_string(),
+            slot_id: Some("dd".repeat(32)),
+            drop_pub: "cc".repeat(32),
+        };
+        let targets = [own_desc.clone(), starter_desc];
+        let active_class = classify_backup_targets(&policy, Some(&own_desc), None, &targets);
+        assert!(active_class
+            .private_urls
+            .contains("https://own.example/sync.php"));
+
+        let draining_class =
+            classify_backup_targets(&policy, Some(&own_desc), Some(1_850_000_000), &targets);
+        assert!(draining_class.private_urls.is_empty());
+        assert!(draining_class.active_private_drop_pubs.is_empty());
+        assert!(draining_class
+            .unpinned_starter_urls
+            .contains("https://starter.example/sync.php"));
     }
 }

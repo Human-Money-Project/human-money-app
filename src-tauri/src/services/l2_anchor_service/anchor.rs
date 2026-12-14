@@ -436,10 +436,14 @@ pub(crate) async fn assemble_single_anchor_for_voucher(
                 let policy = state
                     .get_or_load_security_policy(service, password)
                     .map_err(FrontendError::from)?;
+                let lifecycle = state
+                    .get_or_load_internal_lifecycle(service, password)
+                    .map_err(FrontendError::from)?;
                 let offenders = state.get_or_load_server_offender_list(service, password)?;
                 let reused = find_reusable_offline_anchor(
                     service,
                     &policy,
+                    &lifecycle,
                     &offenders,
                     deletable_ms,
                     Some(target_pk),
@@ -500,10 +504,14 @@ pub(crate) async fn assemble_single_anchor_for_voucher(
             let policy = state
                 .get_or_load_security_policy(service, password)
                 .map_err(FrontendError::from)?;
+            let lifecycle = state
+                .get_or_load_internal_lifecycle(service, password)
+                .map_err(FrontendError::from)?;
             let offenders = state.get_or_load_server_offender_list(service, password)?;
             Ok(find_reusable_offline_anchor(
                 service,
                 &policy,
+                &lifecycle,
                 &offenders,
                 deletable_ms,
                 None,

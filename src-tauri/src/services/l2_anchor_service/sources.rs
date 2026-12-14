@@ -546,6 +546,51 @@ pub(crate) fn has_complete_unbound_series_tickets(
         })
 }
 
+fn is_manifest_server_draining_or_revoked(
+    server: &ServerEntry,
+    lifecycle: &InternalLifecycleState,
+    policy: &SecurityPolicy,
+    own_admin: Option<&crate::state::StoredSyncAdmin>,
+) -> bool {
+    let lock_hex = hex::encode(server.lock_pub);
+    let admin_hex = hex::encode(server.admin_pub);
+    if let Some(probe) = lifecycle.l2_probe_cache.get(&lock_hex) {
+        if probe.sunset_at.is_some() {
+            return true;
+        }
+    }
+    if lifecycle.l2_probe_cache.values().any(|p| {
+        p.sunset_at.is_some()
+            && matches_sync_endpoint(&p.admin_pub, &p.write_url, &admin_hex, &server.write_url)
+    }) {
+        return true;
+    }
+    if let Some(adm) = own_admin {
+        if adm.revocation.is_some()
+            && matches_sync_endpoint(
+                &adm.descriptor.drop_pub,
+                &adm.descriptor.write_url,
+                &admin_hex,
+                &server.write_url,
+            )
+        {
+            return true;
+        }
+    }
+    if policy.market_selected_syncs.iter().any(|d| {
+        (crate::services::sync_endpoints::is_endpoint_deprecating(&d.status)
+            || crate::services::sync_endpoints::is_endpoint_revoked(&d.status))
+            && matches_sync_endpoint(&d.drop_pub, &d.write_url, &admin_hex, &server.write_url)
+    }) {
+        return true;
+    }
+    policy.public_syncs.iter().any(|ps| {
+        (crate::services::sync_endpoints::is_endpoint_deprecating(&ps.status)
+            || crate::services::sync_endpoints::is_endpoint_revoked(&ps.status))
+            && matches_sync_endpoint(&ps.drop_pub, &ps.write_url, &admin_hex, &server.write_url)
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn find_reusable_online_series_anchor(
     service: &mut human_money_core::app_service::AppService,
@@ -557,6 +602,10 @@ pub(super) fn find_reusable_online_series_anchor(
     password: Option<&str>,
 ) -> Option<([u8; 32], AnchorManifest)> {
     let l2_lc = crate::l2_lifecycle::load_lifecycle_state(service, password).unwrap_or_default();
+    let own_admin =
+        crate::services::sync_engine::admin::load_stored_sync_admin_opt(service, password)
+            .ok()
+            .flatten();
     service
         .with_wallet(|w| {
             let mut best: Option<(u64, [u8; 32], AnchorManifest)> = None;
@@ -582,6 +631,10 @@ pub(super) fn find_reusable_online_series_anchor(
                     continue;
                 }
                 let s = &manifest.server;
+                if is_manifest_server_draining_or_revoked(s, lifecycle, policy, own_admin.as_ref())
+                {
+                    continue;
+                }
                 let admin_hex = hex::encode(s.admin_pub);
                 let lock_hex = hex::encode(s.lock_pub);
                 if lock_admin_trust_override(policy, &admin_hex)
@@ -632,12 +685,17 @@ pub(super) fn find_reusable_online_series_anchor(
 pub(super) fn find_reusable_offline_anchor(
     service: &mut human_money_core::app_service::AppService,
     policy: &SecurityPolicy,
+    lifecycle: &InternalLifecycleState,
     offenders: &humoco_wot::ServerOffenderList,
     deletable_ms: u64,
     required_lock_pub: Option<[u8; 32]>,
     password: Option<&str>,
 ) -> Option<([u8; 32], AnchorManifest)> {
     let l2_lc = crate::l2_lifecycle::load_lifecycle_state(service, password).unwrap_or_default();
+    let own_admin =
+        crate::services::sync_engine::admin::load_stored_sync_admin_opt(service, password)
+            .ok()
+            .flatten();
     service
         .with_wallet(|w| {
             let mut best: Option<(u64, [u8; 32], AnchorManifest)> = None;
@@ -664,7 +722,12 @@ pub(super) fn find_reusable_offline_anchor(
                     continue;
                 }
                 let s = &manifest.server;
-                let server_ok = lock_admin_trust_override(policy, &hex::encode(s.admin_pub))
+                let server_ok = !is_manifest_server_draining_or_revoked(
+                    s,
+                    lifecycle,
+                    policy,
+                    own_admin.as_ref(),
+                ) && lock_admin_trust_override(policy, &hex::encode(s.admin_pub))
                     != LockAdminTrustOverride::ExplicitlyDistrusted
                     && !crate::l2_lifecycle::is_server_key_revoked(
                         offenders,

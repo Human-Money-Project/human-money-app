@@ -140,6 +140,7 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
     const [sunsetDate, setSunsetDate] = useState(() =>
         computeDefaultSunsetDateStr(adminStatus.maxActiveLockQuarter),
     );
+    const [sunsetDateDirty, setSunsetDateDirty] = useState(false);
     const [sunsetReason, setSunsetReason] = useState('');
     const [relocationTargetUrl, setRelocationTargetUrl] = useState(
         adminStatus.relocation?.plannedWriteUrl || adminStatus.revocation?.replacement?.writeUrl || ''
@@ -254,6 +255,12 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
         }
     }, [adminStatus.relocation?.plannedWriteUrl, adminStatus.revocation?.replacement?.writeUrl]);
 
+    useEffect(() => {
+        if (!sunsetDateDirty) {
+            setSunsetDate(computeDefaultSunsetDateStr(adminStatus.maxActiveLockQuarter));
+        }
+    }, [adminStatus.maxActiveLockQuarter, sunsetDateDirty]);
+
     const handleSubmitRevoke = async (clearRevocation: boolean) => {
         const ok = await onRevokeServer({
             clearRevocation,
@@ -263,10 +270,13 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
         if (ok) setIsRevokeModalOpen(false);
     };
 
+    const parsedSunsetMs = sunsetDate ? new Date(`${sunsetDate}T23:59:59Z`).getTime() : Number.NaN;
+    const isSunsetDateFuture = Number.isFinite(parsedSunsetMs) && parsedSunsetMs > Date.now();
+    const minSunsetDateStr = toIsoDateInputValue(new Date(Date.now() + 86_400_000));
+
     const handleSubmitSunset = async () => {
-        const parsedMs = new Date(`${sunsetDate}T23:59:59Z`).getTime();
-        if (!Number.isFinite(parsedMs)) return;
-        const effectiveAt = Math.floor(parsedMs / 1000);
+        if (!isSunsetDateFuture) return;
+        const effectiveAt = Math.floor(parsedSunsetMs / 1000);
         const ok = await onRevokeServer({
             clearRevocation: false,
             effectiveAt,
@@ -700,8 +710,12 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                         <input
                             type="date"
                             data-testid="sync-host-sunset-date-input"
+                            min={minSunsetDateStr}
                             value={sunsetDate}
-                            onChange={(e) => setSunsetDate(e.target.value)}
+                            onChange={(e) => {
+                                setSunsetDateDirty(true);
+                                setSunsetDate(e.target.value);
+                            }}
                             className="w-full px-3 py-2 rounded-xl border border-theme-subtle bg-white text-xs font-mono"
                         />
                     </div>
@@ -726,7 +740,7 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                             size="sm"
                             data-testid="sync-host-sunset-confirm-button"
                             onClick={() => void handleSubmitSunset()}
-                            disabled={isRevokingServer || !sunsetDate}
+                            disabled={isRevokingServer || !isSunsetDateFuture}
                             className="text-xs"
                         >
                             {isRevokingServer

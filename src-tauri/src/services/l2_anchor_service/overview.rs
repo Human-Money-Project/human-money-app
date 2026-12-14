@@ -205,6 +205,7 @@ fn resolve_expected_anchor_preview(
     let reusable_offline = find_reusable_offline_anchor(
         service,
         policy,
+        lifecycle,
         offenders,
         preview_deletable_ms,
         None,

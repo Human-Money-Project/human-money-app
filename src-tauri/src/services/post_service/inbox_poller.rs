@@ -232,17 +232,8 @@ pub async fn confirm_pending_post_payment_impl(
                 let sync_ctx =
                     crate::services::common::SyncIdentityContext::from_service(service, pw).ok()?;
                 let security_policy = state.get_or_load_security_policy(service, pw).ok()?;
-                let own_sync_fe = state
-                    .get_or_load_own_sync_descriptor(service, pw)
-                    .ok()
-                    .flatten()
-                    .map(|d| {
-                        let mut fe: FrontendSyncDescriptor = d.into();
-                        if fe.status.trim().is_empty() {
-                            fe.status = "active".to_string();
-                        }
-                        fe
-                    });
+                let own_sync_fe =
+                    crate::services::common::load_active_own_sync_descriptor(state, service, pw);
                 let own_reply_syncs = super::collect_own_reply_syncs_with_own(
                     &security_policy,
                     own_sync_fe.as_ref(),
@@ -628,23 +619,16 @@ fn collect_candidate_slot_sources(
                 .filter(|u| !u.is_empty())
                 .collect();
 
-            let own_sync_fe = if let Ok(Some(own_desc)) =
-                state.get_or_load_own_sync_descriptor(service, password)
-            {
-                let mut fe: FrontendSyncDescriptor = own_desc.into();
-                if fe.status.trim().is_empty() || fe.status.eq_ignore_ascii_case("unverified") {
-                    fe.status = "active".to_string();
-                }
+            let own_sync_fe =
+                crate::services::common::load_active_own_sync_descriptor(state, service, password);
+            if let Some(ref fe) = own_sync_fe {
                 push_sync_poll_target(
                     &mut targets.tier1_own,
                     &mut seen_targets,
-                    std::slice::from_ref(&fe),
+                    std::slice::from_ref(fe),
                     &disabled_set,
                 );
-                Some(fe)
-            } else {
-                None
-            };
+            }
 
             push_sync_poll_target(
                 &mut targets.tier1_own,
@@ -1482,17 +1466,8 @@ pub async fn sync_post_channels_with_options_impl(
                     .map_err(FrontendError::from)?;
                 let sync_ctx =
                     crate::services::common::SyncIdentityContext::from_service(service, pw)?;
-                let own_sync_fe = state
-                    .get_or_load_own_sync_descriptor(service, pw)
-                    .ok()
-                    .flatten()
-                    .map(|d| {
-                        let mut fe: FrontendSyncDescriptor = d.into();
-                        if fe.status.trim().is_empty() {
-                            fe.status = "active".to_string();
-                        }
-                        fe
-                    });
+                let own_sync_fe =
+                    crate::services::common::load_active_own_sync_descriptor(state, service, pw);
                 let own_reply_syncs =
                     crate::services::post_service::collect_own_reply_syncs_with_own(
                         &security_policy,

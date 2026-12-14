@@ -681,7 +681,11 @@ pub(crate) fn compute_online_protection_sunset_at(
                 .filter(|_| own_desc_opt.is_some_and(|d| matches_srv(&d.drop_pub, &d.write_url)))
         })?;
 
-    (sunset > 0 && sunset < valid_until_secs).then_some(sunset)
+    let now_secs: u64 = human_money_core::services::utils::now_utc()
+        .timestamp()
+        .try_into()
+        .unwrap_or(0);
+    (sunset > now_secs && sunset < valid_until_secs).then_some(sunset)
 }
 
 pub fn get_voucher_details_impl(
@@ -2636,6 +2640,20 @@ mod tests {
             ),
             None,
             "sunset after valid_until must not trigger calm sunset notice"
+        );
+
+        let past = 1_500_000_000u64;
+        assert_eq!(
+            compute_online_protection_sunset_at(
+                &valid_until_str,
+                Some(&manifest),
+                None,
+                Some(&policy_with_sunset(past)),
+                None,
+                None,
+            ),
+            None,
+            "already-elapsed sunset must not show present-tense active-until notice"
         );
     }
 }

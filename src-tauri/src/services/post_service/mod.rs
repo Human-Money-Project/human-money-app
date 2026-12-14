@@ -618,17 +618,8 @@ pub(crate) fn load_post_signing_context_for_service(
     let security_policy = state
         .get_or_load_security_policy(service, password)
         .map_err(FrontendError::from)?;
-    let own_sync_fe = state
-        .get_or_load_own_sync_descriptor(service, password)
-        .ok()
-        .flatten()
-        .map(|d| {
-            let mut fe: FrontendSyncDescriptor = d.into();
-            if fe.status.trim().is_empty() || fe.status.eq_ignore_ascii_case("unverified") {
-                fe.status = "active".to_string();
-            }
-            fe
-        });
+    let own_sync_fe =
+        crate::services::common::load_active_own_sync_descriptor(state, service, password);
     let own_reply_syncs = collect_own_reply_syncs_with_own(&security_policy, own_sync_fe.as_ref());
     Ok(PostSigningContext {
         identity,

@@ -90,17 +90,8 @@ pub fn get_my_quick_contact_impl(
     let policy = state
         .get_or_load_security_policy(&mut service, None)
         .map_err(FrontendError::from)?;
-    let own_sync_fe = state
-        .get_or_load_own_sync_descriptor(&mut service, None)
-        .ok()
-        .flatten()
-        .map(|d| {
-            let mut fe: crate::models::FrontendSyncDescriptor = d.into();
-            if fe.status.trim().is_empty() || fe.status.eq_ignore_ascii_case("unverified") {
-                fe.status = "active".to_string();
-            }
-            fe
-        });
+    let own_sync_fe =
+        crate::services::common::load_active_own_sync_descriptor(state, &mut service, None);
     let mut sync_urls: Vec<String> =
         crate::services::sync_endpoints::resolve_active_prioritized_sync_descriptors(
             &policy,

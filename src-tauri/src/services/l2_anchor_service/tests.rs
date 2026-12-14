@@ -3210,3 +3210,103 @@ fn test_draining_server_excluded_from_candidates_and_overview() {
         active_lck.verifying_key().to_bytes()
     );
 }
+
+#[test]
+fn test_cached_series_reuse_excludes_draining_server_online_and_offline() {
+    let dir = TempDirGuard(crate::test_support::temp_test_dir("draining_reuse"));
+    let pw = "pw";
+    let svc =
+        crate::test_support::setup_test_app(&dir.0, "Alice", crate::test_support::ALICE_PHRASE, pw);
+    let state = crate::test_support::create_test_state(svc);
+
+    let drain_sk = SigningKey::from_bytes(&[0x81u8; 32]);
+    let drain_w = "https://drain-reuse.example/sync.php".to_string();
+    let drain_r = "https://drain-reuse.example/d".to_string();
+    let mut drain_probe =
+        build_signed_probe_dto(&drain_sk, &drain_sk, &drain_w, &drain_r, 1_760_000_000);
+    let retain_q = 8200u16;
+    let deletable_ms = sync_client::current_unix_timestamp()
+        .saturating_add(90 * 86_400)
+        .saturating_mul(1000);
+    drain_probe.sunset_at = Some(1_850_000_000);
+
+    let mut lc_draining = InternalLifecycleState::default();
+    lc_draining
+        .l2_probe_cache
+        .insert(drain_probe.lock_pub.clone(), drain_probe.clone());
+    let policy = SecurityPolicy {
+        lock_trust_by_admin_pub: BTreeMap::from([(drain_probe.admin_pub.clone(), true)]),
+        ..Default::default()
+    };
+    let offenders = humoco_wot::ServerOffenderList::new();
+
+    let mut s = state.lock_service().unwrap();
+    s.unlock_session(pw, 600).unwrap();
+    let nonce = [0x91u8; 32];
+    let (_aid, man, tkts) =
+        make_rev1_manifest_and_tickets(&s, &nonce, retain_q, &(&drain_sk, drain_w, drain_r));
+    s.register_l2_anchor_template_with_nonce(man, tkts, Some(&nonce), Some(pw))
+        .unwrap();
+
+    // Positive control: active probe allows both online and offline series reuse
+    let mut active_probe = drain_probe;
+    active_probe.sunset_at = None;
+    let mut lc_active = InternalLifecycleState::default();
+    lc_active
+        .l2_probe_cache
+        .insert(active_probe.lock_pub.clone(), active_probe);
+    assert!(
+        find_reusable_online_series_anchor(
+            &mut s,
+            &policy,
+            &lc_active,
+            &offenders,
+            deletable_ms,
+            None,
+            Some(pw),
+        )
+        .is_some(),
+        "active server series anchor must be reusable online"
+    );
+    assert!(
+        find_reusable_offline_anchor(
+            &mut s,
+            &policy,
+            &lc_active,
+            &offenders,
+            deletable_ms,
+            None,
+            Some(pw),
+        )
+        .is_some(),
+        "active server series anchor must be reusable offline"
+    );
+
+    // Draining probe in cache: excluded from BOTH online and offline series reuse
+    assert!(
+        find_reusable_online_series_anchor(
+            &mut s,
+            &policy,
+            &lc_draining,
+            &offenders,
+            deletable_ms,
+            None,
+            Some(pw),
+        )
+        .is_none(),
+        "draining server must never be reused online"
+    );
+    assert!(
+        find_reusable_offline_anchor(
+            &mut s,
+            &policy,
+            &lc_draining,
+            &offenders,
+            deletable_ms,
+            None,
+            Some(pw),
+        )
+        .is_none(),
+        "draining server must never be reused offline"
+    );
+}

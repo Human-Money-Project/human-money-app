@@ -300,4 +300,37 @@ describe('HostSyncAdminPanel Stage 4B 2-step relocation', () => {
       });
     });
   });
+
+  it('rejects past sunset dates and disables confirm button', async () => {
+    const onRevokeServer = vi.fn().mockResolvedValue(true);
+    render(
+      <HostSyncAdminPanel
+        adminStatus={makeAdminStatus()}
+        hostPolicy={basePolicy}
+        onHostPolicyChange={vi.fn()}
+        hostQuotas={{ maxTotalStorageMb: 100, maxMembers: 50, maxUserStorageMb: 5 }}
+        onHostQuotasChange={vi.fn()}
+        isUpdatingPolicy={false}
+        isCopyingRustConfig={false}
+        isRevokingServer={false}
+        isDeletingAdmin={false}
+        onUpdateHostPolicy={vi.fn()}
+        onCopyRustConfig={vi.fn()}
+        onRevokeServer={onRevokeServer}
+        onCompleteRelocation={vi.fn()}
+        onDeleteHost={vi.fn()}
+        syncLatestVersion="0.4.0"
+      />,
+    );
+
+    await userEvent.click(screen.getByTestId('sync-host-sunset-button'));
+    const dateInput = screen.getByTestId('sync-host-sunset-date-input') as HTMLInputElement;
+    const confirmBtn = screen.getByTestId('sync-host-sunset-confirm-button') as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(false);
+
+    await userEvent.clear(dateInput);
+    await userEvent.type(dateInput, '2020-01-01');
+    expect(confirmBtn.disabled).toBe(true);
+    expect(onRevokeServer).not.toHaveBeenCalled();
+  });
 });

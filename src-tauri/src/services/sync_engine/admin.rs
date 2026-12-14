@@ -1675,9 +1675,10 @@ pub async fn revoke_own_sync_server_impl(
                     batch.internal_lifecycle(lc);
                     batch
                         .commit(state, service, pw)
-                        .map_err(FrontendError::from)?;
+                        .map_err(FrontendError::from)
+                } else {
+                    save_stored_sync_admin(state, service, &fresh_admin, pw)
                 }
-                save_stored_sync_admin(state, service, &fresh_admin, pw)
             },
         )?;
     }

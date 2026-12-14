@@ -1004,8 +1004,16 @@ impl AppState {
         service: &mut AppService,
         password: Option<&str>,
     ) -> Result<Option<humoco_market::DropDescriptor>, crate::models::FrontendError> {
+        let now_secs = crate::sync_client::current_unix_timestamp();
         if let Some(cached) = self.read_cache_slot_for_service(service, |c| &c.own_sync_descriptor)
         {
+            if let Some(Some(sunset)) =
+                self.read_cache_slot_for_service(service, |c| &c.own_sync_sunset_at)
+            {
+                if sunset <= now_secs {
+                    return Ok(None);
+                }
+            }
             return Ok(cached);
         }
         let admin =
@@ -1026,8 +1034,9 @@ impl AppState {
         service: &mut AppService,
         password: Option<&str>,
     ) -> Result<Option<u64>, crate::models::FrontendError> {
+        let now_secs = crate::sync_client::current_unix_timestamp();
         if let Some(cached) = self.read_cache_slot_for_service(service, |c| &c.own_sync_sunset_at) {
-            return Ok(cached);
+            return Ok(cached.filter(|&ts| ts > now_secs));
         }
         let admin =
             crate::services::sync_engine::admin::load_stored_sync_admin_opt(service, password)?;

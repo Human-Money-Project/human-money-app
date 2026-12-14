@@ -860,6 +860,7 @@ pub(crate) fn resolve_all_sync_candidates(
                         || (!c.public_enabled
                             && c.authorized_channels.is_empty()
                             && !is_revoked
+                            && !is_endpoint_deprecating(&c.status)
                             && !is_unreachable
                             && !c.status.eq_ignore_ascii_case("active"));
                     !is_revoked
@@ -903,6 +904,12 @@ pub(crate) fn resolve_all_sync_candidates(
             return rev_a.cmp(&rev_b);
         }
 
+        let unusable_a = !is_sort_usable(a) && !a.is_paused;
+        let unusable_b = !is_sort_usable(b) && !b.is_paused;
+        if unusable_a != unusable_b {
+            return unusable_a.cmp(&unusable_b);
+        }
+
         // Orderly draining endpoints fall behind all healthy tiers (even custom syncPriorityUrls)
         // so sync/backups automatically shift to healthy alternatives before using draining bridges.
         let dep_a = is_endpoint_deprecating(&a.status);
@@ -918,12 +925,6 @@ pub(crate) fn resolve_all_sync_candidates(
             (Some(_), None) => return std::cmp::Ordering::Less,
             (None, Some(_)) => return std::cmp::Ordering::Greater,
             (None, None) => {}
-        }
-
-        let unusable_a = !is_sort_usable(a) && !a.is_paused;
-        let unusable_b = !is_sort_usable(b) && !b.is_paused;
-        if unusable_a != unusable_b {
-            return unusable_a.cmp(&unusable_b);
         }
 
         a.kind
@@ -1918,5 +1919,43 @@ mod tests {
         );
         assert_eq!(bridge_only.len(), 1);
         assert_eq!(bridge_only[0].write_url, own_sync.write_url);
+    }
+
+    #[test]
+    fn test_deprecating_bridge_sorts_above_unusable_and_below_active() {
+        let active = crate::models::FrontendSyncDescriptor {
+            write_url: "https://active.example/sync.php".to_string(),
+            read_url: "https://active.example/d".to_string(),
+            drop_pub: test_ed25519_pub_hex(0xb1),
+            status: "active".to_string(),
+            ..Default::default()
+        };
+        let draining = crate::models::FrontendSyncDescriptor {
+            write_url: "https://draining.example/sync.php".to_string(),
+            read_url: "https://draining.example/d".to_string(),
+            drop_pub: test_ed25519_pub_hex(0xb2),
+            status: "deprecating".to_string(),
+            sunset_at: Some(1_850_000_000),
+            ..Default::default()
+        };
+        let policy = crate::settings::SecurityPolicy {
+            market_selected_syncs: vec![draining.clone(), active.clone()],
+            public_syncs: vec![crate::settings::StoredPublicSync {
+                write_url: "https://pending.example/sync.php".to_string(),
+                read_url: "https://pending.example/d".to_string(),
+                drop_pub: test_ed25519_pub_hex(0xb3),
+                access_pubkey: test_ed25519_pub_hex(0xb4),
+                enabled: false,
+                authorized_channels: vec![],
+                status: "pending_auth".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let all = resolve_all_sync_candidates(&policy, None, &[]);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].status, "active");
+        assert_eq!(all[1].status, "deprecating");
+        assert_eq!(all[2].status, "pending_auth");
     }
 }

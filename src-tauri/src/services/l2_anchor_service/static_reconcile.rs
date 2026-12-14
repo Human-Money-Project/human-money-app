@@ -161,6 +161,7 @@ pub(super) async fn verify_and_cache_static_read_locator(
     .ok()?
     .ok()?;
 
+    let mut rev_sunset_at: Option<u64> = None;
     if let Some(ref rev) = info.revocation {
         if rev.replacement.is_some() {
             if let Some(probe) =
@@ -172,10 +173,11 @@ pub(super) async fn verify_and_cache_static_read_locator(
             }
         }
         let now_secs = sync_client::current_unix_timestamp();
-        if sync_client::verify_revocation_notice(rev, &admin_hex, &srv.write_url).is_ok()
-            && rev.effective_at <= now_secs
-        {
-            return None;
+        if sync_client::verify_revocation_notice(rev, &admin_hex, &srv.write_url).is_ok() {
+            if rev.effective_at <= now_secs {
+                return None;
+            }
+            rev_sunset_at = Some(rev.effective_at);
         }
     }
 
@@ -214,7 +216,7 @@ pub(super) async fn verify_and_cache_static_read_locator(
         max_inodes: lock_info.max_inodes,
         probed_at_secs: sync_client::current_unix_timestamp(),
         delegation: Some(del),
-        sunset_at: None,
+        sunset_at: rev_sunset_at,
         error: None,
         max_entries_per_bucket: None,
         max_entries_per_bound_bucket: None,

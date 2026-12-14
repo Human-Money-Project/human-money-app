@@ -15,15 +15,8 @@ pub(crate) fn load_drops_from_settings(
     let mut security_policy = state
         .get_or_load_security_policy(service, password)
         .map_err(FrontendError::from)?;
-    let own_sync_fe = state
-        .get_or_load_own_sync_descriptor(service, password)?
-        .map(|d| {
-            let mut fe: FrontendSyncDescriptor = d.into();
-            if fe.status.trim().is_empty() {
-                fe.status = "active".to_string();
-            }
-            fe
-        });
+    let own_sync_fe =
+        crate::services::common::load_active_own_sync_descriptor(state, service, password);
     if let Some(sel) = selected_override {
         security_policy.market_selected_syncs = sel.to_vec();
     }

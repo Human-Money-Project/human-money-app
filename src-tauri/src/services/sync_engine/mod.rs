@@ -645,15 +645,22 @@ pub fn get_sync_overview_status_impl(
             )
         } else {
             // timeout == 0 graceful cache fallback
+            let now_fallback = sync_client::current_unix_timestamp();
             let security_policy = state
                 .read_cache_slot_for_service(&service, |c| &c.security_policy)
                 .unwrap_or_default();
-            let own_desc_opt = state
+            let cached_desc_opt = state
                 .read_cache_slot_for_service(&service, |c| &c.own_sync_descriptor)
                 .flatten();
-            let own_sunset_at = state
+            let cached_sunset_opt = state
                 .read_cache_slot_for_service(&service, |c| &c.own_sync_sunset_at)
                 .flatten();
+            let (own_desc_opt, own_sunset_at) =
+                if cached_sunset_opt.is_some_and(|ts| ts <= now_fallback) {
+                    (None, None)
+                } else {
+                    (cached_desc_opt, cached_sunset_opt)
+                };
             let contacts = state
                 .read_cache_slot_for_service(&service, |c| &c.contacts)
                 .map(|ab| ab.contacts.into_values().collect())
@@ -697,18 +704,23 @@ pub fn get_sync_overview_status_impl(
         .map(|d| normalize_sync_url(&d.read_url))
         .unwrap_or_default();
 
-    let friend_syncs = security_policy
-        .market_selected_syncs
-        .iter()
-        .filter(|d| {
-            !crate::services::sync_endpoints::is_url_in_disabled_set(&disabled_set, d)
-                && normalize_sync_url(&d.read_url) != norm_own_read_url
-                && !d.read_url.is_empty()
-                && !d.drop_pub.is_empty()
-                && d.fail_count == 0
-                && d.status == "active"
-        })
-        .count();
+    let mut friend_syncs = 0usize;
+    let mut healthy_friend_syncs = 0usize;
+    for d in &security_policy.market_selected_syncs {
+        if !crate::services::sync_endpoints::is_url_in_disabled_set(&disabled_set, d)
+            && normalize_sync_url(&d.read_url) != norm_own_read_url
+            && !d.read_url.is_empty()
+            && !d.drop_pub.is_empty()
+            && d.fail_count == 0
+        {
+            if d.status == "active" {
+                friend_syncs += 1;
+                healthy_friend_syncs += 1;
+            } else if crate::services::sync_endpoints::is_endpoint_deprecating(&d.status) {
+                friend_syncs += 1;
+            }
+        }
+    }
 
     let active_public_syncs: Vec<&crate::settings::StoredPublicSync> = security_policy
         .public_syncs
@@ -805,7 +817,7 @@ pub fn get_sync_overview_status_impl(
         .count();
     let own_healthy = has_own_sync && own_sunset_at.is_none();
     let healthy_active_count =
-        usize::from(own_healthy) + friend_syncs + reachable_non_deprecating_public;
+        usize::from(own_healthy) + healthy_friend_syncs + reachable_non_deprecating_public;
     let sole_deprecating_sunset_at = if healthy_active_count == 0 {
         let mut sunsets = Vec::new();
         if let Some(ts) = own_sunset_at.filter(|&ts| ts > now_secs) {
@@ -829,6 +841,7 @@ pub fn get_sync_overview_status_impl(
                 || (!nr.is_empty() && disabled_set.contains(&nr));
             if ps.enabled
                 && !paused
+                && !ps.authorized_channels.is_empty()
                 && crate::services::sync_endpoints::is_endpoint_deprecating(&ps.status)
             {
                 if let Some(ts) = ps.sunset_at.filter(|&ts| ts > now_secs) {

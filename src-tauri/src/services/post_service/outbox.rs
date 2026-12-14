@@ -247,17 +247,9 @@ fn collect_flush_context(
                     .map_err(|e| {
                         FrontendError::from(format!("Failed to load security policy: {}", e))
                     })?;
-                let own_sync_fe = state
-                    .get_or_load_own_sync_descriptor(service, password)
-                    .ok()
-                    .flatten()
-                    .map(|d| {
-                        let mut fe: FrontendSyncDescriptor = d.into();
-                        if fe.status.trim().is_empty() {
-                            fe.status = "active".to_string();
-                        }
-                        fe
-                    });
+                let own_sync_fe = crate::services::common::load_active_own_sync_descriptor(
+                    state, service, password,
+                );
                 let own_targets = super::collect_post_upload_targets_with_own(
                     &security_policy,
                     own_sync_fe.as_ref(),
@@ -1755,17 +1747,8 @@ pub(crate) async fn send_wot_handshake_via_post_with_session(
                 let security_policy = state
                     .get_or_load_security_policy(service, pw)
                     .map_err(FrontendError::from)?;
-                let own_sync_fe = state
-                    .get_or_load_own_sync_descriptor(service, pw)
-                    .ok()
-                    .flatten()
-                    .map(|d| {
-                        let mut fe: FrontendSyncDescriptor = d.into();
-                        if fe.status.trim().is_empty() {
-                            fe.status = "active".to_string();
-                        }
-                        fe
-                    });
+                let own_sync_fe =
+                    crate::services::common::load_active_own_sync_descriptor(state, service, pw);
                 let reply_syncs =
                     super::collect_own_reply_syncs_with_own(&security_policy, own_sync_fe.as_ref());
                 let now_secs = sync_client::current_unix_timestamp();
