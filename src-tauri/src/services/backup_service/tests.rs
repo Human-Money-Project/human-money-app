@@ -599,7 +599,7 @@ fn test_compute_backup_status_dto_combined() {
     let mut lifecycle = crate::settings::InternalLifecycleState::default();
 
     // 1. Not configured
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
     assert_eq!(dto.status, "notConfigured");
     assert!(!dto.has_authorized_sync_backup_target);
 
@@ -607,37 +607,38 @@ fn test_compute_backup_status_dto_combined() {
     policy.sync_backup_enabled = true;
     lifecycle.last_sync_backup_at = Some(chrono::Utc::now().to_rfc3339());
     lifecycle.backup_dirty = false;
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
     assert_eq!(dto.status, "ok");
     assert!(dto.sync_backup_enabled);
     assert!(dto.has_authorized_sync_backup_target);
 
     // 2b. Sync backup pending seal upload overrides clean backup_dirty
-    let dto_pending_seal = super::compute_backup_status_dto(&policy, &lifecycle, false, true);
+    let dto_pending_seal =
+        super::compute_backup_status_dto(&policy, &lifecycle, false, true, false);
     assert_eq!(dto_pending_seal.status, "pending");
 
     // 3. Pending dirty changes
     lifecycle.backup_dirty = true;
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
     assert_eq!(dto.status, "pending");
 
     // 4. Warning: outdated (> 14 days)
     lifecycle.backup_dirty = false;
     lifecycle.last_sync_backup_at = Some("2020-01-01T00:00:00Z".to_string());
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, true, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, true, false, false);
     assert_eq!(dto.status, "warning");
 
     // 5. Local folder disconnected
     policy.backup_sync_folder = Some("/non/existent/path/for/humoco/test".to_string());
     policy.sync_backup_enabled = false;
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
     assert_eq!(dto.status, "disconnected");
 
     // 6. Local folder healthy stays "ok" even when seal_pending_upload == true
     let temp_dir = temp_test_dir("backup_status_local_ok");
     policy.backup_sync_folder = Some(temp_dir.0.to_string_lossy().into_owned());
     lifecycle.last_backup_at = Some(chrono::Utc::now().to_rfc3339());
-    let dto_local = super::compute_backup_status_dto(&policy, &lifecycle, false, true);
+    let dto_local = super::compute_backup_status_dto(&policy, &lifecycle, false, true, false);
     assert_eq!(dto_local.status, "ok");
 }
 
@@ -669,7 +670,7 @@ fn test_s07_2_compute_backup_status_dto_excludes_revoked_sync_targets() {
         ..Default::default()
     };
 
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
     assert!(
         !dto.has_authorized_sync_backup_target,
         "S07-2: revoked friend/public syncs must not count as authorized backup targets"
@@ -686,8 +687,44 @@ fn test_s07_2_compute_backup_status_dto_excludes_revoked_sync_targets() {
         status: "active".to_string(),
         ..Default::default()
     });
-    let dto_active = super::compute_backup_status_dto(&policy, &lifecycle, false, false);
+    let dto_active = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
     assert!(dto_active.has_authorized_sync_backup_target);
+
+    // Public sync with known channels excluding "backup" must NOT count
+    policy.public_syncs[1].authorized_channels = vec!["card".to_string(), "wot".to_string()];
+    let dto_no_bkp = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
+    assert!(!dto_no_bkp.has_authorized_sync_backup_target);
+    assert_eq!(dto_no_bkp.status, "notConfigured");
+
+    // Friend sync that is pending_auth or disabled must NOT count
+    policy.market_selected_syncs.push(crate::models::FrontendSyncDescriptor {
+        write_url: "https://pending-friend.example.org/sync.php".to_string(),
+        read_url: "https://pending-friend.example.org/d".to_string(),
+        drop_pub: "66".repeat(32),
+        status: "pending_auth".to_string(),
+        ..Default::default()
+    });
+    let dto_pending = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
+    assert!(!dto_pending.has_authorized_sync_backup_target);
+    assert_eq!(dto_pending.status, "notConfigured");
+
+    // Disabled URL excludes even active friend sync
+    policy.market_selected_syncs[1].status = "active".to_string();
+    policy
+        .disabled_sync_urls
+        .insert("https://pending-friend.example.org/sync.php".to_string());
+    let dto_disabled = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
+    assert!(!dto_disabled.has_authorized_sync_backup_target);
+    assert_eq!(dto_disabled.status, "notConfigured");
+
+    // Re-enabling friend sync makes it authorized, until runtime probe reports all unauthorized
+    policy.disabled_sync_urls.clear();
+    let dto_ok = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
+    assert!(dto_ok.has_authorized_sync_backup_target);
+    let dto_runtime_unauth =
+        super::compute_backup_status_dto(&policy, &lifecycle, false, false, true);
+    assert!(!dto_runtime_unauth.has_authorized_sync_backup_target);
+    assert_eq!(dto_runtime_unauth.status, "notConfigured");
 }
 
 #[test]
@@ -6327,4 +6364,440 @@ async fn paket_b_quota_exceeded_helper_rejects_empty_and_matches_case_insensitiv
     state.update_sync_quota_exceeded(url, "backup", true);
     assert!(state.is_sync_channel_quota_exceeded(url, &["wot", "  BACKUP "]));
     assert!(!state.is_sync_channel_quota_exceeded(url, &["wot", ""]));
+}
+
+#[tokio::test]
+async fn plan08_delta_backup_survives_65_delta_cycles_and_256_seal_commits() {
+    use crate::test_support::ALICE_PHRASE;
+    use rand::{rngs::OsRng, RngCore};
+
+    let password = "TestPassword123!";
+    let h = setup_base_delta_mirror_harness("plan08_65_delta_cycles", password).await;
+    {
+        let mut limits = h.server.channel_max_bytes.lock().unwrap();
+        limits.insert("backup".to_string(), 5 * 1024 * 1024);
+        limits.insert("backup_delta".to_string(), 524_288);
+    }
+    h.state
+        .service
+        .lock()
+        .unwrap()
+        .unlock_session(password, 3600)
+        .unwrap();
+
+    let mut big_random = vec![0u8; 500 * 1024];
+    OsRng.fill_bytes(&mut big_random);
+    {
+        let mut s = h.state.service.lock().unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "big_blob",
+            &big_random,
+            None,
+        )
+        .unwrap();
+    }
+
+    let res_base = super::sync_backup_with_standards_impl(
+        None,
+        None,
+        HashMap::new(),
+        &h.state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_base.uploaded_to, 1, "errors: {:?}", res_base.errors);
+    assert!(res_base.padded_bytes >= 262_144, "base padded_bytes={}", res_base.padded_bytes);
+    let base_etag_initial = h.server.etags.lock().unwrap().get(&h.base_slot_key).cloned();
+    let base_nonce = h
+        .state
+        .service
+        .lock()
+        .unwrap()
+        .get_current_seal()
+        .unwrap()
+        .unwrap()
+        .payload
+        .tx_nonce;
+
+    let mut base_rollover_count = 0u64;
+    let mut prev_base_etag = base_etag_initial.clone();
+    let mut last_rollover_nonce = base_nonce;
+    for cycle in 0..66u64 {
+        {
+            let mut s = h.state.service.lock().unwrap();
+            for step in 0..4u64 {
+                let payload = format!("cycle-{cycle}-step-{step}");
+                s.save_blob(
+                    crate::state::StorageTier::Sealed,
+                    "idle_ping_blob",
+                    payload.as_bytes(),
+                    None,
+                )
+                .unwrap();
+            }
+        }
+        let cur_nonce = h
+            .state
+            .service
+            .lock()
+            .unwrap()
+            .get_current_seal()
+            .unwrap()
+            .unwrap()
+            .payload
+            .tx_nonce;
+        let res = super::sync_backup_with_standards_impl(
+            None,
+            None,
+            HashMap::new(),
+            &h.state,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("cycle {cycle} failed (base_nonce={base_nonce}): {e:?}"));
+        assert_eq!(res.uploaded_to, 1, "cycle {cycle} errors: {:?}", res.errors);
+        let cur_base_etag = h.server.etags.lock().unwrap().get(&h.base_slot_key).cloned();
+        if cur_base_etag != prev_base_etag {
+            base_rollover_count += 1;
+            prev_base_etag = cur_base_etag;
+            last_rollover_nonce = cur_nonce;
+        } else {
+            assert!(
+                cur_nonce - last_rollover_nonce < super::sync_upload::BACKUP_DELTA_MAX_SEAL_GAP,
+                "cycle {cycle} (gap={}) must have triggered base rollover before reaching 192",
+                cur_nonce - last_rollover_nonce
+            );
+        }
+    }
+    assert_eq!(
+        base_rollover_count, 1,
+        "expected exactly 1 deterministic base rollover within 66 cycles (> 256 seal commits)"
+    );
+
+    let fetch_client = crate::sync_client::create_sync_http_client();
+    let master_seed = {
+        let s = h.state.service.lock().unwrap();
+        s.with_wallet_and_identity(|_w, id| id.signing_key.to_bytes())
+            .unwrap()
+    };
+    let merged_container = match super::fetch_and_merge_backup_slot_strict(
+        &fetch_client,
+        &h.read_url,
+        &h.stealth_pk,
+        &master_seed,
+        None,
+    )
+    .await
+    {
+        super::RemoteBackupFetchOutcome::Ready(c) => c,
+        other => panic!("merged backup container must be fetched cleanly: {:?}", match other {
+            super::RemoteBackupFetchOutcome::Ready(_) => "Ready".to_string(),
+            super::RemoteBackupFetchOutcome::BaseReadyWithUnreadableDelta { delta_error, .. } => delta_error,
+            super::RemoteBackupFetchOutcome::UnsupportedFutureFormat(m)
+            | super::RemoteBackupFetchOutcome::UnreadableLegacyOrCorrupt(m)
+            | super::RemoteBackupFetchOutcome::TransientFailure(m) => m,
+        }),
+    };
+    let merged_bytes = serde_json::to_vec(&merged_container).unwrap();
+    let staged_file = h.base_dir_path.join("plan08_merged_restore.hmcbackup");
+    crate::services::fs_helpers::write_file_atomic(&staged_file, &merged_bytes).unwrap();
+
+    let restored_wallet_dir = h.base_dir_path.join("restored_wallet");
+    let mut restored_service = AppService::new(&restored_wallet_dir).unwrap();
+    let restore_creds = BackupRestoreCredentials::Mnemonic {
+        phrase: ALICE_PHRASE,
+        passphrase: None,
+        language: human_money_core::MnemonicLanguage::English,
+    };
+    let (outcome, _, _) = super::restore_backup_impl(
+        &staged_file,
+        restore_creds,
+        password,
+        "device-restored".to_string(),
+        &mut restored_service,
+    )
+    .unwrap();
+    let mut verify_service = AppService::new(&restored_wallet_dir).unwrap();
+    verify_service
+        .login(&outcome.folder_name, password, false, "device-restored".to_string())
+        .unwrap();
+    assert_eq!(
+        verify_service
+            .load_blob(crate::state::StorageTier::Sealed, "big_blob", Some(password))
+            .unwrap(),
+        big_random
+    );
+    assert_eq!(
+        verify_service
+            .load_blob(crate::state::StorageTier::Sealed, "idle_ping_blob", Some(password))
+            .unwrap(),
+        b"cycle-65-step-3"
+    );
+}
+
+#[tokio::test]
+async fn plan08_unauthorized_backup_target_reports_not_configured_and_resets_when_authorized() {
+    use crate::test_support::{create_test_state, setup_test_app, MockSyncServer, ALICE_PHRASE};
+
+    let password = "TestPassword123!";
+    let base_dir = temp_test_dir("plan08_unauth_backup_status");
+    let mut service = setup_test_app(&base_dir.join("wallet"), "Alice", ALICE_PHRASE, password);
+    service.unlock_session(password, 3600).unwrap();
+    let state = create_test_state(service);
+
+    let (_admin_sk, admin_vk, _) = humoco_market::derive_drop_admin_keypair(&[0x42u8; 32], 0);
+    let drop_pub = hex::encode(admin_vk.to_bytes());
+    let server = MockSyncServer::start("alice_unauth".to_string(), drop_pub.clone()).await;
+
+    let stealth_pk = {
+        let s = state.service.lock().unwrap();
+        let my_ed_sk = s
+            .with_wallet_and_identity(|_w, id| id.signing_key.clone())
+            .unwrap();
+        humoco_market::derive_member_stealth_pubkey(&my_ed_sk, &drop_pub).unwrap()
+    };
+    // Member is authorized for "card" ONLY, NOT for "backup".
+    server
+        .channel_members
+        .lock()
+        .unwrap()
+        .insert("card".to_string(), vec![stealth_pk.clone()]);
+    server
+        .channel_members
+        .lock()
+        .unwrap()
+        .insert("backup".to_string(), vec![]);
+
+    let write_url = format!("{}/sync.php", server.base_url);
+    let read_url = format!("{}/alice_unauth", server.base_url);
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(password), |policy| {
+                policy.sync_backup_enabled = true;
+                policy.market_selected_syncs = vec![crate::models::FrontendSyncDescriptor {
+                    write_url,
+                    read_url,
+                    drop_pub,
+                    status: "active".to_string(),
+                    ..Default::default()
+                }];
+            })
+            .unwrap();
+    }
+
+    let res_unauth = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_unauth.authorized_targets, 0);
+    assert!(res_unauth.errors.is_empty());
+    assert!(state.is_sync_backup_all_targets_unauthorized());
+    let dto_unauth = super::get_backup_status_impl(&state).unwrap();
+    assert!(!dto_unauth.has_authorized_sync_backup_target);
+    assert_eq!(dto_unauth.status, "notConfigured");
+
+    // Once the sync operator enables Hop-2 backup (adds stealth_pk to "backup"), next run resets flag to "ok".
+    server
+        .channel_members
+        .lock()
+        .unwrap()
+        .insert("backup".to_string(), vec![stealth_pk]);
+    let res_auth = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_auth.authorized_targets, 1, "errors: {:?}", res_auth.errors);
+    assert_eq!(res_auth.uploaded_to, 1, "errors: {:?}", res_auth.errors);
+    assert!(!state.is_sync_backup_all_targets_unauthorized());
+    let dto_ok = super::get_backup_status_impl(&state).unwrap();
+    assert!(dto_ok.has_authorized_sync_backup_target);
+    assert_eq!(dto_ok.status, "ok");
+}
+
+#[tokio::test]
+async fn plan08_fast_path_rejects_local_disk_rollback_despite_matching_server_etags() {
+    use crate::test_support::{create_test_state, setup_test_app, ALICE_PHRASE};
+
+    let password = "TestPassword123!";
+    let base_dir = temp_test_dir("plan08_fast_path_rollback");
+    let wallet_a_dir = base_dir.join("wallet_a");
+    let wallet_rollback_dir = base_dir.join("wallet_rollback");
+
+    let service_a = setup_test_app(&wallet_a_dir, "Alice", ALICE_PHRASE, password);
+    let state_a = create_test_state(service_a);
+    let server = setup_authorized_backup_mirror(&state_a, password).await;
+
+    let res1 = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state_a,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res1.uploaded_to, 1);
+
+    // Snapshot wallet_a at lower tx_nonce BEFORE advancing
+    copy_dir_recursive_for_test(&wallet_a_dir, &wallet_rollback_dir);
+
+    {
+        let mut s = state_a.service.lock().unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "step_after_snapshot",
+            b"newer-data",
+            Some(password),
+        )
+        .unwrap();
+    }
+    let res2 = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state_a,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res2.uploaded_to, 1);
+    let server_slots_before = server.slots.lock().unwrap().clone();
+    let server_etags_before = server.etags.lock().unwrap().clone();
+
+    // Simulate a partial disk rollback where DeviceState backup_sync_state STILL holds the newer
+    // ETags & last_synced_tx_nonce, while L1/seal on disk was rolled back to the earlier snapshot.
+    let newer_backup_sync_state = {
+        let mut s = state_a.service.lock().unwrap();
+        crate::state::load_store_or_default::<crate::state::StoredBackupSyncState>(
+            &mut s,
+            crate::state::STORE_BACKUP_SYNC_STATE,
+            Some(password),
+        )
+        .unwrap()
+    };
+
+    let mut svc_rb = AppService::new(&wallet_rollback_dir).unwrap();
+    let profiles_rb = svc_rb.list_profiles().unwrap();
+    svc_rb
+        .login(
+            &profiles_rb[0].folder_name,
+            password,
+            false,
+            "device-drops-test".to_string(),
+        )
+        .unwrap();
+    let state_rb = create_test_state(svc_rb);
+    {
+        let mut s = state_rb.service.lock().unwrap();
+        crate::state::save_store(
+            &mut s,
+            crate::state::STORE_BACKUP_SYNC_STATE,
+            &newer_backup_sync_state,
+            Some(password),
+        )
+        .unwrap();
+    }
+
+    let res_rb = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state_rb,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_rb.uploaded_to, 0);
+    assert_eq!(*server.slots.lock().unwrap(), server_slots_before);
+    assert_eq!(*server.etags.lock().unwrap(), server_etags_before);
+    let lc_rb = state_rb
+        .get_or_load_internal_lifecycle_locked(Some(password))
+        .unwrap();
+    assert_eq!(
+        lc_rb.wallet_sync_alert.as_ref().map(|a| a.kind.as_str()),
+        Some("stale_local_backup"),
+        "rolled-back local seal with matching server ETags must bypass fast-path and flag stale_local_backup"
+    );
+}
+
+#[tokio::test]
+async fn plan08_legacy_backup_state_without_base_seal_coords_self_heals_with_fresh_base() {
+    use rand::{rngs::OsRng, RngCore};
+
+    let password = "TestPassword123!";
+    let h = setup_base_delta_mirror_harness("plan08_self_heal_legacy", password).await;
+    {
+        let mut limits = h.server.channel_max_bytes.lock().unwrap();
+        limits.insert("backup".to_string(), 5 * 1024 * 1024);
+        limits.insert("backup_delta".to_string(), 524_288);
+    }
+    h.state
+        .service
+        .lock()
+        .unwrap()
+        .unlock_session(password, 3600)
+        .unwrap();
+
+    let mut big_random = vec![0u8; 300 * 1024];
+    OsRng.fill_bytes(&mut big_random);
+    {
+        let mut s = h.state.service.lock().unwrap();
+        s.save_blob(crate::state::StorageTier::Sealed, "big_blob", &big_random, None)
+            .unwrap();
+    }
+    let res1 = super::sync_backup_with_standards_impl(None, None, HashMap::new(), &h.state)
+        .await
+        .unwrap();
+    assert_eq!(res1.uploaded_to, 1);
+    let etag1 = h.server.etags.lock().unwrap().get(&h.base_slot_key).cloned();
+
+    // Simulate a pre-PLAN-08 StoredBackupSyncState missing base_seal_epoch/base_seal_tx_nonce
+    // plus an ancient base_manifest_bytes that would fail monotonicity if delta were attempted.
+    {
+        let mut s = h.state.service.lock().unwrap();
+        let mut st: crate::state::StoredBackupSyncState = crate::state::load_store_or_default(
+            &mut s,
+            crate::state::STORE_BACKUP_SYNC_STATE,
+            None,
+        )
+        .unwrap();
+        st.base_seal_epoch = None;
+        st.base_seal_tx_nonce = None;
+        crate::state::save_store(&mut s, crate::state::STORE_BACKUP_SYNC_STATE, &st, None)
+            .unwrap();
+        s.save_blob(crate::state::StorageTier::Sealed, "after_legacy", b"v2", None)
+            .unwrap();
+    }
+
+    let res2 = super::sync_backup_with_standards_impl(None, None, HashMap::new(), &h.state)
+        .await
+        .expect("legacy state with None base_seal_* must heal via fresh base without monotonicity error");
+    assert_eq!(res2.uploaded_to, 1, "errors: {:?}", res2.errors);
+    let etag2 = h.server.etags.lock().unwrap().get(&h.base_slot_key).cloned();
+    assert_ne!(etag2, etag1, "self-heal must upload a fresh base backup");
+
+    let repaired_state = {
+        let mut s = h.state.service.lock().unwrap();
+        crate::state::load_store_or_default::<crate::state::StoredBackupSyncState>(
+            &mut s,
+            crate::state::STORE_BACKUP_SYNC_STATE,
+            None,
+        )
+        .unwrap()
+    };
+    let cur_seal = {
+        let s = h.state.service.lock().unwrap();
+        s.get_current_seal().unwrap().unwrap()
+    };
+    assert_eq!(repaired_state.base_seal_epoch, Some(cur_seal.payload.epoch));
+    assert_eq!(
+        repaired_state.base_seal_tx_nonce,
+        Some(cur_seal.payload.tx_nonce)
+    );
 }

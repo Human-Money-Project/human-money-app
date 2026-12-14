@@ -213,6 +213,9 @@ impl AppState {
     }
 
     pub fn clear_write_unauthorized_channel(&self, url: &str, channel: &str) {
+        if channel.trim().eq_ignore_ascii_case("backup") {
+            self.set_sync_backup_all_targets_unauthorized(false);
+        }
         let Some(key) = Self::write_unauthorized_channel_key(url, channel) else {
             return;
         };
@@ -221,6 +224,7 @@ impl AppState {
     }
 
     pub fn clear_write_unauthorized_origin(&self, url: &str) {
+        self.set_sync_backup_all_targets_unauthorized(false);
         let Some(origin) = crate::sync_client::sync_origin_key(url) else {
             return;
         };
@@ -271,6 +275,7 @@ impl AppState {
     }
 
     pub fn clear_sync_cooldown(&self) {
+        self.set_sync_backup_all_targets_unauthorized(false);
         let mut guard = self.sync_control.lock().unwrap_or_else(|e| e.into_inner());
         guard.origin_cooldowns.clear();
         guard.write_unauthorized_origins.clear();

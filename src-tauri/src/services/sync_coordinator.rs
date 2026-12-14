@@ -518,6 +518,7 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                             schedule.sync_backup_no_targets = true;
                             schedule.next_sync_backup_at = None;
                             schedule.sync_backup_consecutive_failures = 0;
+                            let _ = app.emit("humoco://backup-updated", serde_json::Value::Null);
                         } else {
                             if res.errors.is_empty() {
                                 log::debug!(

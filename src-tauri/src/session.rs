@@ -82,6 +82,9 @@ pub struct ActiveProfileCaches {
     pub post_poll_cache: Option<crate::state::StoredPostPollCache>,
     pub card_store: Option<humoco_market::CardStore>,
     pub sync_state: Option<crate::state::StoredSyncState>,
+    /// True when the latest backup sync probe checked >= 1 active sync target and all
+    /// explicitly reported `authorized == false` for `"backup"` with no transport/probe errors.
+    pub sync_backup_all_targets_unauthorized: bool,
     /// Keyed by `(blob_id, normalized_read_url)` storing unix expiration timestamp (`expires_at_secs`).
     pub media_negative_cache: std::collections::HashMap<(String, String), u64>,
 }

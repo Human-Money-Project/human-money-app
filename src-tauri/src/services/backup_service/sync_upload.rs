@@ -25,21 +25,36 @@ pub fn compute_backup_status_dto(
     lifecycle: &crate::settings::InternalLifecycleState,
     has_own_sync: bool,
     seal_pending_upload: bool,
+    all_sync_targets_unauthorized: bool,
 ) -> FrontendAutoBackupStatusDto {
     let sync_backup_enabled = security_policy.sync_backup_enabled;
     let last_sync_backup_at = lifecycle.last_sync_backup_at.clone();
 
+    let disabled_set: std::collections::HashSet<String> = security_policy
+        .disabled_sync_urls
+        .iter()
+        .map(|u| normalize_sync_url(u))
+        .filter(|u| !u.is_empty())
+        .collect();
+
     let has_friend_syncs = security_policy.market_selected_syncs.iter().any(|d| {
+        let norm_write = normalize_sync_url(&d.write_url);
         !d.write_url.trim().is_empty()
             && !crate::services::sync_endpoints::is_endpoint_revoked(&d.status)
+            && !d.status.trim().eq_ignore_ascii_case("pending_auth")
+            && !disabled_set.contains(&norm_write)
     });
     let has_public_syncs = security_policy.public_syncs.iter().any(|d| {
+        let norm_write = normalize_sync_url(&d.write_url);
         d.enabled
             && !d.write_url.trim().is_empty()
             && !crate::services::sync_endpoints::is_endpoint_revoked(&d.status)
+            && !disabled_set.contains(&norm_write)
+            && (d.authorized_channels.is_empty()
+                || d.authorized_channels.iter().any(|c| c == "backup"))
     });
-    let has_authorized_sync_backup_target =
-        has_friend_syncs || has_public_syncs || has_own_sync || last_sync_backup_at.is_some();
+    let has_authorized_sync_backup_target = !all_sync_targets_unauthorized
+        && (has_friend_syncs || has_public_syncs || has_own_sync || last_sync_backup_at.is_some());
 
     let folder_str_opt = security_policy
         .backup_sync_folder
@@ -106,11 +121,13 @@ pub(crate) fn get_backup_status_impl(
         service.get_seal_sync_status(),
         Ok(human_money_core::SyncStatus::PendingUpload)
     );
+    let all_sync_targets_unauthorized = state.is_sync_backup_all_targets_unauthorized();
     Ok(compute_backup_status_dto(
         &security_policy,
         &lifecycle,
         has_own_sync,
         seal_pending_upload,
+        all_sync_targets_unauthorized,
     ))
 }
 
@@ -128,6 +145,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
     let (session, resolved_pw) =
         state.authorize_and_begin_session_secret(crate::state::RequiredAccess::DailyPay, None)?;
     let pw = resolved_pw.as_deref().map(String::as_str);
+    let all_sync_targets_unauthorized = state.is_sync_backup_all_targets_unauthorized();
     let (security_policy, mut lifecycle, has_own_sync, mut seal_pending_upload) = state
         .with_session_required(
             &session,
@@ -158,6 +176,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
                 &lifecycle,
                 has_own_sync,
                 seal_pending_upload,
+                all_sync_targets_unauthorized,
             ));
         }
     };
@@ -170,6 +189,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
             &lifecycle,
             has_own_sync,
             seal_pending_upload,
+            all_sync_targets_unauthorized,
         ));
     }
 
@@ -191,6 +211,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
             &lifecycle,
             has_own_sync,
             seal_pending_upload,
+            all_sync_targets_unauthorized,
         ));
     }
 
@@ -245,6 +266,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
             &lifecycle,
             has_own_sync,
             seal_pending_upload,
+            all_sync_targets_unauthorized,
         );
         dto.status = "locked".to_string();
         return Ok(dto);
@@ -261,6 +283,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
                 &lifecycle,
                 has_own_sync,
                 seal_pending_upload,
+                all_sync_targets_unauthorized,
             );
             dto.changed_blobs = Some(summary.changed_blobs);
             Ok(dto)
@@ -276,6 +299,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
                     &lifecycle,
                     has_own_sync,
                     seal_pending_upload,
+                    all_sync_targets_unauthorized,
                 );
                 dto.status = "locked".to_string();
                 Ok(dto)
@@ -563,17 +587,28 @@ pub(super) struct AuthorizedBackupTarget {
     delta_authorized: bool,
 }
 
-pub(super) fn target_can_use_delta(
+pub(super) const BACKUP_DELTA_MAX_SEAL_GAP: u64 = 192;
+
+pub(super) fn target_eligible_for_delta_without_size(
     target: &AuthorizedBackupTarget,
     state: &crate::state::StoredBackupSyncState,
-    delta_len: usize,
+    local_epoch: u32,
+    local_tx_nonce: u64,
     now_secs: u64,
     force_base_urls: &std::collections::HashSet<String>,
 ) -> bool {
     if !target.delta_authorized || force_base_urls.contains(&target.norm_write_url) {
         return false;
     }
-    if delta_len > target.effective_delta_max_bytes {
+    if state.base_seal_epoch != Some(local_epoch) {
+        return false;
+    }
+    if !state
+        .base_seal_tx_nonce
+        .is_some_and(|base_nonce| {
+            local_tx_nonce >= base_nonce && local_tx_nonce - base_nonce < BACKUP_DELTA_MAX_SEAL_GAP
+        })
+    {
         return false;
     }
     let Some(cur_sha) = state.base_manifest_sha256.as_deref() else {
@@ -603,9 +638,34 @@ pub(super) fn target_can_use_delta(
         .filter(|&d| d > 0)
         .map(|d| BACKUP_BASE_TTL_SECS.min(u64::from((d / 2).max(1)) * 86_400))
         .unwrap_or(BACKUP_BASE_TTL_SECS);
-    if now_secs.saturating_sub(m.base_uploaded_at) >= max_delta_age_secs {
+    now_secs.saturating_sub(m.base_uploaded_at) < max_delta_age_secs
+}
+
+pub(super) fn target_can_use_delta(
+    target: &AuthorizedBackupTarget,
+    state: &crate::state::StoredBackupSyncState,
+    local_epoch: u32,
+    local_tx_nonce: u64,
+    delta_len: usize,
+    now_secs: u64,
+    force_base_urls: &std::collections::HashSet<String>,
+) -> bool {
+    if !target_eligible_for_delta_without_size(
+        target,
+        state,
+        local_epoch,
+        local_tx_nonce,
+        now_secs,
+        force_base_urls,
+    ) {
         return false;
     }
+    if delta_len > target.effective_delta_max_bytes {
+        return false;
+    }
+    let Some(m) = state.mirrors_by_write_url.get(&target.norm_write_url) else {
+        return false;
+    };
     delta_len <= m.base_padded_bytes / 2
 }
 
@@ -1081,6 +1141,8 @@ async fn inspect_remote_mirrors_for_anomalies(
             && mirror_opt.as_ref().is_some_and(|m| {
                 m.base_slot_etag == target.remote_base_etag
                     && m.delta_slot_etag == target.remote_delta_etag
+                    && (preflight_epoch, preflight_tx_nonce)
+                        >= (m.last_synced_epoch, m.last_synced_tx_nonce)
             });
         if fast_path_match {
             continue;
@@ -1361,40 +1423,59 @@ fn prepare_backup_payloads(
                     None => (0, 0, String::new(), None),
                 };
 
-            // Try building a delta against the stored Base manifest (if one exists)
-            let delta_attempt = if let (Some(prev_manifest), Some(prev_sha256)) = (
-                backup_sync_state.base_manifest_bytes.as_deref(),
-                backup_sync_state.base_manifest_sha256.as_deref(),
-            ) {
-                match service.create_differential_backup(
-                    Some(prev_manifest),
-                    BackupProtection::MnemonicOnly,
-                    pw,
+            // Only build a differential delta when at least one mirror is eligible (seal gap < 192,
+            // matching epoch, matching base/delta ETags, within TTL half-life); otherwise force Base.
+            let any_mirror_eligible_for_delta = authorized_targets
+                .iter()
+                .filter(|t| !inspection.skip_urls.contains(&t.norm_write_url))
+                .any(|target| {
+                    target_eligible_for_delta_without_size(
+                        target,
+                        backup_sync_state,
+                        local_epoch,
+                        local_tx_nonce,
+                        preflight_now_secs,
+                        &inspection.force_base_urls,
+                    )
+                });
+
+            let delta_attempt = if any_mirror_eligible_for_delta {
+                if let (Some(prev_manifest), Some(prev_sha256)) = (
+                    backup_sync_state.base_manifest_bytes.as_deref(),
+                    backup_sync_state.base_manifest_sha256.as_deref(),
                 ) {
-                    Ok(diff) => {
-                        let put_blobs_hex = encode_blobs_hex(diff.put_blobs);
-                        let delta_container = BackupDeltaContainer {
-                            container_format: BACKUP_DELTA_FORMAT_V1.to_string(),
-                            created_at: Utc::now().to_rfc3339(),
-                            base_manifest_sha256: prev_sha256.to_string(),
-                            manifest_hex: human_money_core::hex::encode(
-                                &diff.encrypted_manifest_bytes,
-                            ),
-                            put_blobs_hex,
-                            delete_blobs: diff.delete_blobs,
-                            custom_standards: custom_standards.clone(),
-                        };
-                        serde_json::to_vec(&delta_container).ok().and_then(|bytes| {
-                            humoco_market::seal_backup_slot_bytes(
-                                &bytes,
-                                max_delta_bytes,
-                                master_seed,
-                                "backup_delta",
-                            )
-                            .ok()
-                        })
+                    match service.create_differential_backup(
+                        Some(prev_manifest),
+                        BackupProtection::MnemonicOnly,
+                        pw,
+                    ) {
+                        Ok(diff) => {
+                            let put_blobs_hex = encode_blobs_hex(diff.put_blobs);
+                            let delta_container = BackupDeltaContainer {
+                                container_format: BACKUP_DELTA_FORMAT_V1.to_string(),
+                                created_at: Utc::now().to_rfc3339(),
+                                base_manifest_sha256: prev_sha256.to_string(),
+                                manifest_hex: human_money_core::hex::encode(
+                                    &diff.encrypted_manifest_bytes,
+                                ),
+                                put_blobs_hex,
+                                delete_blobs: diff.delete_blobs,
+                                custom_standards: custom_standards.clone(),
+                            };
+                            serde_json::to_vec(&delta_container).ok().and_then(|bytes| {
+                                humoco_market::seal_backup_slot_bytes(
+                                    &bytes,
+                                    max_delta_bytes,
+                                    master_seed,
+                                    "backup_delta",
+                                )
+                                .ok()
+                            })
+                        }
+                        Err(e) => return Err(FrontendError::from(e)),
                     }
-                    Err(e) => return Err(FrontendError::from(e)),
+                } else {
+                    None
                 }
             } else {
                 None
@@ -1409,6 +1490,8 @@ fn prepare_backup_payloads(
                         target_can_use_delta(
                             target,
                             backup_sync_state,
+                            local_epoch,
+                            local_tx_nonce,
                             d.len(),
                             preflight_now_secs,
                             &inspection.force_base_urls,
@@ -1487,6 +1570,8 @@ async fn upload_backup_to_target(
         target_can_use_delta(
             &target,
             backup_sync_state,
+            payloads.local_epoch,
+            payloads.local_tx_nonce,
             d.len(),
             upload_now_secs,
             &inspection.force_base_urls,
@@ -1699,6 +1784,8 @@ fn commit_post_upload_backup_state(
             {
                 backup_sync_state.base_manifest_bytes = Some(new_bytes);
                 backup_sync_state.base_manifest_sha256 = Some(new_sha);
+                backup_sync_state.base_seal_epoch = Some(payloads.local_epoch);
+                backup_sync_state.base_seal_tx_nonce = Some(payloads.local_tx_nonce);
             }
         }
         state.with_session_required(
@@ -1903,6 +1990,7 @@ pub(crate) async fn sync_backup_with_standards_impl(
         );
 
         if candidate_targets.is_empty() {
+            state.set_sync_backup_all_targets_unauthorized(false);
             return Ok(FrontendBackupSyncResult {
                 uploaded_to: 0,
                 authorized_targets: 0,
@@ -1937,6 +2025,7 @@ pub(crate) async fn sync_backup_with_standards_impl(
 
         let authorized_count = authorized_targets.len();
         if authorized_targets.is_empty() {
+            state.set_sync_backup_all_targets_unauthorized(probe_errors.is_empty());
             return Ok(FrontendBackupSyncResult {
                 uploaded_to: 0,
                 authorized_targets: 0,
@@ -1947,6 +2036,7 @@ pub(crate) async fn sync_backup_with_standards_impl(
                 skipped_wifi_only: false,
             });
         }
+        state.set_sync_backup_all_targets_unauthorized(false);
 
         let preflight_now_secs = crate::sync_client::current_unix_timestamp();
 
@@ -2123,6 +2213,8 @@ mod tests {
 
         let mut backup_state = crate::state::StoredBackupSyncState {
             base_manifest_sha256: Some("aa".repeat(32)),
+            base_seal_epoch: Some(1),
+            base_seal_tx_nonce: Some(1),
             ..Default::default()
         };
         backup_state.mirrors_by_write_url.insert(
@@ -2165,6 +2257,8 @@ mod tests {
         assert!(target_can_use_delta(
             &target,
             &backup_state,
+            1,
+            10,
             10_000,
             base_uploaded_at + 4 * 86_400,
             &empty_force,
@@ -2173,6 +2267,8 @@ mod tests {
         assert!(!target_can_use_delta(
             &target,
             &backup_state,
+            1,
+            10,
             10_000,
             base_uploaded_at + 5 * 86_400,
             &empty_force,
@@ -2187,6 +2283,8 @@ mod tests {
 
         let mut backup_state = crate::state::StoredBackupSyncState {
             base_manifest_sha256: Some("aa".repeat(32)),
+            base_seal_epoch: Some(1),
+            base_seal_tx_nonce: Some(1),
             ..Default::default()
         };
         backup_state.mirrors_by_write_url.insert(
@@ -2228,6 +2326,8 @@ mod tests {
         assert!(target_can_use_delta(
             &target,
             &backup_state,
+            1,
+            10,
             65_536,
             base_uploaded_at + 60,
             &empty_force,
@@ -2235,6 +2335,8 @@ mod tests {
         assert!(!target_can_use_delta(
             &target,
             &backup_state,
+            1,
+            10,
             65_537,
             base_uploaded_at + 60,
             &empty_force,
@@ -2244,6 +2346,110 @@ mod tests {
         assert!(!target_can_use_delta(
             &target,
             &backup_state,
+            1,
+            10,
+            65_536,
+            base_uploaded_at + 60,
+            &empty_force,
+        ));
+    }
+
+    #[test]
+    fn plan08_target_can_use_delta_enforces_seal_gap_and_epoch_boundaries() {
+        let write_url = "https://starter.example.org/sync.php".to_string();
+        let norm_write_url = normalize_sync_url(&write_url);
+        let base_uploaded_at = 1_000_000u64;
+        let base_nonce = 100u64;
+
+        let mut backup_state = crate::state::StoredBackupSyncState {
+            base_manifest_sha256: Some("aa".repeat(32)),
+            base_seal_epoch: Some(2),
+            base_seal_tx_nonce: Some(base_nonce),
+            ..Default::default()
+        };
+        backup_state.mirrors_by_write_url.insert(
+            norm_write_url.clone(),
+            crate::state::BackupMirrorState {
+                base_manifest_sha256: "aa".repeat(32),
+                base_slot_etag: Some("etag1".to_string()),
+                delta_slot_etag: None,
+                base_uploaded_at,
+                base_padded_bytes: 2_000_000,
+                delta_active: false,
+                last_synced_epoch: 2,
+                last_synced_tx_nonce: base_nonce,
+                last_synced_seal_hash: "bb".repeat(32),
+                last_slot_ack: None,
+                last_known_ttl_days: Some(30),
+                anomaly: None,
+            },
+        );
+        let target = AuthorizedBackupTarget {
+            desc: humoco_market::DropDescriptor {
+                write_url,
+                read_url: "https://starter.example.org/d".to_string(),
+                slot_id: Some("cc".repeat(32)),
+                drop_pub: "dd".repeat(32),
+            },
+            norm_write_url,
+            cap_pubkey: "cc".repeat(32),
+            remote_base_etag: Some("etag1".to_string()),
+            remote_delta_etag: None,
+            ttl_days: Some(30),
+            effective_base_max_bytes: 2_000_000,
+            effective_delta_max_bytes: 524_288,
+            delta_authorized: true,
+        };
+        let empty_force = std::collections::HashSet::new();
+
+        // gap == 191 (< 192): allowed
+        assert!(target_can_use_delta(
+            &target,
+            &backup_state,
+            2,
+            base_nonce + BACKUP_DELTA_MAX_SEAL_GAP - 1,
+            65_536,
+            base_uploaded_at + 60,
+            &empty_force,
+        ));
+        // gap == 192 (== BACKUP_DELTA_MAX_SEAL_GAP): forces fresh base
+        assert!(!target_can_use_delta(
+            &target,
+            &backup_state,
+            2,
+            base_nonce + BACKUP_DELTA_MAX_SEAL_GAP,
+            65_536,
+            base_uploaded_at + 60,
+            &empty_force,
+        ));
+        // Epoch change: forces fresh base
+        assert!(!target_can_use_delta(
+            &target,
+            &backup_state,
+            3,
+            base_nonce + 1,
+            65_536,
+            base_uploaded_at + 60,
+            &empty_force,
+        ));
+        // Missing base_seal_epoch / base_seal_tx_nonce (legacy pre-fix state): forces fresh base
+        backup_state.base_seal_epoch = None;
+        assert!(!target_can_use_delta(
+            &target,
+            &backup_state,
+            2,
+            base_nonce + 1,
+            65_536,
+            base_uploaded_at + 60,
+            &empty_force,
+        ));
+        backup_state.base_seal_epoch = Some(2);
+        backup_state.base_seal_tx_nonce = None;
+        assert!(!target_can_use_delta(
+            &target,
+            &backup_state,
+            2,
+            base_nonce + 1,
             65_536,
             base_uploaded_at + 60,
             &empty_force,

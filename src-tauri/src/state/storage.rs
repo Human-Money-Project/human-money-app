@@ -395,6 +395,10 @@ pub struct StoredBackupSyncState {
     pub base_manifest_bytes: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_manifest_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_seal_epoch: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_seal_tx_nonce: Option<u64>,
     #[serde(default)]
     pub mirrors_by_write_url: std::collections::BTreeMap<String, BackupMirrorState>,
 }
@@ -956,7 +960,9 @@ impl AppState {
             STORE_SECURITY_POLICY,
             policy,
             password,
-        )
+        )?;
+        self.set_sync_backup_all_targets_unauthorized(false);
+        Ok(())
     }
 
     pub fn mutate_security_policy(
@@ -977,14 +983,18 @@ impl AppState {
         password: Option<&str>,
         f: impl FnOnce(&mut SecurityPolicy) -> bool,
     ) -> Result<Option<SecurityPolicy>, crate::models::FrontendError> {
-        self.mutate_store_for_owner(
+        let res = self.mutate_store_for_owner(
             &token.owner_did,
             Some(token.generation),
             |c| &mut c.security_policy,
             STORE_SECURITY_POLICY,
             password,
             f,
-        )
+        )?;
+        if res.is_some() {
+            self.set_sync_backup_all_targets_unauthorized(false);
+        }
+        Ok(res)
     }
 
     pub fn get_or_load_internal_lifecycle(

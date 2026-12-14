@@ -291,10 +291,19 @@ fn test_record_contact_sync_health_batch_preserves_status_and_marks_unreachable(
     state
         .save_contact(&mut service, bob_pending, Some(password))
         .unwrap();
+    assert!(
+        !state.record_contact_sync_health_batch(
+            &mut service,
+            &[(url.to_string(), true)],
+            1050,
+            Some(password),
+        ),
+        "healthy poll within 24h on unchanged pending_auth must skip redundant Sealed write"
+    );
     assert!(state.record_contact_sync_health_batch(
         &mut service,
         &[(url.to_string(), true)],
-        1050,
+        1000 + 86_400,
         Some(password),
     ));
     assert_eq!(
@@ -303,9 +312,9 @@ fn test_record_contact_sync_health_batch_preserves_status_and_marks_unreachable(
     );
 
     for (ts, expected_fails, expected_status) in [
-        (1100, 1, "pending_auth"),
-        (1200, 2, "pending_auth"),
-        (1250, 3, "unreachable"),
+        (87_500, 1, "pending_auth"),
+        (87_600, 2, "pending_auth"),
+        (87_650, 3, "unreachable"),
     ] {
         assert!(state.record_contact_sync_health_batch(
             &mut service,
@@ -4117,4 +4126,81 @@ fn write_unauthorized_origin_tracks_channel_403_separately_from_read_and_clears(
         "backup",
         now
     ));
+}
+
+#[test]
+fn plan08_record_contact_sync_health_batch_skips_redundant_90s_idle_writes() {
+    let password = "test-password-123";
+    let url = "https://sync-endpoint.org/sync.php";
+    let (_temp_dir, state, _bob_did) =
+        setup_alice_bob_contact_with_sync("plan08_idle_health", url, 0x03, "active", password);
+    let mut service = state.service.lock().unwrap();
+
+    state
+        .mutate_security_policy(&mut service, Some(password), |policy| {
+            policy.market_selected_syncs = vec![FrontendSyncDescriptor {
+                read_url: url.to_string(),
+                write_url: url.to_string(),
+                drop_pub: crate::test_support::test_ed25519_pub_hex(0x03),
+                status: "active".to_string(),
+                ..Default::default()
+            }];
+        })
+        .unwrap();
+
+    let t0 = 1_700_000_000u64;
+    assert!(state.record_contact_sync_health_batch(
+        &mut service,
+        &[(url.to_string(), true)],
+        t0,
+        Some(password),
+    ));
+    let nonce_after_init = service.get_current_seal().unwrap().unwrap().payload.tx_nonce;
+
+    for i in 1..=5u64 {
+        let changed = state.record_contact_sync_health_batch(
+            &mut service,
+            &[(url.to_string(), true)],
+            t0 + i * 90,
+            Some(password),
+        );
+        assert!(
+            !changed,
+            "redundant healthy 90s poll #{i} must not mutate Sealed state"
+        );
+    }
+    let nonce_after_idle = service.get_current_seal().unwrap().unwrap().payload.tx_nonce;
+    assert_eq!(
+        nonce_after_idle, nonce_after_init,
+        "5 healthy 90s polls must produce 0 tx_nonce increments"
+    );
+
+    // After >= 24h (86_400s), a healthy poll refreshes last_seen_at in ONE single ProfileBatchCommit
+    // (updating both address_book and security_policy with only +1 tx_nonce, not +2).
+    assert!(state.record_contact_sync_health_batch(
+        &mut service,
+        &[(url.to_string(), true)],
+        t0 + 86_400,
+        Some(password),
+    ));
+    let nonce_after_24h = service.get_current_seal().unwrap().unwrap().payload.tx_nonce;
+    assert_eq!(
+        nonce_after_24h,
+        nonce_after_init + 1,
+        "refreshing both address_book and security_policy after 24h must commit atomically in 1 seal"
+    );
+    let contacts_24h = state.load_contacts(&mut service, Some(password)).unwrap();
+    assert_eq!(contacts_24h[0].syncs[0].last_seen_at, Some(t0 + 86_400));
+
+    // A failure immediately writes even within < 24h.
+    assert!(state.record_contact_sync_health_batch(
+        &mut service,
+        &[(url.to_string(), false)],
+        t0 + 86_490,
+        Some(password),
+    ));
+    let nonce_after_fail = service.get_current_seal().unwrap().unwrap().payload.tx_nonce;
+    assert_eq!(nonce_after_fail, nonce_after_24h + 1);
+    let contacts_fail = state.load_contacts(&mut service, Some(password)).unwrap();
+    assert_eq!(contacts_fail[0].syncs[0].status, "unreachable");
 }

@@ -22,10 +22,10 @@ use crate::state::{
 };
 use crate::sync_client::{self, SyncServerAdminStatus};
 
-fn default_policy_for_channel(channel: &str) -> humoco_market::MemberPolicy {
+fn default_policy_for_channel(_channel: &str) -> humoco_market::MemberPolicy {
     humoco_market::MemberPolicy {
         direct_min: 2,
-        hop2_enabled: channel != "backup",
+        hop2_enabled: true,
         bridge_min: 2,
         hop2_min: 2,
     }
@@ -35,12 +35,9 @@ fn apply_policy_to_all_channels(
     policies: &mut BTreeMap<String, humoco_market::MemberPolicy>,
     cp: &humoco_market::MemberPolicy,
 ) {
-    for ch in ["card", "wot", "post", "lock"] {
+    for ch in ["card", "wot", "backup", "post", "lock"] {
         policies.insert(ch.to_string(), cp.clone());
     }
-    let mut backup_policy = cp.clone();
-    backup_policy.hop2_enabled = false;
-    policies.insert("backup".to_string(), backup_policy);
 }
 
 fn validate_admin_quotas(
@@ -253,7 +250,7 @@ pub fn compute_admin_sync_members_with_stats(
 ) -> Result<(humoco_market::DropMembersStats, Vec<String>), FrontendError> {
     let policy = admin
         .policies
-        .get(channel)
+        .get("card")
         .cloned()
         .unwrap_or_else(|| default_policy_for_channel(channel));
 
@@ -2043,7 +2040,7 @@ mod tests {
         assert_eq!(card_policy.hop2_min, 2);
 
         let backup_policy = default_policy_for_channel("backup");
-        assert!(!backup_policy.hop2_enabled);
+        assert!(backup_policy.hop2_enabled);
 
         assert!(validate_admin_quotas(10, 1, 10).is_ok());
         assert!(validate_admin_quotas(10_485_760, 100_000, 10).is_ok());
@@ -2153,7 +2150,7 @@ mod tests {
     }
 
     #[test]
-    fn p0_apply_policy_to_all_channels_propagates_non_backup_and_keeps_backup_hop1() {
+    fn plan08_apply_policy_to_all_channels_propagates_identically_including_backup() {
         let mut policies = BTreeMap::new();
         let custom_policy = humoco_market::MemberPolicy {
             direct_min: 1,
@@ -2163,18 +2160,17 @@ mod tests {
         };
         apply_policy_to_all_channels(&mut policies, &custom_policy);
 
-        for ch in ["card", "wot", "post", "lock"] {
+        for ch in ["card", "wot", "backup", "post", "lock"] {
+            let entry = policies.get(ch).expect("channel policy present");
             assert_eq!(
-                policies.get(ch),
-                Some(&custom_policy),
+                entry, &custom_policy,
                 "channel {ch} must adopt the updated policy identically"
             );
+            assert!(entry.hop2_enabled, "channel {ch} must propagate hop2_enabled");
+            assert_eq!(entry.direct_min, 1);
+            assert_eq!(entry.bridge_min, 1);
+            assert_eq!(entry.hop2_min, 2);
         }
-        let backup = policies.get("backup").expect("backup policy present");
-        assert_eq!(backup.direct_min, 1);
-        assert_eq!(backup.bridge_min, 1);
-        assert_eq!(backup.hop2_min, 2);
-        assert!(!backup.hop2_enabled, "backup must never allow hop2");
     }
 
     #[test]
@@ -2584,5 +2580,103 @@ mod tests {
         new_tx.send(()).unwrap();
         old_srv.await.unwrap();
         new_srv.await.unwrap();
+    }
+
+    #[test]
+    fn plan08_compute_backup_members_includes_hop2_even_with_stale_backup_policy() {
+        use humoco_wot::{TrustRegister, WotPolicy};
+
+        let dir_guard = crate::services::fs_helpers::TempDirGuard(
+            crate::test_support::temp_test_dir("plan08_hop2_backup"),
+        );
+        let pw = "StrongPassword123!";
+        let svc = crate::test_support::setup_test_app(
+            &dir_guard.0.join("alice"),
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let bob_svc = crate::test_support::setup_test_app(
+            &dir_guard.0.join("bob"),
+            "Bob",
+            crate::test_support::BOB_PHRASE,
+            pw,
+        );
+        let charlie_svc = crate::test_support::setup_test_app(
+            &dir_guard.0.join("charlie"),
+            "Charlie",
+            crate::test_support::CHARLIE_PHRASE,
+            pw,
+        );
+        let alice_did = svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let (bob_did, bob_sk) = bob_svc
+            .with_wallet_and_identity(|w, id| {
+                (w.get_user_id().to_string(), id.signing_key.clone())
+            })
+            .unwrap();
+        let charlie_did = charlie_svc
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+
+        let state = crate::test_support::create_test_state(svc);
+        let mut svc = state.service.lock().unwrap();
+        let now = 1_700_000_000u64;
+        let mut reg = TrustRegister::new(&alice_did, WotPolicy::default()).unwrap();
+        reg.set_contact_trust(&bob_did, 2, 2, now).unwrap();
+        let bob_signer = humoco_wot::Ed25519WotSigner::new(bob_sk).unwrap();
+        let (_, bob_stored_list) =
+            humoco_wot::create_and_sign_sd_jwt(&bob_signer, 1, now, 2, &[(charlie_did.clone(), 2, 2)])
+                .unwrap();
+        reg.raw_list_store.insert(bob_did.clone(), bob_stored_list);
+        state.save_wot_register(&mut svc, &reg, Some(pw)).unwrap();
+
+        let card_policy = humoco_market::MemberPolicy {
+            direct_min: 2,
+            hop2_enabled: true,
+            bridge_min: 2,
+            hop2_min: 2,
+        };
+        let stale_backup_policy = humoco_market::MemberPolicy {
+            direct_min: 2,
+            hop2_enabled: false,
+            bridge_min: 2,
+            hop2_min: 2,
+        };
+        let admin = StoredSyncAdmin {
+            descriptor: humoco_market::DropDescriptor {
+                write_url: "https://sync.example/sync.php".to_string(),
+                read_url: "https://sync.example/d".to_string(),
+                slot_id: None,
+                drop_pub: crate::test_support::test_ed25519_pub_hex(0x41),
+            },
+            sync_index: 0,
+            data_dir: "d".to_string(),
+            max_members: 100,
+            max_total_storage_mb: 512,
+            max_user_storage_mb: 25,
+            policies: BTreeMap::from([
+                ("card".to_string(), card_policy),
+                ("backup".to_string(), stale_backup_policy),
+            ]),
+            allow: Vec::new(),
+            last_members_hash: BTreeMap::new(),
+            revocation: None,
+            relocation: None,
+        };
+
+        let (stats, pubkeys) =
+            compute_admin_sync_members_with_stats(&state, &mut svc, &admin, "backup", Some(pw))
+                .unwrap();
+        assert_eq!(stats.direct_count, 2); // Alice (admin_own_can_did in allow) + Bob
+        assert_eq!(stats.hop2_count, 1);
+        assert!(
+            stats.member_dids.contains(&bob_did),
+            "Bob (hop 1) must be authorized for backup"
+        );
+        assert!(
+            stats.member_dids.contains(&charlie_did),
+            "Charlie (hop 2) must be authorized for backup even with stale policies[\"backup\"]"
+        );
+        assert_eq!(pubkeys.len(), 3); // Alice + Bob + Charlie
     }
 }

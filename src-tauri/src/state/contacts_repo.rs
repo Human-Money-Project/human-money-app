@@ -702,13 +702,15 @@ impl AppState {
             now_secs,
         );
 
-        if updated {
-            let _ = save_store(service, STORE_ADDRESS_BOOK, &address_book, password);
-            self.set_cached_contacts_for_service(service, Some(address_book));
-        }
-
-        if let (true, Some(policy)) = (policy_updated, &policy_opt) {
-            let _ = self.save_security_policy(service, policy.clone(), password);
+        if updated || policy_updated {
+            let mut batch = super::ProfileBatchCommit::new();
+            if updated {
+                batch.contacts(address_book);
+            }
+            if let (true, Some(policy)) = (policy_updated, &policy_opt) {
+                batch.security_policy(policy.clone());
+            }
+            let _ = batch.commit(self, service, password);
         }
 
         let mut public_updates: Vec<(String, bool)> = Vec::new();
@@ -1187,6 +1189,8 @@ pub(crate) fn apply_contact_update_from_card(
     })
 }
 
+const CONTACT_SYNC_LAST_SEEN_REFRESH_SECS: u64 = 86_400;
+
 pub(crate) fn apply_contact_sync_health_batch(
     address_book: &mut FrontendAddressBook,
     mut policy_opt: Option<&mut SecurityPolicy>,
@@ -1207,20 +1211,20 @@ pub(crate) fn apply_contact_sync_health_batch(
                 let norm_read = crate::services::common::normalize_sync_url(&sync_ep.read_url);
                 let norm_write = crate::services::common::normalize_sync_url(&sync_ep.write_url);
                 if norm_read == norm_target || norm_write == norm_target {
-                    if sync_ep.status == "deprecating"
+                    let next_status = if sync_ep.status == "deprecating"
                         && sync_ep.sunset_at.is_some_and(|eff| now_secs >= eff)
                     {
-                        sync_ep.status = "revoked".to_string();
-                    }
+                        "revoked"
+                    } else {
+                        sync_ep.status.as_str()
+                    };
                     let is_revocation_state =
-                        sync_ep.status == "deprecating" || sync_ep.status == "revoked";
+                        next_status == "deprecating" || next_status == "revoked";
                     if *success {
-                        sync_ep.last_seen_at = Some(now_secs);
-                        sync_ep.fail_count = 0;
-                        if !is_revocation_state {
-                            if sync_ep.status == "active" {
-                                // remains active
-                            } else if sync_ep.status == "unreachable" {
+                        let target_status = if !is_revocation_state {
+                            if next_status == "active" {
+                                "active"
+                            } else if next_status == "unreachable" {
                                 let is_selected = policy_opt
                                     .as_deref()
                                     .map(|s| {
@@ -1235,15 +1239,30 @@ pub(crate) fn apply_contact_sync_health_batch(
                                     })
                                     .unwrap_or(false);
                                 if is_selected {
-                                    sync_ep.status = "active".to_string();
+                                    "active"
                                 } else {
-                                    sync_ep.status = "unverified".to_string();
+                                    "unverified"
                                 }
-                            } else if sync_ep.status.is_empty() {
-                                sync_ep.status = "unverified".to_string();
+                            } else if next_status.is_empty() {
+                                "unverified"
+                            } else {
+                                next_status
                             }
+                        } else {
+                            next_status
+                        };
+                        let status_unchanged = target_status == sync_ep.status;
+                        let recently_seen = sync_ep.last_seen_at.is_some_and(|prev| {
+                            now_secs.saturating_sub(prev) < CONTACT_SYNC_LAST_SEEN_REFRESH_SECS
+                        });
+                        if status_unchanged && sync_ep.fail_count == 0 && recently_seen {
+                            continue;
                         }
+                        sync_ep.status = target_status.to_string();
+                        sync_ep.last_seen_at = Some(now_secs);
+                        sync_ep.fail_count = 0;
                     } else {
+                        sync_ep.status = next_status.to_string();
                         sync_ep.last_error_at = Some(now_secs);
                         sync_ep.fail_count = sync_ep.fail_count.saturating_add(1);
                         if !is_revocation_state
@@ -1269,20 +1288,33 @@ pub(crate) fn apply_contact_sync_health_batch(
                 let norm_read = crate::services::common::normalize_sync_url(&sel.read_url);
                 let norm_write = crate::services::common::normalize_sync_url(&sel.write_url);
                 if norm_read == norm_target || norm_write == norm_target {
-                    if sel.status == "deprecating"
+                    let next_status = if sel.status == "deprecating"
                         && sel.sunset_at.is_some_and(|eff| now_secs >= eff)
                     {
-                        sel.status = "revoked".to_string();
-                    }
+                        "revoked"
+                    } else {
+                        sel.status.as_str()
+                    };
                     let is_revocation_state =
-                        sel.status == "deprecating" || sel.status == "revoked";
+                        next_status == "deprecating" || next_status == "revoked";
                     if *success {
+                        let target_status = if !is_revocation_state {
+                            "active"
+                        } else {
+                            next_status
+                        };
+                        let status_unchanged = target_status == sel.status;
+                        let recently_seen = sel.last_seen_at.is_some_and(|prev| {
+                            now_secs.saturating_sub(prev) < CONTACT_SYNC_LAST_SEEN_REFRESH_SECS
+                        });
+                        if status_unchanged && sel.fail_count == 0 && recently_seen {
+                            continue;
+                        }
+                        sel.status = target_status.to_string();
                         sel.last_seen_at = Some(now_secs);
                         sel.fail_count = 0;
-                        if !is_revocation_state {
-                            sel.status = "active".to_string();
-                        }
                     } else {
+                        sel.status = next_status.to_string();
                         sel.last_error_at = Some(now_secs);
                         sel.fail_count = sel.fail_count.saturating_add(1);
                         if !is_revocation_state {
