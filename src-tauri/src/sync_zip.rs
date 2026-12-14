@@ -81,7 +81,7 @@ return [
         'wot'          => ['max_bytes' => 524288,  'ttl_days' => 30],
         'backup'       => ['max_bytes' => 5242880, 'ttl_days' => 180],
         'backup_delta' => ['max_bytes' => 524288,  'ttl_days' => 180],
-        'post'         => ['max_bytes' => 524288,  'ttl_days' => 21],
+        'post'         => ['max_bytes' => 524288,  'ttl_days' => 90],
         'media'        => [
             'max_bytes'      => 524288,
             'max_user_count' => 12,
@@ -274,8 +274,8 @@ max_bytes = 524288
 ttl_days = 180
 
 [profiles.free.channels.post]
-max_bytes = 131072
-ttl_days = 30
+max_bytes = 524288
+ttl_days = 90
 
 [profiles.free.channels.media]
 max_bytes = 524288

@@ -1,15 +1,16 @@
 use ed25519_dalek::SigningKey;
 use human_money_core::crypto::create_user_id;
 use humoco_market::{
-    compute_dummy_tag16, compute_post_tag16, create_dummy_post_box, decode_post_slot,
-    derive_dummy_key, derive_post_box_key, derive_post_shared_secret, encode_post_slot,
-    is_own_dummy_post_box, pack_post_slot, prepare_post_senders, seal_post_box,
-    try_open_post_box_from_sender, try_open_post_box_prepared, validate_message_thread_reply,
-    validate_message_thread_start, validate_post_delivery_receipt,
-    validate_wot_handshake_assertion, DropDescriptor, MarketError, MessageRateTracker,
-    MessageThreadReply, MessageThreadStart, PostDeliveryReceipt, PostEnvelope, ThreadContext,
-    WotHandshakeAssertion, DROP_POST_MAX_BYTES, MAX_MESSAGE_CHARS, POST_BOX_MAX_TIER_BYTES,
-    POST_BOX_TIERS, POST_SLOT_MAGIC,
+    compute_post_tag16, decode_open_token_b64, decode_post_box_entry, decode_post_slot,
+    decode_slot_id_b64, derive_personal_post_ticket, derive_post_box_key,
+    derive_post_shared_secret, encode_open_token_b64, encode_post_box_entry, encode_post_inbox,
+    encode_slot_id_b64, extract_card_post_open_token, hash_post_ticket_16, seal_post_box,
+    sign_sd_card, try_open_post_box, validate_message_thread_reply, validate_message_thread_start,
+    validate_post_delivery_receipt, validate_sd_card, validate_wot_handshake_assertion,
+    verify_post_envelope_signature, CardItem, CardPayloadInput, DropDescriptor, MarketError,
+    MessageRateTracker, MessageThreadReply, MessageThreadStart,
+    PostDeliveryReceipt, PostEnvelope, ThreadContext, WotHandshakeAssertion, MAX_MESSAGE_CHARS,
+    POST_BOX_MAX_TIER_BYTES, POST_BOX_TIERS, POST_ENTRY_HEADER_BYTES, POST_SLOT_MAGIC,
 };
 use proptest::prelude::*;
 
@@ -104,38 +105,80 @@ fn test_direct_crypto_derivations_and_constants() {
     assert_eq!(shared_ab, shared_ba);
     assert_ne!(shared_ab, [0u8; 32]);
 
+    let eph = [3u8; 32];
+    let rec = [4u8; 32];
     let nonce = [7u8; 24];
-    let tag = compute_post_tag16(&shared_ab, &nonce);
+    let tag = compute_post_tag16(&shared_ab, &eph, &rec, &nonce);
     assert_ne!(tag, [0u8; 16]);
+    assert_ne!(
+        tag,
+        compute_post_tag16(&shared_ab, &[5u8; 32], &rec, &nonce)
+    );
 
-    let k_box = derive_post_box_key(&shared_ab, &nonce).unwrap();
+    let k_box = derive_post_box_key(&shared_ab, &eph, &rec, &nonce).unwrap();
     assert_ne!(k_box, [0u8; 32]);
+    assert_ne!(
+        k_box,
+        derive_post_box_key(&shared_ab, &[5u8; 32], &rec, &nonce).unwrap()
+    );
 
-    let master_seed = [9u8; 32];
-    let dummy_k = derive_dummy_key(&master_seed);
-    let dummy_tag = compute_dummy_tag16(&dummy_k, &nonce);
-    assert_ne!(dummy_tag, [0u8; 16]);
+    assert_eq!(POST_SLOT_MAGIC, b"HMPOST02");
+    assert_eq!(POST_ENTRY_HEADER_BYTES, 76);
 
-    assert_eq!(POST_SLOT_MAGIC, b"HMPOST01");
+    // Ticket & base64url helpers
+    let salt1 = [0x11u8; 16];
+    let salt2 = [0x22u8; 16];
+    let t1 = derive_personal_post_ticket(&alice_sk, &bob_vk, &salt1).unwrap();
+    let t2 = derive_personal_post_ticket(&alice_sk, &bob_vk, &salt2).unwrap();
+    assert_ne!(t1, t2);
+    assert_ne!(hash_post_ticket_16(&t1), hash_post_ticket_16(&t2));
+
+    let tok = [0xABu8; 16];
+    let tok_b64 = encode_open_token_b64(&tok);
+    assert_eq!(tok_b64.len(), 22);
+    assert_eq!(decode_open_token_b64(&tok_b64).unwrap(), tok);
+    assert_validation_err(
+        decode_open_token_b64("too-short"),
+        "open_token must be 22-char unpadded base64url",
+    );
+
+    let slot_hex = hex::encode([0xCDu8; 32]);
+    let slot_b64 = encode_slot_id_b64(&slot_hex).unwrap();
+    assert_eq!(slot_b64.len(), 43);
+    assert_eq!(decode_slot_id_b64(&slot_b64).unwrap(), slot_hex);
+    assert_validation_err(
+        decode_slot_id_b64("short"),
+        "slot_id base64url must be 43 chars",
+    );
 }
 
-fn sample_envelope(msg_id: &str, byte_len: usize) -> PostEnvelope {
-    PostEnvelope {
-        msg_id: msg_id.to_string(),
-        sender_did: "did:key:zSenderPlaceholder".to_string(),
-        created_at: 1700000000,
-        reply_drops: vec![DropDescriptor {
+fn sample_envelope(
+    sender_sk: &SigningKey,
+    recipient_vk: &ed25519_dalek::VerifyingKey,
+    msg_id: &str,
+    byte_len: usize,
+) -> PostEnvelope {
+    let sender_did = create_user_id(&sender_sk.verifying_key()).unwrap();
+    PostEnvelope::new_signed(
+        sender_sk,
+        sender_did,
+        recipient_vk,
+        msg_id,
+        1_700_000_000,
+        vec![DropDescriptor {
             write_url: "https://drop.example.com/write".to_string(),
             read_url: "https://drop.example.com/read".to_string(),
-            slot_id: None,
+            slot_id: Some("11".repeat(32)),
             drop_pub: hex::encode([7u8; 32]),
         }],
-        container_bytes: vec![42u8; byte_len],
-    }
+        Some([0x5Au8; 16]),
+        vec![42u8; byte_len],
+    )
+    .unwrap()
 }
 
 #[test]
-fn test_post_tag16_and_box_sealing_unauthorized_isolation() {
+fn test_post_ephemeral_sealing_forwarding_and_tamper_rejection() {
     let alice_sk = make_key(1);
     let alice_vk = alice_sk.verifying_key();
     let alice_did = create_user_id(&alice_vk).unwrap();
@@ -145,46 +188,112 @@ fn test_post_tag16_and_box_sealing_unauthorized_isolation() {
 
     let charlie_sk = make_key(3);
     let charlie_vk = charlie_sk.verifying_key();
-    let charlie_did = create_user_id(&charlie_vk).unwrap();
 
-    let envelope = sample_envelope("msg-001", 120);
+    let envelope = sample_envelope(&alice_sk, &bob_vk, "msg-001", 120);
 
-    // Alice seals box for Bob
+    // Alice seals ephemeral box for Bob; two seals of identical envelope yield distinct ephemeral PKs & ciphertexts
     let entry = seal_post_box(&alice_sk, &bob_vk, &envelope).unwrap();
-    assert_eq!(entry.ciphertext.len(), POST_BOX_TIERS[0]); // 4 KB tier
+    let entry_dup = seal_post_box(&alice_sk, &bob_vk, &envelope).unwrap();
+    assert_eq!(entry.ciphertext.len(), POST_BOX_TIERS[0]);
+    assert_ne!(entry.ephemeral_pk, entry_dup.ephemeral_pk);
 
-    // Bob opens successfully from Alice
-    let opened = try_open_post_box_from_sender(&bob_sk, &alice_vk, &entry).unwrap();
+    // Bob opens successfully in O(1) without sender lookup
+    let opened = try_open_post_box(&bob_sk, &bob_vk, &entry).unwrap();
     assert_eq!(opened, Some(envelope.clone()));
 
-    // Charlie tries to open from Alice: tag16 check fails, returns Ok(None) immediately
-    let charlie_opened = try_open_post_box_from_sender(&charlie_sk, &alice_vk, &entry).unwrap();
+    // Charlie tries to open Bob's box -> tag16 mismatch returns Ok(None) cleanly
+    let charlie_opened = try_open_post_box(&charlie_sk, &charlie_vk, &entry).unwrap();
     assert_eq!(charlie_opened, None);
 
-    // Bob checks if message was from Charlie: tag16 check fails, returns Ok(None)
-    let bob_from_charlie = try_open_post_box_from_sender(&bob_sk, &charlie_vk, &entry).unwrap();
-    assert_eq!(bob_from_charlie, None);
+    // (§7.2) Forwarding attack: Bob opens Alice's signed envelope and tries to seal/forward it to Charlie
+    let fwd_err = seal_post_box(&alice_sk, &charlie_vk, &envelope);
+    assert_crypto_err(fwd_err, "recipient_did binding mismatch");
 
-    // Multi-sender lookup: prepared senders containing Alice returns (alice_did, envelope)
-    let senders = vec![
-        (charlie_did.clone(), charlie_vk),
-        (alice_did.clone(), alice_vk),
-    ];
-    let prepared_with_alice = prepare_post_senders(&bob_sk, &senders);
-    let matched = try_open_post_box_prepared(&prepared_with_alice, &entry).unwrap();
-    assert_eq!(matched, Some((alice_did.clone(), envelope.clone())));
+    // And even if Bob crafts a raw signed envelope for Charlie with Alice's sender_did using Bob's key -> rejected
+    let forged = PostEnvelope::new_signed(
+        &bob_sk,
+        alice_did,
+        &charlie_vk,
+        "msg-001",
+        1_700_000_000,
+        vec![],
+        None,
+        vec![42u8; 32],
+    );
+    assert!(matches!(forged, Err(MarketError::Identity(_))));
 
-    // Reuse same prepared_with_alice across a second box from Alice
-    let envelope_2 = sample_envelope("msg-002", 64);
-    let entry_2 = seal_post_box(&alice_sk, &bob_vk, &envelope_2).unwrap();
-    let matched_2 = try_open_post_box_prepared(&prepared_with_alice, &entry_2).unwrap();
-    assert_eq!(matched_2, Some((alice_did, envelope_2)));
+    // Manipulating fields breaks inner signature verification
+    for mut tampered in [
+        {
+            let mut e = envelope.clone();
+            e.msg_id.push('x');
+            e
+        },
+        {
+            let mut e = envelope.clone();
+            e.reply_drops[0].write_url.push('x');
+            e
+        },
+        {
+            let mut e = envelope.clone();
+            e.reply_open_token_b64 = Some(encode_open_token_b64(&[0x99u8; 16]));
+            e
+        },
+        {
+            let mut e = envelope.clone();
+            e.container_bytes[0] ^= 0xFF;
+            e
+        },
+    ] {
+        let sig_err = verify_post_envelope_signature(&tampered, &bob_vk);
+        assert_crypto_err(sig_err, "Invalid inner PostEnvelope sender signature");
+        tampered.recipient_did = create_user_id(&charlie_vk).unwrap();
+        assert_crypto_err(
+            verify_post_envelope_signature(&tampered, &bob_vk),
+            "recipient_did binding mismatch",
+        );
+    }
 
-    // Multi-sender lookup without Alice returns Ok(None)
-    let senders_without_alice = vec![(charlie_did, charlie_vk)];
-    let prepared_without_alice = prepare_post_senders(&bob_sk, &senders_without_alice);
-    let unmatched = try_open_post_box_prepared(&prepared_without_alice, &entry).unwrap();
-    assert_eq!(unmatched, None);
+    // Mutating ephemeral_pk to low-order / all-zero point silently rejects without erroring
+    for bad_pk in [[0u8; 32], {
+        let mut b = [0u8; 32];
+        b[0] = 1;
+        b
+    }] {
+        let mut weak_entry = entry.clone();
+        weak_entry.ephemeral_pk = bad_pk;
+        assert_eq!(try_open_post_box(&bob_sk, &bob_vk, &weak_entry).unwrap(), None);
+    }
+
+    // CardItem::PostOpenToken SD-card roundtrip
+    let card = sign_sd_card(
+        CardPayloadInput {
+            did: create_user_id(&alice_vk).unwrap(),
+            v: 1_795_000_000,
+            valid_until: 1_895_000_000,
+            max_hops: 2,
+            ad_count: 0,
+            allow_inquiries: true,
+            drops: vec![],
+        },
+        vec![
+            (
+                CardItem::Name {
+                    first_name: Some("Alice".to_string()),
+                    last_name: None,
+                },
+                2,
+            ),
+            (
+                CardItem::PostOpenToken(encode_open_token_b64(&[0x3Cu8; 16])),
+                2,
+            ),
+        ],
+        &alice_sk,
+    )
+    .unwrap();
+    validate_sd_card(&card, 4096).unwrap();
+    assert_eq!(extract_card_post_open_token(&card), Some([0x3Cu8; 16]));
 }
 
 #[test]
@@ -193,198 +302,84 @@ fn test_fixed_tier_padding_and_aad_tamper_detection() {
     let bob_sk = make_key(20);
     let bob_vk = bob_sk.verifying_key();
 
-    // 1. Tier 0: 4,096 bytes (small payload)
-    let env_small = sample_envelope("small", 50);
+    let env_small = sample_envelope(&alice_sk, &bob_vk, "small", 50);
     let entry_small = seal_post_box(&alice_sk, &bob_vk, &env_small).unwrap();
     assert_eq!(entry_small.ciphertext.len(), 4_096);
 
-    // 2. Tier 1: 16,384 bytes (~3 KB payload -> ~9 KB JSON)
-    let env_med = sample_envelope("med", 3_000);
+    let env_med = sample_envelope(&alice_sk, &bob_vk, "med", 3_000);
     let entry_med = seal_post_box(&alice_sk, &bob_vk, &env_med).unwrap();
     assert_eq!(entry_med.ciphertext.len(), 16_384);
 
-    // 3. Tier 2: 65,536 bytes (~15 KB payload -> ~45 KB JSON)
-    let env_large = sample_envelope("large", 15_000);
+    let env_large = sample_envelope(&alice_sk, &bob_vk, "large", 15_000);
     let entry_large = seal_post_box(&alice_sk, &bob_vk, &env_large).unwrap();
     assert_eq!(entry_large.ciphertext.len(), 65_536);
 
-    // 4. Tier 3: 262,144 bytes (~60 KB payload -> ~180 KB JSON)
-    let env_xl = sample_envelope("xlarge", 60_000);
+    let env_xl = sample_envelope(&alice_sk, &bob_vk, "xlarge", 60_000);
     let entry_xl = seal_post_box(&alice_sk, &bob_vk, &env_xl).unwrap();
     assert_eq!(entry_xl.ciphertext.len(), 262_144);
 
-    // 5. Tier 4: 524,234 bytes (~115 KB raw bytes -> ~345 KB JSON)
-    let env_xxl = sample_envelope("xxlarge", 115_000);
+    let env_xxl = sample_envelope(&alice_sk, &bob_vk, "xxlarge", 115_000);
     let entry_xxl = seal_post_box(&alice_sk, &bob_vk, &env_xxl).unwrap();
     assert_eq!(entry_xxl.ciphertext.len(), POST_BOX_MAX_TIER_BYTES);
 
-    // 6. Payload too large (> POST_BOX_MAX_TIER_BYTES in JSON: 200 KB raw -> ~600 KB JSON)
-    let env_too_large = sample_envelope("too_large", 200_000);
+    let env_too_large = sample_envelope(&alice_sk, &bob_vk, "too_large", 200_000);
     let err = seal_post_box(&alice_sk, &bob_vk, &env_too_large);
     let expected_limit = format!("exceeds maximum post box tier {POST_BOX_MAX_TIER_BYTES}");
     assert_payload_too_large_err(err, &expected_limit);
 
-    // 6. Ciphertext tampering: mutating 1 byte causes AEAD decryption failure
     let mut tampered_entry = entry_small.clone();
     tampered_entry.ciphertext[100] ^= 0xFF;
-    let tamper_res =
-        try_open_post_box_from_sender(&bob_sk, &alice_sk.verifying_key(), &tampered_entry);
+    let tamper_res = try_open_post_box(&bob_sk, &bob_vk, &tampered_entry);
     assert_crypto_err(tamper_res, "AEAD authentication failed:");
 
-    // 7. Nonce tampering: mutating nonce causes tag mismatch (returns Ok(None))
     let mut nonce_tampered = entry_small.clone();
     nonce_tampered.msg_nonce[0] ^= 0xFF;
-    let res =
-        try_open_post_box_from_sender(&bob_sk, &alice_sk.verifying_key(), &nonce_tampered).unwrap();
-    assert_eq!(res, None);
-}
-
-#[test]
-fn test_dummy_post_box_and_encoding_properties() {
-    let master_seed = [42u8; 32];
-    let other_seed = [43u8; 32];
-
-    let dummy = create_dummy_post_box(&master_seed);
-    assert_eq!(dummy.ciphertext.len(), 4_096);
-    assert!(is_own_dummy_post_box(&master_seed, &dummy));
-    assert!(!is_own_dummy_post_box(&other_seed, &dummy));
-
-    // A real entry is not recognized as own dummy
-    let alice_sk = make_key(1);
-    let bob_vk = make_key(2).verifying_key();
-    let real_entry = seal_post_box(&alice_sk, &bob_vk, &sample_envelope("test", 30)).unwrap();
-    assert!(!is_own_dummy_post_box(&master_seed, &real_entry));
-
-    // 0 real entries -> padded with 2 dummies
-    let slot_0 = encode_post_slot(&master_seed, &[], DROP_POST_MAX_BYTES).unwrap();
-    let decoded_0 = decode_post_slot(&slot_0).unwrap();
-    assert_eq!(decoded_0.len(), 2);
-    assert!(is_own_dummy_post_box(&master_seed, &decoded_0[0]));
-    assert!(is_own_dummy_post_box(&master_seed, &decoded_0[1]));
-
-    // 1 real entry -> padded with 1 dummy (total 2 entries)
-    let slot_1 = encode_post_slot(
-        &master_seed,
-        std::slice::from_ref(&real_entry),
-        DROP_POST_MAX_BYTES,
-    )
-    .unwrap();
-    let decoded_1 = decode_post_slot(&slot_1).unwrap();
-    assert_eq!(decoded_1.len(), 2);
-    let dummy_count = decoded_1
-        .iter()
-        .filter(|e| is_own_dummy_post_box(&master_seed, e))
-        .count();
-    let real_count = decoded_1
-        .iter()
-        .filter(|e| e.tag16 == real_entry.tag16)
-        .count();
-    assert_eq!(dummy_count, 1);
-    assert_eq!(real_count, 1);
-
-    // 2 real entries -> 0 dummies added (total 2 entries)
-    let real_entry_2 = seal_post_box(&alice_sk, &bob_vk, &sample_envelope("test2", 40)).unwrap();
-    let slot_2 = encode_post_slot(
-        &master_seed,
-        &[real_entry.clone(), real_entry_2.clone()],
-        DROP_POST_MAX_BYTES,
-    )
-    .unwrap();
-    let decoded_2 = decode_post_slot(&slot_2).unwrap();
-    assert_eq!(decoded_2.len(), 2);
     assert_eq!(
-        decoded_2
-            .iter()
-            .filter(|e| is_own_dummy_post_box(&master_seed, e))
-            .count(),
-        0
+        try_open_post_box(&bob_sk, &bob_vk, &nonce_tampered).unwrap(),
+        None
     );
-
-    // 3 real entries -> 0 dummies added (total 3 entries)
-    let real_entry_3 = seal_post_box(&alice_sk, &bob_vk, &sample_envelope("test3", 50)).unwrap();
-    let slot_3 = encode_post_slot(
-        &master_seed,
-        &[real_entry, real_entry_2, real_entry_3],
-        DROP_POST_MAX_BYTES,
-    )
-    .unwrap();
-    let decoded_3 = decode_post_slot(&slot_3).unwrap();
-    assert_eq!(decoded_3.len(), 3);
 }
 
 #[test]
-fn test_multi_device_if_match_merge() {
-    let master_seed = [99u8; 32];
+fn test_encode_decode_post_inbox_and_single_entry_roundtrip() {
     let alice_sk = make_key(1);
-    let bob_vk = make_key(2).verifying_key();
+    let bob_sk = make_key(2);
+    let bob_vk = bob_sk.verifying_key();
 
-    let entry_1 = seal_post_box(&alice_sk, &bob_vk, &sample_envelope("item-1", 80)).unwrap();
-    let entry_2 = seal_post_box(&alice_sk, &bob_vk, &sample_envelope("item-2", 80)).unwrap();
-    let entry_3 = seal_post_box(&alice_sk, &bob_vk, &sample_envelope("item-3", 80)).unwrap();
+    let e1 = seal_post_box(&alice_sk, &bob_vk, &sample_envelope(&alice_sk, &bob_vk, "m1", 30))
+        .unwrap();
+    let e2 = seal_post_box(&alice_sk, &bob_vk, &sample_envelope(&alice_sk, &bob_vk, "m2", 40))
+        .unwrap();
 
-    // Device A encodes slot with entry_1 (generates 1 dummy)
-    let slot_dev_a = encode_post_slot(
-        &master_seed,
-        std::slice::from_ref(&entry_1),
-        DROP_POST_MAX_BYTES,
-    )
-    .unwrap();
+    let wire1 = encode_post_box_entry(&e1).unwrap();
+    assert_eq!(wire1.len(), 76 + e1.ciphertext.len());
+    assert_eq!(decode_post_box_entry(&wire1).unwrap(), e1);
 
-    // Device B packs non-empty additions without entry_1, dropping old dummy boxes via pack_post_slot
-    let remote_real: Vec<_> = decode_post_slot(&slot_dev_a)
-        .unwrap()
-        .into_iter()
-        .filter(|e| !is_own_dummy_post_box(&master_seed, e) && e.tag16 != entry_1.tag16)
-        .collect();
-    let mut additions = remote_real;
-    additions.push(entry_2.clone());
-    additions.push(entry_3.clone());
-    let packed = pack_post_slot(&master_seed, &additions, DROP_POST_MAX_BYTES).unwrap();
+    let inbox_0 = encode_post_inbox(&[]).unwrap();
+    assert_eq!(decode_post_slot(&inbox_0).unwrap(), vec![]);
 
-    let decoded = decode_post_slot(&packed.blob).unwrap();
-    // entry_1 should be gone, old dummy from dev A stripped, entry_2 and entry_3 present (total 2)
-    assert_eq!(decoded.len(), 2);
-    assert!(!decoded.iter().any(|e| e.tag16 == entry_1.tag16));
-    assert!(decoded.iter().any(|e| e.tag16 == entry_2.tag16));
-    assert!(decoded.iter().any(|e| e.tag16 == entry_3.tag16));
-    // Dummies count should be 0 because 2 real entries exist
-    let dummies = decoded
-        .iter()
-        .filter(|e| is_own_dummy_post_box(&master_seed, e))
-        .count();
-    assert_eq!(dummies, 0);
-
-    // Test idempotent re-pack deduplication of already present entries (no duplicates)
-    let mut dup_input = decoded;
-    dup_input.push(entry_2);
-    let re_packed = pack_post_slot(&master_seed, &dup_input, DROP_POST_MAX_BYTES).unwrap();
-    let decoded_re = decode_post_slot(&re_packed.blob).unwrap();
-    assert_eq!(decoded_re.len(), 2);
+    let inbox_2 = encode_post_inbox(&[e1.clone(), e2.clone()]).unwrap();
+    let decoded_2 = decode_post_slot(&inbox_2).unwrap();
+    assert_eq!(decoded_2, vec![e1, e2]);
 }
 
 #[test]
 fn test_decode_post_slot_corruptions() {
-    let master_seed = [1u8; 32];
     let alice_sk = make_key(1);
     let bob_vk = make_key(2).verifying_key();
-    let real_entry = seal_post_box(&alice_sk, &bob_vk, &sample_envelope("c", 20)).unwrap();
+    let e1 = seal_post_box(&alice_sk, &bob_vk, &sample_envelope(&alice_sk, &bob_vk, "c1", 20))
+        .unwrap();
+    let e2 = seal_post_box(&alice_sk, &bob_vk, &sample_envelope(&alice_sk, &bob_vk, "c2", 20))
+        .unwrap();
 
-    let valid_slot = encode_post_slot(
-        &master_seed,
-        std::slice::from_ref(&real_entry),
-        DROP_POST_MAX_BYTES,
-    )
-    .unwrap();
-    // Positive baseline: valid encoded slot decodes cleanly
+    let valid_slot = encode_post_inbox(&[e1, e2]).unwrap();
     assert_eq!(decode_post_slot(&valid_slot).unwrap().len(), 2);
 
-    // Too short (< 10 bytes)
     assert_slot_err(
         decode_post_slot(&valid_slot[0..8]),
         "Post slot too short: 8 bytes",
     );
 
-    // Wrong magic
     let mut bad_magic = valid_slot.clone();
     bad_magic[0] = b'X';
     assert_slot_err(
@@ -392,27 +387,24 @@ fn test_decode_post_slot_corruptions() {
         "Invalid post slot magic header",
     );
 
-    // Truncated entry header
     assert_slot_err(
         decode_post_slot(&valid_slot[0..20]),
         "Truncated post box header at entry 0",
     );
 
-    // Invalid tier length on entry 0 (bytes 50..54 hold u32_be ct_len)
+    // Invalid tier length on entry 0 (bytes 82..86 hold u32_be ct_len after 10B slot header + 72B prefix)
     let mut bad_tier = valid_slot.clone();
-    bad_tier[50..54].copy_from_slice(&1234u32.to_be_bytes());
+    bad_tier[82..86].copy_from_slice(&1234u32.to_be_bytes());
     assert_slot_err(
         decode_post_slot(&bad_tier),
         "Invalid post box tier length 1234 at entry 0",
     );
 
-    // Truncated ciphertext on entry 1
     assert_slot_err(
         decode_post_slot(&valid_slot[..valid_slot.len() - 1]),
         "Truncated ciphertext for entry 1:",
     );
 
-    // Trailing junk
     let mut trailing = valid_slot.clone();
     trailing.push(0xAA);
     assert_slot_err(
@@ -646,74 +638,14 @@ proptest! {
         let bob_sk = make_key(6);
         let bob_vk = bob_sk.verifying_key();
 
-        let env = sample_envelope(&msg_id, payload_len);
+        let env = sample_envelope(&alice_sk, &bob_vk, &msg_id, payload_len);
         let entry = seal_post_box(&alice_sk, &bob_vk, &env).unwrap();
 
         assert!(POST_BOX_TIERS.contains(&entry.ciphertext.len()));
 
-        let opened = try_open_post_box_from_sender(&bob_sk, &alice_sk.verifying_key(), &entry).unwrap();
+        let opened = try_open_post_box(&bob_sk, &bob_vk, &entry).unwrap();
         prop_assert_eq!(opened, Some(env));
     }
-}
-
-#[test]
-fn test_pack_post_slot_defers_overflow_and_isolates_oversized_entries() {
-    use humoco_market::{merge_and_pack_post_slot, pack_post_slot, POST_SLOT_HEADER_BYTES};
-
-    let alice_sk = make_key(11);
-    let bob_sk = make_key(12);
-    let bob_vk = bob_sk.verifying_key();
-    let master_seed = [22u8; 32];
-
-    // Two ~120KB JSON payloads seal into the 256 KB tier; one small payload seals into the 4 KB tier.
-    let e1 = seal_post_box(&alice_sk, &bob_vk, &sample_envelope("m1", 40_000)).unwrap();
-    let e2 = seal_post_box(&alice_sk, &bob_vk, &sample_envelope("m2", 40_000)).unwrap();
-    let e3_small = seal_post_box(&alice_sk, &bob_vk, &sample_envelope("m3", 120)).unwrap();
-
-    assert_eq!(e1.ciphertext.len(), POST_BOX_TIERS[3]);
-    assert_eq!(e2.ciphertext.len(), POST_BOX_TIERS[3]);
-    assert_eq!(e3_small.ciphertext.len(), POST_BOX_TIERS[0]);
-
-    // Total raw size exceeds 512 KB, so work-conserving FIFO packing includes e1 + e3_small and defers e2.
-    let packed = pack_post_slot(
-        &master_seed,
-        &[e1.clone(), e2.clone(), e3_small.clone()],
-        DROP_POST_MAX_BYTES,
-    )
-    .unwrap();
-    assert!(packed.blob.len() <= DROP_POST_MAX_BYTES);
-    assert_eq!(packed.included_tags, vec![e1.tag16, e3_small.tag16]);
-    assert_eq!(packed.deferred_tags, vec![e2.tag16]);
-    assert!(packed.oversized_tags.is_empty());
-
-    let decoded = decode_post_slot(&packed.blob).unwrap();
-    assert_eq!(decoded.len(), 2);
-
-    // Oversized single entry (> max_bytes) is reported in oversized_tags without blocking smaller entries.
-    let small_cap = 8_192usize;
-    let oversized_pack =
-        pack_post_slot(&master_seed, &[e1.clone(), e3_small.clone()], small_cap).unwrap();
-    assert!(oversized_pack.blob.len() <= small_cap);
-    assert!(POST_SLOT_HEADER_BYTES + 44 + e3_small.ciphertext.len() <= small_cap);
-    assert_eq!(oversized_pack.included_tags, vec![e3_small.tag16]);
-    assert_eq!(oversized_pack.oversized_tags, vec![e1.tag16]);
-    assert!(oversized_pack.deferred_tags.is_empty());
-
-    // 412 conflict merge with remote 256 KB box + local 256 KB + local 4 KB must succeed within 512 KB,
-    // prioritizing local additions and deferring the overflowing entry.
-    let remote_blob =
-        encode_post_slot(&master_seed, std::slice::from_ref(&e1), DROP_POST_MAX_BYTES).unwrap();
-    let merged = merge_and_pack_post_slot(
-        &master_seed,
-        Some(&remote_blob),
-        &[e2.clone(), e3_small.clone()],
-        &[],
-        DROP_POST_MAX_BYTES,
-    )
-    .unwrap();
-    assert!(merged.blob.len() <= DROP_POST_MAX_BYTES);
-    assert_eq!(merged.included_tags, vec![e2.tag16, e3_small.tag16]);
-    assert_eq!(merged.deferred_tags, vec![e1.tag16]);
 }
 
 #[test]
@@ -823,44 +755,160 @@ fn s02_x3_deny_unknown_fields_on_market_and_post_wire_structs() {
 }
 
 #[test]
-fn test_512kb_tier_seals_340kb_and_packs_into_512kb_slot_only() {
-    use humoco_market::{pack_post_slot, POST_BOX_MAX_TIER_BYTES, POST_BOX_TIERS};
+fn test_512kb_tier_seals_340kb_and_fits_max_entry_wire_budget() {
+    use humoco_market::{DROP_POST_MAX_BYTES, POST_BOX_MAX_TIER_BYTES, POST_BOX_TIERS};
 
     let alice_sk = make_key(31);
     let bob_sk = make_key(32);
     let bob_vk = bob_sk.verifying_key();
-    let master_seed = [44u8; 32];
 
-    // Raw payload (115k `42u8` entries -> ~345 KB JSON, since each `[42,]` element is 3 bytes)
-    // exceeds old 256 KB tier and fits inside 512 KB tier POST_BOX_MAX_TIER_BYTES.
-    let env_340k = sample_envelope("large-340k", 115_000);
+    let env_340k = sample_envelope(&alice_sk, &bob_vk, "large-340k", 115_000);
     let entry = seal_post_box(&alice_sk, &bob_vk, &env_340k).unwrap();
     assert_eq!(entry.ciphertext.len(), POST_BOX_MAX_TIER_BYTES);
     assert_eq!(entry.ciphertext.len(), POST_BOX_TIERS[4]);
 
-    let opened = try_open_post_box_from_sender(&bob_sk, &alice_sk.verifying_key(), &entry)
+    let opened = try_open_post_box(&bob_sk, &bob_vk, &entry)
         .unwrap()
         .expect("340 KB envelope must decrypt back to original");
     assert_eq!(opened, env_340k);
 
-    // Fits inside a 512 KB (`DROP_POST_MAX_BYTES`) server slot without overflow.
-    let packed_512 = pack_post_slot(
-        &master_seed,
-        std::slice::from_ref(&entry),
-        DROP_POST_MAX_BYTES,
-    )
-    .unwrap();
-    assert!(packed_512.blob.len() <= DROP_POST_MAX_BYTES);
-    assert_eq!(packed_512.included_tags, vec![entry.tag16]);
-    assert!(packed_512.oversized_tags.is_empty());
+    let wire = encode_post_box_entry(&entry).unwrap();
+    assert!(wire.len() + 10 <= DROP_POST_MAX_BYTES);
 
-    // Fails into `oversized_tags` on a 256 KB-limited server slot.
-    let packed_256 = pack_post_slot(&master_seed, std::slice::from_ref(&entry), 262_144).unwrap();
-    assert!(packed_256.included_tags.is_empty());
-    assert_eq!(packed_256.oversized_tags, vec![entry.tag16]);
-
-    // Envelope strictly above POST_BOX_MAX_TIER_BYTES rejects with MarketError::PayloadTooLarge.
-    let too_big = sample_envelope("too-big", POST_BOX_MAX_TIER_BYTES);
+    let too_big = sample_envelope(&alice_sk, &bob_vk, "too-big", POST_BOX_MAX_TIER_BYTES);
     let err = seal_post_box(&alice_sk, &bob_vk, &too_big).unwrap_err();
     assert!(matches!(err, MarketError::PayloadTooLarge(_)));
+}
+
+#[test]
+fn test_post_box_exact_tier0_and_overflow_tier_boundaries_and_inner_len_guard() {
+    use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+    use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+    use human_money_core::services::crypto::dh::ed25519_pub_to_x25519;
+    use humoco_market::derive_post_box_key;
+    use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSecret};
+
+    let alice_sk = make_key(41);
+    let bob_sk = make_key(42);
+    let bob_vk = bob_sk.verifying_key();
+
+    // Find byte_len producing envelope JSON == 4076 (4 + 4076 + 16 = 4096 == exact tier 0 capacity, zero random pad!)
+    // and byte_len producing envelope JSON == 4077 (must overflow into tier 1 = 16_384).
+    let probe = sample_envelope(&alice_sk, &bob_vk, "p", 10);
+    let base_json_len = serde_json::to_vec(&probe).unwrap().len();
+    let exact_env = humoco_market::PostEnvelope::new_signed(
+        &alice_sk,
+        create_user_id(&alice_sk.verifying_key()).unwrap(),
+        &bob_vk,
+        "exact",
+        1_700_000_000,
+        vec![],
+        None,
+        vec![0u8; 1950],
+    )
+    .unwrap();
+    let cur_len = serde_json::to_vec(&exact_env).unwrap().len();
+    let delta_bytes = (4076isize - cur_len as isize) / 2;
+    let exact_raw_len = (1950isize + delta_bytes) as usize;
+    let mut env_exact = humoco_market::PostEnvelope::new_signed(
+        &alice_sk,
+        create_user_id(&alice_sk.verifying_key()).unwrap(),
+        &bob_vk,
+        "exact",
+        1_700_000_000,
+        vec![],
+        None,
+        vec![0u8; exact_raw_len],
+    )
+    .unwrap();
+    // Adjust msg_id length by 1 byte if JSON len was odd
+    while serde_json::to_vec(&env_exact).unwrap().len() < 4076 {
+        let mut id = env_exact.msg_id.clone();
+        id.push('a');
+        env_exact = humoco_market::PostEnvelope::new_signed(
+            &alice_sk,
+            create_user_id(&alice_sk.verifying_key()).unwrap(),
+            &bob_vk,
+            id,
+            1_700_000_000,
+            vec![],
+            None,
+            vec![0u8; exact_raw_len],
+        )
+        .unwrap();
+    }
+    while serde_json::to_vec(&env_exact).unwrap().len() > 4076 {
+        let shrunk = env_exact.container_bytes.len() - 1;
+        env_exact = humoco_market::PostEnvelope::new_signed(
+            &alice_sk,
+            create_user_id(&alice_sk.verifying_key()).unwrap(),
+            &bob_vk,
+            "exact",
+            1_700_000_000,
+            vec![],
+            None,
+            vec![0u8; shrunk],
+        )
+        .unwrap();
+    }
+    assert_eq!(serde_json::to_vec(&env_exact).unwrap().len(), 4076);
+    let _ = base_json_len;
+
+    let entry_exact = seal_post_box(&alice_sk, &bob_vk, &env_exact).unwrap();
+    assert_eq!(entry_exact.ciphertext.len(), 4_096);
+    assert_eq!(
+        try_open_post_box(&bob_sk, &bob_vk, &entry_exact).unwrap(),
+        Some(env_exact.clone())
+    );
+
+    let mut id_over = env_exact.msg_id.clone();
+    id_over.push('z');
+    let env_over = humoco_market::PostEnvelope::new_signed(
+        &alice_sk,
+        create_user_id(&alice_sk.verifying_key()).unwrap(),
+        &bob_vk,
+        id_over,
+        1_700_000_000,
+        vec![],
+        None,
+        env_exact.container_bytes.clone(),
+    )
+    .unwrap();
+    assert_eq!(serde_json::to_vec(&env_over).unwrap().len(), 4077);
+    let entry_over = seal_post_box(&alice_sk, &bob_vk, &env_over).unwrap();
+    assert_eq!(entry_over.ciphertext.len(), 16_384);
+
+    // Crafted AEAD box whose inner_len exceeds decrypted length (4080) MUST return MarketError::Slot
+    let eph_sk = X25519StaticSecret::from([9u8; 32]);
+    let eph_pk = *X25519PublicKey::from(&eph_sk).as_bytes();
+    let rec_x = ed25519_pub_to_x25519(&bob_vk);
+    let shared = *eph_sk.diffie_hellman(&rec_x).as_bytes();
+    let msg_nonce = [8u8; 24];
+    let tag16 = compute_post_tag16(&shared, &eph_pk, rec_x.as_bytes(), &msg_nonce);
+    let k_box = derive_post_box_key(&shared, &eph_pk, rec_x.as_bytes(), &msg_nonce).unwrap();
+    let mut plain = vec![0u8; 4_080];
+    plain[..4].copy_from_slice(&4081u32.to_be_bytes());
+    let mut aad = [0u8; 48];
+    aad[..32].copy_from_slice(&eph_pk);
+    aad[32..].copy_from_slice(&tag16);
+    let ct = XChaCha20Poly1305::new_from_slice(&k_box)
+        .unwrap()
+        .encrypt(
+            XNonce::from_slice(&msg_nonce),
+            Payload {
+                msg: &plain,
+                aad: &aad,
+            },
+        )
+        .unwrap();
+    let bogus_len_entry = humoco_market::PostBoxEntry {
+        ephemeral_pk: eph_pk,
+        msg_nonce,
+        tag16,
+        ciphertext: ct,
+    };
+    assert_slot_err(
+        try_open_post_box(&bob_sk, &bob_vk, &bogus_len_entry),
+        "Invalid inner envelope length 4081",
+    );
 }

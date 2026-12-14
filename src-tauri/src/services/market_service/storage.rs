@@ -66,7 +66,7 @@ pub(super) fn load_own_market_profile_for_write(
     load_store_or_default(service, STORE_OWN_MARKET_PROFILE, password).map_err(FrontendError::from)
 }
 
-pub(super) fn save_own_market_profile_state(
+pub(crate) fn save_own_market_profile_state(
     state: &AppState,
     service: &mut AppService,
     stored: &StoredOwnMarketProfile,

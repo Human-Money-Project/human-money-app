@@ -13,16 +13,20 @@ import {
     Brain,
     ChevronDown,
     ChevronUp,
+    ShieldCheck,
+    RotateCcw,
 } from 'lucide-react';
 import { Button } from '../../ui/Button';
 import { Card } from '../../ui/Card';
 import { Advanced } from '../../ui/Advanced';
+import { TrustBadge } from '../../ui/TrustBadge';
 import { ToleranceConfirmationModal } from '../../transfer/receive/ToleranceConfirmationModal';
 import { recoveryService } from '../../../services/recoveryService';
 import { useOptionalSession } from '../../../context/SessionContext';
 import { evaluateWalletSyncAlert } from '../../../utils/walletSyncAlert';
 import type { useNavigation } from '../../../context/NavigationContext';
 import type {
+    FrontendPendingNonContactPayment,
     FrontendPendingSignRequest,
     FrontendPendingTolerancePayment,
     FrontendPendingWotHandshake,
@@ -42,6 +46,7 @@ interface DashboardBannersProps {
     pendingSignRequests: FrontendPendingSignRequest[];
     pendingWotHandshakes: FrontendPendingWotHandshake[];
     pendingTolerancePayments?: FrontendPendingTolerancePayment[];
+    pendingNonContactPayments?: FrontendPendingNonContactPayment[];
     unsupportedMessages?: FrontendUnsupportedPostItem[];
     isOpeningSignRequest: string | null;
     integrityReport: IntegrityReport | null;
@@ -58,6 +63,9 @@ interface DashboardBannersProps {
     onConfirmTolerancePayment?: (msgId: string) => Promise<boolean>;
     onRejectDelayedTolerancePayment?: (msgId: string) => Promise<boolean>;
     onDismissTolerancePayment?: (msgId: string) => void;
+    onAcceptNonContactPayment?: (msgId: string, saveAsContact: boolean) => Promise<boolean>;
+    onDismissNonContactPayment?: (msgId: string, muteSender: boolean) => Promise<boolean>;
+    onReturnNonContactPayment?: (msgId: string) => Promise<boolean>;
     onDismissUnsupportedPost?: (msgId: string) => void;
     onOpenIntegrityModal: () => void;
     onSnoozeRehearsal: () => void;
@@ -76,6 +84,7 @@ export function DashboardBanners({
     pendingSignRequests,
     pendingWotHandshakes,
     pendingTolerancePayments = [],
+    pendingNonContactPayments = [],
     unsupportedMessages = [],
     isOpeningSignRequest,
     integrityReport,
@@ -92,6 +101,9 @@ export function DashboardBanners({
     onConfirmTolerancePayment,
     onRejectDelayedTolerancePayment,
     onDismissTolerancePayment,
+    onAcceptNonContactPayment,
+    onDismissNonContactPayment,
+    onReturnNonContactPayment,
     onDismissUnsupportedPost,
     onOpenIntegrityModal,
     onSnoozeRehearsal,
@@ -108,6 +120,9 @@ export function DashboardBanners({
     const [toleranceConfirmText, setToleranceConfirmText] = useState('');
     const [isConfirmingTolerance, setIsConfirmingTolerance] = useState(false);
     const [showAllSignRequests, setShowAllSignRequests] = useState(false);
+    const [busyNonContactId, setBusyNonContactId] = useState<string | null>(null);
+    const [saveAsContactByMsg, setSaveAsContactByMsg] = useState<Record<string, boolean>>({});
+    const [muteSenderByMsg, setMuteSenderByMsg] = useState<Record<string, boolean>>({});
 
     const getIntegrityDetails = (report: IntegrityReport) => {
         switch (report.type) {
@@ -472,6 +487,259 @@ export function DashboardBanners({
                         </Card>
                     );
                 })}
+
+            {pendingNonContactPayments.length > 0 && (
+                <Card
+                    variant="glass"
+                    className="py-3 px-4 border-l-4 border-l-slate-400 bg-slate-50/80 space-y-2"
+                    data-testid="pending-non-contact-payments-banner"
+                >
+                    <div className="flex items-start gap-3">
+                        <div className="p-2 rounded-xl bg-slate-600 text-white shrink-0">
+                            <ShieldAlert size={20} />
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                            <p className="font-bold text-sm text-theme-secondary">
+                                {t('dashboard.nonContactReview.title', 'Eingangs-Prüfung')}
+                            </p>
+                            <p className="text-xs text-theme-light">
+                                {t(
+                                    'dashboard.nonContactReview.desc',
+                                    'Neue Zahlungen von Personen außerhalb deines Adressbuchs warten ruhig auf deine Entscheidung.',
+                                )}
+                            </p>
+                            <div className="pt-1 space-y-2.5">
+                                {pendingNonContactPayments.map((item) => {
+                                    const issuerLabel = resolveIdentity(
+                                        item.issuerDid,
+                                        item.issuerName,
+                                    );
+                                    const relationLabel =
+                                        item.senderClass === 'network_peer'
+                                            ? t(
+                                                  'dashboard.nonContactReview.relationNetwork',
+                                                  'Über dein Vertrauensnetz',
+                                              )
+                                            : t(
+                                                  'dashboard.nonContactReview.relationStranger',
+                                                  'Unbekannter Absender',
+                                              );
+                                    const isOnlineGreen = item.l2Status === 'online_green';
+                                    const isBusy = busyNonContactId === item.msgId;
+                                    const saveContact = Boolean(saveAsContactByMsg[item.msgId]);
+                                    const muteSender = Boolean(muteSenderByMsg[item.msgId]);
+
+                                    return (
+                                        <div
+                                            key={item.msgId}
+                                            data-testid={`non-contact-payment-card-${item.msgId}`}
+                                            className="rounded-xl bg-white/95 border border-slate-200 px-3.5 py-3 text-xs space-y-2.5"
+                                        >
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <span className="font-extrabold text-sm text-theme-primary">
+                                                        {item.amount} {item.unit || item.standardName}
+                                                    </span>
+                                                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                                                        {relationLabel}
+                                                    </span>
+                                                </div>
+                                                {isOnlineGreen ? (
+                                                    <span
+                                                        data-testid={`non-contact-l2-green-${item.msgId}`}
+                                                        className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                                    >
+                                                        <ShieldCheck size={12} />
+                                                        {t(
+                                                            'dashboard.nonContactReview.onlineGreen',
+                                                            'Online-Schutz bestätigt',
+                                                        )}
+                                                    </span>
+                                                ) : (
+                                                    <span
+                                                        data-testid={`non-contact-l2-yellow-${item.msgId}`}
+                                                        className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200"
+                                                    >
+                                                        <AlertCircle size={12} />
+                                                        {t(
+                                                            'dashboard.nonContactReview.offlineYellowShort',
+                                                            'Online-Schutz nicht bestätigt',
+                                                        )}
+                                                    </span>
+                                                )}
+                                            </div>
+
+                                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-theme-secondary">
+                                                <span>
+                                                    {t('dashboard.nonContactReview.issuerLabel', 'Aussteller')}:{' '}
+                                                    <strong>{issuerLabel}</strong>
+                                                </span>
+                                                <TrustBadge
+                                                    trust={{
+                                                        score: Math.max(0, Math.min(1, item.trustScore / 100)),
+                                                        trustPercent: item.trustScore,
+                                                        isOwnVoucher: false,
+                                                        blockedByOffender: false,
+                                                        additionalPathsCount: 0,
+                                                        viaGuarantor: false,
+                                                        bestPathNames: [],
+                                                    }}
+                                                    size="sm"
+                                                />
+                                            </div>
+
+                                            {!isOnlineGreen && (
+                                                <p className="text-[11px] text-amber-800 bg-amber-50/70 border border-amber-200/80 rounded-lg px-2.5 py-1.5 font-medium">
+                                                    {t(
+                                                        'dashboard.nonContactReview.offlineYellowWarning',
+                                                        'Online-Schutz nicht bestätigt – nur annehmen, wenn du dem Absender persönlich vertraust.',
+                                                    )}
+                                                </p>
+                                            )}
+
+                                            <div className="flex flex-wrap items-center gap-4 text-[11px] text-theme-secondary">
+                                                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                                                    <input
+                                                        type="checkbox"
+                                                        data-testid={`non-contact-save-contact-${item.msgId}`}
+                                                        checked={saveContact}
+                                                        disabled={isBusy}
+                                                        onChange={(e) =>
+                                                            setSaveAsContactByMsg((prev) => ({
+                                                                ...prev,
+                                                                [item.msgId]: e.target.checked,
+                                                            }))
+                                                        }
+                                                        className="rounded accent-theme-primary"
+                                                    />
+                                                    <span>
+                                                        {t(
+                                                            'dashboard.nonContactReview.saveAsContact',
+                                                            'Als Kontakt speichern',
+                                                        )}
+                                                    </span>
+                                                </label>
+                                                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                                                    <input
+                                                        type="checkbox"
+                                                        data-testid={`non-contact-mute-sender-${item.msgId}`}
+                                                        checked={muteSender}
+                                                        disabled={isBusy}
+                                                        onChange={(e) =>
+                                                            setMuteSenderByMsg((prev) => ({
+                                                                ...prev,
+                                                                [item.msgId]: e.target.checked,
+                                                            }))
+                                                        }
+                                                        className="rounded accent-theme-primary"
+                                                    />
+                                                    <span>
+                                                        {t(
+                                                            'dashboard.nonContactReview.muteSender',
+                                                            'Absender stummschalten',
+                                                        )}
+                                                    </span>
+                                                </label>
+                                            </div>
+
+                                            <p className="text-[11px] text-theme-light">
+                                                {t(
+                                                    'dashboard.nonContactReview.dismissHonestNote',
+                                                    'Beim Ausblenden werden die Gutscheine nicht angenommen; eine bereits gesendete Zahlung wird beim Absender dadurch nicht storniert.',
+                                                )}
+                                            </p>
+
+                                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                                {onAcceptNonContactPayment && (
+                                                    <Button
+                                                        variant="primary"
+                                                        size="xs"
+                                                        disabled={isBusy}
+                                                        data-testid={`non-contact-accept-btn-${item.msgId}`}
+                                                        onClick={async () => {
+                                                            setBusyNonContactId(item.msgId);
+                                                            try {
+                                                                await onAcceptNonContactPayment(
+                                                                    item.msgId,
+                                                                    saveContact,
+                                                                );
+                                                            } finally {
+                                                                setBusyNonContactId(null);
+                                                            }
+                                                        }}
+                                                    >
+                                                        {t(
+                                                            'dashboard.nonContactReview.acceptBtn',
+                                                            'Prüfen & Annehmen',
+                                                        )}
+                                                    </Button>
+                                                )}
+                                                {onDismissNonContactPayment && (
+                                                    <Button
+                                                        variant="outline"
+                                                        size="xs"
+                                                        disabled={isBusy}
+                                                        data-testid={`non-contact-dismiss-btn-${item.msgId}`}
+                                                        onClick={async () => {
+                                                            setBusyNonContactId(item.msgId);
+                                                            try {
+                                                                await onDismissNonContactPayment(
+                                                                    item.msgId,
+                                                                    muteSender,
+                                                                );
+                                                            } finally {
+                                                                setBusyNonContactId(null);
+                                                            }
+                                                        }}
+                                                        className="gap-1"
+                                                    >
+                                                        <X size={12} />
+                                                        <span>
+                                                            {t(
+                                                                'dashboard.nonContactReview.dismissBtn',
+                                                                'Ausblenden',
+                                                            )}
+                                                        </span>
+                                                    </Button>
+                                                )}
+                                                {item.canReturn &&
+                                                    !item.isToCreator &&
+                                                    onReturnNonContactPayment && (
+                                                        <Button
+                                                            variant="outline"
+                                                            size="xs"
+                                                            disabled={isBusy}
+                                                            data-testid={`non-contact-return-btn-${item.msgId}`}
+                                                            onClick={async () => {
+                                                                setBusyNonContactId(item.msgId);
+                                                                try {
+                                                                    await onReturnNonContactPayment(
+                                                                        item.msgId,
+                                                                    );
+                                                                } finally {
+                                                                    setBusyNonContactId(null);
+                                                                }
+                                                            }}
+                                                            className="gap-1 text-theme-secondary"
+                                                        >
+                                                            <RotateCcw size={12} />
+                                                            <span>
+                                                                {t(
+                                                                    'dashboard.nonContactReview.returnBtn',
+                                                                    'Annehmen & zurücksenden',
+                                                                )}
+                                                            </span>
+                                                        </Button>
+                                                    )}
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    </div>
+                </Card>
+            )}
 
             {pendingTolerancePayments.length > 0 && (
                 <Card

@@ -193,13 +193,17 @@ pub(super) fn enqueue_recovery_container_to_outbox(
         .map_err(|e| FrontendError::from(format!("Invalid guardian DID: {}", e)))?;
     let recipient_did = validated_recipient.as_str();
     let recipient_pk = validated_recipient.public_key();
-    let envelope = PostEnvelope::new(
-        msg_id.clone(),
+    let envelope = PostEnvelope::new_signed(
+        my_signing_key,
         my_user_id,
+        recipient_pk,
+        msg_id.clone(),
         now_secs,
         reply_drops.to_vec(),
+        None,
         container_bytes,
-    );
+    )
+    .map_err(FrontendError::from)?;
     let box_entry =
         seal_post_box(my_signing_key, recipient_pk, &envelope).map_err(FrontendError::from)?;
 
@@ -212,6 +216,8 @@ pub(super) fn enqueue_recovery_container_to_outbox(
         entry: box_entry,
         created_at: now_secs,
         deposited_server_count: 0,
+        target_open_token_b64: None,
+        target_syncs: Vec::new(),
     });
     Ok(())
 }

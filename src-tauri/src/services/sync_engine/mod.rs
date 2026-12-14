@@ -270,6 +270,8 @@ pub async fn sync_market_channels_with_options(
     let mut decoded_wot_packages: Vec<(String, humoco_wot::WotSyncPackage)> = Vec::new();
     let mut decoded_wot_self_snapshots: Vec<wot_sync::VerifiedWotSelfSnapshot> =
         wot_upload_outcome.merged_self_snapshots;
+    let mut discovered_slot_hints: Vec<(String, String, String)> = Vec::new();
+    let mut discovered_wot_slot_lists: Vec<(String, String, String)> = Vec::new();
 
     if !skip_poll && state.is_generation_current(session.generation) {
         let poll = channel_reader::poll_sync_channels(
@@ -292,6 +294,8 @@ pub async fn sync_market_channels_with_options(
         decoded_card_bundles = poll.decoded_card_bundles;
         decoded_wot_packages = poll.decoded_wot_packages;
         decoded_wot_self_snapshots.extend(poll.decoded_wot_self_snapshots);
+        discovered_slot_hints = poll.discovered_slot_hints;
+        discovered_wot_slot_lists = poll.discovered_wot_slot_lists;
     }
 
     // 4. Atomic Delta-Apply strictly gated by SessionToken: reload fresh stores on commit,
@@ -314,6 +318,7 @@ pub async fn sync_market_channels_with_options(
         let mut policy_changed = false;
         let mut next_wot_reg: Option<humoco_wot::TrustRegister> = None;
         let mut next_notices_store: Option<crate::models::StoredAppNotices> = None;
+        let mut next_post_poll_cache: Option<crate::state::StoredPostPollCache> = None;
 
         let need_address_book = !decoded_card_bundles.is_empty()
             || !sync_health_updates.is_empty()
@@ -421,6 +426,97 @@ pub async fn sync_market_channels_with_options(
             }
             if reg_dirty {
                 next_wot_reg = Some(reg);
+            }
+        }
+
+        // Persist club/shared-server `(did -> write_url + slot_id)` hints discovered from card/wot index polls.
+        if !discovered_slot_hints.is_empty() || !discovered_wot_slot_lists.is_empty() {
+            use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+            use base64::Engine;
+            let mut extra_hints: Vec<(String, String, String)> = discovered_slot_hints;
+            for (read_url, slot_id, raw_jwt) in discovered_wot_slot_lists {
+                let mut parts = raw_jwt.split('.');
+                let (_hdr, Some(payload_b64)) = (parts.next(), parts.next()) else {
+                    continue;
+                };
+                let Ok(payload_bytes) = URL_SAFE_NO_PAD.decode(payload_b64.as_bytes()) else {
+                    continue;
+                };
+                let Ok(val) = serde_json::from_slice::<serde_json::Value>(&payload_bytes) else {
+                    continue;
+                };
+                let Some(iss) = val.get("iss").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let can_iss = crate::state::canonicalize_did(iss)
+                    .unwrap_or_else(|_| iss.trim().to_string());
+                let verified_in_wot = next_wot_reg.as_ref().is_some_and(|reg| {
+                    reg.raw_list_store.contains_key(&can_iss)
+                        || crate::services::common::are_dids_equal(&can_iss, &id_ctx.my_did)
+                });
+                if verified_in_wot {
+                    extra_hints.push((can_iss, read_url, slot_id));
+                }
+            }
+            if !extra_hints.is_empty() {
+                let mut poll_cache: crate::state::StoredPostPollCache =
+                    load_store_or_default(service, crate::state::STORE_POST_POLL_CACHE, pw)
+                        .map_err(FrontendError::from)?;
+                let mut cache_dirty = false;
+                for (did, read_url, slot_id) in extra_hints {
+                    let can_did = crate::state::canonicalize_did(&did)
+                        .unwrap_or_else(|_| did.trim().to_string());
+                    if can_did.is_empty()
+                        || crate::services::common::are_dids_equal(&can_did, &id_ctx.my_did)
+                    {
+                        continue;
+                    }
+                    let norm_read = normalize_sync_url(&read_url);
+                    let (write_url, drop_pub) = security_policy
+                        .market_selected_syncs
+                        .iter()
+                        .chain(own_sync_fe.iter())
+                        .find(|d| normalize_sync_url(&d.read_url) == norm_read)
+                        .map(|d| (d.write_url.clone(), d.drop_pub.clone()))
+                        .or_else(|| {
+                            security_policy
+                                .public_syncs
+                                .iter()
+                                .find(|p| normalize_sync_url(&p.read_url) == norm_read)
+                                .map(|p| (p.write_url.clone(), p.drop_pub.clone()))
+                        })
+                        .unwrap_or_else(|| (norm_read.clone(), "00".repeat(32)));
+                    let hint = crate::state::StoredClubSlotHint {
+                        did: can_did.clone(),
+                        descriptor: humoco_market::DropDescriptor {
+                            write_url,
+                            read_url: norm_read,
+                            slot_id: Some(slot_id),
+                            drop_pub,
+                        },
+                        observed_at: now_secs,
+                    };
+                    if poll_cache.club_slot_discovery.get(&can_did) != Some(&hint) {
+                        poll_cache.club_slot_discovery.insert(can_did, hint);
+                        cache_dirty = true;
+                    }
+                }
+                while poll_cache.club_slot_discovery.len() > 500 {
+                    if let Some(oldest_key) = poll_cache
+                        .club_slot_discovery
+                        .iter()
+                        .min_by_key(|(_, v)| v.observed_at)
+                        .map(|(k, _)| k.clone())
+                    {
+                        poll_cache.club_slot_discovery.remove(&oldest_key);
+                        cache_dirty = true;
+                    } else {
+                        break;
+                    }
+                }
+                if cache_dirty {
+                    next_post_poll_cache = Some(poll_cache);
+                }
             }
         }
 
@@ -532,6 +628,9 @@ pub async fn sync_market_channels_with_options(
         }
         if let Some(notices) = next_notices_store {
             batch.app_notices(notices);
+        }
+        if let Some(poll_cache) = next_post_poll_cache {
+            batch.post_poll_cache(poll_cache);
         }
         if sync_state != latest_sync_state {
             batch.sync_state(sync_state);

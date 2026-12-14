@@ -1,12 +1,13 @@
 // src-tauri/src/commands/transfers.rs
 use crate::{
     models::{
-        CreateBundleResult, FrontendError, FrontendSourceTransfer, FrontendTransferPlan,
-        ReceiveCommitMode, ReceiveSuccessPayload, RejectDelayedBundleResult, TransactionRecord,
+        CreateBundleResult, FrontendError, FrontendSourceTransfer, FrontendSyncDescriptor,
+        FrontendTransferPlan, ReceiveCommitMode, ReceiveSuccessPayload, RejectDelayedBundleResult,
+        TransactionRecord,
     },
     services::transfer_service::{
-        create_transfer_bundle_impl, get_transaction_history_impl, prepare_transfer_plan_impl,
-        receive_bundle_impl, reject_and_return_delayed_bundle_impl,
+        create_transfer_bundle_with_hints_impl, get_transaction_history_impl,
+        prepare_transfer_plan_impl, receive_bundle_impl, reject_and_return_delayed_bundle_impl,
     },
     AppState,
 };
@@ -24,10 +25,12 @@ pub async fn create_transfer_bundle(
     use_privacy_mode: Option<bool>,
     send_card_override: Option<bool>,
     deposit_to_post: Option<bool>,
+    recipient_open_token_b64: Option<String>,
+    recipient_syncs: Option<Vec<FrontendSyncDescriptor>>,
     password: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<CreateBundleResult, FrontendError> {
-    create_transfer_bundle_impl(
+    create_transfer_bundle_with_hints_impl(
         Some(&app),
         recipient_id,
         sources,
@@ -37,6 +40,8 @@ pub async fn create_transfer_bundle(
         use_privacy_mode,
         send_card_override,
         deposit_to_post,
+        recipient_open_token_b64,
+        recipient_syncs,
         password,
         &state,
     )

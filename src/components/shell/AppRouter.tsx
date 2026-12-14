@@ -190,6 +190,7 @@ export const AppRouter: React.FC<AppRouterProps> = ({ onFinishLaunchItem }) => {
                 bundleId={appState.bundleId}
                 initialDepositedTo={appState.depositedTo}
                 initialRecipientDepositedTo={appState.recipientDepositedTo}
+                initialDeliveryStatus={appState.deliveryStatus}
                 depositError={appState.depositError}
                 onDone={() => navigate({ view: "logged_in" })}
             />;

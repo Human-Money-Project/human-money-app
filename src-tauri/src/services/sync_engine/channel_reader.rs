@@ -25,6 +25,8 @@ pub(crate) struct PollOutcome {
     pub decoded_wot_packages: Vec<(String, humoco_wot::WotSyncPackage)>,
     pub decoded_wot_self_snapshots: Vec<super::wot_sync::VerifiedWotSelfSnapshot>,
     pub sync_health_updates: Vec<(String, bool)>,
+    pub discovered_slot_hints: Vec<(String, String, String)>, // (did, read_url, slot_id)
+    pub discovered_wot_slot_lists: Vec<(String, String, String)>, // (read_url, slot_id, single_sd_jwt)
 }
 
 pub(crate) fn channel_max_bytes_key(write_url: &str, channel: &str) -> String {
@@ -755,6 +757,10 @@ pub(crate) fn prune_index_slot_etags(
     });
 }
 
+fn is_valid_hex64(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn process_card_slot_blob(
     ctx: &mut SlotDecodeContext<'_>,
     blob: &[u8],
@@ -765,6 +771,13 @@ fn process_card_slot_blob(
     match humoco_market::open_slot_blob(blob, ctx.my_x25519_sk) {
         Ok(Some(bundle)) => {
             ctx.outcome.decrypted_slots += 1;
+            if is_valid_hex64(slot_label) && !bundle.writer_did.trim().is_empty() {
+                ctx.outcome.discovered_slot_hints.push((
+                    bundle.writer_did.clone(),
+                    read_url.to_string(),
+                    slot_label.to_ascii_lowercase(),
+                ));
+            }
             ctx.outcome
                 .decoded_card_bundles
                 .push((read_url.to_string(), bundle));
@@ -809,6 +822,13 @@ fn process_wot_slot_blob(
                 }
                 match serde_json::from_slice::<humoco_wot::WotSyncPackage>(&bytes) {
                     Ok(pkg) => {
+                        if !is_direct && is_valid_hex64(slot_label) && pkg.lists.len() == 1 {
+                            ctx.outcome.discovered_wot_slot_lists.push((
+                                read_url.to_string(),
+                                slot_label.to_ascii_lowercase(),
+                                pkg.lists[0].clone(),
+                            ));
+                        }
                         ctx.outcome
                             .decoded_wot_packages
                             .push((read_url.to_string(), pkg));
@@ -861,6 +881,8 @@ pub(crate) async fn poll_sync_channels(
         decoded_wot_packages: Vec::new(),
         decoded_wot_self_snapshots: Vec::new(),
         sync_health_updates: Vec::new(),
+        discovered_slot_hints: Vec::new(),
+        discovered_wot_slot_lists: Vec::new(),
     };
 
     let Ok(Some((direct_slot_fetches, candidate_read_urls))) =
@@ -4205,6 +4227,8 @@ mod tests {
             decoded_wot_packages: Vec::new(),
             decoded_wot_self_snapshots: Vec::new(),
             sync_health_updates: Vec::new(),
+            discovered_slot_hints: Vec::new(),
+            discovered_wot_slot_lists: Vec::new(),
         };
         let mut sync_state = StoredSyncState::default();
         let mut errors = super::super::SyncErrorTracker::default();

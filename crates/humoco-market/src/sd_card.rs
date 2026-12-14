@@ -87,6 +87,7 @@ pub enum CardItem {
     Url(String),
     Picture(String),
     Gender(String),
+    PostOpenToken(String),
     Skill(Skill),
     Ad(Ad),
 }
@@ -105,27 +106,29 @@ impl CardItem {
             CardItem::Url(_) => Some(CardItemKind::Url),
             CardItem::Picture(_) => Some(CardItemKind::Picture),
             CardItem::Gender(_) => Some(CardItemKind::Gender),
+            CardItem::PostOpenToken(_) => Some(CardItemKind::PostOpenToken),
             CardItem::Skill(_) | CardItem::Ad(_) => None,
         }
     }
 
     /// Fixed priority ranking for FitBytes budget truncation:
-    /// Name, Community, Organization, City, Phone, Email, Url, Street, Coordinates, Gender, Skill, Picture, Ad.
+    /// Name, PostOpenToken, Community, Organization, City, Phone, Email, Url, Street, Coordinates, Gender, Skill, Picture, Ad.
     pub fn priority_rank(&self) -> u8 {
         match self {
             CardItem::Name { .. } => 1,
-            CardItem::Community(_) => 2,
-            CardItem::Organization(_) => 3,
-            CardItem::City { .. } => 4,
-            CardItem::Phone(_) => 5,
-            CardItem::Email(_) => 6,
-            CardItem::Url(_) => 7,
-            CardItem::Street { .. } => 8,
-            CardItem::Coordinates(_) => 9,
-            CardItem::Gender(_) => 10,
-            CardItem::Skill(_) => 11,
-            CardItem::Picture(_) => 12,
-            CardItem::Ad(_) => 13,
+            CardItem::PostOpenToken(_) => 2,
+            CardItem::Community(_) => 3,
+            CardItem::Organization(_) => 4,
+            CardItem::City { .. } => 5,
+            CardItem::Phone(_) => 6,
+            CardItem::Email(_) => 7,
+            CardItem::Url(_) => 8,
+            CardItem::Street { .. } => 9,
+            CardItem::Coordinates(_) => 10,
+            CardItem::Gender(_) => 11,
+            CardItem::Skill(_) => 12,
+            CardItem::Picture(_) => 13,
+            CardItem::Ad(_) => 14,
         }
     }
 }
@@ -143,6 +146,7 @@ pub enum CardItemKind {
     Url,
     Picture,
     Gender,
+    PostOpenToken,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -473,6 +477,9 @@ fn validate_card_item_fields(item: &CardItem, valid_until: u64) -> Result<(), Ma
                 ));
             }
         }
+        CardItem::PostOpenToken(raw) => {
+            crate::post::decode_open_token_b64(raw)?;
+        }
         CardItem::Skill(s) => {
             let raw_title_count = s.title.chars().count();
             if s.title.trim().is_empty() || raw_title_count > MAX_SKILL_TITLE_CHARS {
@@ -618,6 +625,7 @@ fn is_known_card_item_kind(kind: &str) -> bool {
             | "url"
             | "picture"
             | "gender"
+            | "post_open_token"
             | "skill"
             | "ad"
     )
@@ -1158,7 +1166,7 @@ pub fn extract_public_profile(card: &SdCard) -> PublicProfile {
             CardItem::Url(s) => profile.url = Some(s),
             CardItem::Picture(s) => profile.picture_url = Some(s),
             CardItem::Gender(s) => profile.gender = Some(s),
-            CardItem::Skill(_) | CardItem::Ad(_) => {}
+            CardItem::PostOpenToken(_) | CardItem::Skill(_) | CardItem::Ad(_) => {}
         }
     }
 
@@ -1211,6 +1219,15 @@ pub fn extract_card_coordinates(card: &SdCard) -> Option<String> {
                     Some(trimmed.to_string())
                 }
             }
+            _ => None,
+        })
+}
+
+pub fn extract_card_post_open_token(card: &SdCard) -> Option<[u8; 16]> {
+    decoded_items(card)
+        .into_iter()
+        .find_map(|(item, _)| match item {
+            CardItem::PostOpenToken(raw) => crate::post::decode_open_token_b64(&raw).ok(),
             _ => None,
         })
 }

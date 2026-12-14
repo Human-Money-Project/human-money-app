@@ -29,6 +29,40 @@ pub async fn create_transfer_bundle_impl(
     password: Option<String>,
     state: &AppState,
 ) -> Result<CreateBundleResult, FrontendError> {
+    create_transfer_bundle_with_hints_impl(
+        app,
+        recipient_id,
+        sources,
+        notes,
+        sender_profile_name,
+        standard_definitions_toml,
+        use_privacy_mode,
+        send_card_override,
+        deposit_to_post,
+        None,
+        None,
+        password,
+        state,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn create_transfer_bundle_with_hints_impl(
+    app: Option<&tauri::AppHandle>,
+    recipient_id: String,
+    sources: Vec<FrontendSourceTransfer>,
+    notes: Option<String>,
+    sender_profile_name: Option<String>,
+    standard_definitions_toml: HashMap<String, String>,
+    use_privacy_mode: Option<bool>,
+    send_card_override: Option<bool>,
+    deposit_to_post: Option<bool>,
+    recipient_open_token_b64: Option<String>,
+    recipient_syncs: Option<Vec<crate::models::FrontendSyncDescriptor>>,
+    password: Option<String>,
+    state: &AppState,
+) -> Result<CreateBundleResult, FrontendError> {
     let validated_recipient =
         human_money_core::ValidatedUserId::parse(&recipient_id).map_err(FrontendError::from)?;
     let recipient_id = validated_recipient.into_string();
@@ -458,14 +492,26 @@ pub async fn create_transfer_bundle_impl(
     };
 
     let (post_deposit, post_deposit_error) = if deposit_to_post.unwrap_or(false) {
-        match crate::services::post_service::deposit_transfer_to_post_with_session(
-            &session,
-            result.bundle_id.clone(),
-            pw,
-            state,
-        )
-        .await
-        {
+        let dep_res = if recipient_open_token_b64.is_some() || recipient_syncs.is_some() {
+            crate::services::post_service::deposit_transfer_to_post_with_hints_session(
+                &session,
+                result.bundle_id.clone(),
+                recipient_open_token_b64,
+                recipient_syncs.unwrap_or_default(),
+                pw,
+                state,
+            )
+            .await
+        } else {
+            crate::services::post_service::deposit_transfer_to_post_with_session(
+                &session,
+                result.bundle_id.clone(),
+                pw,
+                state,
+            )
+            .await
+        };
+        match dep_res {
             Ok(dep) => (Some(dep), None),
             Err(err) => (
                 None,

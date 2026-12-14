@@ -3,7 +3,8 @@ use super::{
     app_state_err, load_outgoing_bundles, load_store_opt, load_store_or_default, AppState,
     ProfileBatchCommit, SyncCoordinatorControl, SyncWakeRequest, BUNDLE_RETENTION_DAYS,
     ONE_SHOT_PIN_GRANT_PREFIX, STORE_APP_NOTICES, STORE_GUARDIAN_VAULT, STORE_MARKET_CARDS,
-    STORE_MARKET_SYNC, STORE_OWN_MARKET_PROFILE, STORE_POST_POLL_CACHE, STORE_POST_STATE,
+    STORE_MARKET_SYNC, STORE_OWN_MARKET_PROFILE, STORE_PENDING_NON_CONTACT_PAYMENTS,
+    STORE_POST_POLL_CACHE, STORE_POST_STATE,
     STORE_RECOVERY_OWNER,
 };
 use crate::session::{ActiveProfileCaches, AuthorizedSession, SessionToken};
@@ -1002,6 +1003,18 @@ impl AppState {
             }
             Err(e) => {
                 log::warn!("Failed to pre-load PoST poll cache: {}", e);
+            }
+        }
+        match load_store_or_default(service, STORE_PENDING_NON_CONTACT_PAYMENTS, preload_pw) {
+            Ok(items) => {
+                self.write_cache_slot_for_service(
+                    service,
+                    |c| &mut c.pending_non_contact_payments,
+                    Some(items),
+                );
+            }
+            Err(e) => {
+                log::warn!("Failed to pre-load pending non-contact payments cache: {}", e);
             }
         }
 

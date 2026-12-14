@@ -46,6 +46,7 @@ export function Dashboard() {
                     pendingSignRequests={data.pendingSignRequests}
                     pendingWotHandshakes={data.pendingWotHandshakes}
                     pendingTolerancePayments={data.pendingTolerancePayments}
+                    pendingNonContactPayments={data.pendingNonContactPayments}
                     unsupportedMessages={data.unsupportedMessages}
                     isOpeningSignRequest={data.isOpeningSignRequest}
                     integrityReport={data.integrityReport}
@@ -64,6 +65,9 @@ export function Dashboard() {
                     onConfirmTolerancePayment={data.handleConfirmTolerancePayment}
                     onRejectDelayedTolerancePayment={data.handleRejectDelayedTolerancePayment}
                     onDismissTolerancePayment={data.handleDismissTolerancePayment}
+                    onAcceptNonContactPayment={data.handleAcceptNonContactPayment}
+                    onDismissNonContactPayment={data.handleDismissNonContactPayment}
+                    onReturnNonContactPayment={data.handleReturnNonContactPayment}
                     onDismissUnsupportedPost={data.handleDismissUnsupportedPost}
                     onOpenIntegrityModal={() => setShowIntegrityModal(true)}
                     onSnoozeRehearsal={() => data.setRehearsalSnoozed(true)}

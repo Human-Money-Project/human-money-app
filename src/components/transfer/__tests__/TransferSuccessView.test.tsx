@@ -532,4 +532,62 @@ describe('TransferSuccessView Component (Dual-Delivery & SST-V4 Retry)', () => {
       );
     });
   });
+
+  it('PLAN-07 §6.3: renders all three honest delivery states with top primary share CTA when not deposited', () => {
+    const { rerender } = render(
+      <UiModeProvider initialMode="simple">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="10.00 Taler"
+          bundleId={bundleId}
+          initialDepositedTo={1}
+          initialRecipientDepositedTo={1}
+          initialDeliveryStatus="deposited_direct_contact"
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.getByTestId('post-deposit-success-card')).toBeInTheDocument();
+    expect(screen.queryByTestId('not-deposited-prominent-share')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('save-transfer-file-button')).not.toBeInTheDocument();
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="10.00 Taler"
+          bundleId={bundleId}
+          initialDepositedTo={1}
+          initialRecipientDepositedTo={1}
+          initialDeliveryStatus="deposited_may_need_review"
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.getByTestId('post-deposit-may-need-review-card')).toBeInTheDocument();
+    expect(screen.getByTestId('direct-handover-toggle')).toBeInTheDocument();
+    expect(screen.queryByTestId('not-deposited-prominent-share')).not.toBeInTheDocument();
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="10.00 Taler"
+          bundleId={bundleId}
+          initialDepositedTo={1}
+          initialRecipientDepositedTo={0}
+          initialDeliveryStatus="not_deposited_or_retrying"
+          depositError="403"
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    const prominentShare = screen.getByTestId('not-deposited-prominent-share');
+    expect(prominentShare).toBeInTheDocument();
+    expect(prominentShare).toContainElement(screen.getByTestId('save-transfer-file-button'));
+    expect(screen.getByTestId('post-deposit-retry-card')).toBeInTheDocument();
+  });
 });

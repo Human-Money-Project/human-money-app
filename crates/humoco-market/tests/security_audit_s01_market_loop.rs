@@ -8,20 +8,19 @@ use human_money_core::services::mnemonic::MnemonicLanguage;
 use humoco_market::{
     build_recovery_request_uri, canonicalize_write_url, compute_drop_members_with_stats,
     compute_rehearsal_verifiers, compute_share_commitment, create_social_recovery_vault_bundle,
-    derive_recovery_key, encode_post_slot, guardian_entry_signing_bytes,
+    derive_recovery_key, encode_post_box_entry, encode_post_inbox, guardian_entry_signing_bytes,
     open_and_verify_guardian_release_reply, open_multi_class_slot_blob, open_slot_payload,
-    pack_post_slot, parse_ed25519_pubkey_hex64, parse_emergency_kit_uri,
-    parse_recovery_request_uri, prepare_post_senders, recover_master_payload_from_shares,
-    seal_guardian_release_reply, seal_multi_class_slot_blob, seal_post_box,
-    seal_recovery_master_payload, seal_slot_payload, sign_member_request_direct, split_secret_32,
-    try_open_post_box_prepared, unseal_recovery_master_payload, validate_kdf_params,
+    parse_ed25519_pubkey_hex64, parse_emergency_kit_uri, parse_recovery_request_uri,
+    recover_master_payload_from_shares, seal_guardian_release_reply, seal_multi_class_slot_blob,
+    seal_post_box, seal_recovery_master_payload, seal_slot_payload, sign_member_request_direct,
+    split_secret_32, try_open_post_box, unseal_recovery_master_payload, validate_kdf_params,
     validate_message_thread_reply, validate_message_thread_start, validate_post_delivery_receipt,
     validate_wot_handshake_assertion, verify_guardian_vault_entry, verify_rehearsal_answers,
     DropDescriptor, GuardianLocatorUpdate, GuardianReleasePayload, GuardianRevoke,
     GuardianVaultEntry, GuardianVaultStore, MarketError, MemberPolicy, MessageRateTracker,
     MessageThreadReply, MessageThreadStart, PostBoxEntry, PostDeliveryReceipt, PostEnvelope,
     RecoveryKdfParams, RecoveryMasterPayload, RecoveryRequestLink, ThreadContext,
-    WotHandshakeAssertion, DROP_POST_MAX_BYTES, MAX_GUARDIAN_WARDS, SLOT_MAGIC, SLOT_MULTI_MAGIC,
+    WotHandshakeAssertion, MAX_GUARDIAN_WARDS, SLOT_MAGIC, SLOT_MULTI_MAGIC,
 };
 
 fn make_key(seed: u8) -> SigningKey {
@@ -152,7 +151,7 @@ fn s01_f2_rejects_small_order_keys_and_reports_payload_tampering() {
 }
 
 #[test]
-fn s01_f2_prepare_post_senders_skips_non_contributory_sender() {
+fn s01_f2_try_open_post_box_rejects_non_contributory_ephemeral_point_silently() {
     let alice_sk = make_key(31);
     let alice_vk = alice_sk.verifying_key();
     let alice_did = create_user_id(&alice_vk).unwrap();
@@ -160,31 +159,28 @@ fn s01_f2_prepare_post_senders_skips_non_contributory_sender() {
     let bob_sk = make_key(32);
     let bob_vk = bob_sk.verifying_key();
 
-    let env = PostEnvelope {
-        msg_id: "msg-resilience".to_string(),
-        sender_did: alice_did.clone(),
-        created_at: 1_700_000_000,
-        reply_drops: vec![DropDescriptor {
+    let env = PostEnvelope::new_signed(
+        &alice_sk,
+        alice_did,
+        &bob_vk,
+        "msg-resilience",
+        1_700_000_000,
+        vec![DropDescriptor {
             write_url: "https://drop.example/sync.php".to_string(),
             read_url: "https://drop.example/read.php".to_string(),
             slot_id: None,
             drop_pub: hex::encode(make_key(33).verifying_key().as_bytes()),
         }],
-        container_bytes: vec![7u8; 64],
-    };
-    let entry = seal_post_box(&alice_sk, &bob_vk, &env).unwrap();
+        None,
+        vec![7u8; 64],
+    )
+    .unwrap();
+    let mut entry = seal_post_box(&alice_sk, &bob_vk, &env).unwrap();
+    assert_eq!(try_open_post_box(&bob_sk, &bob_vk, &entry).unwrap(), Some(env));
 
-    let weak_vk = VerifyingKey::from_bytes(&identity_point_bytes()).unwrap();
-    let senders = vec![
-        ("did:key:zWeakFirst".to_string(), weak_vk),
-        (alice_did.clone(), alice_vk),
-    ];
-
-    let prepared = prepare_post_senders(&bob_sk, &senders);
-    assert_eq!(prepared.len(), 1);
-    assert_eq!(prepared[0].sender_did, alice_did);
-    let opened = try_open_post_box_prepared(&prepared, &entry).unwrap();
-    assert_eq!(opened, Some((alice_did, env)));
+    // Low-order / identity point must return Ok(None) cleanly without panicking or erroring.
+    entry.ephemeral_pk = identity_point_bytes();
+    assert_eq!(try_open_post_box(&bob_sk, &bob_vk, &entry).unwrap(), None);
 }
 
 fn make_indexed_key(idx: u32) -> SigningKey {
@@ -787,19 +783,19 @@ fn s01_f7_and_q1_membership_denied_bridge_max_level_and_allow_cap() {
 
 #[test]
 fn s01_f9_post_tier_and_payload_validation() {
-    // Invariant: post slots enforce tier sizes and receipt/handshake/inquiry validators reject malformed inputs with exact messages.
-    let master_seed = [91u8; 32];
+    // Invariant: post entries/inboxes enforce tier sizes and receipt/handshake/inquiry validators reject malformed inputs with exact messages.
     let bad_entry = PostBoxEntry {
+        ephemeral_pk: [3u8; 32],
         msg_nonce: [1u8; 24],
         tag16: [2u8; 16],
         ciphertext: vec![0x55u8; 123],
     };
     assert!(matches!(
-        encode_post_slot(&master_seed, std::slice::from_ref(&bad_entry), DROP_POST_MAX_BYTES),
+        encode_post_box_entry(&bad_entry),
         Err(MarketError::Validation(ref msg)) if msg.contains("Invalid post box ciphertext tier length: 123")
     ));
     assert!(matches!(
-        pack_post_slot(&master_seed, std::slice::from_ref(&bad_entry), DROP_POST_MAX_BYTES),
+        encode_post_inbox(std::slice::from_ref(&bad_entry)),
         Err(MarketError::Validation(ref msg)) if msg.contains("Invalid post box ciphertext tier length: 123")
     ));
 

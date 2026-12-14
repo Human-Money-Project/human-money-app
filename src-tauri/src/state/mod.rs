@@ -35,8 +35,9 @@ pub(crate) use storage::{apply_app_notices_update, merge_btree_map_3way, merge_s
 pub use storage::{
     get_outgoing_bundle_bytes, load_known_head_receipts_for_anchor, load_outgoing_bundles,
     prepare_outgoing_history_and_bundle_companions, prepare_receive_history_companion,
-    record_known_head_receipts, BackupMirrorState, CompanionBlobBatch, KnownLockHeadsState,
-    OutboxMessageClass, OutgoingCompanionBatch, PostOutboxEntry, StoredBackupSyncState,
+    record_known_head_receipts, BackupMirrorState, CachedPeerPostSalt, CompanionBlobBatch,
+    KnownLockHeadsState, OutboxMessageClass, OutgoingCompanionBatch, PostOutboxEntry,
+    StoredBackupSyncState, StoredClubSlotHint, StoredPendingNonContactPayment,
     StoredPendingTolerancePayment, StoredPostPollCache, StoredPostState, StoredPrecommitL2Evidence,
     StoredSyncAdmin, StoredSyncRelocationState, StoredSyncState,
 };

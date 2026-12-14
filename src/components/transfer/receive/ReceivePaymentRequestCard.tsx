@@ -7,7 +7,7 @@ import { contactService } from '../../../services/contactService';
 import { postService } from '../../../services/postService';
 import { protectCommandOptions } from '../../../services/commandPolicy';
 import { useOptionalSession } from '../../../context/SessionContext';
-import { buildPaymentRequestText, buildPaymentRequestUri, MAX_PAYMENT_AMOUNT_CHARS, MAX_PAYMENT_NOTE_CHARS } from '../../../utils/humocoUri';
+import { buildPaymentRequestText, buildPaymentRequestUri, MAX_PAYMENT_AMOUNT_CHARS, MAX_PAYMENT_NOTE_CHARS, parseContactCard } from '../../../utils/humocoUri';
 import { normalizeGeoList } from '../../../utils/geoUtils';
 import { formatGeoChipLabel } from '../../../utils/offlineGeoMap';
 import { translateError } from '../../../utils/errorHelper';
@@ -51,6 +51,12 @@ export function ReceivePaymentRequestCard({
     const [contacts, setContacts] = useState<Contact[]>([]);
     const [directRecipientDid, setDirectRecipientDid] = useState('');
     const [includeOwnWotList, setIncludeOwnWotList] = useState(false);
+    const [allowQrOpenToken, setAllowQrOpenToken] = useState(false);
+    const [qrOpenTokenMeta, setQrOpenTokenMeta] = useState<{
+        hasSync: boolean;
+        postSlotIdB64?: string;
+        postOpenTokenB64?: string;
+    }>({ hasSync: false });
     const [isSendingDirect, setIsSendingDirect] = useState(false);
     const [directSendMsg, setDirectSendMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -78,6 +84,29 @@ export function ReceivePaymentRequestCard({
             active = false;
         };
     }, []);
+
+    useEffect(() => {
+        let active = true;
+        if (typeof profileService?.getMyQuickContact === 'function') {
+            profileService
+                .getMyQuickContact(allowQrOpenToken)
+                .then((qc) => {
+                    if (!active || !qc) return;
+                    const parsed = qc.uri ? parseContactCard(qc.uri) : null;
+                    setQrOpenTokenMeta({
+                        hasSync: Array.isArray(qc.syncUrls) && qc.syncUrls.length > 0,
+                        postSlotIdB64: allowQrOpenToken ? parsed?.postSlotIdB64 : undefined,
+                        postOpenTokenB64: allowQrOpenToken ? parsed?.postOpenTokenB64 : undefined,
+                    });
+                })
+                .catch(() => {
+                    if (active) setQrOpenTokenMeta({ hasSync: false });
+                });
+        }
+        return () => {
+            active = false;
+        };
+    }, [allowQrOpenToken]);
 
     const hasAutoSelectedRef = useRef(false);
 
@@ -116,6 +145,8 @@ export function ReceivePaymentRequestCard({
         note: reqNote.trim() || undefined,
         isTest: reqIsTest,
         geo: effectiveGeo,
+        postSlotIdB64: allowQrOpenToken ? qrOpenTokenMeta.postSlotIdB64 : undefined,
+        postOpenTokenB64: allowQrOpenToken ? qrOpenTokenMeta.postOpenTokenB64 : undefined,
     };
 
     const handleSendDirectPaymentRequest = async () => {
@@ -309,6 +340,26 @@ export function ReceivePaymentRequestCard({
                                         regions: ownGeo.map((g) => formatGeoChipLabel(g, t)).join(', '),
                                         defaultValue: 'Ungefähre Region(en) mitsenden ({{regions}})',
                                     })}
+                                </span>
+                            </label>
+                        </div>
+                    )}
+
+                    {qrOpenTokenMeta.hasSync && (
+                        <div className="pt-1">
+                            <label className="flex items-start gap-2.5 text-xs cursor-pointer select-none">
+                                <input
+                                    type="checkbox"
+                                    data-testid="payment-request-allow-open-token"
+                                    checked={allowQrOpenToken}
+                                    onChange={(e) => setAllowQrOpenToken(e.target.checked)}
+                                    className="mt-0.5 rounded accent-theme-primary h-4 w-4 shrink-0"
+                                />
+                                <span className="font-semibold text-theme-secondary leading-snug">
+                                    {t(
+                                        'transfer.requestPayment.allowQrOpenToken',
+                                        'Einwurf für neue Kontakte über diesen QR erlauben',
+                                    )}
                                 </span>
                             </label>
                         </div>

@@ -13,7 +13,13 @@ pub struct FrontendPostDepositResult {
     pub deferred_count: usize,
     #[serde(default)]
     pub queued_for_next_flush: bool,
+    #[serde(default = "default_delivery_status_retrying")]
+    pub delivery_status: String,
     pub errors: Vec<String>,
+}
+
+fn default_delivery_status_retrying() -> String {
+    "not_deposited_or_retrying".to_string()
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -175,6 +181,25 @@ pub struct FrontendPendingPaymentRequest {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct FrontendPendingNonContactPayment {
+    pub msg_id: String,
+    pub sender_did: String,
+    pub sender_name: Option<String>,
+    pub sender_class: String, // "network_peer" | "unknown_stranger"
+    pub created_at: u64,
+    pub amount: String,
+    pub unit: String,
+    pub standard_name: String,
+    pub issuer_did: String,
+    pub issuer_name: Option<String>,
+    pub trust_score: u8,
+    pub l2_status: String, // "online_green" | "offline_yellow" | "unverified"
+    pub can_return: bool,
+    pub is_to_creator: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct FrontendPostInboxSummary {
     pub pending_sign_requests: Vec<FrontendPendingSignRequest>,
     pub pending_wot_handshakes: Vec<FrontendPendingWotHandshake>,
@@ -186,6 +211,12 @@ pub struct FrontendPostInboxSummary {
     pub unsupported_messages: Vec<FrontendUnsupportedPostItem>,
     #[serde(default)]
     pub pending_tolerance_payments: Vec<FrontendPendingTolerancePayment>,
+    #[serde(default)]
+    pub pending_non_contact_payments: Vec<FrontendPendingNonContactPayment>,
+    #[serde(default)]
+    pub muted_post_senders: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_open_token_b64: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]

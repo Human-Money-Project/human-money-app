@@ -2,56 +2,48 @@ use chrono::Utc;
 use human_money_core::models::secure_container::{EncryptionType, PayloadType, SecureContainer};
 use human_money_core::ValidatedUserId;
 use humoco_market::{
-    merge_and_pack_post_slot, pack_post_slot, validate_message_thread_reply,
-    validate_message_thread_start, validate_wot_handshake_assertion, DropDescriptor,
-    MessageThreadReply, MessageThreadStart, PostBoxEntry, WotHandshakeAssertion,
-    DROP_POST_MAX_BYTES, MAX_MESSAGES_PER_THREAD, MAX_STORED_THREADS,
+    decode_open_token_b64, derive_personal_post_ticket, encode_post_box_entry,
+    extract_card_post_open_token, validate_message_thread_reply, validate_message_thread_start,
+    validate_wot_handshake_assertion, DropDescriptor, MessageThreadReply, MessageThreadStart,
+    WotHandshakeAssertion, MAX_MESSAGES_PER_THREAD, MAX_STORED_THREADS,
     PAYLOAD_MESSAGE_THREAD_REPLY_V1, PAYLOAD_MESSAGE_THREAD_START_V1,
 };
-use log::{info, warn};
+use log::warn;
 
 use crate::models::{
     FrontendContact, FrontendError, FrontendMessageThread, FrontendPostDepositResult,
     FrontendSyncDescriptor, FrontendThreadContext, FrontendThreadMessage, FrontendUserProfile,
 };
-use crate::services::common::{
-    are_dids_equal, normalize_sync_url, DropChannelSigner, SyncIdentityContext,
-};
+use crate::services::common::{are_dids_equal, normalize_sync_url, SyncIdentityContext};
 use crate::session::SessionToken;
-use crate::state::{AppState, StoredPostState};
-use crate::sync_client::{self as sync_client, PutSlotOutcome};
+use crate::state::{AppState, StoredPostPollCache, StoredPostState};
+use crate::sync_client;
 
 use super::{
     enqueue_post_envelope, load_post_signing_context_for_service,
     load_post_signing_context_for_session, load_post_state_for_session,
-    load_post_state_with_service, lookup_counterparty_syncs, merge_and_save_post_state,
-    merge_post_state_with_service, resolve_counterparty_info_for_session, scoped_processed_msg_key,
-    seal_post_container_bytes, thread_dedup_key,
+    load_post_state_with_service, lookup_counterparty_syncs, merge_and_save_post_poll_cache,
+    merge_and_save_post_state, merge_post_state_with_service,
+    resolve_counterparty_info_for_session, scoped_processed_msg_key, seal_post_container_bytes,
+    thread_dedup_key,
 };
 use crate::services::sync_endpoints::{
     canonical_drop_pub_hex, is_endpoint_revoked, sanitize_untrusted_frontend_sync_descriptors,
     sanitize_untrusted_sync_descriptors,
 };
 
+const PEER_SALT_CACHE_TTL_SECS: u64 = 900;
+
 struct FlushContext {
     id_ctx: SyncIdentityContext,
-    upload_targets: Vec<DropDescriptor>,
-    own_write_urls: std::collections::HashSet<String>,
-    recipient_write_urls: std::collections::HashSet<String>,
-    recipient_dids_by_write_url:
-        std::collections::HashMap<String, std::collections::HashSet<String>>,
-    slot_etags_by_write_url: std::collections::BTreeMap<String, String>,
-    sync_state: crate::state::StoredSyncState,
+    targets_by_recipient: std::collections::HashMap<String, Vec<DropDescriptor>>,
+    open_tokens_by_recipient: std::collections::HashMap<String, [u8; 16]>,
+    direct_contact_dids: std::collections::HashSet<String>,
+    baseline_poll_cache: StoredPostPollCache,
+    poll_cache: StoredPostPollCache,
     value_outflow_blocked: bool,
     blocked_offender_dids: std::collections::HashSet<String>,
     now_secs: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FlushTargetScope {
-    All,
-    RecipientOnly,
-    OwnExcludingRecipient,
 }
 
 #[derive(Debug, Default)]
@@ -61,10 +53,33 @@ pub(crate) struct FlushPostSlotsOutcome {
     pub recipient_uploaded_tags: std::collections::HashSet<[u8; 16]>,
     pub uploaded_counts_by_tag: std::collections::HashMap<[u8; 16], usize>,
     pub recipient_uploaded_counts_by_tag: std::collections::HashMap<[u8; 16], usize>,
+    pub direct_contact_tags: std::collections::HashSet<[u8; 16]>,
     pub deferred_tags: std::collections::HashSet<[u8; 16]>,
     pub deferred_count: usize,
     pub errors: Vec<String>,
     pub max_retry_after_secs: Option<u64>,
+}
+
+fn resolve_delivery_status(is_direct_contact: bool, recipient_deposited_to: usize) -> String {
+    if recipient_deposited_to == 0 {
+        "not_deposited_or_retrying".to_string()
+    } else if is_direct_contact {
+        "deposited_direct_contact".to_string()
+    } else {
+        "deposited_may_need_review".to_string()
+    }
+}
+
+fn is_valid_slot_hex64(slot_id: &str) -> bool {
+    slot_id.len() == 64 && slot_id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn salt_cache_key(write_url: &str, slot_hex64: &str) -> String {
+    format!(
+        "{}|{}",
+        normalize_sync_url(write_url),
+        slot_hex64.to_ascii_lowercase()
+    )
 }
 
 fn verify_outgoing_post_container(
@@ -90,30 +105,51 @@ fn verify_outgoing_post_container(
         .map_err(FrontendError::from)
 }
 
-fn record_recipient_target(
-    recipient_write_urls: &mut std::collections::HashSet<String>,
-    recipient_dids_by_write_url: &mut std::collections::HashMap<
-        String,
-        std::collections::HashSet<String>,
-    >,
-    targets: &mut Vec<DropDescriptor>,
-    canonical_did: &str,
+fn push_recipient_target(
+    targets_by_recipient: &mut std::collections::HashMap<String, Vec<DropDescriptor>>,
+    can_did: &str,
     descriptor: DropDescriptor,
 ) {
+    let Some(raw_slot) = descriptor.slot_id.as_deref().map(str::trim) else {
+        return;
+    };
+    if !is_valid_slot_hex64(raw_slot) {
+        return;
+    }
     if sync_client::validate_sync_url(&descriptor.write_url).is_err()
         || sync_client::validate_sync_read_url(&descriptor.read_url).is_err()
         || canonical_drop_pub_hex(&descriptor.drop_pub).is_err()
     {
         return;
     }
-    let norm = normalize_sync_url(&descriptor.write_url);
-    if !norm.is_empty() {
-        recipient_write_urls.insert(norm.clone());
-        recipient_dids_by_write_url
-            .entry(norm)
-            .or_default()
-            .insert(canonical_did.to_string());
-        targets.push(descriptor);
+    let norm_w = normalize_sync_url(&descriptor.write_url);
+    let slot_lower = raw_slot.to_ascii_lowercase();
+    let mut clean = descriptor;
+    clean.slot_id = Some(slot_lower.clone());
+    let vec = targets_by_recipient
+        .entry(can_did.to_string())
+        .or_default();
+    if !vec.iter().any(|existing| {
+        normalize_sync_url(&existing.write_url) == norm_w
+            && existing
+                .slot_id
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&slot_lower))
+    }) {
+        vec.push(clean);
+    }
+}
+
+fn push_recipient_frontend_syncs(
+    targets_by_recipient: &mut std::collections::HashMap<String, Vec<DropDescriptor>>,
+    can_did: &str,
+    syncs: &[FrontendSyncDescriptor],
+) {
+    for d in syncs {
+        if is_endpoint_revoked(&d.status) {
+            continue;
+        }
+        push_recipient_target(targets_by_recipient, can_did, d.clone().into());
     }
 }
 
@@ -193,6 +229,7 @@ fn refresh_outbox_security_guards_with_service(
     (value_outflow_blocked, blocked_offender_dids)
 }
 
+#[cfg(test)]
 fn refresh_outbox_security_guards(
     state: &AppState,
     session: &SessionToken,
@@ -242,40 +279,24 @@ fn collect_flush_context(
                         e.message
                     ))
                 })?;
-                let security_policy = state
-                    .get_or_load_security_policy(service, password)
-                    .map_err(|e| {
-                        FrontendError::from(format!("Failed to load security policy: {}", e))
-                    })?;
-                let own_sync_fe = crate::services::common::load_active_own_sync_descriptor(
-                    state, service, password,
-                );
-                let own_targets = super::collect_post_upload_targets_with_own(
-                    &security_policy,
-                    own_sync_fe.as_ref(),
-                );
-                let own_target_by_norm: std::collections::HashMap<String, DropDescriptor> =
-                    own_targets
-                        .iter()
-                        .filter_map(|d| {
-                            let norm = normalize_sync_url(&d.write_url);
-                            (!norm.is_empty()).then_some((norm, d.clone()))
-                        })
-                        .collect();
-                let own_write_urls: std::collections::HashSet<String> =
-                    own_target_by_norm.keys().cloned().collect();
-                let mut targets: Vec<DropDescriptor> = Vec::new();
-                let mut recipient_write_urls = std::collections::HashSet::new();
-                let mut recipient_dids_by_write_url: std::collections::HashMap<
+
+                let mut targets_by_recipient: std::collections::HashMap<
                     String,
-                    std::collections::HashSet<String>,
+                    Vec<DropDescriptor>,
                 > = std::collections::HashMap::new();
+                let mut open_tokens_by_recipient: std::collections::HashMap<String, [u8; 16]> =
+                    std::collections::HashMap::new();
+                let mut direct_contact_dids: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+
+                let own_can = crate::state::canonicalize_did(&id_ctx.my_did)
+                    .unwrap_or_else(|_| id_ctx.my_did.clone());
+                direct_contact_dids.insert(own_can);
+
                 let now_instant = std::time::Instant::now();
-                let mut recipient_health_by_write_url: std::collections::HashMap<
-                    String,
-                    (u8, u32),
-                > = std::collections::HashMap::new();
-                let mut note_descriptor_health = |d: &FrontendSyncDescriptor| {
+                let mut health_by_write_url: std::collections::HashMap<String, (u8, u32)> =
+                    std::collections::HashMap::new();
+                let mut note_health = |d: &FrontendSyncDescriptor| {
                     let norm = normalize_sync_url(&d.write_url);
                     if norm.is_empty() {
                         return;
@@ -284,17 +305,16 @@ fn collect_flush_context(
                         2
                     } else if d.status == "active" && d.fail_count == 0 {
                         0
-                    } else if d.status == "active"
-                        || d.status == "deprecating"
-                        || d.status == "unverified"
-                        || d.status.is_empty()
-                    {
+                    } else if matches!(
+                        d.status.as_str(),
+                        "active" | "deprecating" | "unverified" | ""
+                    ) {
                         1
                     } else {
                         2
                     };
                     let cand = (tier, d.fail_count);
-                    recipient_health_by_write_url
+                    health_by_write_url
                         .entry(norm)
                         .and_modify(|prev| {
                             if cand < *prev {
@@ -303,64 +323,68 @@ fn collect_flush_context(
                         })
                         .or_insert(cand);
                 };
-                for d in extra_recipient_syncs {
-                    note_descriptor_health(d);
-                }
-                for req in &post_state.pending_sign_requests {
-                    for d in &req.reply_syncs {
-                        note_descriptor_health(d);
-                    }
-                }
-                for thread in &post_state.message_threads {
-                    for d in &thread.reply_syncs {
-                        note_descriptor_health(d);
-                    }
-                }
-
-                let extra_trimmed = extra_recipient_did.map(str::trim).filter(|s| !s.is_empty());
-                let mut exact_matched_recipients = std::collections::HashSet::new();
-
-                if !extra_recipient_syncs.is_empty() {
-                    for d in extra_recipient_syncs {
-                        if is_endpoint_revoked(&d.status) {
-                            continue;
-                        }
-                        if let Some(rcpt) = extra_trimmed {
-                            exact_matched_recipients.insert(rcpt.to_string());
-                            record_recipient_target(
-                                &mut recipient_write_urls,
-                                &mut recipient_dids_by_write_url,
-                                &mut targets,
-                                rcpt,
-                                d.clone().into(),
-                            );
-                        } else if sync_client::validate_sync_url(&d.write_url).is_ok()
-                            && sync_client::validate_sync_read_url(&d.read_url).is_ok()
-                            && canonical_drop_pub_hex(&d.drop_pub).is_ok()
-                        {
-                            let norm = normalize_sync_url(&d.write_url);
-                            if !norm.is_empty() {
-                                recipient_write_urls.insert(norm);
-                                targets.push(d.clone().into());
-                            }
-                        }
-                    }
-                }
-
-                let queued_recipients: std::collections::HashSet<String> = post_state
-                    .outbox_entries
-                    .iter()
-                    .map(|e| e.recipient_did.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect();
 
                 let contacts = state.load_contacts(service, password)?;
                 for c in &contacts {
-                    for d in &c.syncs {
-                        note_descriptor_health(d);
+                    let can_c = crate::state::canonicalize_did(&c.did)
+                        .unwrap_or_else(|_| c.did.trim().to_string());
+                    if !can_c.is_empty() {
+                        direct_contact_dids.insert(can_c.clone());
+                        for d in &c.syncs {
+                            note_health(d);
+                        }
+                        push_recipient_frontend_syncs(&mut targets_by_recipient, &can_c, &c.syncs);
                     }
                 }
-                let card_store = crate::state::load_store_opt(
+                for t in &post_state.message_threads {
+                    let can_t = crate::state::canonicalize_did(&t.counterparty_did)
+                        .unwrap_or_else(|_| t.counterparty_did.trim().to_string());
+                    if !can_t.is_empty() {
+                        direct_contact_dids.insert(can_t.clone());
+                        for d in &t.reply_syncs {
+                            note_health(d);
+                        }
+                        push_recipient_frontend_syncs(
+                            &mut targets_by_recipient,
+                            &can_t,
+                            &t.reply_syncs,
+                        );
+                    }
+                }
+                for req in &post_state.pending_sign_requests {
+                    let can_r = crate::state::canonicalize_did(&req.sender_did)
+                        .unwrap_or_else(|_| req.sender_did.trim().to_string());
+                    if !can_r.is_empty() {
+                        for d in &req.reply_syncs {
+                            note_health(d);
+                        }
+                        push_recipient_frontend_syncs(
+                            &mut targets_by_recipient,
+                            &can_r,
+                            &req.reply_syncs,
+                        );
+                    }
+                }
+
+                if let Some(extra_did) = extra_recipient_did.map(str::trim).filter(|s| !s.is_empty())
+                {
+                    let can_extra = crate::state::canonicalize_did(extra_did)
+                        .unwrap_or_else(|_| extra_did.to_string());
+                    for d in extra_recipient_syncs {
+                        note_health(d);
+                    }
+                    push_recipient_frontend_syncs(
+                        &mut targets_by_recipient,
+                        &can_extra,
+                        extra_recipient_syncs,
+                    );
+                }
+
+                let baseline_poll_cache =
+                    super::load_post_poll_cache_with_service(service, password)?;
+                let poll_cache = baseline_poll_cache.clone();
+
+                let card_store = crate::state::load_store_opt::<humoco_market::CardStore>(
                     service,
                     crate::state::STORE_MARKET_CARDS,
                     password,
@@ -371,163 +395,73 @@ fn collect_flush_context(
                         e
                     ))
                 })?;
-                let poll_cache = super::load_post_poll_cache_with_service(service, password)?;
 
-                for rcpt in &queued_recipients {
-                    let mut found_exact = false;
-                    for c in &contacts {
-                        if c.did.trim() == rcpt {
-                            for d in &c.syncs {
-                                if is_endpoint_revoked(&d.status) {
-                                    continue;
-                                }
-                                found_exact = true;
-                                record_recipient_target(
-                                    &mut recipient_write_urls,
-                                    &mut recipient_dids_by_write_url,
-                                    &mut targets,
-                                    rcpt,
-                                    d.clone().into(),
-                                );
-                            }
-                        }
+                for entry in &post_state.outbox_entries {
+                    let can_rcpt = crate::state::canonicalize_did(&entry.recipient_did)
+                        .unwrap_or_else(|_| entry.recipient_did.trim().to_string());
+                    if can_rcpt.is_empty() {
+                        continue;
                     }
-                    for thread in &post_state.message_threads {
-                        if thread.counterparty_did.trim() == rcpt {
-                            for d in &thread.reply_syncs {
-                                if is_endpoint_revoked(&d.status) {
-                                    continue;
-                                }
-                                found_exact = true;
-                                record_recipient_target(
-                                    &mut recipient_write_urls,
-                                    &mut recipient_dids_by_write_url,
-                                    &mut targets,
-                                    rcpt,
-                                    d.clone().into(),
-                                );
-                            }
+                    if !entry.target_syncs.is_empty() {
+                        let clean_entry_syncs = sanitize_untrusted_sync_descriptors(
+                            &entry.target_syncs,
+                            humoco_market::MAX_CARD_DROPS,
+                        );
+                        for d in &clean_entry_syncs {
+                            note_health(d);
                         }
-                    }
-                    for req in &post_state.pending_sign_requests {
-                        if req.sender_did.trim() == rcpt {
-                            for d in &req.reply_syncs {
-                                if is_endpoint_revoked(&d.status) {
-                                    continue;
-                                }
-                                found_exact = true;
-                                record_recipient_target(
-                                    &mut recipient_write_urls,
-                                    &mut recipient_dids_by_write_url,
-                                    &mut targets,
-                                    rcpt,
-                                    d.clone().into(),
-                                );
-                            }
+                        let existing = targets_by_recipient.remove(&can_rcpt).unwrap_or_default();
+                        push_recipient_frontend_syncs(
+                            &mut targets_by_recipient,
+                            &can_rcpt,
+                            &clean_entry_syncs,
+                        );
+                        for prev in existing {
+                            push_recipient_target(&mut targets_by_recipient, &can_rcpt, prev);
                         }
                     }
                     if let Some(ref store) = card_store {
-                        if let Some(sc) = store.cards.get(rcpt.as_str()) {
+                        if let Some(sc) = store
+                            .cards
+                            .get(entry.recipient_did.trim())
+                            .or_else(|| store.cards.values().find(|c| {
+                                crate::state::canonicalize_did(&c.card.payload.did)
+                                    .unwrap_or_default()
+                                    == can_rcpt
+                            }))
+                        {
                             for d in sanitize_untrusted_sync_descriptors(
                                 &sc.card.payload.drops,
                                 humoco_market::MAX_CARD_DROPS,
                             ) {
-                                found_exact = true;
-                                record_recipient_target(
-                                    &mut recipient_write_urls,
-                                    &mut recipient_dids_by_write_url,
-                                    &mut targets,
-                                    rcpt,
+                                push_recipient_target(
+                                    &mut targets_by_recipient,
+                                    &can_rcpt,
                                     d.into(),
                                 );
                             }
+                            if let Some(tok) = extract_card_post_open_token(&sc.card) {
+                                open_tokens_by_recipient.entry(can_rcpt.clone()).or_insert(tok);
+                            }
                         }
                     }
-                    if found_exact {
-                        exact_matched_recipients.insert(rcpt.clone());
+                    if let Some(hint) = poll_cache.club_slot_discovery.get(&can_rcpt) {
+                        push_recipient_target(
+                            &mut targets_by_recipient,
+                            &can_rcpt,
+                            hint.descriptor.clone(),
+                        );
                     }
                 }
 
-                for rcpt in &queued_recipients {
-                    if exact_matched_recipients.contains(rcpt) {
-                        continue;
-                    }
-                    let can_rcpt =
-                        crate::state::canonicalize_did(rcpt).unwrap_or_else(|_| rcpt.clone());
-                    for c in &contacts {
-                        let can_c = crate::state::canonicalize_did(&c.did)
-                            .unwrap_or_else(|_| c.did.clone());
-                        if can_c == can_rcpt {
-                            for d in &c.syncs {
-                                if is_endpoint_revoked(&d.status) {
-                                    continue;
-                                }
-                                record_recipient_target(
-                                    &mut recipient_write_urls,
-                                    &mut recipient_dids_by_write_url,
-                                    &mut targets,
-                                    rcpt,
-                                    d.clone().into(),
-                                );
-                            }
-                        }
-                    }
-                    for thread in &post_state.message_threads {
-                        let can_thread = crate::state::canonicalize_did(&thread.counterparty_did)
-                            .unwrap_or_else(|_| thread.counterparty_did.clone());
-                        if can_thread == can_rcpt {
-                            for d in &thread.reply_syncs {
-                                if is_endpoint_revoked(&d.status) {
-                                    continue;
-                                }
-                                record_recipient_target(
-                                    &mut recipient_write_urls,
-                                    &mut recipient_dids_by_write_url,
-                                    &mut targets,
-                                    rcpt,
-                                    d.clone().into(),
-                                );
-                            }
-                        }
-                    }
-                    for req in &post_state.pending_sign_requests {
-                        let can_req = crate::state::canonicalize_did(&req.sender_did)
-                            .unwrap_or_else(|_| req.sender_did.clone());
-                        if can_req == can_rcpt {
-                            for d in &req.reply_syncs {
-                                if is_endpoint_revoked(&d.status) {
-                                    continue;
-                                }
-                                record_recipient_target(
-                                    &mut recipient_write_urls,
-                                    &mut recipient_dids_by_write_url,
-                                    &mut targets,
-                                    rcpt,
-                                    d.clone().into(),
-                                );
-                            }
-                        }
-                    }
-                    if let Some(ref store) = card_store {
-                        for sc in store.cards.values() {
-                            let can_card = crate::state::canonicalize_did(&sc.card.payload.did)
-                                .unwrap_or_else(|_| sc.card.payload.did.clone());
-                            if can_card == can_rcpt {
-                                for d in sanitize_untrusted_sync_descriptors(
-                                    &sc.card.payload.drops,
-                                    humoco_market::MAX_CARD_DROPS,
-                                ) {
-                                    record_recipient_target(
-                                        &mut recipient_write_urls,
-                                        &mut recipient_dids_by_write_url,
-                                        &mut targets,
-                                        rcpt,
-                                        d.into(),
-                                    );
-                                }
-                            }
-                        }
-                    }
+                for targets in targets_by_recipient.values_mut() {
+                    targets.sort_by_key(|t| {
+                        let norm = normalize_sync_url(&t.write_url);
+                        let cooling = u8::from(state.is_origin_cooling_down(&t.write_url, now_instant));
+                        let (tier, fails) =
+                            health_by_write_url.get(&norm).copied().unwrap_or((1, 0));
+                        (cooling, tier, fails)
+                    });
                 }
 
                 let (value_outflow_blocked, blocked_offender_dids) =
@@ -535,50 +469,13 @@ fn collect_flush_context(
                         state, service, post_state, password,
                     );
 
-                let mut recipient_targets = Vec::new();
-                let mut seen_urls = std::collections::HashSet::new();
-                for t in targets {
-                    let norm = normalize_sync_url(&t.write_url);
-                    if !norm.is_empty() && seen_urls.insert(norm.clone()) {
-                        // Preserve recipient list position [S1, S2, S3]; for shared public syncs,
-                        // substitute our own DropDescriptor so signing uses our own slot_id.
-                        let effective = own_target_by_norm.get(&norm).cloned().unwrap_or(t);
-                        recipient_targets.push(effective);
-                    }
-                }
-                recipient_targets.sort_by_key(|t| {
-                    let norm = normalize_sync_url(&t.write_url);
-                    let cooling = if state.is_origin_cooling_down(&t.write_url, now_instant) {
-                        1u8
-                    } else {
-                        0u8
-                    };
-                    let (tier, fails) = recipient_health_by_write_url
-                        .get(&norm)
-                        .copied()
-                        .unwrap_or((1, 0));
-                    (cooling, tier, fails)
-                });
-                for own_t in own_targets {
-                    let norm = normalize_sync_url(&own_t.write_url);
-                    if !norm.is_empty() && seen_urls.insert(norm) {
-                        recipient_targets.push(own_t);
-                    }
-                }
-                let deduped_targets = recipient_targets;
-
-                let sync_state = state
-                    .load_sync_state_or_cached(service, password)
-                    .unwrap_or_default();
-
                 Ok(FlushContext {
                     id_ctx,
-                    upload_targets: deduped_targets,
-                    own_write_urls,
-                    recipient_write_urls,
-                    recipient_dids_by_write_url,
-                    slot_etags_by_write_url: poll_cache.slot_etags_by_write_url,
-                    sync_state,
+                    targets_by_recipient,
+                    open_tokens_by_recipient,
+                    direct_contact_dids,
+                    baseline_poll_cache,
+                    poll_cache,
                     value_outflow_blocked,
                     blocked_offender_dids,
                     now_secs: sync_client::current_unix_timestamp(),
@@ -588,221 +485,7 @@ fn collect_flush_context(
         .map_err(|e| e.message)
 }
 
-fn select_prioritized_entries_for_target(
-    post_state: &StoredPostState,
-    flush_ctx: &FlushContext,
-    is_own_target: bool,
-    target_recipient_dids: Option<&std::collections::HashSet<String>>,
-    recipient_uploaded_counts_by_tag: &std::collections::HashMap<[u8; 16], usize>,
-) -> Vec<PostBoxEntry> {
-    let mut small: Vec<&crate::state::PostOutboxEntry> = Vec::new();
-    let mut large: Vec<&crate::state::PostOutboxEntry> = Vec::new();
-    for entry in &post_state.outbox_entries {
-        if entry.message_class.requires_outflow_guard()
-            && (flush_ctx.value_outflow_blocked
-                || flush_ctx
-                    .blocked_offender_dids
-                    .contains(entry.recipient_did.trim()))
-        {
-            continue;
-        }
-        let recipient_delivered = recipient_uploaded_counts_by_tag
-            .get(&entry.entry.tag16)
-            .copied()
-            .unwrap_or(0);
-        if !is_own_target {
-            if let Some(recipients) = target_recipient_dids {
-                if !recipients.contains(entry.recipient_did.trim()) {
-                    continue;
-                }
-            }
-            if recipient_delivered >= 2 {
-                continue;
-            }
-        }
-        if entry.entry.ciphertext.len() >= 131_072 {
-            large.push(entry);
-        } else {
-            small.push(entry);
-        }
-    }
-    small.sort_by(|a, b| (a.created_at, a.msg_id.as_str()).cmp(&(b.created_at, b.msg_id.as_str())));
-    large.sort_by(|a, b| (a.created_at, a.msg_id.as_str()).cmp(&(b.created_at, b.msg_id.as_str())));
-    if large.len() > 1 {
-        let shift = (post_state.outbox_rotation_tick as usize) % large.len();
-        large.rotate_left(shift);
-    }
-    let mut ordered = Vec::with_capacity(large.len() + small.len());
-    ordered.extend(large.into_iter().map(|e| e.entry.clone()));
-    ordered.extend(small.into_iter().map(|e| e.entry.clone()));
-    ordered
-}
 
-fn collect_remove_tags_for_flush(
-    post_state: &StoredPostState,
-    flush_ctx: &FlushContext,
-) -> Vec<[u8; 16]> {
-    let mut tags: Vec<[u8; 16]> = Vec::new();
-    let mut seen: std::collections::HashSet<[u8; 16]> = std::collections::HashSet::new();
-    for hex_str in &post_state.pruned_outbox_tag16s {
-        if let Ok(tag) = human_money_core::humoco_proto::decode_hex_fixed::<16>(hex_str) {
-            if seen.insert(tag) {
-                tags.push(tag);
-            }
-        }
-    }
-    for entry in &post_state.outbox_entries {
-        if entry.message_class.requires_outflow_guard()
-            && (flush_ctx.value_outflow_blocked
-                || flush_ctx
-                    .blocked_offender_dids
-                    .contains(entry.recipient_did.trim()))
-            && seen.insert(entry.entry.tag16)
-        {
-            tags.push(entry.entry.tag16);
-        }
-    }
-    tags
-}
-
-type UploadSlotResult = (Option<String>, Vec<[u8; 16]>, Vec<[u8; 16]>, Vec<[u8; 16]>);
-
-#[allow(clippy::too_many_arguments)]
-struct PostUploadTargetError {
-    message: String,
-    sync_error: Option<sync_client::SyncClientError>,
-}
-
-impl From<FrontendError> for PostUploadTargetError {
-    fn from(err: FrontendError) -> Self {
-        Self {
-            message: err.message,
-            sync_error: None,
-        }
-    }
-}
-
-impl From<String> for PostUploadTargetError {
-    fn from(message: String) -> Self {
-        Self {
-            message,
-            sync_error: None,
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn upload_single_post_target(
-    client: &reqwest::Client,
-    id_ctx: &SyncIdentityContext,
-    sync_desc: &DropDescriptor,
-    local_entries: &[PostBoxEntry],
-    remove_tags: &[[u8; 16]],
-    packed: humoco_market::PackedPostSlot,
-    if_match: Option<&str>,
-    max_slot_bytes: usize,
-    now_secs: u64,
-) -> Result<UploadSlotResult, PostUploadTargetError> {
-    let signer = DropChannelSigner::from_identity(id_ctx, sync_desc);
-    let id = signer.derive_slot_pubkey()?;
-    let nonce = sync_client::generate_sync_nonce();
-    let signed = signer.sign_request("PUT", "post", now_secs, &nonce, &packed.blob)?;
-
-    match sync_client::put_slot(
-        client,
-        &sync_desc.write_url,
-        &signed,
-        "post",
-        &packed.blob,
-        if_match,
-    )
-    .await
-    {
-        Ok(PutSlotOutcome::Saved { .. }) => Ok((
-            Some(sync_client::slot_content_etag(&packed.blob)),
-            packed.included_tags,
-            packed.deferred_tags,
-            packed.oversized_tags,
-        )),
-        Ok(PutSlotOutcome::PreconditionFailed { .. }) => {
-            // Multi-device conflict: fetch remote slot, priority-merge local additions, and retry once.
-            let (remote_bytes, retry_if_match_val) = match sync_client::get_slot(
-                client,
-                &sync_desc.read_url,
-                &id,
-                "post",
-                None,
-            )
-            .await
-            {
-                Ok(sync_client::SlotFetchResult::Modified { bytes, .. }) => {
-                    let content_etag = sync_client::slot_content_etag(&bytes);
-                    (Some(bytes), content_etag)
-                }
-                Ok(sync_client::SlotFetchResult::NotFound) => (None, "none".to_string()),
-                Ok(sync_client::SlotFetchResult::NotModified) => {
-                    return Err(PostUploadTargetError::from(format!(
-                            "Unexpected 304 Not Modified fetching remote post slot for 412 merge from {}",
-                            sync_desc.read_url
-                        )));
-                }
-                Err(e) => {
-                    return Err(PostUploadTargetError {
-                        message: format!(
-                            "Failed to fetch remote slot for 412 merge from {}: {}",
-                            sync_desc.read_url, e
-                        ),
-                        sync_error: Some(e),
-                    });
-                }
-            };
-
-            let merged = merge_and_pack_post_slot(
-                &id_ctx.master_seed,
-                remote_bytes.as_deref(),
-                local_entries,
-                remove_tags,
-                max_slot_bytes,
-            )
-            .map_err(|e| {
-                PostUploadTargetError::from(format!("Failed to merge post slot on 412: {}", e))
-            })?;
-
-            let retry_nonce = sync_client::generate_sync_nonce();
-            let retry_signed =
-                signer.sign_request("PUT", "post", now_secs, &retry_nonce, &merged.blob)?;
-
-            match sync_client::put_slot(
-                client,
-                &sync_desc.write_url,
-                &retry_signed,
-                "post",
-                &merged.blob,
-                Some(retry_if_match_val.as_str()),
-            )
-            .await
-            {
-                Ok(PutSlotOutcome::Saved { .. }) => Ok((
-                    Some(sync_client::slot_content_etag(&merged.blob)),
-                    merged.included_tags,
-                    merged.deferred_tags,
-                    merged.oversized_tags,
-                )),
-                Ok(PutSlotOutcome::PreconditionFailed { .. }) => Err(PostUploadTargetError::from(
-                    "error.sync.conflict".to_string(),
-                )),
-                Err(e) => Err(PostUploadTargetError {
-                    message: sync_error_to_deposit_code(&e).to_string(),
-                    sync_error: Some(e),
-                }),
-            }
-        }
-        Err(e) => Err(PostUploadTargetError {
-            message: sync_error_to_deposit_code(&e).to_string(),
-            sync_error: Some(e),
-        }),
-    }
-}
 
 fn sync_error_to_deposit_code(err: &crate::sync_client::SyncClientError) -> &'static str {
     use crate::sync_client::SyncClientError;
@@ -814,6 +497,7 @@ fn sync_error_to_deposit_code(err: &crate::sync_client::SyncClientError) -> &'st
             409 | 412 => "error.sync.conflict",
             413 => "error.sync.payloadTooLarge",
             429 => "error.sync.rateLimitedDeposit",
+            507 => "error.sync.inboxFull",
             s if s >= 500 => "error.sync.unreachable",
             _ => "error.sync.uploadFailed",
         },
@@ -825,9 +509,8 @@ fn sync_error_to_deposit_code(err: &crate::sync_client::SyncClientError) -> &'st
     }
 }
 
-/// Encodes local outbox entries using priority-windowed packing up to `DROP_POST_MAX_BYTES`
-/// and uploads them across own and recipient Post slots, performing an automatic 412 read-merge-retry
-/// on multi-device ETag conflicts.
+/// Deposits queued un-deposited outbox entries into their respective recipient sync inboxes
+/// via `GET ?post_salt` + DH ticket (or `open_token`) + `POST ?post_deposit&slot=<slot_hex64>`.
 pub(crate) async fn flush_post_slots_impl(
     state: &AppState,
     session: &SessionToken,
@@ -835,27 +518,6 @@ pub(crate) async fn flush_post_slots_impl(
     extra_recipient_did: Option<&str>,
     extra_recipient_syncs: &[FrontendSyncDescriptor],
     password: Option<&str>,
-) -> FlushPostSlotsOutcome {
-    flush_post_slots_with_scope(
-        state,
-        session,
-        post_state,
-        extra_recipient_did,
-        extra_recipient_syncs,
-        password,
-        FlushTargetScope::All,
-    )
-    .await
-}
-
-async fn flush_post_slots_with_scope(
-    state: &AppState,
-    session: &SessionToken,
-    post_state: &mut StoredPostState,
-    extra_recipient_did: Option<&str>,
-    extra_recipient_syncs: &[FrontendSyncDescriptor],
-    password: Option<&str>,
-    scope: FlushTargetScope,
 ) -> FlushPostSlotsOutcome {
     let mut flush_ctx = match collect_flush_context(
         state,
@@ -874,324 +536,285 @@ async fn flush_post_slots_with_scope(
         }
     };
 
-    if flush_ctx.upload_targets.is_empty() {
-        return FlushPostSlotsOutcome::default();
-    }
-
-    let own_targets_total = flush_ctx
-        .upload_targets
-        .iter()
-        .filter(|d| {
-            let norm_url = normalize_sync_url(&d.write_url);
-            let is_own = flush_ctx.own_write_urls.contains(&norm_url);
-            let is_rcpt = flush_ctx.recipient_write_urls.contains(&norm_url);
-            let matches_scope = match scope {
-                FlushTargetScope::All => true,
-                FlushTargetScope::RecipientOnly => is_rcpt,
-                FlushTargetScope::OwnExcludingRecipient => is_own && !is_rcpt,
-            };
-            is_own && matches_scope
-        })
-        .count();
-
     let client = sync_client::create_sync_http_client();
-    let mut deposited_to = 0;
-    let mut recipient_deposited_to = 0;
-    let mut own_targets_succeeded = 0usize;
+    let mut deposited_to = 0usize;
+    let mut recipient_deposited_to = 0usize;
     let mut errors = Vec::new();
     let mut max_retry_after_secs: Option<u64> = None;
     let mut health_updates: Vec<(String, bool)> = Vec::new();
     let mut recipient_uploaded_tags = std::collections::HashSet::new();
     let mut uploaded_counts_by_tag = std::collections::HashMap::new();
     let mut recipient_uploaded_counts_by_tag = std::collections::HashMap::new();
-    let mut all_deferred_tags = std::collections::HashSet::new();
-    let mut reported_oversize_tags = std::collections::HashSet::new();
-    let mut updated_slot_etags: Vec<(String, String, String)> = Vec::new();
-    let baseline_channel_max_bytes = flush_ctx.sync_state.channel_max_bytes_by_write_url.clone();
+    let mut direct_contact_tags = std::collections::HashSet::new();
+    let mut deferred_tags = std::collections::HashSet::new();
+    let mut salt_cache_dirty = false;
 
-    let tag_to_recipient: std::collections::HashMap<[u8; 16], &str> = post_state
-        .outbox_entries
-        .iter()
-        .map(|e| (e.entry.tag16, e.recipient_did.trim()))
-        .collect();
-
-    for sync_desc in &flush_ctx.upload_targets {
+    for entry in &mut post_state.outbox_entries {
         if !state.is_generation_current(session.generation) {
             break;
         }
-        let norm_url = normalize_sync_url(&sync_desc.write_url);
-        let is_own_target = flush_ctx.own_write_urls.contains(&norm_url);
-        let is_recipient_target = flush_ctx.recipient_write_urls.contains(&norm_url);
-        match scope {
-            FlushTargetScope::All => {}
-            FlushTargetScope::RecipientOnly if !is_recipient_target => continue,
-            FlushTargetScope::OwnExcludingRecipient if !is_own_target || is_recipient_target => {
-                continue
-            }
-            _ => {}
+        let can_rcpt = crate::state::canonicalize_did(&entry.recipient_did)
+            .unwrap_or_else(|_| entry.recipient_did.trim().to_string());
+        if flush_ctx.direct_contact_dids.contains(&can_rcpt) {
+            direct_contact_tags.insert(entry.entry.tag16);
         }
-        if post_state
-            .outbox_entries
-            .iter()
-            .any(|e| e.message_class.requires_outflow_guard())
+        if entry.deposited_server_count > 0 {
+            continue;
+        }
+        if entry.message_class.requires_outflow_guard()
+            && (flush_ctx.value_outflow_blocked
+                || flush_ctx
+                    .blocked_offender_dids
+                    .contains(entry.recipient_did.trim()))
         {
-            match refresh_outbox_security_guards(state, session, post_state, password) {
-                Ok((blocked, offenders)) => {
-                    flush_ctx.value_outflow_blocked = blocked;
-                    flush_ctx.blocked_offender_dids = offenders;
-                }
-                Err(err) => {
-                    errors.push(err);
-                    break;
-                }
+            deferred_tags.insert(entry.entry.tag16);
+            errors.push("error.security.outflowBlocked".to_string());
+            continue;
+        }
+
+        let validated_rcpt = match ValidatedUserId::parse(&entry.recipient_did) {
+            Ok(v) => v,
+            Err(e) => {
+                errors.push(format!("Invalid recipient DID {}: {}", entry.recipient_did, e));
+                continue;
             }
-        }
-        let if_match = flush_ctx
-            .slot_etags_by_write_url
-            .get(&norm_url)
-            .or_else(|| flush_ctx.slot_etags_by_write_url.get(&sync_desc.write_url))
-            .cloned();
-        let remove_tags = collect_remove_tags_for_flush(post_state, &flush_ctx);
-        let target_entries = select_prioritized_entries_for_target(
-            post_state,
-            &flush_ctx,
-            is_own_target,
-            flush_ctx.recipient_dids_by_write_url.get(&norm_url),
-            &recipient_uploaded_counts_by_tag,
-        );
-        if target_entries.is_empty()
-            && (!is_own_target || (is_recipient_target && remove_tags.is_empty()))
-        {
+        };
+        let recipient_pk = validated_rcpt.public_key();
+        let raw_entry = match encode_post_box_entry(&entry.entry) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                errors.push(format!("Failed to encode PostBoxEntry: {}", e));
+                continue;
+            }
+        };
+
+        let explicit_open_token = entry
+            .target_open_token_b64
+            .as_deref()
+            .and_then(|s| decode_open_token_b64(s).ok());
+        let card_open_token = flush_ctx.open_tokens_by_recipient.get(&can_rcpt).copied();
+
+        let candidate_targets = flush_ctx
+            .targets_by_recipient
+            .get(&can_rcpt)
+            .cloned()
+            .unwrap_or_default();
+        if candidate_targets.is_empty() {
+            deferred_tags.insert(entry.entry.tag16);
+            if !errors.iter().any(|e| e == "error.sync.noRecipientAddress") {
+                errors.push("error.sync.noRecipientAddress".to_string());
+            }
             continue;
         }
 
-        if state.is_origin_cooling_down(&sync_desc.write_url, std::time::Instant::now()) {
-            errors.push("error.sync.rateLimitedDeposit".to_string());
-            continue;
-        }
-        if state.is_origin_channel_write_unauthorized(
-            &sync_desc.write_url,
-            "post",
-            std::time::Instant::now(),
-        ) {
-            log::debug!(
-                "PoST deposit upload to {} skipped: post channel recently returned HTTP 403",
-                sync_desc.write_url
-            );
-            errors.push("error.sync.unauthorized".to_string());
-            continue;
-        }
-
-        let mut effective_post_max_bytes =
-            crate::services::sync_engine::channel_reader::ensure_cached_channel_max_bytes(
-                &client,
-                &mut flush_ctx.sync_state,
-                &flush_ctx.id_ctx,
-                sync_desc,
-                "post",
-                DROP_POST_MAX_BYTES,
-            )
-            .await;
-
-        for attempt in 0..=1 {
-            let packed = match pack_post_slot(
-                &flush_ctx.id_ctx.master_seed,
-                &target_entries,
-                effective_post_max_bytes,
-            ) {
-                Ok(p) => p,
-                Err(e) => {
-                    errors.push(format!("Failed to encode post slot: {}", e));
-                    break;
-                }
-            };
-
-            if packed.included_tags.is_empty()
-                && !packed.oversized_tags.is_empty()
-                && remove_tags.is_empty()
-            {
-                for t in &packed.oversized_tags {
-                    if reported_oversize_tags.insert(*t) {
-                        warn!(
-                            "Post outbox entry {} exceeds {} byte slot limit at {} and cannot be deposited",
-                            hex::encode(t),
-                            effective_post_max_bytes,
-                            sync_desc.write_url
-                        );
-                    }
-                }
+        let mut deposited_for_entry = 0usize;
+        for target in candidate_targets {
+            if deposited_for_entry >= 2 || !state.is_generation_current(session.generation) {
                 break;
             }
-
-            if !packed.deferred_tags.is_empty() {
-                warn!(
-                    "Post slot headroom reached for {}: packed={}, deferred={}, max_bytes={}",
-                    sync_desc.write_url,
-                    packed.included_tags.len(),
-                    packed.deferred_tags.len(),
-                    effective_post_max_bytes
-                );
+            let Some(slot_hex64) = target.slot_id.as_deref().map(str::trim) else {
+                continue;
+            };
+            if !is_valid_slot_hex64(slot_hex64) {
+                continue;
+            }
+            let slot_lower = slot_hex64.to_ascii_lowercase();
+            if state.is_origin_cooling_down(&target.write_url, std::time::Instant::now()) {
+                errors.push("error.sync.rateLimitedDeposit".to_string());
+                continue;
             }
 
-            let pack_oversized = packed.oversized_tags.clone();
-            let attempted_tags = packed.included_tags.clone();
-            match upload_single_post_target(
-                &client,
-                &flush_ctx.id_ctx,
-                sync_desc,
-                &target_entries,
-                &remove_tags,
-                packed,
-                if_match.as_deref(),
-                effective_post_max_bytes,
-                flush_ctx.now_secs,
-            )
-            .await
-            {
-                Ok((etag, included_tags, deferred_tags, merge_oversized)) => {
-                    for t in pack_oversized.iter().chain(merge_oversized.iter()) {
-                        if reported_oversize_tags.insert(*t) {
-                            warn!(
-                                "Post outbox entry {} exceeds {} byte slot limit at {}",
-                                hex::encode(t),
-                                effective_post_max_bytes,
-                                sync_desc.write_url
+            let mut deposit_res: Option<
+                Result<sync_client::PostDepositResponse, sync_client::SyncClientError>,
+            > = None;
+            if let Some(tok) = explicit_open_token {
+                let res = sync_client::post_deposit(
+                    &client,
+                    &target.write_url,
+                    &slot_lower,
+                    &tok,
+                    &raw_entry,
+                )
+                .await;
+                if res.as_ref().err().and_then(|e| e.http_status()) != Some(403) {
+                    deposit_res = Some(res);
+                }
+            }
+
+            if deposit_res.is_none() {
+                let c_key = salt_cache_key(&target.write_url, &slot_lower);
+                let cached_salt = flush_ctx
+                    .poll_cache
+                    .peer_post_salt_cache
+                    .get(&c_key)
+                    .filter(|s| {
+                        flush_ctx.now_secs.saturating_sub(s.fetched_at) <= PEER_SALT_CACHE_TTL_SECS
+                    })
+                    .map(|s| s.salt);
+
+                let (salt_opt, used_cached) = if let Some(s) = cached_salt {
+                    (Some(s), true)
+                } else {
+                    match sync_client::get_post_salt(
+                        &client,
+                        &target.write_url,
+                        &slot_lower,
+                    )
+                    .await
+                    {
+                        Ok(Some(resp)) => {
+                            flush_ctx.poll_cache.peer_post_salt_cache.insert(
+                                c_key.clone(),
+                                crate::state::CachedPeerPostSalt {
+                                    salt: resp.salt,
+                                    fetched_at: flush_ctx.now_secs,
+                                },
                             );
+                            salt_cache_dirty = true;
+                            (Some(resp.salt), false)
+                        }
+                        Ok(None) => (None, false),
+                        Err(e) => {
+                            deposit_res = Some(Err(e));
+                            (None, false)
                         }
                     }
-                    deposited_to += 1;
-                    if is_own_target {
-                        own_targets_succeeded += 1;
-                    }
-                    if is_recipient_target {
-                        recipient_deposited_to += 1;
-                    }
-                    for t in &included_tags {
-                        *uploaded_counts_by_tag.entry(*t).or_insert(0) += 1;
-                        if is_recipient_target {
-                            let target_dids = flush_ctx.recipient_dids_by_write_url.get(&norm_url);
-                            let matches_recipient = target_dids.is_none_or(|dids| {
-                                tag_to_recipient
-                                    .get(t)
-                                    .is_some_and(|rcpt| dids.contains(*rcpt))
-                            });
-                            if matches_recipient {
-                                recipient_uploaded_tags.insert(*t);
-                                *recipient_uploaded_counts_by_tag.entry(*t).or_insert(0) += 1;
+                };
+
+                if deposit_res.is_none() {
+                    if let Some(salt) = salt_opt {
+                        match derive_personal_post_ticket(
+                            &flush_ctx.id_ctx.my_ed_sk,
+                            recipient_pk,
+                            &salt,
+                        ) {
+                            Ok(raw_ticket) => {
+                                let res = sync_client::post_deposit(
+                                    &client,
+                                    &target.write_url,
+                                    &slot_lower,
+                                    &raw_ticket,
+                                    &raw_entry,
+                                )
+                                .await;
+                                if used_cached
+                                    && res.as_ref().err().and_then(|e| e.http_status()) == Some(403)
+                                {
+                                    flush_ctx.poll_cache.peer_post_salt_cache.remove(&c_key);
+                                    salt_cache_dirty = true;
+                                    match sync_client::get_post_salt(
+                                        &client,
+                                        &target.write_url,
+                                        &slot_lower,
+                                    )
+                                    .await
+                                    {
+                                        Ok(Some(fresh)) => {
+                                            flush_ctx.poll_cache.peer_post_salt_cache.insert(
+                                                c_key.clone(),
+                                                crate::state::CachedPeerPostSalt {
+                                                    salt: fresh.salt,
+                                                    fetched_at: flush_ctx.now_secs,
+                                                },
+                                            );
+                                            if let Ok(fresh_ticket) = derive_personal_post_ticket(
+                                                &flush_ctx.id_ctx.my_ed_sk,
+                                                recipient_pk,
+                                                &fresh.salt,
+                                            ) {
+                                                deposit_res = Some(
+                                                    sync_client::post_deposit(
+                                                        &client,
+                                                        &target.write_url,
+                                                        &slot_lower,
+                                                        &fresh_ticket,
+                                                        &raw_entry,
+                                                    )
+                                                    .await,
+                                                );
+                                            }
+                                        }
+                                        Ok(None) => {}
+                                        Err(e) => {
+                                            deposit_res = Some(Err(e));
+                                        }
+                                    }
+                                } else {
+                                    deposit_res = Some(res);
+                                }
+                            }
+                            Err(e) => {
+                                errors.push(format!("DH ticket derivation failed: {}", e));
                             }
                         }
                     }
-                    for t in deferred_tags {
-                        all_deferred_tags.insert(t);
-                    }
-                    health_updates.push((sync_desc.write_url.clone(), true));
-                    state.clear_write_unauthorized_channel(&sync_desc.write_url, "post");
-                    state.update_sync_quota_exceeded(&sync_desc.write_url, "post", false);
-                    if let Some(et) = etag {
-                        flush_ctx
-                            .slot_etags_by_write_url
-                            .remove(&sync_desc.write_url);
-                        flush_ctx
-                            .slot_etags_by_write_url
-                            .insert(norm_url.clone(), et.clone());
-                        updated_slot_etags.push((
-                            sync_desc.write_url.clone(),
-                            norm_url.clone(),
-                            et,
-                        ));
-                    }
-                    break;
-                }
-                Err(err) => {
-                    let is_413 = err
-                        .sync_error
-                        .as_ref()
-                        .and_then(|sync_err| sync_err.http_status())
-                        == Some(413);
-                    if let Some(ref sync_err) = err.sync_error {
-                        state.record_origin_cooldown_for_channel_error(
-                            &sync_desc.write_url,
-                            "post",
-                            sync_err,
-                        );
-                        if let Some(secs) = sync_err.retry_after_secs() {
-                            max_retry_after_secs =
-                                Some(max_retry_after_secs.map_or(secs, |prev| prev.max(secs)));
-                        }
-                    }
-                    if is_413 {
-                        let key =
-                            crate::services::sync_engine::channel_reader::channel_max_bytes_key(
-                                &sync_desc.write_url,
-                                "post",
-                            );
-                        flush_ctx
-                            .sync_state
-                            .channel_max_bytes_by_write_url
-                            .remove(&key);
-                        if attempt == 0
-                            && !state.is_origin_cooling_down(
-                                &sync_desc.write_url,
-                                std::time::Instant::now(),
-                            )
-                        {
-                            let prev_effective = effective_post_max_bytes;
-                            let reprobed =
-                                crate::services::sync_engine::channel_reader::ensure_cached_channel_max_bytes(
+
+                    let should_try_card_token = match &deposit_res {
+                        None => true,
+                        Some(Err(e)) if e.http_status() == Some(403) => true,
+                        _ => false,
+                    };
+                    if should_try_card_token {
+                        if let Some(tok) = card_open_token {
+                            deposit_res = Some(
+                                sync_client::post_deposit(
                                     &client,
-                                    &mut flush_ctx.sync_state,
-                                    &flush_ctx.id_ctx,
-                                    sync_desc,
-                                    "post",
-                                    DROP_POST_MAX_BYTES,
+                                    &target.write_url,
+                                    &slot_lower,
+                                    &tok,
+                                    &raw_entry,
                                 )
-                                .await;
-                            effective_post_max_bytes = if reprobed < prev_effective {
-                                reprobed
-                            } else {
-                                (prev_effective / 2).max(1024)
-                            };
-                            continue;
+                                .await,
+                            );
                         }
                     }
-                    let is_local_validation = err
-                        .sync_error
-                        .as_ref()
-                        .is_some_and(|sync_err| sync_err.is_local_validation());
-                    let is_auth_rejection = err
-                        .sync_error
-                        .as_ref()
-                        .and_then(|sync_err| sync_err.http_status())
-                        .is_some_and(|s| s == 401 || s == 403);
-                    if !is_local_validation && !is_auth_rejection {
-                        health_updates.push((sync_desc.write_url.clone(), false));
+                }
+            }
+
+            match deposit_res {
+                Some(Ok(_)) => {
+                    deposited_for_entry += 1;
+                    deposited_to += 1;
+                    recipient_deposited_to += 1;
+                    recipient_uploaded_tags.insert(entry.entry.tag16);
+                    *uploaded_counts_by_tag.entry(entry.entry.tag16).or_insert(0) += 1;
+                    *recipient_uploaded_counts_by_tag
+                        .entry(entry.entry.tag16)
+                        .or_insert(0) += 1;
+                    health_updates.push((target.write_url.clone(), true));
+                }
+                Some(Err(err)) => {
+                    state.record_origin_cooldown_for_sync_error(&target.write_url, &err);
+                    if let Some(secs) = err.retry_after_secs() {
+                        max_retry_after_secs =
+                            Some(max_retry_after_secs.map_or(secs, |prev| prev.max(secs)));
                     }
-                    if is_413 && !attempted_tags.is_empty() {
-                        for t in &attempted_tags {
-                            reported_oversize_tags.insert(*t);
-                        }
-                        warn!(
-                            "PoST deposit upload to {} hit HTTP 413 ({}); deferring error unless all targets reject",
-                            sync_desc.write_url, err.message
-                        );
-                    } else {
-                        warn!(
-                            "PoST deposit upload to {} failed ({}): {:?}",
-                            sync_desc.write_url, err.message, err.sync_error
-                        );
-                        errors.push(err.message);
+                    let status = err.http_status();
+                    if matches!(status, Some(507)) {
+                        health_updates.push((target.write_url.clone(), true));
+                    } else if !err.is_local_validation() && !matches!(status, Some(401 | 403 | 404))
+                    {
+                        health_updates.push((target.write_url.clone(), false));
                     }
-                    break;
+                    let code = sync_error_to_deposit_code(&err);
+                    warn!(
+                        "POST ?post_deposit to {} slot {} failed ({}): {}",
+                        target.write_url, slot_lower, code, err
+                    );
+                    errors.push(code.to_string());
+                }
+                None => {
+                    errors.push("error.sync.unauthorized".to_string());
                 }
             }
         }
-    }
 
-    if scope == FlushTargetScope::All
-        && own_targets_total > 0
-        && own_targets_succeeded == own_targets_total
-    {
-        post_state.pruned_outbox_tag16s.clear();
+        if deposited_for_entry > 0 {
+            entry.deposited_server_count =
+                entry.deposited_server_count.max(deposited_for_entry as u32);
+        } else {
+            deferred_tags.insert(entry.entry.tag16);
+        }
     }
 
     if !health_updates.is_empty() {
@@ -1206,61 +829,37 @@ async fn flush_post_slots_with_scope(
         });
     }
 
-    if !updated_slot_etags.is_empty() {
-        let _ = state.with_session(session, |service| {
-            let mut poll_cache = super::load_post_poll_cache_with_service(service, password)?;
-            for (raw_url, norm_url, et) in &updated_slot_etags {
-                poll_cache.slot_etags_by_write_url.remove(raw_url);
-                poll_cache
-                    .slot_etags_by_write_url
-                    .insert(norm_url.clone(), et.clone());
+    if salt_cache_dirty {
+        while flush_ctx.poll_cache.peer_post_salt_cache.len() > 500 {
+            if let Some(oldest_k) = flush_ctx
+                .poll_cache
+                .peer_post_salt_cache
+                .iter()
+                .min_by_key(|(_, v)| v.fetched_at)
+                .map(|(k, _)| k.clone())
+            {
+                flush_ctx.poll_cache.peer_post_salt_cache.remove(&oldest_k);
+            } else {
+                break;
             }
-            super::save_post_poll_cache_with_service(state, service, &poll_cache, password)?;
-            Ok(())
-        });
-    }
-
-    crate::services::sync_engine::channel_reader::persist_channel_max_bytes_diff(
-        state,
-        session,
-        password,
-        &baseline_channel_max_bytes,
-        &flush_ctx.sync_state.channel_max_bytes_by_write_url,
-    );
-
-    for tag in &reported_oversize_tags {
-        let count = uploaded_counts_by_tag.get(tag).copied().unwrap_or(0);
-        if count == 0 {
-            errors.push("error.sync.payloadTooLarge".to_string());
-        } else {
-            info!(
-                "Outbox entry {} exceeded one sync service's slot limit but was deposited to {} sync service(s); suppressing degraded warning",
-                hex::encode(tag),
-                count
-            );
         }
+        let _ = merge_and_save_post_poll_cache(
+            state,
+            session,
+            &flush_ctx.baseline_poll_cache,
+            &mut flush_ctx.poll_cache,
+            password,
+        );
     }
 
-    let deferred_tags: std::collections::HashSet<[u8; 16]> = all_deferred_tags
-        .into_iter()
-        .filter(|t| !uploaded_counts_by_tag.contains_key(t))
-        .collect();
-    for entry in &mut post_state.outbox_entries {
-        if let Some(&cnt) = uploaded_counts_by_tag.get(&entry.entry.tag16) {
-            entry.deposited_server_count = entry.deposited_server_count.max(cnt as u32);
-        }
-    }
     let deferred_count = deferred_tags.len();
-    if deferred_count > 0 {
-        post_state.outbox_rotation_tick = post_state.outbox_rotation_tick.wrapping_add(1);
-    }
-
     FlushPostSlotsOutcome {
         deposited_to,
         recipient_deposited_to,
         recipient_uploaded_tags,
         uploaded_counts_by_tag,
         recipient_uploaded_counts_by_tag,
+        direct_contact_tags,
         deferred_tags,
         deferred_count,
         errors,
@@ -1320,21 +919,27 @@ async fn persist_and_flush_post_box(
             (target_deposited_to, target_recipient_deposited_to)
         };
 
+    let is_direct_contact = target_tag16.is_some_and(|t| outcome.direct_contact_tags.contains(&t));
+    let delivery_status = resolve_delivery_status(is_direct_contact, recipient_deposited_to);
+
     Ok(FrontendPostDepositResult {
         deposited_to,
         recipient_deposited_to,
         msg_id,
         deferred_count: outcome.deferred_count,
         queued_for_next_flush,
+        delivery_status,
         errors,
     })
 }
 
-/// Deposits a previously created outgoing transfer bundle (verbatim bytes) into Post slots
-/// using an already-authorized session without re-consuming a one-shot PIN grant.
-pub(crate) async fn deposit_transfer_to_post_with_session(
+/// Deposits a previously created outgoing transfer bundle (verbatim bytes) into the recipient's
+/// sync inbox using an already-authorized session without re-consuming a one-shot PIN grant.
+pub(crate) async fn deposit_transfer_to_post_with_hints_session(
     session: &SessionToken,
     bundle_id: String,
+    recipient_open_token_b64: Option<String>,
+    recipient_syncs: Vec<FrontendSyncDescriptor>,
     password: Option<&str>,
     state: &AppState,
 ) -> Result<FrontendPostDepositResult, FrontendError> {
@@ -1377,14 +982,25 @@ pub(crate) async fn deposit_transfer_to_post_with_session(
         },
     )?;
 
+    let clean_syncs = sanitize_untrusted_frontend_sync_descriptors(
+        &recipient_syncs,
+        humoco_market::MAX_CARD_DROPS,
+    );
+
     let _post_guard = state.post_op_lock.lock().await;
     let mut post_state = load_post_state_for_session(state, session, password)?;
     let baseline = post_state.clone();
 
-    let msg_id = if let Some(existing) = post_state.outbox_entries.iter().find(|e| {
+    let msg_id = if let Some(existing) = post_state.outbox_entries.iter_mut().find(|e| {
         e.bundle_id.as_deref() == Some(&bundle_id)
             || e.bundle_id.as_deref() == Some(&record.bundle_id)
     }) {
+        if existing.target_open_token_b64.is_none() && recipient_open_token_b64.is_some() {
+            existing.target_open_token_b64 = recipient_open_token_b64;
+        }
+        if existing.target_syncs.is_empty() && !clean_syncs.is_empty() {
+            existing.target_syncs = clean_syncs.clone().into_iter().map(Into::into).collect();
+        }
         existing.msg_id.clone()
     } else {
         let validated_recipient =
@@ -1394,7 +1010,7 @@ pub(crate) async fn deposit_transfer_to_post_with_session(
         let now_secs = sync_client::current_unix_timestamp();
         let fresh_msg_id = uuid::Uuid::new_v4().to_string();
 
-        enqueue_post_envelope(
+        super::enqueue_post_envelope_with_target(
             &mut post_state,
             &signing_ctx.identity.user_id,
             &signing_ctx.sync_ctx.my_ed_sk,
@@ -1406,11 +1022,55 @@ pub(crate) async fn deposit_transfer_to_post_with_session(
             &signing_ctx.own_reply_syncs,
             bundle_bytes, // EXACT bytes! Never call create_transfer_bundle!
             now_secs,
+            recipient_open_token_b64,
+            clean_syncs,
         )?;
         fresh_msg_id
     };
 
     persist_and_flush_post_box(state, session, &baseline, &mut post_state, msg_id, password).await
+}
+
+/// Deposits a previously created outgoing transfer bundle (verbatim bytes) into Post slots
+/// using an already-authorized session without re-consuming a one-shot PIN grant.
+pub(crate) async fn deposit_transfer_to_post_with_session(
+    session: &SessionToken,
+    bundle_id: String,
+    password: Option<&str>,
+    state: &AppState,
+) -> Result<FrontendPostDepositResult, FrontendError> {
+    deposit_transfer_to_post_with_hints_session(
+        session,
+        bundle_id,
+        None,
+        Vec::new(),
+        password,
+        state,
+    )
+    .await
+}
+
+pub async fn deposit_transfer_to_post_with_hints_impl(
+    bundle_id: String,
+    recipient_open_token_b64: Option<String>,
+    recipient_syncs: Vec<FrontendSyncDescriptor>,
+    password: Option<String>,
+    state: &AppState,
+) -> Result<FrontendPostDepositResult, FrontendError> {
+    let (session, resolved_pw) = state.authorize_and_begin_session_secret(
+        crate::state::RequiredAccess::DailyPay,
+        password.as_deref(),
+    )?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    deposit_transfer_to_post_with_hints_session(
+        &session,
+        bundle_id,
+        recipient_open_token_b64,
+        recipient_syncs,
+        pw,
+        state,
+    )
+    .await
 }
 
 /// Deposits a previously created outgoing transfer bundle (verbatim bytes) into Post slots.
@@ -1646,12 +1306,16 @@ pub async fn reply_detached_signature_via_post_impl(
         Ok(())
     });
 
+    let is_direct_contact = target_tag16.is_some_and(|t| outcome.direct_contact_tags.contains(&t));
+    let delivery_status = resolve_delivery_status(is_direct_contact, target_recipient_deposited_to);
+
     Ok(FrontendPostDepositResult {
         deposited_to: target_deposited_to,
         recipient_deposited_to: target_recipient_deposited_to,
         msg_id,
         deferred_count: outcome.deferred_count,
         queued_for_next_flush,
+        delivery_status,
         errors,
     })
 }
@@ -1941,6 +1605,7 @@ pub async fn accept_wot_handshake_impl(
             msg_id,
             deferred_count: 0,
             queued_for_next_flush: false,
+            delivery_status: resolve_delivery_status(false, 0),
             errors: Vec::new(),
         })
     }
@@ -2027,7 +1692,7 @@ pub async fn start_message_thread_via_post_impl(
         "message thread start",
     )?;
 
-    enqueue_post_envelope(
+    super::enqueue_post_envelope_with_target(
         &mut post_state,
         &signing_ctx.identity.user_id,
         &signing_ctx.sync_ctx.my_ed_sk,
@@ -2039,6 +1704,8 @@ pub async fn start_message_thread_via_post_impl(
         &signing_ctx.own_reply_syncs,
         container_bytes,
         now_secs,
+        None,
+        recipient_syncs.clone(),
     )?;
     let target_tag16 = post_state
         .outbox_entries
@@ -2046,14 +1713,13 @@ pub async fn start_message_thread_via_post_impl(
         .find(|e| e.msg_id == msg_id)
         .map(|e| e.entry.tag16);
 
-    let flush_outcome = flush_post_slots_with_scope(
+    let flush_outcome = flush_post_slots_impl(
         state,
         &session,
         &mut post_state,
         Some(&recipient_did),
         &recipient_syncs,
         pw,
-        FlushTargetScope::RecipientOnly,
     )
     .await;
     if !target_tag16.is_some_and(|t| flush_outcome.recipient_uploaded_tags.contains(&t)) {
@@ -2111,21 +1777,6 @@ pub async fn start_message_thread_via_post_impl(
     };
     post_state.message_threads.push(thread.clone());
     merge_and_save_post_state(state, &session, &baseline, &mut post_state, pw)?;
-
-    let own_baseline = post_state.clone();
-    let _own_outcome = flush_post_slots_with_scope(
-        state,
-        &session,
-        &mut post_state,
-        Some(&recipient_did),
-        &recipient_syncs,
-        pw,
-        FlushTargetScope::OwnExcludingRecipient,
-    )
-    .await;
-    if post_state.outbox_rotation_tick != own_baseline.outbox_rotation_tick {
-        let _ = merge_and_save_post_state(state, &session, &own_baseline, &mut post_state, pw);
-    }
 
     Ok(thread)
 }
@@ -2234,16 +1885,8 @@ async fn send_thread_reply_locked(
         .find(|e| e.msg_id == msg_id)
         .map(|e| e.entry.tag16);
 
-    let flush_outcome = flush_post_slots_with_scope(
-        state,
-        session,
-        &mut post_state,
-        None,
-        &[],
-        pw,
-        FlushTargetScope::RecipientOnly,
-    )
-    .await;
+    let flush_outcome =
+        flush_post_slots_impl(state, session, &mut post_state, None, &[], pw).await;
     if !target_tag16.is_some_and(|t| flush_outcome.recipient_uploaded_tags.contains(&t)) {
         return Err(FrontendError::with_code(
             "error.post.recipientUnreachable",
@@ -2270,21 +1913,6 @@ async fn send_thread_reply_locked(
         let _ = state.reconcile_app_notices_with_post_state(service, &post_state, pw);
         Ok(())
     });
-
-    let own_baseline = post_state.clone();
-    let _own_outcome = flush_post_slots_with_scope(
-        state,
-        session,
-        &mut post_state,
-        None,
-        &[],
-        pw,
-        FlushTargetScope::OwnExcludingRecipient,
-    )
-    .await;
-    if post_state.outbox_rotation_tick != own_baseline.outbox_rotation_tick {
-        let _ = merge_and_save_post_state(state, session, &own_baseline, &mut post_state, pw);
-    }
 
     let (name, pic, is_contact) =
         resolve_counterparty_info_for_session(state, session, &updated_thread.counterparty_did, pw);
@@ -2435,7 +2063,7 @@ pub async fn send_payment_request_via_post_impl(
         "payment request",
     )?;
 
-    enqueue_post_envelope(
+    super::enqueue_post_envelope_with_target(
         &mut post_state,
         &signing_ctx.identity.user_id,
         &signing_ctx.sync_ctx.my_ed_sk,
@@ -2447,6 +2075,8 @@ pub async fn send_payment_request_via_post_impl(
         &signing_ctx.own_reply_syncs,
         container_bytes,
         now_secs,
+        None,
+        clean_syncs.clone(),
     )?;
 
     let target_tag16 = post_state
@@ -2458,14 +2088,13 @@ pub async fn send_payment_request_via_post_impl(
     merge_and_save_post_state(state, &session, &baseline, &mut post_state, pw)?;
 
     let post_flush_baseline = post_state.clone();
-    let flush_outcome = flush_post_slots_with_scope(
+    let flush_outcome = flush_post_slots_impl(
         state,
         &session,
         &mut post_state,
         Some(&recipient_did),
         &clean_syncs,
         pw,
-        FlushTargetScope::All,
     )
     .await;
 
@@ -2477,12 +2106,15 @@ pub async fn send_payment_request_via_post_impl(
     let recipient_deposited = usize::from(
         target_tag16.is_some_and(|t| flush_outcome.recipient_uploaded_tags.contains(&t)),
     );
+    let is_direct_contact =
+        target_tag16.is_some_and(|t| flush_outcome.direct_contact_tags.contains(&t));
     Ok(FrontendPostDepositResult {
         deposited_to: flush_outcome.deposited_to,
         recipient_deposited_to: recipient_deposited,
         msg_id,
         deferred_count: flush_outcome.deferred_count,
         queued_for_next_flush: recipient_deposited == 0,
+        delivery_status: resolve_delivery_status(is_direct_contact, recipient_deposited),
         errors: flush_outcome.errors,
     })
 }

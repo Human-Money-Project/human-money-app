@@ -584,5 +584,39 @@ describe('humocoUri Utilities', () => {
       expect(parseSyncUri('humoco://sync?url=javascript:alert(1)')).toBeNull();
       expect(parseSyncUri('humoco://sync?url=https://user:pass@evil.example/sync.php')).toBeNull();
     });
+
+    it('roundtrips valid 43-char ps (slot_id) and 22-char pt (open_token) on contact and pay URIs while rejecting malformed values', () => {
+      const validPs = 'A'.repeat(43);
+      const validPt = 'B'.repeat(22);
+
+      const contactUri = buildContactUri({
+        did: sampleDid,
+        name: 'Elena',
+        syncUrls: ['https://sync.example.org/sync.php'],
+        postSlotIdB64: validPs,
+        postOpenTokenB64: validPt,
+      });
+      const parsedContact = parseContactCard(contactUri);
+      expect(parsedContact?.postSlotIdB64).toBe(validPs);
+      expect(parsedContact?.postOpenTokenB64).toBe(validPt);
+
+      const payUri = buildPaymentRequestUri({
+        to: sampleDid,
+        amount: '15',
+        unit: 'Taler',
+        postSlotIdB64: validPs,
+        postOpenTokenB64: validPt,
+      });
+      const parsedPay = parsePaymentRequest(payUri);
+      expect(parsedPay?.postSlotIdB64).toBe(validPs);
+      expect(parsedPay?.postOpenTokenB64).toBe(validPt);
+
+      // Invalid ps/pt lengths must be dropped silently instead of corrupting downstream decode
+      const badPay = parsePaymentRequest(
+        `humoco://pay?to=${encodeURIComponent(sampleDid)}&ps=tooShort&pt=not22chars&v=1`,
+      );
+      expect(badPay?.postSlotIdB64).toBeUndefined();
+      expect(badPay?.postOpenTokenB64).toBeUndefined();
+    });
   });
 });

@@ -1302,13 +1302,17 @@ mod tests {
 
         // Pending outgoing PoST outbox entry MUST still trigger periodic retries even when background accept is false
         {
-            let envelope = humoco_market::PostEnvelope::new(
-                "msg-pending-1".to_string(),
+            let envelope = humoco_market::PostEnvelope::new_signed(
+                &bob_sk,
                 &bob_did,
+                &bob_sk.verifying_key(),
+                "msg-pending-1".to_string(),
                 1_700_000_000,
                 Vec::new(),
+                None,
                 vec![1u8; 16],
-            );
+            )
+            .unwrap();
             let box_entry =
                 humoco_market::seal_post_box(&bob_sk, &bob_sk.verifying_key(), &envelope).unwrap();
             let mut service = state.lock_service().unwrap();
@@ -1324,6 +1328,8 @@ mod tests {
                 entry: box_entry,
                 created_at: 1_700_000_000,
                 deposited_server_count: 0,
+                target_open_token_b64: None,
+                target_syncs: Vec::new(),
             });
             crate::services::post_service::save_post_state_with_service(
                 &state,

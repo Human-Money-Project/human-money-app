@@ -80,6 +80,7 @@ pub struct ActiveProfileCaches {
     pub quota_exceeded_sync_urls: std::collections::HashSet<(String, String)>,
     pub post_state: Option<crate::state::StoredPostState>,
     pub post_poll_cache: Option<crate::state::StoredPostPollCache>,
+    pub pending_non_contact_payments: Option<Vec<crate::state::StoredPendingNonContactPayment>>,
     pub card_store: Option<humoco_market::CardStore>,
     pub sync_state: Option<crate::state::StoredSyncState>,
     /// True when the latest backup sync probe checked >= 1 active sync target and all

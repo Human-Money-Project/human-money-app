@@ -272,6 +272,7 @@ pub async fn clear_local_cache_impl(
                 caches.card_store = None;
                 caches.sync_state = None;
                 caches.post_poll_cache = None;
+                caches.pending_non_contact_payments = None;
                 caches.app_notices = None;
                 caches.media_negative_cache.clear();
             });

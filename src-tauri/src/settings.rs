@@ -116,6 +116,8 @@ pub struct UiPreferences {
     pub post_accept_from_contacts: bool,
     #[serde(default = "default_media_auto_load_max_hops")]
     pub media_auto_load_max_hops: u8,
+    #[serde(default = "default_post_payment_intake_policy")]
+    pub post_payment_intake_policy: String,
     #[serde(default)]
     pub muted_market_dids: Vec<String>,
 }
@@ -135,6 +137,7 @@ impl Default for UiPreferences {
             wot_share_via_sync: true,
             post_accept_from_contacts: true,
             media_auto_load_max_hops: default_media_auto_load_max_hops(),
+            post_payment_intake_policy: default_post_payment_intake_policy(),
             muted_market_dids: Vec::new(),
         }
     }
@@ -332,11 +335,18 @@ pub struct UiPreferencesPatch {
     pub wot_share_via_sync: Option<bool>,
     pub post_accept_from_contacts: Option<bool>,
     pub media_auto_load_max_hops: Option<u8>,
+    pub post_payment_intake_policy: Option<String>,
     pub muted_market_dids: Option<Vec<String>>,
 }
 
 impl UiPreferencesPatch {
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(ref v) = self.post_payment_intake_policy {
+            let trimmed = v.trim();
+            if !matches!(trimmed, "standard" | "strict") {
+                return Err(format!("Invalid post_payment_intake_policy value: {}", v));
+            }
+        }
         if let Some(Some(ref dir)) = self.last_used_directory {
             let trimmed = dir.trim();
             if !trimmed.is_empty() && trimmed.chars().any(char::is_control) {
@@ -415,6 +425,13 @@ impl UiPreferencesPatch {
         }
         if let Some(v) = self.media_auto_load_max_hops {
             target.media_auto_load_max_hops = v.min(3);
+        }
+        if let Some(ref v) = self.post_payment_intake_policy {
+            target.post_payment_intake_policy = if v.trim() == "strict" {
+                "strict".to_string()
+            } else {
+                "standard".to_string()
+            };
         }
         if let Some(ref dids) = self.muted_market_dids {
             let mut seen = std::collections::HashSet::new();
@@ -559,6 +576,10 @@ fn default_ui_mode() -> String {
 
 fn default_media_auto_load_max_hops() -> u8 {
     2
+}
+
+fn default_post_payment_intake_policy() -> String {
+    "standard".to_string()
 }
 
 #[cfg(test)]

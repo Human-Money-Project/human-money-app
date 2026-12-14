@@ -5,9 +5,10 @@ use crate::AppState;
 #[tauri::command]
 pub fn get_my_quick_contact(
     app: tauri::AppHandle,
+    include_open_token: Option<bool>,
     state: tauri::State<AppState>,
 ) -> Result<FrontendQuickContact, FrontendError> {
-    get_my_quick_contact_impl(&state, Some(&app))
+    get_my_quick_contact_impl(&state, Some(&app), include_open_token.unwrap_or(false))
 }
 
 fn compact_sync_url_for_contact_uri(raw: &str) -> String {
@@ -48,6 +49,7 @@ fn resolve_profile_name_fallback(
 pub fn get_my_quick_contact_impl(
     state: &AppState,
     app: Option<&tauri::AppHandle>,
+    include_open_token: bool,
 ) -> Result<FrontendQuickContact, FrontendError> {
     let mut service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
     let (raw_did, profile_display_name) = service
@@ -92,22 +94,53 @@ pub fn get_my_quick_contact_impl(
         .map_err(FrontendError::from)?;
     let own_sync_fe =
         crate::services::common::load_active_own_sync_descriptor(state, &mut service, None);
-    let mut sync_urls: Vec<String> =
+    let mut active_syncs =
         crate::services::sync_endpoints::resolve_active_prioritized_sync_descriptors(
             &policy,
             own_sync_fe.as_ref(),
             &[],
             None,
             Some(humoco_market::MAX_CARD_DROPS),
-        )
-        .into_iter()
+        );
+    let mut sync_urls: Vec<String> = active_syncs
+        .iter()
         .map(|d| compact_sync_url_for_contact_uri(d.write_url.trim()))
         .filter(|u| !u.is_empty())
         .collect();
 
+    let mut post_slot_b64: Option<String> = None;
+    let mut post_token_b64: Option<String> = None;
+    if include_open_token {
+        if let Ok(sync_ctx) = crate::services::common::SyncIdentityContext::from_service(&service, None) {
+            crate::services::post_service::attach_own_slot_ids_fe(&sync_ctx, &mut active_syncs);
+        }
+        if let Some(slot_hex64) = active_syncs
+            .first()
+            .and_then(|d| d.slot_id.as_deref())
+            .filter(|s| s.len() == 64)
+        {
+            if let Ok(encoded) = humoco_market::encode_slot_id_b64(slot_hex64) {
+                post_slot_b64 = Some(encoded);
+            }
+        }
+        if let Ok(mut ps) =
+            crate::services::post_service::load_post_state_with_service(&mut service, None)
+        {
+            if crate::services::post_service::ensure_post_inbox_keys(&mut ps) {
+                let _ = crate::services::post_service::save_post_state_with_service(
+                    state,
+                    &mut service,
+                    &ps,
+                    None,
+                );
+            }
+            post_token_b64 = crate::services::post_service::current_post_open_token_b64(&ps);
+        }
+    }
+
     const MAX_CONTACT_QR_URI_BYTES: usize = humoco_market::MAX_SCREEN_QR_BYTES;
     let mut qr_name: String = full_name.trim().chars().take(40).collect();
-    let build_uri = |urls: &[String], name_val: &str| -> String {
+    let build_uri = |urls: &[String], name_val: &str, ps_val: Option<&str>, pt_val: Option<&str>| -> String {
         let mut serializer = url::form_urlencoded::Serializer::new(String::new());
         serializer.append_pair("did", &own_did);
         if !name_val.is_empty() {
@@ -116,17 +149,38 @@ pub fn get_my_quick_contact_impl(
         for u in urls {
             serializer.append_pair("sync", u);
         }
+        if let Some(ps) = ps_val {
+            serializer.append_pair("ps", ps);
+        }
+        if let Some(pt) = pt_val {
+            serializer.append_pair("pt", pt);
+        }
         format!("humoco://contact?{}", serializer.finish())
     };
 
-    let mut uri = build_uri(&sync_urls, &qr_name);
+    let mut uri = build_uri(
+        &sync_urls,
+        &qr_name,
+        post_slot_b64.as_deref(),
+        post_token_b64.as_deref(),
+    );
     while sync_urls.len() > 1 && uri.len() > MAX_CONTACT_QR_URI_BYTES {
         sync_urls.pop();
-        uri = build_uri(&sync_urls, &qr_name);
+        uri = build_uri(
+            &sync_urls,
+            &qr_name,
+            post_slot_b64.as_deref(),
+            post_token_b64.as_deref(),
+        );
     }
     if uri.len() > MAX_CONTACT_QR_URI_BYTES && !qr_name.is_empty() {
         qr_name.clear();
-        uri = build_uri(&sync_urls, &qr_name);
+        uri = build_uri(
+            &sync_urls,
+            &qr_name,
+            post_slot_b64.as_deref(),
+            post_token_b64.as_deref(),
+        );
     }
 
     let qr_svg = humoco_market::encode_qr_svg(uri.as_bytes()).ok();
@@ -220,7 +274,7 @@ mod tests {
         }));
 
         let quick =
-            get_my_quick_contact_impl(&state, None).expect("get_my_quick_contact should succeed");
+            get_my_quick_contact_impl(&state, None, false).expect("get_my_quick_contact should succeed");
 
         assert!(
             quick.did.starts_with("did:key:"),
@@ -286,7 +340,7 @@ mod tests {
             .unwrap();
         root_service.unlock_session(password, 3600).unwrap();
         let root_state = crate::test_support::create_test_state(root_service);
-        let root_quick = get_my_quick_contact_impl(&root_state, None)
+        let root_quick = get_my_quick_contact_impl(&root_state, None, false)
             .expect("root quick contact should succeed");
         assert!(
             root_quick.did.starts_with("did:key:"),
@@ -360,7 +414,7 @@ mod tests {
             state.save_security_policy(&mut svc, pol, Some(pw)).unwrap();
         }
 
-        let quick = get_my_quick_contact_impl(&state, None).unwrap();
+        let quick = get_my_quick_contact_impl(&state, None, false).unwrap();
         assert_eq!(
             quick.sync_urls,
             vec![
@@ -455,7 +509,7 @@ mod tests {
             ..Default::default()
         }));
 
-        let quick = get_my_quick_contact_impl(&state, None).unwrap();
+        let quick = get_my_quick_contact_impl(&state, None, false).unwrap();
         assert_eq!(quick.name, "Bakery Co");
         assert_eq!(
             quick.sync_urls,
@@ -497,7 +551,7 @@ mod tests {
             ],
             ..Default::default()
         }));
-        let trimmed = get_my_quick_contact_impl(&state, None).unwrap();
+        let trimmed = get_my_quick_contact_impl(&state, None, false).unwrap();
         assert!(!trimmed.sync_urls.is_empty());
         assert!(trimmed.sync_urls.len() < 3);
         assert!(trimmed.uri.len() <= 600);
@@ -526,7 +580,7 @@ mod tests {
         root_service.unlock_session(password, 3600).unwrap();
 
         let state = crate::test_support::create_test_state(root_service);
-        let quick = get_my_quick_contact_impl(&state, None).unwrap();
+        let quick = get_my_quick_contact_impl(&state, None, false).unwrap();
         assert_eq!(quick.name, "Alice Fallback");
         assert!(
             quick.uri.contains("name=Alice+Fallback"),

@@ -162,7 +162,12 @@ export const COMMAND_ACCESS_POLICY = {
     mark_message_thread_read: "dailyPay",
     dismiss_message_thread: "dailyPay",
     dismiss_pending_post_item: "dailyPay",
+    dismiss_pending_non_contact_payment: "dailyPay",
+    unmute_post_sender: "dailyPay",
+    rotate_post_inbox_keys: "dailyPay",
     confirm_pending_post_payment: "full",
+    accept_pending_non_contact_payment: "full",
+    return_pending_non_contact_payment: "full",
     verify_recovery_rehearsal: "dailyPay",
     snooze_recovery_rehearsal: "dailyPay",
 

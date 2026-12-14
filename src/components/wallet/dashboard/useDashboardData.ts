@@ -32,6 +32,7 @@ import type {
     VoucherSummary,
     WalletEvent,
     FrontendPendingSignRequest,
+    FrontendPendingNonContactPayment,
     FrontendPendingTolerancePayment,
     FrontendPendingWotHandshake,
     FrontendUnsupportedPostItem,
@@ -65,6 +66,7 @@ export function useDashboardData() {
     const [pendingSignRequests, setPendingSignRequests] = useState<FrontendPendingSignRequest[]>([]);
     const [pendingWotHandshakes, setPendingWotHandshakes] = useState<FrontendPendingWotHandshake[]>([]);
     const [pendingTolerancePayments, setPendingTolerancePayments] = useState<FrontendPendingTolerancePayment[]>([]);
+    const [pendingNonContactPayments, setPendingNonContactPayments] = useState<FrontendPendingNonContactPayment[]>([]);
     const [unsupportedMessages, setUnsupportedMessages] = useState<FrontendUnsupportedPostItem[]>([]);
     const [isOpeningSignRequest, setIsOpeningSignRequest] = useState<string | null>(null);
     const [expiringSoonCount, setExpiringSoonCount] = useState(0);
@@ -243,6 +245,7 @@ export function useDashboardData() {
                     setPendingSignRequests(summary.pendingSignRequests || []);
                     setPendingWotHandshakes(summary.pendingWotHandshakes || []);
                     setPendingTolerancePayments(summary.pendingTolerancePayments || []);
+                    setPendingNonContactPayments(summary.pendingNonContactPayments || []);
                     setUnsupportedMessages(summary.unsupportedMessages || []);
                 })
                 .catch(() => {});
@@ -381,6 +384,83 @@ export function useDashboardData() {
         [protectAction, t],
     );
 
+    const handleAcceptNonContactPayment = useCallback(
+        async (msgId: string, saveAsContact: boolean): Promise<boolean> => {
+            try {
+                const payload = await protectAction(async (pwd) => {
+                    return await postService.acceptPendingNonContactPayment(
+                        msgId,
+                        saveAsContact,
+                        pwd || undefined,
+                    );
+                }, protectCommandOptions('accept_pending_non_contact_payment'));
+                if (!payload || !mountedRef.current) return false;
+                setPendingNonContactPayments((prev) => prev.filter((p) => p.msgId !== msgId));
+                await fetchData();
+                return true;
+            } catch (e) {
+                if (!mountedRef.current) return false;
+                if (
+                    isBackendError(e) &&
+                    (e.code === 'error.transfer.bundleAlreadySpentOnL2' ||
+                        e.code === 'error.transfer.bundleTooOld' ||
+                        e.code === 'error.transfer.bundleAlreadyProcessed')
+                ) {
+                    setPendingNonContactPayments((prev) => prev.filter((p) => p.msgId !== msgId));
+                    void fetchData();
+                }
+                logger.error(`Failed to accept non-contact payment: ${stringifyError(e)}`);
+                setFeedbackMsg(translateError(e, t));
+                return false;
+            }
+        },
+        [fetchData, protectAction, t],
+    );
+
+    const handleDismissNonContactPayment = useCallback(
+        async (msgId: string, muteSender: boolean): Promise<boolean> => {
+            try {
+                await protectAction(async (pwd) => {
+                    await postService.dismissPendingNonContactPayment(
+                        msgId,
+                        muteSender,
+                        pwd || undefined,
+                    );
+                }, protectCommandOptions('dismiss_pending_non_contact_payment'));
+                if (!mountedRef.current) return false;
+                setPendingNonContactPayments((prev) => prev.filter((p) => p.msgId !== msgId));
+                return true;
+            } catch (e) {
+                if (!mountedRef.current) return false;
+                logger.error(`Failed to dismiss non-contact payment: ${stringifyError(e)}`);
+                setFeedbackMsg(translateError(e, t));
+                return false;
+            }
+        },
+        [protectAction, t],
+    );
+
+    const handleReturnNonContactPayment = useCallback(
+        async (msgId: string): Promise<boolean> => {
+            try {
+                const res = await protectAction(async (pwd) => {
+                    return await postService.returnPendingNonContactPayment(msgId, pwd || undefined);
+                }, protectCommandOptions('return_pending_non_contact_payment'));
+                if (!res || !mountedRef.current) return false;
+                setPendingNonContactPayments((prev) => prev.filter((p) => p.msgId !== msgId));
+                setFeedbackMsg(formatDelayedRejectFeedback(res, t));
+                await fetchData();
+                return true;
+            } catch (e) {
+                if (!mountedRef.current) return false;
+                logger.error(`Failed to return non-contact payment: ${stringifyError(e)}`);
+                setFeedbackMsg(translateError(e, t));
+                return false;
+            }
+        },
+        [fetchData, protectAction, t],
+    );
+
     const handleRejectDelayedTolerancePayment = useCallback(
         async (msgId: string): Promise<boolean> => {
             try {
@@ -509,6 +589,7 @@ export function useDashboardData() {
         pendingSignRequests,
         pendingWotHandshakes,
         pendingTolerancePayments,
+        pendingNonContactPayments,
         unsupportedMessages,
         isOpeningSignRequest,
         expiringSoonCount,
@@ -540,6 +621,9 @@ export function useDashboardData() {
         handleConfirmTolerancePayment,
         handleRejectDelayedTolerancePayment,
         handleDismissTolerancePayment,
+        handleAcceptNonContactPayment,
+        handleDismissNonContactPayment,
+        handleReturnNonContactPayment,
         handleDismissUnsupportedPost,
         handleProtectedNavigate,
         navigate,

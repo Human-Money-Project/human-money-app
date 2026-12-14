@@ -70,6 +70,14 @@ pub(crate) struct HttpPauseGate {
 }
 
 #[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub(crate) struct MockPostAcl {
+    pub salt_b64: String,
+    pub ticket_hashes: Vec<String>,
+    pub open_token_hashes: Vec<String>,
+}
+
+#[allow(dead_code)]
 pub(crate) struct MockSyncServer {
     pub base_url: String,
     pub data_dir: String,
@@ -92,6 +100,16 @@ pub(crate) struct MockSyncServer {
     pub fail_get_channels: Arc<Mutex<HashMap<String, u16>>>,
     pub fail_put_channels: Arc<Mutex<HashMap<String, u16>>>,
     pub static_get_opaque_etags: Arc<std::sync::atomic::AtomicBool>,
+    pub post_acls: Arc<Mutex<HashMap<String, MockPostAcl>>>,
+    pub post_boxes: Arc<Mutex<HashMap<String, Vec<humoco_market::PostBoxEntry>>>>,
+    pub post_max_entries_per_slot: Arc<Mutex<usize>>,
+    pub post_max_bytes_per_slot: Arc<Mutex<usize>>,
+    pub post_acl_count: Arc<Mutex<usize>>,
+    pub post_salt_count: Arc<Mutex<usize>>,
+    pub post_deposit_count: Arc<Mutex<usize>>,
+    pub post_inbox_count: Arc<Mutex<usize>>,
+    pub post_inbox_304_count: Arc<Mutex<usize>>,
+    pub post_ack_count: Arc<Mutex<usize>>,
     pub _shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
@@ -216,6 +234,16 @@ impl MockSyncServer {
         let fail_get_channels = Arc::new(Mutex::new(HashMap::<String, u16>::new()));
         let fail_put_channels = Arc::new(Mutex::new(HashMap::<String, u16>::new()));
         let static_get_opaque_etags = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let post_acls = Arc::new(Mutex::new(HashMap::<String, MockPostAcl>::new()));
+        let post_boxes = Arc::new(Mutex::new(HashMap::<String, Vec<humoco_market::PostBoxEntry>>::new()));
+        let post_max_entries_per_slot = Arc::new(Mutex::new(32usize));
+        let post_max_bytes_per_slot = Arc::new(Mutex::new(4 * 1024 * 1024usize));
+        let post_acl_count = Arc::new(Mutex::new(0usize));
+        let post_salt_count = Arc::new(Mutex::new(0usize));
+        let post_deposit_count = Arc::new(Mutex::new(0usize));
+        let post_inbox_count = Arc::new(Mutex::new(0usize));
+        let post_inbox_304_count = Arc::new(Mutex::new(0usize));
+        let post_ack_count = Arc::new(Mutex::new(0usize));
         let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
         let s_data_dir = data_dir.clone();
@@ -239,6 +267,16 @@ impl MockSyncServer {
         let s_fail_get_channels = Arc::clone(&fail_get_channels);
         let s_fail_put_channels = Arc::clone(&fail_put_channels);
         let s_static_get_opaque_etags = Arc::clone(&static_get_opaque_etags);
+        let s_post_acls = Arc::clone(&post_acls);
+        let s_post_boxes = Arc::clone(&post_boxes);
+        let s_post_max_entries_per_slot = Arc::clone(&post_max_entries_per_slot);
+        let s_post_max_bytes_per_slot = Arc::clone(&post_max_bytes_per_slot);
+        let s_post_acl_count = Arc::clone(&post_acl_count);
+        let s_post_salt_count = Arc::clone(&post_salt_count);
+        let s_post_deposit_count = Arc::clone(&post_deposit_count);
+        let s_post_inbox_count = Arc::clone(&post_inbox_count);
+        let s_post_inbox_304_count = Arc::clone(&post_inbox_304_count);
+        let s_post_ack_count = Arc::clone(&post_ack_count);
 
         tokio::spawn(async move {
             loop {
@@ -268,6 +306,16 @@ impl MockSyncServer {
                         let fail_get_channels = Arc::clone(&s_fail_get_channels);
                         let fail_put_channels = Arc::clone(&s_fail_put_channels);
                         let static_get_opaque_etags = Arc::clone(&s_static_get_opaque_etags);
+                        let post_acls = Arc::clone(&s_post_acls);
+                        let post_boxes = Arc::clone(&s_post_boxes);
+                        let post_max_entries_per_slot = Arc::clone(&s_post_max_entries_per_slot);
+                        let post_max_bytes_per_slot = Arc::clone(&s_post_max_bytes_per_slot);
+                        let post_acl_count = Arc::clone(&s_post_acl_count);
+                        let post_salt_count = Arc::clone(&s_post_salt_count);
+                        let post_deposit_count = Arc::clone(&s_post_deposit_count);
+                        let post_inbox_count = Arc::clone(&s_post_inbox_count);
+                        let post_inbox_304_count = Arc::clone(&s_post_inbox_304_count);
+                        let post_ack_count = Arc::clone(&s_post_ack_count);
 
                         tokio::spawn(async move {
                             use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -484,6 +532,20 @@ impl MockSyncServer {
                                         }
                                     });
                                     mo.retain(|k, _| s.contains_key(k));
+                                    if ch == "post" {
+                                        post_acls.lock().unwrap().retain(|id, _| {
+                                            cm_guard.get("post").map_or_else(
+                                                || m.iter().any(|x| x == id),
+                                                |pks| pks.iter().any(|x| x == id),
+                                            )
+                                        });
+                                        post_boxes.lock().unwrap().retain(|id, _| {
+                                            cm_guard.get("post").map_or_else(
+                                                || m.iter().any(|x| x == id),
+                                                |pks| pks.iter().any(|x| x == id),
+                                            )
+                                        });
+                                    }
                                     b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n".to_vec()
                                 } else {
                                     b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".to_vec()
@@ -549,6 +611,270 @@ impl MockSyncServer {
                                     }
                                     _ => b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".to_vec(),
                                 }
+                            } else if method == "PUT" && path.starts_with("/sync.php") && path.contains("post_acl") {
+                                *post_acl_count.lock().unwrap() += 1;
+                                let pubkey = headers.get("x-drop-pubkey").cloned().unwrap_or_default();
+                                let err_opt = {
+                                    let f = fail_put_channels.lock().unwrap();
+                                    f.get("post_acl").or_else(|| f.get("post")).copied()
+                                };
+                                if let Some(err_status) = err_opt {
+                                    format!("HTTP/1.1 {} Error\r\nContent-Length: 0\r\n\r\n", err_status).into_bytes()
+                                } else {
+                                    let is_member = {
+                                        let cm = channel_members.lock().unwrap();
+                                        let m = members.lock().unwrap();
+                                        is_pubkey_authorized_for_channel(&cm, &m, &pubkey, "post")
+                                    };
+                                    if !is_member {
+                                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                    } else {
+                                        #[derive(serde::Deserialize)]
+                                        struct PutPostAclJson {
+                                            salt_b64: String,
+                                            ticket_hashes_hex: Vec<String>,
+                                            open_token_hashes_hex: Vec<String>,
+                                        }
+                                        match serde_json::from_slice::<PutPostAclJson>(&body) {
+                                            Ok(req_acl)
+                                                if req_acl.salt_b64.len() == 22
+                                                    && req_acl.ticket_hashes_hex.len() <= 2000
+                                                    && req_acl.open_token_hashes_hex.len() <= 2 =>
+                                            {
+                                                let t_count = req_acl.ticket_hashes_hex.len();
+                                                let ot_count = req_acl.open_token_hashes_hex.len();
+                                                post_acls.lock().unwrap().insert(
+                                                    pubkey,
+                                                    MockPostAcl {
+                                                        salt_b64: req_acl.salt_b64,
+                                                        ticket_hashes: req_acl.ticket_hashes_hex,
+                                                        open_token_hashes: req_acl.open_token_hashes_hex,
+                                                    },
+                                                );
+                                                let resp_str = serde_json::json!({
+                                                    "status": "ok",
+                                                    "ticket_hashes": t_count,
+                                                    "open_token_hashes": ot_count
+                                                })
+                                                .to_string();
+                                                format!(
+                                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                                                    resp_str.len(),
+                                                    resp_str
+                                                )
+                                                .into_bytes()
+                                            }
+                                            _ => b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                                        }
+                                    }
+                                }
+                            } else if method == "GET" && path.starts_with("/sync.php") && path.contains("post_salt") {
+                                *post_salt_count.lock().unwrap() += 1;
+                                let err_opt = fail_get_channels.lock().unwrap().get("post_salt").copied();
+                                if let Some(err_status) = err_opt {
+                                    format!("HTTP/1.1 {} Error\r\nContent-Length: 0\r\n\r\n", err_status).into_bytes()
+                                } else {
+                                    let slot_hex = path
+                                        .split_once("slot=")
+                                        .map(|(_, rest)| rest.split('&').next().unwrap_or(""))
+                                        .unwrap_or("")
+                                        .to_ascii_lowercase();
+                                    let acl_opt = post_acls.lock().unwrap().get(&slot_hex).cloned();
+                                    if let Some(acl) = acl_opt {
+                                        let resp_str = serde_json::json!({
+                                            "salt_b64": acl.salt_b64,
+                                            "max_entry_bytes": 524_288usize
+                                        })
+                                        .to_string();
+                                        format!(
+                                            "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                                            resp_str.len(),
+                                            resp_str
+                                        )
+                                        .into_bytes()
+                                    } else {
+                                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                    }
+                                }
+                            } else if method == "POST" && path.starts_with("/sync.php") && path.contains("post_deposit") {
+                                *post_deposit_count.lock().unwrap() += 1;
+                                let err_opt = fail_put_channels.lock().unwrap().get("post_deposit").copied();
+                                if let Some(err_status) = err_opt {
+                                    format!("HTTP/1.1 {} Error\r\nContent-Length: 0\r\n\r\n", err_status).into_bytes()
+                                } else {
+                                    let slot_hex = path
+                                        .split_once("slot=")
+                                        .map(|(_, rest)| rest.split('&').next().unwrap_or(""))
+                                        .unwrap_or("")
+                                        .to_ascii_lowercase();
+                                    let ticket_raw_opt = headers.get("x-post-ticket").and_then(|hdr| {
+                                        use base64::Engine;
+                                        let h = hdr.trim();
+                                        base64::engine::general_purpose::URL_SAFE_NO_PAD
+                                            .decode(h.as_bytes())
+                                            .ok()
+                                            .or_else(|| hex::decode(h).ok())
+                                            .filter(|b| (16..=64).contains(&b.len()))
+                                    });
+                                    let authorized = ticket_raw_opt.is_some_and(|ticket_raw| {
+                                        let ticket_h16 = hex::encode(humoco_market::hash_post_ticket_16(&ticket_raw));
+                                        post_acls.lock().unwrap().get(&slot_hex).is_some_and(|acl| {
+                                            acl.ticket_hashes.iter().any(|h| h == &ticket_h16)
+                                                || acl.open_token_hashes.iter().any(|h| h == &ticket_h16)
+                                        })
+                                    });
+                                    if !authorized {
+                                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                    } else {
+                                        match humoco_market::decode_post_box_entry(&body) {
+                                            Ok(entry) => {
+                                                let max_entries = *post_max_entries_per_slot.lock().unwrap();
+                                                let max_bytes = *post_max_bytes_per_slot.lock().unwrap();
+                                                let mut boxes = post_boxes.lock().unwrap();
+                                                let slot_vec = boxes.entry(slot_hex).or_default();
+                                                let idempotent = slot_vec.iter().any(|e| e.tag16 == entry.tag16);
+                                                if idempotent {
+                                                    let resp_str = serde_json::json!({
+                                                        "status": "ok",
+                                                        "tag": hex::encode(entry.tag16),
+                                                        "idempotent": true
+                                                    })
+                                                    .to_string();
+                                                    format!(
+                                                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                                                        resp_str.len(),
+                                                        resp_str
+                                                    )
+                                                    .into_bytes()
+                                                } else {
+                                                    let used_bytes: usize = slot_vec
+                                                        .iter()
+                                                        .map(humoco_market::post_entry_wire_len)
+                                                        .sum();
+                                                    if slot_vec.len() >= max_entries || used_bytes + body.len() > max_bytes {
+                                                        b"HTTP/1.1 507 Insufficient Storage\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                                    } else {
+                                                        let tag_hex = hex::encode(entry.tag16);
+                                                        slot_vec.push(entry);
+                                                        let resp_str = serde_json::json!({
+                                                            "status": "ok",
+                                                            "tag": tag_hex,
+                                                            "idempotent": false
+                                                        })
+                                                        .to_string();
+                                                        format!(
+                                                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                                                            resp_str.len(),
+                                                            resp_str
+                                                        )
+                                                        .into_bytes()
+                                                    }
+                                                }
+                                            }
+                                            Err(_) => b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                                        }
+                                    }
+                                }
+                            } else if method == "GET" && path.starts_with("/sync.php") && path.contains("post_inbox") {
+                                *post_inbox_count.lock().unwrap() += 1;
+                                let pubkey = headers.get("x-drop-pubkey").cloned().unwrap_or_default();
+                                let err_opt = {
+                                    let f = fail_get_channels.lock().unwrap();
+                                    f.get("post_inbox").or_else(|| f.get("post")).copied()
+                                };
+                                if let Some(err_status) = err_opt {
+                                    format!("HTTP/1.1 {} Error\r\nContent-Length: 0\r\n\r\n", err_status).into_bytes()
+                                } else {
+                                    let is_member = {
+                                        let cm = channel_members.lock().unwrap();
+                                        let m = members.lock().unwrap();
+                                        is_pubkey_authorized_for_channel(&cm, &m, &pubkey, "post")
+                                    };
+                                    if !is_member {
+                                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                    } else {
+                                        let entries = post_boxes
+                                            .lock()
+                                            .unwrap()
+                                            .get(&pubkey)
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        let inbox_bytes = humoco_market::encode_post_inbox(&entries).unwrap();
+                                        let etag_hex = hex::encode(sha2::Sha256::digest(&inbox_bytes));
+                                        let cur_etag = format!("\"{}\"", etag_hex);
+                                        let not_modified = headers
+                                            .get("if-none-match")
+                                            .is_some_and(|inm| strip_etag_quotes(inm) == etag_hex || inm.trim() == "*");
+                                        if not_modified {
+                                            *post_inbox_304_count.lock().unwrap() += 1;
+                                            format!(
+                                                "HTTP/1.1 304 Not Modified\r\nETag: {}\r\nContent-Length: 0\r\n\r\n",
+                                                cur_etag
+                                            )
+                                            .into_bytes()
+                                        } else {
+                                            let mut resp = format!(
+                                                "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Type: application/octet-stream\r\nETag: {}\r\nContent-Length: {}\r\n\r\n",
+                                                cur_etag,
+                                                inbox_bytes.len()
+                                            )
+                                            .into_bytes();
+                                            resp.extend_from_slice(&inbox_bytes);
+                                            resp
+                                        }
+                                    }
+                                }
+                            } else if method == "POST" && path.starts_with("/sync.php") && path.contains("post_ack") {
+                                *post_ack_count.lock().unwrap() += 1;
+                                let pubkey = headers.get("x-drop-pubkey").cloned().unwrap_or_default();
+                                let err_opt = fail_put_channels.lock().unwrap().get("post_ack").copied();
+                                if let Some(err_status) = err_opt {
+                                    format!("HTTP/1.1 {} Error\r\nContent-Length: 0\r\n\r\n", err_status).into_bytes()
+                                } else {
+                                    let is_member = {
+                                        let cm = channel_members.lock().unwrap();
+                                        let m = members.lock().unwrap();
+                                        is_pubkey_authorized_for_channel(&cm, &m, &pubkey, "post")
+                                    };
+                                    if !is_member {
+                                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                    } else {
+                                        #[derive(serde::Deserialize)]
+                                        struct PostAckJson {
+                                            tags: Vec<String>,
+                                        }
+                                        match serde_json::from_slice::<PostAckJson>(&body) {
+                                            Ok(req_ack) if req_ack.tags.len() <= 64 => {
+                                                let tag_set: HashSet<[u8; 16]> = req_ack
+                                                    .tags
+                                                    .iter()
+                                                    .filter_map(|t| {
+                                                        hex::decode(t).ok().and_then(|v| v.try_into().ok())
+                                                    })
+                                                    .collect();
+                                                let mut boxes = post_boxes.lock().unwrap();
+                                                let mut acked = 0usize;
+                                                if let Some(entries) = boxes.get_mut(&pubkey) {
+                                                    let before = entries.len();
+                                                    entries.retain(|e| !tag_set.contains(&e.tag16));
+                                                    acked = before.saturating_sub(entries.len());
+                                                }
+                                                let resp_str = serde_json::json!({
+                                                    "status": "ok",
+                                                    "acked": acked
+                                                })
+                                                .to_string();
+                                                format!(
+                                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                                                    resp_str.len(),
+                                                    resp_str
+                                                )
+                                                .into_bytes()
+                                            }
+                                            _ => b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                                        }
+                                    }
+                                }
                             } else if method == "PUT" && path.starts_with("/sync.php") {
                                 let pubkey = headers.get("x-drop-pubkey").cloned().unwrap_or_default();
                                 let channel = headers.get("x-channel").cloned().unwrap_or_else(|| "card".to_string());
@@ -563,6 +889,9 @@ impl MockSyncServer {
                                     is_pubkey_authorized_for_channel(&cm, &m, &pubkey, &channel)
                                 };
                                 if is_member {
+                                    if channel == "post" {
+                                        b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                    } else {
                                     let ch_max_opt =
                                         channel_max_bytes.lock().unwrap().get(&channel).copied();
                                     if ch_max_opt.is_some_and(|lim| body.len() > lim) {
@@ -701,6 +1030,7 @@ impl MockSyncServer {
                                         }
                                     }
                                     }
+                                    }
                                 } else {
                                     b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_vec()
                                 }
@@ -725,6 +1055,8 @@ impl MockSyncServer {
                                     etags.lock().unwrap().retain(|k, _| {
                                         !k.starts_with(&dot_prefix) && !owned_media.contains(k)
                                     });
+                                    post_acls.lock().unwrap().remove(&pubkey);
+                                    post_boxes.lock().unwrap().remove(&pubkey);
                                 } else {
                                     let channel = headers.get("x-channel").cloned().unwrap_or_else(|| "card".to_string());
                                     let media_id_opt = headers.get("x-media-id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
@@ -881,6 +1213,16 @@ impl MockSyncServer {
             fail_get_channels,
             fail_put_channels,
             static_get_opaque_etags,
+            post_acls,
+            post_boxes,
+            post_max_entries_per_slot,
+            post_max_bytes_per_slot,
+            post_acl_count,
+            post_salt_count,
+            post_deposit_count,
+            post_inbox_count,
+            post_inbox_304_count,
+            post_ack_count,
             _shutdown_tx: Some(shutdown_tx),
         }
     }

@@ -4,13 +4,15 @@ use super::store_registry::{
     serialize_store, StorageTier, StoreSpec, OWN_MEDIA_PREFIX, STORE_ADDRESS_BOOK,
     STORE_APP_NOTICES, STORE_BACKUP_SYNC_STATE, STORE_GUARDIAN_VAULT, STORE_INTERNAL_LIFECYCLE,
     STORE_KEY_SUCCESSORS, STORE_KNOWN_LOCK_HEADS, STORE_L2_LIFECYCLE, STORE_MARKET_CARDS,
-    STORE_MARKET_SYNC, STORE_OUTGOING_BUNDLES, STORE_OWN_MARKET_PROFILE, STORE_POST_POLL_CACHE,
-    STORE_POST_STATE, STORE_RECOVERY_OWNER, STORE_SECURITY_POLICY, STORE_SERVER_OFFENDERS,
-    STORE_SYNC_ADMIN, STORE_TRANSACTION_HISTORY, STORE_UI_PREFERENCES, STORE_WOT_REGISTER,
+    STORE_MARKET_SYNC, STORE_OUTGOING_BUNDLES, STORE_OWN_MARKET_PROFILE,
+    STORE_PENDING_NON_CONTACT_PAYMENTS, STORE_POST_POLL_CACHE, STORE_POST_STATE,
+    STORE_RECOVERY_OWNER, STORE_SECURITY_POLICY, STORE_SERVER_OFFENDERS, STORE_SYNC_ADMIN,
+    STORE_TRANSACTION_HISTORY, STORE_UI_PREFERENCES, STORE_WOT_REGISTER,
 };
 use super::{
-    app_state_err, AppState, KnownLockHeadsState, StoredBackupSyncState, StoredPostPollCache,
-    StoredPostState, StoredSyncAdmin, StoredSyncState,
+    app_state_err, AppState, KnownLockHeadsState, StoredBackupSyncState,
+    StoredPendingNonContactPayment, StoredPostPollCache, StoredPostState, StoredSyncAdmin,
+    StoredSyncState,
 };
 use crate::models::{FrontendAddressBook, FrontendContact, TransactionRecord};
 use crate::session::{ActiveProfileCaches, SessionToken};
@@ -79,6 +81,7 @@ pub(crate) struct ProfileBatchCommit {
     pub card_store: Option<humoco_market::CardStore>,
     pub sync_state: Option<StoredSyncState>,
     pub post_poll_cache: Option<StoredPostPollCache>,
+    pub pending_non_contact_payments: Option<Vec<StoredPendingNonContactPayment>>,
     pub app_notices: Option<crate::models::StoredAppNotices>,
 }
 
@@ -110,6 +113,7 @@ impl ProfileBatchCommit {
             && self.card_store.is_none()
             && self.sync_state.is_none()
             && self.post_poll_cache.is_none()
+            && self.pending_non_contact_payments.is_none()
             && self.app_notices.is_none()
     }
 
@@ -168,6 +172,14 @@ impl ProfileBatchCommit {
 
     pub fn post_poll_cache(&mut self, value: StoredPostPollCache) -> &mut Self {
         self.post_poll_cache = Some(value);
+        self
+    }
+
+    pub fn pending_non_contact_payments(
+        &mut self,
+        value: Vec<StoredPendingNonContactPayment>,
+    ) -> &mut Self {
+        self.pending_non_contact_payments = Some(value);
         self
     }
 
@@ -279,7 +291,7 @@ impl ProfileBatchCommit {
         let mut sealed_writes: Vec<(Cow<'static, str>, Vec<u8>)> =
             Vec::with_capacity(14 + self.own_media_blobs.len());
         let mut device_writes: Vec<(Cow<'static, str>, Vec<u8>)> = Vec::with_capacity(3);
-        let mut cache_writes: Vec<(Cow<'static, str>, Vec<u8>)> = Vec::with_capacity(4);
+        let mut cache_writes: Vec<(Cow<'static, str>, Vec<u8>)> = Vec::with_capacity(5);
 
         if let Some(ref val) = self.security_policy {
             push_spec(
@@ -470,6 +482,15 @@ impl ProfileBatchCommit {
                 &mut cache_writes,
             )?;
         }
+        if let Some(ref val) = self.pending_non_contact_payments {
+            push_spec(
+                STORE_PENDING_NON_CONTACT_PAYMENTS,
+                val,
+                &mut sealed_writes,
+                &mut device_writes,
+                &mut cache_writes,
+            )?;
+        }
         if let Some(ref val) = self.app_notices {
             push_spec(
                 STORE_APP_NOTICES,
@@ -508,6 +529,7 @@ impl ProfileBatchCommit {
                     let invalidate_card = self.card_store.is_some();
                     let invalidate_sync = self.sync_state.is_some();
                     let invalidate_poll = self.post_poll_cache.is_some();
+                    let invalidate_non_contact = self.pending_non_contact_payments.is_some();
                     let invalidate_notices = self.app_notices.is_some();
                     self.apply_sealed_ram(state, service);
                     state.write_caches_for_service(service, |caches| {
@@ -522,6 +544,9 @@ impl ProfileBatchCommit {
                         }
                         if invalidate_poll {
                             caches.post_poll_cache = None;
+                        }
+                        if invalidate_non_contact {
+                            caches.pending_non_contact_payments = None;
                         }
                         if invalidate_notices {
                             caches.app_notices = None;
@@ -544,6 +569,7 @@ impl ProfileBatchCommit {
                     let invalidate_card = self.card_store.is_some();
                     let invalidate_sync = self.sync_state.is_some();
                     let invalidate_poll = self.post_poll_cache.is_some();
+                    let invalidate_non_contact = self.pending_non_contact_payments.is_some();
                     let invalidate_notices = self.app_notices.is_some();
                     let internal_lifecycle = if device_committed {
                         self.internal_lifecycle.clone()
@@ -565,6 +591,9 @@ impl ProfileBatchCommit {
                         }
                         if invalidate_poll {
                             caches.post_poll_cache = None;
+                        }
+                        if invalidate_non_contact {
+                            caches.pending_non_contact_payments = None;
                         }
                         if invalidate_notices {
                             caches.app_notices = None;
@@ -602,6 +631,9 @@ impl ProfileBatchCommit {
             }
             if let Some(val) = self.post_poll_cache {
                 caches.post_poll_cache = Some(val);
+            }
+            if let Some(val) = self.pending_non_contact_payments {
+                caches.pending_non_contact_payments = Some(val);
             }
             if let Some(val) = self.app_notices {
                 caches.app_notices = Some(val);

@@ -35,6 +35,8 @@ const DEFAULT_EMPTY_INBOX: FrontendPostInboxSummary = {
     messageThreads: [],
     unacknowledgedPayments: [],
     unsupportedMessages: [],
+    pendingNonContactPayments: [],
+    mutedPostSenders: [],
 };
 
 const DEFAULT_EMPTY_PROFILE: FrontendMyMarketProfile = {

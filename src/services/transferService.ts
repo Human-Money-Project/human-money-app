@@ -30,6 +30,8 @@ export interface CreateBundleArgs {
     usePrivacyMode: boolean;
     sendCardOverride?: boolean | null;
     depositToPost?: boolean;
+    recipientOpenTokenB64?: string | null;
+    recipientSyncs?: import("../types").FrontendSyncDescriptor[] | null;
     password?: string | null;
 }
 
@@ -122,6 +124,8 @@ export const transferService = {
             usePrivacyMode: args.usePrivacyMode,
             sendCardOverride: args.sendCardOverride ?? null,
             depositToPost: args.depositToPost ?? false,
+            recipientOpenTokenB64: args.recipientOpenTokenB64 ?? undefined,
+            recipientSyncs: args.recipientSyncs?.length ? args.recipientSyncs : undefined,
             password: args.password
         });
         afterWalletMutation(args.password);

@@ -22,6 +22,6 @@ pub use model::*;
 pub use post::*;
 pub use qr::*;
 pub use recovery::*;
-pub use sd_card::extract_card_coordinates;
+pub use sd_card::{extract_card_coordinates, extract_card_post_open_token};
 pub use slot::*;
 pub use sync_access::*;

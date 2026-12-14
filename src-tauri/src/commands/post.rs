@@ -3,24 +3,42 @@ use tauri::State;
 use crate::models::{
     FrontendError, FrontendMessageThread, FrontendPostDepositResult, FrontendPostInboxSummary,
     FrontendPostSyncResult, FrontendSyncDescriptor, FrontendThreadContext, ReceiveSuccessPayload,
+    RejectDelayedBundleResult,
 };
 use crate::services::post_service::{
-    accept_wot_handshake_impl, confirm_pending_post_payment_impl, deposit_transfer_to_post_impl,
-    dismiss_message_thread_impl, dismiss_pending_post_item_impl, get_post_inbox_summary_impl,
-    mark_message_thread_read_impl, reply_detached_signature_via_post_impl,
-    send_payment_request_via_post_impl, send_signing_request_via_post_impl,
-    send_thread_reply_via_post_impl, start_message_thread_via_post_impl,
-    sync_post_channels_with_options_impl,
+    accept_pending_non_contact_payment_impl, accept_wot_handshake_impl,
+    confirm_pending_post_payment_impl, deposit_transfer_to_post_impl,
+    deposit_transfer_to_post_with_hints_impl, dismiss_message_thread_impl,
+    dismiss_pending_non_contact_payment_impl, dismiss_pending_post_item_impl,
+    get_post_inbox_summary_impl, mark_message_thread_read_impl,
+    reply_detached_signature_via_post_impl, return_pending_non_contact_payment_impl,
+    rotate_post_inbox_keys_impl, send_payment_request_via_post_impl,
+    send_signing_request_via_post_impl, send_thread_reply_via_post_impl,
+    start_message_thread_via_post_impl, sync_post_channels_with_options_impl,
+    unmute_post_sender_impl,
 };
 use crate::state::AppState;
 
 #[tauri::command]
 pub async fn deposit_transfer_to_post(
     bundle_id: String,
+    recipient_open_token_b64: Option<String>,
+    recipient_syncs: Option<Vec<FrontendSyncDescriptor>>,
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<FrontendPostDepositResult, FrontendError> {
-    deposit_transfer_to_post_impl(bundle_id, password, &state).await
+    if recipient_open_token_b64.is_some() || recipient_syncs.is_some() {
+        deposit_transfer_to_post_with_hints_impl(
+            bundle_id,
+            recipient_open_token_b64,
+            recipient_syncs.unwrap_or_default(),
+            password,
+            &state,
+        )
+        .await
+    } else {
+        deposit_transfer_to_post_impl(bundle_id, password, &state).await
+    }
 }
 
 #[tauri::command]
@@ -184,6 +202,65 @@ pub async fn sync_post_channels(
         is_wifi,
         None,
         respect_cooldown.unwrap_or(false),
+        password,
+        &state,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn accept_pending_non_contact_payment(
+    app: tauri::AppHandle,
+    msg_id: String,
+    save_as_contact: bool,
+    password: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<ReceiveSuccessPayload, FrontendError> {
+    accept_pending_non_contact_payment_impl(Some(&app), msg_id, save_as_contact, password, &state)
+        .await
+}
+
+#[tauri::command]
+pub async fn dismiss_pending_non_contact_payment(
+    msg_id: String,
+    mute_sender: bool,
+    password: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), FrontendError> {
+    dismiss_pending_non_contact_payment_impl(msg_id, mute_sender, password, &state).await
+}
+
+#[tauri::command]
+pub async fn return_pending_non_contact_payment(
+    app: tauri::AppHandle,
+    msg_id: String,
+    password: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<RejectDelayedBundleResult, FrontendError> {
+    return_pending_non_contact_payment_impl(Some(&app), msg_id, password, &state).await
+}
+
+#[tauri::command]
+pub async fn unmute_post_sender(
+    sender_did: String,
+    password: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, FrontendError> {
+    unmute_post_sender_impl(sender_did, password, &state).await
+}
+
+#[tauri::command]
+pub async fn rotate_post_inbox_keys(
+    rotate_salt: bool,
+    rotate_open_token: bool,
+    drop_previous_open_token: bool,
+    password: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, FrontendError> {
+    rotate_post_inbox_keys_impl(
+        rotate_salt,
+        rotate_open_token,
+        drop_previous_open_token,
         password,
         &state,
     )

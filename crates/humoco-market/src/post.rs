@@ -1,15 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use ed25519_dalek::{SigningKey, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
+use human_money_core::crypto::{create_user_id, get_pubkey_from_user_id};
 use human_money_core::services::crypto::dh::{ed25519_pub_to_x25519, ed25519_sk_to_x25519_sk};
+use human_money_core::ValidatedUserId;
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSecret};
 use zeroize::Zeroizing;
 
 use crate::error::MarketError;
@@ -17,29 +22,22 @@ use crate::model::{DropDescriptor, MAX_AD_TITLE_CHARS, MAX_SKILL_TITLE_CHARS};
 
 type HmacSha256 = Hmac<Sha256>;
 
-pub const POST_SLOT_MAGIC: &[u8; 8] = b"HMPOST01";
+pub const POST_SLOT_MAGIC: &[u8; 8] = b"HMPOST02";
 pub const POST_SLOT_HEADER_BYTES: usize = 10;
-pub const POST_ENTRY_HEADER_BYTES: usize = 44;
-pub const DROP_POST_MAX_BYTES: usize = 524_288; // 512 KB (§2)
+pub const POST_ENTRY_HEADER_BYTES: usize = 76;
+pub const DROP_POST_MAX_BYTES: usize = 524_288; // 512 KiB
+pub const POST_TTL_SECS: u64 = 90 * 86_400; // 90 days (7_776_000 s)
+pub const POST_ENVELOPE_SIG_DOMAIN: &[u8] = b"HUMOCO_POST_ENVELOPE_V1\0";
 
-/// Wire size (header + ciphertext) of a single `PostBoxEntry` inside an `HMPOST01` frame.
+/// Wire size (76B header + ciphertext) of a single `PostBoxEntry`.
 pub fn post_entry_wire_len(entry: &PostBoxEntry) -> usize {
     POST_ENTRY_HEADER_BYTES + entry.ciphertext.len()
 }
 
-/// Outcome of priority-windowed packing of `PostBoxEntry` items into a bounded `post` slot.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PackedPostSlot {
-    pub blob: Vec<u8>,
-    pub included_tags: Vec<[u8; 16]>,
-    pub deferred_tags: Vec<[u8; 16]>,
-    pub oversized_tags: Vec<[u8; 16]>,
-}
-pub const POST_TTL_SECS: u64 = 21 * 86_400; // 21 days (§2)
 /// Largest padded post box ciphertext that fits with 1-slot + 1-entry overhead inside `DROP_POST_MAX_BYTES`.
 pub const POST_BOX_MAX_TIER_BYTES: usize =
-    DROP_POST_MAX_BYTES - POST_SLOT_HEADER_BYTES - POST_ENTRY_HEADER_BYTES; // 524_234
-pub const POST_BOX_TIERS: [usize; 5] = [4_096, 16_384, 65_536, 262_144, POST_BOX_MAX_TIER_BYTES]; // 4 KB / 16 KB / 64 KB / 256 KB / max single-slot 512 KB (§6.1)
+    DROP_POST_MAX_BYTES - POST_SLOT_HEADER_BYTES - POST_ENTRY_HEADER_BYTES; // 524_202
+pub const POST_BOX_TIERS: [usize; 5] = [4_096, 16_384, 65_536, 262_144, POST_BOX_MAX_TIER_BYTES];
 const _: () = assert!(
     POST_SLOT_HEADER_BYTES + POST_ENTRY_HEADER_BYTES + POST_BOX_TIERS[POST_BOX_TIERS.len() - 1]
         <= DROP_POST_MAX_BYTES
@@ -85,11 +83,18 @@ pub fn derive_post_shared_secret(
     Ok(bytes)
 }
 
-/// Computes the 16-byte recipient tag for fast, trial-decryption-free routing (§6.1).
-pub fn compute_post_tag16(shared_secret: &[u8; 32], msg_nonce: &[u8; 24]) -> [u8; 16] {
+/// Computes the 16-byte recipient tag bound to the ephemeral X25519 keypair and recipient X25519 key.
+pub fn compute_post_tag16(
+    shared_secret: &[u8; 32],
+    ephemeral_pk: &[u8; 32],
+    recipient_x_pub: &[u8; 32],
+    msg_nonce: &[u8; 24],
+) -> [u8; 16] {
     let mut mac = <HmacSha256 as Mac>::new_from_slice(shared_secret)
         .expect("HMAC can accept key of any size");
     mac.update(b"humoco-post-tag-v1");
+    mac.update(ephemeral_pk);
+    mac.update(recipient_x_pub);
     mac.update(msg_nonce);
     let result = mac.finalize().into_bytes();
     let mut tag = [0u8; 16];
@@ -97,12 +102,17 @@ pub fn compute_post_tag16(shared_secret: &[u8; 32], msg_nonce: &[u8; 24]) -> [u8
     tag
 }
 
-/// Derives the outer box encryption key from the shared secret and message nonce using HKDF-SHA256 (§6.1).
+/// Derives the outer box AEAD encryption key bound to the ephemeral X25519 keypair and recipient X25519 key.
 pub fn derive_post_box_key(
     shared_secret: &[u8; 32],
+    ephemeral_pk: &[u8; 32],
+    recipient_x_pub: &[u8; 32],
     msg_nonce: &[u8; 24],
 ) -> Result<[u8; 32], MarketError> {
-    let hkdf = Hkdf::<Sha256>::new(None, shared_secret);
+    let mut salt = [0u8; 64];
+    salt[..32].copy_from_slice(ephemeral_pk);
+    salt[32..].copy_from_slice(recipient_x_pub);
+    let hkdf = Hkdf::<Sha256>::new(Some(&salt), shared_secret);
     let mut info = Vec::with_capacity(b"humoco-post-box-v1".len() + 24);
     info.extend_from_slice(b"humoco-post-box-v1");
     info.extend_from_slice(msg_nonce);
@@ -112,95 +122,374 @@ pub fn derive_post_box_key(
     Ok(k_box)
 }
 
-/// Derives the master dummy key for self-recognizable dummy boxes (§6.1).
-pub fn derive_dummy_key(master_seed: &[u8; 32]) -> [u8; 32] {
-    blake3::derive_key("HUMOCO_POST_DUMMY_KEY_V1", master_seed)
-}
-
-/// Computes the 16-byte dummy tag for a dummy box entry (§6.1).
-pub fn compute_dummy_tag16(dummy_key: &[u8; 32], msg_nonce: &[u8; 24]) -> [u8; 16] {
+/// Derives a personal 32-byte mailbox deposit ticket using the pairwise DH shared secret and recipient salt.
+pub fn derive_personal_post_ticket(
+    my_ed_sk: &SigningKey,
+    peer_ed_pk: &VerifyingKey,
+    peer_salt: &[u8; 16],
+) -> Result<[u8; 32], MarketError> {
+    let shared = Zeroizing::new(derive_post_shared_secret(my_ed_sk, peer_ed_pk)?);
     let mut mac =
-        <HmacSha256 as Mac>::new_from_slice(dummy_key).expect("HMAC can accept key of any size");
-    mac.update(b"humoco-post-dummy-v1");
-    mac.update(msg_nonce);
-    let result = mac.finalize().into_bytes();
-    let mut tag = [0u8; 16];
-    tag.copy_from_slice(&result[0..16]);
-    tag
+        <HmacSha256 as Mac>::new_from_slice(&*shared).expect("HMAC can accept key of any size");
+    mac.update(b"HUMOCO-POST-TICKET-V1");
+    mac.update(peer_salt);
+    let digest = mac.finalize().into_bytes();
+    let mut ticket = [0u8; 32];
+    ticket.copy_from_slice(&digest[..32]);
+    Ok(ticket)
 }
 
-/// Creates a 4 KB dummy post box entry that is recognizable only by devices possessing `master_seed`.
-pub fn create_dummy_post_box(master_seed: &[u8; 32]) -> PostBoxEntry {
-    let dummy_key = Zeroizing::new(derive_dummy_key(master_seed));
-    let mut msg_nonce = [0u8; 24];
-    OsRng.fill_bytes(&mut msg_nonce);
-    let tag16 = compute_dummy_tag16(&dummy_key, &msg_nonce);
-    let mut ciphertext = vec![0u8; 4_096];
-    OsRng.fill_bytes(&mut ciphertext);
-    PostBoxEntry {
-        msg_nonce,
-        tag16,
-        ciphertext,
+/// Computes the 16-byte one-way ACL hash of a raw personal ticket or open_token (`SHA-256(raw)[0..16]`).
+pub fn hash_post_ticket_16(raw_ticket_bytes: &[u8]) -> [u8; 16] {
+    let digest = Sha256::digest(raw_ticket_bytes);
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&digest[..16]);
+    out
+}
+
+/// Encodes a 16-byte mailbox `open_token` into compact 22-char unpadded base64url.
+pub fn encode_open_token_b64(token: &[u8; 16]) -> String {
+    URL_SAFE_NO_PAD.encode(token)
+}
+
+/// Decodes a strict 22-char unpadded base64url `open_token` into 16 raw bytes.
+pub fn decode_open_token_b64(raw: &str) -> Result<[u8; 16], MarketError> {
+    if raw.len() != 22 {
+        return Err(MarketError::Validation(
+            "open_token must be 22-char unpadded base64url".to_string(),
+        ));
     }
+    let decoded = URL_SAFE_NO_PAD
+        .decode(raw.as_bytes())
+        .map_err(|_| MarketError::Validation("Invalid open_token base64url".to_string()))?;
+    decoded
+        .try_into()
+        .map_err(|_| MarketError::Validation("open_token must decode to 16 bytes".to_string()))
 }
 
-/// Checks in constant time whether an entry is an internal dummy box belonging to the holder of `master_seed`.
-pub fn is_own_dummy_post_box(master_seed: &[u8; 32], entry: &PostBoxEntry) -> bool {
-    let dummy_key = Zeroizing::new(derive_dummy_key(master_seed));
-    let expected = compute_dummy_tag16(&dummy_key, &entry.msg_nonce);
-    bool::from(expected.ct_eq(&entry.tag16))
+/// Encodes a 64-lowercase-hex `slot_id` into compact 43-char unpadded base64url for URIs/QRs.
+pub fn encode_slot_id_b64(slot_id_hex64: &str) -> Result<String, MarketError> {
+    if slot_id_hex64.len() != 64 || !slot_id_hex64.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(MarketError::Validation(
+            "slot_id must be 64 lowercase hex chars".to_string(),
+        ));
+    }
+    let bytes = hex::decode(slot_id_hex64)
+        .map_err(|_| MarketError::Validation("Invalid slot_id hex".to_string()))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
-/// Inner plaintext structure encapsulated within a `PostBoxEntry`.
+/// Decodes a strict 43-char unpadded base64url `slot_id` back into 64 lowercase hex chars.
+pub fn decode_slot_id_b64(raw: &str) -> Result<String, MarketError> {
+    if raw.len() != 43 {
+        return Err(MarketError::Validation(
+            "slot_id base64url must be 43 chars".to_string(),
+        ));
+    }
+    let decoded = URL_SAFE_NO_PAD
+        .decode(raw.as_bytes())
+        .map_err(|_| MarketError::Validation("Invalid slot_id base64url".to_string()))?;
+    if decoded.len() != 32 {
+        return Err(MarketError::Validation(
+            "slot_id must decode to 32 bytes".to_string(),
+        ));
+    }
+    Ok(hex::encode(decoded))
+}
+
+fn build_post_envelope_sign_bytes(
+    sender_ed_pk: &VerifyingKey,
+    recipient_ed_pk: &VerifyingKey,
+    msg_id: &str,
+    created_at: u64,
+    reply_drops: &[DropDescriptor],
+    reply_open_token_b64: Option<&str>,
+    container_bytes: &[u8],
+) -> Result<Vec<u8>, MarketError> {
+    let mut out = Vec::new();
+    out.extend_from_slice(POST_ENVELOPE_SIG_DOMAIN);
+    out.extend_from_slice(sender_ed_pk.as_bytes());
+    out.extend_from_slice(recipient_ed_pk.as_bytes());
+
+    let msg_id_bytes = msg_id.as_bytes();
+    out.extend_from_slice(&(msg_id_bytes.len() as u32).to_be_bytes());
+    out.extend_from_slice(msg_id_bytes);
+    out.extend_from_slice(&created_at.to_be_bytes());
+
+    out.extend_from_slice(&(reply_drops.len() as u32).to_be_bytes());
+    for drop_desc in reply_drops {
+        for field in [&drop_desc.write_url, &drop_desc.read_url, &drop_desc.drop_pub] {
+            let b = field.as_bytes();
+            out.extend_from_slice(&(b.len() as u32).to_be_bytes());
+            out.extend_from_slice(b);
+        }
+        match drop_desc.slot_id {
+            Some(ref s) => {
+                out.push(1);
+                let sb = s.as_bytes();
+                out.extend_from_slice(&(sb.len() as u32).to_be_bytes());
+                out.extend_from_slice(sb);
+            }
+            None => out.push(0),
+        }
+    }
+
+    match reply_open_token_b64 {
+        Some(tok_b64) => {
+            let tok = decode_open_token_b64(tok_b64)?;
+            out.push(1);
+            out.extend_from_slice(&tok);
+        }
+        None => out.push(0),
+    }
+
+    let container_hash = Sha256::digest(container_bytes);
+    out.extend_from_slice(&container_hash);
+    Ok(out)
+}
+
+/// Inner signed & recipient-bound plaintext structure encapsulated within a `PostBoxEntry`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PostEnvelope {
     pub msg_id: String,
     pub sender_did: String,
+    pub recipient_did: String,
     pub created_at: u64,
     pub reply_drops: Vec<DropDescriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_open_token_b64: Option<String>,
     /// Raw serialized `SecureContainer` bytes (JSON/JWE).
     pub container_bytes: Vec<u8>,
+    pub sender_sig_b64: String,
 }
 
 impl PostEnvelope {
-    pub fn new(
-        msg_id: impl Into<String>,
+    /// Constructs and signs a `PostEnvelope` bound strictly to `(sender_did, recipient_ed_pk)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_signed(
+        sender_ed_sk: &SigningKey,
         sender_did: impl Into<String>,
+        recipient_ed_pk: &VerifyingKey,
+        msg_id: impl Into<String>,
         created_at: u64,
         reply_drops: Vec<DropDescriptor>,
+        reply_open_token: Option<[u8; 16]>,
         container_bytes: Vec<u8>,
-    ) -> Self {
-        Self {
-            msg_id: msg_id.into(),
-            sender_did: sender_did.into(),
+    ) -> Result<Self, MarketError> {
+        let sender_did = sender_did.into();
+        let msg_id = msg_id.into();
+        ValidatedUserId::parse(&sender_did)
+            .map_err(|e| MarketError::Identity(format!("Invalid sender_did: {}", e)))?;
+        let parsed_sender_pk = get_pubkey_from_user_id(&sender_did)
+            .map_err(|e| MarketError::Identity(format!("Invalid sender_did pubkey: {}", e)))?;
+        if parsed_sender_pk.as_bytes() != sender_ed_sk.verifying_key().as_bytes() {
+            return Err(MarketError::Identity(
+                "sender_did does not match signing key".to_string(),
+            ));
+        }
+
+        let recipient_did = create_user_id(recipient_ed_pk)
+            .map_err(|e| MarketError::Identity(format!("Failed to derive recipient_did: {}", e)))?;
+        let reply_open_token_b64 = reply_open_token.as_ref().map(encode_open_token_b64);
+        let sign_bytes = build_post_envelope_sign_bytes(
+            &parsed_sender_pk,
+            recipient_ed_pk,
+            &msg_id,
+            created_at,
+            &reply_drops,
+            reply_open_token_b64.as_deref(),
+            &container_bytes,
+        )?;
+        let sig = sender_ed_sk.sign(&sign_bytes);
+        let sender_sig_b64 = URL_SAFE_NO_PAD.encode(sig.to_bytes());
+
+        Ok(Self {
+            msg_id,
+            sender_did,
+            recipient_did,
             created_at,
             reply_drops,
+            reply_open_token_b64,
             container_bytes,
-        }
+            sender_sig_b64,
+        })
     }
 }
 
-/// Wire entry inside a `post` channel slot (§6.1).
+/// Verifies `PostEnvelope` sender DID, recipient binding, and inner Ed25519 signature strictly.
+pub fn verify_post_envelope_signature(
+    envelope: &PostEnvelope,
+    expected_recipient_pk: &VerifyingKey,
+) -> Result<VerifyingKey, MarketError> {
+    ValidatedUserId::parse(&envelope.sender_did)
+        .map_err(|e| MarketError::Identity(format!("Invalid sender_did in PostEnvelope: {}", e)))?;
+    let sender_pk = get_pubkey_from_user_id(&envelope.sender_did)
+        .map_err(|e| MarketError::Identity(format!("Invalid sender_did pubkey: {}", e)))?;
+
+    ValidatedUserId::parse(&envelope.recipient_did).map_err(|e| {
+        MarketError::Identity(format!("Invalid recipient_did in PostEnvelope: {}", e))
+    })?;
+    let envelope_recipient_pk = get_pubkey_from_user_id(&envelope.recipient_did)
+        .map_err(|e| MarketError::Identity(format!("Invalid recipient_did pubkey: {}", e)))?;
+    if envelope_recipient_pk.as_bytes() != expected_recipient_pk.as_bytes() {
+        return Err(MarketError::Crypto(
+            "PostEnvelope recipient_did binding mismatch".to_string(),
+        ));
+    }
+
+    let sig_bytes = URL_SAFE_NO_PAD
+        .decode(envelope.sender_sig_b64.as_bytes())
+        .map_err(|_| MarketError::Crypto("Invalid sender_sig_b64 encoding".to_string()))?;
+    let sig_arr: [u8; 64] = sig_bytes
+        .try_into()
+        .map_err(|_| MarketError::Crypto("Invalid sender_sig_b64 byte length".to_string()))?;
+    let signature = Signature::from_bytes(&sig_arr);
+
+    let sign_bytes = build_post_envelope_sign_bytes(
+        &sender_pk,
+        expected_recipient_pk,
+        &envelope.msg_id,
+        envelope.created_at,
+        &envelope.reply_drops,
+        envelope.reply_open_token_b64.as_deref(),
+        &envelope.container_bytes,
+    )?;
+    sender_pk
+        .verify_strict(&sign_bytes, &signature)
+        .map_err(|_| {
+            MarketError::Crypto("Invalid inner PostEnvelope sender signature".to_string())
+        })?;
+    Ok(sender_pk)
+}
+
+/// Wire entry inside an `HMPOST02` deposit/inbox frame (76-byte header + ciphertext).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostBoxEntry {
+    pub ephemeral_pk: [u8; 32],
     pub msg_nonce: [u8; 24],
     pub tag16: [u8; 16],
-    /// XChaCha20-Poly1305 ciphertext whose length is EXACTLY one of POST_BOX_TIERS (4096, 16384, 65536, 262144, 524234).
+    /// XChaCha20-Poly1305 ciphertext whose length is EXACTLY one of `POST_BOX_TIERS` (4096..=524202).
     pub ciphertext: Vec<u8>,
 }
 
-/// Seals a `PostEnvelope` into a padded `PostBoxEntry` whose ciphertext length strictly matches one of `POST_BOX_TIERS`.
+/// Serializes a single `PostBoxEntry` into raw wire bytes (`76B header + ciphertext`) for `POST ?post_deposit`.
+pub fn encode_post_box_entry(entry: &PostBoxEntry) -> Result<Vec<u8>, MarketError> {
+    if !POST_BOX_TIERS.contains(&entry.ciphertext.len()) {
+        return Err(MarketError::Validation(format!(
+            "Invalid post box ciphertext tier length: {}",
+            entry.ciphertext.len()
+        )));
+    }
+    let mut out = Vec::with_capacity(post_entry_wire_len(entry));
+    out.extend_from_slice(&entry.ephemeral_pk);
+    out.extend_from_slice(&entry.msg_nonce);
+    out.extend_from_slice(&entry.tag16);
+    out.extend_from_slice(&(entry.ciphertext.len() as u32).to_be_bytes());
+    out.extend_from_slice(&entry.ciphertext);
+    Ok(out)
+}
+
+/// Decodes and validates a single serialized `PostBoxEntry` wire frame.
+pub fn decode_post_box_entry(raw: &[u8]) -> Result<PostBoxEntry, MarketError> {
+    if raw.len() < POST_ENTRY_HEADER_BYTES {
+        return Err(MarketError::Slot(format!(
+            "PostBoxEntry shorter than {} bytes: {}",
+            POST_ENTRY_HEADER_BYTES,
+            raw.len()
+        )));
+    }
+    let mut ephemeral_pk = [0u8; 32];
+    ephemeral_pk.copy_from_slice(&raw[0..32]);
+    let mut msg_nonce = [0u8; 24];
+    msg_nonce.copy_from_slice(&raw[32..56]);
+    let mut tag16 = [0u8; 16];
+    tag16.copy_from_slice(&raw[56..72]);
+    let ct_len = u32::from_be_bytes([raw[72], raw[73], raw[74], raw[75]]) as usize;
+    if !POST_BOX_TIERS.contains(&ct_len) {
+        return Err(MarketError::Slot(format!(
+            "Invalid post box tier length {}",
+            ct_len
+        )));
+    }
+    if raw.len() != POST_ENTRY_HEADER_BYTES + ct_len {
+        return Err(MarketError::Slot(format!(
+            "PostBoxEntry length mismatch: expected {}, got {}",
+            POST_ENTRY_HEADER_BYTES + ct_len,
+            raw.len()
+        )));
+    }
+    Ok(PostBoxEntry {
+        ephemeral_pk,
+        msg_nonce,
+        tag16,
+        ciphertext: raw[POST_ENTRY_HEADER_BYTES..].to_vec(),
+    })
+}
+
+/// Encodes `PostBoxEntry` items into an `HMPOST02` container.
+pub fn encode_post_inbox(entries: &[PostBoxEntry]) -> Result<Vec<u8>, MarketError> {
+    if entries.len() > u16::MAX as usize {
+        return Err(MarketError::PayloadTooLarge(
+            "Too many entries for HMPOST02 u16 count".to_string(),
+        ));
+    }
+    let mut out = Vec::with_capacity(
+        POST_SLOT_HEADER_BYTES + entries.iter().map(post_entry_wire_len).sum::<usize>(),
+    );
+    out.extend_from_slice(POST_SLOT_MAGIC);
+    out.extend_from_slice(&(entries.len() as u16).to_be_bytes());
+    for entry in entries {
+        out.extend_from_slice(&encode_post_box_entry(entry)?);
+    }
+    Ok(out)
+}
+
+/// Seals a verified signed `PostEnvelope` using a fresh ephemeral X25519 keypair into a padded `PostBoxEntry`.
 pub fn seal_post_box(
     sender_ed_sk: &SigningKey,
     recipient_ed_pk: &VerifyingKey,
     envelope: &PostEnvelope,
 ) -> Result<PostBoxEntry, MarketError> {
-    let shared_secret = Zeroizing::new(derive_post_shared_secret(sender_ed_sk, recipient_ed_pk)?);
+    let env_sender_pk = verify_post_envelope_signature(envelope, recipient_ed_pk)?;
+    if env_sender_pk.as_bytes() != sender_ed_sk.verifying_key().as_bytes() {
+        return Err(MarketError::Identity(
+            "seal_post_box sender_ed_sk does not match PostEnvelope.sender_did".to_string(),
+        ));
+    }
+
+    let ephemeral_sk = X25519StaticSecret::random_from_rng(OsRng);
+    let ephemeral_pk = X25519PublicKey::from(&ephemeral_sk);
+    let ephemeral_pk_bytes = *ephemeral_pk.as_bytes();
+    let recipient_x_pub = ed25519_pub_to_x25519(recipient_ed_pk);
+    let shared = ephemeral_sk.diffie_hellman(&recipient_x_pub);
+    if !shared.was_contributory() {
+        return Err(MarketError::Crypto(
+            "Non-contributory ephemeral Diffie-Hellman exchange".to_string(),
+        ));
+    }
+    let shared_bytes = Zeroizing::new(*shared.as_bytes());
+    if *shared_bytes == [0u8; 32] {
+        return Err(MarketError::Crypto(
+            "All-zero ephemeral DH shared secret".to_string(),
+        ));
+    }
+
     let mut msg_nonce = [0u8; 24];
     OsRng.fill_bytes(&mut msg_nonce);
 
-    let tag16 = compute_post_tag16(&shared_secret, &msg_nonce);
-    let k_box = Zeroizing::new(derive_post_box_key(&shared_secret, &msg_nonce)?);
+    let tag16 = compute_post_tag16(
+        &shared_bytes,
+        &ephemeral_pk_bytes,
+        recipient_x_pub.as_bytes(),
+        &msg_nonce,
+    );
+    let k_box = Zeroizing::new(derive_post_box_key(
+        &shared_bytes,
+        &ephemeral_pk_bytes,
+        recipient_x_pub.as_bytes(),
+        &msg_nonce,
+    )?);
 
     let envelope_json = Zeroizing::new(
         serde_json::to_vec(envelope).map_err(|e| MarketError::Serialization(e.to_string()))?,
@@ -224,20 +513,20 @@ pub fn seal_post_box(
     padded_plaintext.extend_from_slice(&(envelope_json.len() as u32).to_be_bytes());
     padded_plaintext.extend_from_slice(&envelope_json);
 
-    let pad_len = plain_len - padded_plaintext.len();
-    if pad_len > 0 {
-        let start = padded_plaintext.len();
-        padded_plaintext.resize(plain_len, 0);
-        OsRng.fill_bytes(&mut padded_plaintext[start..]);
-    }
+    let start = padded_plaintext.len();
+    padded_plaintext.resize(plain_len, 0);
+    OsRng.fill_bytes(&mut padded_plaintext[start..]);
 
     let cipher = XChaCha20Poly1305::new_from_slice(&*k_box)
         .map_err(|e| MarketError::Crypto(e.to_string()))?;
     let nonce = XNonce::from_slice(&msg_nonce);
+    let mut aad = [0u8; 48];
+    aad[..32].copy_from_slice(&ephemeral_pk_bytes);
+    aad[32..].copy_from_slice(&tag16);
 
     let payload = Payload {
         msg: &padded_plaintext,
-        aad: &tag16,
+        aad: &aad,
     };
 
     let ciphertext = cipher
@@ -247,18 +536,47 @@ pub fn seal_post_box(
     debug_assert_eq!(ciphertext.len(), target_tier);
 
     Ok(PostBoxEntry {
+        ephemeral_pk: ephemeral_pk_bytes,
         msg_nonce,
         tag16,
         ciphertext,
     })
 }
 
-fn try_open_post_box_with_shared_secret(
-    shared_secret: &[u8; 32],
+/// Attempts to open any ephemeral `PostBoxEntry` addressed to `recipient_ed_pk` in $O(1)$ without sender pre-lookup.
+///
+/// Rejects non-contributory/low-order points and mismatched tags silently as `Ok(None)`, then
+/// verifies AEAD authentication (`aad = ephemeral_pk || tag16`), inner JSON schema, and strict
+/// recipient-bound `PostEnvelope` sender signature.
+pub fn try_open_post_box(
+    recipient_ed_sk: &SigningKey,
+    recipient_ed_pk: &VerifyingKey,
     entry: &PostBoxEntry,
 ) -> Result<Option<PostEnvelope>, MarketError> {
-    let expected_tag16 = compute_post_tag16(shared_secret, &entry.msg_nonce);
+    if recipient_ed_sk.verifying_key().as_bytes() != recipient_ed_pk.as_bytes() {
+        return Err(MarketError::Crypto(
+            "recipient_ed_sk does not match recipient_ed_pk".to_string(),
+        ));
+    }
 
+    let recipient_x_sk = ed25519_sk_to_x25519_sk(recipient_ed_sk);
+    let recipient_x_pub = ed25519_pub_to_x25519(recipient_ed_pk);
+    let eph_pub = X25519PublicKey::from(entry.ephemeral_pk);
+    let shared = recipient_x_sk.diffie_hellman(&eph_pub);
+    if !shared.was_contributory() {
+        return Ok(None);
+    }
+    let shared_bytes = Zeroizing::new(*shared.as_bytes());
+    if *shared_bytes == [0u8; 32] {
+        return Ok(None);
+    }
+
+    let expected_tag16 = compute_post_tag16(
+        &shared_bytes,
+        &entry.ephemeral_pk,
+        recipient_x_pub.as_bytes(),
+        &entry.msg_nonce,
+    );
     if !bool::from(expected_tag16.ct_eq(&entry.tag16)) {
         return Ok(None);
     }
@@ -270,14 +588,22 @@ fn try_open_post_box_with_shared_secret(
         )));
     }
 
-    let k_box = Zeroizing::new(derive_post_box_key(shared_secret, &entry.msg_nonce)?);
+    let k_box = Zeroizing::new(derive_post_box_key(
+        &shared_bytes,
+        &entry.ephemeral_pk,
+        recipient_x_pub.as_bytes(),
+        &entry.msg_nonce,
+    )?);
     let cipher = XChaCha20Poly1305::new_from_slice(&*k_box)
         .map_err(|e| MarketError::Crypto(e.to_string()))?;
     let nonce = XNonce::from_slice(&entry.msg_nonce);
+    let mut aad = [0u8; 48];
+    aad[..32].copy_from_slice(&entry.ephemeral_pk);
+    aad[32..].copy_from_slice(&entry.tag16);
 
     let payload = Payload {
         msg: &entry.ciphertext,
-        aad: &entry.tag16,
+        aad: &aad,
     };
 
     let decrypted = Zeroizing::new(
@@ -285,12 +611,6 @@ fn try_open_post_box_with_shared_secret(
             .decrypt(nonce, payload)
             .map_err(|e| MarketError::Crypto(format!("AEAD authentication failed: {}", e)))?,
     );
-
-    if decrypted.len() < 4 {
-        return Err(MarketError::Slot(
-            "Decrypted post box too short".to_string(),
-        ));
-    }
 
     let inner_len =
         u32::from_be_bytes([decrypted[0], decrypted[1], decrypted[2], decrypted[3]]) as usize;
@@ -307,150 +627,14 @@ fn try_open_post_box_with_shared_secret(
 
     let envelope: PostEnvelope = serde_json::from_slice(&decrypted[4..4 + inner_len])
         .map_err(|e| MarketError::Serialization(e.to_string()))?;
+    verify_post_envelope_signature(&envelope, recipient_ed_pk)?;
 
     Ok(Some(envelope))
 }
 
-/// Attempts to open a `PostBoxEntry` from a specific sender.
-///
-/// First verifies `tag16` in constant time without AEAD decryption. If the tag does not match,
-/// returns `Ok(None)` immediately. If matching, decrypts, validates tier length and authenticates.
-pub fn try_open_post_box_from_sender(
-    recipient_ed_sk: &SigningKey,
-    sender_ed_pk: &VerifyingKey,
-    entry: &PostBoxEntry,
-) -> Result<Option<PostEnvelope>, MarketError> {
-    let shared_secret = Zeroizing::new(derive_post_shared_secret(recipient_ed_sk, sender_ed_pk)?);
-    try_open_post_box_with_shared_secret(&shared_secret, entry)
-}
-
-/// Precomputed X25519 shared secret for an authorized sender within a poll pass.
-#[derive(Clone)]
-pub struct PreparedPostSender {
-    pub sender_did: String,
-    shared_secret: Zeroizing<[u8; 32]>,
-}
-
-impl std::fmt::Debug for PreparedPostSender {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PreparedPostSender")
-            .field("sender_did", &self.sender_did)
-            .finish_non_exhaustive()
-    }
-}
-
-/// Precomputes contributory X25519 shared secrets once per authorized sender.
-/// Senders whose keys fail contributory Diffie-Hellman checks are skipped.
-pub fn prepare_post_senders(
-    recipient_ed_sk: &SigningKey,
-    authorized_senders: &[(String, VerifyingKey)],
-) -> Vec<PreparedPostSender> {
-    authorized_senders
-        .iter()
-        .filter_map(|(sender_did, sender_pk)| {
-            derive_post_shared_secret(recipient_ed_sk, sender_pk)
-                .ok()
-                .map(|secret| PreparedPostSender {
-                    sender_did: sender_did.clone(),
-                    shared_secret: Zeroizing::new(secret),
-                })
-        })
-        .collect()
-}
-
-/// Checks `entry` against precomputed sender shared secrets and returns `(sender_did, envelope)` on match.
-pub fn try_open_post_box_prepared(
-    prepared_senders: &[PreparedPostSender],
-    entry: &PostBoxEntry,
-) -> Result<Option<(String, PostEnvelope)>, MarketError> {
-    for sender in prepared_senders {
-        if let Some(envelope) = try_open_post_box_with_shared_secret(&sender.shared_secret, entry)?
-        {
-            return Ok(Some((sender.sender_did.clone(), envelope)));
-        }
-    }
-    Ok(None)
-}
-
-/// Encodes a list of real entries into a binary `post` slot blob (§6.1).
-///
-/// Strips any dummy boxes from `real_entries`, appends 1–2 fresh dummy boxes if total real count < 2
-/// (so that small or empty slots do not reveal active message counts), sorts entries by `tag16`,
-/// and encodes with the `HMPOST01` frame.
-pub fn encode_post_slot(
-    master_seed: &[u8; 32],
-    real_entries: &[PostBoxEntry],
-    max_bytes: usize,
-) -> Result<Vec<u8>, MarketError> {
-    let mut entries: Vec<PostBoxEntry> = Vec::with_capacity(real_entries.len());
-    for entry in real_entries {
-        if is_own_dummy_post_box(master_seed, entry) {
-            continue;
-        }
-        if !POST_BOX_TIERS.contains(&entry.ciphertext.len()) {
-            return Err(MarketError::Validation(format!(
-                "Invalid post box ciphertext tier length: {}",
-                entry.ciphertext.len()
-            )));
-        }
-        entries.push(entry.clone());
-    }
-
-    let needed_dummies = 2usize.saturating_sub(entries.len());
-    for _ in 0..needed_dummies {
-        let dummy = create_dummy_post_box(master_seed);
-        let current_size: usize = 10
-            + entries
-                .iter()
-                .map(|e| 44 + e.ciphertext.len())
-                .sum::<usize>();
-        if current_size + 44 + dummy.ciphertext.len() <= max_bytes {
-            entries.push(dummy);
-        } else {
-            break;
-        }
-    }
-
-    entries.sort_by(|a, b| a.tag16.cmp(&b.tag16));
-
-    if entries.len() > u16::MAX as usize {
-        return Err(MarketError::PayloadTooLarge(format!(
-            "Entries count {} exceeds u16 limit",
-            entries.len()
-        )));
-    }
-
-    let total_len: usize = 10
-        + entries
-            .iter()
-            .map(|e| 44 + e.ciphertext.len())
-            .sum::<usize>();
-    if total_len > max_bytes {
-        return Err(MarketError::PayloadTooLarge(format!(
-            "Encoded post slot size {} exceeds max allowed {}",
-            total_len, max_bytes
-        )));
-    }
-
-    let mut out = Vec::with_capacity(total_len);
-    out.extend_from_slice(POST_SLOT_MAGIC);
-    out.extend_from_slice(&(entries.len() as u16).to_be_bytes());
-
-    for entry in entries {
-        out.extend_from_slice(&entry.msg_nonce);
-        out.extend_from_slice(&entry.tag16);
-        out.extend_from_slice(&(entry.ciphertext.len() as u32).to_be_bytes());
-        out.extend_from_slice(&entry.ciphertext);
-    }
-
-    Ok(out)
-}
-
-/// Decodes and validates a binary `post` slot blob (§6.1).
-///
-/// Validates magic header, exact bounds, and tier sizes for each entry without panicking.
+/// Decodes and validates a binary `HMPOST02` inbox blob without panicking.
 pub fn decode_post_slot(slot_bytes: &[u8]) -> Result<Vec<PostBoxEntry>, MarketError> {
-    if slot_bytes.len() < 10 {
+    if slot_bytes.len() < POST_SLOT_HEADER_BYTES {
         return Err(MarketError::Slot(format!(
             "Post slot too short: {} bytes",
             slot_bytes.len()
@@ -463,11 +647,11 @@ pub fn decode_post_slot(slot_bytes: &[u8]) -> Result<Vec<PostBoxEntry>, MarketEr
             && slot_bytes[7].is_ascii_digit()
         {
             let ver = ((slot_bytes[6] - b'0') as u32) * 10 + ((slot_bytes[7] - b'0') as u32);
-            if ver > 1 {
+            if ver > 2 {
                 return Err(MarketError::UnsupportedFutureFormat {
                     component: "PostSlot".to_string(),
                     found: ver,
-                    max_supported: 1,
+                    max_supported: 2,
                 });
             }
         }
@@ -480,15 +664,19 @@ pub fn decode_post_slot(slot_bytes: &[u8]) -> Result<Vec<PostBoxEntry>, MarketEr
     let remaining = slot_bytes.len().saturating_sub(POST_SLOT_HEADER_BYTES);
     let min_entry_bytes = POST_ENTRY_HEADER_BYTES + POST_BOX_TIERS[0];
     let mut entries = Vec::with_capacity(count.min(remaining / min_entry_bytes));
-    let mut offset = 10;
+    let mut offset = POST_SLOT_HEADER_BYTES;
 
     for i in 0..count {
-        if offset + 44 > slot_bytes.len() {
+        if offset + POST_ENTRY_HEADER_BYTES > slot_bytes.len() {
             return Err(MarketError::Slot(format!(
                 "Truncated post box header at entry {}",
                 i
             )));
         }
+
+        let mut ephemeral_pk = [0u8; 32];
+        ephemeral_pk.copy_from_slice(&slot_bytes[offset..offset + 32]);
+        offset += 32;
 
         let mut msg_nonce = [0u8; 24];
         msg_nonce.copy_from_slice(&slot_bytes[offset..offset + 24]);
@@ -529,6 +717,7 @@ pub fn decode_post_slot(slot_bytes: &[u8]) -> Result<Vec<PostBoxEntry>, MarketEr
         offset += ct_len;
 
         entries.push(PostBoxEntry {
+            ephemeral_pk,
             msg_nonce,
             tag16,
             ciphertext,
@@ -544,107 +733,6 @@ pub fn decode_post_slot(slot_bytes: &[u8]) -> Result<Vec<PostBoxEntry>, MarketEr
     }
 
     Ok(entries)
-}
-
-/// Work-conserving priority packing of ordered real `PostBoxEntry` items into a size-bounded `post` slot (§6.1).
-///
-/// Strips own dummy boxes, deduplicates by `tag16` while preserving caller priority order, packs entries
-/// fitting within `max_bytes`, isolates entries that exceed `max_bytes` even alone into `oversized_tags`
-/// so they never block smaller queued entries, and records skipped overflowing items in `deferred_tags`.
-pub fn pack_post_slot(
-    master_seed: &[u8; 32],
-    ordered_entries: &[PostBoxEntry],
-    max_bytes: usize,
-) -> Result<PackedPostSlot, MarketError> {
-    let mut deduped: Vec<PostBoxEntry> = Vec::with_capacity(ordered_entries.len());
-    let mut seen_tags: BTreeSet<[u8; 16]> = BTreeSet::new();
-    for entry in ordered_entries {
-        if is_own_dummy_post_box(master_seed, entry) {
-            continue;
-        }
-        if !POST_BOX_TIERS.contains(&entry.ciphertext.len()) {
-            return Err(MarketError::Validation(format!(
-                "Invalid post box ciphertext tier length: {}",
-                entry.ciphertext.len()
-            )));
-        }
-        if seen_tags.insert(entry.tag16) {
-            deduped.push(entry.clone());
-        }
-    }
-
-    let mut used_bytes = POST_SLOT_HEADER_BYTES;
-    let mut included_entries: Vec<PostBoxEntry> = Vec::new();
-    let mut included_tags: Vec<[u8; 16]> = Vec::new();
-    let mut deferred_tags: Vec<[u8; 16]> = Vec::new();
-    let mut oversized_tags: Vec<[u8; 16]> = Vec::new();
-
-    for entry in deduped {
-        let wire_len = post_entry_wire_len(&entry);
-        if POST_SLOT_HEADER_BYTES.saturating_add(wire_len) > max_bytes {
-            oversized_tags.push(entry.tag16);
-        } else if used_bytes.saturating_add(wire_len) <= max_bytes
-            && included_entries.len() < u16::MAX as usize
-        {
-            used_bytes += wire_len;
-            included_tags.push(entry.tag16);
-            included_entries.push(entry);
-        } else {
-            deferred_tags.push(entry.tag16);
-        }
-    }
-
-    let blob = encode_post_slot(master_seed, &included_entries, max_bytes)?;
-    Ok(PackedPostSlot {
-        blob,
-        included_tags,
-        deferred_tags,
-        oversized_tags,
-    })
-}
-
-/// Merges remote slot entries with higher-priority local additions (removing own dummies and
-/// acknowledged `remove_tags`) and packs the result within `max_bytes` via `pack_post_slot`.
-pub fn merge_and_pack_post_slot(
-    master_seed: &[u8; 32],
-    remote_slot_bytes: Option<&[u8]>,
-    local_additions: &[PostBoxEntry],
-    remove_tags: &[[u8; 16]],
-    max_bytes: usize,
-) -> Result<PackedPostSlot, MarketError> {
-    let mut merged: Vec<PostBoxEntry> = Vec::new();
-    let mut seen_tags: BTreeSet<[u8; 16]> = BTreeSet::new();
-
-    for addition in local_additions {
-        if is_own_dummy_post_box(master_seed, addition) {
-            continue;
-        }
-        if remove_tags.iter().any(|t| t == &addition.tag16) {
-            continue;
-        }
-        if seen_tags.insert(addition.tag16) {
-            merged.push(addition.clone());
-        }
-    }
-
-    if let Some(bytes) = remote_slot_bytes {
-        if !bytes.is_empty() {
-            let remote_entries = decode_post_slot(bytes)?;
-            for entry in remote_entries {
-                if is_own_dummy_post_box(master_seed, &entry) {
-                    continue;
-                }
-                if remove_tags.iter().any(|t| t == &entry.tag16) {
-                    continue;
-                }
-                if seen_tags.insert(entry.tag16) {
-                    merged.push(entry);
-                }
-            }
-        }
-    }
-
-    pack_post_slot(master_seed, &merged, max_bytes)
 }
 
 /// Delivery receipt payload (§6.2).

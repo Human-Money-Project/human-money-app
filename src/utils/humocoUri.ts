@@ -12,16 +12,45 @@ import { NON_NEGATIVE_DECIMAL_RE } from './format';
 import { normalizeGeoList } from './geoUtils';
 import { formatShortSyncUrl, isSyncListJsonUrl } from './syncUrl';
 
+const POST_SLOT_ID_B64_RE = /^[A-Za-z0-9_-]{43}$/;
+const POST_OPEN_TOKEN_B64_RE = /^[A-Za-z0-9_-]{22}$/;
+
+/**
+ * Decodes a 43-char URL-safe base64 (`ps`) Post slot ID into canonical 64-char lowercase hex.
+ */
+export function decodeSlotIdB64ToHex64(raw?: string | null): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed || !POST_SLOT_ID_B64_RE.test(trimmed)) return null;
+  try {
+    const b64 = trimmed.replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (b64.length % 4)) % 4;
+    const padded = b64 + '='.repeat(padLen);
+    const bin = typeof globalThis.atob === 'function' ? globalThis.atob(padded) : '';
+    if (bin.length !== 32) return null;
+    let out = '';
+    for (let i = 0; i < bin.length; i += 1) {
+      out += bin.charCodeAt(i).toString(16).padStart(2, '0');
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 export interface ContactCardParams {
   did: string;
   name?: string;
   syncUrls?: string[];
+  postSlotIdB64?: string;
+  postOpenTokenB64?: string;
 }
 
 export interface ParsedContactCard {
   did: string;
   name?: string;
   syncUrls?: string[];
+  postSlotIdB64?: string;
+  postOpenTokenB64?: string;
 }
 
 export interface PaymentRequestParams {
@@ -34,6 +63,8 @@ export interface PaymentRequestParams {
   note?: string;
   isTest?: boolean;
   geo?: string[];
+  postSlotIdB64?: string;
+  postOpenTokenB64?: string;
 }
 
 export interface ParsedPaymentRequest {
@@ -46,6 +77,8 @@ export interface ParsedPaymentRequest {
   note?: string;
   isTest?: boolean;
   geo?: string[];
+  postSlotIdB64?: string;
+  postOpenTokenB64?: string;
 }
 
 const CONTACT_URI_REGEX = /(?<![A-Za-z0-9/._-])humoco:\/\/contact\?([^\s<>"'`„“”‚‘’«»‹›#]+)/i;
@@ -165,7 +198,13 @@ function compactSyncUrlForUri(raw: string): string {
 /**
  * Builds a canonical humoco://contact URI with optional name and up to 3 compact sync URLs.
  */
-export function buildContactUri({ did, name, syncUrls }: ContactCardParams): string {
+export function buildContactUri({
+  did,
+  name,
+  syncUrls,
+  postSlotIdB64,
+  postOpenTokenB64,
+}: ContactCardParams): string {
   const cleanDid = did.trim();
   const cleanName = name?.trim();
 
@@ -184,6 +223,12 @@ export function buildContactUri({ did, name, syncUrls }: ContactCardParams): str
     for (const url of valid) {
       params.append('sync', url);
     }
+  }
+  if (postSlotIdB64 && POST_SLOT_ID_B64_RE.test(postSlotIdB64.trim())) {
+    params.set('ps', postSlotIdB64.trim());
+  }
+  if (postOpenTokenB64 && POST_OPEN_TOKEN_B64_RE.test(postOpenTokenB64.trim())) {
+    params.set('pt', postOpenTokenB64.trim());
   }
 
   return `humoco://contact?${params.toString().replace(/\+/g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29')}`;
@@ -237,11 +282,18 @@ export function parseContactCard(input: string): ParsedContactCard | null {
         .filter(Boolean)
         .slice(0, 3);
 
+      const rawPs = searchParams.get('ps')?.trim();
+      const rawPt = searchParams.get('pt')?.trim();
+      const postSlotIdB64 = rawPs && POST_SLOT_ID_B64_RE.test(rawPs) ? rawPs : undefined;
+      const postOpenTokenB64 = rawPt && POST_OPEN_TOKEN_B64_RE.test(rawPt) ? rawPt : undefined;
+
       if (did && isValidUserIdFormat(did)) {
         return {
           did,
           name,
           syncUrls: syncUrls.length > 0 ? syncUrls : undefined,
+          postSlotIdB64,
+          postOpenTokenB64,
         };
       }
     } catch {
@@ -355,6 +407,12 @@ export function buildPaymentRequestUri(params: PaymentRequestParams): string {
   if (params.isTest) searchParams.set('test', 'true');
   const validGeo = normalizeGeoList(params.geo);
   if (validGeo.length > 0) searchParams.set('geo', validGeo.join(','));
+  if (params.postSlotIdB64 && POST_SLOT_ID_B64_RE.test(params.postSlotIdB64.trim())) {
+    searchParams.set('ps', params.postSlotIdB64.trim());
+  }
+  if (params.postOpenTokenB64 && POST_OPEN_TOKEN_B64_RE.test(params.postOpenTokenB64.trim())) {
+    searchParams.set('pt', params.postOpenTokenB64.trim());
+  }
   searchParams.set('v', '1');
 
   return `humoco://pay?${searchParams.toString().replace(/\+/g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29')}`;
@@ -485,6 +543,10 @@ export function parsePaymentRequest(input: string): ParsedPaymentRequest | null 
       ? normalizeGeoList(rawGeoParam.split(','))
       : [];
     const geo = parsedGeo.length > 0 ? parsedGeo : undefined;
+    const rawPs = searchParams.get('ps')?.trim();
+    const rawPt = searchParams.get('pt')?.trim();
+    const postSlotIdB64 = rawPs && POST_SLOT_ID_B64_RE.test(rawPs) ? rawPs : undefined;
+    const postOpenTokenB64 = rawPt && POST_OPEN_TOKEN_B64_RE.test(rawPt) ? rawPt : undefined;
 
     return {
       to,
@@ -496,6 +558,8 @@ export function parsePaymentRequest(input: string): ParsedPaymentRequest | null 
       note,
       isTest,
       geo,
+      postSlotIdB64,
+      postOpenTokenB64,
     };
   } catch {
     return null;

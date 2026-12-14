@@ -6,6 +6,7 @@ pub const MAX_SYNC_LIST_JSON_BYTES: usize = 64 * 1024;
 const MAX_LOCK_BATCH_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_INDEX_JSON_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SLOT_BLOB_BODY_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_POST_INBOX_BODY_BYTES: usize = 4 * 1024 * 1024 + 4096;
 pub const MAX_MEDIA_BLOB_BODY_BYTES: usize = humoco_market::MAX_AD_MEDIA_BYTES + 1024;
 const MIN_RETRY_AFTER_SECS: u64 = 1;
 const MAX_RETRY_AFTER_SECS: u64 = 3600;
@@ -13,6 +14,7 @@ const POW_START_NONCE_MASK: u64 = (1u64 << 52) - 1;
 
 mod http;
 mod lock_api;
+mod post_api;
 mod revocation;
 mod slots;
 pub(crate) mod ssrf;
@@ -30,6 +32,10 @@ pub use lock_api::{
     probe_lock_server, request_genesis_ticket, request_genesis_ticket_with_slot,
     verify_lock_delegation, verify_lock_probe_response, verify_lock_selftest,
     MAX_LOCK_DELEGATION_FUTURE_SKEW_SECS,
+};
+pub use post_api::{
+    get_post_inbox, get_post_salt, post_ack, post_deposit, put_post_acl, serialize_post_acl_body,
+    PostDepositResponse, PostSaltResponse,
 };
 pub use revocation::{
     canonical_revocation_message, fetch_revocation_notice, push_lock_delegation,

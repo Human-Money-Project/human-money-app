@@ -455,12 +455,19 @@ export interface FrontendTrustChangeImpact {
     canSendMePostAfter: boolean;
 }
 
+export type PostDeliveryStatus =
+    | 'deposited_direct_contact'
+    | 'deposited_may_need_review'
+    | 'not_deposited_or_retrying'
+    | string;
+
 export interface FrontendPostDepositResult {
     depositedTo: number;
     recipientDepositedTo: number;
     msgId: string;
     deferredCount?: number;
     queuedForNextFlush?: boolean;
+    deliveryStatus?: PostDeliveryStatus;
     errors: string[];
 }
 
@@ -556,6 +563,23 @@ export interface FrontendPendingPaymentRequest {
     createdAt: number;
 }
 
+export interface FrontendPendingNonContactPayment {
+    msgId: string;
+    senderDid: string;
+    senderName?: string | null;
+    senderClass: 'network_peer' | 'unknown_stranger' | string;
+    createdAt: number;
+    amount: string;
+    unit: string;
+    standardName: string;
+    issuerDid: string;
+    issuerName?: string | null;
+    trustScore: number;
+    l2Status: 'online_green' | 'offline_yellow' | 'unverified' | string;
+    canReturn: boolean;
+    isToCreator: boolean;
+}
+
 export interface FrontendPostInboxSummary {
     pendingSignRequests: FrontendPendingSignRequest[];
     pendingWotHandshakes: FrontendPendingWotHandshake[];
@@ -564,6 +588,9 @@ export interface FrontendPostInboxSummary {
     unacknowledgedPayments: string[];
     unsupportedMessages?: FrontendUnsupportedPostItem[];
     pendingTolerancePayments?: FrontendPendingTolerancePayment[];
+    pendingNonContactPayments?: FrontendPendingNonContactPayment[];
+    mutedPostSenders?: string[];
+    postOpenTokenB64?: string | null;
 }
 
 export interface FrontendPostSyncResult {

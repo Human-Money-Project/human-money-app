@@ -184,6 +184,7 @@ export function useSendTransfer({
     const [isResolvingCard, setIsResolvingCard] = useState(false);
     const [confirmedSnapshot, setConfirmedSnapshot] = useState<ConfirmedTransferSnapshot | null>(null);
     const [recipientGeo, setRecipientGeo] = useState<string[]>(() => initialRecipientGeo ?? []);
+    const [recipientOpenTokenB64, setRecipientOpenTokenB64] = useState<string | null>(null);
     const [ephemeralWotList, setEphemeralWotList] = useState<string | null>(
         () => initialEphemeralWotList ?? null,
     );
@@ -723,6 +724,7 @@ export function useSendTransfer({
             dispatch({ type: 'SET_RECIPIENT', id: res.to });
             dispatch({ type: 'SET_NOTES', notes: res.note ?? '' });
             setRecipientGeo(res.geo ?? []);
+            setRecipientOpenTokenB64(res.postOpenTokenB64 ?? null);
             if (rawText.trim() !== initialPaymentUri?.trim()) {
                 setEphemeralWotList(null);
             }
@@ -792,6 +794,7 @@ export function useSendTransfer({
         if (parsed?.kind === 'contact') {
             dispatch({ type: 'SET_FEEDBACK', msg: '' });
             setRecipient(parsed.contact.did);
+            setRecipientOpenTokenB64(parsed.contact.postOpenTokenB64 ?? null);
             return true;
         }
         if (parsed?.kind === 'card') {
@@ -957,6 +960,7 @@ export function useSendTransfer({
             customSenderName: state.customSenderName,
             privacyMode: state.privacyMode,
             sendCardOverride,
+            recipientOpenTokenB64,
             roundUpSummary: activeRoundUpSummary ? { ...activeRoundUpSummary } : null,
         });
         dispatch({ type: 'TOGGLE_CONFIRM', value: true });
@@ -999,6 +1003,7 @@ export function useSendTransfer({
                 bundleId: txOutcome.bundleResult.bundleId,
                 depositedTo: txOutcome.depositedTo,
                 recipientDepositedTo: txOutcome.recipientDepositedTo,
+                deliveryStatus: txOutcome.deliveryStatus,
                 depositError: txOutcome.depositError,
             });
         } catch (e) {

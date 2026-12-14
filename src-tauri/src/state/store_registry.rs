@@ -85,7 +85,7 @@ pub const STORE_INTERNAL_LIFECYCLE: StoreSpec<crate::settings::InternalLifecycle
     StoreSpec::new(StorageTier::DeviceState, "internal_lifecycle_state");
 
 // =============================================================================
-// StorageTier::Cache (4 encrypted local caches, excluded from backup, clearable)
+// StorageTier::Cache (5 encrypted local caches, excluded from backup, clearable)
 // =============================================================================
 
 pub const STORE_MARKET_CARDS: StoreSpec<humoco_market::CardStore> =
@@ -94,6 +94,9 @@ pub const STORE_MARKET_SYNC: StoreSpec<crate::state::StoredSyncState> =
     StoreSpec::new(StorageTier::Cache, "market_sync_state");
 pub const STORE_POST_POLL_CACHE: StoreSpec<crate::state::StoredPostPollCache> =
     StoreSpec::new(StorageTier::Cache, "post_poll_cache");
+pub const STORE_PENDING_NON_CONTACT_PAYMENTS: StoreSpec<
+    Vec<crate::state::StoredPendingNonContactPayment>,
+> = StoreSpec::new(StorageTier::Cache, "pending_non_contact_payments");
 pub const STORE_APP_NOTICES: StoreSpec<crate::models::StoredAppNotices> =
     StoreSpec::new(StorageTier::Cache, "app_notices");
 

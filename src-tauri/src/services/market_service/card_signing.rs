@@ -491,18 +491,45 @@ pub(crate) fn rebuild_and_sign_own_card_with_drops_and_profile_and_coords(
         }
     }
 
+    // Embed current 16-byte Post open_token (22-char base64url) so asymmetric network peers
+    // and inquiry senders can deposit into the publisher's inbox without a prior DH ACK.
+    if let Ok(mut post_state) =
+        crate::services::post_service::load_post_state_with_service(service, _password)
+    {
+        if crate::services::post_service::ensure_post_inbox_keys(&mut post_state) {
+            let _ = crate::state::save_store(
+                service,
+                crate::state::STORE_POST_STATE,
+                &post_state,
+                _password,
+            );
+        }
+        if let Some(tok) = post_state.post_open_tokens.last() {
+            items.push((
+                humoco_market::CardItem::PostOpenToken(humoco_market::encode_open_token_b64(tok)),
+                max_hops,
+            ));
+        }
+    }
+
     let last_v = stored.last_card.as_ref().map(|c| c.payload.v);
     let v = humoco_market::next_card_version(last_v, now);
     let validity_years = stored.validity_years.clamp(1, 3) as u64;
     let valid_until = now.saturating_add(validity_years * 365 * 86_400);
 
-    let drops = override_drops.unwrap_or_else(|| {
+    let mut drops = override_drops.unwrap_or_else(|| {
         stored
             .last_card
             .as_ref()
             .map(|c| c.payload.drops.clone())
             .unwrap_or_default()
     });
+    let sync_ctx = crate::services::common::SyncIdentityContext {
+        my_did: my_identity.user_id.clone(),
+        my_ed_sk: my_signing_key.clone(),
+        master_seed: zeroize::Zeroizing::new(my_signing_key.to_bytes()),
+    };
+    crate::services::post_service::attach_own_slot_ids_drop(&sync_ctx, &mut drops);
 
     let payload_input = humoco_market::CardPayloadInput {
         did: my_account_id,

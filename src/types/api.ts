@@ -104,6 +104,7 @@ export interface UiPreferences {
     wotShareViaSync: boolean;
     postAcceptFromContacts: boolean;
     mediaAutoLoadMaxHops: number;
+    postPaymentIntakePolicy?: 'standard' | 'strict' | string;
     mutedMarketDids?: string[];
 }
 
@@ -166,6 +167,7 @@ export interface UiPreferencesPatch {
     wotShareViaSync?: boolean;
     postAcceptFromContacts?: boolean;
     mediaAutoLoadMaxHops?: number;
+    postPaymentIntakePolicy?: 'standard' | 'strict' | string;
     mutedMarketDids?: string[];
 }
 
@@ -258,7 +260,7 @@ export type AppState =
       }
     | { view: "receive_bundle"; droppedFile?: { name: string; bytes: number[]; launchItem?: string } }
     | { view: "transaction_history" }
-    | { view: "transfer_success"; bundleData: number[]; recipientId: string; summary: string; l2Dispatch?: IntentDispatchObservation[]; bundleId?: string; depositedTo?: number; recipientDepositedTo?: number; depositError?: string }
+    | { view: "transfer_success"; bundleData: number[]; recipientId: string; summary: string; l2Dispatch?: IntentDispatchObservation[]; bundleId?: string; depositedTo?: number; recipientDepositedTo?: number; depositError?: string; deliveryStatus?: string }
     | { view: "receive_success"; payload: ReceiveSuccessPayload; pendingCommit?: PendingReceiveCommit; launchItem?: string }
     | { view: "address_book"; initialSearchQuery?: string; initialOpenAddModal?: boolean; initialContactPayload?: string; previousView?: AppState }
     | { view: "sign_request"; voucherData: VoucherDetails; requestMsgId?: string; senderDid?: string; anchorManifestJson?: string; anchorDelegationsJson?: string }
