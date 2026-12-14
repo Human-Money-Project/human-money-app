@@ -314,7 +314,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
 
         fetchImpact();
         return () => { active = false; };
-    }, [selectedRole, standardContent, voucherData, signerDetailsKey, sanitizedSignerDetails]);
+    }, [selectedRole, standardContent, voucherData, signerDetailsKey, sanitizedSignerDetails, t]);
 
     useEffect(() => {
         let active = true;

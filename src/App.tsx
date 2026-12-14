@@ -131,11 +131,11 @@ function AppContent() {
                 await refreshSessionStatus?.();
             }
         } catch (err) {
-            setClockAdvanceError(translateError(err));
+            setClockAdvanceError(translateError(err, t));
         } finally {
             setConfirmingForwardClock(false);
         }
-    }, [confirmingForwardClock, protectAction, refreshSessionStatus]);
+    }, [confirmingForwardClock, protectAction, refreshSessionStatus, t]);
 
     useEffect(() => {
         let mounted = true;
