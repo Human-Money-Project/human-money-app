@@ -887,4 +887,31 @@ describe('SettingsView Component', () => {
       patchUiSpy.mockRestore();
     }
   });
+
+  it('commits autoLogoutSeconds and autoLogoutOnHide via AppAccessCard and refreshes session context immediately', async () => {
+    const user = userEvent.setup();
+    renderSettingsView('simple');
+
+    await screen.findByTestId('auto-logout-chip-30');
+    await user.click(screen.getByTestId('auto-logout-chip-30'));
+
+    await waitFor(() => {
+      expect(settingsService.patchSecurityPolicy).toHaveBeenCalledWith(
+        { autoLogoutSeconds: 1800 },
+        'test-password'
+      );
+      expect(mockRefreshSessionStatus).toHaveBeenCalled();
+    });
+
+    mockRefreshSessionStatus.mockClear();
+    await user.click(screen.getByTestId('auto-logout-on-hide-toggle'));
+
+    await waitFor(() => {
+      expect(settingsService.patchSecurityPolicy).toHaveBeenCalledWith(
+        { autoLogoutOnHide: true },
+        'test-password'
+      );
+      expect(mockRefreshSessionStatus).toHaveBeenCalled();
+    });
+  });
 });

@@ -94,8 +94,8 @@ export const authService = {
         });
     },
 
-    refreshSessionActivity: async () => {
-        return await invoke<void>("refresh_session_activity");
+    refreshSessionActivity: async (): Promise<boolean> => {
+        return await invoke<boolean>("refresh_session_activity");
     },
 
     getSessionStatus: async (): Promise<SessionStatusDto> => {

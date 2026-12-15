@@ -149,6 +149,10 @@ impl Default for UiPreferences {
 pub struct SecurityPolicy {
     #[serde(default = "default_session_timeout_seconds")]
     pub session_timeout_seconds: u64,
+    #[serde(default = "default_auto_logout_seconds")]
+    pub auto_logout_seconds: u64,
+    #[serde(default)]
+    pub auto_logout_on_hide: bool,
     #[serde(default = "default_privacy_default")]
     pub privacy_default: String,
     #[serde(default)]
@@ -177,6 +181,8 @@ impl Default for SecurityPolicy {
     fn default() -> Self {
         Self {
             session_timeout_seconds: default_session_timeout_seconds(),
+            auto_logout_seconds: default_auto_logout_seconds(),
+            auto_logout_on_hide: false,
             privacy_default: default_privacy_default(),
             dev_mode_unlocked: false,
             auto_backup_enabled: true,
@@ -456,6 +462,8 @@ impl UiPreferencesPatch {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct SecurityPolicyPatch {
     pub session_timeout_seconds: Option<u64>,
+    pub auto_logout_seconds: Option<u64>,
+    pub auto_logout_on_hide: Option<bool>,
     pub privacy_default: Option<String>,
     pub dev_mode_unlocked: Option<bool>,
     pub auto_backup_enabled: Option<bool>,
@@ -468,6 +476,14 @@ pub struct SecurityPolicyPatch {
 
 impl SecurityPolicyPatch {
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(secs) = self.auto_logout_seconds {
+            if secs != 0 && secs < 60 {
+                return Err(
+                    "Invalid auto_logout_seconds: must be 0 (disabled) or at least 60 seconds"
+                        .to_string(),
+                );
+            }
+        }
         if let Some(ref v) = self.privacy_default {
             let trimmed = v.trim();
             if !matches!(trimmed, "ask" | "stealth" | "public") {
@@ -513,6 +529,14 @@ impl SecurityPolicyPatch {
         if let Some(v) = self.session_timeout_seconds {
             target.session_timeout_seconds = v;
         }
+        if let Some(v) = self.auto_logout_seconds {
+            if v == 0 || v >= 60 {
+                target.auto_logout_seconds = v;
+            }
+        }
+        if let Some(v) = self.auto_logout_on_hide {
+            target.auto_logout_on_hide = v;
+        }
         if let Some(ref v) = self.privacy_default {
             let trimmed = v.trim();
             if matches!(trimmed, "ask" | "stealth" | "public") {
@@ -548,6 +572,10 @@ impl SecurityPolicyPatch {
 
 fn default_session_timeout_seconds() -> u64 {
     600
+}
+
+fn default_auto_logout_seconds() -> u64 {
+    900
 }
 
 fn default_share_min_level() -> u8 {
@@ -874,5 +902,48 @@ mod tests {
         blank_pol.apply_to(&mut policy);
         assert_eq!(policy.backup_sync_folder, None);
         assert_eq!(policy.backup_protection_mode, None);
+    }
+
+    #[test]
+    fn test_auto_logout_policy_defaults_and_validation() {
+        let def = SecurityPolicy::default();
+        assert_eq!(def.auto_logout_seconds, 900);
+        assert!(!def.auto_logout_on_hide);
+
+        // Deserializing legacy policy JSON without new fields yields safe defaults
+        let from_legacy: SecurityPolicy = serde_json::from_str(r#"{"sessionTimeoutSeconds": 300}"#).unwrap();
+        assert_eq!(from_legacy.auto_logout_seconds, 900);
+        assert!(!from_legacy.auto_logout_on_hide);
+
+        // Boundary validation: 0 (never) and >= 60 accepted; 1..=59 rejected
+        for valid in [0, 60, 900, 3600] {
+            let patch = SecurityPolicyPatch {
+                auto_logout_seconds: Some(valid),
+                ..Default::default()
+            };
+            assert_eq!(patch.validate(), Ok(()), "expected {valid}s to be valid");
+        }
+        for invalid in [1, 30, 59] {
+            let patch = SecurityPolicyPatch {
+                auto_logout_seconds: Some(invalid),
+                ..Default::default()
+            };
+            let err = patch.validate().unwrap_err();
+            assert!(
+                err.contains("at least 60 seconds"),
+                "expected >=60s error for {invalid}s, got: {err}"
+            );
+        }
+
+        let mut policy = SecurityPolicy::default();
+        let patch = SecurityPolicyPatch {
+            auto_logout_seconds: Some(300),
+            auto_logout_on_hide: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(patch.validate(), Ok(()));
+        patch.apply_to(&mut policy);
+        assert_eq!(policy.auto_logout_seconds, 300);
+        assert!(policy.auto_logout_on_hide);
     }
 }

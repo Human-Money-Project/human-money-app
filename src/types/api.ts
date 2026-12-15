@@ -110,6 +110,8 @@ export interface UiPreferences {
 
 export interface SecurityPolicy {
     sessionTimeoutSeconds: number;
+    autoLogoutSeconds?: number;
+    autoLogoutOnHide?: boolean;
     privacyDefault: PrivacyDefault;
     devModeUnlocked: boolean;
     autoBackupEnabled: boolean;
@@ -173,6 +175,8 @@ export interface UiPreferencesPatch {
 
 export interface SecurityPolicyPatch {
     sessionTimeoutSeconds?: number;
+    autoLogoutSeconds?: number;
+    autoLogoutOnHide?: boolean;
     privacyDefault?: PrivacyDefault;
     devModeUnlocked?: boolean;
     autoBackupEnabled?: boolean;

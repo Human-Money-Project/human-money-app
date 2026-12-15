@@ -73,6 +73,8 @@ function AppContent() {
         clearLocks,
         isAuthenticated,
         protectAction,
+        autoLogoutNotice,
+        dismissAutoLogoutNotice,
         clockDriftDetected,
         forwardClockDriftDetected,
         refreshSessionStatus,
@@ -639,6 +641,18 @@ function AppContent() {
                                         : 'pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))]'
                                 }`}
                             >
+                                {!isLoggedIn && autoLogoutNotice && (
+                                    <div className="w-full max-w-xl mx-auto mt-3 mb-2 shrink-0" data-testid="auto-logout-banner">
+                                        <AlertBanner
+                                            variant="info"
+                                            onDismiss={dismissAutoLogoutNotice}
+                                        >
+                                            {autoLogoutNotice === 'background'
+                                                ? t('auth.autoLoggedOutBackground')
+                                                : t('auth.autoLoggedOutInactivity')}
+                                        </AlertBanner>
+                                    </div>
+                                )}
                                 {!isLoggedIn && (hasDeferredLink || hasDeferredFile || pendingDroppedFile || launchQueue.length > 0) && (
                                     <div className="w-full max-w-xl mx-auto mt-3 mb-2 shrink-0" data-testid="pending-deeplink-banner">
                                         <AlertBanner

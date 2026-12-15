@@ -562,18 +562,35 @@ pub fn handover_to_this_device(
     )
 }
 
+pub(crate) fn logout_with_service_locked(
+    state: &AppState,
+    service: &mut human_money_core::app_service::AppService,
+) {
+    service.logout();
+    // Clear cached profile data while still holding the service lock (`service -> profile_caches`)
+    // so no concurrent request can repopulate caches after logout starts.
+    state.clear_all_caches();
+}
+
 pub fn logout_impl(state: &AppState) {
     info!("Logging out...");
     {
         let mut service = state.service.lock().unwrap();
-        service.logout();
-        // Clear cached profile data while still holding the service lock (`service -> profile_caches`)
-        // so no concurrent request can repopulate caches after logout starts.
-        state.clear_all_caches();
+        logout_with_service_locked(state, &mut service);
     }
     state.release_profile_lock();
     state.clear_sync_cooldown();
     info!("Logout complete.");
+}
+
+/// Checks inactivity auto-logout before acquiring `state.service` so `logout_impl` cannot deadlock.
+pub(crate) fn enforce_auto_logout_if_expired_impl(state: &AppState) -> bool {
+    if state.is_auto_logout_expired() {
+        info!("Auto-logout triggered due to inactivity.");
+        logout_impl(state);
+        return true;
+    }
+    false
 }
 
 #[tauri::command]
@@ -650,6 +667,7 @@ pub fn confirm_forward_clock_advance(
 }
 
 pub fn get_session_status_impl(state: &AppState) -> Result<SessionStatusDto, FrontendError> {
+    let _ = enforce_auto_logout_if_expired_impl(state);
     let mut service = state.lock_service()?;
     state.sync_if_core_locked(&service);
     if service.is_wallet_unlocked() && !service.is_session_active() {
@@ -692,6 +710,7 @@ pub fn unlock_session_impl(
         .unlock_session(password, timeout_seconds)
         .map_err(FrontendError::from)?;
     state.clear_one_shot_pin_grant();
+    state.touch_session_activity();
     if timeout_seconds > 0 {
         state.notify_sync_coordinator();
     }
@@ -714,11 +733,25 @@ pub fn lock_session(state: tauri::State<AppState>) {
     state.clear_one_shot_pin_grant();
 }
 
+pub fn refresh_session_activity_impl(state: &AppState) -> bool {
+    if enforce_auto_logout_if_expired_impl(state) {
+        return false;
+    }
+    {
+        let mut service = state.service.lock().unwrap_or_else(|e| e.into_inner());
+        if !service.is_wallet_unlocked() {
+            state.sync_if_core_locked(&service);
+            return false;
+        }
+        let _ = service.refresh_session_activity();
+    }
+    state.touch_session_activity();
+    true
+}
+
 #[tauri::command]
-pub fn refresh_session_activity(state: tauri::State<AppState>) {
-    // Loggt nicht, um Spam zu vermeiden
-    let mut service = state.service.lock().unwrap();
-    let _ = service.refresh_session_activity();
+pub fn refresh_session_activity(state: tauri::State<AppState>) -> bool {
+    refresh_session_activity_impl(&state)
 }
 
 #[tauri::command]
@@ -1077,6 +1110,7 @@ pub fn unlock_session_with_pin_impl(
     match service.unlock_secondary_session(&secret, timeout_seconds) {
         Ok(()) => {
             let _ = pin_keystore::reset_failed_attempts(keystore_dir, folder_name);
+            state.touch_session_activity();
             let mut status = build_session_status(&service);
             if timeout_seconds == 0 {
                 status.one_shot_grant = Some(state.issue_one_shot_pin_grant(&service, secret)?);
@@ -1335,6 +1369,7 @@ pub fn elevate_session_with_password_impl(
         .elevate_session(master_password, timeout_seconds)
         .map_err(FrontendError::from)?;
     state.clear_one_shot_pin_grant();
+    state.touch_session_activity();
     if timeout_seconds > 0 {
         state.notify_sync_coordinator();
     }
@@ -3258,5 +3293,115 @@ mod tests {
             !cleared.clock_drift_detected && !cleared.forward_clock_drift_detected,
             "F24: confirm_forward_clock_advance must clear drift flags (got {cleared:?})"
         );
+    }
+
+    #[test]
+    fn test_auto_logout_dual_clock_and_wake_bypass_prevention() {
+        use crate::session::{current_wall_ms, SessionActivity};
+        use std::time::{Duration, Instant};
+
+        // 1. Unit invariant on SessionActivity::is_expired_at
+        let t_mono = Instant::now();
+        let t_wall = 1_700_000_000_000u64;
+        let act = SessionActivity {
+            last_activity_mono: t_mono,
+            last_activity_wall_ms: t_wall,
+        };
+        assert!(!act.is_expired_at(900, t_mono + Duration::from_secs(899), t_wall + 899_000));
+        assert!(!act.is_expired_at(0, t_mono + Duration::from_secs(99_999), t_wall + 99_999_000));
+        // Wall-clock elapsed (simulating phone/laptop sleep where Instant froze) -> expired
+        assert!(act.is_expired_at(900, t_mono, t_wall + 900_000));
+        // Monotonic elapsed (simulating system clock rolled backwards) -> expired
+        assert!(act.is_expired_at(900, t_mono + Duration::from_secs(900), t_wall.saturating_sub(500_000)));
+
+        // 2. Integration invariant: get_session_status_impl does NOT reset activity, and triggers full
+        //    logout without deadlock when expired.
+        let env = setup_pin_test_profile("auto_logout_status", false, "dev-auto-logout");
+        {
+            let mut svc = env.app_state.service.lock().unwrap();
+            env.app_state
+                .initialize_profile_session(&mut svc, env.master_pw)
+                .unwrap();
+        }
+        let st_ok = get_session_status_impl(&env.app_state).unwrap();
+        assert!(st_ok.is_unlocked);
+
+        // Simulate sleep past default 900s (wall-clock jumped forward, monotonic stayed fresh)
+        let now_m = Instant::now();
+        let expired_wall = current_wall_ms().saturating_sub(901_000);
+        env.app_state.set_session_activity_for_test(SessionActivity {
+            last_activity_mono: now_m,
+            last_activity_wall_ms: expired_wall,
+        });
+
+        let st_expired = get_session_status_impl(&env.app_state).unwrap();
+        assert!(!st_expired.is_unlocked);
+        assert!(!st_expired.has_cached_session);
+        assert_eq!(st_expired.access_mode, "locked");
+        assert!(
+            !env.app_state.service.lock().unwrap().is_wallet_unlocked(),
+            "auto-logout must lock Core AppService and wipe in-memory keys"
+        );
+        assert!(
+            env.app_state.cache_security_policy().is_none(),
+            "auto-logout must wipe profile caches"
+        );
+
+        // 3. Wake-from-sleep mouse-move bypass prevention:
+        //    refresh_session_activity_impl after expiry must return false and logout instead of extending!
+        let env2 = setup_pin_test_profile("auto_logout_refresh", false, "dev-auto-logout-2");
+        {
+            let mut svc = env2.app_state.service.lock().unwrap();
+            env2.app_state
+                .initialize_profile_session(&mut svc, env2.master_pw)
+                .unwrap();
+        }
+        assert!(refresh_session_activity_impl(&env2.app_state));
+
+        env2.app_state.set_session_activity_for_test(SessionActivity {
+            last_activity_mono: Instant::now(),
+            last_activity_wall_ms: current_wall_ms().saturating_sub(901_000),
+        });
+        assert!(
+            !refresh_session_activity_impl(&env2.app_state),
+            "refresh_session_activity_impl must reject expired sessions and trigger logout"
+        );
+        assert!(!env2.app_state.service.lock().unwrap().is_wallet_unlocked());
+
+        // 4. Access-control invariant: DailyPay PIN session cannot disable or modify auto_logout settings
+        let env_pin = setup_pin_test_profile("auto_logout_pin_acl", true, "dev-auto-logout-3");
+        enable_profile_pin_impl(
+            env_pin.master_pw,
+            "246810",
+            "dailyPay",
+            &env_pin.folder,
+            &env_pin.keystore_dir,
+            "dev-auto-logout-3",
+            &env_pin.app_state,
+        )
+        .unwrap();
+        logout_impl(&env_pin.app_state);
+        login_with_pin_impl(
+            &env_pin.folder,
+            "246810",
+            false,
+            "dev-auto-logout-3".to_string(),
+            &env_pin.keystore_dir,
+            "dev-auto-logout-3",
+            &env_pin.app_state,
+            None,
+        )
+        .unwrap();
+        let pin_err = crate::services::settings_service::patch_security_policy_impl(
+            crate::settings::SecurityPolicyPatch {
+                auto_logout_seconds: Some(0),
+                auto_logout_on_hide: Some(false),
+                ..Default::default()
+            },
+            None,
+            &env_pin.app_state,
+        )
+        .expect_err("DailyPay PIN session must not weaken auto_logout_seconds");
+        assert_eq!(pin_err.code, "error.auth.insufficientAccessMode");
     }
 }

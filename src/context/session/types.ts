@@ -2,6 +2,7 @@ import type { SessionAccessMode } from '../../services/authService';
 import type { IntegrityReport } from '../../types';
 
 export type SecurityLockdownKind = 'handover' | 'clone' | 'fork' | null;
+export type AutoLogoutReason = 'inactivity' | 'background' | null;
 
 export interface SecurityLockdownDetails {
     targetEpoch?: number;
@@ -30,7 +31,7 @@ export interface SessionContextType {
     setProfileName: (name: string) => void;
     setFolderName?: (folder: string) => void;
     notifyLogin: (name?: string, folder?: string) => void;
-    notifyLogout: () => void;
+    notifyLogout: (options?: { reason?: AutoLogoutReason }) => void;
     isForkLocked: boolean;
     lockdownKind: SecurityLockdownKind;
     lockdownDetails: SecurityLockdownDetails | null;
@@ -42,6 +43,10 @@ export interface SessionContextType {
     lockSession: (options?: { showLockScreen?: boolean }) => Promise<void>;
     isScreenLocked?: boolean;
     sessionTimeoutSeconds?: number | null;
+    autoLogoutSeconds?: number | null;
+    autoLogoutOnHide?: boolean;
+    autoLogoutNotice?: AutoLogoutReason;
+    dismissAutoLogoutNotice?: () => void;
     clockDriftDetected?: boolean;
     forwardClockDriftDetected?: boolean;
     refreshSessionStatus?: () => Promise<void>;

@@ -2,10 +2,14 @@ import { renderHook, act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSessionHeartbeat } from '../useSessionHeartbeat';
 import { authService, type SessionStatusDto } from '../../services/authService';
+import {
+    resetBackgroundLogoutGuardForTest,
+    withBackgroundLogoutSuppressed,
+} from '../../utils/backgroundLogoutGuard';
 
 vi.mock('../../services/authService', () => ({
     authService: {
-        refreshSessionActivity: vi.fn().mockResolvedValue(undefined),
+        refreshSessionActivity: vi.fn().mockResolvedValue(true),
         getSessionStatus: vi.fn(),
     },
 }));
@@ -22,11 +26,14 @@ describe('useSessionHeartbeat', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
+        resetBackgroundLogoutGuardForTest();
+        vi.mocked(authService.refreshSessionActivity).mockResolvedValue(true);
         vi.useFakeTimers();
         vi.setSystemTime(new Date(10_000));
     });
 
     afterEach(() => {
+        resetBackgroundLogoutGuardForTest();
         vi.useRealTimers();
         if (originalVisibilityDescriptor) {
             Object.defineProperty(document, 'visibilityState', originalVisibilityDescriptor);
@@ -35,12 +42,21 @@ describe('useSessionHeartbeat', () => {
         }
     });
 
-    it('refreshes session activity on mobile touchstart and pointerdown events with throttling', () => {
+    it('refreshes session activity on mobile touchstart and pointerdown even when hasCachedSession is false (timeout=0)', () => {
         const lastHeartbeatRef = { current: 0 };
         const onStatusSync = vi.fn();
+        const onAutoLogout = vi.fn();
 
         const { unmount } = renderHook(() =>
-            useSessionHeartbeat(true, onStatusSync, lastHeartbeatRef),
+            useSessionHeartbeat({
+                isAuthenticated: true,
+                hasCachedSession: false,
+                autoLogoutSeconds: 900,
+                autoLogoutOnHide: false,
+                onStatusSync,
+                onAutoLogout,
+                lastHeartbeatRef,
+            }),
         );
 
         act(() => {
@@ -61,6 +77,7 @@ describe('useSessionHeartbeat', () => {
             window.dispatchEvent(new Event('pointerdown'));
         });
         expect(authService.refreshSessionActivity).toHaveBeenCalledTimes(2);
+        expect(onAutoLogout).not.toHaveBeenCalled();
 
         unmount();
         act(() => {
@@ -70,34 +87,205 @@ describe('useSessionHeartbeat', () => {
         expect(authService.refreshSessionActivity).toHaveBeenCalledTimes(2);
     });
 
-    it('immediately checks session status when returning to visible foreground without waiting 10s', async () => {
-        const expiredStatus: SessionStatusDto = {
-            isUnlocked: false,
+    it('triggers immediate inactivity auto-logout when refreshSessionActivity returns false', async () => {
+        vi.mocked(authService.refreshSessionActivity).mockResolvedValueOnce(false);
+        const lastHeartbeatRef = { current: 0 };
+        const onStatusSync = vi.fn();
+        const onAutoLogout = vi.fn();
+
+        renderHook(() =>
+            useSessionHeartbeat({
+                isAuthenticated: true,
+                hasCachedSession: true,
+                autoLogoutSeconds: 900,
+                autoLogoutOnHide: false,
+                onStatusSync,
+                onAutoLogout,
+                lastHeartbeatRef,
+            }),
+        );
+
+        await act(async () => {
+            window.dispatchEvent(new Event('mousemove'));
+            await Promise.resolve();
+        });
+
+        expect(authService.refreshSessionActivity).toHaveBeenCalledTimes(1);
+        expect(onAutoLogout).toHaveBeenCalledTimes(1);
+        expect(onAutoLogout).toHaveBeenCalledWith('inactivity');
+    });
+
+    it('syncs lock state on foreground resume when password cache expired while unlocked, and auto-logs out when locked', async () => {
+        const cacheExpiredStatus: SessionStatusDto = {
+            isUnlocked: true,
             hasCachedSession: false,
             accessMode: 'full',
             baseAccessMode: 'full',
         };
-        vi.mocked(authService.getSessionStatus).mockResolvedValue(expiredStatus);
+        const lockedStatus: SessionStatusDto = {
+            isUnlocked: false,
+            hasCachedSession: false,
+            accessMode: 'locked',
+            baseAccessMode: 'locked',
+        };
+        vi.mocked(authService.getSessionStatus)
+            .mockResolvedValueOnce(cacheExpiredStatus)
+            .mockResolvedValueOnce(lockedStatus);
 
         const lastHeartbeatRef = { current: 0 };
         const onStatusSync = vi.fn();
+        const onAutoLogout = vi.fn();
 
-        renderHook(() => useSessionHeartbeat(true, onStatusSync, lastHeartbeatRef));
+        renderHook(() =>
+            useSessionHeartbeat({
+                isAuthenticated: true,
+                hasCachedSession: true,
+                autoLogoutSeconds: 0,
+                autoLogoutOnHide: false,
+                onStatusSync,
+                onAutoLogout,
+                lastHeartbeatRef,
+            }),
+        );
 
-        // Returning to hidden state must not trigger status poll
+        // Returning to hidden state without autoLogoutOnHide must not poll or logout
         setVisibilityState('hidden');
         await act(async () => {
             document.dispatchEvent(new Event('visibilitychange'));
         });
         expect(authService.getSessionStatus).not.toHaveBeenCalled();
+        expect(onAutoLogout).not.toHaveBeenCalled();
 
-        // Resuming to visible state triggers immediate session check and syncs lock state
+        // Resuming to visible state triggers immediate session check and syncs cache expiry
         setVisibilityState('visible');
         await act(async () => {
             document.dispatchEvent(new Event('visibilitychange'));
         });
         expect(authService.getSessionStatus).toHaveBeenCalledTimes(1);
         expect(onStatusSync).toHaveBeenCalledTimes(1);
-        expect(onStatusSync).toHaveBeenCalledWith(expiredStatus);
+        expect(onStatusSync).toHaveBeenCalledWith(cacheExpiredStatus);
+        expect(onAutoLogout).not.toHaveBeenCalled();
+
+        // Next poll sees isUnlocked: false -> triggers auto-logout
+        await act(async () => {
+            vi.advanceTimersByTime(10_000);
+        });
+        expect(onAutoLogout).toHaveBeenCalledTimes(1);
+        expect(onAutoLogout).toHaveBeenCalledWith('inactivity');
+    });
+
+    it('immediately logs out on hide when autoLogoutOnHide is true, except during suppressed pickers or emergency lockdown', async () => {
+        const lastHeartbeatRef = { current: 0 };
+        const onStatusSync = vi.fn();
+        const onAutoLogout = vi.fn();
+
+        const { rerender } = renderHook(
+            (props: { lockdown: boolean }) =>
+                useSessionHeartbeat({
+                    isAuthenticated: true,
+                    hasCachedSession: true,
+                    autoLogoutSeconds: 900,
+                    autoLogoutOnHide: true,
+                    isEmergencyLockdown: props.lockdown,
+                    onStatusSync,
+                    onAutoLogout,
+                    lastHeartbeatRef,
+                }),
+            { initialProps: { lockdown: true } },
+        );
+
+        // 1. Emergency lockdown suppresses background auto-logout
+        setVisibilityState('hidden');
+        act(() => {
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+        expect(onAutoLogout).not.toHaveBeenCalled();
+
+        setVisibilityState('visible');
+        act(() => {
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+        rerender({ lockdown: false });
+
+        // 2. Native file/camera dialog wrapper suppresses hide logout
+        await withBackgroundLogoutSuppressed(async () => {
+            setVisibilityState('hidden');
+            act(() => {
+                document.dispatchEvent(new Event('visibilitychange'));
+            });
+        });
+        expect(onAutoLogout).not.toHaveBeenCalled();
+
+        setVisibilityState('visible');
+        act(() => {
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+
+        // 3. Clicking an <input type="file"> suppresses the immediate hide transition
+        const fileInput = document.createElement('input');
+        fileInput.type = 'file';
+        document.body.appendChild(fileInput);
+        try {
+            act(() => {
+                fileInput.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+            });
+            setVisibilityState('hidden');
+            act(() => {
+                document.dispatchEvent(new Event('visibilitychange'));
+            });
+            expect(onAutoLogout).not.toHaveBeenCalled();
+        } finally {
+            fileInput.remove();
+        }
+
+        setVisibilityState('visible');
+        act(() => {
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+
+        // 4. Normal app hide triggers immediate background auto-logout
+        setVisibilityState('hidden');
+        act(() => {
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+        expect(onAutoLogout).toHaveBeenCalledTimes(1);
+        expect(onAutoLogout).toHaveBeenCalledWith('background');
+    });
+
+    it('immediately logs out on foreground resume when local inactivity duration elapsed (anti-flash)', () => {
+        const lastHeartbeatRef = { current: 0 };
+        const onStatusSync = vi.fn();
+        const onAutoLogout = vi.fn();
+
+        renderHook(() =>
+            useSessionHeartbeat({
+                isAuthenticated: true,
+                hasCachedSession: true,
+                autoLogoutSeconds: 300,
+                autoLogoutOnHide: false,
+                onStatusSync,
+                onAutoLogout,
+                lastHeartbeatRef,
+            }),
+        );
+
+        setVisibilityState('hidden');
+        act(() => {
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+
+        // Simulate 5 minutes passing while suspended/backgrounded
+        act(() => {
+            vi.setSystemTime(new Date(10_000 + 300_000));
+        });
+
+        setVisibilityState('visible');
+        act(() => {
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+
+        expect(onAutoLogout).toHaveBeenCalledTimes(1);
+        expect(onAutoLogout).toHaveBeenCalledWith('inactivity');
+        expect(authService.getSessionStatus).not.toHaveBeenCalled();
     });
 });

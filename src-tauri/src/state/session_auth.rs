@@ -691,6 +691,62 @@ impl AppState {
         self.clear_one_shot_pin_grant();
     }
 
+    /// Updates the session's dual-clock inactivity timestamp if an active profile cache exists.
+    pub fn touch_session_activity(&self) {
+        let current_gen = self.current_session_generation();
+        let mut guard = self
+            .profile_caches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(ref mut caches) = *guard {
+            if caches.generation == current_gen {
+                caches.activity = Some(crate::session::SessionActivity::now());
+            }
+        }
+    }
+
+    /// Returns `true` when the active session has an inactivity policy (`auto_logout_seconds > 0`)
+    /// and either the monotonic timer or wall-clock timer has reached that threshold.
+    pub fn is_auto_logout_expired(&self) -> bool {
+        let current_gen = self.current_session_generation();
+        let guard = self
+            .profile_caches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(ref caches) = *guard else {
+            return false;
+        };
+        if caches.generation != current_gen {
+            return false;
+        }
+        let timeout_secs = caches
+            .security_policy
+            .as_ref()
+            .map(|p| p.auto_logout_seconds)
+            .unwrap_or(0);
+        caches.activity.is_some_and(|a| {
+            a.is_expired_at(
+                timeout_secs,
+                std::time::Instant::now(),
+                crate::session::current_wall_ms(),
+            )
+        })
+    }
+
+    #[cfg(test)]
+    pub fn set_session_activity_for_test(&self, activity: crate::session::SessionActivity) {
+        let current_gen = self.current_session_generation();
+        let mut guard = self
+            .profile_caches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(ref mut caches) = *guard {
+            if caches.generation == current_gen {
+                caches.activity = Some(activity);
+            }
+        }
+    }
+
     /// Central session initializer — called after Login, Create Profile, Recovery, and Handover.
     /// Loads all caches (Settings, History, Events, Contacts, WoT) and starts the session timer.
     pub fn initialize_profile_session(

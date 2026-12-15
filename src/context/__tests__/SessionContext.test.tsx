@@ -145,7 +145,9 @@ function SessionConsumer({
       <div data-testid="access-mode">{accessMode}</div>
       <div data-testid="base-access-mode">{baseAccessMode}</div>
       <div data-testid="profile-name">{profileName}</div>
+      <div data-testid="auto-logout-notice">{String(ctx.autoLogoutNotice)}</div>
       <button onClick={() => notifyLogin('Alice', 'alice_folder')}>Login Alice</button>
+      <button onClick={() => ctx.dismissAutoLogoutNotice?.()}>Dismiss AutoLogout Notice</button>
       <button onClick={() => notifyLogout()}>Logout</button>
       <button onClick={() => void lockSession()}>Lock Session</button>
       <button onClick={() => void protectAction(async () => 'action-done').catch(() => {})}>Protect Action</button>
@@ -1167,5 +1169,104 @@ describe('SessionContext and Session Timeout UX (APP-017)', () => {
     expect(authService.elevateSessionWithPassword).toHaveBeenCalledWith('master-pass');
     expect(authService.unlockSession).not.toHaveBeenCalled();
     expect(screen.queryByTestId('session-lock-screen')).toBeNull();
+  });
+
+  it('auto-logs out on background hide when autoLogoutOnHide is enabled, closes manual SessionLockScreen, and clears notice on dismiss or next login', async () => {
+    const originalVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    const setVisibility = (val: DocumentVisibilityState) => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => val,
+      });
+    };
+
+    try {
+      let sessionCtx!: ReturnType<typeof useSession>;
+      const cfg = makeAppConfig(300, 'public');
+      cfg.securityPolicy.autoLogoutSeconds = 900;
+      cfg.securityPolicy.autoLogoutOnHide = true;
+      (settingsService.getConfig as Mock).mockResolvedValue(cfg);
+      (authService.getSessionStatus as Mock).mockResolvedValue({
+        isUnlocked: true,
+        hasCachedSession: true,
+        accessMode: 'full',
+        baseAccessMode: 'full',
+      });
+
+      render(
+        <SessionProvider>
+          <SessionConsumer
+            onContextReady={(ctx) => {
+              sessionCtx = ctx;
+            }}
+          />
+        </SessionProvider>
+      );
+
+      await act(async () => {
+        screen.getByText('Login Alice').click();
+      });
+      await waitFor(() => {
+        expect(sessionCtx.autoLogoutOnHide).toBe(true);
+      });
+
+      // Open manual lock screen first; auto-logout must close it too
+      await act(async () => {
+        await sessionCtx.lockSession({ showLockScreen: true });
+      });
+      expect(screen.getByTestId('session-lock-screen')).toBeInTheDocument();
+
+      setVisibility('hidden');
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+
+      expect(profileService.logout).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('is-authenticated').textContent).toBe('false');
+      expect(screen.queryByTestId('session-lock-screen')).toBeNull();
+      expect(screen.getByTestId('auto-logout-notice').textContent).toBe('background');
+
+      // Dismissing notice clears it
+      await act(async () => {
+        screen.getByText('Dismiss AutoLogout Notice').click();
+      });
+      expect(screen.getByTestId('auto-logout-notice').textContent).toBe('null');
+
+      // Also verify inactivity reason via getSessionStatus returning isUnlocked: false, cleared on next login
+      (authService.getSessionStatus as Mock).mockResolvedValueOnce({
+        isUnlocked: true,
+        hasCachedSession: true,
+        accessMode: 'full',
+        baseAccessMode: 'full',
+      });
+      await act(async () => {
+        screen.getByText('Login Alice').click();
+      });
+      (authService.getSessionStatus as Mock).mockResolvedValueOnce({
+        isUnlocked: false,
+        hasCachedSession: false,
+        accessMode: 'locked',
+        baseAccessMode: 'locked',
+      });
+      setVisibility('visible');
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('is-authenticated').textContent).toBe('false');
+      });
+      expect(screen.getByTestId('auto-logout-notice').textContent).toBe('inactivity');
+
+      await act(async () => {
+        screen.getByText('Login Alice').click();
+      });
+      expect(screen.getByTestId('auto-logout-notice').textContent).toBe('null');
+    } finally {
+      if (originalVisibility) {
+        Object.defineProperty(document, 'visibilityState', originalVisibility);
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      }
+    }
   });
 });

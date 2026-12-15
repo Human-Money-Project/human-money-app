@@ -4,6 +4,7 @@ import * as tauriFs from '@tauri-apps/plugin-fs';
 import type { UiPreferences } from '../types';
 import { stringifyError } from './errorHelper';
 import { logger } from './log';
+import { withBackgroundLogoutSuppressed } from './backgroundLogoutGuard';
 import { isAndroidPlatform } from './platform';
 import { updateLastUsedDirectory } from './settingsUtils';
 
@@ -244,7 +245,7 @@ export async function pickFileOrDirectoryPath(options: {
         ...(safeDefaultPath ? { defaultPath: safeDefaultPath } : {}),
         ...(resolvedFilters ? { filters: resolvedFilters } : {}),
     };
-    const selected = await open(dialogOpts);
+    const selected = await withBackgroundLogoutSuppressed(() => open(dialogOpts));
     if (!selected) return null;
     const resolved = typeof selected === 'string' ? selected : selected[0];
     return typeof resolved === 'string' && resolved.length > 0 ? resolved : null;
@@ -260,11 +261,13 @@ export async function pickDirectoryPath(defaultPath?: string): Promise<string | 
         return override.path && override.path.length > 0 ? override.path : null;
     }
     const safeDefaultPath = defaultPath && !isContentUri(defaultPath) ? defaultPath : undefined;
-    const selected = await open({
-        directory: true,
-        multiple: false,
-        defaultPath: safeDefaultPath,
-    });
+    const selected = await withBackgroundLogoutSuppressed(() =>
+        open({
+            directory: true,
+            multiple: false,
+            defaultPath: safeDefaultPath,
+        }),
+    );
     return typeof selected === 'string' && selected.length > 0 ? selected : null;
 }
 
@@ -287,10 +290,12 @@ export async function saveBytesToFile(
         filePath = override.path && override.path.length > 0 ? override.path : null;
     } else {
         try {
-            const selected = await save({
-                defaultPath: buildDefaultPath(options.defaultFilename, options.uiPreferences),
-                filters: options.filters,
-            });
+            const selected = await withBackgroundLogoutSuppressed(() =>
+                save({
+                    defaultPath: buildDefaultPath(options.defaultFilename, options.uiPreferences),
+                    filters: options.filters,
+                }),
+            );
             filePath = typeof selected === 'string' && selected.length > 0 ? selected : null;
         } catch (err) {
             if (isTauriRuntime()) {
@@ -342,7 +347,7 @@ export async function openFileAsBytes(options: OpenFileOptions = {}): Promise<Op
             ...(defaultPath !== undefined ? { defaultPath } : {}),
             ...(resolvedFilters !== undefined ? { filters: resolvedFilters } : {}),
         };
-        const selected = await open(dialogOpts);
+        const selected = await withBackgroundLogoutSuppressed(() => open(dialogOpts));
         selectedPath = typeof selected === 'string' && selected.length > 0 ? selected : null;
     }
     if (!selectedPath) {

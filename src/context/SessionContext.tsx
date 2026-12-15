@@ -12,9 +12,11 @@ import { profileService } from '../services/profileService';
 import { settingsService } from '../services/settingsService';
 import { rateLimitManager } from '../sync/rateLimitManager';
 import { APP_EVENTS, emitAppEvent } from '../utils/appEvents';
+import { clearPendingHideSuppression } from '../utils/backgroundLogoutGuard';
 import { isBackendError, stringifyError } from '../utils/errorHelper';
 import { logger } from '../utils/log';
 import type {
+    AutoLogoutReason,
     ProtectActionOptions,
     SecurityLockdownDetails,
     SecurityLockdownKind,
@@ -58,6 +60,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const [isRecoveryRequired, setIsRecoveryRequired] = useState(false);
     const [isScreenLocked, setIsScreenLocked] = useState(false);
     const [sessionTimeoutSeconds, setSessionTimeoutSeconds] = useState<number | null>(null);
+    const [autoLogoutSeconds, setAutoLogoutSeconds] = useState<number | null>(null);
+    const [autoLogoutOnHide, setAutoLogoutOnHide] = useState(false);
+    const [autoLogoutNotice, setAutoLogoutNotice] = useState<AutoLogoutReason>(null);
     const [clockDriftDetected, setClockDriftDetected] = useState(false);
     const [forwardClockDriftDetected, setForwardClockDriftDetected] = useState(false);
 
@@ -156,13 +161,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             // DO NOT clear profileName and DO NOT set isAuthenticated to false
         },
         [applySessionStatus],
-    );
-
-    useSessionHeartbeat(
-        hasCachedSession,
-        onStatusSync,
-        lastHeartbeatRef,
-        () => sessionGenRef.current,
     );
 
     const { integrityReport, checkIntegrity, resetIntegrity } = useIntegrityCheck({
@@ -290,6 +288,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             if (typeof timeout === 'number') {
                 setSessionTimeoutSeconds(timeout);
             }
+            const autoLogout = cfg?.securityPolicy?.autoLogoutSeconds;
+            if (typeof autoLogout === 'number') {
+                setAutoLogoutSeconds(autoLogout);
+            }
+            if (typeof cfg?.securityPolicy?.autoLogoutOnHide === 'boolean') {
+                setAutoLogoutOnHide(cfg.securityPolicy.autoLogoutOnHide);
+            }
         } catch {
             // Non-blocking
         }
@@ -307,6 +312,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             setBaseAccessMode('full');
             setIsScreenLocked(false);
             setSessionTimeoutSeconds(null);
+            setAutoLogoutSeconds(null);
+            setAutoLogoutOnHide(false);
+            setAutoLogoutNotice(null);
             setClockDriftDetected(false);
             clearAdImageCache();
             if (name) setProfileName(name);
@@ -342,37 +350,76 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                     if (typeof timeout === 'number') {
                         setSessionTimeoutSeconds(timeout);
                     }
+                    const autoLogout = cfg?.securityPolicy?.autoLogoutSeconds;
+                    if (typeof autoLogout === 'number') {
+                        setAutoLogoutSeconds(autoLogout);
+                    }
+                    if (typeof cfg?.securityPolicy?.autoLogoutOnHide === 'boolean') {
+                        setAutoLogoutOnHide(cfg.securityPolicy.autoLogoutOnHide);
+                    }
                 })
                 .catch(() => {});
         },
         [applySessionStatus, checkIntegrity],
     );
 
-    const notifyLogout = useCallback(() => {
-        sessionGenRef.current += 1;
-        setIsAuthenticated(false);
-        isAuthenticatedRef.current = false;
-        setHasCachedSession(false);
-        hasCachedSessionRef.current = false;
-        accessModeRef.current = 'full';
-        baseAccessModeRef.current = 'full';
-        setAccessMode('full');
-        setBaseAccessMode('full');
-        setIsScreenLocked(false);
-        setSessionTimeoutSeconds(null);
-        setClockDriftDetected(false);
-        clearAdImageCache();
-        setProfileName('');
-        setDisplayProfileName('');
-        setUserAvatarUrl(null);
-        folderNameRef.current = '';
-        setFolderNameState('');
-        clearLocks();
-        resetIntegrity();
-        rateLimitManager.clearCooldown();
-        emitAppEvent(APP_EVENTS.SESSION_LOCKED);
-        rejectAllPending('User logged out');
-    }, [clearLocks, rejectAllPending, resetIntegrity]);
+    const notifyLogout = useCallback(
+        (options?: { reason?: AutoLogoutReason }) => {
+            sessionGenRef.current += 1;
+            setIsAuthenticated(false);
+            isAuthenticatedRef.current = false;
+            setHasCachedSession(false);
+            hasCachedSessionRef.current = false;
+            accessModeRef.current = 'full';
+            baseAccessModeRef.current = 'full';
+            setAccessMode('full');
+            setBaseAccessMode('full');
+            setIsScreenLocked(false);
+            setSessionTimeoutSeconds(null);
+            setAutoLogoutSeconds(null);
+            setAutoLogoutOnHide(false);
+            setAutoLogoutNotice(options?.reason ?? null);
+            clearPendingHideSuppression();
+            setClockDriftDetected(false);
+            clearAdImageCache();
+            setProfileName('');
+            setDisplayProfileName('');
+            setUserAvatarUrl(null);
+            folderNameRef.current = '';
+            setFolderNameState('');
+            clearLocks();
+            resetIntegrity();
+            rateLimitManager.clearCooldown();
+            emitAppEvent(APP_EVENTS.SESSION_LOCKED);
+            rejectAllPending('User logged out');
+        },
+        [clearLocks, rejectAllPending, resetIntegrity],
+    );
+
+    const handleAutoLogout = useCallback(
+        (reason: 'inactivity' | 'background') => {
+            if (!isAuthenticatedRef.current) return;
+            void profileService.logout().catch(() => {});
+            notifyLogout({ reason });
+        },
+        [notifyLogout],
+    );
+
+    const dismissAutoLogoutNotice = useCallback(() => {
+        setAutoLogoutNotice(null);
+    }, []);
+
+    useSessionHeartbeat({
+        isAuthenticated,
+        hasCachedSession,
+        autoLogoutSeconds,
+        autoLogoutOnHide,
+        isEmergencyLockdown: isForkLocked || isRecoveryRequired,
+        onStatusSync,
+        onAutoLogout: handleAutoLogout,
+        lastHeartbeatRef,
+        getSessionGen: () => sessionGenRef.current,
+    });
 
     const elevateSession = useCallback(
         async (masterPassword: string) => {
@@ -506,6 +553,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                 lockSession,
                 isScreenLocked,
                 sessionTimeoutSeconds,
+                autoLogoutSeconds,
+                autoLogoutOnHide,
+                autoLogoutNotice,
+                dismissAutoLogoutNotice,
                 clockDriftDetected,
                 forwardClockDriftDetected,
                 refreshSessionStatus,

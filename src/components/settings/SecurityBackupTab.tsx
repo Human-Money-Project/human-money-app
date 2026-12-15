@@ -40,10 +40,18 @@ export const SecurityBackupTab: React.FC<SecurityBackupTabProps> = ({
             <AppAccessCard
                 inputId="securityBackupTimeoutInput"
                 sessionTimeoutSeconds={config?.securityPolicy.sessionTimeoutSeconds ?? 600}
+                autoLogoutSeconds={config?.securityPolicy.autoLogoutSeconds ?? 900}
+                autoLogoutOnHide={config?.securityPolicy.autoLogoutOnHide ?? false}
                 hasQuickPin={hasQuickPin}
                 onPinStatusChange={onPinStatusChange}
                 onSaveTimeout={(seconds) =>
                     onPatchSecurityPolicy({ sessionTimeoutSeconds: seconds })
+                }
+                onSaveAutoLogout={(seconds) =>
+                    onPatchSecurityPolicy({ autoLogoutSeconds: seconds })
+                }
+                onToggleAutoLogoutOnHide={(enabled) =>
+                    onPatchSecurityPolicy({ autoLogoutOnHide: enabled })
                 }
             />
 
