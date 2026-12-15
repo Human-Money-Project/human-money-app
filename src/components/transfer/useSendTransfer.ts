@@ -601,6 +601,7 @@ export function useSendTransfer({
             setConfirmedSnapshot(null);
             setRoundUpAnchor(null);
             setRecipientGeo([]);
+            setRecipientOpenTokenB64(null);
             setEphemeralWotList(null);
             if (selectionMode === 'auto') {
                 autoSelectSeqRef.current += 1;
@@ -801,6 +802,7 @@ export function useSendTransfer({
             const gen = ++recipientGenRef.current;
             setConfirmedSnapshot(null);
             setRoundUpAnchor(null);
+            setRecipientOpenTokenB64(null);
             setIsResolvingCard(true);
             if (selectionMode === 'auto') {
                 autoSelectSeqRef.current += 1;

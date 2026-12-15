@@ -448,8 +448,8 @@ pub async fn sync_market_channels_with_options(
                 let Some(iss) = val.get("iss").and_then(|v| v.as_str()) else {
                     continue;
                 };
-                let can_iss = crate::state::canonicalize_did(iss)
-                    .unwrap_or_else(|_| iss.trim().to_string());
+                let can_iss =
+                    crate::state::canonicalize_did(iss).unwrap_or_else(|_| iss.trim().to_string());
                 let verified_in_wot = next_wot_reg.as_ref().is_some_and(|reg| {
                     reg.raw_list_store.contains_key(&can_iss)
                         || crate::services::common::are_dids_equal(&can_iss, &id_ctx.my_did)

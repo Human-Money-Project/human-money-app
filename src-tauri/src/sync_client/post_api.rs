@@ -100,11 +100,9 @@ pub async fn get_post_salt(
         )));
     }
     let url = append_sync_query(write_url, &format!("post_salt&slot={}", slot_hex64))?;
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| SyncClientError::Transport(format!("Network error fetching post_salt: {}", e)))?;
+    let resp = client.get(&url).send().await.map_err(|e| {
+        SyncClientError::Transport(format!("Network error fetching post_salt: {}", e))
+    })?;
 
     if resp.status().as_u16() == 404 {
         return Ok(None);
@@ -125,9 +123,9 @@ pub async fn get_post_salt(
     let raw = URL_SAFE_NO_PAD
         .decode(parsed.salt_b64.as_bytes())
         .map_err(|_| SyncClientError::InvalidPayload("Invalid salt_b64".to_string()))?;
-    let salt: [u8; 16] = raw
-        .try_into()
-        .map_err(|_| SyncClientError::InvalidPayload("salt_b64 must decode to 16 bytes".to_string()))?;
+    let salt: [u8; 16] = raw.try_into().map_err(|_| {
+        SyncClientError::InvalidPayload("salt_b64 must decode to 16 bytes".to_string())
+    })?;
     Ok(Some(PostSaltResponse {
         salt,
         max_entry_bytes: parsed.max_entry_bytes,
@@ -161,7 +159,9 @@ pub async fn post_deposit(
         .body(raw_entry.to_vec())
         .send()
         .await
-        .map_err(|e| SyncClientError::Transport(format!("Network error depositing post box: {}", e)))?;
+        .map_err(|e| {
+            SyncClientError::Transport(format!("Network error depositing post box: {}", e))
+        })?;
 
     let ok = super::http::map_unexpected_status(resp, "depositing post entry").await?;
     let parsed: WirePostDepositResponse = read_response_json_bounded(
@@ -207,8 +207,8 @@ where
     }
     let ok = super::http::map_unexpected_status(resp, "polling post_inbox").await?;
     let etag = extract_etag(ok.headers());
-    let bytes = read_response_bytes_bounded(ok, MAX_POST_INBOX_BODY_BYTES, "polling post_inbox")
-        .await?;
+    let bytes =
+        read_response_bytes_bounded(ok, MAX_POST_INBOX_BODY_BYTES, "polling post_inbox").await?;
     Ok(SlotFetchResult::Modified { bytes, etag })
 }
 
@@ -227,9 +227,10 @@ where
     let url = append_sync_query(write_url, "post_ack")?;
     let mut total_acked = 0usize;
     for chunk in tag16_hexes.chunks(64) {
-        let body_json = serde_json::to_string(&serde_json::json!({ "tags": chunk })).map_err(|e| {
-            SyncClientError::LocalValidation(format!("Failed to serialize post_ack: {}", e))
-        })?;
+        let body_json =
+            serde_json::to_string(&serde_json::json!({ "tags": chunk })).map_err(|e| {
+                SyncClientError::LocalValidation(format!("Failed to serialize post_ack: {}", e))
+            })?;
         let signed = sign_fn("POST", "post_ack", body_json.as_bytes())?;
 
         let req = apply_signed_headers(client.post(&url), &signed)

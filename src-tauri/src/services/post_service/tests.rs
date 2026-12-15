@@ -318,10 +318,20 @@ async fn upload_own_post_acl_for_test(state: &AppState, password: &str) {
     let client = crate::sync_client::create_sync_http_client();
     let session = state.begin_session_op().unwrap();
     let mut ps = load_post_state(state, Some(password)).unwrap();
-    let errs =
-        super::sync_post_acl_to_own_servers(&client, state, &session, &mut ps, true, Some(password))
-            .await;
-    assert!(errs.is_empty(), "upload_own_post_acl_for_test errors: {:?}", errs);
+    let errs = super::sync_post_acl_to_own_servers(
+        &client,
+        state,
+        &session,
+        &mut ps,
+        true,
+        Some(password),
+    )
+    .await;
+    assert!(
+        errs.is_empty(),
+        "upload_own_post_acl_for_test errors: {:?}",
+        errs
+    );
     save_post_state(state, &ps, Some(password)).unwrap();
 }
 
@@ -670,9 +680,10 @@ async fn test_asymmetry_alice_has_sync_bob_has_none() {
         password,
     );
 
-    let dep_res = deposit_transfer_to_post_impl(bundle_id, Some(password.to_string()), &alice_state)
-        .await
-        .unwrap();
+    let dep_res =
+        deposit_transfer_to_post_impl(bundle_id, Some(password.to_string()), &alice_state)
+            .await
+            .unwrap();
     assert_eq!(dep_res.deposited_to, 0);
     assert_eq!(dep_res.delivery_status, "not_deposited_or_retrying");
     assert!(
@@ -1749,7 +1760,12 @@ async fn test_h5_outbox_holds_back_value_transfers_under_fork_lock_and_known_off
         &bob_id.user_id,
         "Bob",
         Some(1),
-        vec![make_sync_desc(&write_url, &server, DROP_PUB_A, &bob_stealth)],
+        vec![make_sync_desc(
+            &write_url,
+            &server,
+            DROP_PUB_A,
+            &bob_stealth,
+        )],
         password,
     );
 
@@ -3494,7 +3510,8 @@ async fn wave2_post_inbox_etag_non_commit_on_slot_error_and_304_invalidation_on_
     upload_own_post_acl_for_test(&bob_state, password).await;
     upload_own_post_acl_for_test(&charlie_state, password).await;
 
-    let hs1 = build_charlie_handshake_box(&charlie_state, &charlie_did, &bob_state, &bob_did, "hs-c-1");
+    let hs1 =
+        build_charlie_handshake_box(&charlie_state, &charlie_did, &bob_state, &bob_did, "hs-c-1");
     srv.post_boxes
         .lock()
         .unwrap()
@@ -3542,7 +3559,8 @@ async fn wave2_post_inbox_etag_non_commit_on_slot_error_and_304_invalidation_on_
     assert!(res304.errors.is_empty());
     assert_eq!(*srv.post_inbox_304_count.lock().unwrap(), 1);
 
-    let hs2 = build_charlie_handshake_box(&charlie_state, &charlie_did, &bob_state, &bob_did, "hs-c-2");
+    let hs2 =
+        build_charlie_handshake_box(&charlie_state, &charlie_did, &bob_state, &bob_did, "hs-c-2");
     srv.post_boxes
         .lock()
         .unwrap()
@@ -3595,7 +3613,14 @@ async fn wave2_post_cooldown_skips_inbox_poll_without_blocking_outbox() {
         )
     };
     let alice_desc = make_sync_desc(&alice_url, &srv, DROP_PUB_A, &alice_drop.access_pubkey);
-    save_test_contact(&bob_state, &alice_did, "Alice", Some(2), vec![alice_desc], password);
+    save_test_contact(
+        &bob_state,
+        &alice_did,
+        "Alice",
+        Some(2),
+        vec![alice_desc],
+        password,
+    );
 
     let init = sync_post_channels_impl(None, None, None, Some(password.to_string()), &bob_state)
         .await
@@ -3808,13 +3833,15 @@ async fn wave5_outbox_shared_own_and_reserve3_preserves_own_mirror_and_order() {
     let alice_s3 = humoco_market::derive_member_stealth_pubkey(&alice_sk, &pk3).unwrap();
     s3.members.lock().unwrap().push(alice_s3);
 
-    let mk = |srv: &MockSyncServer, dir: &str, pk: &str, slot: &str, status: &str| FrontendSyncDescriptor {
-        write_url: format!("{}/sync.php", srv.base_url),
-        read_url: format!("{}/{}", srv.base_url, dir),
-        slot_id: (!slot.is_empty()).then(|| slot.to_string()),
-        drop_pub: pk.to_string(),
-        status: status.to_string(),
-        ..Default::default()
+    let mk = |srv: &MockSyncServer, dir: &str, pk: &str, slot: &str, status: &str| {
+        FrontendSyncDescriptor {
+            write_url: format!("{}/sync.php", srv.base_url),
+            read_url: format!("{}/{}", srv.base_url, dir),
+            slot_id: (!slot.is_empty()).then(|| slot.to_string()),
+            drop_pub: pk.to_string(),
+            status: status.to_string(),
+            ..Default::default()
+        }
     };
     // Alice's own sync is S3 (which is ALSO Bob's #3 reserve!). Bob has S1 (active), S2 (active), S3 (active).
     let bob_syncs: Vec<_> = [(&s1, "s1", &pk1), (&s2, "s2", &pk2), (&s3, "s3", &pk3)]
@@ -3888,17 +3915,32 @@ async fn wave5_outbox_shared_own_and_reserve3_preserves_own_mirror_and_order() {
         .unwrap();
     assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
     assert_eq!(
-        s1.post_boxes.lock().unwrap().values().map(|v| v.len()).sum::<usize>(),
+        s1.post_boxes
+            .lock()
+            .unwrap()
+            .values()
+            .map(|v| v.len())
+            .sum::<usize>(),
         1,
         "Bob #1 (S1) must receive deposit"
     );
     assert_eq!(
-        s2.post_boxes.lock().unwrap().values().map(|v| v.len()).sum::<usize>(),
+        s2.post_boxes
+            .lock()
+            .unwrap()
+            .values()
+            .map(|v| v.len())
+            .sum::<usize>(),
         1,
         "Bob #2 (S2) must NOT be skipped due to shared S3 ordering"
     );
     assert_eq!(
-        s3.post_boxes.lock().unwrap().values().map(|v| v.len()).sum::<usize>(),
+        s3.post_boxes
+            .lock()
+            .unwrap()
+            .values()
+            .map(|v| v.len())
+            .sum::<usize>(),
         0,
         "Reserve #3 (also Alice's own sync) receives no phantom deposit when #1 and #2 succeed"
     );
@@ -3964,25 +4006,27 @@ async fn wave5_outbox_shared_own_sync_does_not_credit_unrelated_recipient() {
         status: "active".to_string(),
         ..Default::default()
     };
-    let setup_rcpt_sync = |srv: &MockSyncServer, dir: &str, pk: &str, r_sk: &ed25519_dalek::SigningKey| {
-        let stealth = humoco_market::derive_member_stealth_pubkey(r_sk, pk).unwrap();
-        srv.members.lock().unwrap().push(stealth.clone());
-        let th = hex::encode(humoco_market::hash_post_ticket_16(
-            &humoco_market::derive_personal_post_ticket(r_sk, &alice_vk, &[0x31u8; 16]).unwrap(),
-        ));
-        srv.post_acls.lock().unwrap().insert(
-            stealth.clone(),
-            crate::test_support::MockPostAcl {
-                salt_b64: {
-                    use base64::Engine;
-                    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0x31u8; 16])
+    let setup_rcpt_sync =
+        |srv: &MockSyncServer, dir: &str, pk: &str, r_sk: &ed25519_dalek::SigningKey| {
+            let stealth = humoco_market::derive_member_stealth_pubkey(r_sk, pk).unwrap();
+            srv.members.lock().unwrap().push(stealth.clone());
+            let th = hex::encode(humoco_market::hash_post_ticket_16(
+                &humoco_market::derive_personal_post_ticket(r_sk, &alice_vk, &[0x31u8; 16])
+                    .unwrap(),
+            ));
+            srv.post_acls.lock().unwrap().insert(
+                stealth.clone(),
+                crate::test_support::MockPostAcl {
+                    salt_b64: {
+                        use base64::Engine;
+                        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0x31u8; 16])
+                    },
+                    ticket_hashes: vec![th],
+                    open_token_hashes: vec![],
                 },
-                ticket_hashes: vec![th],
-                open_token_hashes: vec![],
-            },
-        );
-        mk(srv, dir, pk, &stealth)
-    };
+            );
+            mk(srv, dir, pk, &stealth)
+        };
     // Alice shares S1 & S2 (same as Bob's 2 syncs); Charlie only uses S3.
     {
         for (srv, pk) in [(&s1, &pk1), (&s2, &pk2)] {
@@ -4001,14 +4045,7 @@ async fn wave5_outbox_shared_own_sync_does_not_credit_unrelated_recipient() {
         setup_rcpt_sync(&s2, "s2", &pk2, &bob_sk),
     ];
     let charlie_syncs = vec![setup_rcpt_sync(&s3, "s3", &pk3, &charlie_sk)];
-    save_test_contact(
-        &alice_state,
-        &bob_did,
-        "Bob",
-        Some(2),
-        bob_syncs,
-        password,
-    );
+    save_test_contact(&alice_state, &bob_did, "Bob", Some(2), bob_syncs, password);
     save_test_contact(
         &alice_state,
         &charlie_did,
@@ -4353,16 +4390,15 @@ async fn wave5_inbox_retry_later_does_not_commit_index_or_slot_etags() {
     let charlie_did = wallet_user_id(&charlie_state);
     let srv = MockSyncServer::start("d".to_string(), ADMIN_A.to_string()).await;
     let (write_url, bob_drop) = setup_test_sync(&srv, DROP_PUB_A, password, &bob_state).await;
-    save_test_contact(
-        &bob_state,
-        &charlie_did,
-        "Charlie",
-        None,
-        vec![],
-        password,
-    );
+    save_test_contact(&bob_state, &charlie_did, "Charlie", None, vec![], password);
     upload_own_post_acl_for_test(&bob_state, password).await;
-    let hs = build_charlie_handshake_box(&charlie_state, &charlie_did, &bob_state, &bob_did, "hs-retry-1");
+    let hs = build_charlie_handshake_box(
+        &charlie_state,
+        &charlie_did,
+        &bob_state,
+        &bob_did,
+        "hs-retry-1",
+    );
     srv.post_boxes
         .lock()
         .unwrap()
@@ -5882,7 +5918,8 @@ async fn spawn_plan07_online_lock_server(
                     .map(|hex_str| {
                         seq += 1;
                         let wire_vec = hex::decode(hex_str).unwrap();
-                        let wire: [u8; human_money_core::humoco_proto::causal::LOCK_ENTRY_WIRE_LEN] =
+                        let wire: [u8;
+                            human_money_core::humoco_proto::causal::LOCK_ENTRY_WIRE_LEN] =
                             wire_vec.try_into().unwrap();
                         let entry = LockEntry::from_wire_bytes(&wire).unwrap();
                         let mut r = LockReceipt {
@@ -5961,20 +5998,22 @@ fn build_signed_wot_list_for_peer(
     };
     let mut reg = humoco_wot::TrustRegister::new(&can_iss, policy).unwrap();
     let now = crate::sync_client::current_unix_timestamp();
-    reg.set_contact_trust(&can_tgt, trust_level, 3, now).unwrap();
+    reg.set_contact_trust(&can_tgt, trust_level, 3, now)
+        .unwrap();
     reg.sign_own_list(&Plan07WotTestSigner { sk, did: &can_iss }, now)
         .unwrap();
     let (pkg, _) = reg
-        .prepare_sync_package(None, Some(48_000), false, humoco_wot::SyncScope::OwnListOnly)
+        .prepare_sync_package(
+            None,
+            Some(48_000),
+            false,
+            humoco_wot::SyncScope::OwnListOnly,
+        )
         .unwrap();
     pkg.lists.into_iter().next().unwrap()
 }
 
-fn setup_3hop_wot_for_sender(
-    recipient_state: &AppState,
-    sender_did: &str,
-    password: &str,
-) {
+fn setup_3hop_wot_for_sender(recipient_state: &AppState, sender_did: &str, password: &str) {
     let p1_sk = ed25519_dalek::SigningKey::from_bytes(&[0x91u8; 32]);
     let p1_did = human_money_core::crypto::create_user_id(&p1_sk.verifying_key()).unwrap();
     let p2_sk = ed25519_dalek::SigningKey::from_bytes(&[0x92u8; 32]);
@@ -6155,7 +6194,14 @@ async fn plan07_3hop_wot_online_green_auto_accepts_and_receipts_across_servers()
     setup_3hop_wot_for_sender(&elena_state, &anna_did, pw);
     upload_own_post_acl_for_test(&anna_state, pw).await;
     upload_own_post_acl_for_test(&elena_state, pw).await;
-    store_peer_card_with_sync(&anna_state, &elena_state, &elena_did, vec![drop_b], None, pw);
+    store_peer_card_with_sync(
+        &anna_state,
+        &elena_state,
+        &elena_did,
+        vec![drop_b],
+        None,
+        pw,
+    );
     let _ = drop_a;
 
     // Anchor Anna's voucher on an Online-Green mock L2 lock server.
@@ -6177,22 +6223,39 @@ async fn plan07_3hop_wot_online_green_auto_accepts_and_receipts_across_servers()
     assert_eq!(dep.deposited_to, 1, "errors: {:?}", dep.errors);
     assert_eq!(dep.delivery_status, "deposited_may_need_review");
     assert_eq!(
-        srv_b.post_boxes.lock().unwrap().values().map(|v| v.len()).sum::<usize>(),
+        srv_b
+            .post_boxes
+            .lock()
+            .unwrap()
+            .values()
+            .map(|v| v.len())
+            .sum::<usize>(),
         1
     );
 
     // Elena polls -> Online-Green + >0% WoT auto-accepts directly into wallet, sends post_ack, receipts back!
-    let elena_sync =
-        sync_post_channels_impl(None, None, Some(&std_map), Some(pw.to_string()), &elena_state)
-            .await
-            .unwrap();
-    assert!(elena_sync.errors.is_empty(), "errors: {:?}", elena_sync.errors);
+    let elena_sync = sync_post_channels_impl(
+        None,
+        None,
+        Some(&std_map),
+        Some(pw.to_string()),
+        &elena_state,
+    )
+    .await
+    .unwrap();
+    assert!(
+        elena_sync.errors.is_empty(),
+        "errors: {:?}",
+        elena_sync.errors
+    );
     let summary_dbg = get_post_inbox_summary_impl(Some(pw.to_string()), &elena_state).unwrap();
     assert_eq!(
         elena_sync.imported_payments,
         1,
         "l2_reqs={}, parked={:?}, sync={:?}",
-        l2_srv.lock_req_count.load(std::sync::atomic::Ordering::SeqCst),
+        l2_srv
+            .lock_req_count
+            .load(std::sync::atomic::Ordering::SeqCst),
         summary_dbg.pending_non_contact_payments,
         elena_sync
     );
@@ -6258,7 +6321,13 @@ async fn plan07_asymmetric_3hop_falls_back_to_card_open_token_on_dh_403() {
         "must try DH (403) then fall back to Card open_token"
     );
     assert_eq!(
-        srv_b.post_boxes.lock().unwrap().values().map(|v| v.len()).sum::<usize>(),
+        srv_b
+            .post_boxes
+            .lock()
+            .unwrap()
+            .values()
+            .map(|v| v.len())
+            .sum::<usize>(),
         1
     );
 }
@@ -6273,7 +6342,14 @@ async fn plan07_offline_yellow_non_contact_parks_in_cache_never_auto_accepts() {
     setup_3hop_wot_for_sender(&elena_state, &anna_did, pw);
     upload_own_post_acl_for_test(&anna_state, pw).await;
     upload_own_post_acl_for_test(&elena_state, pw).await;
-    store_peer_card_with_sync(&anna_state, &elena_state, &elena_did, vec![drop_b], None, pw);
+    store_peer_card_with_sync(
+        &anna_state,
+        &elena_state,
+        &elena_did,
+        vec![drop_b],
+        None,
+        pw,
+    );
 
     // Offline-only un-anchored voucher (L2 status = OfflineOnly -> Offline-Yellow).
     let (_, std_map) = load_freetaler_std_map();
@@ -6285,10 +6361,15 @@ async fn plan07_offline_yellow_non_contact_parks_in_cache_never_auto_accepts() {
         .unwrap();
     assert_eq!(dep.deposited_to, 1, "errors: {:?}", dep.errors);
 
-    let elena_sync =
-        sync_post_channels_impl(None, None, Some(&std_map), Some(pw.to_string()), &elena_state)
-            .await
-            .unwrap();
+    let elena_sync = sync_post_channels_impl(
+        None,
+        None,
+        Some(&std_map),
+        Some(pw.to_string()),
+        &elena_state,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         elena_sync.imported_payments, 0,
         "Offline-Yellow non-contact payment MUST NEVER auto-accept into wallet"
@@ -6306,7 +6387,10 @@ async fn plan07_offline_yellow_non_contact_parks_in_cache_never_auto_accepts() {
     }
     let summary = get_post_inbox_summary_impl(Some(pw.to_string()), &elena_state).unwrap();
     assert_eq!(summary.pending_non_contact_payments.len(), 1);
-    assert_eq!(summary.pending_non_contact_payments[0].l2_status, "offline_yellow");
+    assert_eq!(
+        summary.pending_non_contact_payments[0].l2_status,
+        "offline_yellow"
+    );
 }
 
 #[tokio::test]
@@ -6319,7 +6403,14 @@ async fn plan07_anti_dust_limits_non_contact_auto_accept_to_three_per_24h() {
     setup_3hop_wot_for_sender(&elena_state, &anna_did, pw);
     upload_own_post_acl_for_test(&anna_state, pw).await;
     upload_own_post_acl_for_test(&elena_state, pw).await;
-    store_peer_card_with_sync(&anna_state, &elena_state, &elena_did, vec![drop_b], None, pw);
+    store_peer_card_with_sync(
+        &anna_state,
+        &elena_state,
+        &elena_did,
+        vec![drop_b],
+        None,
+        pw,
+    );
 
     let l2_srv = spawn_plan07_online_lock_server(&anna_state, 77, pw).await;
     {
@@ -6332,15 +6423,27 @@ async fn plan07_anti_dust_limits_non_contact_auto_accept_to_three_per_24h() {
     for _ in 0..3 {
         let local_id =
             create_freetaler_voucher(&anna_state, &anna_did, "20", Some(l2_srv.anchor_id), pw);
-        let (bid, _) =
-            create_and_record_transfer_bundle(&anna_state, &elena_did, &local_id, "10", &std_map, pw);
+        let (bid, _) = create_and_record_transfer_bundle(
+            &anna_state,
+            &elena_did,
+            &local_id,
+            "10",
+            &std_map,
+            pw,
+        );
         let dep = deposit_transfer_to_post_impl(bid, Some(pw.to_string()), &anna_state)
             .await
             .unwrap();
         assert_eq!(dep.deposited_to, 1);
-        let sync = sync_post_channels_impl(None, None, Some(&std_map), Some(pw.to_string()), &elena_state)
-            .await
-            .unwrap();
+        let sync = sync_post_channels_impl(
+            None,
+            None,
+            Some(&std_map),
+            Some(pw.to_string()),
+            &elena_state,
+        )
+        .await
+        .unwrap();
         assert_eq!(sync.imported_payments, 1);
     }
 
@@ -6355,10 +6458,15 @@ async fn plan07_anti_dust_limits_non_contact_auto_accept_to_three_per_24h() {
     let l2_reqs_before_4th_poll = l2_srv
         .lock_req_count
         .load(std::sync::atomic::Ordering::SeqCst);
-    let sync4 =
-        sync_post_channels_impl(None, None, Some(&std_map), Some(pw.to_string()), &elena_state)
-            .await
-            .unwrap();
+    let sync4 = sync_post_channels_impl(
+        None,
+        None,
+        Some(&std_map),
+        Some(pw.to_string()),
+        &elena_state,
+    )
+    .await
+    .unwrap();
     assert_eq!(sync4.imported_payments, 0);
     assert_eq!(
         l2_srv
@@ -6403,6 +6511,7 @@ async fn plan07_stranger_cache_cap_12_accept_and_return_flow() {
                 trust_score_pct: 0,
                 is_online_green_cached: false,
                 l2_status: "offline_yellow".to_string(),
+                standard_name: None,
                 can_return: false,
             })
             .collect();
@@ -6419,8 +6528,14 @@ async fn plan07_stranger_cache_cap_12_accept_and_return_flow() {
     let (_, std_map) = load_freetaler_std_map();
     for _ in 0..3 {
         let local_id = create_freetaler_voucher(&anna_state, &anna_did, "20", None, pw);
-        let (bid, _) =
-            create_and_record_transfer_bundle(&anna_state, &elena_did, &local_id, "5", &std_map, pw);
+        let (bid, _) = create_and_record_transfer_bundle(
+            &anna_state,
+            &elena_did,
+            &local_id,
+            "5",
+            &std_map,
+            pw,
+        );
         let dep = deposit_transfer_to_post_with_hints_impl(
             bid,
             Some(elena_token.clone()),
@@ -6433,10 +6548,15 @@ async fn plan07_stranger_cache_cap_12_accept_and_return_flow() {
         assert_eq!(dep.deposited_to, 1);
     }
 
-    let sync_res =
-        sync_post_channels_impl(None, None, Some(&std_map), Some(pw.to_string()), &elena_state)
-            .await
-            .unwrap();
+    let sync_res = sync_post_channels_impl(
+        None,
+        None,
+        Some(&std_map),
+        Some(pw.to_string()),
+        &elena_state,
+    )
+    .await
+    .unwrap();
     assert_eq!(sync_res.imported_payments, 0);
     assert_eq!(sync_res.new_tolerance_payments, 0);
     assert_eq!(*srv_b.post_ack_count.lock().unwrap(), 0);
@@ -6458,21 +6578,40 @@ async fn plan07_stranger_cache_cap_12_accept_and_return_flow() {
         .collect();
     assert_eq!(anna_parked.len(), 2);
     let accept_id = anna_parked[0].msg_id.clone();
-    accept_pending_non_contact_payment_impl(None, accept_id, false, Some(pw.to_string()), &elena_state)
-        .await
-        .unwrap();
+    accept_pending_non_contact_payment_impl(
+        None,
+        accept_id,
+        anna_did.clone(),
+        false,
+        Some(pw.to_string()),
+        &elena_state,
+    )
+    .await
+    .unwrap();
     assert_eq!(*srv_b.post_ack_count.lock().unwrap(), 1);
     assert_eq!(
-        srv_a.post_boxes.lock().unwrap().values().map(|v| v.len()).sum::<usize>(),
+        srv_a
+            .post_boxes
+            .lock()
+            .unwrap()
+            .values()
+            .map(|v| v.len())
+            .sum::<usize>(),
         1,
         "Accepting non-contact must deposit receipt back via reply_open_token"
     );
 
     // Manually return Anna's 2nd parked entry -> delegates to reject_and_return_delayed_bundle_impl and deposits return back!
     let return_id = anna_parked[1].msg_id.clone();
-    let ret = return_pending_non_contact_payment_impl(None, return_id, Some(pw.to_string()), &elena_state)
-        .await
-        .unwrap();
+    let ret = return_pending_non_contact_payment_impl(
+        None,
+        return_id,
+        anna_did.clone(),
+        Some(pw.to_string()),
+        &elena_state,
+    )
+    .await
+    .unwrap();
     assert!(ret
         .return_bundle
         .as_ref()
@@ -6510,7 +6649,8 @@ async fn plan07_zombie_post_ack_and_seed_only_recovery() {
     upload_own_post_acl_for_test(&elena_state, pw).await;
 
     // (a) Zombie-post_ack: already locally committed msg_id re-appears on server -> acked without re-import.
-    let zombie_box = build_charlie_handshake_box(&anna_state, &anna_did, &elena_state, &elena_did, "zombie-1");
+    let zombie_box =
+        build_charlie_handshake_box(&anna_state, &anna_did, &elena_state, &elena_did, "zombie-1");
     {
         let mut s = elena_state.service.lock().unwrap();
         let mut ps = load_post_state_with_service(&mut s, Some(pw)).unwrap();
@@ -6532,7 +6672,10 @@ async fn plan07_zombie_post_ack_and_seed_only_recovery() {
         .unwrap();
     assert_eq!(res_z.new_wot_handshakes, 0);
     assert_eq!(*srv_b.post_ack_count.lock().unwrap(), 1);
-    assert_eq!(srv_b.post_boxes.lock().unwrap()[&elena_drop.access_pubkey].len(), 0);
+    assert_eq!(
+        srv_b.post_boxes.lock().unwrap()[&elena_drop.access_pubkey].len(),
+        0
+    );
 
     // (b) Seed-Only-Recovery: fresh wallet created from BOB_PHRASE opens an unread box & uploads fresh ACL!
     let (_, std_map) = load_freetaler_std_map();
@@ -6550,8 +6693,14 @@ async fn plan07_zombie_post_ack_and_seed_only_recovery() {
             .with_wallet_and_identity(|_, id| id.signing_key.verifying_key())
             .unwrap();
         let local_id = create_freetaler_voucher(&anna_state, &anna_did, "25", None, pw);
-        let (_, bundle_bytes) =
-            create_and_record_transfer_bundle(&anna_state, &elena_did, &local_id, "7", &std_map, pw);
+        let (_, bundle_bytes) = create_and_record_transfer_bundle(
+            &anna_state,
+            &elena_did,
+            &local_id,
+            "7",
+            &std_map,
+            pw,
+        );
         let env = humoco_market::PostEnvelope::new_signed(
             &anna_id.signing_key,
             &anna_did,
@@ -6590,7 +6739,10 @@ async fn plan07_zombie_post_ack_and_seed_only_recovery() {
     );
     let rec_summary = get_post_inbox_summary_impl(Some(pw.to_string()), &rec_state).unwrap();
     assert_eq!(rec_summary.pending_non_contact_payments.len(), 1);
-    assert_eq!(rec_summary.pending_non_contact_payments[0].msg_id, "seed-rec-1");
+    assert_eq!(
+        rec_summary.pending_non_contact_payments[0].msg_id,
+        "seed-rec-1"
+    );
 }
 
 #[tokio::test]
@@ -6621,9 +6773,15 @@ async fn plan07_mute_unmute_enforces_acl_and_qr_ps_pt_and_key_rotation() {
     .unwrap();
     assert_eq!(dep1.deposited_to, 1);
 
-    sync_post_channels_impl(None, None, Some(&std_map), Some(pw.to_string()), &elena_state)
-        .await
-        .unwrap();
+    sync_post_channels_impl(
+        None,
+        None,
+        Some(&std_map),
+        Some(pw.to_string()),
+        &elena_state,
+    )
+    .await
+    .unwrap();
     let parked_id = get_post_inbox_summary_impl(Some(pw.to_string()), &elena_state)
         .unwrap()
         .pending_non_contact_payments[0]
@@ -6632,9 +6790,15 @@ async fn plan07_mute_unmute_enforces_acl_and_qr_ps_pt_and_key_rotation() {
 
     // Mute sender -> immediate ACL rebuild blocks Anna's DH ticket on srv_b (403); unmute restores!
     setup_3hop_wot_for_sender(&elena_state, &anna_did, pw);
-    dismiss_pending_non_contact_payment_impl(parked_id, true, Some(pw.to_string()), &elena_state)
-        .await
-        .unwrap();
+    dismiss_pending_non_contact_payment_impl(
+        parked_id,
+        anna_did.clone(),
+        true,
+        Some(pw.to_string()),
+        &elena_state,
+    )
+    .await
+    .unwrap();
     assert_eq!(*srv_b.post_ack_count.lock().unwrap(), 1);
     let local_id2 = create_freetaler_voucher(&anna_state, &anna_did, "20", None, pw);
     let (bid2, _) =
@@ -6649,7 +6813,10 @@ async fn plan07_mute_unmute_enforces_acl_and_qr_ps_pt_and_key_rotation() {
     .await
     .unwrap();
     assert_eq!(dep_muted.deposited_to, 0);
-    assert!(dep_muted.errors.iter().any(|e| e == "error.sync.unauthorized"));
+    assert!(dep_muted
+        .errors
+        .iter()
+        .any(|e| e == "error.sync.unauthorized"));
 
     unmute_post_sender_impl(anna_did.clone(), Some(pw.to_string()), &elena_state)
         .await
@@ -6666,7 +6833,11 @@ async fn plan07_mute_unmute_enforces_acl_and_qr_ps_pt_and_key_rotation() {
     )
     .await
     .unwrap();
-    assert_eq!(dep_unmuted.deposited_to, 1, "errors: {:?}", dep_unmuted.errors);
+    assert_eq!(
+        dep_unmuted.deposited_to, 1,
+        "errors: {:?}",
+        dep_unmuted.errors
+    );
 
     // 2. QuickContact QR ps=/pt= within MAX_SCREEN_QR_BYTES
     {
@@ -6704,4 +6875,338 @@ async fn plan07_mute_unmute_enforces_acl_and_qr_ps_pt_and_key_rotation() {
             &humoco_market::decode_open_token_b64(&tok1).unwrap()
         ))
     );
+}
+
+#[tokio::test]
+async fn plan07_accept_non_contact_save_as_contact_creates_new_contact() {
+    let dir_guard = TempDirGuard(temp_test_dir("p7_save_as_contact"));
+    let pw = "StrongPassword123!";
+    let (anna_state, anna_did, _srv_a, _, _, elena_state, elena_did, _srv_b, _, drop_b) =
+        setup_plan07_two_peers_on_separate_servers(&dir_guard.0, pw).await;
+
+    upload_own_post_acl_for_test(&elena_state, pw).await;
+    let tok = super::current_post_open_token_b64(&load_post_state(&elena_state, Some(pw)).unwrap())
+        .unwrap();
+    let (_, std_map) = load_freetaler_std_map();
+    let local_id = create_freetaler_voucher(&anna_state, &anna_did, "30", None, pw);
+    let (bid, _) =
+        create_and_record_transfer_bundle(&anna_state, &elena_did, &local_id, "10", &std_map, pw);
+    let dep = deposit_transfer_to_post_with_hints_impl(
+        bid,
+        Some(tok),
+        vec![drop_b.into()],
+        Some(pw.to_string()),
+        &anna_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(dep.deposited_to, 1);
+
+    sync_post_channels_impl(
+        None,
+        None,
+        Some(&std_map),
+        Some(pw.to_string()),
+        &elena_state,
+    )
+    .await
+    .unwrap();
+    let summary = get_post_inbox_summary_impl(Some(pw.to_string()), &elena_state).unwrap();
+    assert_eq!(summary.pending_non_contact_payments.len(), 1);
+    assert_eq!(
+        summary.pending_non_contact_payments[0].standard_name,
+        "RegularTaler"
+    );
+    let parked_id = summary.pending_non_contact_payments[0].msg_id.clone();
+
+    {
+        let mut s = elena_state.service.lock().unwrap();
+        assert!(elena_state
+            .load_contacts(&mut s, Some(pw))
+            .unwrap()
+            .is_empty());
+    }
+
+    accept_pending_non_contact_payment_impl(
+        None,
+        parked_id,
+        anna_did.clone(),
+        true,
+        Some(pw.to_string()),
+        &elena_state,
+    )
+    .await
+    .unwrap();
+
+    let mut s = elena_state.service.lock().unwrap();
+    let contacts = elena_state.load_contacts(&mut s, Some(pw)).unwrap();
+    assert_eq!(contacts.len(), 1);
+    assert!(are_dids_equal(&contacts[0].did, &anna_did));
+    assert!(!contacts[0].syncs.is_empty());
+}
+
+#[tokio::test]
+async fn plan07_non_contact_actions_scoped_by_sender_did_and_msg_id() {
+    let dir_guard = TempDirGuard(temp_test_dir("p7_nc_composite_key"));
+    let pw = "StrongPassword123!";
+    let elena_state = create_test_state(setup_test_app(
+        &dir_guard.0.join("elena"),
+        "Elena",
+        BOB_PHRASE,
+        pw,
+    ));
+    let sender_a = wallet_user_id(&create_test_state(setup_test_app(
+        &dir_guard.0.join("sender_a"),
+        "SenderA",
+        ALICE_PHRASE,
+        pw,
+    )));
+    let sender_b = wallet_user_id(&create_test_state(setup_test_app(
+        &dir_guard.0.join("sender_b"),
+        "SenderB",
+        BOB_PHRASE,
+        pw,
+    )));
+    let shared_msg_id = "shared-collision-msg-1".to_string();
+    let now = crate::sync_client::current_unix_timestamp();
+
+    {
+        let mut s = elena_state.service.lock().unwrap();
+        let make = |idx: u8, sender: &str| crate::state::StoredPendingNonContactPayment {
+            msg_id: shared_msg_id.clone(),
+            sender_did: sender.to_string(),
+            sender_name: None,
+            sender_relation: "unknown_stranger".to_string(),
+            created_at: now,
+            received_at: now,
+            tag16_hex: format!("{idx:032x}"),
+            source_write_url: None,
+            container_b64: "AAAA".to_string(),
+            reply_syncs: Vec::new(),
+            reply_open_token_b64: None,
+            amount_display: "10".to_string(),
+            currency_label: "Taler".to_string(),
+            creator_name: None,
+            creator_did: sender.to_string(),
+            is_to_creator: false,
+            trust_score_pct: 0,
+            is_online_green_cached: false,
+            l2_status: "offline_yellow".to_string(),
+            standard_name: Some("FreeTaler".to_string()),
+            can_return: false,
+        };
+        elena_state
+            .save_pending_non_contact_payments(
+                &mut s,
+                &[make(1, &sender_a), make(2, &sender_b)],
+                Some(pw),
+            )
+            .unwrap();
+    }
+
+    dismiss_pending_non_contact_payment_impl(
+        shared_msg_id.clone(),
+        sender_a.clone(),
+        false,
+        Some(pw.to_string()),
+        &elena_state,
+    )
+    .await
+    .unwrap();
+
+    let summary = get_post_inbox_summary_impl(Some(pw.to_string()), &elena_state).unwrap();
+    assert_eq!(summary.pending_non_contact_payments.len(), 1);
+    assert_eq!(
+        summary.pending_non_contact_payments[0].msg_id,
+        shared_msg_id
+    );
+    assert_eq!(summary.pending_non_contact_payments[0].sender_did, sender_b);
+}
+
+#[tokio::test]
+async fn plan07_non_contact_manual_accept_tolerance_zone_moves_to_review() {
+    let dir_guard = TempDirGuard(temp_test_dir("p7_nc_manual_tolerance"));
+    let pw = "StrongPassword123!";
+    let (anna_state, anna_did, _srv_a, _, _, elena_state, elena_did, _srv_b, _, drop_b) =
+        setup_plan07_two_peers_on_separate_servers(&dir_guard.0, pw).await;
+
+    // Put Elena into recovery tolerance window started 30m in future.
+    {
+        struct ResetMockTime;
+        impl Drop for ResetMockTime {
+            fn drop(&mut self) {
+                human_money_core::services::utils::set_mock_time(None);
+            }
+        }
+        let _reset = ResetMockTime;
+        human_money_core::services::utils::set_mock_time(Some(
+            (Utc::now() + chrono::Duration::minutes(30))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        ));
+        elena_state
+            .service
+            .lock()
+            .unwrap()
+            .reconcile_rollback_with_diagnostics(&[], None, Some(pw))
+            .unwrap();
+    }
+
+    upload_own_post_acl_for_test(&elena_state, pw).await;
+    let tok = super::current_post_open_token_b64(&load_post_state(&elena_state, Some(pw)).unwrap())
+        .unwrap();
+    let (_, std_map) = load_freetaler_std_map();
+    let local_id = create_freetaler_voucher(&anna_state, &anna_did, "30", None, pw);
+    let (bid, _) =
+        create_and_record_transfer_bundle(&anna_state, &elena_did, &local_id, "10", &std_map, pw);
+    deposit_transfer_to_post_with_hints_impl(
+        bid,
+        Some(tok),
+        vec![drop_b.into()],
+        Some(pw.to_string()),
+        &anna_state,
+    )
+    .await
+    .unwrap();
+
+    sync_post_channels_impl(
+        None,
+        None,
+        Some(&std_map),
+        Some(pw.to_string()),
+        &elena_state,
+    )
+    .await
+    .unwrap();
+    let summary = get_post_inbox_summary_impl(Some(pw.to_string()), &elena_state).unwrap();
+    assert_eq!(summary.pending_non_contact_payments.len(), 1);
+    let msg_id = summary.pending_non_contact_payments[0].msg_id.clone();
+
+    // Accepting a tolerance-zone payment MUST NOT silently force-accept; moves to manual tolerance review!
+    let err = accept_pending_non_contact_payment_impl(
+        None,
+        msg_id.clone(),
+        anna_did.clone(),
+        false,
+        Some(pw.to_string()),
+        &elena_state,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "error.transfer.toleranceReviewRequired");
+
+    let summary_after = get_post_inbox_summary_impl(Some(pw.to_string()), &elena_state).unwrap();
+    assert!(summary_after.pending_non_contact_payments.is_empty());
+    assert_eq!(summary_after.pending_tolerance_payments.len(), 1);
+    assert_eq!(summary_after.pending_tolerance_payments[0].msg_id, msg_id);
+    assert_eq!(summary_after.pending_tolerance_payments[0].zone, "soft");
+
+    let confirmed =
+        confirm_pending_post_payment_impl(None, msg_id, Some(pw.to_string()), &elena_state)
+            .await
+            .unwrap();
+    assert_eq!(confirmed.newly_committed, Some(true));
+}
+
+#[tokio::test]
+async fn plan07_non_contact_3hop_auto_accept_tolerance_zone_parks_for_review() {
+    let dir_guard = TempDirGuard(temp_test_dir("p7_nc_auto_tolerance"));
+    let pw = "StrongPassword123!";
+    let (anna_state, anna_did, srv_a, _, _, elena_state, elena_did, _srv_b, _, drop_b) =
+        setup_plan07_two_peers_on_separate_servers(&dir_guard.0, pw).await;
+
+    setup_3hop_wot_for_sender(&elena_state, &anna_did, pw);
+    upload_own_post_acl_for_test(&anna_state, pw).await;
+    upload_own_post_acl_for_test(&elena_state, pw).await;
+    store_peer_card_with_sync(
+        &anna_state,
+        &elena_state,
+        &elena_did,
+        vec![drop_b],
+        None,
+        pw,
+    );
+
+    let l2_srv = spawn_plan07_online_lock_server(&anna_state, 67, pw).await;
+    {
+        let mut s = elena_state.service.lock().unwrap();
+        s.update_l2_anchor_manifest(l2_srv.manifest.clone(), Some(pw))
+            .unwrap();
+    }
+
+    // Put Elena into recovery epoch 1 started 30m in future BEFORE polling Anna's bundle.
+    {
+        struct ResetMockTime;
+        impl Drop for ResetMockTime {
+            fn drop(&mut self) {
+                human_money_core::services::utils::set_mock_time(None);
+            }
+        }
+        let _reset = ResetMockTime;
+        human_money_core::services::utils::set_mock_time(Some(
+            (Utc::now() + chrono::Duration::minutes(30))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        ));
+        elena_state
+            .service
+            .lock()
+            .unwrap()
+            .reconcile_rollback_with_diagnostics(&[], None, Some(pw))
+            .unwrap();
+    }
+
+    let (_, std_map) = load_freetaler_std_map();
+    let local_id =
+        create_freetaler_voucher(&anna_state, &anna_did, "80", Some(l2_srv.anchor_id), pw);
+    let (bundle_id, _) =
+        create_and_record_transfer_bundle(&anna_state, &elena_did, &local_id, "20", &std_map, pw);
+    let dep = deposit_transfer_to_post_impl(bundle_id, Some(pw.to_string()), &anna_state)
+        .await
+        .unwrap();
+    assert_eq!(dep.deposited_to, 1);
+
+    let sync1 = sync_post_channels_impl(
+        None,
+        None,
+        Some(&std_map),
+        Some(pw.to_string()),
+        &elena_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(sync1.imported_payments, 0);
+    assert_eq!(sync1.new_tolerance_payments, 1);
+    assert!(
+        load_post_state(&elena_state, Some(pw))
+            .unwrap()
+            .outbox_entries
+            .is_empty(),
+        "Tolerance-parked 3-hop payment must not queue E2E receipt to sender before user confirms"
+    );
+    assert_eq!(
+        srv_a
+            .post_boxes
+            .lock()
+            .unwrap()
+            .values()
+            .map(|v| v.len())
+            .sum::<usize>(),
+        0,
+        "Sender must not receive any E2E receipt before tolerance payment confirmation"
+    );
+
+    let summary = get_post_inbox_summary_impl(Some(pw.to_string()), &elena_state).unwrap();
+    assert_eq!(summary.pending_tolerance_payments.len(), 1);
+    assert_eq!(summary.pending_tolerance_payments[0].zone, "soft");
+
+    // Re-polling while parked must deduplicate cleanly without duplicating tolerance entries.
+    let sync2 = sync_post_channels_impl(
+        None,
+        None,
+        Some(&std_map),
+        Some(pw.to_string()),
+        &elena_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(sync2.new_tolerance_payments, 0);
 }

@@ -4,8 +4,7 @@ use super::{
     ProfileBatchCommit, SyncCoordinatorControl, SyncWakeRequest, BUNDLE_RETENTION_DAYS,
     ONE_SHOT_PIN_GRANT_PREFIX, STORE_APP_NOTICES, STORE_GUARDIAN_VAULT, STORE_MARKET_CARDS,
     STORE_MARKET_SYNC, STORE_OWN_MARKET_PROFILE, STORE_PENDING_NON_CONTACT_PAYMENTS,
-    STORE_POST_POLL_CACHE, STORE_POST_STATE,
-    STORE_RECOVERY_OWNER,
+    STORE_POST_POLL_CACHE, STORE_POST_STATE, STORE_RECOVERY_OWNER,
 };
 use crate::session::{ActiveProfileCaches, AuthorizedSession, SessionToken};
 use chrono::{Duration, Utc};
@@ -1014,7 +1013,10 @@ impl AppState {
                 );
             }
             Err(e) => {
-                log::warn!("Failed to pre-load pending non-contact payments cache: {}", e);
+                log::warn!(
+                    "Failed to pre-load pending non-contact payments cache: {}",
+                    e
+                );
             }
         }
 

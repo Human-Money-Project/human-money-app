@@ -219,11 +219,13 @@ export const postService = {
 
     acceptPendingNonContactPayment: async (
         msgId: string,
+        senderDid: string,
         saveAsContact: boolean,
         password?: string
     ): Promise<ReceiveSuccessPayload> => {
         const res = await invoke<ReceiveSuccessPayload>("accept_pending_non_contact_payment", {
             msgId,
+            senderDid,
             saveAsContact,
             password: password || undefined,
         });
@@ -239,11 +241,13 @@ export const postService = {
 
     dismissPendingNonContactPayment: async (
         msgId: string,
+        senderDid: string,
         muteSender: boolean,
         password?: string
     ): Promise<void> => {
         await invoke<void>("dismiss_pending_non_contact_payment", {
             msgId,
+            senderDid,
             muteSender,
             password: password || undefined,
         });
@@ -253,10 +257,12 @@ export const postService = {
 
     returnPendingNonContactPayment: async (
         msgId: string,
+        senderDid: string,
         password?: string
     ): Promise<RejectDelayedBundleResult> => {
         const res = await invoke<RejectDelayedBundleResult>("return_pending_non_contact_payment", {
             msgId,
+            senderDid,
             password: password || undefined,
         });
         afterWalletMutation(password);

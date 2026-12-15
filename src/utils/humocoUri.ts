@@ -15,28 +15,6 @@ import { formatShortSyncUrl, isSyncListJsonUrl } from './syncUrl';
 const POST_SLOT_ID_B64_RE = /^[A-Za-z0-9_-]{43}$/;
 const POST_OPEN_TOKEN_B64_RE = /^[A-Za-z0-9_-]{22}$/;
 
-/**
- * Decodes a 43-char URL-safe base64 (`ps`) Post slot ID into canonical 64-char lowercase hex.
- */
-export function decodeSlotIdB64ToHex64(raw?: string | null): string | null {
-  const trimmed = raw?.trim();
-  if (!trimmed || !POST_SLOT_ID_B64_RE.test(trimmed)) return null;
-  try {
-    const b64 = trimmed.replace(/-/g, '+').replace(/_/g, '/');
-    const padLen = (4 - (b64.length % 4)) % 4;
-    const padded = b64 + '='.repeat(padLen);
-    const bin = typeof globalThis.atob === 'function' ? globalThis.atob(padded) : '';
-    if (bin.length !== 32) return null;
-    let out = '';
-    for (let i = 0; i < bin.length; i += 1) {
-      out += bin.charCodeAt(i).toString(16).padStart(2, '0');
-    }
-    return out;
-  } catch {
-    return null;
-  }
-}
-
 export interface ContactCardParams {
   did: string;
   name?: string;

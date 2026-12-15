@@ -161,8 +161,7 @@ pub(crate) async fn dispatch_post_payload_with_routing(
                 sender_class == SenderTrustClass::NetworkPeer
             }
             PayloadType::Generic(ref s)
-                if s == PAYLOAD_MESSAGE_THREAD_START_V1
-                    || s == PAYLOAD_MESSAGE_THREAD_REPLY_V1 =>
+                if s == PAYLOAD_MESSAGE_THREAD_START_V1 || s == PAYLOAD_MESSAGE_THREAD_REPLY_V1 =>
             {
                 true
             }
@@ -312,6 +311,23 @@ pub(crate) enum PostBundleCommitResult {
 
 /// Commits an incoming PoST transaction bundle together with its history and `market_post_state`
 /// companions and stored/precommit L2 evidence on an already-locked `AppService`.
+pub(super) fn tolerance_zone_for_core_error(e: &human_money_core::Error) -> Option<&'static str> {
+    match e {
+        human_money_core::Error::BundleInRecoveryToleranceZone => Some("soft"),
+        human_money_core::Error::BundleInExtendedRecoveryToleranceZone => Some("critical"),
+        human_money_core::Error::Validation(
+            human_money_core::error::ValidationError::IssuanceMinimumValidityViolated { .. },
+        ) => Some("delayed_validity"),
+        human_money_core::Error::Validation(
+            human_money_core::error::ValidationError::RedeemRequiredForExpiredIssuance { .. },
+        ) => Some("delayed_creator_redeem"),
+        human_money_core::Error::Validation(
+            human_money_core::error::ValidationError::DelayedGuarantorClaimPastExpiry { .. },
+        ) => Some("delayed_guarantor_claim"),
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn park_pending_manual_review_payment(
     ctx: &PostEnvelopeContext<'_>,
@@ -433,6 +449,7 @@ struct NonContactInspection {
     sender_name: Option<String>,
     amount_display: String,
     currency_label: String,
+    standard_name: Option<String>,
     creator_name: Option<String>,
     creator_did: String,
     is_to_creator: bool,
@@ -500,6 +517,7 @@ fn park_non_contact_in_cache(
         reply_open_token_b64: ctx.envelope.reply_open_token_b64.clone(),
         amount_display: inspected.amount_display,
         currency_label: inspected.currency_label,
+        standard_name: inspected.standard_name,
         creator_name: inspected.creator_name,
         creator_did: inspected.creator_did,
         is_to_creator: inspected.is_to_creator,
@@ -529,6 +547,13 @@ async fn handle_non_contact_transaction_bundle(
         .any(|p| p.msg_id == ctx.envelope.msg_id && are_dids_equal(&p.sender_did, ctx.sender_did))
     {
         return PostDispatchOutcome::ParkedInCache;
+    }
+    if post_state
+        .pending_tolerance_payments
+        .iter()
+        .any(|p| p.msg_id == ctx.envelope.msg_id && are_dids_equal(&p.sender_did, ctx.sender_did))
+    {
+        return PostDispatchOutcome::Handled;
     }
 
     enum PrecheckDecision {
@@ -606,7 +631,12 @@ async fn handle_non_contact_transaction_bundle(
             })
             .map_err(crate::models::FrontendError::from)?;
 
-        let all_to_creator = opened.vouchers.iter().all(|v| v.is_to_creator(&own_user_id));
+        let all_to_creator = opened
+            .vouchers
+            .iter()
+            .all(|v| v.is_to_creator(&own_user_id));
+        let standard_name = Some(opened.vouchers[0].voucher_standard.name.trim().to_string())
+            .filter(|s| !s.is_empty());
         let first_creator = &opened.vouchers[0].creator_profile;
         let creator_did = first_creator.id.clone().unwrap_or_default();
         let creator_name = {
@@ -688,6 +718,7 @@ async fn handle_non_contact_transaction_bundle(
             sender_name: resolved_sender_name.clone(),
             amount_display,
             currency_label,
+            standard_name,
             creator_name,
             creator_did,
             is_to_creator: all_to_creator,
@@ -880,6 +911,16 @@ async fn handle_non_contact_transaction_bundle(
             PostDispatchOutcome::Handled
         }
         Ok(Some(AutoCommitOutcome::CoreError(e))) => {
+            if let Some(zone) = tolerance_zone_for_core_error(&e) {
+                return park_pending_manual_review_payment(
+                    ctx,
+                    post_state,
+                    stats,
+                    zone,
+                    e.to_string(),
+                    l2_evidence_owned,
+                );
+            }
             if matches!(e, human_money_core::Error::BundleAlreadyProcessed { .. }) {
                 queue_ack_receipt(ctx, post_state, None);
                 PostDispatchOutcome::Handled
@@ -1218,27 +1259,7 @@ async fn handle_transaction_bundle(
             PostDispatchOutcome::Handled
         }
         HandleCommitOutcome::CoreError(e) => {
-            let tolerance_zone = match &e {
-                human_money_core::Error::BundleInRecoveryToleranceZone => Some("soft"),
-                human_money_core::Error::BundleInExtendedRecoveryToleranceZone => Some("critical"),
-                human_money_core::Error::Validation(
-                    human_money_core::error::ValidationError::IssuanceMinimumValidityViolated {
-                        ..
-                    },
-                ) => Some("delayed_validity"),
-                human_money_core::Error::Validation(
-                    human_money_core::error::ValidationError::RedeemRequiredForExpiredIssuance {
-                        ..
-                    },
-                ) => Some("delayed_creator_redeem"),
-                human_money_core::Error::Validation(
-                    human_money_core::error::ValidationError::DelayedGuarantorClaimPastExpiry {
-                        ..
-                    },
-                ) => Some("delayed_guarantor_claim"),
-                _ => None,
-            };
-            if let Some(zone) = tolerance_zone {
+            if let Some(zone) = tolerance_zone_for_core_error(&e) {
                 return park_pending_manual_review_payment(
                     ctx,
                     post_state,

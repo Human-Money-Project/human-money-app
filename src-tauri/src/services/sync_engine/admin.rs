@@ -2166,7 +2166,10 @@ mod tests {
                 entry, &custom_policy,
                 "channel {ch} must adopt the updated policy identically"
             );
-            assert!(entry.hop2_enabled, "channel {ch} must propagate hop2_enabled");
+            assert!(
+                entry.hop2_enabled,
+                "channel {ch} must propagate hop2_enabled"
+            );
             assert_eq!(entry.direct_min, 1);
             assert_eq!(entry.bridge_min, 1);
             assert_eq!(entry.hop2_min, 2);
@@ -2610,9 +2613,7 @@ mod tests {
         );
         let alice_did = svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
         let (bob_did, bob_sk) = bob_svc
-            .with_wallet_and_identity(|w, id| {
-                (w.get_user_id().to_string(), id.signing_key.clone())
-            })
+            .with_wallet_and_identity(|w, id| (w.get_user_id().to_string(), id.signing_key.clone()))
             .unwrap();
         let charlie_did = charlie_svc
             .with_wallet(|w| w.get_user_id().to_string())
@@ -2624,9 +2625,14 @@ mod tests {
         let mut reg = TrustRegister::new(&alice_did, WotPolicy::default()).unwrap();
         reg.set_contact_trust(&bob_did, 2, 2, now).unwrap();
         let bob_signer = humoco_wot::Ed25519WotSigner::new(bob_sk).unwrap();
-        let (_, bob_stored_list) =
-            humoco_wot::create_and_sign_sd_jwt(&bob_signer, 1, now, 2, &[(charlie_did.clone(), 2, 2)])
-                .unwrap();
+        let (_, bob_stored_list) = humoco_wot::create_and_sign_sd_jwt(
+            &bob_signer,
+            1,
+            now,
+            2,
+            &[(charlie_did.clone(), 2, 2)],
+        )
+        .unwrap();
         reg.raw_list_store.insert(bob_did.clone(), bob_stored_list);
         state.save_wot_register(&mut svc, &reg, Some(pw)).unwrap();
 

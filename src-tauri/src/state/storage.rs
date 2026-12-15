@@ -72,6 +72,8 @@ pub struct StoredPendingNonContactPayment {
     pub is_online_green_cached: bool,
     #[serde(default)]
     pub l2_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard_name: Option<String>,
     pub can_return: bool,
 }
 

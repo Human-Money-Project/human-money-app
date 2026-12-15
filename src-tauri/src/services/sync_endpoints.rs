@@ -932,10 +932,21 @@ pub(crate) fn resolve_all_sync_candidates(
             .cmp(&b.kind.auto_tier())
             .then_with(|| b.trust_level.unwrap_or(0).cmp(&a.trust_level.unwrap_or(0)))
             .then_with(|| {
-                b.descriptor
-                    .last_seen_at
-                    .unwrap_or(0)
-                    .cmp(&a.descriptor.last_seen_at.unwrap_or(0))
+                // When resolving solely from persisted `market_selected_syncs` (no contact
+                // trust context passed), preserve the already-resolved selection order rather
+                // than letting the 24h `last_seen_at` write throttle invert higher-trust syncs.
+                if a.is_selected
+                    && b.is_selected
+                    && a.trust_level.is_none()
+                    && b.trust_level.is_none()
+                {
+                    a.source_order.cmp(&b.source_order)
+                } else {
+                    b.descriptor
+                        .last_seen_at
+                        .unwrap_or(0)
+                        .cmp(&a.descriptor.last_seen_at.unwrap_or(0))
+                }
             })
             .then_with(|| b.is_selected.cmp(&a.is_selected))
             .then_with(|| a.source_order.cmp(&b.source_order))

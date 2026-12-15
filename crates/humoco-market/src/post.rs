@@ -169,7 +169,11 @@ pub fn decode_open_token_b64(raw: &str) -> Result<[u8; 16], MarketError> {
 
 /// Encodes a 64-lowercase-hex `slot_id` into compact 43-char unpadded base64url for URIs/QRs.
 pub fn encode_slot_id_b64(slot_id_hex64: &str) -> Result<String, MarketError> {
-    if slot_id_hex64.len() != 64 || !slot_id_hex64.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if slot_id_hex64.len() != 64
+        || !slot_id_hex64
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
         return Err(MarketError::Validation(
             "slot_id must be 64 lowercase hex chars".to_string(),
         ));
@@ -218,7 +222,11 @@ fn build_post_envelope_sign_bytes(
 
     out.extend_from_slice(&(reply_drops.len() as u32).to_be_bytes());
     for drop_desc in reply_drops {
-        for field in [&drop_desc.write_url, &drop_desc.read_url, &drop_desc.drop_pub] {
+        for field in [
+            &drop_desc.write_url,
+            &drop_desc.read_url,
+            &drop_desc.drop_pub,
+        ] {
             let b = field.as_bytes();
             out.extend_from_slice(&(b.len() as u32).to_be_bytes());
             out.extend_from_slice(b);

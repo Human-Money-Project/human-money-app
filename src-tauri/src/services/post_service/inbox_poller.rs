@@ -505,10 +505,9 @@ pub fn get_post_inbox_summary_impl(
             "Active wallet session changed before pending non-contact payments could be loaded",
             |service| {
                 if pw.is_none() && !service.is_session_active() {
-                    if let Some(cached) = state.read_cache_slot_for_service(
-                        service,
-                        |c| &c.pending_non_contact_payments,
-                    ) {
+                    if let Some(cached) = state
+                        .read_cache_slot_for_service(service, |c| &c.pending_non_contact_payments)
+                    {
                         return Ok(cached);
                     }
                     return Ok(Vec::new());
@@ -520,12 +519,7 @@ pub fn get_post_inbox_summary_impl(
                     let before = list.len();
                     prune_expired_pending_non_contact(&mut list, cleanup_now);
                     if list.len() != before {
-                        let _ = save_store(
-                            service,
-                            STORE_PENDING_NON_CONTACT_PAYMENTS,
-                            &list,
-                            pw,
-                        );
+                        let _ = save_store(service, STORE_PENDING_NON_CONTACT_PAYMENTS, &list, pw);
                     }
                 }
                 state.write_cache_slot_for_service(
@@ -548,6 +542,10 @@ pub fn get_post_inbox_summary_impl(
             } else {
                 "offline_yellow".to_string()
             };
+            let standard_name = p
+                .standard_name
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| p.currency_label.clone());
             FrontendPendingNonContactPayment {
                 msg_id: p.msg_id,
                 sender_did: p.sender_did,
@@ -556,7 +554,7 @@ pub fn get_post_inbox_summary_impl(
                 created_at: p.created_at,
                 amount: p.amount_display,
                 unit: p.currency_label,
-                standard_name: p.creator_name.clone().unwrap_or_default(),
+                standard_name,
                 issuer_did: p.creator_did,
                 issuer_name: p.creator_name,
                 trust_score: p.trust_score_pct,
@@ -635,8 +633,8 @@ fn build_sender_classifier(
 
     if let Ok(contacts) = state.load_contacts(service, password) {
         for c in contacts {
-            let can = crate::state::canonicalize_did(&c.did)
-                .unwrap_or_else(|_| c.did.trim().to_string());
+            let can =
+                crate::state::canonicalize_did(&c.did).unwrap_or_else(|_| c.did.trim().to_string());
             if !can.is_empty() {
                 full_contact_dids.insert(can);
             }
@@ -724,8 +722,8 @@ fn build_sender_classifier(
     let _ = service.with_wallet(|w| {
         for instance in w.voucher_store.vouchers.values() {
             if let Some(ref cid) = instance.voucher.creator_profile.id {
-                let can = crate::state::canonicalize_did(cid)
-                    .unwrap_or_else(|_| cid.trim().to_string());
+                let can =
+                    crate::state::canonicalize_did(cid).unwrap_or_else(|_| cid.trim().to_string());
                 if !can.is_empty() {
                     network_peer_dids.insert(can);
                 }
@@ -793,8 +791,7 @@ fn collect_own_inbox_poll_targets(
         if !within_grace {
             continue;
         }
-        if !ps.authorized_channels.is_empty()
-            && !ps.authorized_channels.iter().any(|c| c == "post")
+        if !ps.authorized_channels.is_empty() && !ps.authorized_channels.iter().any(|c| c == "post")
         {
             continue;
         }
@@ -842,6 +839,7 @@ async fn send_best_effort_single_post_ack(
 pub async fn accept_pending_non_contact_payment_impl(
     app: Option<&tauri::AppHandle>,
     msg_id: String,
+    sender_did: String,
     save_as_contact: bool,
     password: Option<String>,
     state: &AppState,
@@ -863,7 +861,7 @@ pub async fn accept_pending_non_contact_payment_impl(
                 load_store_or_default(service, STORE_PENDING_NON_CONTACT_PAYMENTS, pw)
                     .map_err(FrontendError::from)?;
             list.into_iter()
-                .find(|p| p.msg_id == msg_id)
+                .find(|p| p.msg_id == msg_id && are_dids_equal(&p.sender_did, &sender_did))
                 .ok_or_else(|| {
                     FrontendError::from("Pending non-contact payment not found".to_string())
                 })
@@ -881,13 +879,8 @@ pub async fn accept_pending_non_contact_payment_impl(
         })?;
 
     // Fresh live L2 pre-commit verification upon explicit user confirmation.
-    let verification = crate::checkout::verify_bundle_l2_precommit(
-        state,
-        &session,
-        &container_bytes,
-        pw,
-    )
-    .await?;
+    let verification =
+        crate::checkout::verify_bundle_l2_precommit(state, &session, &container_bytes, pw).await?;
 
     let (l2_evidence_owned, resolved_green_checkouts, is_conflict) = match verification {
         crate::checkout::PrecommitL2Verification::OfflineOnly => (None, Vec::new(), false),
@@ -937,8 +930,23 @@ pub async fn accept_pending_non_contact_payment_impl(
 
     enum AcceptCommitOutcome {
         Committed(Box<crate::models::ReceiveSuccessPayload>),
+        MovedToToleranceReview(String),
         CoreError(human_money_core::Error),
     }
+
+    let owned_outgoing_states =
+        crate::services::l2_anchor_service::probe_incoming_bundle_outgoing_slots(
+            state,
+            &session,
+            &container_bytes,
+            pw,
+        )
+        .await?;
+    let borrowed_outgoing_states: Vec<(String, human_money_core::ObservedSlotState<'_>)> =
+        owned_outgoing_states
+            .iter()
+            .map(|(vid, obs)| (vid.clone(), obs.as_observed()))
+            .collect();
 
     let tag16: [u8; 16] = hex::decode(&parked.tag16_hex)
         .ok()
@@ -973,8 +981,8 @@ pub async fn accept_pending_non_contact_payment_impl(
                 &all_standards,
                 l2_evidence_owned.as_ref(),
                 &resolved_green_checkouts,
-                &[],
-                true,
+                &borrowed_outgoing_states,
+                false,
                 pw,
                 &baseline,
                 &post_state,
@@ -1009,7 +1017,9 @@ pub async fn accept_pending_non_contact_payment_impl(
                     let mut cached_list: Vec<StoredPendingNonContactPayment> =
                         load_store_or_default(service, STORE_PENDING_NON_CONTACT_PAYMENTS, pw)
                             .map_err(FrontendError::from)?;
-                    cached_list.retain(|p| p.msg_id != parked.msg_id);
+                    cached_list.retain(|p| {
+                        p.msg_id != parked.msg_id || !are_dids_equal(&p.sender_did, &parked.sender_did)
+                    });
                     let mut batch = crate::state::ProfileBatchCommit::new();
                     batch.pending_non_contact_payments(cached_list);
                     batch
@@ -1017,13 +1027,44 @@ pub async fn accept_pending_non_contact_payment_impl(
                         .map_err(FrontendError::from)?;
 
                     if save_as_contact {
-                        let _ = state.update_contact_from_card(
-                            service,
-                            &parked.sender_did,
-                            &parked.reply_syncs,
-                            None,
-                            pw,
-                        );
+                        let existing = state
+                            .load_contacts(service, pw)
+                            .map(|list| list.iter().any(|c| are_dids_equal(&c.did, &parked.sender_did)))
+                            .unwrap_or(false);
+                        if existing {
+                            let _ = state.update_contact_from_card(
+                                service,
+                                &parked.sender_did,
+                                &parked.reply_syncs,
+                                None,
+                                pw,
+                            );
+                        } else {
+                            let can_did = crate::state::canonicalize_did(&parked.sender_did)
+                                .unwrap_or_else(|_| parked.sender_did.clone());
+                            let first_name = parked
+                                .sender_name
+                                .clone()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or_else(|| can_did.clone());
+                            let new_contact = crate::models::FrontendContact {
+                                did: can_did.clone(),
+                                profile: crate::models::FrontendUserProfile {
+                                    id: Some(can_did),
+                                    first_name: Some(first_name),
+                                    ..Default::default()
+                                },
+                                tags: Vec::new(),
+                                added_at: human_money_core::services::utils::get_current_timestamp(),
+                                notes: None,
+                                trust_level: None,
+                                desired_hops: None,
+                                has_peer_list: false,
+                                peer_list_updated_at: None,
+                                syncs: parked.reply_syncs.clone(),
+                            };
+                            let _ = state.save_contact(service, new_contact, pw);
+                        }
                     }
                     let _ = state.reconcile_app_notices_with_post_state(service, &post_state, pw);
                     let payload = crate::services::transfer_service::build_receive_success_payload_from_result(
@@ -1037,6 +1078,42 @@ pub async fn accept_pending_non_contact_payment_impl(
                     Ok(AcceptCommitOutcome::Committed(Box::new(payload)))
                 }
                 super::handlers::PostBundleCommitResult::CoreError(err) => {
+                    if let Some(zone) = super::handlers::tolerance_zone_for_core_error(&err) {
+                        let msg = err.to_string();
+                        if !post_state.pending_tolerance_payments.iter().any(|p| {
+                            p.msg_id == parked.msg_id
+                                && are_dids_equal(&p.sender_did, &parked.sender_did)
+                        }) {
+                            post_state.pending_tolerance_payments.push(
+                                crate::state::StoredPendingTolerancePayment {
+                                    msg_id: parked.msg_id.clone(),
+                                    sender_did: parked.sender_did.clone(),
+                                    sender_name: parked.sender_name.clone(),
+                                    created_at: parked.created_at,
+                                    zone: zone.to_string(),
+                                    error_message: msg.clone(),
+                                    tag16_hex: parked.tag16_hex.clone(),
+                                    container_b64: parked.container_b64.clone(),
+                                    l2_evidence: l2_evidence_owned.clone(),
+                                },
+                            );
+                        }
+                        let mut cached_list: Vec<StoredPendingNonContactPayment> =
+                            load_store_or_default(service, STORE_PENDING_NON_CONTACT_PAYMENTS, pw)
+                                .map_err(FrontendError::from)?;
+                        cached_list.retain(|p| {
+                            p.msg_id != parked.msg_id
+                                || !are_dids_equal(&p.sender_did, &parked.sender_did)
+                        });
+                        let mut batch = crate::state::ProfileBatchCommit::new();
+                        batch.post_state(post_state.clone());
+                        batch.pending_non_contact_payments(cached_list);
+                        batch
+                            .commit(state, service, pw)
+                            .map_err(FrontendError::from)?;
+                        let _ = state.reconcile_app_notices_with_post_state(service, &post_state, pw);
+                        return Ok(AcceptCommitOutcome::MovedToToleranceReview(msg));
+                    }
                     Ok(AcceptCommitOutcome::CoreError(err))
                 }
             }
@@ -1088,6 +1165,34 @@ pub async fn accept_pending_non_contact_payment_impl(
             }
             Ok(*payload)
         }
+        AcceptCommitOutcome::MovedToToleranceReview(msg) => {
+            if let Ok(Some((sec_pol, own_fe, sync_ctx))) = state.with_session(&session, |service| {
+                let sec_pol = state
+                    .get_or_load_security_policy(service, pw)
+                    .map_err(FrontendError::from)?;
+                let own_fe =
+                    crate::services::common::load_active_own_sync_descriptor(state, service, pw);
+                let sync_ctx =
+                    crate::services::common::SyncIdentityContext::from_service(service, pw)?;
+                Ok((sec_pol, own_fe, sync_ctx))
+            }) {
+                let client = sync_client::create_sync_http_client();
+                send_best_effort_single_post_ack(
+                    &client,
+                    &sec_pol,
+                    own_fe.as_ref(),
+                    &sync_ctx,
+                    parked.source_write_url.as_deref(),
+                    &parked.tag16_hex,
+                    now_secs,
+                )
+                .await;
+            }
+            Err(FrontendError::with_code(
+                "error.transfer.toleranceReviewRequired",
+                msg,
+            ))
+        }
         AcceptCommitOutcome::CoreError(err) => Err(FrontendError::from(err)),
     }
 }
@@ -1096,6 +1201,7 @@ pub async fn accept_pending_non_contact_payment_impl(
 /// and optionally adds the sender to `muted_post_senders` + immediately rebuilds `PUT ?post_acl`.
 pub async fn dismiss_pending_non_contact_payment_impl(
     msg_id: String,
+    sender_did: String,
     mute_sender: bool,
     password: Option<String>,
     state: &AppState,
@@ -1115,9 +1221,12 @@ pub async fn dismiss_pending_non_contact_payment_impl(
             let mut list: Vec<StoredPendingNonContactPayment> =
                 load_store_or_default(service, STORE_PENDING_NON_CONTACT_PAYMENTS, pw)
                     .map_err(FrontendError::from)?;
-            let idx = list.iter().position(|p| p.msg_id == msg_id).ok_or_else(|| {
-                FrontendError::from("Pending non-contact payment not found".to_string())
-            })?;
+            let idx = list
+                .iter()
+                .position(|p| p.msg_id == msg_id && are_dids_equal(&p.sender_did, &sender_did))
+                .ok_or_else(|| {
+                    FrontendError::from("Pending non-contact payment not found".to_string())
+                })?;
             let removed = list.remove(idx);
             save_store(service, STORE_PENDING_NON_CONTACT_PAYMENTS, &list, pw)
                 .map_err(FrontendError::from)?;
@@ -1149,8 +1258,7 @@ pub async fn dismiss_pending_non_contact_payment_impl(
                 .map_err(FrontendError::from)?;
             let own_fe =
                 crate::services::common::load_active_own_sync_descriptor(state, service, pw);
-            let sync_ctx =
-                crate::services::common::SyncIdentityContext::from_service(service, pw)?;
+            let sync_ctx = crate::services::common::SyncIdentityContext::from_service(service, pw)?;
             Ok((removed, sec_pol, own_fe, sync_ctx, post_state))
         },
     )?;
@@ -1168,8 +1276,8 @@ pub async fn dismiss_pending_non_contact_payment_impl(
     .await;
 
     if mute_sender {
-        let _ = sync_post_acl_to_own_servers(&client, state, &session, &mut post_state, true, pw)
-            .await;
+        let _ =
+            sync_post_acl_to_own_servers(&client, state, &session, &mut post_state, true, pw).await;
     }
     Ok(())
 }
@@ -1180,6 +1288,7 @@ pub async fn dismiss_pending_non_contact_payment_impl(
 pub async fn return_pending_non_contact_payment_impl(
     app: Option<&tauri::AppHandle>,
     msg_id: String,
+    sender_did: String,
     password: Option<String>,
     state: &AppState,
 ) -> Result<crate::models::RejectDelayedBundleResult, FrontendError> {
@@ -1200,7 +1309,7 @@ pub async fn return_pending_non_contact_payment_impl(
                     load_store_or_default(service, STORE_PENDING_NON_CONTACT_PAYMENTS, pw)
                         .map_err(FrontendError::from)?;
                 list.into_iter()
-                    .find(|p| p.msg_id == msg_id)
+                    .find(|p| p.msg_id == msg_id && are_dids_equal(&p.sender_did, &sender_did))
                     .ok_or_else(|| {
                         FrontendError::from("Pending non-contact payment not found".to_string())
                     })
@@ -1268,7 +1377,9 @@ pub async fn return_pending_non_contact_payment_impl(
             let mut list: Vec<StoredPendingNonContactPayment> =
                 load_store_or_default(service, STORE_PENDING_NON_CONTACT_PAYMENTS, pw)
                     .map_err(FrontendError::from)?;
-            list.retain(|p| p.msg_id != parked.msg_id);
+            list.retain(|p| {
+                p.msg_id != parked.msg_id || !are_dids_equal(&p.sender_did, &parked.sender_did)
+            });
             save_store(service, STORE_PENDING_NON_CONTACT_PAYMENTS, &list, pw)
                 .map_err(FrontendError::from)?;
 
@@ -1284,8 +1395,7 @@ pub async fn return_pending_non_contact_payment_impl(
                 .map_err(FrontendError::from)?;
             let own_fe =
                 crate::services::common::load_active_own_sync_descriptor(state, service, pw);
-            let sync_ctx =
-                crate::services::common::SyncIdentityContext::from_service(service, pw)?;
+            let sync_ctx = crate::services::common::SyncIdentityContext::from_service(service, pw)?;
             Ok((sec_pol, own_fe, sync_ctx))
         },
     )?;
@@ -1334,8 +1444,7 @@ pub async fn unmute_post_sender_impl(
     )?;
 
     let client = sync_client::create_sync_http_client();
-    let _ = sync_post_acl_to_own_servers(&client, state, &session, &mut post_state, true, pw)
-        .await;
+    let _ = sync_post_acl_to_own_servers(&client, state, &session, &mut post_state, true, pw).await;
     Ok(post_state.muted_post_senders)
 }
 
@@ -1428,17 +1537,16 @@ pub async fn rotate_post_inbox_keys_impl(
         )?;
         let baseline_cache = poll_cache.clone();
         poll_cache.post_acl_hash_by_write_url.clear();
-        let _ = merge_and_save_post_poll_cache(state, &session, &baseline_cache, &mut poll_cache, pw);
+        let _ =
+            merge_and_save_post_poll_cache(state, &session, &baseline_cache, &mut poll_cache, pw);
     }
 
-    let _ = sync_post_acl_to_own_servers(&client, state, &session, &mut post_state, true, pw)
-        .await;
+    let _ = sync_post_acl_to_own_servers(&client, state, &session, &mut post_state, true, pw).await;
     if republish_card {
         crate::services::market_service::wake_market_and_backup(state, true);
     }
     Ok(super::current_post_open_token_b64(&post_state))
 }
-
 
 fn open_verified_container(
     container: &SecureContainer,
@@ -1743,30 +1851,31 @@ pub async fn sync_post_channels_with_options_impl(
             stats.errors.extend(acl_errors);
 
             // Reload poll_cache in case sync_post_acl_to_own_servers updated post_acl_hash_by_write_url
-            poll_cache = state
-                .with_session_required(
-                    &session,
-                    "Active wallet session changed after ACL sync",
-                    |service| load_post_poll_cache_with_service(service, pw),
-                )?;
+            poll_cache = state.with_session_required(
+                &session,
+                "Active wallet session changed after ACL sync",
+                |service| load_post_poll_cache_with_service(service, pw),
+            )?;
 
             // 3. Collect ONLY own active (1..=3) + relocated post inbox servers
-            let poll_targets =
-                collect_own_inbox_poll_targets(&security_policy, own_sync_fe_from_ctx(state, &session, pw).as_ref(), now_secs);
-            let classifier = state
-                .with_session_required(
-                    &session,
-                    "Active wallet session changed before classifying senders",
-                    |service| {
-                        Ok(build_sender_classifier(
-                            state,
-                            service,
-                            &post_state,
-                            &signing_ctx.identity.user_id,
-                            pw,
-                        ))
-                    },
-                )?;
+            let poll_targets = collect_own_inbox_poll_targets(
+                &security_policy,
+                own_sync_fe_from_ctx(state, &session, pw).as_ref(),
+                now_secs,
+            );
+            let classifier = state.with_session_required(
+                &session,
+                "Active wallet session changed before classifying senders",
+                |service| {
+                    Ok(build_sender_classifier(
+                        state,
+                        service,
+                        &post_state,
+                        &signing_ctx.identity.user_id,
+                        pw,
+                    ))
+                },
+            )?;
             let my_ed_pk = signing_ctx.sync_ctx.my_ed_sk.verifying_key();
             let policy_is_standard = ui_prefs.post_payment_intake_policy != "strict";
 
@@ -1774,7 +1883,12 @@ pub async fn sync_post_channels_with_options_impl(
             let mut polled_syncs = 0usize;
             let mut max_retry_after: Option<u64> = None;
             let mut health_updates: Vec<(String, bool)> = Vec::new();
-            let mut downloaded_inboxes: Vec<(humoco_market::DropDescriptor, String, Option<String>, Vec<u8>)> = Vec::new();
+            let mut downloaded_inboxes: Vec<(
+                humoco_market::DropDescriptor,
+                String,
+                Option<String>,
+                Vec<u8>,
+            )> = Vec::new();
             let mut incomplete_servers: HashSet<String> = HashSet::new();
 
             for desc in &poll_targets {
@@ -1790,7 +1904,10 @@ pub async fn sync_post_channels_with_options_impl(
                     continue;
                 }
                 polled_syncs += 1;
-                let cached_etag = poll_cache.inbox_etags_by_write_url.get(&norm_w).map(String::as_str);
+                let cached_etag = poll_cache
+                    .inbox_etags_by_write_url
+                    .get(&norm_w)
+                    .map(String::as_str);
                 let mut signer = super::make_post_drop_signer(&signing_ctx.sync_ctx, desc);
                 match sync_client::get_post_inbox(
                     &client,
@@ -1819,7 +1936,10 @@ pub async fn sync_post_channels_with_options_impl(
                         if let Some(secs) = err.retry_after_secs() {
                             max_retry_after = Some(max_retry_after.map_or(secs, |p| p.max(secs)));
                         }
-                        stats.errors.push(format!("GET ?post_inbox failed on {}: {}", desc.write_url, err));
+                        stats.errors.push(format!(
+                            "GET ?post_inbox failed on {}: {}",
+                            desc.write_url, err
+                        ));
                     }
                 }
             }
@@ -1839,7 +1959,8 @@ pub async fn sync_post_channels_with_options_impl(
                 })?;
                 if health_changed == Some(true) {
                     if let Some(app_handle) = app {
-                        let _ = app_handle.emit("humoco://sync-status-updated", serde_json::Value::Null);
+                        let _ = app_handle
+                            .emit("humoco://sync-status-updated", serde_json::Value::Null);
                     }
                 }
             }
@@ -1859,7 +1980,8 @@ pub async fn sync_post_channels_with_options_impl(
 
             let mut decrypted_items: Vec<DecryptedEnvelopeItem> = Vec::new();
             let mut tags_to_ack_by_write_url: HashMap<String, Vec<String>> = HashMap::new();
-            let mut desc_by_norm_url: HashMap<String, humoco_market::DropDescriptor> = HashMap::new();
+            let mut desc_by_norm_url: HashMap<String, humoco_market::DropDescriptor> =
+                HashMap::new();
             let mut candidate_etags: HashMap<String, Option<String>> = HashMap::new();
             let mut boxes_processed: usize = 0;
 
@@ -1878,7 +2000,9 @@ pub async fn sync_post_channels_with_options_impl(
                     Ok(e) => e,
                     Err(e) => {
                         incomplete_servers.insert(norm_w);
-                        stats.errors.push(format!("Failed to decode HMPOST02 inbox: {}", e));
+                        stats
+                            .errors
+                            .push(format!("Failed to decode HMPOST02 inbox: {}", e));
                         continue;
                     }
                 };
@@ -1891,7 +2015,11 @@ pub async fn sync_post_channels_with_options_impl(
                     boxes_processed += 1;
 
                     let tag16_hex = hex::encode(box_entry.tag16);
-                    let envelope = match try_open_post_box(&signing_ctx.sync_ctx.my_ed_sk, &my_ed_pk, &box_entry) {
+                    let envelope = match try_open_post_box(
+                        &signing_ctx.sync_ctx.my_ed_sk,
+                        &my_ed_pk,
+                        &box_entry,
+                    ) {
                         Ok(Some(env)) => env,
                         Ok(None) => continue,
                         Err(e) => {
@@ -1915,7 +2043,8 @@ pub async fn sync_post_channels_with_options_impl(
                         continue;
                     }
 
-                    let Ok(parsed_sender) = human_money_core::ValidatedUserId::parse(&envelope.sender_did)
+                    let Ok(parsed_sender) =
+                        human_money_core::ValidatedUserId::parse(&envelope.sender_did)
                     else {
                         tags_to_ack_by_write_url
                             .entry(norm_w.clone())
@@ -1946,7 +2075,9 @@ pub async fn sync_post_channels_with_options_impl(
                         match SecureContainer::from_json_bytes(&envelope.container_bytes) {
                             Ok(c) => c,
                             Err(e) => {
-                                stats.errors.push(format!("Failed to parse SecureContainer: {}", e));
+                                stats
+                                    .errors
+                                    .push(format!("Failed to parse SecureContainer: {}", e));
                                 continue;
                             }
                         };
@@ -2122,7 +2253,10 @@ pub async fn sync_post_channels_with_options_impl(
                                         sender_did: item.sender_did.clone(),
                                         sender_name,
                                         payload_type,
-                                        created_at: clamp_post_ts(item.envelope.created_at, now_secs),
+                                        created_at: clamp_post_ts(
+                                            item.envelope.created_at,
+                                            now_secs,
+                                        ),
                                     },
                                 );
                             }
@@ -2153,15 +2287,16 @@ pub async fn sync_post_channels_with_options_impl(
                 poll_cache.last_poll_at = Some(now_secs);
             }
 
-            let ack_targets: Vec<(humoco_market::DropDescriptor, Vec<String>)> = tags_to_ack_by_write_url
-                .into_iter()
-                .filter_map(|(norm_w, mut tags)| {
-                    tags.sort();
-                    tags.dedup();
-                    let desc = desc_by_norm_url.get(&norm_w)?.clone();
-                    (!tags.is_empty()).then_some((desc, tags))
-                })
-                .collect();
+            let ack_targets: Vec<(humoco_market::DropDescriptor, Vec<String>)> =
+                tags_to_ack_by_write_url
+                    .into_iter()
+                    .filter_map(|(norm_w, mut tags)| {
+                        tags.sort();
+                        tags.dedup();
+                        let desc = desc_by_norm_url.get(&norm_w)?.clone();
+                        (!tags.is_empty()).then_some((desc, tags))
+                    })
+                    .collect();
 
             (
                 polled_syncs,
@@ -2177,7 +2312,9 @@ pub async fn sync_post_channels_with_options_impl(
         return Ok(FrontendPostSyncResult::default());
     }
     let final_cleanup_now_secs = state
-        .with_session(&session, |service| Ok(service.conservative_cleanup_now_secs()))
+        .with_session(&session, |service| {
+            Ok(service.conservative_cleanup_now_secs())
+        })
         .ok()
         .flatten()
         .flatten();
@@ -2213,12 +2350,12 @@ pub async fn sync_post_channels_with_options_impl(
             break;
         }
         let mut signer = super::make_post_drop_signer(&signing_ctx.sync_ctx, &desc);
-        if let Err(err) =
-            sync_client::post_ack(&client, &desc.write_url, &tags, &mut signer).await
+        if let Err(err) = sync_client::post_ack(&client, &desc.write_url, &tags, &mut signer).await
         {
-            stats
-                .errors
-                .push(format!("POST ?post_ack failed on {}: {}", desc.write_url, err));
+            stats.errors.push(format!(
+                "POST ?post_ack failed on {}: {}",
+                desc.write_url, err
+            ));
         }
     }
 

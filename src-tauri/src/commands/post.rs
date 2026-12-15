@@ -212,32 +212,43 @@ pub async fn sync_post_channels(
 pub async fn accept_pending_non_contact_payment(
     app: tauri::AppHandle,
     msg_id: String,
+    sender_did: String,
     save_as_contact: bool,
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<ReceiveSuccessPayload, FrontendError> {
-    accept_pending_non_contact_payment_impl(Some(&app), msg_id, save_as_contact, password, &state)
-        .await
+    accept_pending_non_contact_payment_impl(
+        Some(&app),
+        msg_id,
+        sender_did,
+        save_as_contact,
+        password,
+        &state,
+    )
+    .await
 }
 
 #[tauri::command]
 pub async fn dismiss_pending_non_contact_payment(
     msg_id: String,
+    sender_did: String,
     mute_sender: bool,
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), FrontendError> {
-    dismiss_pending_non_contact_payment_impl(msg_id, mute_sender, password, &state).await
+    dismiss_pending_non_contact_payment_impl(msg_id, sender_did, mute_sender, password, &state)
+        .await
 }
 
 #[tauri::command]
 pub async fn return_pending_non_contact_payment(
     app: tauri::AppHandle,
     msg_id: String,
+    sender_did: String,
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<RejectDelayedBundleResult, FrontendError> {
-    return_pending_non_contact_payment_impl(Some(&app), msg_id, password, &state).await
+    return_pending_non_contact_payment_impl(Some(&app), msg_id, sender_did, password, &state).await
 }
 
 #[tauri::command]

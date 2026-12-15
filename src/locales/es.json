@@ -1044,6 +1044,7 @@
   "error.transfer.bundleTooOld": "Transacción rechazada: Esta transacción es demasiado antigua respecto a la última recuperación del perfil.",
   "error.transfer.cannotReturnPayment": "Este pago pendiente no se puede devolver automáticamente.",
   "error.transfer.selfTransferNotAllowed": "No se permiten transferencias a tu propia ID de usuario exacta.",
+  "error.transfer.toleranceReviewRequired": "Este pago requiere una breve confirmación debido a la verificación de recuperación o validez. Revisa el aviso en el panel.",
   "error.update.channelNotDownloadable": "Las descargas directas del instalador están desactivadas para este canal. Actualiza mediante tu tienda o gestor de paquetes.",
   "error.update.downloadTooLarge": "La descarga de la actualización superó el tamaño máximo permitido y se descartó.",
   "error.update.downloadWriteFailed": "No se pudo guardar el archivo de actualización en la carpeta de destino.",

@@ -111,7 +111,9 @@ pub fn get_my_quick_contact_impl(
     let mut post_slot_b64: Option<String> = None;
     let mut post_token_b64: Option<String> = None;
     if include_open_token {
-        if let Ok(sync_ctx) = crate::services::common::SyncIdentityContext::from_service(&service, None) {
+        if let Ok(sync_ctx) =
+            crate::services::common::SyncIdentityContext::from_service(&service, None)
+        {
             crate::services::post_service::attach_own_slot_ids_fe(&sync_ctx, &mut active_syncs);
         }
         if let Some(slot_hex64) = active_syncs
@@ -140,23 +142,24 @@ pub fn get_my_quick_contact_impl(
 
     const MAX_CONTACT_QR_URI_BYTES: usize = humoco_market::MAX_SCREEN_QR_BYTES;
     let mut qr_name: String = full_name.trim().chars().take(40).collect();
-    let build_uri = |urls: &[String], name_val: &str, ps_val: Option<&str>, pt_val: Option<&str>| -> String {
-        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-        serializer.append_pair("did", &own_did);
-        if !name_val.is_empty() {
-            serializer.append_pair("name", name_val);
-        }
-        for u in urls {
-            serializer.append_pair("sync", u);
-        }
-        if let Some(ps) = ps_val {
-            serializer.append_pair("ps", ps);
-        }
-        if let Some(pt) = pt_val {
-            serializer.append_pair("pt", pt);
-        }
-        format!("humoco://contact?{}", serializer.finish())
-    };
+    let build_uri =
+        |urls: &[String], name_val: &str, ps_val: Option<&str>, pt_val: Option<&str>| -> String {
+            let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+            serializer.append_pair("did", &own_did);
+            if !name_val.is_empty() {
+                serializer.append_pair("name", name_val);
+            }
+            for u in urls {
+                serializer.append_pair("sync", u);
+            }
+            if let Some(ps) = ps_val {
+                serializer.append_pair("ps", ps);
+            }
+            if let Some(pt) = pt_val {
+                serializer.append_pair("pt", pt);
+            }
+            format!("humoco://contact?{}", serializer.finish())
+        };
 
     let mut uri = build_uri(
         &sync_urls,
@@ -273,8 +276,8 @@ mod tests {
             ..Default::default()
         }));
 
-        let quick =
-            get_my_quick_contact_impl(&state, None, false).expect("get_my_quick_contact should succeed");
+        let quick = get_my_quick_contact_impl(&state, None, false)
+            .expect("get_my_quick_contact should succeed");
 
         assert!(
             quick.did.starts_with("did:key:"),

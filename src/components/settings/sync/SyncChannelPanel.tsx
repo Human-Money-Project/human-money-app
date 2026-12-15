@@ -1,5 +1,5 @@
 // src/components/settings/sync/SyncChannelPanel.tsx
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { KeyRound, RefreshCw, Shield, X } from 'lucide-react';
 import { ChannelSettingsState } from './syncHelpers';
@@ -40,8 +40,11 @@ export const SyncChannelPanel: React.FC<SyncChannelPanelProps> = ({
     const [busyUnmuteDid, setBusyUnmuteDid] = useState<string | null>(null);
     const [isRotatingKeys, setIsRotatingKeys] = useState(false);
     const [expertNotice, setExpertNotice] = useState<string | null>(null);
+    const mountedRef = useRef(true);
+    const loadSeqRef = useRef(0);
 
     const loadExpertMailboxState = useCallback(async () => {
+        const seq = ++loadSeqRef.current;
         try {
             const [cfg, inbox] = await Promise.all([
                 typeof settingsService?.getConfig === 'function'
@@ -51,6 +54,7 @@ export const SyncChannelPanel: React.FC<SyncChannelPanelProps> = ({
                     ? postService.getPostInboxSummary().catch(() => null)
                     : Promise.resolve(null),
             ]);
+            if (!mountedRef.current || seq !== loadSeqRef.current) return;
             if (cfg?.uiPreferences?.postPaymentIntakePolicy === 'strict') {
                 setIntakePolicy('strict');
             } else if (cfg?.uiPreferences) {
@@ -65,12 +69,16 @@ export const SyncChannelPanel: React.FC<SyncChannelPanelProps> = ({
     }, []);
 
     useEffect(() => {
+        mountedRef.current = true;
         void loadExpertMailboxState();
         const onInboxUpdated = () => {
             void loadExpertMailboxState();
         };
         window.addEventListener(APP_EVENTS.POST_INBOX_UPDATED, onInboxUpdated);
-        return () => window.removeEventListener(APP_EVENTS.POST_INBOX_UPDATED, onInboxUpdated);
+        return () => {
+            mountedRef.current = false;
+            window.removeEventListener(APP_EVENTS.POST_INBOX_UPDATED, onInboxUpdated);
+        };
     }, [loadExpertMailboxState]);
 
     const handleToggleIntakePolicy = async (allowNetworkAutoAccept: boolean) => {

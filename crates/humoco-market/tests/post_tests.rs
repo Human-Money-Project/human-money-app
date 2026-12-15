@@ -8,9 +8,9 @@ use humoco_market::{
     sign_sd_card, try_open_post_box, validate_message_thread_reply, validate_message_thread_start,
     validate_post_delivery_receipt, validate_sd_card, validate_wot_handshake_assertion,
     verify_post_envelope_signature, CardItem, CardPayloadInput, DropDescriptor, MarketError,
-    MessageRateTracker, MessageThreadReply, MessageThreadStart,
-    PostDeliveryReceipt, PostEnvelope, ThreadContext, WotHandshakeAssertion, MAX_MESSAGE_CHARS,
-    POST_BOX_MAX_TIER_BYTES, POST_BOX_TIERS, POST_ENTRY_HEADER_BYTES, POST_SLOT_MAGIC,
+    MessageRateTracker, MessageThreadReply, MessageThreadStart, PostDeliveryReceipt, PostEnvelope,
+    ThreadContext, WotHandshakeAssertion, MAX_MESSAGE_CHARS, POST_BOX_MAX_TIER_BYTES,
+    POST_BOX_TIERS, POST_ENTRY_HEADER_BYTES, POST_SLOT_MAGIC,
 };
 use proptest::prelude::*;
 
@@ -262,7 +262,10 @@ fn test_post_ephemeral_sealing_forwarding_and_tamper_rejection() {
     }] {
         let mut weak_entry = entry.clone();
         weak_entry.ephemeral_pk = bad_pk;
-        assert_eq!(try_open_post_box(&bob_sk, &bob_vk, &weak_entry).unwrap(), None);
+        assert_eq!(
+            try_open_post_box(&bob_sk, &bob_vk, &weak_entry).unwrap(),
+            None
+        );
     }
 
     // CardItem::PostOpenToken SD-card roundtrip
@@ -346,10 +349,18 @@ fn test_encode_decode_post_inbox_and_single_entry_roundtrip() {
     let bob_sk = make_key(2);
     let bob_vk = bob_sk.verifying_key();
 
-    let e1 = seal_post_box(&alice_sk, &bob_vk, &sample_envelope(&alice_sk, &bob_vk, "m1", 30))
-        .unwrap();
-    let e2 = seal_post_box(&alice_sk, &bob_vk, &sample_envelope(&alice_sk, &bob_vk, "m2", 40))
-        .unwrap();
+    let e1 = seal_post_box(
+        &alice_sk,
+        &bob_vk,
+        &sample_envelope(&alice_sk, &bob_vk, "m1", 30),
+    )
+    .unwrap();
+    let e2 = seal_post_box(
+        &alice_sk,
+        &bob_vk,
+        &sample_envelope(&alice_sk, &bob_vk, "m2", 40),
+    )
+    .unwrap();
 
     let wire1 = encode_post_box_entry(&e1).unwrap();
     assert_eq!(wire1.len(), 76 + e1.ciphertext.len());
@@ -367,10 +378,18 @@ fn test_encode_decode_post_inbox_and_single_entry_roundtrip() {
 fn test_decode_post_slot_corruptions() {
     let alice_sk = make_key(1);
     let bob_vk = make_key(2).verifying_key();
-    let e1 = seal_post_box(&alice_sk, &bob_vk, &sample_envelope(&alice_sk, &bob_vk, "c1", 20))
-        .unwrap();
-    let e2 = seal_post_box(&alice_sk, &bob_vk, &sample_envelope(&alice_sk, &bob_vk, "c2", 20))
-        .unwrap();
+    let e1 = seal_post_box(
+        &alice_sk,
+        &bob_vk,
+        &sample_envelope(&alice_sk, &bob_vk, "c1", 20),
+    )
+    .unwrap();
+    let e2 = seal_post_box(
+        &alice_sk,
+        &bob_vk,
+        &sample_envelope(&alice_sk, &bob_vk, "c2", 20),
+    )
+    .unwrap();
 
     let valid_slot = encode_post_inbox(&[e1, e2]).unwrap();
     assert_eq!(decode_post_slot(&valid_slot).unwrap().len(), 2);

@@ -1042,7 +1042,183 @@ pub(crate) async fn poll_sync_channels(
         }
     }
 
-    // 1. Direct O(1) fetches
+    // 1. Index-based fetches (run first so club slots already covered by index.json avoid redundant direct fetches)
+    let mut index_polled_read_urls: HashSet<String> = HashSet::new();
+    let mut index_covered_slots: HashSet<(String, String)> = HashSet::new();
+    for read_url in candidate_read_urls {
+        if !state.is_generation_current(session.generation) {
+            break;
+        }
+        if state.is_origin_cooling_down(&read_url, std::time::Instant::now()) {
+            decode_ctx.errors.push(format!(
+                "Poll of {} deferred: server origin cooling down after HTTP 429",
+                read_url
+            ));
+            continue;
+        }
+        decode_ctx.outcome.polled_syncs += 1;
+        let idx_key = index_etag_key(&read_url);
+        let cached_etag = decode_ctx
+            .sync_state
+            .etags_by_read_url
+            .get(&idx_key)
+            .map(|s| s.as_str());
+        let cached_lm = decode_ctx
+            .sync_state
+            .last_modified_by_read_url
+            .get(&idx_key)
+            .map(|s| s.as_str());
+
+        match sync_client::list_index(client, &read_url, cached_etag, cached_lm).await {
+            Ok(IndexFetchResult::NotModified) => {
+                index_polled_read_urls.insert(read_url.clone());
+                decode_ctx
+                    .outcome
+                    .sync_health_updates
+                    .push((read_url.clone(), true));
+            }
+            Ok(IndexFetchResult::Modified {
+                mut entries,
+                etag,
+                last_modified,
+            }) => {
+                index_polled_read_urls.insert(read_url.clone());
+                decode_ctx
+                    .outcome
+                    .sync_health_updates
+                    .push((read_url.clone(), true));
+                if let Some(et) = etag {
+                    decode_ctx
+                        .sync_state
+                        .etags_by_read_url
+                        .insert(idx_key.clone(), et);
+                }
+                if let Some(lm) = last_modified {
+                    decode_ctx
+                        .sync_state
+                        .last_modified_by_read_url
+                        .insert(idx_key, lm);
+                }
+
+                // Order Base card entries before Delta card entries
+                entries.sort_by_key(|e| match e.channel.as_str() {
+                    "card" => 0u8,
+                    "card_delta" => 1u8,
+                    "wot" => 2u8,
+                    _ => 3u8,
+                });
+
+                // Prune ONLY index-listed slot ETags for entries no longer advertised by this read_url index;
+                // direct O(1) slot ETags on the same read_url remain intact.
+                prune_index_slot_etags(&mut decode_ctx.sync_state.slot_etags, &read_url, &entries);
+
+                for entry in entries {
+                    if !state.is_generation_current(session.generation) {
+                        break;
+                    }
+                    if !matches!(entry.channel.as_str(), "card" | "card_delta" | "wot") {
+                        continue;
+                    }
+                    index_covered_slots.insert((read_url.clone(), entry.id.to_ascii_lowercase()));
+                    if matches!(entry.channel.as_str(), "card" | "card_delta")
+                        && !ui_prefs.market_sync_enabled
+                    {
+                        continue;
+                    }
+                    let etag_key = if entry.channel == "wot" {
+                        index_wot_etag_key(&read_url, &entry.id)
+                    } else {
+                        index_card_etag_key(&read_url, &entry.id, &entry.channel)
+                    };
+                    let cached_slot_etag = decode_ctx
+                        .sync_state
+                        .slot_etags
+                        .get(&etag_key)
+                        .map(|s| s.as_str());
+                    let entry_etag_norm = entry
+                        .etag
+                        .as_deref()
+                        .and_then(sync_client::normalize_etag_token);
+                    let cached_etag_norm =
+                        cached_slot_etag.and_then(sync_client::normalize_etag_token);
+                    if let (Some(e_tag), Some(c_tag)) =
+                        (entry_etag_norm.as_deref(), cached_etag_norm.as_deref())
+                    {
+                        if e_tag == c_tag {
+                            continue;
+                        }
+                    }
+
+                    match sync_client::get_slot(
+                        client,
+                        &read_url,
+                        &entry.id,
+                        &entry.channel,
+                        cached_slot_etag,
+                    )
+                    .await
+                    {
+                        Ok(SlotFetchResult::Modified { bytes: blob, etag }) => {
+                            if let Some(et) = entry_etag_norm.or(etag) {
+                                decode_ctx.sync_state.slot_etags.insert(etag_key, et);
+                            }
+                            if entry.channel == "card" || entry.channel == "card_delta" {
+                                process_card_slot_blob(
+                                    &mut decode_ctx,
+                                    &blob,
+                                    &read_url,
+                                    &entry.id,
+                                    entry.channel == "card_delta",
+                                );
+                            } else {
+                                process_wot_slot_blob(
+                                    &mut decode_ctx,
+                                    &blob,
+                                    &read_url,
+                                    &entry.id,
+                                    false,
+                                );
+                            }
+                        }
+                        Ok(SlotFetchResult::NotModified) => {
+                            if cached_slot_etag.is_none() {
+                                if let Some(et) = entry_etag_norm {
+                                    decode_ctx.sync_state.slot_etags.insert(etag_key, et);
+                                }
+                            }
+                        }
+                        Ok(SlotFetchResult::NotFound) => {
+                            decode_ctx.sync_state.slot_etags.remove(&etag_key);
+                        }
+                        Err(e) => {
+                            decode_ctx.errors.record_sync_error(
+                                state,
+                                &read_url,
+                                &e,
+                                format!("Failed to get {} slot {}: {}", entry.channel, entry.id, e),
+                            );
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                if !e.is_local_validation() {
+                    decode_ctx
+                        .outcome
+                        .sync_health_updates
+                        .push((read_url.clone(), false));
+                }
+                decode_ctx.errors.record_sync_error(
+                    state,
+                    &read_url,
+                    &e,
+                    format!("Failed to list index from {}: {}", read_url, e),
+                );
+            }
+        }
+    }
+
+    // 2. Direct O(1) fetches (public slots & private peers omitted from index.json)
     for (read_url, slot_id) in direct_slot_fetches {
         if !state.is_generation_current(session.generation) {
             break;
@@ -1064,6 +1240,19 @@ pub(crate) async fn poll_sync_channels(
                 continue;
             }
         };
+        let covered_by_index = index_polled_read_urls.contains(&read_url)
+            && (index_covered_slots.contains(&(read_url.clone(), base_slot_pk.clone()))
+                || decode_ctx
+                    .sync_state
+                    .slot_etags
+                    .contains_key(&index_card_etag_key(&read_url, &base_slot_pk, "card"))
+                || decode_ctx
+                    .sync_state
+                    .slot_etags
+                    .contains_key(&index_wot_etag_key(&read_url, &base_slot_pk)));
+        if covered_by_index {
+            continue;
+        }
         decode_ctx.outcome.polled_syncs += 1;
 
         if ui_prefs.market_sync_enabled {
@@ -1213,177 +1402,6 @@ pub(crate) async fn poll_sync_channels(
                         "Failed to get direct wot slot {} from {}: {}",
                         slot_id, read_url, e
                     ),
-                );
-            }
-        }
-    }
-
-    // 2. Index-based fetches
-    for read_url in candidate_read_urls {
-        if !state.is_generation_current(session.generation) {
-            break;
-        }
-        if state.is_origin_cooling_down(&read_url, std::time::Instant::now()) {
-            decode_ctx.errors.push(format!(
-                "Poll of {} deferred: server origin cooling down after HTTP 429",
-                read_url
-            ));
-            continue;
-        }
-        decode_ctx.outcome.polled_syncs += 1;
-        let idx_key = index_etag_key(&read_url);
-        let cached_etag = decode_ctx
-            .sync_state
-            .etags_by_read_url
-            .get(&idx_key)
-            .map(|s| s.as_str());
-        let cached_lm = decode_ctx
-            .sync_state
-            .last_modified_by_read_url
-            .get(&idx_key)
-            .map(|s| s.as_str());
-
-        match sync_client::list_index(client, &read_url, cached_etag, cached_lm).await {
-            Ok(IndexFetchResult::NotModified) => {
-                decode_ctx
-                    .outcome
-                    .sync_health_updates
-                    .push((read_url.clone(), true));
-            }
-            Ok(IndexFetchResult::Modified {
-                mut entries,
-                etag,
-                last_modified,
-            }) => {
-                decode_ctx
-                    .outcome
-                    .sync_health_updates
-                    .push((read_url.clone(), true));
-                if let Some(et) = etag {
-                    decode_ctx
-                        .sync_state
-                        .etags_by_read_url
-                        .insert(idx_key.clone(), et);
-                }
-                if let Some(lm) = last_modified {
-                    decode_ctx
-                        .sync_state
-                        .last_modified_by_read_url
-                        .insert(idx_key, lm);
-                }
-
-                // Order Base card entries before Delta card entries
-                entries.sort_by_key(|e| match e.channel.as_str() {
-                    "card" => 0u8,
-                    "card_delta" => 1u8,
-                    "wot" => 2u8,
-                    _ => 3u8,
-                });
-
-                // Prune ONLY index-listed slot ETags for entries no longer advertised by this read_url index;
-                // direct O(1) slot ETags on the same read_url remain intact.
-                prune_index_slot_etags(&mut decode_ctx.sync_state.slot_etags, &read_url, &entries);
-
-                for entry in entries {
-                    if !state.is_generation_current(session.generation) {
-                        break;
-                    }
-                    if !matches!(entry.channel.as_str(), "card" | "card_delta" | "wot") {
-                        continue;
-                    }
-                    if matches!(entry.channel.as_str(), "card" | "card_delta")
-                        && !ui_prefs.market_sync_enabled
-                    {
-                        continue;
-                    }
-                    let etag_key = if entry.channel == "wot" {
-                        index_wot_etag_key(&read_url, &entry.id)
-                    } else {
-                        index_card_etag_key(&read_url, &entry.id, &entry.channel)
-                    };
-                    let cached_slot_etag = decode_ctx
-                        .sync_state
-                        .slot_etags
-                        .get(&etag_key)
-                        .map(|s| s.as_str());
-                    let entry_etag_norm = entry
-                        .etag
-                        .as_deref()
-                        .and_then(sync_client::normalize_etag_token);
-                    let cached_etag_norm =
-                        cached_slot_etag.and_then(sync_client::normalize_etag_token);
-                    if let (Some(e_tag), Some(c_tag)) =
-                        (entry_etag_norm.as_deref(), cached_etag_norm.as_deref())
-                    {
-                        if e_tag == c_tag {
-                            continue;
-                        }
-                    }
-
-                    match sync_client::get_slot(
-                        client,
-                        &read_url,
-                        &entry.id,
-                        &entry.channel,
-                        cached_slot_etag,
-                    )
-                    .await
-                    {
-                        Ok(SlotFetchResult::Modified { bytes: blob, etag }) => {
-                            if let Some(et) = entry_etag_norm.or(etag) {
-                                decode_ctx.sync_state.slot_etags.insert(etag_key, et);
-                            }
-                            if entry.channel == "card" || entry.channel == "card_delta" {
-                                process_card_slot_blob(
-                                    &mut decode_ctx,
-                                    &blob,
-                                    &read_url,
-                                    &entry.id,
-                                    entry.channel == "card_delta",
-                                );
-                            } else {
-                                process_wot_slot_blob(
-                                    &mut decode_ctx,
-                                    &blob,
-                                    &read_url,
-                                    &entry.id,
-                                    false,
-                                );
-                            }
-                        }
-                        Ok(SlotFetchResult::NotModified) => {
-                            if cached_slot_etag.is_none() {
-                                if let Some(et) = entry_etag_norm {
-                                    decode_ctx.sync_state.slot_etags.insert(etag_key, et);
-                                }
-                            }
-                        }
-                        Ok(SlotFetchResult::NotFound) => {
-                            decode_ctx.sync_state.slot_etags.remove(&etag_key);
-                        }
-                        Err(e) => {
-                            decode_ctx.errors.record_sync_error(
-                                state,
-                                &read_url,
-                                &e,
-                                format!("Failed to get {} slot {}: {}", entry.channel, entry.id, e),
-                            );
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                if !e.is_local_validation() {
-                    decode_ctx
-                        .outcome
-                        .sync_health_updates
-                        .push((read_url.clone(), false));
-                }
-                decode_ctx.errors.record_sync_error(
-                    state,
-                    &read_url,
-                    &e,
-                    format!("Failed to list index from {}: {}", read_url, e),
                 );
             }
         }

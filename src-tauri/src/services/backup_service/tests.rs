@@ -697,13 +697,15 @@ fn test_s07_2_compute_backup_status_dto_excludes_revoked_sync_targets() {
     assert_eq!(dto_no_bkp.status, "notConfigured");
 
     // Friend sync that is pending_auth or disabled must NOT count
-    policy.market_selected_syncs.push(crate::models::FrontendSyncDescriptor {
-        write_url: "https://pending-friend.example.org/sync.php".to_string(),
-        read_url: "https://pending-friend.example.org/d".to_string(),
-        drop_pub: "66".repeat(32),
-        status: "pending_auth".to_string(),
-        ..Default::default()
-    });
+    policy
+        .market_selected_syncs
+        .push(crate::models::FrontendSyncDescriptor {
+            write_url: "https://pending-friend.example.org/sync.php".to_string(),
+            read_url: "https://pending-friend.example.org/d".to_string(),
+            drop_pub: "66".repeat(32),
+            status: "pending_auth".to_string(),
+            ..Default::default()
+        });
     let dto_pending = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
     assert!(!dto_pending.has_authorized_sync_backup_target);
     assert_eq!(dto_pending.status, "notConfigured");
@@ -6398,17 +6400,22 @@ async fn plan08_delta_backup_survives_65_delta_cycles_and_256_seal_commits() {
         .unwrap();
     }
 
-    let res_base = super::sync_backup_with_standards_impl(
-        None,
-        None,
-        HashMap::new(),
-        &h.state,
-    )
-    .await
-    .unwrap();
+    let res_base = super::sync_backup_with_standards_impl(None, None, HashMap::new(), &h.state)
+        .await
+        .unwrap();
     assert_eq!(res_base.uploaded_to, 1, "errors: {:?}", res_base.errors);
-    assert!(res_base.padded_bytes >= 262_144, "base padded_bytes={}", res_base.padded_bytes);
-    let base_etag_initial = h.server.etags.lock().unwrap().get(&h.base_slot_key).cloned();
+    assert!(
+        res_base.padded_bytes >= 262_144,
+        "base padded_bytes={}",
+        res_base.padded_bytes
+    );
+    let base_etag_initial = h
+        .server
+        .etags
+        .lock()
+        .unwrap()
+        .get(&h.base_slot_key)
+        .cloned();
     let base_nonce = h
         .state
         .service
@@ -6447,16 +6454,17 @@ async fn plan08_delta_backup_survives_65_delta_cycles_and_256_seal_commits() {
             .unwrap()
             .payload
             .tx_nonce;
-        let res = super::sync_backup_with_standards_impl(
-            None,
-            None,
-            HashMap::new(),
-            &h.state,
-        )
-        .await
-        .unwrap_or_else(|e| panic!("cycle {cycle} failed (base_nonce={base_nonce}): {e:?}"));
+        let res = super::sync_backup_with_standards_impl(None, None, HashMap::new(), &h.state)
+            .await
+            .unwrap_or_else(|e| panic!("cycle {cycle} failed (base_nonce={base_nonce}): {e:?}"));
         assert_eq!(res.uploaded_to, 1, "cycle {cycle} errors: {:?}", res.errors);
-        let cur_base_etag = h.server.etags.lock().unwrap().get(&h.base_slot_key).cloned();
+        let cur_base_etag = h
+            .server
+            .etags
+            .lock()
+            .unwrap()
+            .get(&h.base_slot_key)
+            .cloned();
         if cur_base_etag != prev_base_etag {
             base_rollover_count += 1;
             prev_base_etag = cur_base_etag;
@@ -6490,13 +6498,19 @@ async fn plan08_delta_backup_survives_65_delta_cycles_and_256_seal_commits() {
     .await
     {
         super::RemoteBackupFetchOutcome::Ready(c) => c,
-        other => panic!("merged backup container must be fetched cleanly: {:?}", match other {
-            super::RemoteBackupFetchOutcome::Ready(_) => "Ready".to_string(),
-            super::RemoteBackupFetchOutcome::BaseReadyWithUnreadableDelta { delta_error, .. } => delta_error,
-            super::RemoteBackupFetchOutcome::UnsupportedFutureFormat(m)
-            | super::RemoteBackupFetchOutcome::UnreadableLegacyOrCorrupt(m)
-            | super::RemoteBackupFetchOutcome::TransientFailure(m) => m,
-        }),
+        other => panic!(
+            "merged backup container must be fetched cleanly: {:?}",
+            match other {
+                super::RemoteBackupFetchOutcome::Ready(_) => "Ready".to_string(),
+                super::RemoteBackupFetchOutcome::BaseReadyWithUnreadableDelta {
+                    delta_error,
+                    ..
+                } => delta_error,
+                super::RemoteBackupFetchOutcome::UnsupportedFutureFormat(m)
+                | super::RemoteBackupFetchOutcome::UnreadableLegacyOrCorrupt(m)
+                | super::RemoteBackupFetchOutcome::TransientFailure(m) => m,
+            }
+        ),
     };
     let merged_bytes = serde_json::to_vec(&merged_container).unwrap();
     let staged_file = h.base_dir_path.join("plan08_merged_restore.hmcbackup");
@@ -6519,17 +6533,30 @@ async fn plan08_delta_backup_survives_65_delta_cycles_and_256_seal_commits() {
     .unwrap();
     let mut verify_service = AppService::new(&restored_wallet_dir).unwrap();
     verify_service
-        .login(&outcome.folder_name, password, false, "device-restored".to_string())
+        .login(
+            &outcome.folder_name,
+            password,
+            false,
+            "device-restored".to_string(),
+        )
         .unwrap();
     assert_eq!(
         verify_service
-            .load_blob(crate::state::StorageTier::Sealed, "big_blob", Some(password))
+            .load_blob(
+                crate::state::StorageTier::Sealed,
+                "big_blob",
+                Some(password)
+            )
             .unwrap(),
         big_random
     );
     assert_eq!(
         verify_service
-            .load_blob(crate::state::StorageTier::Sealed, "idle_ping_blob", Some(password))
+            .load_blob(
+                crate::state::StorageTier::Sealed,
+                "idle_ping_blob",
+                Some(password)
+            )
             .unwrap(),
         b"cycle-65-step-3"
     );
@@ -6615,7 +6642,11 @@ async fn plan08_unauthorized_backup_target_reports_not_configured_and_resets_whe
     )
     .await
     .unwrap();
-    assert_eq!(res_auth.authorized_targets, 1, "errors: {:?}", res_auth.errors);
+    assert_eq!(
+        res_auth.authorized_targets, 1,
+        "errors: {:?}",
+        res_auth.errors
+    );
     assert_eq!(res_auth.uploaded_to, 1, "errors: {:?}", res_auth.errors);
     assert!(!state.is_sync_backup_all_targets_unauthorized());
     let dto_ok = super::get_backup_status_impl(&state).unwrap();
@@ -6748,14 +6779,25 @@ async fn plan08_legacy_backup_state_without_base_seal_coords_self_heals_with_fre
     OsRng.fill_bytes(&mut big_random);
     {
         let mut s = h.state.service.lock().unwrap();
-        s.save_blob(crate::state::StorageTier::Sealed, "big_blob", &big_random, None)
-            .unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "big_blob",
+            &big_random,
+            None,
+        )
+        .unwrap();
     }
     let res1 = super::sync_backup_with_standards_impl(None, None, HashMap::new(), &h.state)
         .await
         .unwrap();
     assert_eq!(res1.uploaded_to, 1);
-    let etag1 = h.server.etags.lock().unwrap().get(&h.base_slot_key).cloned();
+    let etag1 = h
+        .server
+        .etags
+        .lock()
+        .unwrap()
+        .get(&h.base_slot_key)
+        .cloned();
 
     // Simulate a pre-PLAN-08 StoredBackupSyncState missing base_seal_epoch/base_seal_tx_nonce
     // plus an ancient base_manifest_bytes that would fail monotonicity if delta were attempted.
@@ -6769,17 +6811,27 @@ async fn plan08_legacy_backup_state_without_base_seal_coords_self_heals_with_fre
         .unwrap();
         st.base_seal_epoch = None;
         st.base_seal_tx_nonce = None;
-        crate::state::save_store(&mut s, crate::state::STORE_BACKUP_SYNC_STATE, &st, None)
-            .unwrap();
-        s.save_blob(crate::state::StorageTier::Sealed, "after_legacy", b"v2", None)
-            .unwrap();
+        crate::state::save_store(&mut s, crate::state::STORE_BACKUP_SYNC_STATE, &st, None).unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "after_legacy",
+            b"v2",
+            None,
+        )
+        .unwrap();
     }
 
     let res2 = super::sync_backup_with_standards_impl(None, None, HashMap::new(), &h.state)
         .await
         .expect("legacy state with None base_seal_* must heal via fresh base without monotonicity error");
     assert_eq!(res2.uploaded_to, 1, "errors: {:?}", res2.errors);
-    let etag2 = h.server.etags.lock().unwrap().get(&h.base_slot_key).cloned();
+    let etag2 = h
+        .server
+        .etags
+        .lock()
+        .unwrap()
+        .get(&h.base_slot_key)
+        .cloned();
     assert_ne!(etag2, etag1, "self-heal must upload a fresh base backup");
 
     let repaired_state = {

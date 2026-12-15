@@ -603,12 +603,9 @@ pub(super) fn target_eligible_for_delta_without_size(
     if state.base_seal_epoch != Some(local_epoch) {
         return false;
     }
-    if !state
-        .base_seal_tx_nonce
-        .is_some_and(|base_nonce| {
-            local_tx_nonce >= base_nonce && local_tx_nonce - base_nonce < BACKUP_DELTA_MAX_SEAL_GAP
-        })
-    {
+    if !state.base_seal_tx_nonce.is_some_and(|base_nonce| {
+        local_tx_nonce >= base_nonce && local_tx_nonce - base_nonce < BACKUP_DELTA_MAX_SEAL_GAP
+    }) {
         return false;
     }
     let Some(cur_sha) = state.base_manifest_sha256.as_deref() else {

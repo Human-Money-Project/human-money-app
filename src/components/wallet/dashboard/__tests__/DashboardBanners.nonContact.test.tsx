@@ -24,9 +24,9 @@ const basePayment: FrontendPendingNonContactPayment = {
 function renderBanners(
     payments: FrontendPendingNonContactPayment[],
     handlers: {
-        onAccept?: (msgId: string, saveAsContact: boolean) => Promise<boolean>;
-        onDismiss?: (msgId: string, muteSender: boolean) => Promise<boolean>;
-        onReturn?: (msgId: string) => Promise<boolean>;
+        onAccept?: (msgId: string, senderDid: string, saveAsContact: boolean) => Promise<boolean>;
+        onDismiss?: (msgId: string, senderDid: string, muteSender: boolean) => Promise<boolean>;
+        onReturn?: (msgId: string, senderDid: string) => Promise<boolean>;
     } = {},
 ) {
     return render(
@@ -98,18 +98,42 @@ describe('DashboardBanners non-contact payment review (§6.1)', () => {
         fireEvent.click(screen.getByTestId('non-contact-save-contact-nc-msg-1'));
         fireEvent.click(screen.getByTestId('non-contact-accept-btn-nc-msg-1'));
         await waitFor(() => {
-            expect(onAccept).toHaveBeenCalledWith('nc-msg-1', true);
+            expect(onAccept).toHaveBeenCalledWith('nc-msg-1', basePayment.senderDid, true);
         });
 
         fireEvent.click(screen.getByTestId('non-contact-mute-sender-nc-msg-1'));
         fireEvent.click(screen.getByTestId('non-contact-dismiss-btn-nc-msg-1'));
         await waitFor(() => {
-            expect(onDismiss).toHaveBeenCalledWith('nc-msg-1', true);
+            expect(onDismiss).toHaveBeenCalledWith('nc-msg-1', basePayment.senderDid, true);
         });
 
         fireEvent.click(screen.getByTestId('non-contact-return-btn-nc-msg-1'));
         await waitFor(() => {
-            expect(onReturn).toHaveBeenCalledWith('nc-msg-1');
+            expect(onReturn).toHaveBeenCalledWith('nc-msg-1', basePayment.senderDid);
+        });
+    });
+
+    it('keeps per-sender state isolated and forwards distinct senderDid when msgId collides across senders', async () => {
+        const onDismiss = vi.fn().mockResolvedValue(true);
+        const senderTwo = 'did:key:z6Mkb222222222222222222222222222222222222222';
+        renderBanners(
+            [
+                basePayment,
+                { ...basePayment, senderDid: senderTwo, senderName: 'Bob Test' },
+            ],
+            { onDismiss },
+        );
+
+        const muteCheckboxes = screen.getAllByTestId('non-contact-mute-sender-nc-msg-1') as HTMLInputElement[];
+        const dismissButtons = screen.getAllByTestId('non-contact-dismiss-btn-nc-msg-1');
+        expect(muteCheckboxes).toHaveLength(2);
+        fireEvent.click(muteCheckboxes[1]);
+        expect(muteCheckboxes[0].checked).toBe(false);
+        expect(muteCheckboxes[1].checked).toBe(true);
+
+        fireEvent.click(dismissButtons[1]);
+        await waitFor(() => {
+            expect(onDismiss).toHaveBeenCalledWith('nc-msg-1', senderTwo, true);
         });
     });
 });

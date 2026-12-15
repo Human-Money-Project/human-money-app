@@ -606,8 +606,11 @@ pub(crate) fn merge_post_state_with_service(
             working.muted_post_senders.truncate(MAX_MUTED_POST_SENDERS);
         }
         {
-            let mut keys: std::collections::HashSet<String> =
-                baseline.non_contact_auto_accept_log.keys().cloned().collect();
+            let mut keys: std::collections::HashSet<String> = baseline
+                .non_contact_auto_accept_log
+                .keys()
+                .cloned()
+                .collect();
             keys.extend(working.non_contact_auto_accept_log.keys().cloned());
             keys.extend(latest.non_contact_auto_accept_log.keys().cloned());
             for k in keys {
@@ -719,7 +722,8 @@ pub(crate) fn attach_own_slot_ids_drop(
         if already_hex64 {
             continue;
         }
-        if let Ok(slot_hex) = DropChannelSigner::from_identity(sync_ctx, desc).derive_slot_pubkey() {
+        if let Ok(slot_hex) = DropChannelSigner::from_identity(sync_ctx, desc).derive_slot_pubkey()
+        {
             desc.slot_id = Some(slot_hex);
         }
     }
@@ -790,7 +794,8 @@ fn push_acl_candidate(
     if out.len() >= MAX_POST_ACL_TICKETS {
         return;
     }
-    let can = crate::state::canonicalize_did(raw_did).unwrap_or_else(|_| raw_did.trim().to_string());
+    let can =
+        crate::state::canonicalize_did(raw_did).unwrap_or_else(|_| raw_did.trim().to_string());
     if can.is_empty() || can == own_can || muted.contains(&can) || seen.contains(&can) {
         return;
     }
@@ -962,12 +967,9 @@ pub(crate) fn build_post_acl_snapshot(
     open_token_hashes.sort_unstable();
     open_token_hashes.dedup();
 
-    let canonical_body = crate::sync_client::serialize_post_acl_body(
-        &salt,
-        &ticket_hashes,
-        &open_token_hashes,
-    )
-    .map_err(|e| FrontendError::from(e.to_string()))?;
+    let canonical_body =
+        crate::sync_client::serialize_post_acl_body(&salt, &ticket_hashes, &open_token_hashes)
+            .map_err(|e| FrontendError::from(e.to_string()))?;
     let acl_hash_hex = hex::encode(Sha256::digest(canonical_body.as_bytes()));
 
     Ok(PostAclSnapshot {

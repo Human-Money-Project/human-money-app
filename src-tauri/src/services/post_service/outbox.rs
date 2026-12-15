@@ -126,9 +126,7 @@ fn push_recipient_target(
     let slot_lower = raw_slot.to_ascii_lowercase();
     let mut clean = descriptor;
     clean.slot_id = Some(slot_lower.clone());
-    let vec = targets_by_recipient
-        .entry(can_did.to_string())
-        .or_default();
+    let vec = targets_by_recipient.entry(can_did.to_string()).or_default();
     if !vec.iter().any(|existing| {
         normalize_sync_url(&existing.write_url) == norm_w
             && existing
@@ -366,7 +364,8 @@ fn collect_flush_context(
                     }
                 }
 
-                if let Some(extra_did) = extra_recipient_did.map(str::trim).filter(|s| !s.is_empty())
+                if let Some(extra_did) =
+                    extra_recipient_did.map(str::trim).filter(|s| !s.is_empty())
                 {
                     let can_extra = crate::state::canonicalize_did(extra_did)
                         .unwrap_or_else(|_| extra_did.to_string());
@@ -421,14 +420,14 @@ fn collect_flush_context(
                         }
                     }
                     if let Some(ref store) = card_store {
-                        if let Some(sc) = store
-                            .cards
-                            .get(entry.recipient_did.trim())
-                            .or_else(|| store.cards.values().find(|c| {
-                                crate::state::canonicalize_did(&c.card.payload.did)
-                                    .unwrap_or_default()
-                                    == can_rcpt
-                            }))
+                        if let Some(sc) =
+                            store.cards.get(entry.recipient_did.trim()).or_else(|| {
+                                store.cards.values().find(|c| {
+                                    crate::state::canonicalize_did(&c.card.payload.did)
+                                        .unwrap_or_default()
+                                        == can_rcpt
+                                })
+                            })
                         {
                             for d in sanitize_untrusted_sync_descriptors(
                                 &sc.card.payload.drops,
@@ -441,7 +440,9 @@ fn collect_flush_context(
                                 );
                             }
                             if let Some(tok) = extract_card_post_open_token(&sc.card) {
-                                open_tokens_by_recipient.entry(can_rcpt.clone()).or_insert(tok);
+                                open_tokens_by_recipient
+                                    .entry(can_rcpt.clone())
+                                    .or_insert(tok);
                             }
                         }
                     }
@@ -457,7 +458,8 @@ fn collect_flush_context(
                 for targets in targets_by_recipient.values_mut() {
                     targets.sort_by_key(|t| {
                         let norm = normalize_sync_url(&t.write_url);
-                        let cooling = u8::from(state.is_origin_cooling_down(&t.write_url, now_instant));
+                        let cooling =
+                            u8::from(state.is_origin_cooling_down(&t.write_url, now_instant));
                         let (tier, fails) =
                             health_by_write_url.get(&norm).copied().unwrap_or((1, 0));
                         (cooling, tier, fails)
@@ -484,8 +486,6 @@ fn collect_flush_context(
         )
         .map_err(|e| e.message)
 }
-
-
 
 fn sync_error_to_deposit_code(err: &crate::sync_client::SyncClientError) -> &'static str {
     use crate::sync_client::SyncClientError;
@@ -575,7 +575,10 @@ pub(crate) async fn flush_post_slots_impl(
         let validated_rcpt = match ValidatedUserId::parse(&entry.recipient_did) {
             Ok(v) => v,
             Err(e) => {
-                errors.push(format!("Invalid recipient DID {}: {}", entry.recipient_did, e));
+                errors.push(format!(
+                    "Invalid recipient DID {}: {}",
+                    entry.recipient_did, e
+                ));
                 continue;
             }
         };
@@ -655,12 +658,7 @@ pub(crate) async fn flush_post_slots_impl(
                 let (salt_opt, used_cached) = if let Some(s) = cached_salt {
                     (Some(s), true)
                 } else {
-                    match sync_client::get_post_salt(
-                        &client,
-                        &target.write_url,
-                        &slot_lower,
-                    )
-                    .await
+                    match sync_client::get_post_salt(&client, &target.write_url, &slot_lower).await
                     {
                         Ok(Some(resp)) => {
                             flush_ctx.poll_cache.peer_post_salt_cache.insert(
@@ -1885,8 +1883,7 @@ async fn send_thread_reply_locked(
         .find(|e| e.msg_id == msg_id)
         .map(|e| e.entry.tag16);
 
-    let flush_outcome =
-        flush_post_slots_impl(state, session, &mut post_state, None, &[], pw).await;
+    let flush_outcome = flush_post_slots_impl(state, session, &mut post_state, None, &[], pw).await;
     if !target_tag16.is_some_and(|t| flush_outcome.recipient_uploaded_tags.contains(&t)) {
         return Err(FrontendError::with_code(
             "error.post.recipientUnreachable",

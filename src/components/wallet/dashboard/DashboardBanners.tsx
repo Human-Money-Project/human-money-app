@@ -63,9 +63,9 @@ interface DashboardBannersProps {
     onConfirmTolerancePayment?: (msgId: string) => Promise<boolean>;
     onRejectDelayedTolerancePayment?: (msgId: string) => Promise<boolean>;
     onDismissTolerancePayment?: (msgId: string) => void;
-    onAcceptNonContactPayment?: (msgId: string, saveAsContact: boolean) => Promise<boolean>;
-    onDismissNonContactPayment?: (msgId: string, muteSender: boolean) => Promise<boolean>;
-    onReturnNonContactPayment?: (msgId: string) => Promise<boolean>;
+    onAcceptNonContactPayment?: (msgId: string, senderDid: string, saveAsContact: boolean) => Promise<boolean>;
+    onDismissNonContactPayment?: (msgId: string, senderDid: string, muteSender: boolean) => Promise<boolean>;
+    onReturnNonContactPayment?: (msgId: string, senderDid: string) => Promise<boolean>;
     onDismissUnsupportedPost?: (msgId: string) => void;
     onOpenIntegrityModal: () => void;
     onSnoozeRehearsal: () => void;
@@ -524,14 +524,15 @@ export function DashboardBanners({
                                                   'dashboard.nonContactReview.relationStranger',
                                                   'Unbekannter Absender',
                                               );
+                                    const itemKey = `${item.senderDid}:${item.msgId}`;
                                     const isOnlineGreen = item.l2Status === 'online_green';
-                                    const isBusy = busyNonContactId === item.msgId;
-                                    const saveContact = Boolean(saveAsContactByMsg[item.msgId]);
-                                    const muteSender = Boolean(muteSenderByMsg[item.msgId]);
+                                    const isBusy = busyNonContactId === itemKey;
+                                    const saveContact = Boolean(saveAsContactByMsg[itemKey]);
+                                    const muteSender = Boolean(muteSenderByMsg[itemKey]);
 
                                     return (
                                         <div
-                                            key={item.msgId}
+                                            key={itemKey}
                                             data-testid={`non-contact-payment-card-${item.msgId}`}
                                             className="rounded-xl bg-white/95 border border-slate-200 px-3.5 py-3 text-xs space-y-2.5"
                                         >
@@ -607,7 +608,7 @@ export function DashboardBanners({
                                                         onChange={(e) =>
                                                             setSaveAsContactByMsg((prev) => ({
                                                                 ...prev,
-                                                                [item.msgId]: e.target.checked,
+                                                                [itemKey]: e.target.checked,
                                                             }))
                                                         }
                                                         className="rounded accent-theme-primary"
@@ -628,7 +629,7 @@ export function DashboardBanners({
                                                         onChange={(e) =>
                                                             setMuteSenderByMsg((prev) => ({
                                                                 ...prev,
-                                                                [item.msgId]: e.target.checked,
+                                                                [itemKey]: e.target.checked,
                                                             }))
                                                         }
                                                         className="rounded accent-theme-primary"
@@ -657,10 +658,11 @@ export function DashboardBanners({
                                                         disabled={isBusy}
                                                         data-testid={`non-contact-accept-btn-${item.msgId}`}
                                                         onClick={async () => {
-                                                            setBusyNonContactId(item.msgId);
+                                                            setBusyNonContactId(itemKey);
                                                             try {
                                                                 await onAcceptNonContactPayment(
                                                                     item.msgId,
+                                                                    item.senderDid,
                                                                     saveContact,
                                                                 );
                                                             } finally {
@@ -681,10 +683,11 @@ export function DashboardBanners({
                                                         disabled={isBusy}
                                                         data-testid={`non-contact-dismiss-btn-${item.msgId}`}
                                                         onClick={async () => {
-                                                            setBusyNonContactId(item.msgId);
+                                                            setBusyNonContactId(itemKey);
                                                             try {
                                                                 await onDismissNonContactPayment(
                                                                     item.msgId,
+                                                                    item.senderDid,
                                                                     muteSender,
                                                                 );
                                                             } finally {
@@ -711,10 +714,11 @@ export function DashboardBanners({
                                                             disabled={isBusy}
                                                             data-testid={`non-contact-return-btn-${item.msgId}`}
                                                             onClick={async () => {
-                                                                setBusyNonContactId(item.msgId);
+                                                                setBusyNonContactId(itemKey);
                                                                 try {
                                                                     await onReturnNonContactPayment(
                                                                         item.msgId,
+                                                                        item.senderDid,
                                                                     );
                                                                 } finally {
                                                                     setBusyNonContactId(null);

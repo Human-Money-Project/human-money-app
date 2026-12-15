@@ -235,7 +235,10 @@ impl MockSyncServer {
         let fail_put_channels = Arc::new(Mutex::new(HashMap::<String, u16>::new()));
         let static_get_opaque_etags = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let post_acls = Arc::new(Mutex::new(HashMap::<String, MockPostAcl>::new()));
-        let post_boxes = Arc::new(Mutex::new(HashMap::<String, Vec<humoco_market::PostBoxEntry>>::new()));
+        let post_boxes = Arc::new(Mutex::new(HashMap::<
+            String,
+            Vec<humoco_market::PostBoxEntry>,
+        >::new()));
         let post_max_entries_per_slot = Arc::new(Mutex::new(32usize));
         let post_max_bytes_per_slot = Arc::new(Mutex::new(4 * 1024 * 1024usize));
         let post_acl_count = Arc::new(Mutex::new(0usize));

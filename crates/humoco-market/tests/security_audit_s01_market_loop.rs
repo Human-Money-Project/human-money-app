@@ -176,7 +176,10 @@ fn s01_f2_try_open_post_box_rejects_non_contributory_ephemeral_point_silently() 
     )
     .unwrap();
     let mut entry = seal_post_box(&alice_sk, &bob_vk, &env).unwrap();
-    assert_eq!(try_open_post_box(&bob_sk, &bob_vk, &entry).unwrap(), Some(env));
+    assert_eq!(
+        try_open_post_box(&bob_sk, &bob_vk, &entry).unwrap(),
+        Some(env)
+    );
 
     // Low-order / identity point must return Ok(None) cleanly without panicking or erroring.
     entry.ephemeral_pk = identity_point_bytes();

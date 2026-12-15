@@ -4155,7 +4155,12 @@ fn plan08_record_contact_sync_health_batch_skips_redundant_90s_idle_writes() {
         t0,
         Some(password),
     ));
-    let nonce_after_init = service.get_current_seal().unwrap().unwrap().payload.tx_nonce;
+    let nonce_after_init = service
+        .get_current_seal()
+        .unwrap()
+        .unwrap()
+        .payload
+        .tx_nonce;
 
     for i in 1..=5u64 {
         let changed = state.record_contact_sync_health_batch(
@@ -4169,7 +4174,12 @@ fn plan08_record_contact_sync_health_batch_skips_redundant_90s_idle_writes() {
             "redundant healthy 90s poll #{i} must not mutate Sealed state"
         );
     }
-    let nonce_after_idle = service.get_current_seal().unwrap().unwrap().payload.tx_nonce;
+    let nonce_after_idle = service
+        .get_current_seal()
+        .unwrap()
+        .unwrap()
+        .payload
+        .tx_nonce;
     assert_eq!(
         nonce_after_idle, nonce_after_init,
         "5 healthy 90s polls must produce 0 tx_nonce increments"
@@ -4183,7 +4193,12 @@ fn plan08_record_contact_sync_health_batch_skips_redundant_90s_idle_writes() {
         t0 + 86_400,
         Some(password),
     ));
-    let nonce_after_24h = service.get_current_seal().unwrap().unwrap().payload.tx_nonce;
+    let nonce_after_24h = service
+        .get_current_seal()
+        .unwrap()
+        .unwrap()
+        .payload
+        .tx_nonce;
     assert_eq!(
         nonce_after_24h,
         nonce_after_init + 1,
@@ -4199,7 +4214,12 @@ fn plan08_record_contact_sync_health_batch_skips_redundant_90s_idle_writes() {
         t0 + 86_490,
         Some(password),
     ));
-    let nonce_after_fail = service.get_current_seal().unwrap().unwrap().payload.tx_nonce;
+    let nonce_after_fail = service
+        .get_current_seal()
+        .unwrap()
+        .unwrap()
+        .payload
+        .tx_nonce;
     assert_eq!(nonce_after_fail, nonce_after_24h + 1);
     let contacts_fail = state.load_contacts(&mut service, Some(password)).unwrap();
     assert_eq!(contacts_fail[0].syncs[0].status, "unreachable");

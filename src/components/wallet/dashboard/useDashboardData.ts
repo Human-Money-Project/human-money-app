@@ -385,17 +385,20 @@ export function useDashboardData() {
     );
 
     const handleAcceptNonContactPayment = useCallback(
-        async (msgId: string, saveAsContact: boolean): Promise<boolean> => {
+        async (msgId: string, senderDid: string, saveAsContact: boolean): Promise<boolean> => {
             try {
                 const payload = await protectAction(async (pwd) => {
                     return await postService.acceptPendingNonContactPayment(
                         msgId,
+                        senderDid,
                         saveAsContact,
                         pwd || undefined,
                     );
                 }, protectCommandOptions('accept_pending_non_contact_payment'));
                 if (!payload || !mountedRef.current) return false;
-                setPendingNonContactPayments((prev) => prev.filter((p) => p.msgId !== msgId));
+                setPendingNonContactPayments((prev) =>
+                    prev.filter((p) => !(p.msgId === msgId && p.senderDid === senderDid)),
+                );
                 await fetchData();
                 return true;
             } catch (e) {
@@ -404,9 +407,12 @@ export function useDashboardData() {
                     isBackendError(e) &&
                     (e.code === 'error.transfer.bundleAlreadySpentOnL2' ||
                         e.code === 'error.transfer.bundleTooOld' ||
-                        e.code === 'error.transfer.bundleAlreadyProcessed')
+                        e.code === 'error.transfer.bundleAlreadyProcessed' ||
+                        e.code === 'error.transfer.toleranceReviewRequired')
                 ) {
-                    setPendingNonContactPayments((prev) => prev.filter((p) => p.msgId !== msgId));
+                    setPendingNonContactPayments((prev) =>
+                        prev.filter((p) => !(p.msgId === msgId && p.senderDid === senderDid)),
+                    );
                     void fetchData();
                 }
                 logger.error(`Failed to accept non-contact payment: ${stringifyError(e)}`);
@@ -418,17 +424,20 @@ export function useDashboardData() {
     );
 
     const handleDismissNonContactPayment = useCallback(
-        async (msgId: string, muteSender: boolean): Promise<boolean> => {
+        async (msgId: string, senderDid: string, muteSender: boolean): Promise<boolean> => {
             try {
                 await protectAction(async (pwd) => {
                     await postService.dismissPendingNonContactPayment(
                         msgId,
+                        senderDid,
                         muteSender,
                         pwd || undefined,
                     );
                 }, protectCommandOptions('dismiss_pending_non_contact_payment'));
                 if (!mountedRef.current) return false;
-                setPendingNonContactPayments((prev) => prev.filter((p) => p.msgId !== msgId));
+                setPendingNonContactPayments((prev) =>
+                    prev.filter((p) => !(p.msgId === msgId && p.senderDid === senderDid)),
+                );
                 return true;
             } catch (e) {
                 if (!mountedRef.current) return false;
@@ -441,13 +450,19 @@ export function useDashboardData() {
     );
 
     const handleReturnNonContactPayment = useCallback(
-        async (msgId: string): Promise<boolean> => {
+        async (msgId: string, senderDid: string): Promise<boolean> => {
             try {
                 const res = await protectAction(async (pwd) => {
-                    return await postService.returnPendingNonContactPayment(msgId, pwd || undefined);
+                    return await postService.returnPendingNonContactPayment(
+                        msgId,
+                        senderDid,
+                        pwd || undefined,
+                    );
                 }, protectCommandOptions('return_pending_non_contact_payment'));
                 if (!res || !mountedRef.current) return false;
-                setPendingNonContactPayments((prev) => prev.filter((p) => p.msgId !== msgId));
+                setPendingNonContactPayments((prev) =>
+                    prev.filter((p) => !(p.msgId === msgId && p.senderDid === senderDid)),
+                );
                 setFeedbackMsg(formatDelayedRejectFeedback(res, t));
                 await fetchData();
                 return true;
