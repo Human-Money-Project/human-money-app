@@ -1,6 +1,6 @@
 ---
 name: i18n-workflow
-description: Authoritative guide for the 5-locale i18n workflow, 21 domain prefixes, AST/Rust validation scripts, and UX glossary enforcement in human-money-app.
+description: Authoritative guide for the 5-locale i18n workflow, 22 domain prefixes, AST/Rust validation scripts, and UX glossary enforcement in human-money-app.
 ---
 
 # Human Money App — i18n Translation Workflow
@@ -23,11 +23,11 @@ scripts/
 └── i18n-merge.js            ← Validate & merge i18n-result.json (npm run i18n:merge -- <lang>)
 ```
 
-## 2. 21 Valid Domain Prefixes (`scripts/i18n-check-keys.js`)
+## 2. 22 Valid Domain Prefixes (`scripts/i18n-check-keys.js`)
 
-Every key MUST start with `<domain>.` using one of these exact 21 `VALID_DOMAINS`:
+Every key MUST start with `<domain>.` using one of these exact 22 `VALID_DOMAINS`:
 
-`common`, `auth`, `profile`, `dashboard`, `wallet`, `voucher`, `contacts`, `transfer`, `history`, `conflict`, `integrity`, `settings`, `standards`, `error`, `gender`, `marketplace`, `help`, `helpCenter`, `statusChip`, `sidebar`, `backup`.
+`common`, `auth`, `profile`, `dashboard`, `wallet`, `voucher`, `contacts`, `transfer`, `history`, `conflict`, `integrity`, `settings`, `standards`, `error`, `gender`, `marketplace`, `messages`, `help`, `helpCenter`, `statusChip`, `sidebar`, `backup`.
 
 ## 3. Linter & Quality Gates (`npm run i18n:check`)
 

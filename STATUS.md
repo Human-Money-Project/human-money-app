@@ -1,12 +1,18 @@
 ---
 project: human-money-app
-version: "0.9.0"
+version: "0.9.1"
 phase: "beta"
 health: "green"
-last_updated: "2026-12-14"
+last_updated: "2026-12-15"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "APP-091"
+    title: "Ticket-Authenticated `HMPOST02` Recipient Mailbox ACL (PLAN-07) & Hop-2 Backup Fix (PLAN-08)"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-090", "SYNC-022"]
+    description: "Implemented recipient mailbox ACL, `HMPOST02` routing, and non-contact UI tolerance/polling hardening across `humoco-market`, `src-tauri`, React 19 UI, and 5 locales (`dface54`, `d4b3ca9`), plus hop-2 backup sync, honest status, delta rollover, and 24h health throttle (`f08fe50`, `v0.9.1`)."
   - id: "APP-090"
     title: "Orderly Server Sunset / Draining Mode (Close Without Moving) Across Backend, UI & 5 Locales"
     status: "completed"
