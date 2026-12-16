@@ -47,9 +47,6 @@ pub fn run_value_outflow_preflight(
     {
         service
             .with_wallet(|wallet| -> Result<(), FrontendError> {
-                wallet
-                    .assert_not_known_offender(wallet.get_user_id())
-                    .map_err(FrontendError::from)?;
                 for did in req.check_known_offender_dids {
                     wallet
                         .assert_not_known_offender(did)
@@ -848,6 +845,97 @@ mod tests {
         )
         .expect_err("Revoked pinned server must return anchorQuorumUnhealthy");
         assert_eq!(unhealthy_err.code, "error.l2.anchorQuorumUnhealthy");
+    }
+
+    #[test]
+    fn b2_own_conflict_does_not_block_sender_outflow_while_recipient_offender_remains_blocked() {
+        let dir_guard = TempDirGuard(crate::test_support::temp_test_dir(
+            "b2_own_conflict_preflight",
+        ));
+        let pw = "pw-b2-self";
+        let (svc, _) =
+            test_utils::setup_service_with_profile(&dir_guard.0, &ACTORS.alice, "Alice", pw);
+        let state = crate::test_support::create_test_state(svc);
+        let alice_id = state
+            .service
+            .lock()
+            .unwrap()
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let bob_did = ACTORS.bob.user_id.clone();
+
+        {
+            let mut s = state.service.lock().unwrap();
+            let (wallet, _) = s.get_unlocked_mut_for_test();
+            wallet.proof_store.proofs.insert(
+                "proof-own".to_string(),
+                human_money_core::models::conflict::ProofStoreEntry {
+                    proof: human_money_core::models::conflict::ProofOfDoubleSpend {
+                        proof_id: "proof-own".to_string(),
+                        offender_id: alice_id.clone(),
+                        fork_point_prev_hash: "00".repeat(32),
+                        ds_tag: "11".repeat(32),
+                        conflicting_transactions: Vec::new(),
+                        fingerprints: Vec::new(),
+                        relay_evidence: None,
+                        deletable_at: "2099-01-01T00:00:00Z".to_string(),
+                        reporter_id: bob_did.clone(),
+                        report_timestamp: "2026-01-01T00:00:00Z".to_string(),
+                        reporter_signature: "sig".to_string(),
+                        affected_voucher_name: None,
+                        voucher_standard_uuid: None,
+                        resolutions: None,
+                        non_redeemable_test_voucher: false,
+                    },
+                    local_override: false,
+                    local_note: None,
+                    conflict_role: human_money_core::models::conflict::ConflictRole::default(),
+                    origin: Default::default(),
+                },
+            );
+            // Positive baseline: assert_not_known_offender DOES fail on Alice's DID if called.
+            assert!(matches!(
+                wallet.assert_not_known_offender(&alice_id),
+                Err(human_money_core::Error::KnownOffenderTransactionBlocked { .. })
+            ));
+        }
+
+        // Alice sending reparation payment to Bob must pass preflight despite her own unresolved conflict.
+        let mut s = state.service.lock().unwrap();
+        run_value_outflow_preflight(
+            &state,
+            &mut s,
+            Some(pw),
+            &ValueOutflowPreflight {
+                require_restore_reconciled: false,
+                check_known_offender_dids: &[&bob_did],
+                check_blocking_intent_local_ids: &[],
+                check_anchor_id_quorum_health: None,
+                preverified_anchor_manifest: None,
+            },
+        )
+        .expect("own conflict must not block reparation transfers");
+
+        // Sending TO a known offender remains strictly blocked.
+        let err_to_offender = run_value_outflow_preflight(
+            &state,
+            &mut s,
+            Some(pw),
+            &ValueOutflowPreflight {
+                require_restore_reconciled: false,
+                check_known_offender_dids: &[&alice_id],
+                check_blocking_intent_local_ids: &[],
+                check_anchor_id_quorum_health: None,
+                preverified_anchor_manifest: None,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err_to_offender.message.contains(&alice_id)
+                && err_to_offender.message.contains("proof-own"),
+            "expected KnownOffender error mentioning Alice and proof-own, got: {:?}",
+            err_to_offender
+        );
     }
 
     #[test]

@@ -2396,6 +2396,7 @@ mod tests {
         let pkg = humoco_wot::WotSyncPackage {
             format_version: 1,
             lists: vec![bob_list, charlie_list, dave_list],
+            server_equivocations: Vec::new(),
         };
         alice_reg.import_sync_package(&pkg, None, now).unwrap();
 

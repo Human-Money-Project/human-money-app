@@ -242,13 +242,21 @@ pub async fn create_transfer_bundle_with_hints_impl(
                                         let _ = state.save_wot_register(service, &reg, pw);
                                     }
                                 }
-                                if let Ok((pkg, receipt)) = reg.prepare_sync_package(
+                                if let Ok((mut pkg, receipt)) = reg.prepare_sync_package(
                                     Some(&can_recipient),
                                     Some(48_000),
                                     false,
                                     humoco_wot::SyncScope::WithThirdParty,
                                 ) {
-                                    if !pkg.lists.is_empty() {
+                                    if let Ok(offenders) =
+                                        state.get_or_load_server_offender_list(service, pw)
+                                    {
+                                        crate::l2_lifecycle::attach_server_equivocations_to_pkg(
+                                            &mut pkg, &offenders, 4,
+                                        );
+                                    }
+                                    if !pkg.lists.is_empty() || !pkg.server_equivocations.is_empty()
+                                    {
                                         if let Ok(json) = serde_json::to_string(&pkg) {
                                             wot_sync_json = Some(json);
                                             pending_receipt = Some(receipt);

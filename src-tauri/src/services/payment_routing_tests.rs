@@ -515,6 +515,7 @@ async fn send_payment_request_via_post_enforces_own_list_only_and_hard_geo_lock(
         let pkg_charlie = humoco_wot::WotSyncPackage {
             format_version: 1,
             lists: vec![charlie_jwt],
+            server_equivocations: Vec::new(),
         };
         let can_ch = crate::state::canonicalize_did(&charlie_real_did).unwrap();
         reg.set_contact_trust(&can_ch, 2, 2, now).unwrap();

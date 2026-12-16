@@ -6036,6 +6036,7 @@ fn setup_3hop_wot_for_sender(recipient_state: &AppState, sender_did: &str, passw
         &humoco_wot::WotSyncPackage {
             format_version: 1,
             lists: vec![p1_jwt],
+            server_equivocations: Vec::new(),
         },
         Some(&can_p1),
         now,
@@ -6045,6 +6046,7 @@ fn setup_3hop_wot_for_sender(recipient_state: &AppState, sender_did: &str, passw
         &humoco_wot::WotSyncPackage {
             format_version: 1,
             lists: vec![p2_jwt],
+            server_equivocations: Vec::new(),
         },
         Some(&can_p2),
         now,

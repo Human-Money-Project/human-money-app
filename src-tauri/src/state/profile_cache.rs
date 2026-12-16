@@ -3,11 +3,11 @@ use super::contacts_repo::{enrich_contact_with_card, enrich_contact_with_wot};
 use super::store_registry::{
     serialize_store, StorageTier, StoreSpec, OWN_MEDIA_PREFIX, STORE_ADDRESS_BOOK,
     STORE_APP_NOTICES, STORE_BACKUP_SYNC_STATE, STORE_GUARDIAN_VAULT, STORE_INTERNAL_LIFECYCLE,
-    STORE_KEY_SUCCESSORS, STORE_KNOWN_LOCK_HEADS, STORE_L2_LIFECYCLE, STORE_MARKET_CARDS,
-    STORE_MARKET_SYNC, STORE_OUTGOING_BUNDLES, STORE_OWN_MARKET_PROFILE,
-    STORE_PENDING_NON_CONTACT_PAYMENTS, STORE_POST_POLL_CACHE, STORE_POST_STATE,
-    STORE_RECOVERY_OWNER, STORE_SECURITY_POLICY, STORE_SERVER_OFFENDERS, STORE_SYNC_ADMIN,
-    STORE_TRANSACTION_HISTORY, STORE_UI_PREFERENCES, STORE_WOT_REGISTER,
+    STORE_KNOWN_LOCK_HEADS, STORE_L2_LIFECYCLE, STORE_MARKET_CARDS, STORE_MARKET_SYNC,
+    STORE_OUTGOING_BUNDLES, STORE_OWN_MARKET_PROFILE, STORE_PENDING_NON_CONTACT_PAYMENTS,
+    STORE_POST_POLL_CACHE, STORE_POST_STATE, STORE_RECOVERY_OWNER, STORE_SECURITY_POLICY,
+    STORE_SERVER_OFFENDERS, STORE_SYNC_ADMIN, STORE_TRANSACTION_HISTORY, STORE_UI_PREFERENCES,
+    STORE_WOT_REGISTER,
 };
 use super::{
     app_state_err, AppState, KnownLockHeadsState, StoredBackupSyncState,
@@ -70,7 +70,6 @@ pub(crate) struct ProfileBatchCommit {
     pub guardian_vault: Option<humoco_market::GuardianVaultStore>,
     pub server_offenders: Option<humoco_wot::ServerOffenderList>,
     pub l2_lifecycle: Option<crate::l2_lifecycle::StoredL2LifecycleState>,
-    pub key_successors: Option<Vec<humoco_wot::KeySuccessorAttestation>>,
     pub own_media_blobs: Vec<(String, Vec<u8>)>,
     pub sealed_deletes: Vec<String>,
     // DeviceState stores
@@ -104,7 +103,6 @@ impl ProfileBatchCommit {
             && self.guardian_vault.is_none()
             && self.server_offenders.is_none()
             && self.l2_lifecycle.is_none()
-            && self.key_successors.is_none()
             && self.own_media_blobs.is_empty()
             && self.sealed_deletes.is_empty()
             && self.internal_lifecycle.is_none()
@@ -224,12 +222,6 @@ impl ProfileBatchCommit {
         value: crate::l2_lifecycle::StoredL2LifecycleState,
     ) -> &mut Self {
         self.l2_lifecycle = Some(value);
-        self
-    }
-
-    #[allow(dead_code)]
-    pub fn key_successors(&mut self, value: Vec<humoco_wot::KeySuccessorAttestation>) -> &mut Self {
-        self.key_successors = Some(value);
         self
     }
 
@@ -404,15 +396,6 @@ impl ProfileBatchCommit {
         if let Some(ref val) = self.l2_lifecycle {
             push_spec(
                 STORE_L2_LIFECYCLE,
-                val,
-                &mut sealed_writes,
-                &mut device_writes,
-                &mut cache_writes,
-            )?;
-        }
-        if let Some(ref val) = self.key_successors {
-            push_spec(
-                STORE_KEY_SUCCESSORS,
                 val,
                 &mut sealed_writes,
                 &mut device_writes,

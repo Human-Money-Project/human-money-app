@@ -436,6 +436,21 @@ impl AppState {
             }
         };
 
+        if !pkg.server_equivocations.is_empty() {
+            if let Err(e) = crate::l2_lifecycle::merge_pkg_server_equivocations_for_service(
+                self,
+                service,
+                &pkg.server_equivocations,
+                now_secs,
+                password,
+            ) {
+                log::warn!(
+                    "Failed to merge piggybacked server offenders: {}",
+                    e.message
+                );
+            }
+        }
+
         if reg.own_list_dirty {
             let _ = self.ensure_wot_list_signed(service, &mut reg);
         }

@@ -41,7 +41,7 @@ pub fn cached_media_storage_key(blob_id: &str) -> String {
 }
 
 // =============================================================================
-// StorageTier::Sealed (14 encrypted stores included in WalletSeal & 3-way backup)
+// StorageTier::Sealed (13 encrypted stores included in WalletSeal & 3-way backup)
 // =============================================================================
 
 pub const STORE_TRANSACTION_HISTORY: StoreSpec<Vec<crate::models::TransactionRecord>> =
@@ -52,8 +52,6 @@ pub const STORE_ADDRESS_BOOK: StoreSpec<crate::models::FrontendAddressBook> =
     StoreSpec::new(StorageTier::Sealed, "address_book");
 pub const STORE_WOT_REGISTER: StoreSpec<humoco_wot::TrustRegister> =
     StoreSpec::new(StorageTier::Sealed, "wot_register");
-pub const STORE_KEY_SUCCESSORS: StoreSpec<Vec<humoco_wot::KeySuccessorAttestation>> =
-    StoreSpec::new(StorageTier::Sealed, "wot_key_successors");
 pub const STORE_SERVER_OFFENDERS: StoreSpec<humoco_wot::ServerOffenderList> =
     StoreSpec::new(StorageTier::Sealed, "l2_server_offenders");
 pub const STORE_OWN_MARKET_PROFILE: StoreSpec<crate::models::StoredOwnMarketProfile> =

@@ -208,12 +208,6 @@ fn refresh_outbox_security_guards_with_service(
         .collect();
     if !value_outflow_blocked && !guarded_recipients.is_empty() {
         let check_res = service.with_wallet(|wallet| {
-            if wallet
-                .assert_not_known_offender(wallet.get_user_id())
-                .is_err()
-            {
-                value_outflow_blocked = true;
-            }
             for rcpt in &guarded_recipients {
                 if wallet.assert_not_known_offender(rcpt).is_err() {
                     blocked_offender_dids.insert(rcpt.clone());
@@ -1394,7 +1388,7 @@ pub(crate) async fn send_wot_handshake_via_post_with_session(
                 let can_recipient = crate::state::canonicalize_did(&recipient_did)
                     .unwrap_or_else(|_| recipient_did.clone());
 
-                let (pkg, _receipt) = reg
+                let (mut pkg, _receipt) = reg
                     .prepare_sync_package(
                         Some(&can_recipient),
                         None,
@@ -1402,6 +1396,11 @@ pub(crate) async fn send_wot_handshake_via_post_with_session(
                         humoco_wot::SyncScope::WithThirdParty,
                     )
                     .map_err(FrontendError::from)?;
+                if let Ok(offenders) = state.get_or_load_server_offender_list(service, pw) {
+                    crate::l2_lifecycle::attach_server_equivocations_to_pkg(
+                        &mut pkg, &offenders, 8,
+                    );
+                }
                 let wot_sync_json = serde_json::to_string(&pkg).map_err(|e| {
                     FrontendError::from(format!("Failed to serialize sync package: {}", e))
                 })?;
@@ -2060,6 +2059,133 @@ pub async fn send_payment_request_via_post_impl(
         "payment request",
     )?;
 
+    super::enqueue_post_envelope_with_target(
+        &mut post_state,
+        &signing_ctx.identity.user_id,
+        &signing_ctx.sync_ctx.my_ed_sk,
+        &recipient_did,
+        recipient_ed_pk,
+        msg_id.clone(),
+        None,
+        crate::state::OutboxMessageClass::Control,
+        &signing_ctx.own_reply_syncs,
+        container_bytes,
+        now_secs,
+        None,
+        clean_syncs.clone(),
+    )?;
+
+    let target_tag16 = post_state
+        .outbox_entries
+        .iter()
+        .find(|e| e.msg_id == msg_id)
+        .map(|e| e.entry.tag16);
+
+    merge_and_save_post_state(state, &session, &baseline, &mut post_state, pw)?;
+
+    let post_flush_baseline = post_state.clone();
+    let flush_outcome = flush_post_slots_impl(
+        state,
+        &session,
+        &mut post_state,
+        Some(&recipient_did),
+        &clean_syncs,
+        pw,
+    )
+    .await;
+
+    if post_state != post_flush_baseline {
+        let _ =
+            merge_and_save_post_state(state, &session, &post_flush_baseline, &mut post_state, pw);
+    }
+
+    let recipient_deposited = usize::from(
+        target_tag16.is_some_and(|t| flush_outcome.recipient_uploaded_tags.contains(&t)),
+    );
+    let is_direct_contact =
+        target_tag16.is_some_and(|t| flush_outcome.direct_contact_tags.contains(&t));
+    Ok(FrontendPostDepositResult {
+        deposited_to: flush_outcome.deposited_to,
+        recipient_deposited_to: recipient_deposited,
+        msg_id,
+        deferred_count: flush_outcome.deferred_count,
+        queued_for_next_flush: recipient_deposited == 0,
+        delivery_status: resolve_delivery_status(is_direct_contact, recipient_deposited),
+        errors: flush_outcome.errors,
+    })
+}
+
+/// Sends the caller's own signed `ResolutionEndorsement` for `proof_id` to `recipient_did`
+/// via the non-outflow-guarded PoST `Control` lane (`B2` reconciliation shortcut).
+pub async fn send_resolution_endorsement_via_post_impl(
+    proof_id: String,
+    recipient_did: String,
+    password: Option<String>,
+    state: &AppState,
+) -> Result<FrontendPostDepositResult, FrontendError> {
+    let (session, resolved_pw) = state.authorize_and_begin_session_secret(
+        crate::state::RequiredAccess::DailyPay,
+        password.as_deref(),
+    )?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    let validated_recipient =
+        ValidatedUserId::parse(&recipient_did).map_err(FrontendError::from)?;
+    let recipient_did = validated_recipient.as_str().to_string();
+    let recipient_ed_pk = validated_recipient.public_key();
+    let now_secs = sync_client::current_unix_timestamp();
+
+    let clean_syncs = lookup_counterparty_syncs(state, &session, &recipient_did, pw);
+    let _post_guard = state.post_op_lock.lock().await;
+    let mut post_state = load_post_state_for_session(state, &session, pw)?;
+    let baseline = post_state.clone();
+    let signing_ctx = load_post_signing_context_for_session(state, &session, pw)?;
+
+    let endorsement = state.with_session_required(
+        &session,
+        "Wallet session changed while preparing resolution endorsement",
+        |service| {
+            let proof = service
+                .get_proof_of_double_spend(&proof_id)
+                .map_err(FrontendError::from)?;
+            proof
+                .resolutions
+                .as_ref()
+                .and_then(|list| {
+                    list.iter().find(|r| {
+                        crate::services::common::are_dids_equal(
+                            &r.endorser_id,
+                            &signing_ctx.identity.user_id,
+                        )
+                    })
+                })
+                .cloned()
+                .ok_or_else(|| {
+                    FrontendError::from(
+                        "No signed resolution endorsement by current user found for this conflict"
+                            .to_string(),
+                    )
+                })
+        },
+    )?;
+
+    let json_len = serde_json::to_vec(&endorsement)
+        .map_err(|e| FrontendError::from(e.to_string()))?
+        .len();
+    if json_len > humoco_market::MAX_RESOLUTION_ENDORSEMENT_JSON_BYTES {
+        return Err(FrontendError::from(
+            "Resolution endorsement exceeds maximum PoST payload size".to_string(),
+        ));
+    }
+
+    let container_bytes = seal_post_container_bytes(
+        &signing_ctx.identity,
+        &recipient_did,
+        PayloadType::Generic(humoco_market::PAYLOAD_RESOLUTION_ENDORSEMENT_V1.to_string()),
+        &endorsement,
+        "resolution endorsement",
+    )?;
+
+    let msg_id = uuid::Uuid::new_v4().to_string();
     super::enqueue_post_envelope_with_target(
         &mut post_state,
         &signing_ctx.identity.user_id,

@@ -12,6 +12,7 @@ import {
     CheckCircle2,
 } from 'lucide-react';
 import { Card } from '../ui/Card';
+import { Advanced } from '../ui/Advanced';
 import { LanguageSelector } from '../ui/LanguageSelector';
 import { UiModeToggle } from '../ui/UiModeToggle';
 import { HelpIcon } from '../ui/HelpIcon';
@@ -133,12 +134,6 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                             {[
                                 {
-                                    id: 'ask',
-                                    label: t('settings.privacyModeInteractive'),
-                                    icon: Fingerprint,
-                                    desc: t('settings.privacyModeInteractiveDesc'),
-                                },
-                                {
                                     id: 'stealth',
                                     label: t('settings.privacyModeStealth'),
                                     icon: EyeOff,
@@ -150,54 +145,67 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                                     icon: Eye,
                                     desc: t('settings.privacyModePublicDesc'),
                                 },
-                            ].map((mode) => (
-                                <label
-                                    key={mode.id}
-                                    className={`relative flex flex-col p-4 rounded-2xl border-2 transition-all cursor-pointer group ${
-                                        privacyDefault === mode.id
-                                            ? 'bg-theme-primary/5 border-theme-primary shadow-sm'
-                                            : 'bg-white border-theme-subtle hover:border-theme-primary/30'
-                                    }`}
-                                >
-                                    <input
-                                        type="radio"
-                                        name="privacyDefault"
-                                        value={mode.id}
-                                        checked={privacyDefault === mode.id}
-                                        onChange={(e) =>
-                                            void onPatchSecurityPolicy?.({
-                                                privacyDefault: e.target.value as PrivacyDefault,
-                                            })
-                                        }
-                                        className="absolute opacity-0"
-                                    />
-                                    <mode.icon
-                                        className={`mb-3 transition-colors ${
+                                {
+                                    id: 'ask',
+                                    label: t('settings.privacyModeInteractive'),
+                                    icon: Fingerprint,
+                                    desc: t('settings.privacyModeInteractiveDesc'),
+                                    advancedOnly: true,
+                                },
+                            ].map((mode) => {
+                                const card = (
+                                    <label
+                                        key={mode.id}
+                                        className={`relative flex flex-col p-4 rounded-2xl border-2 transition-all cursor-pointer group ${
                                             privacyDefault === mode.id
-                                                ? 'text-theme-primary'
-                                                : 'text-theme-light group-hover:text-theme-secondary'
-                                        }`}
-                                        size={20}
-                                    />
-                                    <span
-                                        className={`text-sm font-black tracking-tight ${
-                                            privacyDefault === mode.id
-                                                ? 'text-theme-primary'
-                                                : 'text-theme-secondary'
+                                                ? 'bg-theme-primary/5 border-theme-primary shadow-sm'
+                                                : 'bg-white border-theme-subtle hover:border-theme-primary/30'
                                         }`}
                                     >
-                                        {mode.label}
-                                    </span>
-                                    <span className="text-[10px] font-medium text-theme-light mt-1">
-                                        {mode.desc}
-                                    </span>
-                                    {privacyDefault === mode.id && (
-                                        <div className="absolute top-3 right-3 text-theme-primary">
-                                            <CheckCircle2 size={16} />
-                                        </div>
-                                    )}
-                                </label>
-                            ))}
+                                        <input
+                                            type="radio"
+                                            name="privacyDefault"
+                                            value={mode.id}
+                                            checked={privacyDefault === mode.id}
+                                            onChange={(e) =>
+                                                void onPatchSecurityPolicy?.({
+                                                    privacyDefault: e.target.value as PrivacyDefault,
+                                                })
+                                            }
+                                            className="absolute opacity-0"
+                                        />
+                                        <mode.icon
+                                            className={`mb-3 transition-colors ${
+                                                privacyDefault === mode.id
+                                                    ? 'text-theme-primary'
+                                                    : 'text-theme-light group-hover:text-theme-secondary'
+                                            }`}
+                                            size={20}
+                                        />
+                                        <span
+                                            className={`text-sm font-black tracking-tight ${
+                                                privacyDefault === mode.id
+                                                    ? 'text-theme-primary'
+                                                    : 'text-theme-secondary'
+                                            }`}
+                                        >
+                                            {mode.label}
+                                        </span>
+                                        <span className="text-[10px] font-medium text-theme-light mt-1">
+                                            {mode.desc}
+                                        </span>
+                                        {privacyDefault === mode.id && (
+                                            <div className="absolute top-3 right-3 text-theme-primary">
+                                                <CheckCircle2 size={16} />
+                                            </div>
+                                        )}
+                                    </label>
+                                );
+                                if (mode.advancedOnly && privacyDefault !== 'ask') {
+                                    return <Advanced key={mode.id}>{card}</Advanced>;
+                                }
+                                return card;
+                            })}
                         </div>
                     </div>
                 </Card>

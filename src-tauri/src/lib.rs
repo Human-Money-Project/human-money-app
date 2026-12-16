@@ -757,6 +757,7 @@ pub fn run() {
             deposit_transfer_to_post,
             send_signing_request_via_post,
             send_payment_request_via_post,
+            send_resolution_endorsement_via_post,
             reply_detached_signature_via_post,
             accept_wot_handshake,
             start_message_thread_via_post,

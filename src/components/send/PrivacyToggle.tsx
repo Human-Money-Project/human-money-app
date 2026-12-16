@@ -67,18 +67,6 @@ export function PrivacyToggle({
             <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-slate-200/70 gap-1">
               <button
                 type="button"
-                onClick={() => onPrivacyChange('public')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-                  privacyMode === 'public'
-                    ? 'bg-white text-blue-700 shadow-xs border border-blue-200/60'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Eye size={14} />
-                <span>{t('transfer.public')}</span>
-              </button>
-              <button
-                type="button"
                 onClick={() => onPrivacyChange('stealth')}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
                   privacyMode === 'stealth'
@@ -88,6 +76,18 @@ export function PrivacyToggle({
               >
                 <Lock size={14} />
                 <span>{t('transfer.stealth')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onPrivacyChange('public')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                  privacyMode === 'public'
+                    ? 'bg-white text-blue-700 shadow-xs border border-blue-200/60'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Eye size={14} />
+                <span>{t('transfer.public')}</span>
               </button>
             </div>
           )}

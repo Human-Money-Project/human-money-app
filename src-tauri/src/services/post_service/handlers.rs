@@ -57,6 +57,7 @@ pub(crate) struct PostDispatchStats {
     pub imported_payments: usize,
     pub imported_receipts: usize,
     pub imported_signatures: usize,
+    pub imported_resolutions: usize,
     pub new_sign_requests: usize,
     pub new_wot_handshakes: usize,
     pub new_payment_requests: usize,
@@ -161,6 +162,11 @@ pub(crate) async fn dispatch_post_payload_with_routing(
                 sender_class == SenderTrustClass::NetworkPeer
             }
             PayloadType::Generic(ref s)
+                if s == humoco_market::PAYLOAD_RESOLUTION_ENDORSEMENT_V1 =>
+            {
+                true
+            }
+            PayloadType::Generic(ref s)
                 if s == PAYLOAD_MESSAGE_THREAD_START_V1 || s == PAYLOAD_MESSAGE_THREAD_REPLY_V1 =>
             {
                 true
@@ -246,6 +252,9 @@ pub(crate) async fn dispatch_post_payload_with_routing(
         }
         PayloadType::Generic(ref s) if s == humoco_market::PAYLOAD_GUARDIAN_REVOKE_V1 => {
             as_outcome(handle_guardian_revoke(ctx, post_state, stats))
+        }
+        PayloadType::Generic(ref s) if s == humoco_market::PAYLOAD_RESOLUTION_ENDORSEMENT_V1 => {
+            handle_resolution_endorsement(ctx, post_state, stats)
         }
         _ => PostDispatchOutcome::UnsupportedPayload {
             payload_type: payload_type_label(payload_type),
@@ -1652,6 +1661,15 @@ fn handle_trust_assertion(
                     ctx.state
                         .save_wot_register(service, &reg, ctx.password)
                         .map_err(crate::models::FrontendError::from)?;
+                    if !pkg.server_equivocations.is_empty() {
+                        crate::l2_lifecycle::merge_pkg_server_equivocations_for_service(
+                            ctx.state,
+                            service,
+                            &pkg.server_equivocations,
+                            ctx.now_secs,
+                            ctx.password,
+                        )?;
+                    }
                     Ok(None)
                 }) {
                     Ok(Some(None)) => {
@@ -2496,6 +2514,67 @@ fn handle_guardian_revoke(
     }
 }
 
+fn handle_resolution_endorsement(
+    ctx: &PostEnvelopeContext<'_>,
+    post_state: &mut StoredPostState,
+    stats: &mut PostDispatchStats,
+) -> PostDispatchOutcome {
+    if ctx.decrypted_bytes.len() > humoco_market::MAX_RESOLUTION_ENDORSEMENT_JSON_BYTES {
+        stats.errors.push(format!(
+            "Dropped oversized resolution endorsement from {} ({} bytes)",
+            ctx.sender_did,
+            ctx.decrypted_bytes.len()
+        ));
+        return PostDispatchOutcome::DiscardedAndAck;
+    }
+
+    let endorsement = match serde_json::from_slice::<
+        human_money_core::models::conflict::ResolutionEndorsement,
+    >(ctx.decrypted_bytes)
+    {
+        Ok(e) => e,
+        Err(e) => {
+            stats
+                .errors
+                .push(format!("Failed to parse ResolutionEndorsement: {}", e));
+            return PostDispatchOutcome::DiscardedAndAck;
+        }
+    };
+
+    if !are_dids_equal(ctx.sender_did, &endorsement.endorser_id) {
+        stats.errors.push(format!(
+            "ResolutionEndorsement sender mismatch: {} != {}",
+            ctx.sender_did, endorsement.endorser_id
+        ));
+        return PostDispatchOutcome::DiscardedAndAck;
+    }
+
+    match ctx.state.with_session(ctx.session, |service| {
+        Ok(service.import_resolution_endorsement(endorsement, ctx.password))
+    }) {
+        Ok(Some(Ok(()))) => {
+            stats.imported_resolutions += 1;
+            queue_ack_receipt(ctx, post_state, None);
+            PostDispatchOutcome::Handled
+        }
+        Ok(Some(Err(human_money_core::Error::Wallet(
+            human_money_core::error::WalletError::ProofNotFound { .. },
+        )))) => PostDispatchOutcome::DiscardedAndAck,
+        Ok(Some(Err(e))) => {
+            stats.errors.push(format!(
+                "Rejected ResolutionEndorsement from {}: {}",
+                ctx.sender_did, e
+            ));
+            PostDispatchOutcome::DiscardedAndAck
+        }
+        Ok(None) => PostDispatchOutcome::RetryLater,
+        Err(e) => {
+            stats.errors.push(e.message);
+            PostDispatchOutcome::RetryLater
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3160,5 +3239,190 @@ mod tests {
             "expected invalid-draft drop log, got {:?}",
             stats.errors
         );
+    }
+
+    async fn dispatch_b2_resolution_case(
+        state: &AppState,
+        session: &crate::session::SessionToken,
+        password: &str,
+        alice_id: &human_money_core::models::profile::UserIdentity,
+        bob_uid: &str,
+        bytes: Vec<u8>,
+        msg_id: &str,
+    ) -> (PostDispatchOutcome, StoredPostState, PostDispatchStats) {
+        let envelope = humoco_market::PostEnvelope {
+            msg_id: msg_id.to_string(),
+            sender_did: bob_uid.to_string(),
+            recipient_did: alice_id.user_id.clone(),
+            created_at: 1_750_000_100,
+            reply_drops: Vec::new(),
+            reply_open_token_b64: None,
+            container_bytes: Vec::new(),
+            sender_sig_b64: String::new(),
+        };
+        let tag16 = [21u8; 16];
+        let ctx = PostEnvelopeContext {
+            state,
+            session,
+            app: None,
+            extra_standards: None,
+            password: Some(password),
+            my_identity: alice_id,
+            my_ed_sk: &alice_id.signing_key,
+            own_reply_syncs: &[],
+            sender_did: bob_uid,
+            envelope: &envelope,
+            tag16: &tag16,
+            decrypted_bytes: &bytes,
+            now_secs: 1_750_000_100,
+        };
+        let mut post_state = StoredPostState::default();
+        let mut baseline = StoredPostState::default();
+        let mut stats = PostDispatchStats::default();
+        let outcome = dispatch_post_payload(
+            &ctx,
+            &PayloadType::Generic(humoco_market::PAYLOAD_RESOLUTION_ENDORSEMENT_V1.to_string()),
+            &mut post_state,
+            &mut baseline,
+            &mut stats,
+        )
+        .await;
+        (outcome, post_state, stats)
+    }
+
+    #[tokio::test]
+    async fn b2_resolution_endorsement_post_imports_valid_and_discards_missing_or_forged() {
+        let base_dir_guard = TempDirGuard(temp_test_dir("b2_resolution_post"));
+        let bob_dir_guard = TempDirGuard(temp_test_dir("b2_resolution_post_bob"));
+        let charlie_dir_guard = TempDirGuard(temp_test_dir("b2_resolution_post_charlie"));
+        let password = "TestPassword123!";
+        let mut service = setup_test_app(&base_dir_guard.0, "Alice", ALICE_PHRASE, password);
+        let mut bob_service = setup_test_app(
+            &bob_dir_guard.0,
+            "Bob",
+            crate::test_support::BOB_PHRASE,
+            password,
+        );
+        let charlie_service = setup_test_app(
+            &charlie_dir_guard.0,
+            "Charlie",
+            crate::test_support::CHARLIE_PHRASE,
+            password,
+        );
+
+        let bob_uid = bob_service
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let proof = crate::commands::integrity::tests::build_attributed_proof_from_service(
+            &charlie_service,
+            &bob_service,
+            77,
+        );
+        let proof_id = proof.proof_id.clone();
+        service.import_proof(proof.clone(), Some(password)).unwrap();
+        bob_service.import_proof(proof, Some(password)).unwrap();
+
+        let signed_endorsement = bob_service
+            .create_resolution_endorsement(
+                &proof_id,
+                Some("Settled in person".to_string()),
+                Some(password),
+            )
+            .unwrap();
+        let mut missing_proof_endorsement = signed_endorsement.clone();
+        missing_proof_endorsement.proof_id = "proof-does-not-exist".to_string();
+
+        let alice_id = service
+            .with_wallet_and_identity(|_, id| id.clone())
+            .unwrap();
+        let state = create_test_state(service);
+        let session = {
+            let s = state.service.lock().unwrap();
+            state.session_token_for_service(&s).unwrap()
+        };
+
+        // 1. Valid signed endorsement attaches to proof and queues ack
+        let (outcome_ok, post_ok, stats_ok) = dispatch_b2_resolution_case(
+            &state,
+            &session,
+            password,
+            &alice_id,
+            &bob_uid,
+            serde_json::to_vec(&signed_endorsement).unwrap(),
+            "msg-b2-ok",
+        )
+        .await;
+        assert_eq!(
+            outcome_ok,
+            PostDispatchOutcome::Handled,
+            "expected Handled, errors={:?}",
+            stats_ok.errors
+        );
+        assert_eq!(stats_ok.imported_resolutions, 1);
+        assert_eq!(post_ok.outbox_entries.len(), 1);
+        let stored = state
+            .service
+            .lock()
+            .unwrap()
+            .get_proof_of_double_spend(&proof_id)
+            .unwrap();
+        assert_eq!(
+            stored.resolutions.unwrap()[0].notes.as_deref(),
+            Some("Settled in person")
+        );
+
+        // 2. Spoofed sender & tampered signature discard cleanly without failing poll
+        let mut spoofed = signed_endorsement.clone();
+        spoofed.endorser_id = alice_id.user_id.clone();
+        let (outcome_spoofed, post_spoofed, stats_spoofed) = dispatch_b2_resolution_case(
+            &state,
+            &session,
+            password,
+            &alice_id,
+            &bob_uid,
+            serde_json::to_vec(&spoofed).unwrap(),
+            "msg-b2-spoofed",
+        )
+        .await;
+        assert_eq!(outcome_spoofed, PostDispatchOutcome::DiscardedAndAck);
+        assert_eq!(stats_spoofed.imported_resolutions, 0);
+        assert!(post_spoofed.outbox_entries.is_empty());
+
+        let mut forged_sig = signed_endorsement;
+        let ch = forged_sig
+            .endorser_signature
+            .pop()
+            .expect("non-empty signature");
+        forged_sig
+            .endorser_signature
+            .push(if ch == 'A' { 'B' } else { 'A' });
+        let (outcome_forged, post_forged, stats_forged) = dispatch_b2_resolution_case(
+            &state,
+            &session,
+            password,
+            &alice_id,
+            &bob_uid,
+            serde_json::to_vec(&forged_sig).unwrap(),
+            "msg-b2-forged-sig",
+        )
+        .await;
+        assert_eq!(outcome_forged, PostDispatchOutcome::DiscardedAndAck);
+        assert_eq!(stats_forged.imported_resolutions, 0);
+        assert!(post_forged.outbox_entries.is_empty());
+
+        // 3. Missing local proof discards and acks cleanly
+        let (outcome_missing, post_missing, stats_missing) = dispatch_b2_resolution_case(
+            &state,
+            &session,
+            password,
+            &alice_id,
+            &bob_uid,
+            serde_json::to_vec(&missing_proof_endorsement).unwrap(),
+            "msg-b2-missing",
+        )
+        .await;
+        assert_eq!(outcome_missing, PostDispatchOutcome::DiscardedAndAck);
+        assert_eq!(stats_missing.imported_resolutions, 0);
+        assert!(post_missing.outbox_entries.is_empty());
     }
 }

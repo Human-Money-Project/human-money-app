@@ -591,7 +591,7 @@ fn default_balance_view_mode() -> String {
 }
 
 fn default_privacy_default() -> String {
-    "ask".to_string()
+    "stealth".to_string()
 }
 
 fn default_true() -> bool {
@@ -752,7 +752,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(policy.session_timeout_seconds, 600);
-        assert_eq!(policy.privacy_default, "ask");
+        assert_eq!(policy.privacy_default, "stealth");
         assert!(policy.auto_backup_enabled);
         assert!(policy.sync_backup_enabled);
 

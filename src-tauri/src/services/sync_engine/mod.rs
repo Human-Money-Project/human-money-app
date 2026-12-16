@@ -408,6 +408,20 @@ pub async fn sync_market_channels_with_options(
                 if imported > 0 {
                     reg_dirty = true;
                 }
+                if !pkg.server_equivocations.is_empty() {
+                    if let Err(e) = crate::l2_lifecycle::merge_pkg_server_equivocations_for_service(
+                        state,
+                        service,
+                        &pkg.server_equivocations,
+                        now_secs,
+                        pw,
+                    ) {
+                        err_tracker.errors.push(format!(
+                            "Failed to merge server offenders from {}: {}",
+                            read_url, e.message
+                        ));
+                    }
+                }
             }
             for receipt in wot_upload_outcome.committed_receipts {
                 reg.commit_drop_sync_receipt(receipt, now_secs);

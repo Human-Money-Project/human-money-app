@@ -1,6 +1,5 @@
 //! Static Sync-Lock lifecycle helpers (`APP-071` simplified — Static Pubkey-Pinned Committees):
 //! - Permanent `ServerOffenderList` persistence and equivocation recording (`WOT-013`).
-//! - `KeySuccessorAttestation` storage (`ADR-09`).
 //! - Pubkey-pinned domain relocation (`HUMOCO-LOCK-DELEGATE-V1` + `SyncRevocationNotice.replacement`).
 //! - Series anchor usage tracking (`series_anchor_entries_used`, `full_series_anchors`).
 
@@ -18,13 +17,13 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) use offenders::apply_equivocation_proof_to_list;
-pub use offenders::{
-    collect_all_equivocation_proofs, is_server_key_revoked, load_key_successor_attestations,
-    load_server_offender_list, record_equivocation_and_refresh_cache, record_equivocation_proof,
-    resolve_current_did, save_key_successor_attestations, save_server_offender_list,
-};
 pub(crate) use offenders::{
-    collect_and_record_equivocations, manifest_admin_by_lock, strip_revoked_for_manifest,
+    attach_server_equivocations_to_pkg, collect_and_record_equivocations, manifest_admin_by_lock,
+    merge_pkg_server_equivocations_for_service, strip_revoked_for_manifest,
+};
+pub use offenders::{
+    collect_all_equivocation_proofs, is_server_key_revoked, load_server_offender_list,
+    record_equivocation_and_refresh_cache, record_equivocation_proof, save_server_offender_list,
 };
 pub(crate) use relocation::{
     apply_probe_to_manifest_locator, refresh_manifest_locators_from_known_sources,

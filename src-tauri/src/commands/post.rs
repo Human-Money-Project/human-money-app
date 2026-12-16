@@ -13,9 +13,9 @@ use crate::services::post_service::{
     get_post_inbox_summary_impl, mark_message_thread_read_impl,
     reply_detached_signature_via_post_impl, return_pending_non_contact_payment_impl,
     rotate_post_inbox_keys_impl, send_payment_request_via_post_impl,
-    send_signing_request_via_post_impl, send_thread_reply_via_post_impl,
-    start_message_thread_via_post_impl, sync_post_channels_with_options_impl,
-    unmute_post_sender_impl,
+    send_resolution_endorsement_via_post_impl, send_signing_request_via_post_impl,
+    send_thread_reply_via_post_impl, start_message_thread_via_post_impl,
+    sync_post_channels_with_options_impl, unmute_post_sender_impl,
 };
 use crate::state::AppState;
 
@@ -82,6 +82,16 @@ pub async fn send_payment_request_via_post(
         &state,
     )
     .await
+}
+
+#[tauri::command]
+pub async fn send_resolution_endorsement_via_post(
+    proof_id: String,
+    recipient_did: String,
+    password: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<FrontendPostDepositResult, FrontendError> {
+    send_resolution_endorsement_via_post_impl(proof_id, recipient_did, password, &state).await
 }
 
 #[tauri::command]

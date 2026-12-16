@@ -156,6 +156,7 @@ export const COMMAND_ACCESS_POLICY = {
     deposit_transfer_to_post: "dailyPay",
     send_signing_request_via_post: "dailyPay",
     send_payment_request_via_post: "dailyPay",
+    send_resolution_endorsement_via_post: "dailyPay",
     accept_wot_handshake: "dailyPay",
     start_message_thread_via_post: "dailyPay",
     send_thread_reply_via_post: "dailyPay",
