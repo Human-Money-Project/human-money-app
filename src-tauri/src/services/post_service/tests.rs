@@ -7212,3 +7212,184 @@ async fn plan07_non_contact_3hop_auto_accept_tolerance_zone_parks_for_review() {
     .unwrap();
     assert_eq!(sync2.new_tolerance_payments, 0);
 }
+
+#[tokio::test]
+async fn test_partial_non_contact_sync_hint_resolves_via_sync_info_and_rejects_invalid_url() {
+    let dir_guard = TempDirGuard(temp_test_dir("partial_sync_hint_resolve"));
+    let pw = "StrongPassword123!";
+    let (anna_state, anna_did, _srv_a, _, _, elena_state, elena_did, srv_b, _, drop_b) =
+        setup_plan07_two_peers_on_separate_servers(&dir_guard.0, pw).await;
+
+    upload_own_post_acl_for_test(&elena_state, pw).await;
+    let tok1 =
+        super::current_post_open_token_b64(&load_post_state(&elena_state, Some(pw)).unwrap())
+            .unwrap();
+    let slot_b = drop_b.slot_id.clone().unwrap();
+    let (_, std_map) = load_freetaler_std_map();
+
+    // 1. Positive contract (A1): humoco://contact forward hint has only writeUrl + ps (slot_id),
+    // with empty readUrl and dropPub; backend resolves via fetch_sync_info and deposits cleanly.
+    let mut partial_hint: FrontendSyncDescriptor = drop_b.clone().into();
+    partial_hint.read_url = String::new();
+    partial_hint.drop_pub = String::new();
+    partial_hint.slot_id = Some(slot_b.clone());
+
+    let ok_local = create_freetaler_voucher(&anna_state, &anna_did, "20", None, pw);
+    let (ok_bid, _) =
+        create_and_record_transfer_bundle(&anna_state, &elena_did, &ok_local, "10", &std_map, pw);
+    let ok_dep = deposit_transfer_to_post_with_hints_impl(
+        ok_bid,
+        Some(tok1.clone()),
+        vec![partial_hint],
+        Some(pw.to_string()),
+        &anna_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok_dep.deposited_to, 1);
+    assert!(
+        ok_dep.errors.is_empty(),
+        "resolved partial hint must deposit cleanly without unrelated errors, got {:?}",
+        ok_dep.errors
+    );
+    assert_eq!(
+        srv_b
+            .post_boxes
+            .lock()
+            .unwrap()
+            .values()
+            .map(|v| v.len())
+            .sum::<usize>(),
+        1
+    );
+
+    // 2. Negative baseline: invalid write_url (userinfo rejected by validate_sync_url) is never dialed/deposited.
+    let charlie_state = create_test_state(setup_test_app(
+        &dir_guard.0.join("charlie_invalid_hint"),
+        "Charlie",
+        "legal winner thank year wave sausage worth useful legal winner thank yellow",
+        pw,
+    ));
+    let charlie_did = wallet_user_id(&charlie_state);
+    let mut bad_hint: FrontendSyncDescriptor = drop_b.clone().into();
+    bad_hint.write_url = "https://user:pass@evil.example/sync.php".to_string();
+    bad_hint.read_url = String::new();
+    bad_hint.drop_pub = String::new();
+    bad_hint.slot_id = Some(slot_b);
+
+    let bad_local = create_freetaler_voucher(&anna_state, &anna_did, "20", None, pw);
+    let (bad_bid, _) =
+        create_and_record_transfer_bundle(&anna_state, &charlie_did, &bad_local, "5", &std_map, pw);
+    let bad_dep = deposit_transfer_to_post_with_hints_impl(
+        bad_bid,
+        Some(tok1),
+        vec![bad_hint],
+        Some(pw.to_string()),
+        &anna_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(bad_dep.deposited_to, 0);
+    assert_eq!(
+        srv_b
+            .post_boxes
+            .lock()
+            .unwrap()
+            .values()
+            .map(|v| v.len())
+            .sum::<usize>(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn test_outbox_error_isolation_and_inbox_poller_hides_deferred_no_recipient_address() {
+    let dir_guard = TempDirGuard(temp_test_dir("outbox_err_isolation_p5"));
+    let pw = "StrongPassword123!";
+    let (anna_state, anna_did, _srv_a, _, _, elena_state, elena_did, srv_b, _, drop_b) =
+        setup_plan07_two_peers_on_separate_servers(&dir_guard.0, pw).await;
+    let bob_state = create_test_state(setup_test_app(
+        &dir_guard.0.join("bob_nosync"),
+        "Bob",
+        "legal winner thank year wave sausage worth useful legal winner thank yellow",
+        pw,
+    ));
+    let bob_did = wallet_user_id(&bob_state);
+
+    upload_own_post_acl_for_test(&elena_state, pw).await;
+    let elena_tok =
+        super::current_post_open_token_b64(&load_post_state(&elena_state, Some(pw)).unwrap())
+            .unwrap();
+    let (_, std_map) = load_freetaler_std_map();
+
+    // 1. Entry A: Bob has NO sync address -> queued in outbox, target deposit reports noRecipientAddress.
+    let local_bob = create_freetaler_voucher(&anna_state, &anna_did, "30", None, pw);
+    let (bid_bob, _) =
+        create_and_record_transfer_bundle(&anna_state, &bob_did, &local_bob, "5", &std_map, pw);
+    let dep_bob = deposit_transfer_to_post_impl(bid_bob, Some(pw.to_string()), &anna_state)
+        .await
+        .unwrap();
+    assert_eq!(dep_bob.deposited_to, 0);
+    assert!(dep_bob.queued_for_next_flush);
+    assert_eq!(dep_bob.errors, vec!["error.sync.noRecipientAddress"]);
+
+    // 2. Entry B (A4): Deposit to reachable Elena must succeed cleanly with EMPTY errors
+    //    even while Entry A sits deferred in the outbox.
+    let local_elena = create_freetaler_voucher(&anna_state, &anna_did, "30", None, pw);
+    let (bid_elena, _) = create_and_record_transfer_bundle(
+        &anna_state,
+        &elena_did,
+        &local_elena,
+        "10",
+        &std_map,
+        pw,
+    );
+    let dep_elena = deposit_transfer_to_post_with_hints_impl(
+        bid_elena,
+        Some(elena_tok),
+        vec![drop_b.clone().into()],
+        Some(pw.to_string()),
+        &anna_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(dep_elena.deposited_to, 1);
+    assert!(
+        dep_elena.errors.is_empty(),
+        "unrelated deferred outbox entry must not leak noRecipientAddress into current deposit: {:?}",
+        dep_elena.errors
+    );
+    assert_eq!(
+        srv_b
+            .post_boxes
+            .lock()
+            .unwrap()
+            .values()
+            .map(|v| v.len())
+            .sum::<usize>(),
+        1
+    );
+
+    // 3. Periodic PoST sync (P5): deferred Entry A stays queued, but noRecipientAddress is not surfaced in stats.errors.
+    let poll_res = sync_post_channels_impl(
+        None,
+        None,
+        Some(&std_map),
+        Some(pw.to_string()),
+        &anna_state,
+    )
+    .await
+    .unwrap();
+    assert!(
+        poll_res.deferred_outbox_boxes >= 1,
+        "deferred entry for Bob must stay queued"
+    );
+    assert!(
+        !poll_res
+            .errors
+            .iter()
+            .any(|e| e == "error.sync.noRecipientAddress"),
+        "periodic PoST poll must suppress deferred noRecipientAddress noise, got {:?}",
+        poll_res.errors
+    );
+}

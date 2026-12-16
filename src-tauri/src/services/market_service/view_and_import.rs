@@ -448,8 +448,9 @@ pub(super) fn parse_card_envelope_payload(
     payload: &str,
 ) -> Result<humoco_market::CardEnvelope, FrontendError> {
     if payload.len() > 64 * 1024 {
-        return Err(FrontendError::from(
-            "Card envelope payload exceeds 64 KiB limit".to_string(),
+        return Err(FrontendError::with_code(
+            "error.market.payloadTooLarge",
+            "Card envelope payload exceeds 64 KiB limit",
         ));
     }
     const CARD_URI_PREFIX: &str = "humoco://card?";
@@ -496,7 +497,10 @@ pub(super) fn parse_card_envelope_payload(
             })
             .filter(|v| !v.is_empty())
             .ok_or_else(|| {
-                FrontendError::from("Card share URI is missing env query parameter".to_string())
+                FrontendError::with_code(
+                    "error.market.invalidCard",
+                    "Card share URI is missing env query parameter",
+                )
             })?;
         // Normalize both standard and URL-safe Base64 without padding before decoding.
         let norm_b64 = raw_b64
@@ -505,23 +509,38 @@ pub(super) fn parse_card_envelope_payload(
             .trim_end_matches('=')
             .to_string();
         let bytes = human_money_core::crypto::decode_base64(&norm_b64).map_err(|e| {
-            FrontendError::from(format!("Failed to decode card share URI base64: {}", e))
+            log::warn!("Failed to decode card share URI base64: {}", e);
+            FrontendError::with_code(
+                "error.market.invalidCard",
+                format!("Failed to decode card share URI base64: {}", e),
+            )
         })?;
-        String::from_utf8(bytes)
-            .map_err(|e| FrontendError::from(format!("Invalid UTF-8 in card share URI: {}", e)))?
+        String::from_utf8(bytes).map_err(|e| {
+            log::warn!("Invalid UTF-8 in card share URI: {}", e);
+            FrontendError::with_code(
+                "error.market.invalidCard",
+                format!("Invalid UTF-8 in card share URI: {}", e),
+            )
+        })?
     } else {
         unwrapped.to_string()
     };
 
     let json_trimmed = json_str.trim();
     if !json_trimmed.starts_with('{') {
-        return Err(FrontendError::from(
-            "Payload is not a valid CardEnvelope JSON".to_string(),
+        return Err(FrontendError::with_code(
+            "error.market.invalidCard",
+            "Payload is not a valid CardEnvelope JSON",
         ));
     }
 
-    serde_json::from_str(json_trimmed)
-        .map_err(|e| FrontendError::from(format!("Failed to parse CardEnvelope: {}", e)))
+    serde_json::from_str(json_trimmed).map_err(|e| {
+        log::warn!("Failed to parse CardEnvelope: {}", e);
+        FrontendError::with_code(
+            "error.market.invalidCard",
+            format!("Failed to parse CardEnvelope: {}", e),
+        )
+    })
 }
 
 pub(super) fn format_card_display_name(
@@ -536,8 +555,11 @@ pub fn resolve_card_recipient_impl(
 ) -> Result<FrontendResolvedCardRecipient, FrontendError> {
     state.authorize(crate::state::RequiredAccess::Unlocked, None)?;
     let env = parse_card_envelope_payload(&payload)?;
-    let card = humoco_market::verify_sd_card(&env.card_wire)
-        .map_err(|e| FrontendError::from(format!("Invalid contact card: {}", e)))?;
+    let card = humoco_market::verify_sd_card(&env.card_wire).map_err(|e| {
+        let mut fe = FrontendError::from(e);
+        fe.message = format!("Invalid contact card: {}", fe.message);
+        fe
+    })?;
     let profile = humoco_market::extract_public_profile(&card);
     Ok(FrontendResolvedCardRecipient {
         recipient_id: card.payload.did.clone(),

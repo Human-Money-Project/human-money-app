@@ -565,6 +565,32 @@ function decodeBase64UrlToUtf8(rawBase64: string): string | undefined {
 }
 
 /**
+ * Decodes a 32-byte URL-safe base64 string (e.g. `ps` parameter in `humoco://contact`)
+ * to its canonical 64-character lowercase hexadecimal representation.
+ */
+export function base64UrlToHex64(rawBase64?: string | null): string | undefined {
+  const clean = rawBase64?.trim();
+  if (!clean || !POST_SLOT_ID_B64_RE.test(clean)) {
+    return undefined;
+  }
+  try {
+    const b64 = clean.replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (b64.length % 4)) % 4;
+    const binStr = typeof globalThis.atob === 'function' ? globalThis.atob(b64 + '='.repeat(padLen)) : '';
+    if (binStr.length !== 32) {
+      return undefined;
+    }
+    let hex = '';
+    for (let i = 0; i < 32; i++) {
+      hex += binStr.charCodeAt(i).toString(16).padStart(2, '0');
+    }
+    return hex;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Extracts a supported `humoco://` deep link from raw dropped/pasted text,
  * unwrapping hard email line breaks and stripping trailing chat punctuation.
  */

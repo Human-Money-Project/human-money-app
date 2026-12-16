@@ -23,6 +23,7 @@ import { updateService } from '../../../services/updateService';
 import { copyToClipboard } from '../../../utils/clipboard';
 import { translateError } from '../../../utils/errorHelper';
 import { saveBytesToFile } from '../../../utils/fileIo';
+import { formatUtcCalendarDate } from '../../../utils/format';
 import { formatShortSyncUrl } from '../../../utils/syncUrl';
 import { Button } from '../../ui/Button';
 import { ConfirmationModal } from '../../ui/ConfirmationModal';
@@ -485,7 +486,7 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                     <div className="font-semibold flex flex-wrap items-center justify-between gap-2">
                         <span>
                             {t('settings.syncHostSunsetActiveTitle', {
-                                date: new Date(adminStatus.revocation.effectiveAt * 1000).toLocaleDateString(),
+                                date: formatUtcCalendarDate(adminStatus.revocation.effectiveAt),
                                 defaultValue: 'Auslauf-Modus aktiv — Abschaltung am {{date}}',
                             })}
                         </span>
@@ -516,7 +517,7 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                         <span>
                             {t('settings.syncHostRevokeActiveTitle', 'Dienst eingefroren / Umzug läuft')}
                             {adminStatus.revocation
-                                ? ` (${new Date(adminStatus.revocation.effectiveAt * 1000).toLocaleDateString()})`
+                                ? ` (${formatUtcCalendarDate(adminStatus.revocation.effectiveAt)})`
                                 : ''}
                         </span>
                         <Button
@@ -621,7 +622,7 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                         onClick={() => void handleExportSyncUpdateZip()}
                         disabled={isExportingUpdateZip}
                         data-testid="export-sync-update-zip-button"
-                        className="gap-1.5 text-xs"
+                        className="gap-1.5 text-xs max-w-full whitespace-normal text-left"
                     >
                         <Download size={13} />
                         <span>
@@ -652,7 +653,7 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                         setIsRevokeModalOpen(false);
                     }}
                     data-testid="sync-host-sunset-button"
-                    className="gap-1.5 text-xs"
+                    className="gap-1.5 text-xs max-w-full whitespace-normal text-left"
                 >
                     <AlertTriangle size={13} />
                     <span>{t('settings.syncHostSunsetButton', 'Geordnet beenden (auslaufen lassen)')}</span>
@@ -665,7 +666,7 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                         setIsRevokeModalOpen(true);
                         setIsSunsetPanelOpen(false);
                     }}
-                    className="gap-1.5 text-xs"
+                    className="gap-1.5 text-xs max-w-full whitespace-normal text-left"
                 >
                     <AlertTriangle size={13} />
                     <span>{t('settings.syncHostRevokeButton', 'Sync-Dienst abkündigen / umziehen')}</span>
@@ -694,7 +695,7 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                         {adminStatus.maxActiveLockQuarter != null && safeShutdownDate
                             ? t('settings.syncHostSunsetSafeDate', {
                                   quarter: formatQuarterLabel(adminStatus.maxActiveLockQuarter),
-                                  date: safeShutdownDate.toLocaleDateString(),
+                                  date: formatUtcCalendarDate(safeShutdownDate),
                                   defaultValue:
                                       'Aktive Gutscheine laufen bis max. {{quarter}} — sicher abschaltbar ab {{date}}.',
                               })
@@ -718,6 +719,17 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                             }}
                             className="w-full px-3 py-2 rounded-xl border border-theme-subtle bg-white text-xs font-mono"
                         />
+                        {sunsetDate && !isSunsetDateFuture && (
+                            <p
+                                data-testid="sync-host-sunset-past-date-hint"
+                                className="text-[11px] text-amber-800"
+                            >
+                                {t(
+                                    'settings.syncHostSunsetPastDateHint',
+                                    'Bitte wähle ein Datum in der Zukunft.',
+                                )}
+                            </p>
+                        )}
                     </div>
                     <div className="space-y-1">
                         <label className="block font-semibold text-theme-secondary">

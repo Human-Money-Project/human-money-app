@@ -331,6 +331,7 @@ describe('HostSyncAdminPanel Stage 4B 2-step relocation', () => {
     await userEvent.clear(dateInput);
     await userEvent.type(dateInput, '2020-01-01');
     expect(confirmBtn.disabled).toBe(true);
+    expect(screen.getByTestId('sync-host-sunset-past-date-hint')).toBeInTheDocument();
     expect(onRevokeServer).not.toHaveBeenCalled();
   });
 });

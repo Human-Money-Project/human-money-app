@@ -4554,6 +4554,16 @@
       "it": "ai-translated"
     }
   },
+  "common.toggleDetails": {
+    "source_text": "Show or hide details",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "common.uiModeExpert": {
     "source_text": "Expert",
     "status": {
@@ -22096,6 +22106,17 @@
       "it": "ai-translated"
     },
     "ai_hint": "Heading inside the orderly sunset panel."
+  },
+  "settings.syncHostSunsetPastDateHint": {
+    "source_text": "Please choose a date in the future.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Validation hint when the entered sunset date is not in the future."
   },
   "settings.syncHostSunsetReasonPlaceholder": {
     "source_text": "e.g. local group is closing",

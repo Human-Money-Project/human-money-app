@@ -2380,7 +2380,23 @@ pub async fn sync_post_channels_with_options_impl(
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
     };
-    stats.errors.extend(flush_outcome.errors);
+    let deferred_no_addr_count = flush_outcome
+        .errors
+        .iter()
+        .filter(|e| *e == "error.sync.noRecipientAddress")
+        .count();
+    if deferred_no_addr_count > 0 {
+        log::debug!(
+            "PoST flush skipped {} deferred outbox box(es) with no recipient sync address yet",
+            deferred_no_addr_count
+        );
+    }
+    stats.errors.extend(
+        flush_outcome
+            .errors
+            .into_iter()
+            .filter(|e| e != "error.sync.noRecipientAddress"),
+    );
 
     if !state.is_generation_current(session.generation) {
         return Ok(FrontendPostSyncResult::default());

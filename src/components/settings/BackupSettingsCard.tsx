@@ -21,7 +21,7 @@ import { Card } from '../ui/Card';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import { Disclosure } from '../ui/Disclosure';
-import { translateError, stringifyError } from '../../utils/errorHelper';
+import { translateError, translateErrorList, stringifyError } from '../../utils/errorHelper';
 import { logger } from '../../utils/log';
 import { BACKUP_UPDATED_EVENT, dispatchBackupUpdated } from '../../sync/syncBridge';
 import { notifySyncStatusUpdated, SYNC_STATUS_UPDATED_EVENT } from '../../utils/syncEvents';
@@ -295,7 +295,9 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                                 'settings.syncBackupStaleLocal',
                                 'Auf dem Sync-Dienst liegt eine neuere Sicherung vor. Upload wurde abgebrochen, um nichts zu überschreiben.',
                             )
-                          : t('settings.syncBackupFailed', { error: res.errors.join(', ') }),
+                          : t('settings.syncBackupFailed', {
+                                error: translateErrorList(res.errors, t, ', '),
+                            }),
                 });
             }
         } catch (err) {

@@ -18,6 +18,7 @@ import { marketService } from '../../services/marketService';
 import { getMissingProfileHint, getRequiredSignatureProgress } from '../../utils/signatureHints';
 import { findContactByDid, isExactSameUserId, isSameIdentity } from '../../utils/userIdHelper';
 import { resolveStandardLocale } from '../../utils/standardI18n';
+import { formatUtcCalendarDate } from '../../utils/format';
 import { Card } from '../ui/Card';
 import { HelpIcon } from '../ui/HelpIcon';
 import { PageLayout } from '../ui/PageLayout';
@@ -562,7 +563,7 @@ export function VoucherDetailsView() {
                                 className="px-3.5 py-2.5 rounded-2xl bg-sky-50/80 border border-sky-200 text-xs text-sky-900 leading-relaxed"
                             >
                                 {t('voucher.l2SunsetNotice', {
-                                    date: new Date(details.onlineProtectionSunsetAt * 1000).toLocaleDateString(),
+                                    date: formatUtcCalendarDate(details.onlineProtectionSunsetAt),
                                     defaultValue:
                                         'Online-Schutz aktiv bis {{date}} (danach weiterhin offline nutzbar — bei Bedarf vorher einlösen oder umtauschen).',
                                 })}

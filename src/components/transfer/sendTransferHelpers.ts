@@ -8,6 +8,7 @@ import { logger } from '../../utils/log';
 import { stringifyError, translateError } from '../../utils/errorHelper';
 import type { ProtectActionFn } from '../../utils/fileIo';
 import type {
+    FrontendSyncDescriptor,
     SourceTransfer,
     VoucherStandardInfo,
 } from '../../types';
@@ -255,6 +256,7 @@ export interface ConfirmedTransferSnapshot {
     privacyMode: 'public' | 'stealth' | null;
     sendCardOverride: boolean | null;
     recipientOpenTokenB64?: string | null;
+    recipientSyncs?: FrontendSyncDescriptor[] | null;
     roundUpSummary: RoundUpSummary | null;
 }
 
@@ -304,6 +306,10 @@ export async function commitAndDepositTransfer({
             sendCardOverride: snapshot.sendCardOverride ?? undefined,
             depositToPost: true,
             recipientOpenTokenB64: snapshot.recipientOpenTokenB64 ?? undefined,
+            recipientSyncs:
+                snapshot.recipientSyncs && snapshot.recipientSyncs.length > 0
+                    ? snapshot.recipientSyncs
+                    : undefined,
             password,
         });
 

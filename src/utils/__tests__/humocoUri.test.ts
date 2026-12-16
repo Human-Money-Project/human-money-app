@@ -618,5 +618,17 @@ describe('humocoUri Utilities', () => {
       expect(badPay?.postSlotIdB64).toBeUndefined();
       expect(badPay?.postOpenTokenB64).toBeUndefined();
     });
+
+    it('decodes 43-char base64url slot hints into 64 lowercase hex and rejects invalid inputs', async () => {
+      const { base64UrlToHex64 } = await import('../humocoUri');
+      const allZeroSlot = 'A'.repeat(43);
+      expect(base64UrlToHex64(allZeroSlot)).toBe('0'.repeat(64));
+
+      // Standard-length invalid lengths, padding, or non-base64 chars return undefined
+      expect(base64UrlToHex64('short')).toBeUndefined();
+      expect(base64UrlToHex64(`${'A'.repeat(42)}=`)).toBeUndefined();
+      expect(base64UrlToHex64('')).toBeUndefined();
+      expect(base64UrlToHex64(null)).toBeUndefined();
+    });
   });
 });

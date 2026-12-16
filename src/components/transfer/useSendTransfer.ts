@@ -20,7 +20,7 @@ import {
     parseDecimalToScaledBigInt,
     sumExactDecimalStrings,
 } from '../../utils/format';
-import { getUnsupportedPaymentRequestVersion, parseHumocoInput } from '../../utils/humocoUri';
+import { base64UrlToHex64, getUnsupportedPaymentRequestVersion, parseHumocoInput } from '../../utils/humocoUri';
 import { isExactSameUserId } from '../../utils/userIdHelper';
 import { buildStandardDefinitionsToml } from './receive/receiveImportService';
 import {
@@ -38,6 +38,7 @@ import type {
     VoucherSummary,
     VoucherStandardInfo,
     Contact,
+    FrontendSyncDescriptor,
     TrustStatus,
     AppConfigDto,
     AssetClassSummary,
@@ -185,6 +186,7 @@ export function useSendTransfer({
     const [confirmedSnapshot, setConfirmedSnapshot] = useState<ConfirmedTransferSnapshot | null>(null);
     const [recipientGeo, setRecipientGeo] = useState<string[]>(() => initialRecipientGeo ?? []);
     const [recipientOpenTokenB64, setRecipientOpenTokenB64] = useState<string | null>(null);
+    const [recipientSyncs, setRecipientSyncs] = useState<FrontendSyncDescriptor[]>([]);
     const [ephemeralWotList, setEphemeralWotList] = useState<string | null>(
         () => initialEphemeralWotList ?? null,
     );
@@ -602,6 +604,7 @@ export function useSendTransfer({
             setRoundUpAnchor(null);
             setRecipientGeo([]);
             setRecipientOpenTokenB64(null);
+            setRecipientSyncs([]);
             setEphemeralWotList(null);
             if (selectionMode === 'auto') {
                 autoSelectSeqRef.current += 1;
@@ -726,6 +729,7 @@ export function useSendTransfer({
             dispatch({ type: 'SET_NOTES', notes: res.note ?? '' });
             setRecipientGeo(res.geo ?? []);
             setRecipientOpenTokenB64(res.postOpenTokenB64 ?? null);
+            setRecipientSyncs([]);
             if (rawText.trim() !== initialPaymentUri?.trim()) {
                 setEphemeralWotList(null);
             }
@@ -796,6 +800,18 @@ export function useSendTransfer({
             dispatch({ type: 'SET_FEEDBACK', msg: '' });
             setRecipient(parsed.contact.did);
             setRecipientOpenTokenB64(parsed.contact.postOpenTokenB64 ?? null);
+            const slotId = base64UrlToHex64(parsed.contact.postSlotIdB64);
+            const contactSyncs: FrontendSyncDescriptor[] = (parsed.contact.syncUrls ?? [])
+                .slice(0, 3)
+                .map((url) => ({
+                    writeUrl: url,
+                    readUrl: '',
+                    dropPub: '',
+                    slotId,
+                    failCount: 0,
+                    status: 'unverified',
+                }));
+            setRecipientSyncs(contactSyncs);
             return true;
         }
         if (parsed?.kind === 'card') {
@@ -803,6 +819,7 @@ export function useSendTransfer({
             setConfirmedSnapshot(null);
             setRoundUpAnchor(null);
             setRecipientOpenTokenB64(null);
+            setRecipientSyncs([]);
             setIsResolvingCard(true);
             if (selectionMode === 'auto') {
                 autoSelectSeqRef.current += 1;
@@ -963,6 +980,7 @@ export function useSendTransfer({
             privacyMode: state.privacyMode,
             sendCardOverride,
             recipientOpenTokenB64,
+            recipientSyncs,
             roundUpSummary: activeRoundUpSummary ? { ...activeRoundUpSummary } : null,
         });
         dispatch({ type: 'TOGGLE_CONFIRM', value: true });

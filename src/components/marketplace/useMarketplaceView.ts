@@ -451,7 +451,12 @@ export function useMarketplaceView({
                         );
                     }
                     if (Array.isArray(res.value.errors) && res.value.errors.length > 0) {
-                        syncErrors.push(...res.value.errors);
+                        for (const rawErr of res.value.errors) {
+                            const translated = translateError(rawErr, t);
+                            if (translated && !syncErrors.includes(translated)) {
+                                syncErrors.push(translated);
+                            }
+                        }
                     }
                 }
             }

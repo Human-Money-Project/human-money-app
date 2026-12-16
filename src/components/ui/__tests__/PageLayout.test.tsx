@@ -323,6 +323,33 @@ describe('PageHeader', () => {
     );
     expect(screen.getByRole('heading', { level: 1, name: '60 Minuto' })).toBeInTheDocument();
   });
+
+  it('closes the overflow menu on mousedown, focusin, and clicking a sibling action', () => {
+    render(
+      <PageHeader
+        title="Actions Close"
+        actions={<button type="button" data-testid="sibling-action">Sibling</button>}
+        menuActions={<button type="button" data-testid="overflow-item">MenuItem</button>}
+      />
+    );
+
+    const moreBtn = screen.getByTestId('page-header-more-actions');
+    fireEvent.click(moreBtn);
+    expect(screen.getByTestId('overflow-item')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('sibling-action'));
+    expect(screen.queryByTestId('overflow-item')).not.toBeInTheDocument();
+
+    fireEvent.click(moreBtn);
+    expect(screen.getByTestId('overflow-item')).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByTestId('overflow-item')).not.toBeInTheDocument();
+
+    fireEvent.click(moreBtn);
+    expect(screen.getByTestId('overflow-item')).toBeInTheDocument();
+    fireEvent.focusIn(screen.getByTestId('sibling-action'));
+    expect(screen.queryByTestId('overflow-item')).not.toBeInTheDocument();
+  });
 });
 
 describe('PageOptionsPanel', () => {

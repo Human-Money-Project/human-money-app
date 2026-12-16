@@ -116,7 +116,20 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
     const countable = Object.entries(activePayload.transferSummary.countableItems)
         .map(([unit, total]) => t('transfer.receiveSuccess.countableItem', { count: total, unit }));
 
-    const summaryString = [...summable, ...countable].join(', ') || t('transfer.receiveSuccess.noAssets');
+    const fallbackVouchers =
+        summable.length === 0 &&
+        countable.length === 0 &&
+        activePayload.involvedVouchers.length > 0
+            ? [
+                  t('transfer.receiveSuccess.includedVouchers', {
+                      count: activePayload.involvedVouchers.length,
+                  }),
+              ]
+            : [];
+
+    const summaryString =
+        [...summable, ...countable, ...fallbackVouchers].join(', ') ||
+        t('transfer.receiveSuccess.noAssets');
 
     useEffect(() => {
         let active = true;

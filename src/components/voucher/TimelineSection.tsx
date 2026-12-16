@@ -6,6 +6,7 @@ import { Advanced } from '../ui/Advanced';
 import { TechId } from '../ui/TechId';
 import { useTranslation } from 'react-i18next';
 import { VoucherDetails, VoucherStatus } from '../../types';
+import { formatAmount, getDecimalFractionLength } from '../../utils/format';
 import { translateSignatureRole } from '../../utils/signatureHints';
 import { buildCleanAddress } from '../../utils/profileDisclosure';
 
@@ -177,7 +178,7 @@ export function TimelineSection({
                     {t(`voucher.txType.${tItem.tType}`, { defaultValue: tItem.tType })}
                   </span>
                   <span className="text-xs font-black text-theme-primary">
-                    {tItem.amount} {displayCurrency}
+                    {formatAmount(tItem.amount, getDecimalFractionLength(tItem.amount))} {displayCurrency}
                   </span>
                 </div>
                 <div className="space-y-1.5">

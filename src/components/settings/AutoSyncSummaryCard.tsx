@@ -17,6 +17,7 @@ import { useOptionalSession } from '../../context/SessionContext';
 import { notifySyncStatusUpdated, SYNC_STATUS_UPDATED_EVENT } from '../../utils/syncEvents';
 import { copyToClipboard } from '../../utils/clipboard';
 import { translateError } from '../../utils/errorHelper';
+import { formatUtcCalendarDate } from '../../utils/format';
 import { formatSyncHostLabel } from '../../utils/syncUrl';
 import { collectRevokedNotices, isSafeExternalSyncUrl, normalizeEndpointUrl } from './sync/syncHelpers';
 import { StarterSyncConfirmModal } from './sync/StarterSyncConfirmModal';
@@ -531,7 +532,7 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
                                         ? t('settings.syncStatusRevoked')
                                         : item.sunsetAt
                                         ? t('settings.syncStatusDeprecatingDate', {
-                                              date: new Date(item.sunsetAt * 1000).toLocaleDateString(),
+                                              date: formatUtcCalendarDate(item.sunsetAt),
                                           })
                                         : t('settings.syncStatusDeprecating')}
                                     {item.reason ? ` — ${item.reason}` : ''}

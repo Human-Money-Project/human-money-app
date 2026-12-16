@@ -10,7 +10,7 @@ import { contactService } from '../../services/contactService';
 import { profileService } from '../../services/profileService';
 import { recoveryService } from '../../services/recoveryService';
 import { Contact } from '../../types';
-import { translateError } from '../../utils/errorHelper';
+import { translateError, translateErrorList } from '../../utils/errorHelper';
 import { logger } from '../../utils/log';
 import { isExactSameUserId } from '../../utils/userIdHelper';
 import { RECOVERY_QUESTION_CATALOG } from '../../constants/recoveryQuestions';
@@ -242,7 +242,7 @@ export const GuardianSetupModal: React.FC<GuardianSetupModalProps> = ({
                 setDeliveryWarning(
                     postErrors.length > 0 && typeof uploadedTo === 'number' && uploadedTo > 0
                         ? t('backup.guardianSetupPartialSyncWarning', {
-                              errors: postErrors.join(', '),
+                              errors: translateErrorList(postErrors, t, ', '),
                               defaultValue:
                                   'Die Vertrauenskontakte wurden gespeichert, aber nicht alle Vertrauenskontakte konnten erreicht werden ({{errors}}). Bitte synchronisiere bei Gelegenheit erneut.',
                           })

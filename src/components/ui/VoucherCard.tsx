@@ -9,6 +9,7 @@ import {
     History,
     ArrowUpRight,
     FileSignature,
+    ChevronDown,
 } from "lucide-react";
 import { VoucherSummary, VoucherStatus } from "../../types";
 import { Card } from "./Card";
@@ -203,6 +204,24 @@ export const VoucherCard = React.memo(({
                                         <CheckCircle2 size={16} />
                                     </div>
                                 )}
+                                {mode === 'view' && onToggleExpand && (
+                                    <button
+                                        type="button"
+                                        data-testid="voucher-card-expand-btn"
+                                        aria-expanded={isExpanded}
+                                        aria-label={t('common.toggleDetails', 'Details ein-/ausblenden')}
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            onToggleExpand(voucher.localInstanceId);
+                                        }}
+                                        className="p-1.5 rounded-lg text-theme-light hover:text-theme-primary hover:bg-theme-primary/10 transition-colors"
+                                    >
+                                        <ChevronDown
+                                            size={16}
+                                            className={`transition-transform duration-200 ${isExpanded ? 'rotate-180' : ''}`}
+                                        />
+                                    </button>
+                                )}
                             </div>
                         </div>
 
@@ -247,7 +266,7 @@ export const VoucherCard = React.memo(({
                                             {t('voucher.requestSignaturesBtn')}
                                         </Button>
                                     )}
-                                    {mode === 'view' && (
+                                    {mode === 'view' && !onToggleExpand && (
                                         <ArrowUpRight size={20} className="text-theme-light opacity-30 group-hover:opacity-100 group-hover:translate-x-1 group-hover:-translate-y-1 transition-all" />
                                     )}
                                 </div>

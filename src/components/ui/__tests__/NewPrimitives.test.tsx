@@ -34,7 +34,7 @@ describe('QrCodeDisplay', () => {
         expect(screen.getByText('Scan to connect')).toBeInTheDocument();
 
         const box = screen.getByTestId('qr-box');
-        expect(box).toHaveStyle({ width: '220px', height: '220px', backgroundColor: '#f8fafc' });
+        expect(box).toHaveStyle({ width: '100%', maxWidth: '220px', aspectRatio: '1 / 1', backgroundColor: '#f8fafc' });
         expect(box.className).toContain('p-3');
     });
 

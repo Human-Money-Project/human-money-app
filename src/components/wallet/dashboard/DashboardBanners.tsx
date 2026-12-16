@@ -23,6 +23,7 @@ import { TrustBadge } from '../../ui/TrustBadge';
 import { ToleranceConfirmationModal } from '../../transfer/receive/ToleranceConfirmationModal';
 import { recoveryService } from '../../../services/recoveryService';
 import { useOptionalSession } from '../../../context/SessionContext';
+import { formatAmount, formatUtcCalendarDate } from '../../../utils/format';
 import { evaluateWalletSyncAlert } from '../../../utils/walletSyncAlert';
 import type { useNavigation } from '../../../context/NavigationContext';
 import type {
@@ -539,7 +540,7 @@ export function DashboardBanners({
                                             <div className="flex flex-wrap items-center justify-between gap-2">
                                                 <div className="flex flex-wrap items-center gap-2">
                                                     <span className="font-extrabold text-sm text-theme-primary">
-                                                        {item.amount} {item.unit || item.standardName}
+                                                        {formatAmount(item.amount)} {item.unit || item.standardName}
                                                     </span>
                                                     <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
                                                         {relationLabel}
@@ -1139,7 +1140,7 @@ export function DashboardBanners({
                             </p>
                             <p className="text-xs text-theme-light">
                                 {t('dashboard.soleDeprecatingSyncDesc', {
-                                    date: new Date(soleDeprecatingSunsetAt * 1000).toLocaleDateString(),
+                                    date: formatUtcCalendarDate(soleDeprecatingSunsetAt),
                                     defaultValue:
                                         'Dein einziger Sync-Dienst wird am {{date}} abgeschaltet. Verbinde rechtzeitig einen weiteren Sync-Dienst.',
                                 })}

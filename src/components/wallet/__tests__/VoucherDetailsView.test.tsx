@@ -1,6 +1,7 @@
 import { render, screen, waitFor, fireEvent, within, act } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { VoucherDetailsView } from '../VoucherDetailsView';
+import { formatUtcCalendarDate } from '../../../utils/format';
 import { UiModeProvider } from '../../../context/UiModeContext';
 import { voucherService } from '../../../services/voucherService';
 import { settingsService } from '../../../services/settingsService';
@@ -1126,7 +1127,7 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
             </UiModeProvider>,
         );
         const notice = await screen.findByTestId('voucher-l2-sunset-notice');
-        expect(notice).toHaveTextContent(new Date(sunsetTs * 1000).toLocaleDateString());
+        expect(notice).toHaveTextContent(formatUtcCalendarDate(sunsetTs));
         first.unmount();
 
         vi.mocked(voucherService.getDetails).mockResolvedValueOnce({

@@ -3974,3 +3974,37 @@ fn test_build_share_artifacts_and_resolve_card_recipient_preserve_picture_and_to
         "importing a tombstone card must clear cached contact picture_url"
     );
 }
+
+#[test]
+fn test_parse_card_envelope_payload_returns_localized_codes() {
+    // Positive baseline: valid JSON CardEnvelope and humoco://card?env= URI both parse.
+    let valid_env = humoco_market::own_envelope("eyJhbGciOiJFZERTQSJ9.e30.c2ln".to_string());
+    let valid_json = serde_json::to_string(&valid_env).unwrap();
+    let parsed_json = parse_card_envelope_payload(&valid_json).unwrap();
+    assert_eq!(parsed_json.card_wire, valid_env.card_wire);
+
+    let b64 = human_money_core::crypto::encode_base64(valid_json.as_bytes());
+    let valid_uri = format!("humoco://card?env={}", b64);
+    let parsed_uri = parse_card_envelope_payload(&valid_uri).unwrap();
+    assert_eq!(parsed_uri.card_wire, valid_env.card_wire);
+
+    // Malformed payloads map to error.market.invalidCard rather than raw parser errors.
+    for bad in [
+        "not-a-json-or-uri",
+        "{\"wrong\":\"envelope\"}",
+        "humoco://card?foo=bar",
+        "humoco://card?env=!!!not_base64!!!",
+    ] {
+        let err = parse_card_envelope_payload(bad).unwrap_err();
+        assert_eq!(
+            err.code, "error.market.invalidCard",
+            "expected error.market.invalidCard for {:?}",
+            bad
+        );
+    }
+
+    // Oversized payload > 64 KiB maps to error.market.payloadTooLarge.
+    let oversized = "x".repeat(64 * 1024 + 1);
+    let err_big = parse_card_envelope_payload(&oversized).unwrap_err();
+    assert_eq!(err_big.code, "error.market.payloadTooLarge");
+}

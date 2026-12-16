@@ -6,7 +6,7 @@ import { marketService } from "../../services/marketService";
 import { settingsService } from "../../services/settingsService";
 import { contactService } from "../../services/contactService";
 import { logger } from "../../utils/log";
-import { translateError } from "../../utils/errorHelper";
+import { translateError, translateErrorList } from "../../utils/errorHelper";
 import { ConfirmationModal } from "../ui/ConfirmationModal";
 import { Button } from "../ui/Button";
 import { AppConfigDto, Contact } from "../../types";
@@ -256,7 +256,7 @@ export function ExportSigningRequestModal({
                     resetAndClose();
                 }, 1600);
             } else if (res && res.errors && res.errors.length > 0) {
-                setExportError(res.errors.join('; '));
+                setExportError(translateErrorList(res.errors, t, '; '));
             } else {
                 setExportError(t('voucher.signRequest.sentViaPostZeroSyncs'));
             }

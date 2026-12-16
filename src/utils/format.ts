@@ -45,6 +45,16 @@ export function formatDate(isoString: string): string {
 }
 
 /**
+ * Formats a UTC calendar date (from a `Date` or Unix seconds timestamp) in UTC
+ * so UTC-midnight / UTC-day boundaries never shift backward in local timezones.
+ */
+export function formatUtcCalendarDate(dateOrUnixSecs: Date | number): string {
+    const d = typeof dateOrUnixSecs === 'number' ? new Date(dateOrUnixSecs * 1000) : dateOrUnixSecs;
+    if (Number.isNaN(d.getTime())) return 'Invalid Date';
+    return new Intl.DateTimeFormat(undefined, { timeZone: 'UTC' }).format(d);
+}
+
+/**
  * Formats an ISO date string to a localized medium date and short time format.
  * @param isoString ISO 8601 date string
  * @returns Formatted date and time string

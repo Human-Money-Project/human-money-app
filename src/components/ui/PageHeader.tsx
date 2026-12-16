@@ -36,8 +36,9 @@ export function PageHeader({
     useEffect(() => {
         if (!isMoreOpen) return;
 
-        const handlePointerDown = (event: PointerEvent) => {
-            if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        const handleOutsideInteraction = (event: Event) => {
+            const target = event.target as Node | null;
+            if (target && menuRef.current && !menuRef.current.contains(target)) {
                 setIsMoreOpen(false);
             }
         };
@@ -49,10 +50,14 @@ export function PageHeader({
             }
         };
 
-        document.addEventListener('pointerdown', handlePointerDown);
+        document.addEventListener('pointerdown', handleOutsideInteraction);
+        document.addEventListener('mousedown', handleOutsideInteraction);
+        document.addEventListener('focusin', handleOutsideInteraction);
         document.addEventListener('keydown', handleKeyDown);
         return () => {
-            document.removeEventListener('pointerdown', handlePointerDown);
+            document.removeEventListener('pointerdown', handleOutsideInteraction);
+            document.removeEventListener('mousedown', handleOutsideInteraction);
+            document.removeEventListener('focusin', handleOutsideInteraction);
             document.removeEventListener('keydown', handleKeyDown);
         };
     }, [isMoreOpen]);
@@ -89,7 +94,7 @@ export function PageHeader({
                     {(effectiveTitle || description) && (
                         <div className="flex flex-col min-w-0">
                             {effectiveTitle && (typeof effectiveTitle === 'string' ? (
-                                <h1 className="text-xl sm:text-2xl font-black text-theme-primary tracking-tight leading-tight break-words">{effectiveTitle}</h1>
+                                <h1 className="text-xl sm:text-2xl font-black text-theme-primary tracking-tight leading-tight break-normal">{effectiveTitle}</h1>
                             ) : (
                                 effectiveTitle
                             ))}
@@ -104,7 +109,18 @@ export function PageHeader({
                     )}
                 </div>
                 {(actions || menuActions) && (
-                    <div className="flex flex-wrap items-center justify-end gap-2 max-w-full ml-auto">
+                    <div
+                        className="flex flex-wrap items-center justify-end gap-2 max-w-full ml-auto"
+                        onClickCapture={(event) => {
+                            if (
+                                isMoreOpen &&
+                                menuRef.current &&
+                                !menuRef.current.contains(event.target as Node)
+                            ) {
+                                setIsMoreOpen(false);
+                            }
+                        }}
+                    >
                         {actions}
                         {menuActions && (
                             <div className="relative" ref={menuRef}>

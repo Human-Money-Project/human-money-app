@@ -85,16 +85,18 @@ export const PostRestoreSummary: React.FC<PostRestoreSummaryProps> = ({
                             return outcome.l2ReconciliationStatus === 'no_servers'
                                 ? t('profile.backupRestoreOfflineNotice')
                                 : outcome.l2ReconciliationStatus === 'no_anchored_vouchers'
-                                  ? noAnchorCount === 1
-                                      ? t(
-                                            'profile.backupRestoreNoAnchoredNoticeOne',
-                                            'Der wiederhergestellte Gutschein wird rein offline genutzt (ohne zusätzlichen Online-Schutz).',
-                                        )
-                                      : t(
-                                            'profile.backupRestoreNoAnchoredNotice',
-                                            'Alle {{count}} wiederhergestellten Gutscheine werden rein offline genutzt (ohne zusätzlichen Online-Schutz).',
-                                            { count: noAnchorCount },
-                                        )
+                                  ? noAnchorCount === 0
+                                      ? null
+                                      : noAnchorCount === 1
+                                        ? t(
+                                              'profile.backupRestoreNoAnchoredNoticeOne',
+                                              'Der wiederhergestellte Gutschein wird rein offline genutzt (ohne zusätzlichen Online-Schutz).',
+                                          )
+                                        : t(
+                                              'profile.backupRestoreNoAnchoredNotice',
+                                              'Alle {{count}} wiederhergestellten Gutscheine werden rein offline genutzt (ohne zusätzlichen Online-Schutz).',
+                                              { count: noAnchorCount },
+                                          )
                                   : outcome.l2ReconciliationStatus === 'reconciled'
                                     ? t('profile.backupRestoreReconciledNotice', {
                                           active:

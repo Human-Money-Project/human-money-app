@@ -619,7 +619,11 @@ async fn handle_non_contact_transaction_bundle(
             .with_wallet_and_identity(|w, id| {
                 let mut total: f64 = 0.0;
                 let mut unit = String::new();
+                let mut has_test_voucher = false;
                 for v in &opened.vouchers {
+                    if v.non_redeemable_test_voucher {
+                        has_test_voucher = true;
+                    }
                     if unit.is_empty() {
                         unit = v.nominal_value.unit.clone();
                     }
@@ -630,6 +634,12 @@ async fn handle_non_contact_transaction_bundle(
                     if let Ok(parsed) = amt_str.trim().parse::<f64>() {
                         total += parsed;
                     }
+                }
+                if has_test_voucher
+                    && !unit.trim().is_empty()
+                    && !unit.trim_start().to_ascii_uppercase().starts_with("TEST")
+                {
+                    unit = format!("TEST-{}", unit);
                 }
                 let formatted = if (total.fract()).abs() < 1e-6 {
                     format!("{:.0}", total)

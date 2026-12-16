@@ -27,7 +27,7 @@ import {
 import { APP_EVENTS, useAppEvent } from '../../utils/appEvents';
 import { stringifyError, translateError } from '../../utils/errorHelper';
 import { openFileAsBytes, saveBytesToFile } from '../../utils/fileIo';
-import { parseContactCard } from '../../utils/humocoUri';
+import { normalizeSyncUrlInput, parseContactCard } from '../../utils/humocoUri';
 import { logger } from '../../utils/log';
 import {
     notifySyncStatusUpdated,
@@ -224,19 +224,57 @@ export function useAddressBook({
         }
     }, [initialOpenAddModal]);
 
+    const handledContactPayloadRef = useRef<string | null>(null);
+
     useEffect(() => {
-        if (!initialContactPayload) return;
+        if (!initialContactPayload) {
+            handledContactPayloadRef.current = null;
+            return;
+        }
+        if (isLoading) return;
+        if (handledContactPayloadRef.current === initialContactPayload) return;
+        handledContactPayloadRef.current = initialContactPayload;
+
         const parsed = parseContactCard(initialContactPayload);
         if (parsed && parsed.did) {
-            setEditingContact(null);
-            setInitialAddDid(parsed.did);
-            setInitialAddProfile(splitNameToProfile(parsed.name));
-            setInitialAddSyncUrls(parsed.syncUrls);
+            const existing = contacts.find((c) => isExactSameUserId(c.did, parsed.did));
+            if (existing) {
+                const mergedSyncs = [...(existing.syncs || [])].slice(0, 3);
+                for (const rawUrl of parsed.syncUrls || []) {
+                    if (mergedSyncs.length >= 3) break;
+                    const normalized = normalizeSyncUrlInput(rawUrl);
+                    if (!normalized) continue;
+                    const lower = normalized.toLowerCase();
+                    const duplicate = mergedSyncs.some((d) => {
+                        const existingWrite = (normalizeSyncUrlInput(d.writeUrl) || d.writeUrl).toLowerCase();
+                        const existingRead = (normalizeSyncUrlInput(d.readUrl) || d.readUrl).toLowerCase();
+                        return existingWrite === lower || existingRead === lower;
+                    });
+                    if (!duplicate) {
+                        mergedSyncs.push({
+                            writeUrl: normalized,
+                            readUrl: '',
+                            dropPub: '',
+                            failCount: 0,
+                            status: 'unverified',
+                        });
+                    }
+                }
+                setEditingContact({ ...existing, syncs: mergedSyncs });
+                setInitialAddDid(undefined);
+                setInitialAddProfile(undefined);
+                setInitialAddSyncUrls(undefined);
+            } else {
+                setEditingContact(null);
+                setInitialAddDid(parsed.did);
+                setInitialAddProfile(splitNameToProfile(parsed.name));
+                setInitialAddSyncUrls(parsed.syncUrls);
+            }
             setIsDialogOpen(true);
         } else {
             setIsAddContactModalOpen(true);
         }
-    }, [initialContactPayload]);
+    }, [initialContactPayload, isLoading, contacts]);
 
     const handleSaveContact = async (contact: Contact) => {
         try {

@@ -302,10 +302,10 @@ export function ReachPresetSelector({
                                         : 'bg-white border-theme-subtle hover:border-theme-primary/40 hover:bg-bg-app/50'
                                 }`}
                             >
-                                <div className="flex items-center justify-between gap-2 w-full">
+                                <div className="flex flex-wrap items-center justify-between gap-1.5 w-full">
                                     <div className="flex items-center gap-2 min-w-0">
                                         <span className="shrink-0">{tier.icon}</span>
-                                        <span className="font-bold text-sm text-theme-secondary truncate">
+                                        <span className="font-bold text-sm text-theme-secondary leading-snug">
                                             {t(tier.titleKey)}
                                         </span>
                                     </div>

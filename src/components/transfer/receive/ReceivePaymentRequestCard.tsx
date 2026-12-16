@@ -217,8 +217,8 @@ export function ReceivePaymentRequestCard({
                 </h3>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
-                <div className="md:col-span-5 flex flex-col items-center gap-3">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+                <div className="lg:col-span-5 min-w-0 flex flex-col items-center gap-3">
                     <QrCodeDisplay
                         svg={qrSvg}
                         qrTestId="receive-qr-svg"
@@ -245,7 +245,7 @@ export function ReceivePaymentRequestCard({
                     />
                 </div>
 
-                <div className="md:col-span-7 space-y-4">
+                <div className="lg:col-span-7 min-w-0 space-y-4">
                     <div>
                         <label className="block text-xs font-bold text-theme-light uppercase tracking-widest mb-1.5">
                             {t('transfer.requestPayment.selectStandard')}
@@ -332,7 +332,7 @@ export function ReceivePaymentRequestCard({
                                         userTouchedIncludeGeoRef.current = true;
                                         setIncludeGeo(e.target.checked);
                                     }}
-                                    className="rounded accent-theme-primary h-4 w-4"
+                                    className="rounded accent-theme-primary h-4 w-4 shrink-0"
                                 />
                                 <Globe size={14} className="text-theme-primary shrink-0" />
                                 <span className="font-semibold text-theme-secondary">
@@ -449,7 +449,7 @@ export function ReceivePaymentRequestCard({
                                             data-testid="payment-request-include-wot-checkbox"
                                             checked={includeOwnWotList}
                                             onChange={(e) => setIncludeOwnWotList(e.target.checked)}
-                                            className="rounded accent-theme-primary h-4 w-4"
+                                            className="rounded accent-theme-primary h-4 w-4 shrink-0"
                                         />
                                         <span>
                                             {t(

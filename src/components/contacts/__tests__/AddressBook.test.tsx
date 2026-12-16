@@ -39,10 +39,30 @@ vi.mock('../../../utils/log', () => ({
 }));
 
 vi.mock('../ContactDialog', () => ({
-  default: ({ isOpen, onClose, onSave }: { isOpen: boolean, onClose: () => void, onSave: (c: Contact) => void }) => {
+  default: ({
+    isOpen,
+    onClose,
+    onSave,
+    existingContact,
+    initialDid,
+    initialSyncUrls,
+  }: {
+    isOpen: boolean;
+    onClose: () => void;
+    onSave: (c: Contact) => void;
+    existingContact?: Contact | null;
+    initialDid?: string;
+    initialSyncUrls?: string[];
+  }) => {
     if (!isOpen) return null;
     return (
-      <div data-testid="contact-dialog">
+      <div
+        data-testid="contact-dialog"
+        data-edit-did={existingContact?.did ?? initialDid ?? ''}
+        data-edit-notes={existingContact?.notes ?? ''}
+        data-edit-syncs={JSON.stringify((existingContact?.syncs ?? []).map((s) => s.writeUrl))}
+        data-initial-sync-urls={JSON.stringify(initialSyncUrls ?? [])}
+      >
         <button onClick={() => onSave({ did: 'did:key:z789', profile: { id: 'did:key:z789', firstName: 'New', lastName: 'Contact' }, tags: [], addedAt: '2024-01-03' })}>Save</button>
         <button onClick={onClose}>Cancel</button>
       </div>
@@ -1121,5 +1141,43 @@ describe('AddressBook Component', () => {
     // Clicking the unrated badge also opens ContactDialog for editing
     fireEvent.click(unratedBadges[0]);
     expect(screen.getByTestId('contact-dialog')).toBeInTheDocument();
+  });
+
+  it('merges incoming contact URI syncUrls into an existing contact without overwriting notes', async () => {
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_contacts') {
+        return Promise.resolve([
+          {
+            did: 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK',
+            profile: {
+              id: 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK',
+              firstName: 'Alice',
+              lastName: 'Alt',
+            },
+            tags: ['verein'],
+            notes: 'Keep this note',
+            trustLevel: 2,
+            addedAt: '2026-01-01',
+            syncs: [{ readUrl: 'https://old.example/d', writeUrl: 'https://old.example/s', dropPub: 'PubOld' }],
+          },
+        ]);
+      }
+      if (cmd === 'get_post_inbox_summary') {
+        return Promise.resolve({ pendingWotHandshakes: [] });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    const payload =
+      'humoco://contact?did=did%3Akey%3Az6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK&name=Alice%20Neu&sync=https%3A%2F%2Fold.example%2Fs&sync=https%3A%2F%2Fnew.example%2Fs&v=1';
+    render(<AddressBook onBack={mockOnBack} initialContactPayload={payload} />);
+
+    const dialog = await screen.findByTestId('contact-dialog');
+    expect(dialog).toHaveAttribute('data-edit-did', 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK');
+    expect(dialog).toHaveAttribute('data-edit-notes', 'Keep this note');
+    expect(dialog).toHaveAttribute(
+      'data-edit-syncs',
+      JSON.stringify(['https://old.example/s', 'https://new.example/s/sync.php']),
+    );
   });
 });

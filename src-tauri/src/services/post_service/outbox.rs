@@ -57,7 +57,73 @@ pub(crate) struct FlushPostSlotsOutcome {
     pub deferred_tags: std::collections::HashSet<[u8; 16]>,
     pub deferred_count: usize,
     pub errors: Vec<String>,
+    pub errors_by_tag: std::collections::HashMap<[u8; 16], Vec<String>>,
     pub max_retry_after_secs: Option<u64>,
+}
+
+fn record_entry_error(
+    errors: &mut Vec<String>,
+    errors_by_tag: &mut std::collections::HashMap<[u8; 16], Vec<String>>,
+    tag16: [u8; 16],
+    msg: String,
+) {
+    let tag_list = errors_by_tag.entry(tag16).or_default();
+    if !tag_list.contains(&msg) {
+        tag_list.push(msg.clone());
+    }
+    if msg == "error.sync.noRecipientAddress" {
+        if !errors.iter().any(|e| e == "error.sync.noRecipientAddress") {
+            errors.push(msg);
+        }
+    } else {
+        errors.push(msg);
+    }
+}
+
+async fn resolve_partial_sync_hints_session(
+    mut raw: Vec<crate::models::FrontendSyncDescriptor>,
+) -> Vec<crate::models::FrontendSyncDescriptor> {
+    let mut client_opt: Option<reqwest::Client> = None;
+    for d in raw.iter_mut().take(humoco_market::MAX_CARD_DROPS) {
+        if is_endpoint_revoked(&d.status) {
+            continue;
+        }
+        let needs_resolution = d.read_url.trim().is_empty() || d.drop_pub.trim().is_empty();
+        if !needs_resolution {
+            continue;
+        }
+        let write_url = d.write_url.trim().to_string();
+        if sync_client::validate_sync_url(&write_url).is_err() {
+            continue;
+        }
+        let has_valid_slot = d
+            .slot_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(is_valid_slot_hex64);
+        if !has_valid_slot {
+            continue;
+        }
+        let client = client_opt.get_or_insert_with(sync_client::create_sync_http_client);
+        match sync_client::fetch_sync_info(client, &write_url).await {
+            Ok(info) => {
+                if d.read_url.trim().is_empty() {
+                    d.read_url = info.read_url;
+                }
+                if d.drop_pub.trim().is_empty() {
+                    d.drop_pub = info.drop_pub;
+                }
+            }
+            Err(err) => {
+                log::debug!(
+                    "Failed to resolve partial PoST sync hint for {}: {}",
+                    write_url,
+                    err
+                );
+            }
+        }
+    }
+    raw
 }
 
 fn resolve_delivery_status(is_direct_contact: bool, recipient_deposited_to: usize) -> String {
@@ -534,6 +600,8 @@ pub(crate) async fn flush_post_slots_impl(
     let mut deposited_to = 0usize;
     let mut recipient_deposited_to = 0usize;
     let mut errors = Vec::new();
+    let mut errors_by_tag: std::collections::HashMap<[u8; 16], Vec<String>> =
+        std::collections::HashMap::new();
     let mut max_retry_after_secs: Option<u64> = None;
     let mut health_updates: Vec<(String, bool)> = Vec::new();
     let mut recipient_uploaded_tags = std::collections::HashSet::new();
@@ -562,17 +630,24 @@ pub(crate) async fn flush_post_slots_impl(
                     .contains(entry.recipient_did.trim()))
         {
             deferred_tags.insert(entry.entry.tag16);
-            errors.push("error.security.outflowBlocked".to_string());
+            record_entry_error(
+                &mut errors,
+                &mut errors_by_tag,
+                entry.entry.tag16,
+                "error.security.outflowBlocked".to_string(),
+            );
             continue;
         }
 
         let validated_rcpt = match ValidatedUserId::parse(&entry.recipient_did) {
             Ok(v) => v,
             Err(e) => {
-                errors.push(format!(
-                    "Invalid recipient DID {}: {}",
-                    entry.recipient_did, e
-                ));
+                record_entry_error(
+                    &mut errors,
+                    &mut errors_by_tag,
+                    entry.entry.tag16,
+                    format!("Invalid recipient DID {}: {}", entry.recipient_did, e),
+                );
                 continue;
             }
         };
@@ -580,7 +655,12 @@ pub(crate) async fn flush_post_slots_impl(
         let raw_entry = match encode_post_box_entry(&entry.entry) {
             Ok(bytes) => bytes,
             Err(e) => {
-                errors.push(format!("Failed to encode PostBoxEntry: {}", e));
+                record_entry_error(
+                    &mut errors,
+                    &mut errors_by_tag,
+                    entry.entry.tag16,
+                    format!("Failed to encode PostBoxEntry: {}", e),
+                );
                 continue;
             }
         };
@@ -598,9 +678,12 @@ pub(crate) async fn flush_post_slots_impl(
             .unwrap_or_default();
         if candidate_targets.is_empty() {
             deferred_tags.insert(entry.entry.tag16);
-            if !errors.iter().any(|e| e == "error.sync.noRecipientAddress") {
-                errors.push("error.sync.noRecipientAddress".to_string());
-            }
+            record_entry_error(
+                &mut errors,
+                &mut errors_by_tag,
+                entry.entry.tag16,
+                "error.sync.noRecipientAddress".to_string(),
+            );
             continue;
         }
 
@@ -617,7 +700,12 @@ pub(crate) async fn flush_post_slots_impl(
             }
             let slot_lower = slot_hex64.to_ascii_lowercase();
             if state.is_origin_cooling_down(&target.write_url, std::time::Instant::now()) {
-                errors.push("error.sync.rateLimitedDeposit".to_string());
+                record_entry_error(
+                    &mut errors,
+                    &mut errors_by_tag,
+                    entry.entry.tag16,
+                    "error.sync.rateLimitedDeposit".to_string(),
+                );
                 continue;
             }
 
@@ -736,7 +824,12 @@ pub(crate) async fn flush_post_slots_impl(
                                 }
                             }
                             Err(e) => {
-                                errors.push(format!("DH ticket derivation failed: {}", e));
+                                record_entry_error(
+                                    &mut errors,
+                                    &mut errors_by_tag,
+                                    entry.entry.tag16,
+                                    format!("DH ticket derivation failed: {}", e),
+                                );
                             }
                         }
                     }
@@ -793,10 +886,20 @@ pub(crate) async fn flush_post_slots_impl(
                         "POST ?post_deposit to {} slot {} failed ({}): {}",
                         target.write_url, slot_lower, code, err
                     );
-                    errors.push(code.to_string());
+                    record_entry_error(
+                        &mut errors,
+                        &mut errors_by_tag,
+                        entry.entry.tag16,
+                        code.to_string(),
+                    );
                 }
                 None => {
-                    errors.push("error.sync.unauthorized".to_string());
+                    record_entry_error(
+                        &mut errors,
+                        &mut errors_by_tag,
+                        entry.entry.tag16,
+                        "error.sync.unauthorized".to_string(),
+                    );
                 }
             }
         }
@@ -855,6 +958,7 @@ pub(crate) async fn flush_post_slots_impl(
         deferred_tags,
         deferred_count,
         errors,
+        errors_by_tag,
         max_retry_after_secs,
     }
 }
@@ -898,7 +1002,9 @@ async fn persist_and_flush_post_box(
         .unwrap_or(0);
     let queued_for_next_flush = target_deposited_to == 0
         && target_tag16.is_some_and(|t| outcome.deferred_tags.contains(&t));
-    let mut errors = outcome.errors;
+    let mut errors = target_tag16
+        .map(|t| outcome.errors_by_tag.get(&t).cloned().unwrap_or_default())
+        .unwrap_or(outcome.errors);
     let (deposited_to, recipient_deposited_to) =
         if outcome.deposited_to > 0 && target_deposited_to == 0 && !queued_for_next_flush {
             warn!(
@@ -974,8 +1080,9 @@ pub(crate) async fn deposit_transfer_to_post_with_hints_session(
         },
     )?;
 
+    let resolved_syncs = resolve_partial_sync_hints_session(recipient_syncs).await;
     let clean_syncs = sanitize_untrusted_frontend_sync_descriptors(
-        &recipient_syncs,
+        &resolved_syncs,
         humoco_market::MAX_CARD_DROPS,
     );
 
@@ -1228,7 +1335,9 @@ pub async fn reply_detached_signature_via_post_impl(
         .unwrap_or(0);
     let queued_for_next_flush = target_deposited_to == 0
         && target_tag16.is_some_and(|t| outcome.deferred_tags.contains(&t));
-    let mut errors = outcome.errors;
+    let mut errors = target_tag16
+        .map(|t| outcome.errors_by_tag.get(&t).cloned().unwrap_or_default())
+        .unwrap_or(outcome.errors);
     if outcome.deposited_to > 0 && target_deposited_to == 0 && !queued_for_next_flush {
         errors.push(format!(
             "Detached signature box {} was excluded or omitted during PoST flush and not deposited",

@@ -9,7 +9,7 @@ describe('QrCodeDisplay', () => {
         render(<QrCodeDisplay svg={SAMPLE_SVG} qrTestId="qr-box" ariaLabel="Test QR" />);
 
         const qrBox = screen.getByTestId('qr-box');
-        expect(qrBox).toHaveStyle({ width: '256px', height: '256px' });
+        expect(qrBox).toHaveStyle({ width: '100%', maxWidth: '256px', aspectRatio: '1 / 1' });
         expect(screen.queryByTestId('qr-zoom-overlay')).not.toBeInTheDocument();
 
         fireEvent.click(qrBox);

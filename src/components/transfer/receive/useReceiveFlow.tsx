@@ -505,7 +505,7 @@ export function useReceiveFlow({ onBack, onReceiveSuccess, droppedFile, onFinish
             } else if ((res.errors?.length ?? 0) > 0) {
                 setPostCheckStatus({
                     variant: 'error',
-                    message: res.errors[0],
+                    message: translateError(res.errors[0], t),
                 });
             } else {
                 setPostCheckStatus({
