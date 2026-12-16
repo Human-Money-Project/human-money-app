@@ -57,8 +57,91 @@ pub(crate) struct FlushPostSlotsOutcome {
     pub deferred_tags: std::collections::HashSet<[u8; 16]>,
     pub deferred_count: usize,
     pub errors: Vec<String>,
+    pub global_errors: Vec<String>,
     pub errors_by_tag: std::collections::HashMap<[u8; 16], Vec<String>>,
     pub max_retry_after_secs: Option<u64>,
+}
+
+impl FlushPostSlotsOutcome {
+    pub(crate) fn errors_for_tag(&self, target_tag16: Option<[u8; 16]>) -> Vec<String> {
+        let mut out = target_tag16
+            .map(|t| self.errors_by_tag.get(&t).cloned().unwrap_or_default())
+            .unwrap_or_else(|| self.errors.clone());
+        for g in &self.global_errors {
+            if !out.contains(g) {
+                out.push(g.clone());
+            }
+        }
+        out
+    }
+}
+
+fn sanitize_hint_descriptors_for_outbox(
+    raw: &[FrontendSyncDescriptor],
+    max_len: usize,
+) -> Vec<FrontendSyncDescriptor> {
+    let mut out = sanitize_untrusted_frontend_sync_descriptors(raw, max_len);
+    let mut seen: std::collections::HashSet<String> = out
+        .iter()
+        .map(|d| {
+            format!(
+                "{}\x00{}",
+                normalize_sync_url(&d.write_url),
+                d.slot_id.as_deref().unwrap_or("")
+            )
+        })
+        .collect();
+
+    for d in raw {
+        if out.len() >= max_len {
+            break;
+        }
+        if is_endpoint_revoked(&d.status) {
+            continue;
+        }
+        let read_trimmed = d.read_url.trim();
+        let drop_trimmed = d.drop_pub.trim();
+        if !read_trimmed.is_empty() && !drop_trimmed.is_empty() {
+            continue;
+        }
+        if !read_trimmed.is_empty() && sync_client::validate_sync_read_url(read_trimmed).is_err() {
+            continue;
+        }
+        if !drop_trimmed.is_empty() && canonical_drop_pub_hex(drop_trimmed).is_err() {
+            continue;
+        }
+        let write_url = d.write_url.trim().to_string();
+        if sync_client::validate_sync_url(&write_url).is_err() {
+            continue;
+        }
+        let Some(raw_slot) = d
+            .slot_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if humoco_market::parse_ed25519_pubkey_hex64(raw_slot).is_err() {
+            continue;
+        }
+        let slot_lower = raw_slot.to_ascii_lowercase();
+        let dedup_key = format!("{}\x00{}", normalize_sync_url(&write_url), slot_lower);
+        if !seen.insert(dedup_key) {
+            continue;
+        }
+        let mut clean = d.clone();
+        clean.write_url = write_url;
+        clean.read_url = read_trimmed.to_string();
+        clean.drop_pub = if drop_trimmed.is_empty() {
+            String::new()
+        } else {
+            canonical_drop_pub_hex(drop_trimmed).unwrap_or_default()
+        };
+        clean.slot_id = Some(slot_lower);
+        out.push(clean);
+    }
+    out
 }
 
 fn record_entry_error(
@@ -579,6 +662,38 @@ pub(crate) async fn flush_post_slots_impl(
     extra_recipient_syncs: &[FrontendSyncDescriptor],
     password: Option<&str>,
 ) -> FlushPostSlotsOutcome {
+    let mut unresolved_hint_tags = std::collections::HashSet::new();
+    for entry in &mut post_state.outbox_entries {
+        if !state.is_generation_current(session.generation) {
+            break;
+        }
+        if entry.deposited_server_count > 0 || entry.target_syncs.is_empty() {
+            continue;
+        }
+        let needs_hint_resolution = entry
+            .target_syncs
+            .iter()
+            .any(|d| d.read_url.trim().is_empty() || d.drop_pub.trim().is_empty());
+        if !needs_hint_resolution {
+            continue;
+        }
+        let raw_hints: Vec<FrontendSyncDescriptor> =
+            entry.target_syncs.iter().cloned().map(Into::into).collect();
+        let resolved = resolve_partial_sync_hints_session(raw_hints).await;
+        if resolved.iter().any(|d| {
+            !is_endpoint_revoked(&d.status)
+                && (d.read_url.trim().is_empty() || d.drop_pub.trim().is_empty())
+                && sync_client::validate_sync_url(d.write_url.trim()).is_ok()
+                && d.slot_id
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(is_valid_slot_hex64)
+        }) {
+            unresolved_hint_tags.insert(entry.entry.tag16);
+        }
+        entry.target_syncs = resolved.into_iter().map(Into::into).collect();
+    }
+
     let mut flush_ctx = match collect_flush_context(
         state,
         session,
@@ -590,7 +705,8 @@ pub(crate) async fn flush_post_slots_impl(
         Ok(ctx) => ctx,
         Err(err) => {
             return FlushPostSlotsOutcome {
-                errors: vec![err],
+                errors: vec![err.clone()],
+                global_errors: vec![err],
                 ..Default::default()
             };
         }
@@ -678,11 +794,16 @@ pub(crate) async fn flush_post_slots_impl(
             .unwrap_or_default();
         if candidate_targets.is_empty() {
             deferred_tags.insert(entry.entry.tag16);
+            let err_code = if unresolved_hint_tags.contains(&entry.entry.tag16) {
+                "error.sync.unreachable"
+            } else {
+                "error.sync.noRecipientAddress"
+            };
             record_entry_error(
                 &mut errors,
                 &mut errors_by_tag,
                 entry.entry.tag16,
-                "error.sync.noRecipientAddress".to_string(),
+                err_code.to_string(),
             );
             continue;
         }
@@ -958,6 +1079,7 @@ pub(crate) async fn flush_post_slots_impl(
         deferred_tags,
         deferred_count,
         errors,
+        global_errors: Vec::new(),
         errors_by_tag,
         max_retry_after_secs,
     }
@@ -1002,9 +1124,7 @@ async fn persist_and_flush_post_box(
         .unwrap_or(0);
     let queued_for_next_flush = target_deposited_to == 0
         && target_tag16.is_some_and(|t| outcome.deferred_tags.contains(&t));
-    let mut errors = target_tag16
-        .map(|t| outcome.errors_by_tag.get(&t).cloned().unwrap_or_default())
-        .unwrap_or(outcome.errors);
+    let mut errors = outcome.errors_for_tag(target_tag16);
     let (deposited_to, recipient_deposited_to) =
         if outcome.deposited_to > 0 && target_deposited_to == 0 && !queued_for_next_flush {
             warn!(
@@ -1080,11 +1200,8 @@ pub(crate) async fn deposit_transfer_to_post_with_hints_session(
         },
     )?;
 
-    let resolved_syncs = resolve_partial_sync_hints_session(recipient_syncs).await;
-    let clean_syncs = sanitize_untrusted_frontend_sync_descriptors(
-        &resolved_syncs,
-        humoco_market::MAX_CARD_DROPS,
-    );
+    let clean_syncs =
+        sanitize_hint_descriptors_for_outbox(&recipient_syncs, humoco_market::MAX_CARD_DROPS);
 
     let _post_guard = state.post_op_lock.lock().await;
     let mut post_state = load_post_state_for_session(state, session, password)?;
@@ -1335,9 +1452,7 @@ pub async fn reply_detached_signature_via_post_impl(
         .unwrap_or(0);
     let queued_for_next_flush = target_deposited_to == 0
         && target_tag16.is_some_and(|t| outcome.deferred_tags.contains(&t));
-    let mut errors = target_tag16
-        .map(|t| outcome.errors_by_tag.get(&t).cloned().unwrap_or_default())
-        .unwrap_or(outcome.errors);
+    let mut errors = outcome.errors_for_tag(target_tag16);
     if outcome.deposited_to > 0 && target_deposited_to == 0 && !queued_for_next_flush {
         errors.push(format!(
             "Detached signature box {} was excluded or omitted during PoST flush and not deposited",
@@ -2208,19 +2323,22 @@ pub async fn send_payment_request_via_post_impl(
             merge_and_save_post_state(state, &session, &post_flush_baseline, &mut post_state, pw);
     }
 
+    let target_deposited = target_tag16
+        .and_then(|t| flush_outcome.uploaded_counts_by_tag.get(&t).copied())
+        .unwrap_or(0);
     let recipient_deposited = usize::from(
         target_tag16.is_some_and(|t| flush_outcome.recipient_uploaded_tags.contains(&t)),
     );
     let is_direct_contact =
         target_tag16.is_some_and(|t| flush_outcome.direct_contact_tags.contains(&t));
     Ok(FrontendPostDepositResult {
-        deposited_to: flush_outcome.deposited_to,
+        deposited_to: target_deposited,
         recipient_deposited_to: recipient_deposited,
         msg_id,
         deferred_count: flush_outcome.deferred_count,
         queued_for_next_flush: recipient_deposited == 0,
         delivery_status: resolve_delivery_status(is_direct_contact, recipient_deposited),
-        errors: flush_outcome.errors,
+        errors: flush_outcome.errors_for_tag(target_tag16),
     })
 }
 
@@ -2335,19 +2453,22 @@ pub async fn send_resolution_endorsement_via_post_impl(
             merge_and_save_post_state(state, &session, &post_flush_baseline, &mut post_state, pw);
     }
 
+    let target_deposited = target_tag16
+        .and_then(|t| flush_outcome.uploaded_counts_by_tag.get(&t).copied())
+        .unwrap_or(0);
     let recipient_deposited = usize::from(
         target_tag16.is_some_and(|t| flush_outcome.recipient_uploaded_tags.contains(&t)),
     );
     let is_direct_contact =
         target_tag16.is_some_and(|t| flush_outcome.direct_contact_tags.contains(&t));
     Ok(FrontendPostDepositResult {
-        deposited_to: flush_outcome.deposited_to,
+        deposited_to: target_deposited,
         recipient_deposited_to: recipient_deposited,
         msg_id,
         deferred_count: flush_outcome.deferred_count,
         queued_for_next_flush: recipient_deposited == 0,
         delivery_status: resolve_delivery_status(is_direct_contact, recipient_deposited),
-        errors: flush_outcome.errors,
+        errors: flush_outcome.errors_for_tag(target_tag16),
     })
 }
 
@@ -2431,6 +2552,34 @@ mod unit_tests {
                 snippet: String::new(),
             }),
             "error.sync.unreachable"
+        );
+    }
+
+    #[test]
+    fn errors_for_tag_preserves_global_errors_while_isolating_peer_tag_errors() {
+        let mut outcome = super::FlushPostSlotsOutcome::default();
+        let tag_a = [0xAA; 16];
+        let tag_b = [0xBB; 16];
+        outcome.errors.push("error.sync.noRecipientAddress".into());
+        outcome
+            .errors_by_tag
+            .insert(tag_b, vec!["error.sync.noRecipientAddress".into()]);
+        outcome
+            .global_errors
+            .push("Failed to load CardStore".into());
+
+        // Tag A had no entry-level error, yet receives the fatal global setup error without B's error.
+        assert_eq!(
+            outcome.errors_for_tag(Some(tag_a)),
+            vec!["Failed to load CardStore".to_string()]
+        );
+        // Tag B receives its own entry error plus the global error without duplicating shared entries.
+        assert_eq!(
+            outcome.errors_for_tag(Some(tag_b)),
+            vec![
+                "error.sync.noRecipientAddress".to_string(),
+                "Failed to load CardStore".to_string()
+            ]
         );
     }
 }

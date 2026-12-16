@@ -323,12 +323,12 @@ const AddressBook: React.FC<AddressBookProps> = ({
                 isOpen={state.isAddContactModalOpen}
                 onClose={() => state.setIsAddContactModalOpen(false)}
                 onOpenManualAdd={(initialDid, initialProfile, initialSyncUrls, initialSyncs) => {
-                    state.setEditingContact(null);
-                    state.setInitialAddDid(initialDid);
-                    state.setInitialAddProfile(initialProfile);
-                    state.setInitialAddSyncUrls(initialSyncUrls);
-                    state.setInitialAddSyncs(initialSyncs);
-                    state.setIsDialogOpen(true);
+                    state.openContactImport(
+                        initialDid,
+                        initialProfile,
+                        initialSyncUrls,
+                        initialSyncs,
+                    );
                 }}
                 onContactAdded={state.loadContacts}
                 onSuccess={(msg) => state.setFeedbackMsg({ type: 'success', message: msg })}

@@ -7,6 +7,7 @@ import { profileService } from '../../services/profileService';
 import { useOptionalSession } from '../../context/SessionContext';
 import { UserAvatar } from '../ui/UserAvatar';
 import { translateError } from '../../utils/errorHelper';
+import { formatUtcCalendarDate } from '../../utils/format';
 import { HelpIcon } from '../ui/HelpIcon';
 import { logger } from '../../utils/log';
 import { Advanced } from '../ui/Advanced';
@@ -661,8 +662,8 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                                         : isDeprecating
                                         ? (d.sunsetAt
                                             ? t('settings.syncStatusDeprecatingDate', {
-                                                  date: new Date(d.sunsetAt * 1000).toLocaleDateString(),
-                                                  defaultValue: `Schließt am ${new Date(d.sunsetAt * 1000).toLocaleDateString()}`,
+                                                  date: formatUtcCalendarDate(d.sunsetAt),
+                                                  defaultValue: `Schließt am ${formatUtcCalendarDate(d.sunsetAt)}`,
                                               })
                                             : t('settings.syncStatusDeprecating', 'Wird bald geschlossen'))
                                         : isUnreachable

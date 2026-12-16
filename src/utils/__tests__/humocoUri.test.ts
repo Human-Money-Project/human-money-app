@@ -624,6 +624,11 @@ describe('humocoUri Utilities', () => {
       const allZeroSlot = 'A'.repeat(43);
       expect(base64UrlToHex64(allZeroSlot)).toBe('0'.repeat(64));
 
+      // Non-zero 32-byte vector using both URL-safe '-' and '_' plus bytes < 0x10 and >= 0xa0
+      expect(base64UrlToHex64('-AX7_wQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8')).toBe(
+        'f805fbff0405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f',
+      );
+
       // Standard-length invalid lengths, padding, or non-base64 chars return undefined
       expect(base64UrlToHex64('short')).toBeUndefined();
       expect(base64UrlToHex64(`${'A'.repeat(42)}=`)).toBeUndefined();

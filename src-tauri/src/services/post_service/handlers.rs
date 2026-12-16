@@ -539,6 +539,20 @@ fn park_non_contact_in_cache(
     PostDispatchOutcome::ParkedInCache
 }
 
+pub(super) fn format_non_contact_currency_label(raw_unit: &str, has_test_voucher: bool) -> String {
+    if has_test_voucher
+        && !raw_unit.trim().is_empty()
+        && !raw_unit
+            .trim_start()
+            .to_ascii_uppercase()
+            .starts_with("TEST")
+    {
+        format!("TEST-{}", raw_unit)
+    } else {
+        raw_unit.to_string()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_non_contact_transaction_bundle(
     ctx: &PostEnvelopeContext<'_>,
@@ -635,12 +649,7 @@ async fn handle_non_contact_transaction_bundle(
                         total += parsed;
                     }
                 }
-                if has_test_voucher
-                    && !unit.trim().is_empty()
-                    && !unit.trim_start().to_ascii_uppercase().starts_with("TEST")
-                {
-                    unit = format!("TEST-{}", unit);
-                }
+                unit = format_non_contact_currency_label(&unit, has_test_voucher);
                 let formatted = if (total.fract()).abs() < 1e-6 {
                     format!("{:.0}", total)
                 } else {
@@ -3434,5 +3443,22 @@ mod tests {
         assert_eq!(outcome_missing, PostDispatchOutcome::DiscardedAndAck);
         assert_eq!(stats_missing.imported_resolutions, 0);
         assert!(post_missing.outbox_entries.is_empty());
+    }
+
+    #[test]
+    fn format_non_contact_currency_label_prefixes_test_vouchers_once() {
+        assert_eq!(
+            super::format_non_contact_currency_label("Minuto", false),
+            "Minuto"
+        );
+        assert_eq!(
+            super::format_non_contact_currency_label("Minuto", true),
+            "TEST-Minuto"
+        );
+        assert_eq!(
+            super::format_non_contact_currency_label("TEST-Minuto", true),
+            "TEST-Minuto"
+        );
+        assert_eq!(super::format_non_contact_currency_label("", true), "");
     }
 }

@@ -7393,3 +7393,66 @@ async fn test_outbox_error_isolation_and_inbox_poller_hides_deferred_no_recipien
         poll_res.errors
     );
 }
+
+#[tokio::test]
+async fn test_partial_non_contact_sync_hint_persists_when_offline_and_reports_unreachable() {
+    let dir_guard = TempDirGuard(temp_test_dir("partial_sync_hint_offline"));
+    let pw = "StrongPassword123!";
+    let (anna_state, anna_did, _srv_a, _, _, _elena_state, elena_did, _srv_b, _, drop_b) =
+        setup_plan07_two_peers_on_separate_servers(&dir_guard.0, pw).await;
+    let slot_b = drop_b.slot_id.clone().unwrap();
+    let (_, std_map) = load_freetaler_std_map();
+
+    // Closed local loopback port simulates offline / unreachable server when sending with partial hint.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let dead_url = format!("http://127.0.0.1:{}/sync.php", dead_port);
+
+    let mut offline_hint: FrontendSyncDescriptor = drop_b.clone().into();
+    offline_hint.write_url = dead_url.clone();
+    offline_hint.read_url = String::new();
+    offline_hint.drop_pub = String::new();
+    offline_hint.slot_id = Some(slot_b.clone());
+
+    let local_id = create_freetaler_voucher(&anna_state, &anna_did, "20", None, pw);
+    let (bid, _) =
+        create_and_record_transfer_bundle(&anna_state, &elena_did, &local_id, "10", &std_map, pw);
+    let dep = deposit_transfer_to_post_with_hints_impl(
+        bid.clone(),
+        Some("AAAAAAAAAAAAAAAAAAAAAA".to_string()),
+        vec![offline_hint],
+        Some(pw.to_string()),
+        &anna_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(dep.deposited_to, 0);
+    assert!(dep.queued_for_next_flush);
+    assert_eq!(
+        dep.errors,
+        vec!["error.sync.unreachable"],
+        "offline partial hint must report unreachable rather than misleading noRecipientAddress"
+    );
+
+    // Validated partial hint MUST stay persisted on outbox entry so retries retain it.
+    let saved_post = load_post_state(&anna_state, Some(pw)).unwrap();
+    let saved_entry = saved_post
+        .outbox_entries
+        .iter()
+        .find(|e| e.bundle_id.as_deref() == Some(bid.as_str()))
+        .expect("outbox entry must remain queued");
+    assert_eq!(saved_entry.target_syncs.len(), 1);
+    assert_eq!(saved_entry.target_syncs[0].write_url, dead_url);
+    assert_eq!(
+        saved_entry.target_syncs[0].slot_id.as_deref(),
+        Some(slot_b.as_str())
+    );
+
+    // Retry without re-supplying hints still sees preserved partial hint -> error.sync.unreachable.
+    let retry_dep = deposit_transfer_to_post_impl(bid, Some(pw.to_string()), &anna_state)
+        .await
+        .unwrap();
+    assert_eq!(retry_dep.deposited_to, 0);
+    assert_eq!(retry_dep.errors, vec!["error.sync.unreachable"]);
+}

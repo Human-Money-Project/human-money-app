@@ -1180,4 +1180,86 @@ describe('AddressBook Component', () => {
       JSON.stringify(['https://old.example/s', 'https://new.example/s/sync.php']),
     );
   });
+
+  it('merges syncUrls into existing contact when re-importing humoco://contact via AddContactModal', async () => {
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_contacts') {
+        return Promise.resolve([
+          {
+            did: 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK',
+            profile: {
+              id: 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK',
+              firstName: 'Alice',
+              lastName: 'Alt',
+            },
+            tags: ['verein'],
+            notes: 'Preserve this note',
+            trustLevel: 2,
+            addedAt: '2026-01-01',
+            syncs: [{ readUrl: 'https://old.example/d', writeUrl: 'https://old.example/s', dropPub: 'PubOld' }],
+          },
+        ]);
+      }
+      if (cmd === 'get_post_inbox_summary') {
+        return Promise.resolve({ pendingWotHandshakes: [] });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <AddressBook onBack={mockOnBack} />
+      </UiModeProvider>,
+    );
+
+    const addBtn = await screen.findByRole('button', { name: /contacts\.addContact|Add Contact|Kontakt hinzufügen/i });
+    fireEvent.click(addBtn);
+
+    const input = await screen.findByTestId('smart-contact-input');
+    fireEvent.change(input, {
+      target: {
+        value:
+          'humoco://contact?did=did%3Akey%3Az6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK&name=Alice%20Neu&sync=https%3A%2F%2Fold.example%2Fs&sync=https%3A%2F%2Fextra.example%2Fs&v=1',
+      },
+    });
+    fireEvent.click(screen.getByTestId('smart-contact-submit'));
+
+    const dialog = await screen.findByTestId('contact-dialog');
+    expect(dialog).toHaveAttribute('data-edit-did', 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK');
+    expect(dialog).toHaveAttribute('data-edit-notes', 'Preserve this note');
+    expect(dialog).toHaveAttribute(
+      'data-edit-syncs',
+      JSON.stringify(['https://old.example/s', 'https://extra.example/s/sync.php']),
+    );
+  });
+
+  it('translates raw backend error codes in AddressBook sync feedback', async () => {
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_contacts') return Promise.resolve(mockContacts);
+      if (cmd === 'get_post_inbox_summary') return Promise.resolve({ pendingWotHandshakes: [] });
+      if (cmd === 'sync_market_channels') {
+        return Promise.resolve({
+          status: 'completed',
+          uploadedTo: 0,
+          polledSyncs: 1,
+          importedCards: 0,
+          importedWotLists: 0,
+          errors: ['error.sync.unreachable'],
+        });
+      }
+      if (cmd === 'sync_post_channels') {
+        return Promise.resolve({ uploadedTo: 0, polledSyncs: 0, errors: [] });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(<AddressBook onBack={mockOnBack} />);
+    fireEvent.click(await screen.findByTestId('page-header-more-actions'));
+    fireEvent.click(await screen.findByTestId('sync-services-button'));
+
+    expect(
+      await screen.findByText(/Sync service is currently unreachable|Sync-Dienst ist derzeit nicht erreichbar/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/error\.sync\.unreachable/)).not.toBeInTheDocument();
+  });
 });

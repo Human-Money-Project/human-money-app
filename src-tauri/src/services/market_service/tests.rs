@@ -1833,10 +1833,12 @@ fn h5_resolve_card_recipient_rejects_tampered_did_and_signature() {
         human_money_core::crypto::encode_base64(&serde_json::to_vec(&did_tampered).unwrap());
     let mut env_bad_did = env.clone();
     env_bad_did.card_wire = did_parts.join(".");
-    assert_frontend_err_msg(
+    let err_did = resolve_card_recipient_impl(serde_json::to_string(&env_bad_did).unwrap(), &state);
+    assert_frontend_err_code(
         resolve_card_recipient_impl(serde_json::to_string(&env_bad_did).unwrap(), &state),
-        "Invalid contact card: Identity error:",
+        "error.market.identity",
     );
+    assert_frontend_err_msg(err_did, "Invalid contact card: Identity error:");
 
     // Tampering a signed payload field (e.g. max_hops) passes structural checks and MUST fail JWS signature verification!
     let mut sig_tampered = payload_val;
@@ -1846,8 +1848,13 @@ fn h5_resolve_card_recipient_rejects_tampered_did_and_signature() {
         human_money_core::crypto::encode_base64(&serde_json::to_vec(&sig_tampered).unwrap());
     let mut env_bad_sig = env;
     env_bad_sig.card_wire = sig_parts.join(".");
-    assert_frontend_err_msg(
+    let err_sig = resolve_card_recipient_impl(serde_json::to_string(&env_bad_sig).unwrap(), &state);
+    assert_frontend_err_code(
         resolve_card_recipient_impl(serde_json::to_string(&env_bad_sig).unwrap(), &state),
+        "error.market.crypto",
+    );
+    assert_frontend_err_msg(
+        err_sig,
         "Invalid contact card: Cryptographic error: Invalid JWS signature",
     );
 }
@@ -4003,7 +4010,12 @@ fn test_parse_card_envelope_payload_returns_localized_codes() {
         );
     }
 
-    // Oversized payload > 64 KiB maps to error.market.payloadTooLarge.
+    // Exact 64 KiB boundary is accepted past size check (fails JSON parse -> invalidCard),
+    // while 64 KiB + 1 byte maps to error.market.payloadTooLarge.
+    let exact_limit = "x".repeat(64 * 1024);
+    let err_exact = parse_card_envelope_payload(&exact_limit).unwrap_err();
+    assert_eq!(err_exact.code, "error.market.invalidCard");
+
     let oversized = "x".repeat(64 * 1024 + 1);
     let err_big = parse_card_envelope_payload(&oversized).unwrap_err();
     assert_eq!(err_big.code, "error.market.payloadTooLarge");
