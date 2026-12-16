@@ -911,7 +911,8 @@ mod tests {
         assert!(!def.auto_logout_on_hide);
 
         // Deserializing legacy policy JSON without new fields yields safe defaults
-        let from_legacy: SecurityPolicy = serde_json::from_str(r#"{"sessionTimeoutSeconds": 300}"#).unwrap();
+        let from_legacy: SecurityPolicy =
+            serde_json::from_str(r#"{"sessionTimeoutSeconds": 300}"#).unwrap();
         assert_eq!(from_legacy.auto_logout_seconds, 900);
         assert!(!from_legacy.auto_logout_on_hide);
 

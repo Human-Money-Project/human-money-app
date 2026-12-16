@@ -30,18 +30,14 @@ impl SessionActivity {
         }
     }
 
-    pub fn is_expired_at(
-        &self,
-        timeout_secs: u64,
-        now_mono: Instant,
-        now_wall_ms: u64,
-    ) -> bool {
+    pub fn is_expired_at(&self, timeout_secs: u64, now_mono: Instant, now_wall_ms: u64) -> bool {
         if timeout_secs == 0 {
             return false;
         }
         let timeout_dur = Duration::from_secs(timeout_secs);
         let timeout_ms = timeout_secs.saturating_mul(1000);
-        let mono_expired = now_mono.saturating_duration_since(self.last_activity_mono) >= timeout_dur;
+        let mono_expired =
+            now_mono.saturating_duration_since(self.last_activity_mono) >= timeout_dur;
         let wall_expired = now_wall_ms.saturating_sub(self.last_activity_wall_ms) >= timeout_ms;
         mono_expired || wall_expired
     }

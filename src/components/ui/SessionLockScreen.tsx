@@ -61,6 +61,10 @@ export function SessionLockScreen({
         } catch (err) {
             const code = isBackendError(err) ? err.code : '';
             const msg = stringifyError(err);
+            if (code === 'error.wallet.locked' || msg.includes('Wallet is locked')) {
+                onLogout();
+                return;
+            }
             const isPinWiped =
                 code === 'error.auth.pinWipedMaxAttempts' || msg.includes('pinWipedMaxAttempts');
             if (isPinWiped) {

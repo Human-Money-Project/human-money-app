@@ -1,5 +1,7 @@
+const FILE_INPUT_HIDE_SUPPRESSION_MS = 3000;
+
 let activeDialogCount = 0;
-let suppressNextHideOnce = false;
+let suppressHideUntilMs = 0;
 
 /**
  * Temporarily suppresses `autoLogoutOnHide` while an OS/native modal dialog
@@ -16,11 +18,12 @@ export async function withBackgroundLogoutSuppressed<T>(fn: () => Promise<T>): P
 }
 
 /**
- * Marks that an `<input type="file">` picker is about to open so the upcoming
- * `visibilityState === 'hidden'` transition does not trigger background auto-logout.
+ * Marks that an `<input type="file">` picker is about to open so an immediate
+ * `visibilityState === 'hidden'` transition (within 3s) does not trigger background auto-logout.
+ * Bounded by a short TTL so desktop modal pickers (which never hide the main window) cannot leak suppression.
  */
 export function markFileInputPickerOpening(): void {
-    suppressNextHideOnce = true;
+    suppressHideUntilMs = Date.now() + FILE_INPUT_HIDE_SUPPRESSION_MS;
 }
 
 /**
@@ -30,9 +33,10 @@ export function consumeHideSuppression(): boolean {
     if (activeDialogCount > 0) {
         return true;
     }
-    if (suppressNextHideOnce) {
-        suppressNextHideOnce = false;
-        return true;
+    if (suppressHideUntilMs > 0) {
+        const withinWindow = Date.now() <= suppressHideUntilMs;
+        suppressHideUntilMs = 0;
+        return withinWindow;
     }
     return false;
 }
@@ -41,10 +45,10 @@ export function consumeHideSuppression(): boolean {
  * Clears any unconsumed one-shot file-input suppression (e.g. on return to foreground or logout).
  */
 export function clearPendingHideSuppression(): void {
-    suppressNextHideOnce = false;
+    suppressHideUntilMs = 0;
 }
 
 export function resetBackgroundLogoutGuardForTest(): void {
     activeDialogCount = 0;
-    suppressNextHideOnce = false;
+    suppressHideUntilMs = 0;
 }

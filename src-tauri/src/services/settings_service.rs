@@ -1406,7 +1406,7 @@ mod tests {
     }
 
     #[test]
-    fn test_patch_auto_logout_requires_full_access_and_touches_activity() {
+    fn test_patch_auto_logout_touches_activity_on_save() {
         let dir_guard = TempDirGuard(crate::test_support::temp_test_dir("auto_logout_access"));
         let pw = "MasterPass-AutoLogout-2026!";
         let svc = crate::test_support::setup_test_app(
@@ -1427,7 +1427,9 @@ mod tests {
         let now_mono = std::time::Instant::now();
         let now_wall = crate::session::current_wall_ms();
         state.set_session_activity_for_test(crate::session::SessionActivity {
-            last_activity_mono: now_mono - std::time::Duration::from_secs(600),
+            last_activity_mono: now_mono
+                .checked_sub(std::time::Duration::from_secs(600))
+                .unwrap_or(now_mono),
             last_activity_wall_ms: now_wall.saturating_sub(600_000),
         });
         assert!(

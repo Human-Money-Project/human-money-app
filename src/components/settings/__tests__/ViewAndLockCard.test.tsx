@@ -294,7 +294,7 @@ describe('ViewAndLockCard', () => {
             expect(onSaveAutoLogout).toHaveBeenCalledWith(0);
         });
 
-        // Custom fractional <1 min (e.g. 0.5 -> floored 0, or negative) validation check: negative disabled
+        // Fractional sub-minute input (0.5) must be rejected and NEVER converted to 0 ("Never")
         rerender(
             <AutoLogoutControl
                 autoLogoutSeconds={900}
@@ -303,8 +303,15 @@ describe('ViewAndLockCard', () => {
                 onToggleAutoLogoutOnHide={onToggleAutoLogoutOnHide}
             />
         );
+        onSaveAutoLogout.mockClear();
+        fireEvent.change(input, { target: { value: '0.5' } });
+        expect(saveBtn).toBeDisabled();
+        fireEvent.keyDown(input, { key: 'Enter' });
         fireEvent.change(input, { target: { value: '-1' } });
         expect(saveBtn).toBeDisabled();
+        fireEvent.keyDown(input, { key: 'Enter' });
+        expect(onSaveAutoLogout).not.toHaveBeenCalled();
+
         fireEvent.change(input, { target: { value: '45' } });
         expect(saveBtn).not.toBeDisabled();
         fireEvent.keyDown(input, { key: 'Enter' });

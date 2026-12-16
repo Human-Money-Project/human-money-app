@@ -366,6 +366,9 @@ fn should_run_periodic_post_sync(state: &AppState) -> bool {
 }
 
 fn active_session_generation(state: &AppState) -> Option<u64> {
+    if state.enforce_auto_logout_if_expired() {
+        return None;
+    }
     let service = state.lock_service().ok()?;
     if service.is_wallet_unlocked() && service.is_session_active() {
         Some(state.current_session_generation())

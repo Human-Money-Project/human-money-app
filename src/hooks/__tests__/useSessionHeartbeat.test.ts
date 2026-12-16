@@ -288,4 +288,85 @@ describe('useSessionHeartbeat', () => {
         expect(onAutoLogout).toHaveBeenCalledWith('inactivity');
         expect(authService.getSessionStatus).not.toHaveBeenCalled();
     });
+
+    it('expires file-input hide suppression after 3s on desktop so later minimizes still trigger autoLogoutOnHide', () => {
+        const lastHeartbeatRef = { current: 0 };
+        const onStatusSync = vi.fn();
+        const onAutoLogout = vi.fn();
+
+        renderHook(() =>
+            useSessionHeartbeat({
+                isAuthenticated: true,
+                hasCachedSession: true,
+                autoLogoutSeconds: 900,
+                autoLogoutOnHide: true,
+                onStatusSync,
+                onAutoLogout,
+                lastHeartbeatRef,
+            }),
+        );
+
+        const fileInput = document.createElement('input');
+        fileInput.type = 'file';
+        document.body.appendChild(fileInput);
+        try {
+            act(() => {
+                fileInput.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+            });
+        } finally {
+            fileInput.remove();
+        }
+
+        // Desktop modal picker never transitioned visibilityState to hidden.
+        // After >3s, minimizing the window must still enforce autoLogoutOnHide.
+        act(() => {
+            vi.advanceTimersByTime(3500);
+        });
+        setVisibilityState('hidden');
+        act(() => {
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+
+        expect(onAutoLogout).toHaveBeenCalledTimes(1);
+        expect(onAutoLogout).toHaveBeenCalledWith('background');
+    });
+
+    it('does not freeze activity heartbeats after a backward clock jump and detects elapsed inactivity on mousemove', () => {
+        const lastHeartbeatRef = { current: 0 };
+        const onStatusSync = vi.fn();
+        const onAutoLogout = vi.fn();
+
+        renderHook(() =>
+            useSessionHeartbeat({
+                isAuthenticated: true,
+                hasCachedSession: true,
+                autoLogoutSeconds: 300,
+                autoLogoutOnHide: false,
+                onStatusSync,
+                onAutoLogout,
+                lastHeartbeatRef,
+            }),
+        );
+
+        act(() => {
+            window.dispatchEvent(new Event('click'));
+        });
+        expect(authService.refreshSessionActivity).toHaveBeenCalledTimes(1);
+
+        // Simulate backward system clock jump of 60s -> activity must still trigger heartbeat
+        act(() => {
+            vi.setSystemTime(new Date(10_000 - 60_000));
+            window.dispatchEvent(new Event('click'));
+        });
+        expect(authService.refreshSessionActivity).toHaveBeenCalledTimes(2);
+        expect(onAutoLogout).not.toHaveBeenCalled();
+
+        // Advance past 300s from original start and fire mousemove -> immediate inactivity logout
+        act(() => {
+            vi.setSystemTime(new Date(10_000 + 300_000));
+            window.dispatchEvent(new Event('mousemove'));
+        });
+        expect(onAutoLogout).toHaveBeenCalledTimes(1);
+        expect(onAutoLogout).toHaveBeenCalledWith('inactivity');
+    });
 });

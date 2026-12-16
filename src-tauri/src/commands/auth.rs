@@ -562,35 +562,18 @@ pub fn handover_to_this_device(
     )
 }
 
-pub(crate) fn logout_with_service_locked(
-    state: &AppState,
-    service: &mut human_money_core::app_service::AppService,
-) {
-    service.logout();
-    // Clear cached profile data while still holding the service lock (`service -> profile_caches`)
-    // so no concurrent request can repopulate caches after logout starts.
-    state.clear_all_caches();
-}
-
 pub fn logout_impl(state: &AppState) {
     info!("Logging out...");
     {
         let mut service = state.service.lock().unwrap();
-        logout_with_service_locked(state, &mut service);
+        service.logout();
+        // Clear cached profile data while still holding the service lock (`service -> profile_caches`)
+        // so no concurrent request can repopulate caches after logout starts.
+        state.clear_all_caches();
     }
     state.release_profile_lock();
     state.clear_sync_cooldown();
     info!("Logout complete.");
-}
-
-/// Checks inactivity auto-logout before acquiring `state.service` so `logout_impl` cannot deadlock.
-pub(crate) fn enforce_auto_logout_if_expired_impl(state: &AppState) -> bool {
-    if state.is_auto_logout_expired() {
-        info!("Auto-logout triggered due to inactivity.");
-        logout_impl(state);
-        return true;
-    }
-    false
 }
 
 #[tauri::command]
@@ -667,7 +650,7 @@ pub fn confirm_forward_clock_advance(
 }
 
 pub fn get_session_status_impl(state: &AppState) -> Result<SessionStatusDto, FrontendError> {
-    let _ = enforce_auto_logout_if_expired_impl(state);
+    let _ = state.enforce_auto_logout_if_expired();
     let mut service = state.lock_service()?;
     state.sync_if_core_locked(&service);
     if service.is_wallet_unlocked() && !service.is_session_active() {
@@ -734,7 +717,7 @@ pub fn lock_session(state: tauri::State<AppState>) {
 }
 
 pub fn refresh_session_activity_impl(state: &AppState) -> bool {
-    if enforce_auto_logout_if_expired_impl(state) {
+    if state.enforce_auto_logout_if_expired() {
         return false;
     }
     {
@@ -3312,7 +3295,11 @@ mod tests {
         // Wall-clock elapsed (simulating phone/laptop sleep where Instant froze) -> expired
         assert!(act.is_expired_at(900, t_mono, t_wall + 900_000));
         // Monotonic elapsed (simulating system clock rolled backwards) -> expired
-        assert!(act.is_expired_at(900, t_mono + Duration::from_secs(900), t_wall.saturating_sub(500_000)));
+        assert!(act.is_expired_at(
+            900,
+            t_mono + Duration::from_secs(900),
+            t_wall.saturating_sub(500_000)
+        ));
 
         // 2. Integration invariant: get_session_status_impl does NOT reset activity, and triggers full
         //    logout without deadlock when expired.
@@ -3329,10 +3316,11 @@ mod tests {
         // Simulate sleep past default 900s (wall-clock jumped forward, monotonic stayed fresh)
         let now_m = Instant::now();
         let expired_wall = current_wall_ms().saturating_sub(901_000);
-        env.app_state.set_session_activity_for_test(SessionActivity {
-            last_activity_mono: now_m,
-            last_activity_wall_ms: expired_wall,
-        });
+        env.app_state
+            .set_session_activity_for_test(SessionActivity {
+                last_activity_mono: now_m,
+                last_activity_wall_ms: expired_wall,
+            });
 
         let st_expired = get_session_status_impl(&env.app_state).unwrap();
         assert!(!st_expired.is_unlocked);
@@ -3358,10 +3346,11 @@ mod tests {
         }
         assert!(refresh_session_activity_impl(&env2.app_state));
 
-        env2.app_state.set_session_activity_for_test(SessionActivity {
-            last_activity_mono: Instant::now(),
-            last_activity_wall_ms: current_wall_ms().saturating_sub(901_000),
-        });
+        env2.app_state
+            .set_session_activity_for_test(SessionActivity {
+                last_activity_mono: Instant::now(),
+                last_activity_wall_ms: current_wall_ms().saturating_sub(901_000),
+            });
         assert!(
             !refresh_session_activity_impl(&env2.app_state),
             "refresh_session_activity_impl must reject expired sessions and trigger logout"
@@ -3403,5 +3392,85 @@ mod tests {
         )
         .expect_err("DailyPay PIN session must not weaken auto_logout_seconds");
         assert_eq!(pin_err.code, "error.auth.insufficientAccessMode");
+    }
+
+    #[test]
+    fn test_auto_logout_blocks_authorize_gates_and_prevents_resurrection() {
+        use crate::session::{current_wall_ms, SessionActivity};
+        use std::time::Instant;
+
+        let env = setup_pin_test_profile("auto_logout_gates", true, "dev-auto-gates");
+        {
+            let mut svc = env.app_state.service.lock().unwrap();
+            env.app_state
+                .initialize_profile_session(&mut svc, env.master_pw)
+                .unwrap();
+        }
+
+        // Positive baseline before expiry: authorize_and_lock & begin_session_op succeed
+        assert!(env.app_state.begin_session_op().is_ok());
+        assert!(env
+            .app_state
+            .authorize_and_lock(RequiredAccess::Unlocked, None)
+            .is_ok());
+
+        // Expire session via wall-clock jump (no prior get_session_status or refresh call)
+        env.app_state
+            .set_session_activity_for_test(SessionActivity {
+                last_activity_mono: Instant::now(),
+                last_activity_wall_ms: current_wall_ms().saturating_sub(901_000),
+            });
+
+        let gate_err = env
+            .app_state
+            .authorize_and_lock(RequiredAccess::Unlocked, None)
+            .err()
+            .expect("expected WalletLocked after auto-logout");
+        assert_eq!(gate_err.code, "error.wallet.locked");
+        assert!(
+            !env.app_state.service.lock().unwrap().is_wallet_unlocked(),
+            "authorize_and_lock must enforce auto-logout and lock Core immediately"
+        );
+
+        // Re-login and expire again: verify unlock_session_impl and patch_security_policy_impl
+        // cannot resurrect an expired session either.
+        let env2 = setup_pin_test_profile("auto_logout_resurrect", true, "dev-auto-resurrect");
+        {
+            let mut svc = env2.app_state.service.lock().unwrap();
+            env2.app_state
+                .initialize_profile_session(&mut svc, env2.master_pw)
+                .unwrap();
+        }
+        env2.app_state
+            .set_session_activity_for_test(SessionActivity {
+                last_activity_mono: Instant::now(),
+                last_activity_wall_ms: current_wall_ms().saturating_sub(901_000),
+            });
+
+        let unlock_err = unlock_session_impl(env2.master_pw, &env2.app_state).unwrap_err();
+        assert_eq!(unlock_err.code, "error.wallet.locked");
+
+        let env3 = setup_pin_test_profile("auto_logout_patch_res", true, "dev-auto-patch-res");
+        {
+            let mut svc = env3.app_state.service.lock().unwrap();
+            env3.app_state
+                .initialize_profile_session(&mut svc, env3.master_pw)
+                .unwrap();
+        }
+        env3.app_state
+            .set_session_activity_for_test(SessionActivity {
+                last_activity_mono: Instant::now(),
+                last_activity_wall_ms: current_wall_ms().saturating_sub(901_000),
+            });
+        let patch_err = crate::services::settings_service::patch_security_policy_impl(
+            crate::settings::SecurityPolicyPatch {
+                auto_logout_seconds: Some(3600),
+                ..Default::default()
+            },
+            Some(env3.master_pw.to_string()),
+            &env3.app_state,
+        )
+        .unwrap_err();
+        assert_eq!(patch_err.code, "error.wallet.locked");
     }
 }

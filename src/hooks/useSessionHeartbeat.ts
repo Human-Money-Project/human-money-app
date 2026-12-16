@@ -61,8 +61,18 @@ export function useSessionHeartbeat({
         const handleActivity = () => {
             if (!isAuthenticatedRef.current) return;
             const now = Date.now();
+            const limitSecs = autoLogoutSecondsRef.current;
+            if (
+                typeof limitSecs === 'number' &&
+                limitSecs > 0 &&
+                now - lastActivityAtRef.current >= limitSecs * 1000
+            ) {
+                logger.info('Activity detected after elapsed inactivity timeout: logging out.');
+                onAutoLogoutRef.current('inactivity');
+                return;
+            }
             lastActivityAtRef.current = now;
-            if (now - lastHeartbeatRef.current > 2000) {
+            if (now < lastHeartbeatRef.current || now - lastHeartbeatRef.current > 2000) {
                 lastHeartbeatRef.current = now;
                 const expectedGen = getSessionGenRef.current?.();
                 authService

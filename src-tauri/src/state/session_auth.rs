@@ -314,6 +314,7 @@ impl AppState {
     }
 
     pub fn begin_session_op(&self) -> Result<SessionToken, crate::models::FrontendError> {
+        let _ = self.enforce_auto_logout_if_expired();
         let service = self.lock_service()?;
         self.session_token_for_service(&service)
     }
@@ -526,6 +527,7 @@ impl AppState {
         ),
         crate::models::FrontendError,
     > {
+        let _ = self.enforce_auto_logout_if_expired();
         let service = self.lock_service()?;
         self.sync_if_core_locked(&service);
         if let Some(raw) = password {
@@ -620,6 +622,7 @@ impl AppState {
         required: RequiredAccess,
         password: Option<&str>,
     ) -> Result<MutexGuard<'_, AppService>, crate::models::FrontendError> {
+        let _ = self.enforce_auto_logout_if_expired();
         let service = self.lock_service()?;
         self.sync_if_core_locked(&service);
         if password.is_some_and(|p| p.starts_with(ONE_SHOT_PIN_GRANT_PREFIX)) {
@@ -723,7 +726,7 @@ impl AppState {
             .security_policy
             .as_ref()
             .map(|p| p.auto_logout_seconds)
-            .unwrap_or(0);
+            .unwrap_or_else(|| crate::settings::SecurityPolicy::default().auto_logout_seconds);
         caches.activity.is_some_and(|a| {
             a.is_expired_at(
                 timeout_secs,
@@ -731,6 +734,29 @@ impl AppState {
                 crate::session::current_wall_ms(),
             )
         })
+    }
+
+    /// Atomically enforces inactivity auto-logout under canonical `service -> profile_caches`
+    /// lock order, preventing TOCTOU races against concurrent login/logout.
+    pub fn enforce_auto_logout_if_expired(&self) -> bool {
+        if !self.is_auto_logout_expired() {
+            return false;
+        }
+        let logged_out = {
+            let mut service = self.service.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.is_auto_logout_expired() {
+                return false;
+            }
+            info!("Auto-logout triggered due to inactivity.");
+            service.logout();
+            self.clear_all_caches();
+            true
+        };
+        if logged_out {
+            self.release_profile_lock();
+            self.clear_sync_cooldown();
+        }
+        logged_out
     }
 
     #[cfg(test)]

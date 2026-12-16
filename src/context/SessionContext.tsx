@@ -74,6 +74,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const folderNameRef = useRef<string>('');
     const sessionGenRef = useRef(0);
     const pendingSessionSyncRef = useRef<Promise<void> | null>(null);
+    const handleAutoLogoutRef = useRef<(reason: 'inactivity' | 'background') => void>(() => {});
 
     const setFolderName = useCallback((folder: string) => {
         folderNameRef.current = folder;
@@ -175,17 +176,22 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                 const errMsg = stringifyError(error);
                 const errCode = isBackendError(error) ? error.code : '';
 
+                if (errCode === 'error.wallet.locked' || errMsg.includes('Wallet is locked')) {
+                    logger.warn(
+                        'Backend rejected action (wallet locked / auto-logged out). Logging out frontend session.',
+                    );
+                    handleAutoLogoutRef.current('inactivity');
+                    throw error;
+                }
                 if (
-                    errCode === 'error.wallet.locked' ||
                     errCode === 'error.auth.sessionTimeout' ||
                     errCode === 'error.auth.sessionNotActive' ||
                     errCode === 'error.auth.passwordRequired' ||
                     errMsg.includes('Password required') ||
-                    errMsg.includes('Session timed out') ||
-                    errMsg.includes('Wallet is locked')
+                    errMsg.includes('Session timed out')
                 ) {
                     logger.warn(
-                        'Backend rejected action (wallet locked/session expired). Resetting frontend session state.',
+                        'Backend rejected action (session expired). Resetting frontend session state.',
                     );
                     hasCachedSessionRef.current = false;
                     accessModeRef.current = baseAccessModeRef.current;
@@ -404,6 +410,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         },
         [notifyLogout],
     );
+    handleAutoLogoutRef.current = handleAutoLogout;
 
     const dismissAutoLogoutNotice = useCallback(() => {
         setAutoLogoutNotice(null);

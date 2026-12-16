@@ -239,9 +239,12 @@ export const AutoLogoutControl: React.FC<AutoLogoutControlProps> = ({
 
     const trimmed = minutesText.trim();
     const parsed = trimmed === '' ? NaN : Number(trimmed);
-    const flooredMinutes = Number.isFinite(parsed) ? Math.floor(parsed) : NaN;
-    const isValid = Number.isFinite(flooredMinutes) && (flooredMinutes === 0 || flooredMinutes >= 1);
-    const targetSeconds = isValid ? flooredMinutes * 60 : autoLogoutSeconds;
+    const isValid =
+        trimmed !== '' &&
+        Number.isSafeInteger(parsed) &&
+        parsed >= 0 &&
+        parsed * 60 <= Number.MAX_SAFE_INTEGER;
+    const targetSeconds = isValid ? parsed * 60 : autoLogoutSeconds;
     const isDirty = isValid && targetSeconds !== autoLogoutSeconds;
 
     const commitSeconds = async (seconds: number) => {
