@@ -4,7 +4,7 @@ version = "0.5.0"
 edition = "2021"
 
 [dependencies]
-human_money_core = { git = "https://github.com/minutogit/human-money-core.git", branch = "master" }
+human_money_core = { git = "https://github.com/Human-Money-Project/human-money-core.git", branch = "master" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "1.0"
@@ -32,10 +32,10 @@ flate2 = "1"
 
 [dev-dependencies]
 proptest = "1.11"
-human_money_core = { git = "https://github.com/minutogit/human-money-core.git", branch = "master", features = ["test-utils"] }
+human_money_core = { git = "https://github.com/Human-Money-Project/human-money-core.git", branch = "master", features = ["test-utils"] }
 
-[patch."https://github.com/minutogit/human-money-core.git"]
+[patch."https://github.com/Human-Money-Project/human-money-core.git"]
 human_money_core = { path = "../../../human-money-core" }
 
-[patch."https://github.com/minutogit/human-money-core.git?branch=master"]
+[patch."https://github.com/Human-Money-Project/human-money-core.git?branch=master"]
 human_money_core = { path = "../../../human-money-core" }

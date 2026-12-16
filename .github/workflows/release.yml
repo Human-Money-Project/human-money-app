@@ -64,21 +64,21 @@ jobs:
       - name: Checkout sibling human-money-core
         uses: actions/checkout@v4
         with:
-          repository: minutogit/human-money-core
+          repository: Human-Money-Project/human-money-core
           ref: ${{ inputs.core_ref || 'master' }}
           path: human-money-core
 
       - name: Checkout sibling humoco-web-of-trust
         uses: actions/checkout@v4
         with:
-          repository: minutogit/humoco-web-of-trust
+          repository: Human-Money-Project/humoco-web-of-trust
           ref: ${{ inputs.wot_ref || 'master' }}
           path: humoco-web-of-trust
 
       - name: Checkout sibling humoco-sync (for bundled PHP archive)
         uses: actions/checkout@v4
         with:
-          repository: minutogit/humoco-sync
+          repository: Human-Money-Project/humoco-sync
           ref: ${{ inputs.sync_ref || 'master' }}
           path: humoco-sync
 
@@ -137,21 +137,21 @@ jobs:
       - name: Checkout sibling human-money-core
         uses: actions/checkout@v4
         with:
-          repository: minutogit/human-money-core
+          repository: Human-Money-Project/human-money-core
           ref: ${{ inputs.core_ref || 'master' }}
           path: human-money-core
 
       - name: Checkout sibling humoco-web-of-trust
         uses: actions/checkout@v4
         with:
-          repository: minutogit/humoco-web-of-trust
+          repository: Human-Money-Project/humoco-web-of-trust
           ref: ${{ inputs.wot_ref || 'master' }}
           path: humoco-web-of-trust
 
       - name: Checkout sibling humoco-sync
         uses: actions/checkout@v4
         with:
-          repository: minutogit/humoco-sync
+          repository: Human-Money-Project/humoco-sync
           ref: ${{ inputs.sync_ref || 'master' }}
           path: humoco-sync
 

@@ -28,7 +28,7 @@ pub const DIST_CHANNEL: &str = match option_env!("HUMOCO_DIST_CHANNEL") {
 
 const DEFAULT_MANIFEST_URL: &str = match option_env!("HUMOCO_UPDATE_MANIFEST_URL") {
     Some(v) if !v.is_empty() => v,
-    _ => "https://github.com/minutogit/human-money-app/releases/latest/download/humoco-release-manifest.json",
+    _ => "https://github.com/Human-Money-Project/human-money-app/releases/latest/download/humoco-release-manifest.json",
 };
 
 const FALLBACK_MANIFEST_URLS: &[&str] = &["https://manifest.menschlich-miteinander.org"];
@@ -1170,7 +1170,7 @@ mod tests {
                 min_safe_version: None,
                 requires_backup_notice: true,
                 notes_i18n: notes,
-                release_url: "https://github.com/minutogit/human-money-app/releases/tag/v1.0.0"
+                release_url: "https://github.com/Human-Money-Project/human-money-app/releases/tag/v1.0.0"
                     .to_string(),
                 artifacts,
             },
@@ -1180,7 +1180,7 @@ mod tests {
                 security: false,
                 php_zip_url: "https://example.org/humoco-sync-php-0.1.6.zip".to_string(),
                 php_zip_sha256: "ef".repeat(32),
-                release_url: "https://github.com/minutogit/humoco-sync/releases/tag/v0.1.6"
+                release_url: "https://github.com/Human-Money-Project/humoco-sync/releases/tag/v0.1.6"
                     .to_string(),
             },
             starter_sync_urls: Vec::new(),

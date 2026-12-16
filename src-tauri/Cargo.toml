@@ -77,10 +77,10 @@ opt-level = 3
 [profile.test]
 debug = 1
 
-[patch."https://github.com/minutogit/human-money-core.git"]
+[patch."https://github.com/Human-Money-Project/human-money-core.git"]
 human_money_core = { path = "../../human-money-core" }
 
-[patch."https://github.com/minutogit/human-money-core.git?branch=master"]
+[patch."https://github.com/Human-Money-Project/human-money-core.git?branch=master"]
 human_money_core = { path = "../../human-money-core" }
 
 

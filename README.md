@@ -8,10 +8,10 @@
 
 The first open-source desktop wallet for human-issued, offline-first, trust-based value exchange.
 
-[![Build Status](https://github.com/minutogit/human-money-app/actions/workflows/release.yml/badge.svg)](https://github.com/minutogit/human-money-app/actions)
+[![Build Status](https://github.com/Human-Money-Project/human-money-app/actions/workflows/release.yml/badge.svg)](https://github.com/Human-Money-Project/human-money-app/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.7.0--beta-blue)](https://github.com/minutogit/human-money-app/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-lightgrey)](https://github.com/minutogit/human-money-app/releases)
+[![Version](https://img.shields.io/badge/version-0.7.0--beta-blue)](https://github.com/Human-Money-Project/human-money-app/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-lightgrey)](https://github.com/Human-Money-Project/human-money-app/releases)
 [![Languages](https://img.shields.io/badge/languages-EN%20%7C%20DE%20%7C%20ES%20%7C%20FR%20%7C%20IT-green)](#-localization)
 [![Status: MVP](https://img.shields.io/badge/status-MVP%20%2F%20Prototype-orange)](#%EF%B8%8F-status--disclaimer)
 
@@ -178,7 +178,7 @@ graph TD
 
 ### The `human_money_core` SDK
 
-The [`human_money_core`](https://github.com/minutogit/human-money-core) Rust library is the engine behind this app — and it is designed to be used by anyone building on the Human Money ecosystem.
+The [`human_money_core`](https://github.com/Human-Money-Project/human-money-core) Rust library is the engine behind this app — and it is designed to be used by anyone building on the Human Money ecosystem.
 
 It handles everything a client application needs:
 - ✅ Cryptography (Ed25519 signatures, X25519/ChaCha20-Poly1305 encryption)
@@ -193,7 +193,7 @@ It handles everything a client application needs:
 ```toml
 # Cargo.toml
 [dependencies]
-human_money_core = { git = "https://github.com/minutogit/human-money-core" }
+human_money_core = { git = "https://github.com/Human-Money-Project/human-money-core" }
 ```
 
 ---
@@ -229,7 +229,7 @@ The ecosystem includes an optional, asynchronous online Layer 2 (`humoco-sync` B
 
 ```sh
 # 1. Clone the repository
-git clone https://github.com/minutogit/human-money-app.git
+git clone https://github.com/Human-Money-Project/human-money-app.git
 cd human-money-app
 
 # 2. Install frontend dependencies
@@ -241,7 +241,7 @@ npm run tauri dev
 
 ### Download Pre-built Releases
 
-Pre-built installers for Windows, macOS, and Linux are available on the [**Releases page**](https://github.com/minutogit/human-money-app/releases).
+Pre-built installers for Windows, macOS, and Linux are available on the [**Releases page**](https://github.com/Human-Money-Project/human-money-app/releases).
 
 ---
 
@@ -294,9 +294,9 @@ The **Menschlich Miteinander** association supports this project. Their mission:
 **Get involved:**
 - ❓ Read the [**FAQ**](docs/faq/FAQ.md) — answers to 40+ common questions
 - ⭐ Star this repo to show support
-- 🐛 [Report a bug](https://github.com/minutogit/human-money-app/issues)
+- 🐛 [Report a bug](https://github.com/Human-Money-Project/human-money-app/issues)
 - 💬 Join the conversation at [menschlich-miteinander.org](https://menschlich-miteinander.org/en/)
-- 🏗️ Build your own client using [human-money-core](https://github.com/minutogit/human-money-core)
+- 🏗️ Build your own client using [human-money-core](https://github.com/Human-Money-Project/human-money-core)
 
 ---
 

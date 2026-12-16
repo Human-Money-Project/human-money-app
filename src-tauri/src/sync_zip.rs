@@ -431,7 +431,7 @@ pub fn build_rust_sync_bundle_zip_bytes(
 2. Option A (Docker + automatic Let's Encrypt HTTPS):
    - Replace `{domain}` in Caddyfile and public_base_url in config.toml if needed.
    - Set an admin panel password hash in config.toml (`admin_token_hash`):
-     docker run --rm ghcr.io/minutogit/humoco-sync:latest hash-token
+     docker run --rm ghcr.io/human-money-project/humoco-sync:latest hash-token
    - Start both services:
      docker compose up -d
 3. Option B (Native binary + systemd via installer):

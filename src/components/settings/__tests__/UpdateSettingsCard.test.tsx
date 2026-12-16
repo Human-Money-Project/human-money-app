@@ -69,9 +69,9 @@ function makeStatus(overrides: Partial<FrontendUpdateStatusDto> = {}): FrontendU
         hasMatchingArtifact: true,
         artifactFilename: 'Human-Money-App_1.0.0_amd64.AppImage',
         artifactBytes: 42000000,
-        releaseUrl: 'https://github.com/minutogit/human-money-app/releases/tag/v1.0.0',
+        releaseUrl: 'https://github.com/Human-Money-Project/human-money-app/releases/tag/v1.0.0',
         syncLatestVersion: '0.1.6',
-        syncReleaseUrl: 'https://github.com/minutogit/humoco-sync/releases/tag/v0.1.6',
+        syncReleaseUrl: 'https://github.com/Human-Money-Project/humoco-sync/releases/tag/v0.1.6',
         lastCheckedAt: 1700000000,
         autoCheckOptIn: false,
         ...overrides,
@@ -187,7 +187,7 @@ describe('UpdateSettingsCard & UpdateBanner', () => {
         fireEvent.click(screen.getByTestId('update-release-link'));
         await waitFor(() => {
             expect(openUrl).toHaveBeenCalledWith(
-                'https://github.com/minutogit/human-money-app/releases/tag/v1.0.0',
+                'https://github.com/Human-Money-Project/human-money-app/releases/tag/v1.0.0',
             );
         });
     });

@@ -355,11 +355,11 @@ Since there is no central server, no blockchain, and no public ledger, there is 
 ### How do I install the app?
 
 **Option 1 — Download a pre-built release:**
-Visit the [Releases page](https://github.com/minutogit/human-money-app/releases) and download the installer for your operating system (Windows, macOS, or Linux).
+Visit the [Releases page](https://github.com/Human-Money-Project/human-money-app/releases) and download the installer for your operating system (Windows, macOS, or Linux).
 
 **Option 2 — Build from source:**
 ```sh
-git clone https://github.com/minutogit/human-money-app.git
+git clone https://github.com/Human-Money-Project/human-money-app.git
 cd human-money-app
 npm install
 npm run tauri dev
@@ -410,13 +410,13 @@ Yes — Android builds are supported directly via Tauri v2 alongside Desktop (`W
 
 - **Frontend:** React 19 + TypeScript + Tailwind CSS v4
 - **Desktop Framework:** [Tauri v2](https://tauri.app/) — tiny footprint, maximum security
-- **Core Library:** [`human_money_core`](https://github.com/minutogit/human-money-core) — pure Rust
+- **Core Library:** [`human_money_core`](https://github.com/Human-Money-Project/human-money-core) — pure Rust
 - **Cryptography:** Ed25519 (signatures) + X25519/ChaCha20-Poly1305 (encryption)
 - **Storage:** Encrypted local JSON files (no database server)
 
 ### What is `human_money_core`?
 
-[`human_money_core`](https://github.com/minutogit/human-money-core) is the open-source Rust library that contains **all business logic, cryptography, and validation**. The desktop app is intentionally a "thin bridge" — it provides the UI but delegates all critical operations to the core library. This architecture means:
+[`human_money_core`](https://github.com/Human-Money-Project/human-money-core) is the open-source Rust library that contains **all business logic, cryptography, and validation**. The desktop app is intentionally a "thin bridge" — it provides the UI but delegates all critical operations to the core library. This architecture means:
 
 - Developers can build their own clients (mobile, web, embedded) using the same core
 - Security-critical code is centralized in one auditable library
@@ -428,7 +428,7 @@ Yes, that is explicitly encouraged. Add it to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-human_money_core = { git = "https://github.com/minutogit/human-money-core" }
+human_money_core = { git = "https://github.com/Human-Money-Project/human-money-core" }
 ```
 
 The core library provides a high-level `AppService` facade that handles session management, voucher operations, transfer processing, conflict detection, and more.
@@ -496,8 +496,8 @@ The app is in **beta** (`v0.7.0-beta`). Core and comfort features implemented an
 
 ### How can I support the project?
 
-- ⭐ **Star** the [repository](https://github.com/minutogit/human-money-app) on GitHub
-- 🐛 **Report bugs** via [GitHub Issues](https://github.com/minutogit/human-money-app/issues)
+- ⭐ **Star** the [repository](https://github.com/Human-Money-Project/human-money-app) on GitHub
+- 🐛 **Report bugs** via [GitHub Issues](https://github.com/Human-Money-Project/human-money-app/issues)
 - 🏗️ **Contribute code** — the project welcomes Pull Requests
 - 💬 **Join the community** at [menschlich-miteinander.org](https://menschlich-miteinander.org/en/)
 - 💰 **Donate** to support development at [menschlich-miteinander.org/unterstuetzen](https://menschlich-miteinander.org/unterstuetzen/)
@@ -506,7 +506,7 @@ The app is in **beta** (`v0.7.0-beta`). Core and comfort features implemented an
 ### Where can I learn more?
 
 - 🌐 **Association website:** [menschlich-miteinander.org](https://menschlich-miteinander.org/en/)
-- 📖 **Core library docs:** [human-money-core on GitHub](https://github.com/minutogit/human-money-core)
+- 📖 **Core library docs:** [human-money-core on GitHub](https://github.com/Human-Money-Project/human-money-core)
 - 📰 **Blog post — "Everyone prints their own money?":** [Read on menschlich-miteinander.org](https://www.menschlich-miteinander.org/posts/2026/jeder-druckt-sein-eigenes-geld/) *(German)*
 - 📄 **Minuto paper system:** [minutocash.org](https://minutocash.org/)
 
@@ -514,6 +514,6 @@ The app is in **beta** (`v0.7.0-beta`). Core and comfort features implemented an
 
 <div align="center">
 
-*Have a question that isn't answered here? [Open an issue](https://github.com/minutogit/human-money-app/issues) and we'll add it!*
+*Have a question that isn't answered here? [Open an issue](https://github.com/Human-Money-Project/human-money-app/issues) and we'll add it!*
 
 </div>

@@ -1220,7 +1220,7 @@ describe('SyncServiceSettingsCard Component', () => {
             distChannel: 'appimage',
             canDownloadInstaller: true,
             syncLatestVersion: '0.1.6',
-            syncReleaseUrl: 'https://github.com/minutogit/humoco-sync/releases/tag/v0.1.6',
+            syncReleaseUrl: 'https://github.com/Human-Money-Project/humoco-sync/releases/tag/v0.1.6',
         });
         vi.mocked(save).mockResolvedValueOnce('/tmp/humoco-sync-update.zip');
 
@@ -1282,7 +1282,7 @@ describe('SyncServiceSettingsCard Component', () => {
             distChannel: 'appimage',
             canDownloadInstaller: true,
             syncLatestVersion: '0.1.6',
-            syncReleaseUrl: 'https://github.com/minutogit/humoco-sync/releases/tag/v0.1.6',
+            syncReleaseUrl: 'https://github.com/Human-Money-Project/humoco-sync/releases/tag/v0.1.6',
         });
 
         render(
