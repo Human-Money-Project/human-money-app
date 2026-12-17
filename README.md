@@ -9,7 +9,7 @@
 An open-source **desktop and mobile app** for human-issued, offline-first, trust-based value exchange.
 
 [![Build Status](https://github.com/Human-Money-Project/human-money-app/actions/workflows/release.yml/badge.svg)](https://github.com/Human-Money-Project/human-money-app/actions)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-0.9.1-blue)](https://github.com/Human-Money-Project/human-money-app/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-lightgrey)](https://github.com/Human-Money-Project/human-money-app/releases)
 [![Languages](https://img.shields.io/badge/languages-EN%20%7C%20DE%20%7C%20ES%20%7C%20FR%20%7C%20IT-green)](#-localization)
@@ -234,7 +234,7 @@ This software is in **Pre-Launch Beta (`v0.9.1`)**. Core voucher, Web of Trust, 
 
 ## 📄 License
 
-Licensed under the **MIT License** — see [`LICENSE`](LICENSE) for details.
+Licensed under the **Apache License 2.0** — see [`LICENSE`](LICENSE) for details.
 
 <div align="center">
 

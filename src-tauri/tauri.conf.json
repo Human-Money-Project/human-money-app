@@ -33,6 +33,7 @@
   },
   "bundle": {
     "active": true,
+    "license": "Apache-2.0",
     "targets": ["nsis", "deb", "appimage", "dmg"],
     "icon": [
       "icons/32x32.png",

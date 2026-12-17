@@ -46,7 +46,7 @@ No. Human Money is designed as a **complement** to existing monetary systems, no
 
 ### Who is behind this project?
 
-The project is supported by the **Menschlich Miteinander** association ([menschlich-miteinander.org](https://menschlich-miteinander.org/en/)), whose mission is to redesign the tools of exchange for more self-determination, genuine community, and living diversity. The software is open source (MIT License) and welcomes community contributions.
+The project is supported by the **Menschlich Miteinander** association ([menschlich-miteinander.org](https://menschlich-miteinander.org/en/)), whose mission is to redesign the tools of exchange for more self-determination, genuine community, and living diversity. The software is open source (Apache License 2.0) and welcomes community contributions.
 
 ---
 
