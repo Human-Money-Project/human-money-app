@@ -24,6 +24,8 @@ pub struct FrontendLockServerItemDto {
     pub max_retention_quarter: u16,
     pub probed_at_secs: u64,
     pub error: Option<String>,
+    #[serde(default)]
+    pub is_starter_sync: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

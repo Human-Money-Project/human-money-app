@@ -231,9 +231,20 @@ export function VoucherBasicsForm({
                 >
                     {t(
                         'voucher.basics.l2SimpleExplanation',
-                        'Helps prevent accidental double spending. The service cannot see balances or names, cannot freeze accounts, and vouchers remain usable offline if it is temporarily unreachable.'
+                        'Helps prevent accidental double spending. The service cannot see balances or names, cannot freeze accounts, and vouchers remain usable offline even if a free service is unavailable or shuts down.'
                     )}
                 </p>
+                {!allowOfflineOnly && Boolean(effectiveSelectedServer?.isStarterSync) && (
+                    <p
+                        data-testid="voucher-l2-starter-sync-notice"
+                        className="text-[11px] text-theme-secondary leading-snug px-1"
+                    >
+                        {t(
+                            'voucher.basics.l2StarterSyncNotice',
+                            'Starter service note: For long-term vouchers, switching later to a permanent club or personal service is recommended. If the starter service closes, your voucher remains usable offline.'
+                        )}
+                    </p>
+                )}
                 {onlyOwnServersSelectedForCosigned && (
                     <p
                         data-testid="cosigner-own-server-only-warning"

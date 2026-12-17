@@ -148,6 +148,7 @@ fn collect_overview_servers(
             max_retention_quarter: probe_opt.map(|p| p.max_retention_quarter).unwrap_or(0),
             probed_at_secs: probe_opt.map(|p| p.probed_at_secs).unwrap_or(0),
             error,
+            is_starter_sync: src.is_starter_sync,
         });
     }
 
@@ -182,6 +183,7 @@ fn collect_overview_servers(
             max_retention_quarter: probe.max_retention_quarter,
             probed_at_secs: probe.probed_at_secs,
             error,
+            is_starter_sync: false,
         });
     }
 

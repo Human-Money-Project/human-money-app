@@ -11481,7 +11481,7 @@
     "ai_hint": "Expert deep-dive help text for static pubkey-pinned Sync-Lock architecture."
   },
   "help.l2Protection.long": {
-    "source_text": "Online protection prevents the same voucher from being spent twice immediately when paying with an internet connection.\n\n• Trusted sync services store only an encrypted lock marker — without knowing amounts, currencies, or names.\n• Each voucher pins 1 to 5 fixed sync services by their cryptographic key (for example a single trusted regional club server, or several independent services together).\n• If a server moves to a new web address while keeping its cryptographic key, wallets follow the signed relocation automatically.\n• Once the voucher expires, these locks are deleted automatically. Vouchers without online protection work completely offline and expose double-spending automatically during the next sync.",
+    "source_text": "Online protection prevents the same voucher from being spent twice immediately when paying with an internet connection.\n\n• The chosen trusted sync service stores only an encrypted lock marker — without knowing amounts, currencies, or names.\n• Each voucher pins strictly 1 fixed protection server (N = 1) by its cryptographic key (preferably a trusted regional or club server).\n• Temporary starter services can also provide immediate online protection. If such a service later shuts down, already-issued vouchers remain valid offline — for long-term vouchers, a permanent club or self-hosted server is recommended.\n• If a server moves to a new web address while keeping its cryptographic key, wallets follow the signed relocation automatically.\n• Once the voucher expires, these locks are deleted automatically. Vouchers without online protection work completely offline and expose double-spending automatically during the next sync.",
     "status": {
       "en": "ai-translated",
       "de": "ai-translated",
@@ -11489,7 +11489,7 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     },
-    "ai_hint": "Long help text explaining static pubkey-pinned online lock protection (N=1..=5) and key-based domain relocation."
+    "ai_hint": "Long help text explaining static pubkey-pinned online lock protection (N=1), temporary starter services, and key-based domain relocation."
   },
   "help.l2Protection.short": {
     "source_text": "Protects online payments immediately against double-spending — without services seeing amounts, names, or balances.",
@@ -27286,7 +27286,7 @@
     "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "voucher.basics.l2SimpleExplanation": {
-    "source_text": "Helps prevent double spending. The service cannot access balances, see names, or freeze accounts, and vouchers remain usable offline if temporarily unreachable.",
+    "source_text": "Helps prevent double spending. The service cannot access balances, see names, or freeze accounts, and vouchers remain valid and usable offline even if a free service is unavailable or shuts down.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -27294,7 +27294,7 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     },
-    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
+    "ai_hint": "Synchronized N=1 online protection, offline survival on shutdown, and guided sync relocation copy."
   },
   "voucher.basics.l2SourceCircle": {
     "source_text": "Circle",
@@ -27328,6 +27328,17 @@
       "it": "ai-translated"
     },
     "ai_hint": "Short source badge for a configured trusted/public sync server."
+  },
+  "voucher.basics.l2StarterSyncNotice": {
+    "source_text": "Starter service note: For long-term vouchers, switching later to a permanent club or personal service is recommended. If the starter service closes, your voucher remains usable offline.",
+    "status": {
+      "en": "ai-translated",
+      "de": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Calm notice when a starter sync service is selected for voucher lock protection."
   },
   "voucher.basics.manageStandards": {
     "source_text": "Manage standards",

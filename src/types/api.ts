@@ -33,6 +33,7 @@ export interface LockServerItemDto {
     maxRetentionQuarter: number;
     probedAtSecs: number;
     error?: string | null;
+    isStarterSync?: boolean;
 }
 
 export interface LockProtectionOverviewDto {

@@ -423,4 +423,108 @@ describe('VoucherBasicsForm', () => {
         fireEvent.click(screen.getByTestId('required-sig-dec-guarantor'));
         expect(onReqChange).toHaveBeenCalledWith({ guarantor: 2, witness: 2 });
     });
+
+    it('shows starter sync notice only when a starter sync server is selected and online protection is active', () => {
+        const regularLockPub = 'aa'.repeat(32);
+        const starterLockPub = 'bb'.repeat(32);
+        const lockOverview = {
+            status: 'ready',
+            readyTrustedCount: 2,
+            hasOfflineCachedAnchor: false,
+            unresolvedIntentsCount: 0,
+            pendingRestoreReconciliation: false,
+            expectedLockPub: starterLockPub,
+            expectedSource: 'live',
+            servers: [
+                {
+                    writeUrl: 'https://regular.example/sync.php',
+                    readUrl: 'https://regular.example/d',
+                    adminPub: '11'.repeat(32),
+                    lockPub: regularLockPub,
+                    source: 'public',
+                    status: 'ok',
+                    trusted: true,
+                    allowPowTickets: false,
+                    maxRetentionQuarter: 8400,
+                    probedAtSecs: 1760000000,
+                    error: null,
+                    isStarterSync: false,
+                },
+                {
+                    writeUrl: 'https://starter.example/sync.php',
+                    readUrl: 'https://starter.example/d',
+                    adminPub: '22'.repeat(32),
+                    lockPub: starterLockPub,
+                    source: 'public',
+                    status: 'ok',
+                    trusted: true,
+                    allowPowTickets: false,
+                    maxRetentionQuarter: 8400,
+                    probedAtSecs: 1760000000,
+                    error: null,
+                    isStarterSync: true,
+                },
+            ],
+        };
+
+        const { rerender } = renderForm({
+            lockOverview,
+            selectedLockPub: starterLockPub,
+            allowOfflineOnly: false,
+        });
+        expect(screen.getByTestId('voucher-l2-simple-hint')).toBeInTheDocument();
+        expect(screen.getByTestId('voucher-l2-starter-sync-notice')).toBeInTheDocument();
+
+        rerender(
+            <UiModeProvider initialMode="simple">
+                <VoucherBasicsForm
+                    standards={mockStandardsWithNames}
+                    selectedStandardId=""
+                    onStandardChange={() => {}}
+                    amount=""
+                    onAmountChange={() => {}}
+                    validityValue={1}
+                    onValidityValueChange={() => {}}
+                    validityUnit="Y"
+                    onValidityUnitChange={() => {}}
+                    nonRedeemable={false}
+                    onNonRedeemableChange={() => {}}
+                    isLoading={false}
+                    errors={{}}
+                    standardRef={{ current: null }}
+                    amountRef={{ current: null }}
+                    lockOverview={lockOverview}
+                    selectedLockPub={regularLockPub}
+                    allowOfflineOnly={false}
+                />
+            </UiModeProvider>,
+        );
+        expect(screen.queryByTestId('voucher-l2-starter-sync-notice')).not.toBeInTheDocument();
+
+        rerender(
+            <UiModeProvider initialMode="simple">
+                <VoucherBasicsForm
+                    standards={mockStandardsWithNames}
+                    selectedStandardId=""
+                    onStandardChange={() => {}}
+                    amount=""
+                    onAmountChange={() => {}}
+                    validityValue={1}
+                    onValidityValueChange={() => {}}
+                    validityUnit="Y"
+                    onValidityUnitChange={() => {}}
+                    nonRedeemable={false}
+                    onNonRedeemableChange={() => {}}
+                    isLoading={false}
+                    errors={{}}
+                    standardRef={{ current: null }}
+                    amountRef={{ current: null }}
+                    lockOverview={lockOverview}
+                    selectedLockPub={starterLockPub}
+                    allowOfflineOnly={true}
+                />
+            </UiModeProvider>,
+        );
+        expect(screen.queryByTestId('voucher-l2-starter-sync-notice')).not.toBeInTheDocument();
+    });
 });

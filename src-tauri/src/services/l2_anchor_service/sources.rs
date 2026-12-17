@@ -35,6 +35,34 @@ pub(crate) struct KnownSyncSource {
     pub admin_pub: String,
     pub source: &'static str, // "own" | "circle" | "public"
     pub priority: u8,         // 0 = own, 1 = circle, 2 = public
+    pub is_starter_sync: bool,
+}
+
+fn upsert_known_sync_source(
+    by_url: &mut BTreeMap<String, KnownSyncSource>,
+    candidate: KnownSyncSource,
+) {
+    let norm = normalize_sync_url(&candidate.write_url);
+    if norm.is_empty() {
+        return;
+    }
+    if let Some(existing) = by_url.get_mut(&norm) {
+        existing.is_starter_sync |= candidate.is_starter_sync;
+        if existing.admin_pub.is_empty() && !candidate.admin_pub.is_empty() {
+            existing.admin_pub = candidate.admin_pub;
+        }
+        return;
+    }
+    if !candidate.admin_pub.is_empty() {
+        if let Some(existing) = by_url
+            .values_mut()
+            .find(|e| !e.admin_pub.is_empty() && e.admin_pub == candidate.admin_pub)
+        {
+            existing.is_starter_sync |= candidate.is_starter_sync;
+            return;
+        }
+    }
+    by_url.insert(norm, candidate);
 }
 
 pub(crate) fn collect_known_sync_sources(
@@ -51,19 +79,17 @@ pub(crate) fn collect_known_sync_sources(
             .ok()
             .flatten();
         if own_sunset.is_none() {
-            let norm = normalize_sync_url(&desc.write_url);
-            if !norm.is_empty() {
-                by_url.insert(
-                    norm,
-                    KnownSyncSource {
-                        write_url: desc.write_url.trim().to_string(),
-                        read_url: desc.read_url.trim().to_string(),
-                        admin_pub: desc.drop_pub.trim().to_ascii_lowercase(),
-                        source: "own",
-                        priority: 0,
-                    },
-                );
-            }
+            upsert_known_sync_source(
+                &mut by_url,
+                KnownSyncSource {
+                    write_url: desc.write_url.trim().to_string(),
+                    read_url: desc.read_url.trim().to_string(),
+                    admin_pub: desc.drop_pub.trim().to_ascii_lowercase(),
+                    source: "own",
+                    priority: 0,
+                    is_starter_sync: false,
+                },
+            );
         }
     }
 
@@ -73,24 +99,22 @@ pub(crate) fn collect_known_sync_sources(
         {
             continue;
         }
-        let norm = normalize_sync_url(&d.write_url);
-        if !norm.is_empty() && !by_url.contains_key(&norm) {
-            let (source, priority) = if d.slot_id.is_some() {
-                ("public", 2)
-            } else {
-                ("circle", 1)
-            };
-            by_url.insert(
-                norm,
-                KnownSyncSource {
-                    write_url: d.write_url.trim().to_string(),
-                    read_url: d.read_url.trim().to_string(),
-                    admin_pub: d.drop_pub.trim().to_ascii_lowercase(),
-                    source,
-                    priority,
-                },
-            );
-        }
+        let (source, priority) = if d.slot_id.is_some() {
+            ("public", 2)
+        } else {
+            ("circle", 1)
+        };
+        upsert_known_sync_source(
+            &mut by_url,
+            KnownSyncSource {
+                write_url: d.write_url.trim().to_string(),
+                read_url: d.read_url.trim().to_string(),
+                admin_pub: d.drop_pub.trim().to_ascii_lowercase(),
+                source,
+                priority,
+                is_starter_sync: false,
+            },
+        );
     }
 
     for s in &policy.public_syncs {
@@ -100,19 +124,17 @@ pub(crate) fn collect_known_sync_sources(
         {
             continue;
         }
-        let norm = normalize_sync_url(&s.write_url);
-        if !norm.is_empty() && !by_url.contains_key(&norm) {
-            by_url.insert(
-                norm,
-                KnownSyncSource {
-                    write_url: s.write_url.trim().to_string(),
-                    read_url: s.read_url.trim().to_string(),
-                    admin_pub: s.drop_pub.trim().to_ascii_lowercase(),
-                    source: "public",
-                    priority: 2,
-                },
-            );
-        }
+        upsert_known_sync_source(
+            &mut by_url,
+            KnownSyncSource {
+                write_url: s.write_url.trim().to_string(),
+                read_url: s.read_url.trim().to_string(),
+                admin_pub: s.drop_pub.trim().to_ascii_lowercase(),
+                source: "public",
+                priority: 2,
+                is_starter_sync: s.is_starter_sync,
+            },
+        );
     }
 
     let mut list: Vec<KnownSyncSource> = by_url.into_values().collect();
