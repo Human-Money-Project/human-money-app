@@ -116,6 +116,23 @@ fn collect_overview_servers(
         {
             continue;
         }
+        let effective_write_url = probe_opt
+            .map(|p| p.write_url.clone())
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| src.write_url.clone());
+        let effective_read_url = probe_opt
+            .map(|p| p.read_url.clone())
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| src.read_url.clone());
+        let effective_is_starter =
+            src.is_starter_sync || is_policy_starter_sync(policy, &admin_pub, &effective_write_url);
+        if let Some(existing) = servers.iter_mut().find(|item| {
+            (!lock_pub.is_empty() && item.lock_pub == lock_pub)
+                || (!admin_pub.is_empty() && item.admin_pub == admin_pub)
+        }) {
+            existing.is_starter_sync |= effective_is_starter;
+            continue;
+        }
         let trusted = if admin_pub.is_empty() {
             true
         } else {
@@ -131,14 +148,8 @@ fn collect_overview_servers(
         }
         let error = revoked_server_error(revoked, probe_opt.and_then(|p| p.error.as_ref()));
         servers.push(FrontendLockServerItemDto {
-            write_url: probe_opt
-                .map(|p| p.write_url.clone())
-                .filter(|u| !u.is_empty())
-                .unwrap_or_else(|| src.write_url.clone()),
-            read_url: probe_opt
-                .map(|p| p.read_url.clone())
-                .filter(|u| !u.is_empty())
-                .unwrap_or_else(|| src.read_url.clone()),
+            write_url: effective_write_url,
+            read_url: effective_read_url,
             admin_pub,
             lock_pub,
             source: src.source.to_string(),
@@ -148,7 +159,7 @@ fn collect_overview_servers(
             max_retention_quarter: probe_opt.map(|p| p.max_retention_quarter).unwrap_or(0),
             probed_at_secs: probe_opt.map(|p| p.probed_at_secs).unwrap_or(0),
             error,
-            is_starter_sync: src.is_starter_sync,
+            is_starter_sync: effective_is_starter,
         });
     }
 
@@ -171,6 +182,7 @@ fn collect_overview_servers(
             ready_trusted_count += 1;
         }
         let error = revoked_server_error(revoked, probe.error.as_ref());
+        let is_starter_sync = is_policy_starter_sync(policy, &ap, &probe.write_url);
         servers.push(FrontendLockServerItemDto {
             write_url: probe.write_url.clone(),
             read_url: probe.read_url.clone(),
@@ -183,7 +195,7 @@ fn collect_overview_servers(
             max_retention_quarter: probe.max_retention_quarter,
             probed_at_secs: probe.probed_at_secs,
             error,
-            is_starter_sync: false,
+            is_starter_sync,
         });
     }
 
@@ -426,55 +438,79 @@ pub(super) async fn probe_known_sync_sources_into_cache(
 
     if !probes.is_empty() {
         let _ = state.mutate_internal_lifecycle_for_session(session, password, |lc| {
-            let mut changed = false;
-            for mut probe in probes {
-                let norm_w = normalize_sync_url(&probe.write_url);
-                let hint_admin = (!probe.admin_pub.trim().is_empty())
-                    .then(|| probe.admin_pub.trim().to_ascii_lowercase())
-                    .or_else(|| src_admin_by_write_norm.get(&norm_w).cloned());
-                if probe.lock_pub.trim().is_empty() {
-                    let matched = lc
-                        .l2_probe_cache
-                        .values()
-                        .find(|e| !norm_w.is_empty() && normalize_sync_url(&e.write_url) == norm_w)
-                        .or_else(|| {
-                            let admin_hint = hint_admin.as_ref()?;
-                            let mut admin_matches = lc.l2_probe_cache.values().filter(|e| {
-                                !e.admin_pub.trim().is_empty()
-                                    && e.admin_pub.trim().eq_ignore_ascii_case(admin_hint)
-                            });
-                            let first = admin_matches.next()?;
-                            admin_matches.next().is_none().then_some(first)
-                        });
-                    if let Some(existing) = matched {
-                        probe.lock_pub = existing.lock_pub.clone();
-                        if probe.admin_pub.trim().is_empty() {
-                            probe.admin_pub = existing.admin_pub.clone();
-                        }
-                    }
-                }
-                if let Ok(lock_pk) = decode_hex_fixed::<32>(&probe.lock_pub) {
-                    let admin_pk = decode_hex_fixed::<32>(&probe.admin_pub).ok();
-                    if crate::l2_lifecycle::is_server_key_revoked(
-                        &offenders,
-                        &lock_pk,
-                        admin_pk.as_ref(),
-                    ) {
-                        probe.passed = false;
-                        probe.error = Some(
-                            "Server key or operator key is permanently revoked on ServerOffenderList"
-                                .to_string(),
-                        );
-                    }
-                }
-                if upsert_verified_lock_probe(&mut lc.l2_probe_cache, probe) {
-                    changed = true;
-                }
-            }
-            changed
+            merge_probed_lock_results_into_cache(
+                &mut lc.l2_probe_cache,
+                probes,
+                &src_admin_by_write_norm,
+                &offenders,
+            )
         });
     }
     Ok(())
+}
+
+pub(super) fn merge_probed_lock_results_into_cache(
+    cache: &mut BTreeMap<String, FrontendLockServerProbeResult>,
+    probes: Vec<FrontendLockServerProbeResult>,
+    src_admin_by_write_norm: &HashMap<String, String>,
+    offenders: &humoco_wot::ServerOffenderList,
+) -> bool {
+    let healthy_admins: HashSet<String> = probes
+        .iter()
+        .filter(|p| p.passed && p.delegation_valid && !p.admin_pub.trim().is_empty())
+        .map(|p| p.admin_pub.trim().to_ascii_lowercase())
+        .collect();
+    let mut changed = false;
+    for mut probe in probes {
+        let norm_w = normalize_sync_url(&probe.write_url);
+        let hint_admin = (!probe.admin_pub.trim().is_empty())
+            .then(|| probe.admin_pub.trim().to_ascii_lowercase())
+            .or_else(|| src_admin_by_write_norm.get(&norm_w).cloned());
+        if !probe.passed
+            && hint_admin
+                .as_ref()
+                .is_some_and(|a| healthy_admins.contains(a))
+        {
+            continue;
+        }
+        if probe.lock_pub.trim().is_empty() {
+            let matched = cache
+                .values()
+                .find(|e| !norm_w.is_empty() && normalize_sync_url(&e.write_url) == norm_w)
+                .or_else(|| {
+                    let admin_hint = hint_admin.as_ref()?;
+                    let mut admin_matches = cache.values().filter(|e| {
+                        !e.admin_pub.trim().is_empty()
+                            && e.admin_pub.trim().eq_ignore_ascii_case(admin_hint)
+                            && (e.write_url.trim().is_empty()
+                                || normalize_sync_url(&e.write_url) == norm_w
+                                || !e.passed)
+                    });
+                    let first = admin_matches.next()?;
+                    admin_matches.next().is_none().then_some(first)
+                });
+            if let Some(existing) = matched {
+                probe.lock_pub = existing.lock_pub.clone();
+                if probe.admin_pub.trim().is_empty() {
+                    probe.admin_pub = existing.admin_pub.clone();
+                }
+            }
+        }
+        if let Ok(lock_pk) = decode_hex_fixed::<32>(&probe.lock_pub) {
+            let admin_pk = decode_hex_fixed::<32>(&probe.admin_pub).ok();
+            if crate::l2_lifecycle::is_server_key_revoked(offenders, &lock_pk, admin_pk.as_ref()) {
+                probe.passed = false;
+                probe.error = Some(
+                    "Server key or operator key is permanently revoked on ServerOffenderList"
+                        .to_string(),
+                );
+            }
+        }
+        if upsert_verified_lock_probe(cache, probe) {
+            changed = true;
+        }
+    }
+    changed
 }
 
 pub(crate) async fn refresh_lock_servers_with_session(

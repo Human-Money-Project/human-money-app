@@ -448,7 +448,6 @@ describe('VoucherBasicsForm', () => {
                     maxRetentionQuarter: 8400,
                     probedAtSecs: 1760000000,
                     error: null,
-                    isStarterSync: false,
                 },
                 {
                     writeUrl: 'https://starter.example/sync.php',
@@ -467,14 +466,16 @@ describe('VoucherBasicsForm', () => {
             ],
         };
 
+        // Default auto-selection (selectedLockPub={null}, expectedLockPub=starterLockPub)
         const { rerender } = renderForm({
             lockOverview,
-            selectedLockPub: starterLockPub,
+            selectedLockPub: null,
             allowOfflineOnly: false,
         });
         expect(screen.getByTestId('voucher-l2-simple-hint')).toBeInTheDocument();
         expect(screen.getByTestId('voucher-l2-starter-sync-notice')).toBeInTheDocument();
 
+        // Omitted isStarterSync (undefined) hides starter notice
         rerender(
             <UiModeProvider initialMode="simple">
                 <VoucherBasicsForm

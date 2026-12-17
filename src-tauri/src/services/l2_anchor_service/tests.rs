@@ -3312,8 +3312,8 @@ fn test_cached_series_reuse_excludes_draining_server_online_and_offline() {
 }
 
 #[test]
-fn starter_sync_flag_propagates_and_or_merges_across_sources_and_relocation() {
-    let dir = TempDirGuard::new("starter_sync_overview");
+fn starter_sync_flag_or_merges_same_url_backfills_admin_pub_and_marks_paused_cache() {
+    let dir = TempDirGuard::new("starter_sync_same_url");
     let pw = "pw";
     let mut svc =
         crate::test_support::setup_test_app(&dir, "Alice", crate::test_support::ALICE_PHRASE, pw);
@@ -3321,125 +3321,72 @@ fn starter_sync_flag_propagates_and_or_merges_across_sources_and_relocation() {
     let state = crate::test_support::create_test_state(svc);
     let mut s = state.lock_service().unwrap();
 
-    let reg_admin_sk = SigningKey::from_bytes(&[0x31u8; 32]);
-    let reg_lock_sk = SigningKey::from_bytes(&[0x32u8; 32]);
-    let dup_admin_sk = SigningKey::from_bytes(&[0x33u8; 32]);
-    let dup_lock_sk = SigningKey::from_bytes(&[0x34u8; 32]);
-    let reloc_admin_sk = SigningKey::from_bytes(&[0x35u8; 32]);
-    let reloc_lock_sk = SigningKey::from_bytes(&[0x36u8; 32]);
+    let dup_admin_hex = hex::encode(
+        SigningKey::from_bytes(&[0x33u8; 32])
+            .verifying_key()
+            .as_bytes(),
+    );
+    let paused_admin_sk = SigningKey::from_bytes(&[0x35u8; 32]);
+    let paused_lock_sk = SigningKey::from_bytes(&[0x36u8; 32]);
+    let paused_admin_hex = hex::encode(paused_admin_sk.verifying_key().as_bytes());
     let cache_admin_sk = SigningKey::from_bytes(&[0x37u8; 32]);
     let cache_lock_sk = SigningKey::from_bytes(&[0x38u8; 32]);
 
-    let reg_w = "https://regular.example/sync.php";
-    let reg_r = "https://regular.example/d";
     let dup_w = "https://starter-dup.example/sync.php";
-    let dup_r = "https://starter-dup.example/d";
-    let reloc_old_w = "https://starter-old.example/sync.php";
-    let reloc_old_r = "https://starter-old.example/d";
-    let reloc_new_w = "https://starter-new.example/sync.php";
-    let reloc_new_r = "https://starter-new.example/d";
+    let paused_w = "https://starter-paused.example/sync.php";
     let cache_w = "https://cache-only.example/sync.php";
-    let cache_r = "https://cache-only.example/d";
-
-    let reg_admin_hex = hex::encode(reg_admin_sk.verifying_key().as_bytes());
-    let dup_admin_hex = hex::encode(dup_admin_sk.verifying_key().as_bytes());
-    let reloc_admin_hex = hex::encode(reloc_admin_sk.verifying_key().as_bytes());
 
     let mut policy = SecurityPolicy::default();
-    // Same-URL overlap + domain relocation in market_selected_syncs (has no is_starter_sync field)
     policy.market_selected_syncs.push(
         humoco_market::DropDescriptor {
             write_url: dup_w.to_string(),
-            read_url: dup_r.to_string(),
+            read_url: "https://starter-dup.example/d".to_string(),
             slot_id: Some("slot-dup".to_string()),
-            drop_pub: dup_admin_hex.clone(),
+            drop_pub: String::new(),
         }
         .into(),
     );
-    policy.market_selected_syncs.push(
-        humoco_market::DropDescriptor {
-            write_url: reloc_old_w.to_string(),
-            read_url: reloc_old_r.to_string(),
-            slot_id: Some("slot-reloc".to_string()),
-            drop_pub: reloc_admin_hex.clone(),
-        }
-        .into(),
-    );
-    // Regular sync (false) + both starter syncs (true) in public_syncs
-    policy.public_syncs.push(crate::settings::StoredPublicSync {
-        write_url: reg_w.to_string(),
-        read_url: reg_r.to_string(),
-        drop_pub: reg_admin_hex.clone(),
-        is_starter_sync: false,
-        ..Default::default()
-    });
     policy.public_syncs.push(crate::settings::StoredPublicSync {
         write_url: dup_w.to_string(),
-        read_url: dup_r.to_string(),
+        read_url: "https://starter-dup.example/d".to_string(),
         drop_pub: dup_admin_hex.clone(),
         is_starter_sync: true,
         ..Default::default()
     });
     policy.public_syncs.push(crate::settings::StoredPublicSync {
-        write_url: reloc_new_w.to_string(),
-        read_url: reloc_new_r.to_string(),
-        drop_pub: reloc_admin_hex.clone(),
+        write_url: paused_w.to_string(),
+        read_url: "https://starter-paused.example/d".to_string(),
+        drop_pub: paused_admin_hex.clone(),
+        enabled: false,
         is_starter_sync: true,
         ..Default::default()
     });
+    policy
+        .lock_trust_by_admin_pub
+        .insert(paused_admin_hex.clone(), true);
 
     let sources = collect_known_sync_sources(&state, &mut s, &policy, Some(pw));
-    assert_eq!(
-        sources.len(),
-        3,
-        "duplicate URL and relocated admin_pub must deduplicate"
-    );
-    let src_reg = sources
-        .iter()
-        .find(|x| x.admin_pub == reg_admin_hex)
-        .unwrap();
-    let src_dup = sources
-        .iter()
-        .find(|x| x.admin_pub == dup_admin_hex)
-        .unwrap();
-    let src_reloc = sources
-        .iter()
-        .find(|x| x.admin_pub == reloc_admin_hex)
-        .unwrap();
-    assert!(!src_reg.is_starter_sync);
-    assert!(
-        src_dup.is_starter_sync,
-        "same-URL merge must OR-preserve is_starter_sync"
-    );
-    assert!(
-        src_reloc.is_starter_sync,
-        "admin_pub relocation merge must OR-preserve is_starter_sync"
-    );
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].admin_pub, dup_admin_hex);
+    assert!(sources[0].is_starter_sync);
 
-    let reg_probe =
-        build_signed_probe_dto(&reg_admin_sk, &reg_lock_sk, reg_w, reg_r, 1_760_000_000);
-    let dup_probe =
-        build_signed_probe_dto(&dup_admin_sk, &dup_lock_sk, dup_w, dup_r, 1_760_000_000);
-    let reloc_probe = build_signed_probe_dto(
-        &reloc_admin_sk,
-        &reloc_lock_sk,
-        reloc_new_w,
-        reloc_new_r,
+    let paused_probe = build_signed_probe_dto(
+        &paused_admin_sk,
+        &paused_lock_sk,
+        paused_w,
+        "https://starter-paused.example/d",
         1_760_000_000,
     );
     let cache_probe = build_signed_probe_dto(
         &cache_admin_sk,
         &cache_lock_sk,
         cache_w,
-        cache_r,
+        "https://cache-only.example/d",
         1_760_000_000,
     );
-
     let lc = InternalLifecycleState {
         l2_probe_cache: BTreeMap::from([
-            (reg_probe.lock_pub.clone(), reg_probe),
-            (dup_probe.lock_pub.clone(), dup_probe),
-            (reloc_probe.lock_pub.clone(), reloc_probe),
+            (paused_probe.lock_pub.clone(), paused_probe),
             (cache_probe.lock_pub.clone(), cache_probe),
         ]),
         ..Default::default()
@@ -3455,32 +3402,173 @@ fn starter_sync_flag_propagates_and_or_merges_across_sources_and_relocation() {
         Some(pw),
     )
     .unwrap();
-    assert_eq!(overview.servers.len(), 4);
-
-    let item_reg = overview
-        .servers
-        .iter()
-        .find(|i| i.admin_pub == reg_admin_hex)
-        .unwrap();
     let item_dup = overview
         .servers
         .iter()
         .find(|i| i.admin_pub == dup_admin_hex)
         .unwrap();
-    let item_reloc = overview
+    let item_paused = overview
         .servers
         .iter()
-        .find(|i| i.admin_pub == reloc_admin_hex)
+        .find(|i| i.admin_pub == paused_admin_hex)
         .unwrap();
     let item_cache = overview
         .servers
         .iter()
-        .find(|i| i.source == "cache")
+        .find(|i| i.write_url == cache_w)
         .unwrap();
-
-    assert!(!item_reg.is_starter_sync);
     assert!(item_dup.is_starter_sync);
-    assert!(item_reloc.is_starter_sync);
-    assert_eq!(item_reloc.write_url, reloc_new_w);
+    assert!(item_paused.is_starter_sync);
     assert!(!item_cache.is_starter_sync);
+}
+
+#[test]
+fn relocated_starter_sync_preserves_new_url_for_probing_and_deduplicates_overview() {
+    let dir = TempDirGuard::new("starter_sync_reloc");
+    let pw = "pw";
+    let mut svc =
+        crate::test_support::setup_test_app(&dir, "Alice", crate::test_support::ALICE_PHRASE, pw);
+    svc.unlock_session(pw, 600).unwrap();
+    let state = crate::test_support::create_test_state(svc);
+    let mut s = state.lock_service().unwrap();
+
+    let reloc_admin_sk = SigningKey::from_bytes(&[0x35u8; 32]);
+    let reloc_lock_sk = SigningKey::from_bytes(&[0x36u8; 32]);
+    let reloc_admin_hex = hex::encode(reloc_admin_sk.verifying_key().as_bytes());
+    let old_w = "https://starter-old.example/sync.php";
+    let new_w = "https://starter-new.example/sync.php";
+    let new_r = "https://starter-new.example/d";
+
+    let mut policy = SecurityPolicy::default();
+    policy.market_selected_syncs.push(
+        humoco_market::DropDescriptor {
+            write_url: old_w.to_string(),
+            read_url: "https://starter-old.example/d".to_string(),
+            slot_id: Some("slot-reloc".to_string()),
+            drop_pub: reloc_admin_hex.clone(),
+        }
+        .into(),
+    );
+    policy.public_syncs.push(crate::settings::StoredPublicSync {
+        write_url: new_w.to_string(),
+        read_url: new_r.to_string(),
+        drop_pub: reloc_admin_hex.clone(),
+        is_starter_sync: true,
+        ..Default::default()
+    });
+
+    let sources = collect_known_sync_sources(&state, &mut s, &policy, Some(pw));
+    assert_eq!(
+        sources.len(),
+        2,
+        "both stale and relocated URLs must remain probeable"
+    );
+    assert!(sources
+        .iter()
+        .any(|x| x.write_url == new_w && x.is_starter_sync));
+    assert!(sources
+        .iter()
+        .any(|x| x.write_url == old_w && x.is_starter_sync));
+
+    let reloc_probe =
+        build_signed_probe_dto(&reloc_admin_sk, &reloc_lock_sk, new_w, new_r, 1_760_000_000);
+    let lc = InternalLifecycleState {
+        l2_probe_cache: BTreeMap::from([(reloc_probe.lock_pub.clone(), reloc_probe)]),
+        ..Default::default()
+    };
+
+    let overview = build_lock_protection_overview_from_service(
+        &state,
+        &mut s,
+        &policy,
+        &lc,
+        None,
+        None,
+        Some(pw),
+    )
+    .unwrap();
+    assert_eq!(
+        overview.servers.len(),
+        1,
+        "relocated logical server must deduplicate in overview"
+    );
+    assert_eq!(overview.ready_trusted_count, 1);
+    assert_eq!(overview.servers[0].write_url, new_w);
+    assert!(overview.servers[0].is_starter_sync);
+}
+
+#[test]
+fn stale_relocated_url_failure_does_not_poison_healthy_live_probe_cache() {
+    let admin_sk = SigningKey::from_bytes(&[0x41u8; 32]);
+    let lock_sk = SigningKey::from_bytes(&[0x42u8; 32]);
+    let admin_hex = hex::encode(admin_sk.verifying_key().as_bytes());
+    let lock_hex = hex::encode(lock_sk.verifying_key().as_bytes());
+    let old_w = "https://old-host.example/sync.php";
+    let new_w = "https://new-host.example/sync.php";
+    let new_r = "https://new-host.example/d";
+
+    let healthy_new = build_signed_probe_dto(&admin_sk, &lock_sk, new_w, new_r, 1_760_000_010);
+    let failed_old = FrontendLockServerProbeResult {
+        write_url: old_w.to_string(),
+        read_url: String::new(),
+        drop_pub: String::new(),
+        admin_pub: String::new(),
+        lock_pub: String::new(),
+        delegation_valid: false,
+        passed: false,
+        probed_at_secs: 1_760_000_020,
+        delegation: None,
+        error: Some("410 Gone".into()),
+        ..healthy_new.clone()
+    };
+    let src_admins = std::collections::HashMap::from([
+        (old_w.to_string(), admin_hex.clone()),
+        (new_w.to_string(), admin_hex),
+    ]);
+    let offenders = humoco_wot::ServerOffenderList::new();
+
+    // 1. Same-batch race in both orders preserves healthy live probe
+    for batch in [
+        vec![healthy_new.clone(), failed_old.clone()],
+        vec![failed_old.clone(), healthy_new.clone()],
+    ] {
+        let mut cache = BTreeMap::new();
+        assert!(merge_probed_lock_results_into_cache(
+            &mut cache,
+            batch,
+            &src_admins,
+            &offenders
+        ));
+        let entry = cache.get(&lock_hex).unwrap();
+        assert!(entry.passed);
+        assert_eq!(entry.write_url, new_w);
+    }
+
+    // 2. Warm healthy cache at new_w is not poisoned by a later failure at stale old_w
+    let mut warm_cache = BTreeMap::from([(lock_hex.clone(), healthy_new.clone())]);
+    assert!(!merge_probed_lock_results_into_cache(
+        &mut warm_cache,
+        vec![failed_old],
+        &src_admins,
+        &offenders,
+    ));
+    assert!(warm_cache.get(&lock_hex).unwrap().passed);
+
+    // 3. Positive control: a newer failure at the SAME live URL (new_w) DOES mark passed=false
+    let failed_same = FrontendLockServerProbeResult {
+        passed: false,
+        delegation_valid: false,
+        lock_pub: String::new(),
+        probed_at_secs: 1_760_000_030,
+        delegation: None,
+        error: Some("timeout".into()),
+        ..healthy_new
+    };
+    assert!(merge_probed_lock_results_into_cache(
+        &mut warm_cache,
+        vec![failed_same],
+        &src_admins,
+        &offenders
+    ));
+    assert!(!warm_cache.get(&lock_hex).unwrap().passed);
 }

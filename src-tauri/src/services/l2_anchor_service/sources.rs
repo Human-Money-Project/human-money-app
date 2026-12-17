@@ -38,6 +38,16 @@ pub(crate) struct KnownSyncSource {
     pub is_starter_sync: bool,
 }
 
+pub(super) fn is_policy_starter_sync(
+    policy: &SecurityPolicy,
+    admin_pub: &str,
+    write_url: &str,
+) -> bool {
+    policy.public_syncs.iter().any(|s| {
+        s.is_starter_sync && matches_sync_endpoint(&s.drop_pub, &s.write_url, admin_pub, write_url)
+    })
+}
+
 fn upsert_known_sync_source(
     by_url: &mut BTreeMap<String, KnownSyncSource>,
     candidate: KnownSyncSource,
@@ -52,15 +62,6 @@ fn upsert_known_sync_source(
             existing.admin_pub = candidate.admin_pub;
         }
         return;
-    }
-    if !candidate.admin_pub.is_empty() {
-        if let Some(existing) = by_url
-            .values_mut()
-            .find(|e| !e.admin_pub.is_empty() && e.admin_pub == candidate.admin_pub)
-        {
-            existing.is_starter_sync |= candidate.is_starter_sync;
-            return;
-        }
     }
     by_url.insert(norm, candidate);
 }
@@ -138,6 +139,11 @@ pub(crate) fn collect_known_sync_sources(
     }
 
     let mut list: Vec<KnownSyncSource> = by_url.into_values().collect();
+    for src in &mut list {
+        if !src.is_starter_sync && is_policy_starter_sync(policy, &src.admin_pub, &src.write_url) {
+            src.is_starter_sync = true;
+        }
+    }
     list.sort_by(|a, b| {
         a.priority
             .cmp(&b.priority)
