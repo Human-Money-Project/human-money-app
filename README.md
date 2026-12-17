@@ -6,214 +6,169 @@
 
 **Money from people, for people — no banks, no blockchain.**
 
-The first open-source desktop wallet for human-issued, offline-first, trust-based value exchange.
+An open-source **desktop and mobile app** for human-issued, offline-first, trust-based value exchange.
 
 [![Build Status](https://github.com/Human-Money-Project/human-money-app/actions/workflows/release.yml/badge.svg)](https://github.com/Human-Money-Project/human-money-app/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.7.0--beta-blue)](https://github.com/Human-Money-Project/human-money-app/releases)
+[![Version](https://img.shields.io/badge/version-0.9.1-blue)](https://github.com/Human-Money-Project/human-money-app/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-lightgrey)](https://github.com/Human-Money-Project/human-money-app/releases)
 [![Languages](https://img.shields.io/badge/languages-EN%20%7C%20DE%20%7C%20ES%20%7C%20FR%20%7C%20IT-green)](#-localization)
-[![Status: MVP](https://img.shields.io/badge/status-MVP%20%2F%20Prototype-orange)](#%EF%B8%8F-status--disclaimer)
+[![Status: Beta](https://img.shields.io/badge/status-Pre--Launch%20Beta-orange)](#%EF%B8%8F-status--disclaimer)
 
-> **⚠️ This is an early MVP / Prototype.** Intended for experimentation and community testing. Not recommended for high-value production use yet.
+> **Pre-Launch Beta (`v0.9.1`):** Start 100% offline in seconds with built-in test vouchers (**FreeTaler**), explore local trust circles and the marketplace, or host your own lightweight community sync mailbox. Not recommended for high-value production use until v1.0 launch.
 
 </div>
 
 ---
 
-## 🌱 A New Paradigm for Value Exchange
+## 🌱 A Human-Centered Paradigm for Value Exchange
 
-Human Money introduces a fundamentally different model for how value can be created and exchanged. It is not a cryptocurrency, not a banking app, and not a payment processor. It is a **complementary, decentralized value exchange system** — built around the principle that every person, business, community, or even a municipality can create their own value instruments, backed by whatever they choose.
+Human Money is a quiet, practical everyday tool built on a simple idea: **people create value through real work, skills, goods, and mutual promises — not through banks, mining rigs, or central gatekeepers.** Communities freely define their own voucher standards without central planning, fixed exchange rates, or transaction fees. *"Trust people, verify math."*
 
 | Traditional Money / Crypto | Human Money |
 |---|---|
-| Trustless — math replaces human trust | **Trust-based** — DID keys build real reputation over time |
-| Prevent fraud through global consensus | **Detect fraud** deterministically — cheaters sign their own proof |
-| Global ledger / blockchain required | **Knowledge lives in files** — no ledger, fully offline |
-| Central bank or protocol issues money | **Anyone can issue** — person, firm, community, or state |
-| Money tends to accumulate centrally | **Hyperlocal by design** — value always flows back to its emitter |
-
-### What "Human Money" means
-
-The name reflects the core idea: value originates from humans — from their time, skills, products, and promises — not from algorithms or institutions. The system is designed to put **people back at the center of economic exchange**.
+| Trustless — math tries to replace human trust | **Trust-aware** — personal contacts and real reputation come first |
+| Global consensus or central bank ledger required | **Self-contained vouchers** — every voucher works 100% offline |
+| Mining, staking, gas fees, or bank accounts | **Free local start** — zero fees, zero accounts, zero custody |
+| Central issuer controls supply | **Human-backed** — anyone or any community can issue promises |
+| Wealth tends to concentrate centrally | **Circular & regional** — value naturally flows back to its issuer |
 
 ---
 
 ## 📸 Screenshots
 
-<p float="left">
-  <img src="docs/screenshots/login.png" width="48%" alt="Login & Onboarding" />
-  <img src="docs/screenshots/dashboard.png" width="48%" alt="Dashboard" />
-</p>
-<p float="left">
-  <img src="docs/screenshots/create_voucher.png" width="48%" alt="Create Voucher" />
-  <img src="docs/screenshots/send.png" width="48%" alt="Send Voucher" />
-</p>
+*Captured live from `v0.9.1` using real offline **FreeTaler (`TEST-Taler`)** voucher transfers between Alice and Bob — no mocked UI.*
+
+<table>
+  <tr>
+    <td width="64%" valign="top">
+      <img src="docs/screenshots/dashboard.png" alt="Desktop Dashboard with real FreeTaler balance and activity" width="100%" />
+      <br /><sub><b>Dashboard (Desktop):</b> Live <code>TEST-Taler</code> balance and verified incoming/outgoing transfers.</sub>
+    </td>
+    <td width="36%" valign="top" align="center">
+      <img src="docs/screenshots/mobile_dashboard.png" alt="Mobile Dashboard (Android / Smartphone viewport)" width="100%" />
+      <br /><sub><b>Mobile View:</b> Same full app for daily use on the go (Android APK &amp; responsive shell).</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/send.png" alt="Send Vouchers with recipient trust badge and automatic change" width="100%" />
+      <br /><sub><b>Send Vouchers:</b> Contact trust signal, automatic change splitting, and stealth privacy by default.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/create_voucher.png" alt="Create FreeTaler Voucher" width="100%" />
+      <br /><sub><b>Create Voucher:</b> Issue <code>FreeTaler</code>, <code>Minuto</code>, or custom community vouchers in seconds.</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## 💡 How It Works
 
-### The Voucher Lifecycle
+### 1. Portable Value Promises (100% Offline-First)
 
-Value is represented as **vouchers** — portable, cryptographically chained JSON files that carry their complete transaction history within themselves. Think of them as self-contained mini-blockchains.
+Every voucher is a self-contained, cryptographically chained JSON document (`ProofChain`). You can hand vouchers over face-to-face via QR code, `.transfer` file, messenger, or email — **no internet connection required**.
 
-```
-1. Alice creates a voucher backed by her skills (e.g. 10 hours of carpentry work)
+```text
+1. Alice issues a voucher backed by her skills (e.g. 10 hours of carpentry or repair work)
        ↓
-2. She helps Bob and signs the voucher over to him (file + signature)
+2. She pays Bob, who passes part of it to Carol, who pays Dave...
        ↓
-3. Bob uses it to pay Carol, who passes it to Dave...
+3. Eventually the voucher returns to Alice — she honors it with the promised work
        ↓
-4. Eventually the voucher returns to Alice — she honors it by delivering the promised work
-       ↓
-5. Alice can now issue new vouchers, maintaining a healthy circulation
+4. Value circulates locally and settles cleanly, without debt traps or gatekeepers
 ```
 
-Files can be exchanged via **any medium** — email, USB stick, messaging app, or local network. **No internet connection is required** for the transaction itself.
+### 2. Offline Fraud Detection + Optional Online Protection
 
-### The Fraud Detection Mechanism
-
-Human Money does not try to prevent fraud — it makes fraud **mathematically certain to be discovered**:
-
-> When someone attempts a double-spend, they must **digitally sign** the transaction twice. This creates tamper-proof cryptographic evidence directly in the signature chain. As files circulate and eventually converge, fraud is always detected.
-
-Additionally, background **gossip mechanisms** distribute anonymous fingerprints across the network. Fraudsters do not even need to encounter the same person — their traces are distributed automatically.
-
-**The consequence:** A fraudster must either face responsibility or lose their cryptographic reputation (DID key), effectively being excluded from the community. In a trust-based system, social exclusion is the ultimate penalty — and it is self-imposed.
-
-### The Hyperlocal Property
-
-Every voucher is intrinsically tied to its emitter. Even if it circulates globally, **value always returns to the local issuer**. This structural property:
-- Prevents capital accumulation at scale
-- Preserves the local character of value instruments, even in large networks
-- Creates strong economic incentives for issuers to be trustworthy
+- **Offline Safety (`SST V5`):** If someone deliberately double-spends a voucher offline, conflicting signatures contain a Pedersen-VRF Sigma proof (`SST V5`) that mathematically exposes the offender's identity when paths converge — while honest mistakes (like an accidental restore) can be resolved transparently with the affected party through social reconciliation.
+- **Two Honest Signals:** The app clearly separates *"Do I know and trust the issuer?"* (Web of Trust) from *"Was double-spending checked online?"* (optional Layer-2 lock check). Offline payments among people you trust are normal everyday life.
+- **Optional Online Postbox & Lock ([`humoco-sync`](https://github.com/Human-Money-Project/humoco-sync)):** Want automatic delivery, encrypted backups, and preventive double-spend checks with strangers? Connect a public community sync service or export a **pre-configured 7-file PHP ZIP** (runs on ordinary shared web hosting) or Rust server bundle right from **Settings**.
+- **Permanent Phase-2 Horizon ([`human-money-node`](https://github.com/Human-Money-Project/human-money-node)):** As communities grow, cooperative notary cells & trust-based alliances (*HMNN v2+*, active `2.0.0-alpha.1`) coexist permanently alongside `humoco-sync` on equal footing — giving groups worldwide stranger-protection with zero blockchain and zero Euro protocol clearing.
 
 ---
 
 ## 🎫 Voucher Standards
 
-A **standard** defines the rules for a type of voucher: what backs it, how long it is valid, what signatures are required, and how value is denominated. Standards are flexible — they can require guarantors, community endorsements, or no additional verification at all.
+A **standard** defines the rules for a voucher type (unit, divisibility, validity period, required guarantors, and custom CEL rules).
 
 | Standard | Description | Status |
 |---|---|---|
-| **FreeTaler** | Test standard — intentionally worthless, for safe experimentation | Included |
-| **Minuto** | Time-backed standard, inspired by the paper-based [Minuto](https://minutocash.org/) system. Backed by the issuer's skills and time, optionally secured by guarantors | Demo included |
-| **Custom** | Any community, business, or region can define their own standard — backed by time, raw materials, services, fiat-pegged, or anything else the market agrees on | Open standard |
-
-> **Vouchers are time-limited by design.** In practice they remain value-stable as long as they circulate and are redeemed. When redeemed, the issuer can create new vouchers, maintaining a healthy flow.
+| **FreeTaler** | Divisible test standard (`TEST-Taler`, 0 guarantors required) — ideal for trying every flow safely | Included |
+| **Minuto** | Time-backed standard inspired by the paper-based [Minuto](https://minutocash.org/) system, with guarantor signatures | Included |
+| **Custom** | Any neighborhood, club, business, or region can define its own TOML + CEL voucher standard | Open standard |
 
 ---
 
 ## ✨ App Features
 
-### 🔒 Identity & Security
-- **Multi-profile support** with encrypted local storage
-- **BIP-39 Mnemonic recovery** (multi-language, including a custom high-security German wordlist)
-- **Configurable session timeouts** and pessimistic directory locking
-- **WalletSeal (Rollback Protection):** Detects and locks down stale or rolled-back wallet states
-- **Device Binding (Anti-Cloning):** Prevents accidental state forks by binding profiles to a unique Host/Instance ID
+### 🧭 Built for Everyday Clarity
+- **Simple Mode (Default) & Expert Mode:** Progressive disclosure keeps everyday paying, receiving, and creating calm and jargon-free (`UX_GLOSSARY.md`), while Expert Mode reveals full cryptographic details, diagnostic logs, and raw identifiers.
+- **5 Full Languages:** English, German, Spanish, French, and Italian with automatic detection and instant switching.
+- **Desktop & Mobile (Android):** Responsive Tauri v2 app across Windows, macOS, Linux, and Android (`content://` file handling, QR scanning, deep links).
 
-### 🎫 Voucher Lifecycle
-- Create vouchers based on flexible, TOML-defined standards
-- Real-time signature impact evaluation against CEL standard rules
-- Multi-signature workflows (request, create, attach, remove)
-- Segmented test/real voucher mode selector
-- GPS & map-link coordinate helpers for geolocation-aware vouchers
+### 🤝 Trust, Contacts & Local Marketplace (`humoco-wot` & `humoco-market`)
+- **Subjective Web of Trust:** Rate contacts locally (0–3), see bridge contacts via `<TrustBadge />`, verify community/provider seals (`BinaryFuse64`), and propagate signed server offender proofs — with **zero global credit scores**.
+- **Signed Business Cards (`.hmcard`) & Marketplace:** Share skills, offers, and local ads with privacy-safe radius filtering and encrypted media — plus passive local balances showing how much you already hold from someone.
+- **Payment Requests (`humoco://pay`):** Request specific amounts and standards via QR or link, optionally attaching your own 1-hop trust list for new contacts.
 
-### 💸 Transactions
-- Send value bundles with **3 encryption modes:**
-  - **DID-Asymmetric** — encrypted for a specific recipient's public key
-  - **Password-Symmetric** — encrypted with a shared password
-  - **Cleartext** — maximum interoperability
-- **Stealth Mode:** Hides the sender's DID from the transaction chain (except from the issuer). Fraud still mathematically exposes the identity.
-- Auto-processing of incoming file bundles with smart password prompting
+### 🔒 Identity, Privacy & Recovery
+- **Stealth Privacy by Default:** Shielded transfers protect sender identities from casual observers on the chain, while fraud still mathematically exposes cheaters.
+- **Quick-PIN & Cashier Mode (`DailyPay` / `ReceiveOnly`):** Fast everyday sign-in and restricted staff/shop till sessions that never expose your recovery words (`MnemonicVaultPayload` isolation).
+- **Backup, Emergency Sheet & Social Recovery:** Encrypted `.hmcbackup` exports, printable 1-page Emergency Kits (`@media print`), `WalletSeal` rollback protection, and Shamir GF(256) Guardian Recovery via trusted contacts.
 
-### 📊 History & Audit
-- Full transaction history with detailed audit logs
-- Balance aggregation by currency/standard
-- Encrypted address book with contact trust management
-- Activity log with stealth identity resolution (automatic DID → name lookup)
-
-### ⚖️ Decentralized Fraud Management
-- VIP Gossip propagation for anonymous fraud fingerprints
-- Visual "Known Offender" reputation warnings
-- Persistent local conflict overrides (forgiveness notes)
-- Automated victim/witness role detection with test coverage
-
-### 🌐 Localization
-- Full UI localization in **English, German, Spanish, French, and Italian**
-- Dynamic language detection and manual language selector
-- Structured i18n error messages with variable interpolation
+### 📬 Zero-Knowledge Comfort Sync & Self-Hosting
+- **Own Sync Service in Minutes:** Export an overwrite-safe 7-file PHP archive or turnkey Rust/Docker setup directly inside Settings.
+- **Guided Host Relocation & Orderly Sunset:** Move your server domain cleanly in two guided steps or wind down a server gracefully without stranding active vouchers.
+- **Encrypted Cloud Backups & Async Inbox:** AEAD-encrypted backups (`HMBKP002` + delta channel) and ticket-authenticated async payments (`HMPOST02`) — servers never see plaintext vouchers, contacts, or balances.
+- **Signed Update Checks:** Opt-in, zero-tracking update verification using offline Ed25519 release manifests.
 
 ---
 
-## 🏗️ Architecture & SDK
+## 🏗️ Ecosystem & Architecture
+
+`human-money-app` brings together the shared Rust crates of the [**Human Money Project**](https://github.com/Human-Money-Project):
 
 ```mermaid
 graph TD
-    subgraph Frontend["React 19 Frontend"]
-        UI["UI Components (React + Tailwind CSS v4)"]
-        Services["TypeScript Service Layer"]
+    subgraph Frontend["React 19 + Tailwind CSS v4 (5 Locales)"]
+        UI["Simple / Expert UI Components"]
+        Services["TypeScript Services & Deep Links"]
         UI -->|"typed calls"| Services
     end
 
-    subgraph Bridge["Tauri v2 Rust Bridge"]
-        Commands["Tauri Commands\n(auth, actions, queries, integrity)"]
-        DTOs["Backend DTOs\n(camelCase ↔ snake_case mapping)"]
-        Commands <-->|"From trait"| DTOs
+    subgraph Bridge["Tauri v2 Rust Bridge (src-tauri)"]
+        Commands["IPC Commands & AccessMode Guard"]
+        Market["humoco-market (Cards, QR, Shamir, AEAD Sync)"]
+        Commands <--> Market
     end
 
-    subgraph Core["human_money_core (Rust)"]
-        AppService["AppService Facade"]
-        Crypto["Ed25519 / X25519 Cryptography"]
-        Storage["Encrypted FileStorage"]
-        AppService --> Crypto
-        AppService --> Storage
+    subgraph Protocol["Shared Sovereign Rust Crates"]
+        Core["human_money_core\n(ProofChain, SST V5, CEL, FileStorage)"]
+        WoT["humoco-wot\n(Ego Graph, BinaryFuse64 Seals)"]
+        Proto["humoco-proto\n(N = 1 Locks & Phase-2 hmnn Wire)"]
+        Core --> Proto
     end
 
-    Services -->|"invoke() / JSON"| Commands
-    DTOs -->|"Core types"| AppService
+    subgraph OptionalL2["Optional Zero-Knowledge Layer 2 (Coexisting)"]
+        Sync["humoco-sync (v1.0 Online-Postfach\nN = 1 Lock, PHP >= 8.1 / Rust)"]
+        Node["human-money-node (Phase-2 Active\nHMNN v2+ Notary Cells & Alliances)"]
+    end
+
+    Services -->|"invoke()"| Commands
+    Commands --> Core
+    Commands --> WoT
+    Market --> Core
+    Bridge -.->|"HTTPS"| Sync
+    Core -.->|"Future Cell Anchor"| Node
 ```
 
-### The `human_money_core` SDK
-
-The [`human_money_core`](https://github.com/Human-Money-Project/human-money-core) Rust library is the engine behind this app — and it is designed to be used by anyone building on the Human Money ecosystem.
-
-It handles everything a client application needs:
-- ✅ Cryptography (Ed25519 signatures, X25519/ChaCha20-Poly1305 encryption)
-- ✅ Voucher standard parsing and validation
-- ✅ Transaction chain management
-- ✅ Fraud detection (SST V5 double-spend proofs)
-- ✅ Concrete encrypted file storage (`FileStorage` with `WalletSeal`)
-- ✅ Canonical single-identity accounts (`1 Account = 1 did:key`, multi-profile support)
-
-> **Developers:** You can build your own client (mobile, web, embedded) on top of `human_money_core`. This desktop app is the reference implementation.
-
-```toml
-# Cargo.toml
-[dependencies]
-human_money_core = { git = "https://github.com/Human-Money-Project/human-money-core" }
-```
-
----
-
-## 🔐 Security & Privacy Model
-
-### Fraud Detection via NIZK Identity Traps
-Any double-spend attempt creates a **Zero-Knowledge Non-Interactive Proof** (NIZK trap) directly inside the signature chain. The cryptographic identity of the fraudster is mathematically exposed when evidence converges — even across separate transaction paths, via anonymous fingerprint gossip.
-
-### WalletSeal — Rollback Protection
-The wallet is continuously sealed with a cryptographic hash of its state. Any attempt to roll back to a previous state (e.g., to "un-spend" a voucher) triggers an immediate lockdown, requiring explicit recovery.
-
-### Device Binding — Anti-Cloning
-Each wallet instance is bound to a unique Host/Instance ID. Copying a wallet file to another device is detected and handled through a secure **device handover** workflow. Accidental state forks are prevented by design.
-
-### Privacy & Stealth Mode
-Transactions can include **Stealth Mode**, which uses ephemeral keys to hide the sender's DID from the transaction history. This is a deliberate privacy trade-off: increased anonymity makes fraud tracing more complex, requiring manual chain reconstruction. A fraud attempt in Stealth Mode still mathematically exposes the fraudster's DID key.
-
-### Optional Layer 2 — Sync-Lock Double-Spend Protection
-The ecosystem includes an optional, asynchronous online Layer 2 (`humoco-sync` Blind Collision Lock committees with 1–5 servers, Green-Rule traffic light, and 3-phase rotation) for **preventive** double-spend checks without any global consensus mechanism. This layer is completely optional — all core voucher and WoT flows continue to work 100% offline.
+- [`human-money-core`](https://github.com/Human-Money-Project/human-money-core) — Sovereign L1 voucher engine, SST V5, CEL, `FileStorage`, WASM bindings
+- [`humoco-proto`](https://github.com/Human-Money-Project/humoco-proto) — Shared `#![forbid(unsafe_code)]` wire formats & verifiers
+- [`humoco-web-of-trust`](https://github.com/Human-Money-Project/humoco-web-of-trust) — Standalone subjective Web of Trust crate (`ADR 00–10`)
+- [`humoco-sync`](https://github.com/Human-Money-Project/humoco-sync) — Zero-knowledge comfort sync & `N = 1` lock server (PHP & Rust)
+- [`human-money-node`](https://github.com/Human-Money-Project/human-money-node) — Phase-2 cooperative notary cells & alliances (`2.0.0-alpha.1`)
 
 ---
 
@@ -221,66 +176,44 @@ The ecosystem includes an optional, asynchronous online Layer 2 (`humoco-sync` B
 
 ### Prerequisites
 
-- [Rust & Cargo](https://www.rust-lang.org/tools/install) (latest stable)
-- [Node.js (v20+) & npm](https://nodejs.org/)
-- [Tauri v2 system dependencies](https://v2.tauri.app/start/prerequisites/) for your platform
+- [Rust & Cargo](https://www.rust-lang.org/tools/install) (pinned `1.94.1` in `src-tauri/Cargo.toml`)
+- [Node.js (v22+) & npm](https://nodejs.org/)
+- [Tauri v2 system prerequisites](https://v2.tauri.app/start/prerequisites/) (for Android builds: JDK 21, Android SDK 36 & NDK 28)
 
-### Installation & Development
+### Clone & Run Locally
+
+`human-money-app` links its sibling Rust crates (`human-money-core`, `humoco-proto`, `humoco-web-of-trust`, and `humoco-sync`) from a shared parent folder:
 
 ```sh
-# 1. Clone the repository
+# 1. Clone the sibling repositories side-by-side
 git clone https://github.com/Human-Money-Project/human-money-app.git
+git clone https://github.com/Human-Money-Project/human-money-core.git
+git clone https://github.com/Human-Money-Project/humoco-proto.git
+git clone https://github.com/Human-Money-Project/humoco-web-of-trust.git
+git clone https://github.com/Human-Money-Project/humoco-sync.git
+
+# 2. Install frontend dependencies and start Desktop dev mode
 cd human-money-app
-
-# 2. Install frontend dependencies
-npm install
-
-# 3. Start in development mode (Vite dev server + Tauri window)
+npm ci
 npm run tauri dev
 ```
 
-### Download Pre-built Releases
-
-Pre-built installers for Windows, macOS, and Linux are available on the [**Releases page**](https://github.com/Human-Money-Project/human-money-app/releases).
+Pre-built Desktop installers (Windows, macOS, Linux) and Android APKs are published on the [**Releases page**](https://github.com/Human-Money-Project/human-money-app/releases).
 
 ---
 
-## 🧪 Testing
-
-The project uses a multi-layer testing strategy:
+## 🧪 Testing & Localization
 
 ```sh
-# Run the full quality gate (recommended before any commit)
+# Full quality gate (Frontend + IPC contracts + Rust Clippy + src-tauri & humoco-market tests)
 ./run-tests.sh --quiet
 
-# Frontend only (Vitest unit tests + ESLint + TypeScript checks)
-./run-tests.sh --frontend-only
+# Check Tauri JS/Rust version alignment and 5-locale translation parity
+npm run check-versions
+npm run i18n:check
 
-# Backend only (Cargo Clippy + Rust integration tests)
-./run-tests.sh --backend-only
-```
-
-The test suite covers:
-- **Frontend component tests** — React Testing Library (Vitest)
-- **IPC contract tests** — Static analysis validating all `invoke()` calls against registered Rust commands
-- **Rust integration tests** — Full command handler tests via `tauri::test::mock_builder`
-- **Cargo Clippy** — Hardened linting with warnings-as-errors
-
----
-
-## 🌍 Localization
-
-The app is fully localized in **5 languages**: English, German, Spanish, French, and Italian.
-
-```sh
-# Check translation status (shows missing/outdated keys)
-npm run i18n:status
-
-# Prepare new keys for translation
-npm run i18n:prep
-
-# Merge translated results
-npm run i18n:merge
+# Automated UI tour & headless multi-agent simulation
+npm run tour:auto
 ```
 
 ---
@@ -289,34 +222,19 @@ npm run i18n:merge
 
 The **Menschlich Miteinander** association supports this project. Their mission: *"Redesigning the tools of exchange — for more self-determination, genuine community, and living diversity."*
 
-🌐 **Website:** [menschlich-miteinander.org](https://menschlich-miteinander.org/en/)
-
-**Get involved:**
-- ❓ Read the [**FAQ**](docs/faq/FAQ.md) — answers to 40+ common questions
-- ⭐ Star this repo to show support
-- 🐛 [Report a bug](https://github.com/Human-Money-Project/human-money-app/issues)
-- 💬 Join the conversation at [menschlich-miteinander.org](https://menschlich-miteinander.org/en/)
-- 🏗️ Build your own client using [human-money-core](https://github.com/Human-Money-Project/human-money-core)
+- 🌐 **Website:** [menschlich-miteinander.org](https://menschlich-miteinander.org/en/)
+- ❓ **FAQ:** [Read the FAQ](docs/faq/FAQ.md)
+- 🐛 **Issues & Feedback:** [Open an issue](https://github.com/Human-Money-Project/human-money-app/issues)
 
 ---
 
 ## ⚠️ Status & Disclaimer
 
-This is an **early-stage MVP / Prototype** — the first software to make the Human Money concept tangible. Core workflows (create, send, receive, fraud detection) are functional and tested.
-
-- ✅ Suitable for: experimentation, community pilots, developer exploration
-- ⚠️ Not yet suitable for: high-value production transactions
-- 🚫 This is **not** a cryptocurrency, investment instrument, or financial product
-
-The Minuto paper-based voucher system has been tested by various community groups. This app brings that concept into the digital world for the first time.
-
----
+This software is in **Pre-Launch Beta (`v0.9.1`)**. Core voucher, Web of Trust, marketplace, backup, and `humoco-sync` workflows are thoroughly tested and ready for community pilots, experimentation, and developer evaluation — not yet for high-value production use. This is **not** a cryptocurrency, investment instrument, or financial product.
 
 ## 📄 License
 
-This project is licensed under the **MIT License**. See the [`LICENSE`](LICENSE) file for details.
-
----
+Licensed under the **MIT License** — see [`LICENSE`](LICENSE) for details.
 
 <div align="center">
 
