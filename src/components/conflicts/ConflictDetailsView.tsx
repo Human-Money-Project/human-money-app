@@ -15,7 +15,7 @@ import { TechId } from "../ui/TechId";
 import { PageLoadingState, PageEmptyState, PageErrorState } from "../ui/PageState";
 import { FullProofDetails, Contact } from "../../types";
 import { translateError, stringifyError } from "../../utils/errorHelper";
-import { canRevealInDir, openFileAsBytes, saveBytesToFile } from "../../utils/fileIo";
+import { canNativeShareFile, canRevealInDir, openFileAsBytes, shareOrSaveBytes } from "../../utils/fileIo";
 import { formatAmount, getDecimalFractionLength } from "../../utils/format";
 import {
     ShieldAlert,
@@ -213,12 +213,13 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
         setErrorMsg("");
         try {
             const bytes = await integrityService.exportDoubleSpendProof(proofId);
-            const saved = await saveBytesToFile(bytes, {
+            const saved = await shareOrSaveBytes(bytes, {
                 defaultFilename: `double-spend-${proofId.slice(0, 8)}.hmcproof`,
                 filters: [
                     { name: 'Double Spend Proof (.hmcproof)', extensions: ['hmcproof'] },
                     { name: t('voucher.export.allFiles'), extensions: ['*'] }
-                ]
+                ],
+                preferShare: canNativeShareFile(),
             });
             if (saved?.path) {
                 setExportedProofPath(saved.path);

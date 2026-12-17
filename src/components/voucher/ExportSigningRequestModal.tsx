@@ -10,7 +10,7 @@ import { translateError, translateErrorList } from "../../utils/errorHelper";
 import { ConfirmationModal } from "../ui/ConfirmationModal";
 import { Button } from "../ui/Button";
 import { AppConfigDto, Contact } from "../../types";
-import { saveBytesToFile } from "../../utils/fileIo";
+import { canNativeShareFile, shareOrSaveBytes } from "../../utils/fileIo";
 import { normalizeUserIdInput, parseHumocoInput } from "../../utils/humocoUri";
 import { findContactByDid } from "../../utils/userIdHelper";
 import { hasContactPostSync, hasLocalPostSync } from "../../utils/syncCapability";
@@ -184,7 +184,7 @@ export function ExportSigningRequestModal({
                   null
                 : null;
 
-            const saved = await saveBytesToFile(bundleBytes, {
+            const saved = await shareOrSaveBytes(bundleBytes, {
                 defaultFilename: buildSigningRequestFilename(voucherId, resolvedTargetDid, contactLabel),
                 filters: [
                     { name: t('voucher.export.fileFilter'), extensions: ['ask'] },
@@ -192,6 +192,7 @@ export function ExportSigningRequestModal({
                 ],
                 uiPreferences: config?.uiPreferences,
                 protectAction,
+                preferShare: canNativeShareFile(),
             });
 
             if (saved) {

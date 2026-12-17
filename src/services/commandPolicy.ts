@@ -29,6 +29,7 @@ export const COMMAND_ACCESS_POLICY = {
     set_debug_logging: "public",
     peek_startup_launch_items: "public",
     ack_startup_launch_item: "public",
+    prepare_android_share_file: "public",
     update_network_status: "public",
     log_to_backend: "public",
     parse_standard_toml: "public",

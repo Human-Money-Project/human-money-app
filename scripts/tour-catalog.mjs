@@ -1446,6 +1446,7 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
             localCollision: null
         }),
         "stage_dropped_backup_bytes": () => "/tmp/staged_dropped.hmcbackup",
+        "prepare_android_share_file": () => "10000-mock/sample.transfer",
         "sync_backup": () => ({ uploadedTo: 1, authorizedTargets: 1, paddedBytes: 4096, errors: [] }),
         "probe_sync_backup": () => ({
             status: "found",

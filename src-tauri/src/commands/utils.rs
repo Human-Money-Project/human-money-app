@@ -1,6 +1,8 @@
 use crate::models::{FrontendError, MnemonicLanguage, VoucherStandardInfo};
 use crate::services::common::BUNDLED_VOUCHER_STANDARD_ENTRIES;
-use crate::services::fs_helpers::{is_safe_filename_component, read_regular_file_bounded};
+use crate::services::fs_helpers::{
+    create_dir_all_restricted, is_safe_filename_component, read_regular_file_bounded,
+};
 use crate::state::AppState;
 use human_money_core::app_service::AppService;
 use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
@@ -8,12 +10,20 @@ use log::{debug, error, info, warn};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Manager;
 
 const MAX_STANDARD_TOML_BYTES: usize = 1024 * 1024;
 const MAX_FRONTEND_LOG_MESSAGE_CHARS: usize = 2048;
 const MAX_LATEST_LOGS_BYTES: usize = 512 * 1024;
+pub(crate) const SHARE_OUT_SUBDIR: &str = "share_out";
+pub(crate) const MAX_SHARE_FILE_BYTES: usize = 20 * 1024 * 1024;
+pub(crate) const SHARE_OUT_TTL_SECS: u64 = 30 * 60;
+pub(crate) const SHARE_OUT_STARTUP_TTL_SECS: u64 = 15 * 60;
+pub(crate) const SHARE_OUT_MAX_ENTRIES: usize = 10;
+pub(crate) const SHARE_OUT_MAX_TOTAL_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_SHARE_FILENAME_LEN: usize = 96;
 
 #[tauri::command]
 pub fn generate_mnemonic(
@@ -455,19 +465,216 @@ pub(crate) fn ack_startup_launch_item_from_state(
     }
 }
 
+pub(crate) fn sanitize_share_filename(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
+    let mut cleaned: String = base
+        .chars()
+        .filter(|c| *c != '\0')
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    while cleaned.contains("..") {
+        cleaned = cleaned.replace("..", ".");
+    }
+    let trimmed = cleaned.trim_start_matches('.');
+    let mut out = if trimmed.is_empty() {
+        "humoco-export.humoco".to_string()
+    } else {
+        trimmed.to_string()
+    };
+    if out.len() > MAX_SHARE_FILENAME_LEN {
+        if let Some(dot_idx) = out.rfind('.') {
+            let ext = &out[dot_idx..];
+            if ext.len() <= 16 && dot_idx > 0 {
+                let stem_max = MAX_SHARE_FILENAME_LEN.saturating_sub(ext.len()).max(1);
+                let stem = &out[..stem_max.min(dot_idx)];
+                out = format!("{}{}", stem, ext);
+            } else {
+                out.truncate(MAX_SHARE_FILENAME_LEN);
+            }
+        } else {
+            out.truncate(MAX_SHARE_FILENAME_LEN);
+        }
+    }
+    out
+}
+
+pub(crate) fn parse_epoch_prefix_or_mtime(path: &Path, fallback_mtime: Option<SystemTime>) -> u64 {
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        if let Some((prefix, _)) = name.split_once('-') {
+            if !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_digit()) {
+                if let Ok(parsed) = prefix.parse::<u64>() {
+                    return parsed;
+                }
+            }
+        }
+    }
+    fallback_mtime
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn dir_regular_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let Ok(meta) = fs::symlink_metadata(&p) {
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
+pub(crate) fn cleanup_share_out_dir(
+    share_root: &Path,
+    now_secs: u64,
+    ttl_secs: u64,
+    max_entries: usize,
+    max_total_bytes: u64,
+) {
+    let Ok(entries) = fs::read_dir(share_root) else {
+        return;
+    };
+    let mut remaining: Vec<(u64, u64, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_dir() {
+            let _ = fs::remove_file(&path);
+            continue;
+        }
+        let created_secs = parse_epoch_prefix_or_mtime(&path, meta.modified().ok());
+        if now_secs.saturating_sub(created_secs) >= ttl_secs {
+            let _ = fs::remove_dir_all(&path);
+            continue;
+        }
+        let size = dir_regular_bytes(&path);
+        remaining.push((created_secs, size, path));
+    }
+
+    remaining.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+    let mut total_bytes: u64 = remaining
+        .iter()
+        .fold(0u64, |acc, item| acc.saturating_add(item.1));
+    let mut idx = 0usize;
+    while (remaining.len().saturating_sub(idx) > max_entries || total_bytes > max_total_bytes)
+        && idx < remaining.len()
+    {
+        let (_, size, ref path) = remaining[idx];
+        let _ = fs::remove_dir_all(path);
+        total_bytes = total_bytes.saturating_sub(size);
+        idx += 1;
+    }
+}
+
+pub(crate) fn stage_share_file_in_dir(
+    cache_dir: &Path,
+    bytes: &[u8],
+    raw_filename: &str,
+    now_secs: u64,
+) -> Result<String, FrontendError> {
+    if bytes.is_empty() {
+        return Err(FrontendError::from("Share payload is empty".to_string()));
+    }
+    if bytes.len() > MAX_SHARE_FILE_BYTES {
+        return Err(FrontendError::from(
+            "Share payload exceeds maximum allowed size (20 MiB)".to_string(),
+        ));
+    }
+
+    let share_root = cache_dir.join(SHARE_OUT_SUBDIR);
+    create_dir_all_restricted(&share_root).map_err(|e| FrontendError::from(e.to_string()))?;
+    cleanup_share_out_dir(
+        &share_root,
+        now_secs,
+        SHARE_OUT_TTL_SECS,
+        SHARE_OUT_MAX_ENTRIES.saturating_sub(1),
+        SHARE_OUT_MAX_TOTAL_BYTES.saturating_sub(bytes.len() as u64),
+    );
+
+    let slot_name = format!("{}-{}", now_secs, uuid::Uuid::new_v4());
+    let slot_dir = share_root.join(&slot_name);
+    create_dir_all_restricted(&slot_dir).map_err(|e| FrontendError::from(e.to_string()))?;
+
+    let filename = sanitize_share_filename(raw_filename);
+    let target_path = slot_dir.join(&filename);
+    let tmp_path = slot_dir.join(format!(".{}.tmp.{}", filename, uuid::Uuid::new_v4()));
+
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = opts.open(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        fs::rename(&tmp_path, &target_path)?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        let _ = fs::remove_dir_all(&slot_dir);
+        return Err(FrontendError::from(err.to_string()));
+    }
+
+    Ok(format!("{}/{}", slot_name, filename))
+}
+
+#[tauri::command]
+pub fn prepare_android_share_file(
+    bytes: Vec<u8>,
+    filename: String,
+    app: tauri::AppHandle,
+) -> Result<String, FrontendError> {
+    let cache_dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| FrontendError::from(e.to_string()))?;
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    stage_share_file_in_dir(&cache_dir, &bytes, &filename, now_secs)
+}
+
 #[tauri::command]
 pub fn peek_startup_launch_items(
+    app: tauri::AppHandle,
     state: tauri::State<AppState>,
 ) -> Result<Vec<String>, FrontendError> {
+    crate::ingest_staged_incoming_launch_files(&app, &state);
     peek_startup_launch_items_from_state(&state)
 }
 
 #[tauri::command]
 pub fn ack_startup_launch_item(
     item: String,
+    app: tauri::AppHandle,
     state: tauri::State<AppState>,
 ) -> Result<bool, FrontendError> {
-    ack_startup_launch_item_from_state(&state, &item)
+    let removed = ack_startup_launch_item_from_state(&state, &item)?;
+    if removed {
+        if let Ok(cache_dir) = app.path().app_cache_dir() {
+            crate::delete_staged_incoming_launch_file(&cache_dir, &item);
+        }
+    }
+    Ok(removed)
 }
 
 #[cfg(test)]
@@ -794,5 +1001,67 @@ mod launch_queue_tests {
                 .unwrap();
         assert_eq!(after_conflict_def.mutable.revision, 3);
         assert_eq!(after_conflict_hash, hash_rev1);
+    }
+
+    #[test]
+    fn share_staging_sanitizes_filenames_and_enforces_30m_ttl_and_20mib_cap() {
+        let dir_guard = TempDirGuard(temp_test_dir("share_staging"));
+        let cache_dir = &dir_guard.0;
+
+        // 1. Path traversal & null/control chars are neutralized to a safe single-segment filename
+        assert_eq!(
+            super::sanitize_share_filename("../../evil\\dir/../../pay?.transfer\0"),
+            "pay_.transfer"
+        );
+        assert_eq!(
+            super::sanitize_share_filename("..."),
+            "humoco-export.humoco"
+        );
+        let long_name = format!("{}.transfer", "a".repeat(120));
+        let sanitized_long = super::sanitize_share_filename(&long_name);
+        assert!(sanitized_long.len() <= super::MAX_SHARE_FILENAME_LEN);
+        assert!(sanitized_long.ends_with(".transfer"));
+
+        // 2. Empty and >20 MiB payloads are rejected with exact errors
+        let empty_err = super::stage_share_file_in_dir(cache_dir, b"", "a.transfer", 10_000)
+            .expect_err("empty share payload must fail");
+        assert!(
+            empty_err.message.contains("empty"),
+            "unexpected empty error: {:?}",
+            empty_err
+        );
+        let oversized = vec![0x42u8; super::MAX_SHARE_FILE_BYTES + 1];
+        let oversized_err =
+            super::stage_share_file_in_dir(cache_dir, &oversized, "big.transfer", 10_000)
+                .expect_err("oversized share payload must fail");
+        assert!(
+            oversized_err.message.contains("20 MiB"),
+            "unexpected size error: {:?}",
+            oversized_err
+        );
+
+        // 3. Staging creates share_out/<epoch>-<uuid>/<sanitized> and preserves entries <30m old
+        let rel1 =
+            super::stage_share_file_in_dir(cache_dir, b"first", "../../tx1.transfer", 10_000)
+                .unwrap();
+        assert!(rel1.starts_with("10000-"));
+        assert!(rel1.ends_with("/tx1.transfer"));
+        let path1 = cache_dir.join(super::SHARE_OUT_SUBDIR).join(&rel1);
+        assert_eq!(std::fs::read(&path1).unwrap(), b"first");
+
+        // 29m59s later -> first share MUST still exist (async ACTION_SEND safety!)
+        let rel2 =
+            super::stage_share_file_in_dir(cache_dir, b"second", "tx2.transfer", 11_799).unwrap();
+        let path2 = cache_dir.join(super::SHARE_OUT_SUBDIR).join(&rel2);
+        assert!(path1.is_file(), "active share <30m must not be deleted");
+        assert!(path2.is_file());
+
+        // 30m00s after first share -> first share is pruned, second share stays
+        let rel3 =
+            super::stage_share_file_in_dir(cache_dir, b"third", "tx3.transfer", 11_800).unwrap();
+        let path3 = cache_dir.join(super::SHARE_OUT_SUBDIR).join(&rel3);
+        assert!(!path1.exists(), "share >=30m old must be pruned");
+        assert!(path2.is_file());
+        assert!(path3.is_file());
     }
 }

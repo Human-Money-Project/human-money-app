@@ -23,7 +23,7 @@ import {
     summarizeDisclosedFields,
 } from '../../utils/profileDisclosure';
 import { VoucherDetails, VoucherStandardInfo, AppConfigDto, SignatureImpact, VoucherTrustDto, PublicProfile, CreatorData, VoucherStandardDefinition, GuarantorAnchorCheckDto } from '../../types';
-import { canRevealInDir, saveBytesToFile } from '../../utils/fileIo';
+import { canNativeShareFile, canRevealInDir, shareOrSaveBytes } from '../../utils/fileIo';
 import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { Input } from '../ui/Input';
@@ -493,7 +493,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
             // Asymmetry Rule (§6.2): If not deposited to any sync endpoint (Bob has NO writable sync endpoint or network error)
             // OR pure offline file flow, immediately offer the 1-click .sig file save dialog:
             if (!postDeposited) {
-                const saveResult = await saveBytesToFile(bundleBytes, {
+                const saveResult = await shareOrSaveBytes(bundleBytes, {
                     defaultFilename: `signature-${voucherData.voucher.voucherId.slice(0, 8)}.sig`,
                     filters: [
                         { name: t('voucher.signRequest.signatureResponseFilter'), extensions: ['sig'] },
@@ -501,6 +501,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                     ],
                     uiPreferences: config?.uiPreferences,
                     protectAction,
+                    preferShare: canNativeShareFile(),
                 });
 
                 if (saveResult) {
@@ -509,6 +510,9 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                             settingsService.getConfig().then(setConfig).catch(() => {});
                         }
                         setSavedSigFilePath(saveResult.path);
+                    } else if (saveResult.shared) {
+                        setFeedbackMsg(t('voucher.signRequest.signatureSharedTitle'));
+                        setFeedbackType('success');
                     } else if (saveResult.downloaded) {
                         setFeedbackMsg(t('voucher.signRequest.signatureSavedTitle'));
                         setFeedbackType('success');

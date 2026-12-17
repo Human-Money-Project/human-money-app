@@ -9,7 +9,7 @@ import { Advanced } from '../ui/Advanced';
 import { AdvancedDisclosure } from '../ui/AdvancedDisclosure';
 import { TechId, formatShortFingerprint } from '../ui/TechId';
 import { AppConfigDto, IntentDispatchObservation } from '../../types';
-import { canRevealInDir, saveBytesToFile } from '../../utils/fileIo';
+import { canNativeShareFile, canRevealInDir, saveBytesToFile, shareOrSaveBytes } from '../../utils/fileIo';
 import { useSession } from '../../context/SessionContext';
 import { settingsService } from '../../services/settingsService';
 import { postService } from '../../services/postService';
@@ -169,6 +169,47 @@ export function TransferSuccessView({
         }
     };
 
+    const [isSharing, setIsSharing] = useState(false);
+    const nativeShareAvailable = canNativeShareFile();
+
+    async function handleShareFile() {
+        setIsSharing(true);
+        setFeedback('');
+
+        try {
+            const suggestedFilename = buildTransferFilename(recipientId, new Date(), bundleId);
+            const result = await shareOrSaveBytes(bundleData, {
+                defaultFilename: suggestedFilename,
+                filters: [{
+                    name: t('transfer.success.fileFilter'),
+                    extensions: ['transfer']
+                }],
+                uiPreferences: config?.uiPreferences,
+                protectAction,
+                preferShare: true,
+                shareTitle: t('transfer.success.shareTitle'),
+            });
+
+            if (result) {
+                setHasExportedFile(true);
+                if (result.path) {
+                    setSavedFilePath(result.path);
+                    logger.info("Successfully saved transfer bundle.");
+                    if (config) {
+                        settingsService.getConfig().then(setConfig).catch(() => {});
+                    }
+                    setFeedback(t('transfer.success.synced'));
+                } else {
+                    setFeedback(t('transfer.success.shared'));
+                }
+            }
+        } catch (e) {
+            setFeedback(translateError(e, t));
+        } finally {
+            setIsSharing(false);
+        }
+    }
+
     async function handleSaveFile() {
         setIsSaving(true);
         setFeedback('');
@@ -224,16 +265,43 @@ export function TransferSuccessView({
                 </div>
             </div>
 
-            <Button
-                size="lg"
-                onClick={handleSaveFile}
-                disabled={isSaving}
-                data-testid="save-transfer-file-button"
-                className="w-full max-w-sm py-4 rounded-3xl shadow-premium-lg text-base font-bold gap-2"
-            >
-                {isSaving ? <Download className="animate-bounce" size={20} /> : <Download size={20} />}
-                {isSaving ? t('transfer.success.savingFile') : t('transfer.success.saveFile')}
-            </Button>
+            {nativeShareAvailable ? (
+                <>
+                    <Button
+                        size="lg"
+                        onClick={handleShareFile}
+                        disabled={isSharing || isSaving}
+                        data-testid="share-transfer-file-button"
+                        className="w-full max-w-sm py-4 rounded-3xl shadow-premium-lg text-base font-bold gap-2"
+                    >
+                        <Share2 size={20} />
+                        {isSharing ? t('transfer.success.sharingFile') : t('transfer.success.shareFile')}
+                    </Button>
+
+                    <Button
+                        variant="outline"
+                        size="lg"
+                        onClick={handleSaveFile}
+                        disabled={isSaving || isSharing}
+                        data-testid="save-transfer-file-button"
+                        className="w-full max-w-sm py-3 rounded-2xl text-sm font-bold gap-2"
+                    >
+                        {isSaving ? <Download className="animate-bounce" size={18} /> : <Download size={18} />}
+                        {isSaving ? t('transfer.success.savingFile') : t('transfer.success.saveFileFallback')}
+                    </Button>
+                </>
+            ) : (
+                <Button
+                    size="lg"
+                    onClick={handleSaveFile}
+                    disabled={isSaving}
+                    data-testid="save-transfer-file-button"
+                    className="w-full max-w-sm py-4 rounded-3xl shadow-premium-lg text-base font-bold gap-2"
+                >
+                    {isSaving ? <Download className="animate-bounce" size={20} /> : <Download size={20} />}
+                    {isSaving ? t('transfer.success.savingFile') : t('transfer.success.saveFile')}
+                </Button>
+            )}
 
             {canRevealInDir(savedFilePath) && (
                 <Button

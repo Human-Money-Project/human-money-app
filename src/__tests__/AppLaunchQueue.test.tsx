@@ -492,4 +492,52 @@ describe('App FIFO launch queue with deferred ack (H9)', () => {
       initialPayload: recoveryUri,
     });
   });
+
+  it('refreshes staged incoming files when humoco:android-incoming event is dispatched', async () => {
+    const incomingCardPath = '/data/user/0/human.money.app/cache/incoming_launch/1000-uuid.hmcard';
+    let pollCount = 0;
+    const acked: string[] = [];
+
+    (invoke as Mock).mockImplementation(async (cmd: string, args?: { item?: string }) => {
+      if (cmd === 'peek_startup_launch_items') {
+        pollCount += 1;
+        return pollCount === 1 ? [] : [incomingCardPath];
+      }
+      if (cmd === 'ack_startup_launch_item' && args?.item) {
+        acked.push(args.item);
+        return true;
+      }
+      return undefined;
+    });
+    (readFile as Mock).mockResolvedValue(
+      new TextEncoder().encode(JSON.stringify({ card_wire: 'dummy.wire~' }))
+    );
+    (marketService.importContactCard as Mock).mockResolvedValue({
+      status: 'accepted',
+      did: 'did:key:zBobCard',
+    });
+
+    mockSessionState.isAuthenticated = true;
+    mockNavState.appState = { view: 'dashboard' };
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(pollCount).toBe(1);
+    });
+    expect(marketService.importContactCard).not.toHaveBeenCalled();
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('humoco:android-incoming'));
+    });
+
+    await waitFor(() => {
+      expect(acked).toEqual([incomingCardPath]);
+    });
+    expect(marketService.importContactCard).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).toHaveBeenCalledWith({
+      view: 'marketplace',
+      selectedDid: 'did:key:zBobCard',
+    });
+  });
 });

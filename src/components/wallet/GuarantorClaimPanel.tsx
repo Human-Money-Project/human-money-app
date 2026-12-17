@@ -5,7 +5,7 @@ import { X, AlertTriangle, Save, RefreshCw } from 'lucide-react';
 import { voucherService } from '../../services/voucherService';
 import { backupService } from '../../services/backupService';
 import { protectCommandOptions } from '../../services/commandPolicy';
-import { saveBytesToFile, type ProtectActionFn } from '../../utils/fileIo';
+import { canNativeShareFile, shareOrSaveBytes, type ProtectActionFn } from '../../utils/fileIo';
 import { translateError } from '../../utils/errorHelper';
 import { evaluateWalletSyncAlert } from '../../utils/walletSyncAlert';
 import { notifySyncStatusUpdated } from '../../utils/syncEvents';
@@ -91,19 +91,23 @@ export function GuarantorClaimPanel({
 
     const handleSavePendingBundle = async () => {
         if (!pendingBundle) return;
-        const saved = await saveBytesToFile(pendingBundle.bundleData, {
+        const saved = await shareOrSaveBytes(pendingBundle.bundleData, {
             defaultFilename: `claim-${voucher.voucherId.slice(0, 8)}.hmcbundle`,
             filters: [
                 { name: t('voucher.export.allFiles'), extensions: ['hmcbundle', '*'] },
             ],
             uiPreferences: config?.uiPreferences,
             protectAction,
+            preferShare: canNativeShareFile(),
         });
         if (saved) {
             setPendingBundle(null);
             setSaveRequiredWarning(false);
             await onRefreshDetails();
-            onFeedback({ type: 'success', msg: t('voucher.claimBundleSaved') });
+            onFeedback({
+                type: 'success',
+                msg: saved.shared ? t('voucher.claimBundleShared') : t('voucher.claimBundleSaved'),
+            });
             onClose();
         }
     };
@@ -171,18 +175,22 @@ export function GuarantorClaimPanel({
                     return;
                 }
                 setPendingBundle(res);
-                const saved = await saveBytesToFile(res.bundleData, {
+                const saved = await shareOrSaveBytes(res.bundleData, {
                     defaultFilename: `claim-${voucher.voucherId.slice(0, 8)}.hmcbundle`,
                     filters: [
                         { name: t('voucher.export.allFiles'), extensions: ['hmcbundle', '*'] },
                     ],
                     uiPreferences: config?.uiPreferences,
                     protectAction,
+                    preferShare: canNativeShareFile(),
                 });
                 if (saved) {
                     setPendingBundle(null);
                     await onRefreshDetails();
-                    onFeedback({ type: 'success', msg: t('voucher.claimBundleSaved') });
+                    onFeedback({
+                        type: 'success',
+                        msg: saved.shared ? t('voucher.claimBundleShared') : t('voucher.claimBundleSaved'),
+                    });
                     onClose();
                 } else {
                     setSaveRequiredWarning(true);

@@ -9,7 +9,7 @@ import { APP_EVENTS } from '../../utils/appEvents';
 import { useNavigation } from '../../context/NavigationContext';
 import { useOptionalSession } from '../../context/SessionContext';
 import { useContactResolver } from '../../hooks/useContactResolver';
-import { saveBytesToFile } from '../../utils/fileIo';
+import { canNativeShareFile, saveBytesToFile, shareOrSaveBytes } from '../../utils/fileIo';
 import { buildStatementCsv } from '../../utils/csvExport';
 import { formatSummary } from '../../utils/format';
 import { buildTransferFilename, findContactByDid } from '../../utils/userIdHelper';
@@ -200,16 +200,20 @@ export function useTransactionHistory() {
         }
         setIsSavingBundle(record.id);
         try {
-            const saved = await saveBytesToFile(record.bundleData, {
+            const saved = await shareOrSaveBytes(record.bundleData, {
                 defaultFilename: buildTransferFilename(
                     record.recipientId ?? '',
                     record.timestamp,
                     record.bundleId || record.id,
                 ),
                 filters: [{ name: t('history.saveFilterName'), extensions: ['transfer'] }],
+                preferShare: canNativeShareFile(),
             });
             if (saved) {
-                setBundleFeedback((f) => ({ ...f, [record.id]: t('history.saved') }));
+                setBundleFeedback((f) => ({
+                    ...f,
+                    [record.id]: saved.shared ? t('history.shared') : t('history.saved'),
+                }));
             }
         } catch (e) {
             setBundleFeedback((f) => ({

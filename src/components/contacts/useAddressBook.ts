@@ -26,7 +26,7 @@ import {
 } from '../../types';
 import { APP_EVENTS, useAppEvent } from '../../utils/appEvents';
 import { stringifyError, translateError, translateErrorList } from '../../utils/errorHelper';
-import { openFileAsBytes, saveBytesToFile } from '../../utils/fileIo';
+import { canNativeShareFile, openFileAsBytes, shareOrSaveBytes } from '../../utils/fileIo';
 import { normalizeSyncUrlInput, parseContactCard } from '../../utils/humocoUri';
 import { logger } from '../../utils/log';
 import {
@@ -379,14 +379,18 @@ export function useAddressBook({
     const saveWotPackageBytes = async (bytes: number[] | undefined, defaultFilename: string) => {
         if (!bytes || bytes.length === 0) return;
         const config = await settingsService.getConfig().catch(() => null);
-        const saveResult = await saveBytesToFile(bytes, {
+        const saveResult = await shareOrSaveBytes(bytes, {
             defaultFilename,
             filters: [{ name: t('transfer.importFile.wotFilter'), extensions: ['wot'] }],
             uiPreferences: config?.uiPreferences,
             protectAction,
+            preferShare: canNativeShareFile(),
         });
         if (saveResult) {
-            setFeedbackMsg({ type: 'success', message: t('contacts.exportWotSuccess') });
+            setFeedbackMsg({
+                type: 'success',
+                message: saveResult.shared ? t('contacts.shareWotSuccess') : t('contacts.exportWotSuccess'),
+            });
             await loadContacts();
         }
     };

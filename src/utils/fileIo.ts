@@ -1,10 +1,11 @@
 // src/utils/fileIo.ts
+import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import * as tauriFs from '@tauri-apps/plugin-fs';
 import type { UiPreferences } from '../types';
 import { stringifyError } from './errorHelper';
 import { logger } from './log';
-import { withBackgroundLogoutSuppressed } from './backgroundLogoutGuard';
+import { markFileInputPickerOpening, withBackgroundLogoutSuppressed } from './backgroundLogoutGuard';
 import { isAndroidPlatform } from './platform';
 import { updateLastUsedDirectory } from './settingsUtils';
 
@@ -108,6 +109,10 @@ interface E2eDialogOverrideItem {
 declare global {
     interface Window {
         __HUMOCO_E2E_DIALOG_QUEUE__?: E2eDialogOverrideItem[];
+        HumocoAndroidBridge?: {
+            isAvailable?: () => boolean;
+            shareStagedFile?: (relativePath: string, chooserTitle: string) => boolean;
+        };
     }
 }
 
@@ -153,6 +158,37 @@ export interface SaveFileOptions {
 export interface SaveFileResult {
     path: string | null;
     downloaded: boolean;
+}
+
+export interface ShareOrSaveFileOptions extends SaveFileOptions {
+    preferShare?: boolean;
+    shareTitle?: string;
+}
+
+export interface ShareOrSaveFileResult extends SaveFileResult {
+    shared: boolean;
+}
+
+/**
+ * Returns true when running on Android with the native `HumocoAndroidBridge`
+ * share sheet interface available.
+ */
+export function canNativeShareFile(): boolean {
+    if (!isAndroidPlatform() || typeof window === 'undefined') {
+        return false;
+    }
+    const bridge = window.HumocoAndroidBridge;
+    if (!bridge || typeof bridge.shareStagedFile !== 'function') {
+        return false;
+    }
+    if (typeof bridge.isAvailable === 'function') {
+        try {
+            return Boolean(bridge.isAvailable());
+        } catch {
+            return false;
+        }
+    }
+    return true;
 }
 
 export interface OpenFileOptions {
@@ -326,6 +362,45 @@ export async function saveBytesToFile(
     }
 
     return null;
+}
+
+/**
+ * Shares bytes via the native Android share sheet when `preferShare` is enabled
+ * and `HumocoAndroidBridge` is available, transparently falling back to
+ * `saveBytesToFile` on desktop or when native sharing fails.
+ */
+export async function shareOrSaveBytes(
+    data: Uint8Array | number[],
+    options: ShareOrSaveFileOptions,
+): Promise<ShareOrSaveFileResult | null> {
+    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    if (options.preferShare && canNativeShareFile()) {
+        try {
+            const relativePath = await invoke<string>('prepare_android_share_file', {
+                bytes: Array.from(bytes),
+                filename: options.defaultFilename,
+            });
+            markFileInputPickerOpening();
+            const ok = window.HumocoAndroidBridge?.shareStagedFile?.(
+                relativePath,
+                options.shareTitle || options.defaultFilename,
+            );
+            if (ok) {
+                return { path: null, downloaded: false, shared: true };
+            }
+            logger.warn('Android native share bridge returned false; falling back to save dialog.');
+        } catch (err) {
+            logger.warn(
+                `Android native share failed, falling back to save dialog: ${stringifyError(err)}`,
+            );
+        }
+    }
+
+    const saved = await saveBytesToFile(bytes, options);
+    if (!saved) {
+        return null;
+    }
+    return { ...saved, shared: false };
 }
 
 /**

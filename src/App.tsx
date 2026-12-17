@@ -37,6 +37,7 @@ import { authService } from "./services/authService";
 import { updateService } from "./services/updateService";
 import { translateError } from "./utils/errorHelper";
 import { readTauriFileBounded } from "./utils/fileIo";
+import { isAndroidPlatform } from "./utils/platform";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isPublicView, type FrontendUpdateStatusDto } from "./types";
@@ -526,11 +527,15 @@ function AppContent() {
                 enqueueLaunchItems([currentUrl]);
             }
 
-            if (!hasCheckedStartupItemsRef.current) {
-                hasCheckedStartupItemsRef.current = true;
+            const refreshStagedItems = () => {
                 Promise.resolve(invoke<string[]>("peek_startup_launch_items"))
                     .then((items) => enqueueLaunchItems(items))
                     .catch(() => {});
+            };
+
+            if (!hasCheckedStartupItemsRef.current) {
+                hasCheckedStartupItemsRef.current = true;
+                refreshStagedItems();
             }
 
             let cancelled = false;
@@ -555,13 +560,25 @@ function AppContent() {
                     enqueueLaunchItems([customEv.detail]);
                 }
             };
+            const onAndroidIncoming = () => {
+                refreshStagedItems();
+            };
+            const onVisibilityChange = () => {
+                if (document.visibilityState === 'visible' && isAndroidPlatform()) {
+                    refreshStagedItems();
+                }
+            };
             window.addEventListener('humoco:deeplink', onDeepLink);
+            window.addEventListener('humoco:android-incoming', onAndroidIncoming);
+            document.addEventListener('visibilitychange', onVisibilityChange);
             return () => {
                 cancelled = true;
                 if (typeof unlistenLaunchItems === 'function') {
                     unlistenLaunchItems();
                 }
                 window.removeEventListener('humoco:deeplink', onDeepLink);
+                window.removeEventListener('humoco:android-incoming', onAndroidIncoming);
+                document.removeEventListener('visibilitychange', onVisibilityChange);
             };
         }
     }, [enqueueLaunchItems]);
