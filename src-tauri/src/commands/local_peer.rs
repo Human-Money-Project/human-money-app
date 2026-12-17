@@ -121,9 +121,10 @@ pub async fn start_local_peer_session(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalPeerHostSessionDto, FrontendError> {
-    let ((did, sk, resolved_label), resolved_pw, transfer_handover) = {
+    let (start_gen, (did, sk, resolved_label), resolved_pw, transfer_handover) = {
         let (mut service, resolved_pw) =
             state.authorize_and_lock_secret(RequiredAccess::DailyPay, password.as_deref())?;
+        let start_gen = state.current_session_generation();
         let pw = resolved_pw.as_deref().map(String::as_str);
         let identity = extract_unlocked_peer_identity(&service, label.as_deref())?;
         let transfer_handover = match bundle_id
@@ -134,7 +135,7 @@ pub async fn start_local_peer_session(
             Some(bid) => Some(load_recipient_bound_transfer_item(&mut service, bid, pw)?),
             None => None,
         };
-        (identity, resolved_pw, transfer_handover)
+        (start_gen, identity, resolved_pw, transfer_handover)
     };
 
     state.stop_local_peer_host();
@@ -149,6 +150,9 @@ pub async fn start_local_peer_session(
         let host_pw = resolved_pw;
         let handler: HostExchangeHandler = Arc::new(move |peer_did, incoming| {
             let state_ref = app_handle.state::<AppState>();
+            if !state_ref.is_generation_current(start_gen) {
+                return Err("Session changed or locked".to_string());
+            }
             let (reply, mut sum) = build_sync_items_for_peer_impl(
                 &state_ref,
                 peer_did,
@@ -156,6 +160,9 @@ pub async fn start_local_peer_session(
                 host_pw.as_deref().map(String::as_str),
             )
             .map_err(|e| e.message)?;
+            if !state_ref.is_generation_current(start_gen) {
+                return Err("Session changed or locked".to_string());
+            }
             sum = apply_incoming_sync_items_impl(
                 &state_ref,
                 peer_did,
@@ -178,6 +185,10 @@ pub async fn start_local_peer_session(
         .local_peer_host
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    if !state.is_generation_current(start_gen) {
+        handle.stop();
+        return Err(FrontendError::from(human_money_core::Error::WalletLocked));
+    }
     *guard = Some(handle);
     Ok(snapshot)
 }
@@ -207,10 +218,15 @@ pub async fn sync_with_local_peer(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalPeerSyncExchangeResultDto, FrontendError> {
-    let ((did, sk, label), resolved_pw) = {
+    let (start_gen, (did, sk, label), resolved_pw) = {
         let (service, resolved_pw) =
             state.authorize_and_lock_secret(RequiredAccess::DailyPay, password.as_deref())?;
-        (extract_unlocked_peer_identity(&service, None)?, resolved_pw)
+        let start_gen = state.current_session_generation();
+        (
+            start_gen,
+            extract_unlocked_peer_identity(&service, None)?,
+            resolved_pw,
+        )
     };
     let opts = sync_options.unwrap_or_default();
     let summary_slot: Arc<Mutex<Option<LocalPeerSyncSummaryDto>>> = Arc::new(Mutex::new(None));
@@ -225,6 +241,9 @@ pub async fn sync_with_local_peer(
         label,
         move |verified_host_did| {
             let state_ref = app_handle.state::<AppState>();
+            if !state_ref.is_generation_current(start_gen) {
+                return Err("Session changed or locked".to_string());
+            }
             let (items, sum) = build_sync_items_for_peer_impl(
                 &state_ref,
                 verified_host_did,
@@ -239,6 +258,10 @@ pub async fn sync_with_local_peer(
     )
     .await
     .map_err(FrontendError::from)?;
+
+    if !state.is_generation_current(start_gen) {
+        return Err(FrontendError::from(human_money_core::Error::WalletLocked));
+    }
 
     let seed = summary_slot
         .lock()

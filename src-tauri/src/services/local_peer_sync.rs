@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 
 use human_money_core::models::conflict::TrustStatus;
-use humoco_market::local_peer::PeerTransferItem;
+use humoco_market::local_peer::{PeerTransferItem, MAX_PEER_RAW_PAYLOAD_BYTES};
 use humoco_market::{
     build_card_bundle, decode_and_verify_card_bundle, encode_signed_card_bundle,
-    parse_coordinates_pair, render_wire, verify_sd_card, AcceptOutcome, CardEnvelope, CardStore,
-    StoredCard, WireFilter,
+    parse_coordinates_pair, render_wire, sign_card_bundle, verify_sd_card, AcceptOutcome,
+    CardEnvelope, CardStore, StoredCard, WireFilter,
 };
 use humoco_wot::{SyncScope, WotSyncPackage};
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,8 @@ use crate::state::{
     ProfileBatchCommit, RequiredAccess, STORE_ADDRESS_BOOK, STORE_MARKET_CARDS,
 };
 
-const LOCAL_PEER_CARD_BUNDLE_MAX_BYTES: usize = 1_500_000;
+const LOCAL_PEER_CARD_BUNDLE_COMPRESSED_BUDGET: usize = 600_000;
+const LOCAL_PEER_CARD_BUNDLE_RAW_MAX_BYTES: usize = 1_800_000;
 const LOCAL_PEER_WOT_MAX_BYTES: usize = 1_000_000;
 
 pub const PEER_ITEM_KIND_CARD_OWN: &str = "card_own";
@@ -188,6 +189,7 @@ pub fn build_sync_items_for_peer_impl(
         .collect();
 
         if own_wire.is_some() || !other_cards.is_empty() {
+            let min_keep = usize::from(own_wire.is_some());
             match build_card_bundle(
                 own_wire.as_deref(),
                 &other_cards,
@@ -198,22 +200,40 @@ pub fn build_sync_items_for_peer_impl(
                     reg.own_contacts.get(&can).map(|e| e.level).unwrap_or(0)
                 },
                 1,
-                LOCAL_PEER_CARD_BUNDLE_MAX_BYTES,
+                LOCAL_PEER_CARD_BUNDLE_COMPRESSED_BUDGET,
                 &own_did,
                 &own_sk,
             ) {
-                Ok(bundle) if !bundle.envelopes.is_empty() => {
-                    let count = bundle.envelopes.len();
-                    let bytes = encode_signed_card_bundle(&bundle).map_err(|e| {
+                Ok(mut bundle) if !bundle.envelopes.is_empty() => {
+                    let mut bytes = encode_signed_card_bundle(&bundle).map_err(|e| {
                         FrontendError::from(format!("Failed to encode CardBundle: {e}"))
                     })?;
-                    items.push(PeerTransferItem {
-                        filename: "cards_bundle.json".to_string(),
-                        kind: PEER_ITEM_KIND_CARD_BUNDLE.to_string(),
-                        bytes,
-                    });
-                    summary.sent_own_card = own_wire.is_some();
-                    summary.sent_cards_count = count;
+                    while bytes.len() > LOCAL_PEER_CARD_BUNDLE_RAW_MAX_BYTES
+                        && bundle.envelopes.len() > min_keep
+                    {
+                        bundle.envelopes.pop();
+                        bundle =
+                            sign_card_bundle(bundle.envelopes, &own_did, &own_sk).map_err(|e| {
+                                FrontendError::from(format!("Failed to re-sign CardBundle: {e}"))
+                            })?;
+                        bytes = encode_signed_card_bundle(&bundle).map_err(|e| {
+                            FrontendError::from(format!("Failed to encode CardBundle: {e}"))
+                        })?;
+                    }
+                    if bytes.len() > MAX_PEER_RAW_PAYLOAD_BYTES {
+                        summary
+                            .warnings
+                            .push("Card bundle exceeds local-peer payload size limit".to_string());
+                    } else {
+                        let count = bundle.envelopes.len();
+                        items.push(PeerTransferItem {
+                            filename: "cards_bundle.json".to_string(),
+                            kind: PEER_ITEM_KIND_CARD_BUNDLE.to_string(),
+                            bytes,
+                        });
+                        summary.sent_own_card = own_wire.is_some();
+                        summary.sent_cards_count = count;
+                    }
                 }
                 Ok(_) => {}
                 Err(e) => {
@@ -237,35 +257,65 @@ pub fn build_sync_items_for_peer_impl(
         let server_offenders = state
             .get_or_load_server_offender_list(&mut service, pw)
             .unwrap_or_default();
-        match reg.prepare_sync_package(
-            Some(&peer_can),
-            Some(LOCAL_PEER_WOT_MAX_BYTES),
-            true,
-            SyncScope::WithThirdParty,
-        ) {
-            Ok((mut pkg, _receipt)) => {
-                crate::l2_lifecycle::attach_server_equivocations_to_pkg(
-                    &mut pkg,
-                    &server_offenders,
-                    humoco_wot::MAX_SYNC_SERVER_OFFENDERS,
-                );
-                if !pkg.lists.is_empty() || !pkg.server_equivocations.is_empty() {
-                    let list_count = pkg.lists.len();
-                    let bytes = serde_json::to_vec(&pkg).map_err(|e| {
-                        FrontendError::from(format!("Failed to serialize WoT package: {e}"))
-                    })?;
-                    items.push(PeerTransferItem {
-                        filename: "wot_sync.json".to_string(),
-                        kind: PEER_ITEM_KIND_WOT_SYNC.to_string(),
-                        bytes,
-                    });
-                    summary.sent_wot_entries = list_count;
+        let used_raw: usize = items.iter().map(|i| i.bytes.len()).sum();
+        let remaining_raw = MAX_PEER_RAW_PAYLOAD_BYTES.saturating_sub(used_raw);
+        let wot_budget = LOCAL_PEER_WOT_MAX_BYTES.min(remaining_raw);
+        if wot_budget == 0 {
+            summary
+                .warnings
+                .push("No remaining payload budget for trust package".to_string());
+        } else {
+            match reg.prepare_sync_package(
+                Some(&peer_can),
+                Some(wot_budget),
+                true,
+                SyncScope::WithThirdParty,
+            ) {
+                Ok((mut pkg, _receipt)) => {
+                    crate::l2_lifecycle::attach_server_equivocations_to_pkg(
+                        &mut pkg,
+                        &server_offenders,
+                        humoco_wot::MAX_SYNC_SERVER_OFFENDERS,
+                    );
+                    if !pkg.lists.is_empty() || !pkg.server_equivocations.is_empty() {
+                        let mut bytes = serde_json::to_vec(&pkg).map_err(|e| {
+                            FrontendError::from(format!("Failed to serialize WoT package: {e}"))
+                        })?;
+                        while bytes.len() > remaining_raw && !pkg.server_equivocations.is_empty() {
+                            pkg.server_equivocations.pop();
+                            bytes = serde_json::to_vec(&pkg).map_err(|e| {
+                                FrontendError::from(format!("Failed to serialize WoT package: {e}"))
+                            })?;
+                        }
+                        while bytes.len() > remaining_raw && pkg.lists.len() > 1 {
+                            pkg.lists.pop();
+                            bytes = serde_json::to_vec(&pkg).map_err(|e| {
+                                FrontendError::from(format!("Failed to serialize WoT package: {e}"))
+                            })?;
+                        }
+                        if bytes.len() > remaining_raw
+                            || (pkg.lists.is_empty() && pkg.server_equivocations.is_empty())
+                        {
+                            summary.warnings.push(
+                                "Trust package exceeds remaining local-peer payload size limit"
+                                    .to_string(),
+                            );
+                        } else {
+                            let list_count = pkg.lists.len();
+                            items.push(PeerTransferItem {
+                                filename: "wot_sync.json".to_string(),
+                                kind: PEER_ITEM_KIND_WOT_SYNC.to_string(),
+                                bytes,
+                            });
+                            summary.sent_wot_entries = list_count;
+                        }
+                    }
                 }
-            }
-            Err(e) => {
-                summary
-                    .warnings
-                    .push(format!("Could not prepare trust package: {e}"));
+                Err(e) => {
+                    summary
+                        .warnings
+                        .push(format!("Could not prepare trust package: {e}"));
+                }
             }
         }
     }
@@ -288,6 +338,16 @@ pub fn apply_incoming_sync_items_impl(
 
     let peer_can = canonicalize_did(peer_did).map_err(|e| FrontendError::from(e.to_string()))?;
     summary.peer_did = peer_can.clone();
+
+    if matches!(
+        service.with_wallet(|w| w.check_reputation(&peer_can)),
+        Ok(TrustStatus::KnownOffender(_))
+    ) {
+        summary
+            .warnings
+            .push("Ignored incoming sync items from known offender".to_string());
+        return Ok(summary);
+    }
 
     let own_pk_bytes = service
         .with_wallet_and_identity(|_, id| *id.public_key.as_bytes())
@@ -409,10 +469,14 @@ pub fn apply_incoming_sync_items_impl(
                     pw,
                 ) {
                     Ok(stats) => {
-                        wot_changed = true;
-                        summary.wot_lists_imported += 1;
-                        summary.wot_entries_updated +=
-                            stats.imported + stats.updated + stats.merged;
+                        let wot_delta = stats.imported + stats.updated + stats.merged;
+                        if wot_delta > 0 || stats.pruned_orphans > 0 {
+                            wot_changed = true;
+                        }
+                        if wot_delta > 0 {
+                            summary.wot_lists_imported += wot_delta;
+                            summary.wot_entries_updated += wot_delta;
+                        }
                     }
                     Err(e) => {
                         summary
@@ -1069,6 +1133,14 @@ mod tests {
         let res2 = apply_incoming_sync_items_impl(&bob_state, &alice_did, &items2, sum2, Some(pw))
             .unwrap();
         assert_eq!(res2.cards_imported, 1);
+        assert_eq!(
+            res2.wot_lists_imported, 0,
+            "unchanged repeat WoT sync must report 0 imported lists"
+        );
+        assert_eq!(
+            res2.wot_entries_updated, 0,
+            "unchanged repeat WoT sync must report 0 updated entries"
+        );
 
         let mut bob_svc = bob_state
             .authorize_and_lock(RequiredAccess::DailyPay, Some(pw))
@@ -1078,6 +1150,309 @@ mod tests {
         assert_eq!(
             alice_contact.profile.coordinates, None,
             "removed coordinates on updated SdCard must clear stored contact coordinates"
+        );
+    }
+
+    fn publish_test_card(
+        state: &AppState,
+        pw: &str,
+        first_name: &str,
+        coords: Option<&str>,
+        published: bool,
+    ) {
+        save_my_market_profile_impl(
+            FrontendSaveMyMarketProfileRequest {
+                profile: FrontendUserProfile {
+                    first_name: Some(first_name.to_string()),
+                    coordinates: coords.map(ToString::to_string),
+                    ..Default::default()
+                },
+                visibility: CardFieldVisibility {
+                    name: FieldAudience::Everyone,
+                    coordinates: if coords.is_some() {
+                        FieldAudience::Everyone
+                    } else {
+                        FieldAudience::Nobody
+                    },
+                    ..Default::default()
+                },
+                skills: vec![],
+                max_hops: 3,
+                validity_years: 2,
+                allow_inquiries: true,
+                published: Some(published),
+            },
+            Some(pw.to_string()),
+            state,
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn tombstone_clears_stored_contact_coordinates() {
+        let pw = "pw-local-sync-tomb";
+        let alice_dir = temp_dir("tomb_alice");
+        let bob_dir = temp_dir("tomb_bob");
+        let (alice_state, alice_did) =
+            setup_unlocked_state(&alice_dir.0, "Alice", ALICE_PHRASE, pw);
+        let (bob_state, bob_did) = setup_unlocked_state(&bob_dir.0, "Bob", BOB_PHRASE, pw);
+        add_trusted_contact(&alice_state, &bob_did, "Bob", 2, pw);
+        add_trusted_contact(&bob_state, &alice_did, "Alice", 2, pw);
+
+        // Positive baseline: published card saves coordinates
+        publish_test_card(&alice_state, pw, "Alice", Some("48.2082, 16.3738"), true);
+        let (items1, sum1) = build_sync_items_for_peer_impl(
+            &alice_state,
+            &bob_did,
+            &LocalPeerSyncOptionsDto::default(),
+            Some(pw),
+        )
+        .unwrap();
+        let res1 = apply_incoming_sync_items_impl(&bob_state, &alice_did, &items1, sum1, Some(pw))
+            .unwrap();
+        assert_eq!(res1.cards_imported, 1);
+
+        // Unpublishing issues a tombstone (empty disclosures) which must clear coordinates too
+        publish_test_card(&alice_state, pw, "Alice", Some("48.2082, 16.3738"), false);
+        let (tomb_items, tomb_sum) = build_sync_items_for_peer_impl(
+            &alice_state,
+            &bob_did,
+            &LocalPeerSyncOptionsDto::default(),
+            Some(pw),
+        )
+        .unwrap();
+        let tomb_res =
+            apply_incoming_sync_items_impl(&bob_state, &alice_did, &tomb_items, tomb_sum, Some(pw))
+                .unwrap();
+        assert_eq!(tomb_res.cards_imported, 1);
+
+        let mut bob_svc = bob_state
+            .authorize_and_lock(RequiredAccess::DailyPay, Some(pw))
+            .unwrap();
+        let contacts = bob_state.load_contacts(&mut bob_svc, Some(pw)).unwrap();
+        let alice_contact = contacts.iter().find(|c| c.did == alice_did).unwrap();
+        assert_eq!(
+            alice_contact.profile.coordinates, None,
+            "full card tombstone must also clear stale contact coordinates"
+        );
+    }
+
+    fn copy_dir_recursive(src: &Path, dst: &Path) {
+        std::fs::create_dir_all(dst).unwrap();
+        for entry in std::fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let src_path = entry.path();
+            let dst_path = dst.join(entry.file_name());
+            if src_path.is_dir() {
+                copy_dir_recursive(&src_path, &dst_path);
+            } else {
+                std::fs::copy(&src_path, &dst_path).unwrap();
+            }
+        }
+    }
+
+    async fn seed_real_double_spend_offender(
+        alice_state: &Arc<AppState>,
+        alice_dir: &Path,
+        bob_state: &Arc<AppState>,
+        bob_did: &str,
+        pw: &str,
+    ) {
+        use crate::models::{FrontendSourceTransfer, ReceiveCommitMode};
+        use crate::services::transfer_service::{create_transfer_bundle_impl, receive_bundle_impl};
+        use human_money_core::models::profile::PublicProfile;
+        use human_money_core::models::voucher::ValueDefinition;
+        use human_money_core::test_utils::{REGULAR_TEST_STANDARD, REGULAR_TEST_STANDARD_TOML};
+        use human_money_core::NewVoucherData;
+        use std::collections::HashMap;
+
+        let alice_fork_dir = temp_dir("offender_alice_fork");
+        let standard_toml = REGULAR_TEST_STANDARD_TOML.clone();
+        let mut std_map = HashMap::new();
+        std_map.insert(
+            REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone(),
+            standard_toml.clone(),
+        );
+        let local_id = {
+            let mut alice_svc = alice_state
+                .authorize_and_lock(RequiredAccess::DailyPay, Some(pw))
+                .unwrap();
+            let uid = alice_svc
+                .with_wallet(|w| w.get_user_id().to_string())
+                .unwrap();
+            alice_svc
+                .create_new_voucher(
+                    &standard_toml,
+                    NewVoucherData {
+                        creator_profile: PublicProfile {
+                            id: Some(uid),
+                            ..Default::default()
+                        },
+                        nominal_value: ValueDefinition {
+                            amount: "100".to_string(),
+                            unit: "Taler".to_string(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    Some(pw),
+                )
+                .unwrap();
+            alice_svc
+                .with_wallet_and_identity(|w, id| w.list_vouchers(id, None, None, None))
+                .unwrap()[0]
+                .local_instance_id
+                .clone()
+        };
+        copy_dir_recursive(alice_dir, &alice_fork_dir.0);
+
+        let mut fork_svc = AppService::new(&alice_fork_dir.0).unwrap();
+        let fork_folder = fork_svc.list_profiles().unwrap()[0].folder_name.clone();
+        fork_svc
+            .login(&fork_folder, pw, false, "dev-Alice".to_string())
+            .unwrap();
+        let alice_fork_state = Arc::new(AppState::new(fork_svc));
+
+        let tx_a = create_transfer_bundle_impl(
+            None,
+            bob_did.to_string(),
+            vec![FrontendSourceTransfer {
+                local_instance_id: local_id.clone(),
+                amount_to_send: "10".to_string(),
+            }],
+            None,
+            None,
+            std_map.clone(),
+            Some(false),
+            Some(false),
+            None,
+            Some(pw.to_string()),
+            alice_state,
+        )
+        .await
+        .unwrap();
+        let tx_b = create_transfer_bundle_impl(
+            None,
+            bob_did.to_string(),
+            vec![FrontendSourceTransfer {
+                local_instance_id: local_id,
+                amount_to_send: "20".to_string(),
+            }],
+            None,
+            None,
+            std_map.clone(),
+            Some(false),
+            Some(false),
+            None,
+            Some(pw.to_string()),
+            &alice_fork_state,
+        )
+        .await
+        .unwrap();
+
+        receive_bundle_impl(
+            None,
+            tx_a.bundle_data,
+            std_map.clone(),
+            Some(pw.to_string()),
+            false,
+            Some(ReceiveCommitMode::ForceTrustOffline),
+            None,
+            bob_state,
+        )
+        .await
+        .unwrap();
+        let tx_b_res = receive_bundle_impl(
+            None,
+            tx_b.bundle_data,
+            std_map,
+            Some(pw.to_string()),
+            false,
+            Some(ReceiveCommitMode::ForceTrustOffline),
+            None,
+            bob_state,
+        )
+        .await;
+        let bob_svc = bob_state
+            .authorize_and_lock(RequiredAccess::DailyPay, Some(pw))
+            .unwrap();
+        assert!(
+            bob_svc
+                .with_wallet(|w| !w.proof_store.proofs.is_empty())
+                .unwrap(),
+            "conflicting spend must persist SST V5 double-spend proof (res: {:?})",
+            tx_b_res
+        );
+    }
+
+    #[tokio::test]
+    async fn known_offender_is_blocked_on_both_egress_and_ingress() {
+        let pw = "pw-local-sync-offender";
+        let alice_dir = temp_dir("offender_alice");
+        let bob_dir = temp_dir("offender_bob");
+        let (alice_state, alice_did) =
+            setup_unlocked_state(&alice_dir.0, "Alice", ALICE_PHRASE, pw);
+        let (bob_state, bob_did) = setup_unlocked_state(&bob_dir.0, "Bob", BOB_PHRASE, pw);
+        add_trusted_contact(&alice_state, &bob_did, "Bob", 2, pw);
+        add_trusted_contact(&bob_state, &alice_did, "Alice", 2, pw);
+
+        publish_test_card(&alice_state, pw, "Alice", Some("48.2082, 16.3738"), true);
+        let (attack_items, attack_seed) = build_sync_items_for_peer_impl(
+            &alice_state,
+            &bob_did,
+            &LocalPeerSyncOptionsDto::default(),
+            Some(pw),
+        )
+        .unwrap();
+        assert!(!attack_items.is_empty());
+
+        seed_real_double_spend_offender(&alice_state, &alice_dir.0, &bob_state, &bob_did, pw).await;
+        {
+            let bob_svc = bob_state
+                .authorize_and_lock(RequiredAccess::DailyPay, Some(pw))
+                .unwrap();
+            assert!(
+                bob_svc
+                    .with_wallet(|w| matches!(
+                        w.check_reputation(&alice_did),
+                        TrustStatus::KnownOffender(_)
+                    ))
+                    .unwrap(),
+                "real conflicting spend must mark Alice as KnownOffender with intact WalletSeal"
+            );
+        }
+
+        // Egress to KnownOffender must produce 0 items
+        let (offender_egress, _) = build_sync_items_for_peer_impl(
+            &bob_state,
+            &alice_did,
+            &LocalPeerSyncOptionsDto::default(),
+            Some(pw),
+        )
+        .unwrap();
+        assert!(
+            offender_egress.is_empty(),
+            "egress to known offender must remain empty"
+        );
+
+        // Ingress from KnownOffender must ignore all items and emit warning
+        let offender_res = apply_incoming_sync_items_impl(
+            &bob_state,
+            &alice_did,
+            &attack_items,
+            attack_seed,
+            Some(pw),
+        )
+        .unwrap();
+        assert_eq!(offender_res.cards_imported, 0);
+        assert_eq!(offender_res.wot_lists_imported, 0);
+        assert!(
+            offender_res
+                .warnings
+                .iter()
+                .any(|w| w.contains("known offender")),
+            "known offender ingress must record warning, got: {:?}",
+            offender_res.warnings
         );
     }
 }

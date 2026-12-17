@@ -79,10 +79,10 @@ describe('LocalPeerSyncModal', () => {
                         peerTrustLevel: 0,
                         sentOwnCard: true,
                         sentCardsCount: 1,
-                        sentWotEntries: 0,
+                        sentWotEntries: 1,
                         cardsImported: 1,
-                        wotListsImported: 0,
-                        wotEntriesUpdated: 0,
+                        wotListsImported: 1,
+                        wotEntriesUpdated: 1,
                         warnings: [],
                     },
                 },
@@ -93,11 +93,13 @@ describe('LocalPeerSyncModal', () => {
         vi.mocked(localPeerService.getSessionStatus).mockResolvedValue(updatedSession);
 
         const marketHandler = vi.fn();
+        const wotHandler = vi.fn();
         const contactsHandler = vi.fn();
         const deepLinkHandler = vi.fn();
         const onSyncSuccess = vi.fn();
         const onClose = vi.fn();
         window.addEventListener(APP_EVENTS.MARKET_CARD_UPDATED, marketHandler);
+        window.addEventListener(APP_EVENTS.WOT_UPDATED, wotHandler);
         window.addEventListener(APP_EVENTS.CONTACTS_UPDATED, contactsHandler);
         window.addEventListener('humoco:deeplink', deepLinkHandler);
 
@@ -141,11 +143,13 @@ describe('LocalPeerSyncModal', () => {
             expect(screen.getByTestId('local-peer-host-exchanges')).toHaveTextContent('654321');
             expect(screen.getByTestId('local-peer-host-exchanges')).toHaveTextContent('Bob Phone');
             expect(marketHandler).toHaveBeenCalledTimes(1);
-            expect(contactsHandler).toHaveBeenCalledTimes(1);
+            expect(wotHandler).toHaveBeenCalledTimes(1);
+            expect(contactsHandler).toHaveBeenCalledTimes(2);
             expect(onSyncSuccess).toHaveBeenCalledTimes(1);
 
-            // Stranger exchange offers "Als Kontakt speichern" and triggers humoco:deeplink contact URI
+            // Stranger exchange offers "Als Kontakt speichern", stops host, and triggers humoco:deeplink contact URI
             fireEvent.click(screen.getByTestId('local-peer-save-contact-btn'));
+            expect(localPeerService.stopSession).toHaveBeenCalled();
             expect(deepLinkHandler).toHaveBeenCalledTimes(1);
             const dispatched = deepLinkHandler.mock.calls[0][0] as CustomEvent<string>;
             expect(dispatched.detail).toContain('humoco://contact?');
@@ -154,6 +158,7 @@ describe('LocalPeerSyncModal', () => {
         } finally {
             vi.useRealTimers();
             window.removeEventListener(APP_EVENTS.MARKET_CARD_UPDATED, marketHandler);
+            window.removeEventListener(APP_EVENTS.WOT_UPDATED, wotHandler);
             window.removeEventListener(APP_EVENTS.CONTACTS_UPDATED, contactsHandler);
             window.removeEventListener('humoco:deeplink', deepLinkHandler);
         }
@@ -229,6 +234,7 @@ describe('LocalPeerSyncModal', () => {
         );
 
         fireEvent.click(screen.getByTestId('local-peer-open-transfer-btn'));
+        expect(localPeerService.stopSession).toHaveBeenCalled();
         expect(onClose).toHaveBeenCalledTimes(1);
         expect(onOpenReceivedFile).toHaveBeenCalledWith({
             filename: 'payment_abc123.transfer',
@@ -237,6 +243,121 @@ describe('LocalPeerSyncModal', () => {
         expect(new TextDecoder().decode(new Uint8Array(decodePeerItemBytes(transferPayload)))).toBe(
             '{"c":"TransactionBundle","v":1}',
         );
+    });
+
+    it('emits client-side refresh events and trusted badge when client sync imports cards and WoT', async () => {
+        const cleanUri =
+            'humoco://peer?v=1&addrs=192.168.2.194:47812&epk=aa&tok=bb&label=Alice';
+        vi.mocked(localPeerService.syncWithPeer).mockResolvedValue({
+            exchange: {
+                peerDid: 'did:key:z6MkAlice',
+                peerLabel: 'Alice Honor',
+                sasCode: '774411',
+                remoteAddr: '192.168.2.194:47812',
+                rttMs: 22,
+                sentCount: 2,
+                receivedItems: [],
+            },
+            syncSummary: {
+                peerDid: 'did:key:z6MkAlice',
+                peerTrustLevel: 2,
+                sentOwnCard: true,
+                sentCardsCount: 3,
+                sentWotEntries: 4,
+                cardsImported: 2,
+                wotListsImported: 1,
+                wotEntriesUpdated: 2,
+                warnings: [],
+            },
+        });
+
+        const marketHandler = vi.fn();
+        const wotHandler = vi.fn();
+        const contactsHandler = vi.fn();
+        const onSyncSuccess = vi.fn();
+        window.addEventListener(APP_EVENTS.MARKET_CARD_UPDATED, marketHandler);
+        window.addEventListener(APP_EVENTS.WOT_UPDATED, wotHandler);
+        window.addEventListener(APP_EVENTS.CONTACTS_UPDATED, contactsHandler);
+
+        try {
+            render(
+                <LocalPeerSyncModal
+                    isOpen={true}
+                    onClose={vi.fn()}
+                    initialMode="connect"
+                    initialConnectUri={cleanUri}
+                    onSyncSuccess={onSyncSuccess}
+                />,
+            );
+
+            fireEvent.click(screen.getByTestId('local-peer-sync-submit-btn'));
+
+            await waitFor(() => {
+                expect(screen.getByTestId('local-peer-sync-result')).toBeInTheDocument();
+            });
+            expect(screen.getByTestId('local-peer-sync-result')).toHaveTextContent(
+                /Vollständiger Freundes-Abgleich aktiv/i,
+            );
+            expect(marketHandler).toHaveBeenCalledTimes(1);
+            expect(wotHandler).toHaveBeenCalledTimes(1);
+            expect(contactsHandler).toHaveBeenCalledTimes(2);
+            expect(onSyncSuccess).toHaveBeenCalledTimes(1);
+        } finally {
+            window.removeEventListener(APP_EVENTS.MARKET_CARD_UPDATED, marketHandler);
+            window.removeEventListener(APP_EVENTS.WOT_UPDATED, wotHandler);
+            window.removeEventListener(APP_EVENTS.CONTACTS_UPDATED, contactsHandler);
+        }
+    });
+
+    it('stops stale in-flight host session if modal closes before startSession resolves', async () => {
+        let resolveStart!: (val: {
+            active: boolean;
+            sessionId: string;
+            connectUri: string;
+            localIps: string[];
+            port: number;
+            expiresAtUnix: number;
+            receivedExchanges: never[];
+        }) => void;
+        vi.mocked(localPeerService.startSession).mockImplementation(
+            () =>
+                new Promise((resolve) => {
+                    resolveStart = resolve;
+                }),
+        );
+
+        const { rerender } = render(
+            <LocalPeerSyncModal isOpen={true} onClose={vi.fn()} bundleId="bundle-1" />,
+        );
+        fireEvent.click(screen.getByTestId('local-peer-host-toggle-btn'));
+
+        // User closes modal while backend start_local_peer_session is still resolving
+        rerender(<LocalPeerSyncModal isOpen={false} onClose={vi.fn()} bundleId="bundle-1" />);
+        const callsBeforeResolve = vi.mocked(localPeerService.stopSession).mock.calls.length;
+
+        await act(async () => {
+            resolveStart({
+                active: true,
+                sessionId: 'sess-stale',
+                connectUri:
+                    'humoco://peer?v=1&addrs=192.168.2.10:47900&epk=ee&tok=ff&label=Alice',
+                localIps: ['192.168.2.10'],
+                port: 47900,
+                expiresAtUnix: 1800000000,
+                receivedExchanges: [],
+            });
+            await Promise.resolve();
+        });
+
+        await waitFor(() => {
+            expect(vi.mocked(localPeerService.stopSession).mock.calls.length).toBeGreaterThan(
+                callsBeforeResolve,
+            );
+        });
+
+        // Re-opening for a different payment must NOT render the stale QR
+        rerender(<LocalPeerSyncModal isOpen={true} onClose={vi.fn()} bundleId="bundle-2" />);
+        expect(screen.queryByTestId('local-peer-host-qr')).not.toBeInTheDocument();
     });
 
     it('runs dedicated payment handover mode with bundleId, friendly no-WiFi hint, and Expert IP visibility', async () => {

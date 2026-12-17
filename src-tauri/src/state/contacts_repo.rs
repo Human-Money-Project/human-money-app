@@ -1120,6 +1120,9 @@ pub(crate) fn ingest_card_envelope_in_memory(
                 if clear_contact_picture_on_card_tombstone(address_book, did) {
                     address_book_changed = true;
                 }
+                if apply_card_coordinates_to_contact(address_book, did, None) {
+                    address_book_changed = true;
+                }
             } else {
                 let card_syncs = sanitize_untrusted_sync_descriptors(
                     &stored.card.payload.drops,

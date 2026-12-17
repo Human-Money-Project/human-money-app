@@ -420,7 +420,16 @@ pub async fn start_host_session(
                 break;
             }
             tokio::select! {
+                biased;
+                _ = tcp_rx.changed() => {
+                    if *tcp_rx.borrow() {
+                        break;
+                    }
+                }
                 accept_res = listener.accept() => {
+                    if *tcp_rx.borrow() || Instant::now() >= deadline {
+                        break;
+                    }
                     let Ok((stream, remote_addr)) = accept_res else {
                         break;
                     };
@@ -452,11 +461,6 @@ pub async fn start_host_session(
                     });
                 }
                 _ = tokio::time::sleep(Duration::from_secs(1)) => {}
-                _ = tcp_rx.changed() => {
-                    if *tcp_rx.borrow() {
-                        break;
-                    }
-                }
             }
         }
         debug!("Local peer host listener stopped");

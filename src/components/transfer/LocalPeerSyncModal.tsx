@@ -90,6 +90,10 @@ export const LocalPeerSyncModal: React.FC<LocalPeerSyncModalProps> = ({
     const [hostError, setHostError] = useState<string | null>(null);
     const seenHostExchangesRef = useRef(0);
     const handoverNotifiedRef = useRef(false);
+    const isOpenRef = useRef(isOpen);
+    isOpenRef.current = isOpen;
+    const hostReqSeqRef = useRef(0);
+    const syncReqSeqRef = useRef(0);
 
     // Connect tab state
     const [connectUri, setConnectUri] = useState(initialConnectUri);
@@ -113,6 +117,7 @@ export const LocalPeerSyncModal: React.FC<LocalPeerSyncModalProps> = ({
     );
 
     const stopHostQuietly = useCallback(async () => {
+        hostReqSeqRef.current += 1;
         try {
             await localPeerService.stopSession();
         } catch {
@@ -124,17 +129,20 @@ export const LocalPeerSyncModal: React.FC<LocalPeerSyncModalProps> = ({
     }, []);
 
     useEffect(() => {
+        syncReqSeqRef.current += 1;
         if (!isOpen) {
             void stopHostQuietly();
             return;
         }
+        void stopHostQuietly();
         setMode(bundleId ? 'host' : initialMode);
         setConnectUri(initialConnectUri);
         setHostError(null);
         setConnectError(null);
         setSyncResult(null);
         setIsScannerOpen(false);
-        seenHostExchangesRef.current = 0;
+        setIsStartingHost(false);
+        setIsSyncing(false);
         handoverNotifiedRef.current = false;
     }, [isOpen, initialMode, initialConnectUri, bundleId, stopHostQuietly]);
 
@@ -224,6 +232,7 @@ export const LocalPeerSyncModal: React.FC<LocalPeerSyncModalProps> = ({
     );
 
     const handleStartHost = async () => {
+        const reqSeq = ++hostReqSeqRef.current;
         setIsStartingHost(true);
         setHostError(null);
         seenHostExchangesRef.current = 0;
@@ -235,12 +244,22 @@ export const LocalPeerSyncModal: React.FC<LocalPeerSyncModalProps> = ({
                     password: pwd || undefined,
                 }),
             );
+            if (!isOpenRef.current || reqSeq !== hostReqSeqRef.current) {
+                if (started) {
+                    void localPeerService.stopSession().catch(() => {});
+                }
+                return;
+            }
             if (!started) return;
             setHostSession(started);
         } catch (err) {
-            setHostError(formatHostError(err));
+            if (isOpenRef.current && reqSeq === hostReqSeqRef.current) {
+                setHostError(formatHostError(err));
+            }
         } finally {
-            setIsStartingHost(false);
+            if (reqSeq === hostReqSeqRef.current) {
+                setIsStartingHost(false);
+            }
         }
     };
 
@@ -255,6 +274,7 @@ export const LocalPeerSyncModal: React.FC<LocalPeerSyncModalProps> = ({
             );
             return;
         }
+        const reqSeq = ++syncReqSeqRef.current;
         setConnectUri(targetUri);
         setIsSyncing(true);
         setConnectError(null);
@@ -266,6 +286,7 @@ export const LocalPeerSyncModal: React.FC<LocalPeerSyncModalProps> = ({
                     password: pwd || undefined,
                 }),
             );
+            if (!isOpenRef.current || reqSeq !== syncReqSeqRef.current) return;
             if (!res) return;
             setSyncResult(res);
             if (res.syncSummary.cardsImported > 0 || res.syncSummary.wotListsImported > 0) {
@@ -276,9 +297,13 @@ export const LocalPeerSyncModal: React.FC<LocalPeerSyncModalProps> = ({
                 onSyncSuccess?.();
             }
         } catch (err) {
-            setConnectError(translateError(err, t));
+            if (isOpenRef.current && reqSeq === syncReqSeqRef.current) {
+                setConnectError(translateError(err, t));
+            }
         } finally {
-            setIsSyncing(false);
+            if (reqSeq === syncReqSeqRef.current) {
+                setIsSyncing(false);
+            }
         }
     };
 

@@ -647,6 +647,42 @@ mod tests {
     }
 
     #[test]
+    fn peer_payload_envelope_enforces_item_count_and_filename_bounds() {
+        let mk_item = |name: String| PeerTransferItem {
+            filename: name,
+            kind: "transfer".to_string(),
+            bytes: vec![1u8],
+        };
+        let exact_max = PeerPayloadEnvelope {
+            items: (0..MAX_PEER_ITEMS_PER_EXCHANGE)
+                .map(|i| mk_item(format!("f{i}.hmcard")))
+                .collect(),
+        };
+        exact_max.validate().unwrap();
+
+        for extra in [1usize, 2] {
+            let over = PeerPayloadEnvelope {
+                items: (0..MAX_PEER_ITEMS_PER_EXCHANGE + extra)
+                    .map(|i| mk_item(format!("f{i}.hmcard")))
+                    .collect(),
+            };
+            assert!(matches!(over.validate(), Err(MarketError::Validation(_))));
+        }
+
+        let name_128 = PeerPayloadEnvelope {
+            items: vec![mk_item("a".repeat(128))],
+        };
+        name_128.validate().unwrap();
+
+        for bad_name in ["   ".to_string(), "a".repeat(129), "a".repeat(130)] {
+            let bad = PeerPayloadEnvelope {
+                items: vec![mk_item(bad_name)],
+            };
+            assert!(matches!(bad.validate(), Err(MarketError::Validation(_))));
+        }
+    }
+
+    #[test]
     fn encrypted_handshake_authenticates_both_dids_and_rejects_tamper_or_wrong_token() {
         let (alice_pk, alice_sk) = generate_ed25519_keypair_for_tests(Some("peer-alice"));
         let alice_did = create_user_id(&alice_pk).unwrap();
