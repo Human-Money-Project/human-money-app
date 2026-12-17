@@ -23,6 +23,7 @@ import { AppRouter } from "./components/shell/AppRouter";
 import { ShellTitleContext } from "./components/ui/PageHeader";
 import { GlobalFileDropZone } from "./components/shell/GlobalFileDropZone";
 import { GuardianReleaseModal } from "./components/auth/GuardianReleaseModal";
+import { LocalPeerSyncModal } from "./components/transfer/LocalPeerSyncModal";
 import { GlobalProfileEditorModal } from "./components/profile/GlobalProfileEditorModal";
 import { SetupChecklistModal } from "./components/wallet/SetupChecklistModal";
 import { EventToastStack } from "./components/shell/EventToastStack";
@@ -108,6 +109,18 @@ function AppContent() {
     const [releaseModalOpen, setReleaseModalOpen] = useState(false);
     const [releaseRequestUri, setReleaseRequestUri] = useState<string | undefined>(undefined);
     const [releaseInitialOwnerDid, setReleaseInitialOwnerDid] = useState<string | undefined>(undefined);
+    const [localPeerModal, setLocalPeerModal] = useState<{
+        isOpen: boolean;
+        mode: 'host' | 'connect';
+        connectUri: string;
+        bundleId?: string;
+        recipientName?: string;
+        onHandoverComplete?: () => void;
+    }>({
+        isOpen: false,
+        mode: 'host',
+        connectUri: '',
+    });
     const [launchQueue, setLaunchQueue] = useState<string[]>([]);
     const [launchQueueKick, setLaunchQueueKick] = useState(0);
     const [hasDeferredLink, setHasDeferredLink] = useState(false);
@@ -200,6 +213,7 @@ function AppContent() {
             skippedLaunchItemsRef.current.clear();
             setPendingDeepLinkSync(null);
             setPendingDeepLinkList(null);
+            setLocalPeerModal({ isOpen: false, mode: 'host', connectUri: '' });
         }
     }, [isAuthReady]);
 
@@ -285,6 +299,12 @@ function AppContent() {
             if (parsedSync) {
                 setPendingDeepLinkSync(parsedSync);
             }
+        } else if (lowerUri.startsWith('humoco://peer?')) {
+            setLocalPeerModal({
+                isOpen: true,
+                mode: 'connect',
+                connectUri: normalizedUri,
+            });
         }
         return 'ack';
     }, [navigate, protectAction, t]);
@@ -591,7 +611,34 @@ function AppContent() {
             setReleaseModalOpen(true);
         };
         window.addEventListener('humoco:open-guardian-release', onOpenRelease);
-        return () => window.removeEventListener('humoco:open-guardian-release', onOpenRelease);
+        const onOpenLocalPeer = (e: Event) => {
+            const customEv = e as CustomEvent<
+                | {
+                      mode?: 'host' | 'connect';
+                      connectUri?: string;
+                      bundleId?: string;
+                      recipientName?: string;
+                      onHandoverComplete?: () => void;
+                  }
+                | undefined
+            >;
+            const detail = customEv.detail;
+            setLocalPeerModal({
+                isOpen: true,
+                mode: detail?.bundleId
+                    ? 'host'
+                    : (detail?.mode ?? (detail?.connectUri ? 'connect' : 'host')),
+                connectUri: detail?.connectUri ?? '',
+                bundleId: detail?.bundleId,
+                recipientName: detail?.recipientName,
+                onHandoverComplete: detail?.onHandoverComplete,
+            });
+        };
+        window.addEventListener('humoco:open-local-peer', onOpenLocalPeer);
+        return () => {
+            window.removeEventListener('humoco:open-guardian-release', onOpenRelease);
+            window.removeEventListener('humoco:open-local-peer', onOpenLocalPeer);
+        };
     }, []);
 
     useEffect(() => {
@@ -790,6 +837,23 @@ function AppContent() {
                     }}
                     initialRequestUri={releaseRequestUri}
                     initialOwnerDid={releaseInitialOwnerDid}
+                />
+                <LocalPeerSyncModal
+                    isOpen={localPeerModal.isOpen}
+                    onClose={() =>
+                        setLocalPeerModal({ isOpen: false, mode: 'host', connectUri: '' })
+                    }
+                    initialMode={localPeerModal.mode}
+                    initialConnectUri={localPeerModal.connectUri}
+                    bundleId={localPeerModal.bundleId}
+                    recipientName={localPeerModal.recipientName}
+                    onHandoverComplete={localPeerModal.onHandoverComplete}
+                    onOpenReceivedFile={(item) =>
+                        navigate({
+                            view: 'receive_bundle',
+                            droppedFile: { name: item.filename, bytes: item.bytes },
+                        })
+                    }
                 />
                 <GlobalProfileEditorModal />
                 <SetupChecklistModal />

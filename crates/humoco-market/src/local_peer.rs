@@ -13,11 +13,9 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::MarketError;
 
-pub const LOCAL_PEER_DISCOVERY_PORT: u16 = 47895;
-pub const LOCAL_PEER_BEACON_MAGIC: &str = "HUMOCO-PEER-V1";
-pub const MAX_PEER_FRAME_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_PEER_FRAME_BYTES: usize = 5 * 1024 * 1024;
+pub const MAX_PEER_RAW_PAYLOAD_BYTES: usize = 3 * 1024 * 1024;
 pub const MAX_PEER_URI_BYTES: usize = 1024;
-pub const MAX_PEER_BEACON_BYTES: usize = 512;
 pub const MAX_PEER_ITEMS_PER_EXCHANGE: usize = 32;
 pub const MAX_PEER_LABEL_CHARS: usize = 64;
 
@@ -232,75 +230,6 @@ pub fn decode_fixed_hex<const N: usize>(raw: &str, field: &str) -> Result<[u8; N
     Ok(out)
 }
 
-/// Anonymous LAN discovery beacon (contains zero DIDs, tokens, or wallet data).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PeerDiscoveryBeacon {
-    pub magic: String,
-    pub v: u8,
-    pub session_id: String,
-    pub label: String,
-    pub port: u16,
-    pub epk: String,
-}
-
-impl PeerDiscoveryBeacon {
-    pub fn new(session_id: String, label: &str, port: u16, host_epk: &[u8; 32]) -> Self {
-        Self {
-            magic: LOCAL_PEER_BEACON_MAGIC.to_string(),
-            v: 1,
-            session_id,
-            label: sanitize_peer_label(label),
-            port,
-            epk: hex::encode(host_epk),
-        }
-    }
-
-    pub fn encode(&self) -> Result<Vec<u8>, MarketError> {
-        let encoded = serde_json::to_vec(self)
-            .map_err(|e| MarketError::Serialization(format!("Beacon encode failed: {e}")))?;
-        if encoded.len() > MAX_PEER_BEACON_BYTES {
-            return Err(MarketError::PayloadTooLarge(
-                "Discovery beacon exceeds 512 bytes".to_string(),
-            ));
-        }
-        Ok(encoded)
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self, MarketError> {
-        if bytes.is_empty() || bytes.len() > MAX_PEER_BEACON_BYTES {
-            return Err(MarketError::Validation(
-                "Discovery beacon size out of bounds".to_string(),
-            ));
-        }
-        let beacon: Self = serde_json::from_slice(bytes)
-            .map_err(|e| MarketError::Serialization(format!("Malformed discovery beacon: {e}")))?;
-        if beacon.magic != LOCAL_PEER_BEACON_MAGIC || beacon.v != 1 {
-            return Err(MarketError::Validation(
-                "Unsupported discovery beacon magic or version".to_string(),
-            ));
-        }
-        if beacon.port == 0 {
-            return Err(MarketError::Validation(
-                "Discovery beacon port must be non-zero".to_string(),
-            ));
-        }
-        if beacon.session_id.trim().is_empty() || beacon.session_id.len() > 64 {
-            return Err(MarketError::Validation(
-                "Discovery beacon session_id invalid".to_string(),
-            ));
-        }
-        let _ = decode_fixed_hex::<32>(&beacon.epk, "beacon.epk")?;
-        Ok(Self {
-            magic: beacon.magic,
-            v: beacon.v,
-            session_id: beacon.session_id.trim().to_string(),
-            label: sanitize_peer_label(&beacon.label),
-            port: beacon.port,
-            epk: beacon.epk.trim().to_ascii_lowercase(),
-        })
-    }
-}
-
 pub struct PeerSessionKeys {
     pub tx_key: Zeroizing<[u8; 32]>,
     pub rx_key: Zeroizing<[u8; 32]>,
@@ -391,7 +320,7 @@ impl PeerCipher {
     pub fn encrypt_frame(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, MarketError> {
         if plaintext.len() > MAX_PEER_FRAME_BYTES {
             return Err(MarketError::PayloadTooLarge(
-                "Outgoing peer frame exceeds 4 MiB limit".to_string(),
+                "Outgoing peer frame exceeds 5 MiB limit".to_string(),
             ));
         }
         let seq = self.tx_seq;
@@ -506,6 +435,31 @@ pub struct PeerHello {
     pub did: String,
     pub display_name: String,
     pub sig_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reject_reason: Option<String>,
+}
+
+mod base64_bytes {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let encoded = String::deserialize(deserializer)?;
+        STANDARD
+            .decode(encoded.as_bytes())
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -513,6 +467,7 @@ pub struct PeerHello {
 pub struct PeerTransferItem {
     pub filename: String,
     pub kind: String,
+    #[serde(with = "base64_bytes")]
     pub bytes: Vec<u8>,
 }
 
@@ -545,9 +500,9 @@ impl PeerPayloadEnvelope {
             total_bytes = total_bytes
                 .checked_add(item.bytes.len())
                 .ok_or_else(|| MarketError::PayloadTooLarge("Peer payload overflow".to_string()))?;
-            if total_bytes > MAX_PEER_FRAME_BYTES - 16_384 {
+            if total_bytes > MAX_PEER_RAW_PAYLOAD_BYTES {
                 return Err(MarketError::PayloadTooLarge(
-                    "Combined peer payload exceeds frame limit".to_string(),
+                    "Combined peer payload exceeds 3 MiB limit".to_string(),
                 ));
             }
         }
@@ -626,34 +581,68 @@ mod tests {
     }
 
     #[test]
-    fn discovery_beacon_roundtrip_is_anonymous_and_rejects_malformed_input() {
-        let epk = [0xABu8; 32];
-        let beacon = PeerDiscoveryBeacon::new("sess-01".to_string(), "Bob\r\nTablet", 47000, &epk);
-        let encoded = beacon.encode().unwrap();
-        let text = std::str::from_utf8(&encoded).unwrap();
-        assert!(!text.contains("did:key:"));
-        assert!(!text.contains("tok"));
+    fn peer_transfer_item_uses_base64_and_supports_full_3mib_transfer_payload() {
+        let small = PeerTransferItem {
+            filename: "probe.transfer".to_string(),
+            kind: "transfer".to_string(),
+            bytes: b"hello-peer".to_vec(),
+        };
+        let json_val: serde_json::Value = serde_json::to_value(&small).unwrap();
+        assert_eq!(
+            json_val.get("bytes").and_then(|v| v.as_str()),
+            Some("aGVsbG8tcGVlcg==")
+        );
+        let decoded_small: PeerTransferItem = serde_json::from_value(json_val).unwrap();
+        assert_eq!(decoded_small, small);
 
-        let decoded = PeerDiscoveryBeacon::decode(&encoded).unwrap();
-        assert_eq!(decoded.session_id, "sess-01");
-        assert_eq!(decoded.label, "BobTablet");
-        assert_eq!(decoded.port, 47000);
-        assert_eq!(decoded.epk, hex::encode(epk));
+        // Full 3 MiB raw .transfer payload must fit cleanly inside MAX_PEER_FRAME_BYTES (5 MiB)
+        let raw_len = 3 * 1024 * 1024;
+        let env = PeerPayloadEnvelope {
+            items: vec![PeerTransferItem {
+                filename: "large_payment.transfer".to_string(),
+                kind: "transfer".to_string(),
+                bytes: vec![0xA5u8; raw_len],
+            }],
+        };
+        env.validate().unwrap();
+        let encoded = serde_json::to_vec(&env).unwrap();
+        assert!(
+            encoded.len() < MAX_PEER_FRAME_BYTES,
+            "3 MiB Base64 envelope ({}) must stay under 5 MiB frame limit ({})",
+            encoded.len(),
+            MAX_PEER_FRAME_BYTES
+        );
 
-        let mut wrong_magic = beacon.clone();
-        wrong_magic.magic = "WRONG".to_string();
+        let shared = [0x42u8; 32];
+        let host_epk = [0x11u8; 32];
+        let client_epk = [0x22u8; 32];
+        let token = [0x33u8; 16];
+        let host_keys =
+            derive_peer_session_keys(PeerRole::Host, &shared, &host_epk, &client_epk, &token)
+                .unwrap();
+        let client_keys =
+            derive_peer_session_keys(PeerRole::Client, &shared, &host_epk, &client_epk, &token)
+                .unwrap();
+        let mut host_cipher = PeerCipher::new(PeerRole::Host, host_keys);
+        let mut client_cipher = PeerCipher::new(PeerRole::Client, client_keys);
+
+        let ct = host_cipher.encrypt_frame(&encoded).unwrap();
+        let pt = client_cipher.decrypt_frame(&ct).unwrap();
+        let roundtrip: PeerPayloadEnvelope = serde_json::from_slice(&pt).unwrap();
+        assert_eq!(roundtrip.items[0].bytes.len(), raw_len);
+        assert!(roundtrip.items[0].bytes.iter().all(|&b| b == 0xA5));
+
+        // Exceeding 3 MiB raw limit must fail closed with PayloadTooLarge
+        let oversized = PeerPayloadEnvelope {
+            items: vec![PeerTransferItem {
+                filename: "too_big.transfer".to_string(),
+                kind: "transfer".to_string(),
+                bytes: vec![0x01u8; MAX_PEER_RAW_PAYLOAD_BYTES + 1],
+            }],
+        };
         assert!(matches!(
-            PeerDiscoveryBeacon::decode(&serde_json::to_vec(&wrong_magic).unwrap()),
-            Err(MarketError::Validation(_))
-        ));
-        assert!(matches!(
-            PeerDiscoveryBeacon::decode(b"{\"magic\":\"HUMOCO-PEER-V1\",\"v\":1}"),
-            Err(MarketError::Serialization(_))
-        ));
-        let oversized = vec![b'a'; MAX_PEER_BEACON_BYTES + 1];
-        assert!(matches!(
-            PeerDiscoveryBeacon::decode(&oversized),
-            Err(MarketError::Validation(_))
+            oversized.validate(),
+            Err(MarketError::PayloadTooLarge(_))
         ));
     }
 
@@ -703,6 +692,7 @@ mod tests {
             did: bob_did.clone(),
             display_name: "Bob".to_string(),
             sig_hex: hex::encode(bob_sig),
+            reject_reason: None,
         };
         let ct_hello = client_cipher
             .encrypt_frame(&serde_json::to_vec(&client_hello).unwrap())

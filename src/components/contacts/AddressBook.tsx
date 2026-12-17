@@ -14,7 +14,6 @@ import { PageEmptyState, PageLoadingState } from '../ui/PageState';
 import { SearchFilterBar } from '../ui/SearchFilterBar';
 import { SegmentedTabs } from '../ui/SegmentedTabs';
 import { QuickContactModal } from '../profile/QuickContactModal';
-import { LocalPeerSyncModal } from '../transfer/LocalPeerSyncModal';
 import { WotNetworkOptionsPanel } from '../wot/WotNetworkOptionsPanel';
 import { WotTrustCircleCard } from '../wot/WotTrustCircleCard';
 import { ComposeMessageModal } from '../messages/ComposeMessageModal';
@@ -45,7 +44,6 @@ const AddressBook: React.FC<AddressBookProps> = ({
     const navigation = useOptionalNavigation();
     const { getActiveBalanceForDid } = useCreatorBalances();
     const [composeContact, setComposeContact] = useState<Contact | null>(null);
-    const [isLocalPeerOpen, setIsLocalPeerOpen] = useState(false);
     const state = useAddressBook({
         initialSearchQuery,
         initialOpenAddModal,
@@ -234,13 +232,19 @@ const AddressBook: React.FC<AddressBookProps> = ({
                     <Button
                         variant="outline"
                         size="sm"
-                        onClick={() => setIsLocalPeerOpen(true)}
+                        onClick={() =>
+                            window.dispatchEvent(
+                                new CustomEvent('humoco:open-local-peer', {
+                                    detail: { mode: 'host' },
+                                }),
+                            )
+                        }
                         className="gap-1.5"
-                        title={t('transfer.localPeer.shortBtn', 'Vor Ort abgleichen')}
+                        title={t('transfer.localPeer.addressBookBtn', 'WLAN-Abgleich')}
                         data-testid="address-book-local-peer-btn"
                     >
                         <Wifi size={16} />
-                        <span>{t('transfer.localPeer.shortBtn', 'Vor Ort abgleichen')}</span>
+                        <span>{t('transfer.localPeer.addressBookBtn', 'WLAN-Abgleich')}</span>
                     </Button>
                     <Button
                         size="sm"
@@ -449,12 +453,6 @@ const AddressBook: React.FC<AddressBookProps> = ({
                 confirmVariant="danger"
                 onConfirm={state.handleDeleteProvider}
                 onCancel={() => state.setDeleteProviderRequest(null)}
-            />
-
-            <LocalPeerSyncModal
-                isOpen={isLocalPeerOpen}
-                onClose={() => setIsLocalPeerOpen(false)}
-                onSyncSuccess={() => void state.loadContacts()}
             />
         </PageLayout>
     );

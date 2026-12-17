@@ -118,7 +118,6 @@ export const COMMAND_ACCESS_POLICY = {
     inspect_guardian_recovery_request: "unlocked",
     export_sync_update_zip: "unlocked",
     get_local_peer_session_status: "unlocked",
-    discover_local_peers: "unlocked",
 
     // DailyPay (allowed with DailyPay secondary secret or active DailyPay+ session)
     create_transfer_bundle: "dailyPay",

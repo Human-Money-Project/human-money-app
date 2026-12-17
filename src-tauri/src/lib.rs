@@ -796,7 +796,6 @@ pub fn run() {
             start_local_peer_session,
             stop_local_peer_session,
             get_local_peer_session_status,
-            discover_local_peers,
             sync_with_local_peer,
             // WalletSeal / Sync Locks
             check_voucher_l2_status,

@@ -1458,7 +1458,6 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
         }),
         "stop_local_peer_session": () => null,
         "get_local_peer_session_status": () => null,
-        "discover_local_peers": () => [],
         "sync_with_local_peer": () => ({
             exchange: {
                 peerDid: MOCK_USER_DID,

@@ -503,18 +503,18 @@ pub fn import_wot_package_impl(
     let can_sender = crate::state::canonicalize_did(&envelope.sender_did)
         .map_err(|e| FrontendError::from(e.to_string()))?;
     let now_secs = Utc::now().timestamp().max(0) as u64;
-    let stats = reg
-        .import_sync_package(&envelope.sync_package, Some(can_sender.as_str()), now_secs)
-        .map_err(|e| {
-            log::warn!("WoT sync package import failed: {}", e);
-            FrontendError::from(e.to_string())
+    let stats = state
+        .ingest_wot_sync_package_in_memory(
+            &mut service,
+            &mut reg,
+            &envelope.sync_package,
+            Some(can_sender.as_str()),
+            now_secs,
+            pw,
+        )
+        .inspect_err(|e| {
+            log::warn!("WoT sync package import failed: {}", e.message);
         })?;
-
-    if reg.own_list_dirty {
-        state
-            .ensure_wot_list_signed(&mut service, &mut reg)
-            .map_err(FrontendError::from)?;
-    }
 
     state
         .save_wot_register(&mut service, &reg, pw)

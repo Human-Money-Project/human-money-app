@@ -153,7 +153,7 @@ export type ParsedHumocoInput =
   | { kind: 'did'; did: string };
 
 const DEEPLINK_PATTERN =
-  /(?<![A-Za-z0-9/._-])(humoco:\/\/(?:recovery-reply|kit|recovery-req|card|pay|contact|sync)[^\s"'`<>„“”‚‘’«»‹›)#]+)/i;
+  /(?<![A-Za-z0-9/._-])(humoco:\/\/(?:recovery-reply|kit|recovery-req|card|pay|contact|sync|peer)[^\s"'`<>„“”‚‘’«»‹›)#]+)/i;
 
 function hasAllowedSyncSchemeOrHost(raw: string): boolean {
   if (raw.includes('://')) {
@@ -600,7 +600,7 @@ export function extractHumocoDeepLink(rawText?: string | null): string | null {
   if (!trimmed) return null;
 
   const schemeMatch = trimmed.match(
-    /(?<![A-Za-z0-9/._-])(humoco:\/\/(?:recovery-reply|kit|recovery-req|card|pay|contact|sync)(?=[?#\s]|$))/i
+    /(?<![A-Za-z0-9/._-])(humoco:\/\/(?:recovery-reply|kit|recovery-req|card|pay|contact|sync|peer)(?=[?#\s]|$))/i
   );
   const candidate = schemeMatch?.[1]
     ? unwrapHumocoUriLines(trimmed, schemeMatch[1])
@@ -611,6 +611,14 @@ export function extractHumocoDeepLink(rawText?: string | null): string | null {
     return stripTrailingPunctuation(match[1]);
   }
   return null;
+}
+
+/**
+ * Extracts a `humoco://peer?...` direct Wi-Fi pairing URI from arbitrary text, or returns null.
+ */
+export function extractPeerUri(rawText?: string | null): string | null {
+  const found = extractHumocoDeepLink(rawText);
+  return found && /^humoco:\/\/peer\?/i.test(found) ? found : null;
 }
 
 /**

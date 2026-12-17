@@ -6,51 +6,21 @@ use ed25519_dalek::SigningKey;
 use humoco_market::local_peer::{
     build_peer_connect_uri, decode_fixed_hex, derive_peer_session_keys, is_private_lan_ipv4,
     parse_peer_connect_uri_with_options, sanitize_peer_label, sign_peer_auth_transcript,
-    verify_peer_auth_transcript, verify_session_token_ct, PeerCipher, PeerDiscoveryBeacon,
-    PeerHello, PeerPayloadEnvelope, PeerRole, PeerTransferItem, LOCAL_PEER_DISCOVERY_PORT,
-    MAX_PEER_FRAME_BYTES,
+    verify_peer_auth_transcript, verify_session_token_ct, PeerCipher, PeerHello,
+    PeerPayloadEnvelope, PeerRole, PeerTransferItem, MAX_PEER_FRAME_BYTES,
 };
 use log::{debug, info, warn};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Notify};
 use x25519_dalek::{EphemeralSecret, PublicKey, StaticSecret};
 
 const HOST_SESSION_TTL_SECS: u64 = 5 * 60;
-const BEACON_INTERVAL_MS: u64 = 800;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_STORED_HOST_EXCHANGES: usize = 16;
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalPeerTransferItemDto {
-    pub filename: String,
-    pub kind: String,
-    pub bytes: Vec<u8>,
-}
-
-impl From<&PeerTransferItem> for LocalPeerTransferItemDto {
-    fn from(item: &PeerTransferItem) -> Self {
-        Self {
-            filename: item.filename.clone(),
-            kind: item.kind.clone(),
-            bytes: item.bytes.clone(),
-        }
-    }
-}
-
-impl From<LocalPeerTransferItemDto> for PeerTransferItem {
-    fn from(dto: LocalPeerTransferItemDto) -> Self {
-        Self {
-            filename: dto.filename,
-            kind: dto.kind,
-            bytes: dto.bytes,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +45,15 @@ pub type HostExchangeHandler = Arc<
         + Sync,
 >;
 
+#[derive(Clone)]
+pub enum HostSessionMode {
+    StaticReply {
+        expected_peer_did: Option<String>,
+        items: Vec<PeerTransferItem>,
+    },
+    SyncHandler(HostExchangeHandler),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceivedLocalPeerExchangeDto {
@@ -83,7 +62,7 @@ pub struct ReceivedLocalPeerExchangeDto {
     pub sas_code: String,
     pub remote_addr: String,
     pub received_at_unix: u64,
-    pub items: Vec<LocalPeerTransferItemDto>,
+    pub items: Vec<PeerTransferItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sync_summary: Option<LocalPeerSyncSummaryDto>,
 }
@@ -102,16 +81,6 @@ pub struct LocalPeerHostSessionDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct DiscoveredLocalPeerDto {
-    pub session_id: String,
-    pub label: String,
-    pub ip: String,
-    pub port: u16,
-    pub epk: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
 pub struct LocalPeerExchangeResultDto {
     pub peer_did: String,
     pub peer_label: String,
@@ -119,7 +88,7 @@ pub struct LocalPeerExchangeResultDto {
     pub remote_addr: String,
     pub rtt_ms: u64,
     pub sent_count: usize,
-    pub received_items: Vec<LocalPeerTransferItemDto>,
+    pub received_items: Vec<PeerTransferItem>,
 }
 
 pub struct ActiveLocalPeerHostHandle {
@@ -251,8 +220,7 @@ async fn handle_incoming_peer_connection(
     host_secret: StaticSecret,
     host_epk: [u8; 32],
     token: [u8; 16],
-    reply_items: Arc<Mutex<Vec<PeerTransferItem>>>,
-    exchange_handler: Option<HostExchangeHandler>,
+    mode: HostSessionMode,
     received: Arc<Mutex<Vec<ReceivedLocalPeerExchangeDto>>>,
     exchange_notify: Arc<Notify>,
 ) -> Result<(), String> {
@@ -296,11 +264,47 @@ async fn handle_incoming_peer_connection(
 
     let host_sig =
         sign_peer_auth_transcript(&host_sk, PeerRole::Host, &host_epk, &client_epk, &host_did);
+
+    if let HostSessionMode::StaticReply {
+        expected_peer_did: Some(ref expected),
+        ..
+    } = &mode
+    {
+        let mismatch = match (
+            crate::state::canonicalize_did(&client_hello.did),
+            crate::state::canonicalize_did(expected),
+        ) {
+            (Ok(actual_can), Ok(expected_can)) => actual_can != expected_can,
+            (Ok(_), Err(_)) => {
+                return Err("Invalid expected recipient DID".to_string());
+            }
+            (Err(_), _) => true,
+        };
+        if mismatch {
+            let reason = "This direct transfer is intended for a different recipient".to_string();
+            let reject_hello = PeerHello {
+                token_hex: None,
+                did: host_did,
+                display_name: host_label,
+                sig_hex: hex::encode(host_sig),
+                reject_reason: Some(reason.clone()),
+            };
+            if let Ok(json_bytes) = serde_json::to_vec(&reject_hello) {
+                if let Ok(ct_reject) = cipher.encrypt_frame(&json_bytes) {
+                    let _ = write_framed(&mut stream, &ct_reject).await;
+                }
+            }
+            let _ = stream.shutdown().await;
+            return Err(reason);
+        }
+    }
+
     let host_hello = PeerHello {
         token_hex: None,
         did: host_did,
         display_name: host_label,
         sig_hex: hex::encode(host_sig),
+        reject_reason: None,
     };
     let ct_host_hello = cipher
         .encrypt_frame(&serde_json::to_vec(&host_hello).map_err(|e| e.to_string())?)
@@ -316,17 +320,16 @@ async fn handle_incoming_peer_connection(
         .map_err(|e| format!("Malformed client payload JSON: {e}"))?;
     incoming_env.validate().map_err(|e| e.to_string())?;
 
-    // Build/send host's reply payload envelope (using verified peer handler when configured)
-    let (reply_vec, sync_summary) = if let Some(handler) = exchange_handler {
-        handler(&client_hello.did, &incoming_env.items)?
-    } else {
-        (
-            reply_items
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone(),
-            None,
-        )
+    // Build/send host's reply payload envelope (running sync I/O off the Tokio async worker)
+    let (reply_vec, sync_summary) = match mode {
+        HostSessionMode::StaticReply { items, .. } => (items, None),
+        HostSessionMode::SyncHandler(handler) => {
+            let peer_did = client_hello.did.clone();
+            let incoming_items = incoming_env.items.clone();
+            tokio::task::spawn_blocking(move || handler(&peer_did, &incoming_items))
+                .await
+                .map_err(|e| format!("Local peer sync task failed: {e}"))??
+        }
     };
     let reply_env = PeerPayloadEnvelope { items: reply_vec };
     reply_env.validate().map_err(|e| e.to_string())?;
@@ -341,7 +344,7 @@ async fn handle_incoming_peer_connection(
         sas_code,
         remote_addr: remote_addr.to_string(),
         received_at_unix: unix_now_secs(),
-        items: incoming_env.items.iter().map(Into::into).collect(),
+        items: incoming_env.items,
         sync_summary,
     };
     let mut guard = received.lock().unwrap_or_else(|e| e.into_inner());
@@ -354,38 +357,20 @@ async fn handle_incoming_peer_connection(
     Ok(())
 }
 
-/// Starts a short-lived authenticated local LAN host session (TCP listener + UDP beacon).
-pub async fn start_host_session_core(
+/// Starts a short-lived authenticated local LAN host session (TCP listener, QR/URI pairing).
+pub async fn start_host_session(
     host_did: String,
     host_sk: SigningKey,
     display_name: String,
-    reply_items: Vec<PeerTransferItem>,
+    mode: HostSessionMode,
     allow_loopback_uri: bool,
 ) -> Result<ActiveLocalPeerHostHandle, String> {
-    start_host_session_with_handler(
-        host_did,
-        host_sk,
-        display_name,
-        reply_items,
-        allow_loopback_uri,
-        None,
-    )
-    .await
-}
-
-/// Starts a short-lived authenticated local LAN host session with an optional post-auth exchange handler.
-pub async fn start_host_session_with_handler(
-    host_did: String,
-    host_sk: SigningKey,
-    display_name: String,
-    reply_items: Vec<PeerTransferItem>,
-    allow_loopback_uri: bool,
-    exchange_handler: Option<HostExchangeHandler>,
-) -> Result<ActiveLocalPeerHostHandle, String> {
-    let reply_env = PeerPayloadEnvelope {
-        items: reply_items.clone(),
-    };
-    reply_env.validate().map_err(|e| e.to_string())?;
+    if let HostSessionMode::StaticReply { ref items, .. } = mode {
+        let reply_env = PeerPayloadEnvelope {
+            items: items.clone(),
+        };
+        reply_env.validate().map_err(|e| e.to_string())?;
+    }
 
     let listener = TcpListener::bind("0.0.0.0:0")
         .await
@@ -421,58 +406,12 @@ pub async fn start_host_session_with_handler(
 
     let now_secs = unix_now_secs();
     let expires_at_unix = now_secs + HOST_SESSION_TTL_SECS;
-    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let (cancel_tx, mut tcp_rx) = watch::channel(false);
     let received = Arc::new(Mutex::new(Vec::new()));
-    let reply_arc = Arc::new(Mutex::new(reply_items));
     let exchange_notify = Arc::new(Notify::new());
 
-    // Spawn UDP discovery beacon broadcaster
-    let beacon = PeerDiscoveryBeacon::new(session_id.clone(), &clean_label, port, &host_epk);
-    if let Ok(beacon_bytes) = beacon.encode() {
-        let mut bcast_rx = cancel_rx.clone();
-        let mut bcast_targets: Vec<SocketAddr> = vec![SocketAddr::V4(SocketAddrV4::new(
-            Ipv4Addr::BROADCAST,
-            LOCAL_PEER_DISCOVERY_PORT,
-        ))];
-        for ip in &lan_ips {
-            let octets = ip.octets();
-            if matches!(octets, [192, 168, ..] | [10, ..]) {
-                let directed = Ipv4Addr::new(octets[0], octets[1], octets[2], 255);
-                let sock = SocketAddr::V4(SocketAddrV4::new(directed, LOCAL_PEER_DISCOVERY_PORT));
-                if !bcast_targets.contains(&sock) {
-                    bcast_targets.push(sock);
-                }
-            }
-        }
-        tokio::spawn(async move {
-            let Ok(sock) = UdpSocket::bind("0.0.0.0:0").await else {
-                return;
-            };
-            let _ = sock.set_broadcast(true);
-            let deadline = Instant::now() + Duration::from_secs(HOST_SESSION_TTL_SECS);
-            loop {
-                if *bcast_rx.borrow() || Instant::now() >= deadline {
-                    break;
-                }
-                for target in &bcast_targets {
-                    let _ = sock.send_to(&beacon_bytes, target).await;
-                }
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_millis(BEACON_INTERVAL_MS)) => {}
-                    _ = bcast_rx.changed() => {
-                        if *bcast_rx.borrow() {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
-    }
-
     // Spawn TCP accept loop
-    let mut tcp_rx = cancel_rx;
     let recv_clone = Arc::clone(&received);
-    let reply_clone = Arc::clone(&reply_arc);
     let notify_clone = Arc::clone(&exchange_notify);
     tokio::spawn(async move {
         let deadline = Instant::now() + Duration::from_secs(HOST_SESSION_TTL_SECS);
@@ -489,9 +428,8 @@ pub async fn start_host_session_with_handler(
                     let sk = host_sk.clone();
                     let lbl = clean_label.clone();
                     let sec = host_secret.clone();
+                    let mode_conn = mode.clone();
                     let recv_conn = Arc::clone(&recv_clone);
-                    let reply_conn = Arc::clone(&reply_clone);
-                    let handler_conn = exchange_handler.clone();
                     let notify_conn = Arc::clone(&notify_clone);
                     tokio::spawn(async move {
                         if let Err(err) = handle_incoming_peer_connection(
@@ -503,8 +441,7 @@ pub async fn start_host_session_with_handler(
                             sec,
                             host_epk,
                             token,
-                            reply_conn,
-                            handler_conn,
+                            mode_conn,
                             recv_conn,
                             notify_conn,
                         ).await {
@@ -535,60 +472,6 @@ pub async fn start_host_session_with_handler(
         received,
         exchange_notify,
     })
-}
-
-/// Listens briefly for anonymous `HUMOCO-PEER-V1` UDP beacons on port `47895`.
-pub async fn discover_lan_peers_core(
-    timeout_ms: u64,
-    ignore_session_id: Option<&str>,
-) -> Result<Vec<DiscoveredLocalPeerDto>, String> {
-    let wait_ms = timeout_ms.clamp(400, 3_000);
-    let sock = UdpSocket::bind(("0.0.0.0", LOCAL_PEER_DISCOVERY_PORT))
-        .await
-        .map_err(|e| {
-            format!("Failed to bind UDP discovery port {LOCAL_PEER_DISCOVERY_PORT}: {e}")
-        })?;
-    let _ = sock.set_broadcast(true);
-
-    let deadline = Instant::now() + Duration::from_millis(wait_ms);
-    let mut found: Vec<DiscoveredLocalPeerDto> = Vec::new();
-    let mut buf = [0u8; 1024];
-
-    loop {
-        let now = Instant::now();
-        if now >= deadline {
-            break;
-        }
-        let rem = deadline.saturating_duration_since(now);
-        match tokio::time::timeout(rem, sock.recv_from(&mut buf)).await {
-            Ok(Ok((n, SocketAddr::V4(src)))) => {
-                let ip = *src.ip();
-                if !is_private_lan_ipv4(ip) {
-                    continue;
-                }
-                let Ok(beacon) = PeerDiscoveryBeacon::decode(&buf[..n]) else {
-                    continue;
-                };
-                if ignore_session_id == Some(beacon.session_id.as_str()) {
-                    continue;
-                }
-                if !found.iter().any(|p| p.session_id == beacon.session_id) {
-                    found.push(DiscoveredLocalPeerDto {
-                        session_id: beacon.session_id,
-                        label: beacon.label,
-                        ip: ip.to_string(),
-                        port: beacon.port,
-                        epk: beacon.epk,
-                    });
-                }
-            }
-            Ok(Ok((_n, SocketAddr::V6(_)))) => continue,
-            Ok(Err(_)) | Err(_) => break,
-        }
-    }
-
-    found.sort_by(|a, b| a.label.cmp(&b.label).then_with(|| a.ip.cmp(&b.ip)));
-    Ok(found)
 }
 
 /// Connects to a host `humoco://peer?...` URI, performs mutual encrypted Ed25519 authentication,
@@ -680,6 +563,7 @@ where
         did: client_did,
         display_name: sanitize_peer_label(&client_label),
         sig_hex: hex::encode(client_sig),
+        reject_reason: None,
     };
     let ct_client_hello = cipher
         .encrypt_frame(&serde_json::to_vec(&client_hello).map_err(|e| e.to_string())?)
@@ -706,6 +590,20 @@ where
     )
     .map_err(|e| e.to_string())?;
 
+    if let Some(reason) = host_hello.reject_reason {
+        let clean: String = reason
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(240)
+            .collect();
+        let msg = clean.trim();
+        return Err(if msg.is_empty() {
+            "Connection rejected by peer".to_string()
+        } else {
+            msg.to_string()
+        });
+    }
+
     let outgoing_items = build_outgoing(&host_hello.did)?;
     let outgoing_env = PeerPayloadEnvelope {
         items: outgoing_items,
@@ -731,7 +629,7 @@ where
         remote_addr: remote_addr.to_string(),
         rtt_ms: started.elapsed().as_millis() as u64,
         sent_count,
-        received_items: reply_env.items.iter().map(Into::into).collect(),
+        received_items: reply_env.items,
     })
 }
 
@@ -752,11 +650,14 @@ mod tests {
             kind: "card".to_string(),
             bytes: b"{\"card_wire\":\"alice_wire\"}".to_vec(),
         }];
-        let handle = start_host_session_core(
+        let handle = start_host_session(
             alice_did.clone(),
             alice_sk,
             "Alice".to_string(),
-            host_reply.clone(),
+            HostSessionMode::StaticReply {
+                expected_peer_did: None,
+                items: host_reply.clone(),
+            },
             true,
         )
         .await
@@ -818,22 +719,146 @@ mod tests {
         handle.stop();
     }
 
+    #[tokio::test]
+    async fn recipient_bound_static_reply_rejects_wrong_recipient_before_sending_and_delivers_to_intended(
+    ) {
+        let (alice_pk, alice_sk) = generate_ed25519_keypair_for_tests(Some("xfer-alice"));
+        let alice_did = create_user_id(&alice_pk).unwrap();
+        let (bob_pk, bob_sk) = generate_ed25519_keypair_for_tests(Some("xfer-bob"));
+        let bob_did = create_user_id(&bob_pk).unwrap();
+        let (carol_pk, carol_sk) = generate_ed25519_keypair_for_tests(Some("xfer-carol"));
+        let carol_did = create_user_id(&carol_pk).unwrap();
+
+        let transfer_item = PeerTransferItem {
+            filename: "payment_bob.transfer".to_string(),
+            kind: "transfer".to_string(),
+            bytes: b"{\"c\":\"TransactionBundle\",\"to\":\"bob\"}".to_vec(),
+        };
+        let handle = start_host_session(
+            alice_did.clone(),
+            alice_sk,
+            "Alice".to_string(),
+            HostSessionMode::StaticReply {
+                expected_peer_did: Some(bob_did.clone()),
+                items: vec![transfer_item.clone()],
+            },
+            true,
+        )
+        .await
+        .unwrap();
+
+        // Carol (wrong recipient) MUST be rejected before receiving any reply payload
+        let err = connect_and_exchange_core(
+            &handle.connect_uri,
+            carol_did,
+            carol_sk,
+            "Carol".to_string(),
+            vec![],
+            true,
+        )
+        .await
+        .expect_err("wrong recipient must be rejected before transfer delivery");
+        assert!(
+            err.contains("different recipient"),
+            "unexpected wrong-recipient error: {err}"
+        );
+        assert!(
+            handle.snapshot().received_exchanges.is_empty(),
+            "rejected peer must not be recorded as a completed handover"
+        );
+
+        // Intended recipient Bob MUST receive the exact .transfer bytes
+        let ok = connect_and_exchange_core(
+            &handle.connect_uri,
+            bob_did.clone(),
+            bob_sk,
+            "Bob".to_string(),
+            vec![],
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok.peer_did, alice_did);
+        assert_eq!(ok.received_items, vec![transfer_item]);
+        assert_eq!(handle.snapshot().received_exchanges.len(), 1);
+        assert_eq!(handle.snapshot().received_exchanges[0].peer_did, bob_did);
+
+        handle.stop();
+    }
+
+    #[tokio::test]
+    async fn clear_all_caches_stops_active_local_peer_host() {
+        let dir = crate::services::fs_helpers::TempDirGuard(crate::test_support::temp_test_dir(
+            "local_peer_logout",
+        ));
+        let mut service = human_money_core::app_service::AppService::new(&dir.0).unwrap();
+        let pw = "pw-logout-peer";
+        service
+            .create_profile(
+                "Alice",
+                "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+                None,
+                pw,
+                human_money_core::MnemonicLanguage::English,
+                "dev-logout".to_string(),
+                true,
+                human_money_core::ProfileCreationOrigin::Fresh,
+            )
+            .unwrap();
+        let folder = service.list_profiles().unwrap()[0].folder_name.clone();
+        service
+            .login(&folder, pw, false, "dev-logout".to_string())
+            .unwrap();
+        let (did, sk) = service
+            .with_wallet_and_identity(|_, id| (id.user_id.clone(), id.signing_key.clone()))
+            .unwrap();
+        let state = crate::AppState::new(service);
+
+        let handle = start_host_session(
+            did,
+            sk,
+            "Alice".to_string(),
+            HostSessionMode::StaticReply {
+                expected_peer_did: None,
+                items: vec![],
+            },
+            true,
+        )
+        .await
+        .unwrap();
+        let uri = handle.connect_uri.clone();
+        {
+            let mut guard = state.local_peer_host.lock().unwrap();
+            *guard = Some(handle);
+        }
+        assert!(state.local_peer_host.lock().unwrap().is_some());
+
+        state.clear_all_caches();
+        assert!(state.local_peer_host.lock().unwrap().is_none());
+
+        // Listener must stop accepting new handshakes after clear_all_caches()
+        let (_bob_pk, bob_sk) = generate_ed25519_keypair_for_tests(Some("post-logout-bob"));
+        let bob_did = create_user_id(&_bob_pk).unwrap();
+        let err = connect_and_exchange_core(&uri, bob_did, bob_sk, "Bob".to_string(), vec![], true)
+            .await
+            .expect_err("stopped host must reject subsequent connection");
+        assert!(
+            err.contains("Could not reach peer") || err.contains("Peer read failed"),
+            "unexpected post-stop error: {err}"
+        );
+    }
+
     #[ignore = "Manual live LAN test against physical device via HUMOCO_LIVE_PEER_MODE"]
     #[tokio::test]
     async fn live_lan_peer_probe() {
-        let mode = std::env::var("HUMOCO_LIVE_PEER_MODE").unwrap_or_else(|_| "discover".into());
+        let mode = std::env::var("HUMOCO_LIVE_PEER_MODE").unwrap_or_else(|_| "client".into());
         let (pc_pk, pc_sk) = generate_ed25519_keypair_for_tests(Some("pc-live-probe"));
         let pc_did = create_user_id(&pc_pk).unwrap();
 
         match mode.as_str() {
-            "discover_and_client" => {
-                let peers = discover_lan_peers_core(2500, None).await.unwrap();
-                println!(
-                    "LIVE_DISCOVERED_PEERS={}",
-                    serde_json::to_string(&peers).unwrap()
-                );
+            "client" => {
                 let uri = std::env::var("HUMOCO_LIVE_PEER_URI")
-                    .expect("HUMOCO_LIVE_PEER_URI must be set for discover_and_client");
+                    .expect("HUMOCO_LIVE_PEER_URI must be set for client");
                 let outgoing = vec![PeerTransferItem {
                     filename: "from-pc.transfer".to_string(),
                     kind: "transfer".to_string(),
@@ -860,11 +885,14 @@ mod tests {
                     kind: "card".to_string(),
                     bytes: b"{\"card_wire\":\"pc_host_wire\"}".to_vec(),
                 }];
-                let handle = start_host_session_core(
+                let handle = start_host_session(
                     pc_did,
                     pc_sk,
                     "Linux-PC-Host".to_string(),
-                    reply,
+                    HostSessionMode::StaticReply {
+                        expected_peer_did: None,
+                        items: reply,
+                    },
                     false,
                 )
                 .await

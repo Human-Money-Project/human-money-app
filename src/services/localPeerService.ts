@@ -20,7 +20,16 @@ export interface LocalPeerSyncSummary {
 export interface LocalPeerTransferItem {
     filename: string;
     kind: string;
-    bytes: number[];
+    bytes: string;
+}
+
+export function decodePeerItemBytes(b64: string): number[] {
+    const bin = globalThis.atob(b64);
+    const out = new Array<number>(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+        out[i] = bin.charCodeAt(i);
+    }
+    return out;
 }
 
 export interface ReceivedLocalPeerExchange {
@@ -43,14 +52,6 @@ export interface LocalPeerHostSession {
     receivedExchanges: ReceivedLocalPeerExchange[];
 }
 
-export interface DiscoveredLocalPeer {
-    sessionId: string;
-    label: string;
-    ip: string;
-    port: number;
-    epk: string;
-}
-
 export interface LocalPeerExchangeResult {
     peerDid: string;
     peerLabel: string;
@@ -70,10 +71,11 @@ export const localPeerService = {
     async startSession(options?: {
         label?: string;
         syncOptions?: LocalPeerSyncOptions;
+        bundleId?: string;
         password?: string;
     }): Promise<LocalPeerHostSession> {
         return await invoke<LocalPeerHostSession>('start_local_peer_session', {
-            replyItems: null,
+            bundleId: options?.bundleId ?? null,
             label: options?.label ?? null,
             syncOptions: options?.syncOptions ?? null,
             password: options?.password ?? null,
@@ -86,12 +88,6 @@ export const localPeerService = {
 
     async getSessionStatus(): Promise<LocalPeerHostSession | null> {
         return await invoke<LocalPeerHostSession | null>('get_local_peer_session_status');
-    },
-
-    async discoverPeers(timeoutMs?: number): Promise<DiscoveredLocalPeer[]> {
-        return await invoke<DiscoveredLocalPeer[]>('discover_local_peers', {
-            timeoutMs: timeoutMs ?? null,
-        });
     },
 
     async syncWithPeer(

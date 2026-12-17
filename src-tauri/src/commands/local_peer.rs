@@ -2,15 +2,17 @@ use std::sync::{Arc, Mutex};
 
 use crate::models::FrontendError;
 use crate::services::local_peer::{
-    connect_and_exchange_with_builder, discover_lan_peers_core, start_host_session_core,
-    start_host_session_with_handler, DiscoveredLocalPeerDto, HostExchangeHandler,
-    LocalPeerHostSessionDto, LocalPeerSyncSummaryDto, LocalPeerTransferItemDto,
+    connect_and_exchange_with_builder, start_host_session, HostExchangeHandler, HostSessionMode,
+    LocalPeerHostSessionDto, LocalPeerSyncSummaryDto,
 };
 use crate::services::local_peer_sync::{
     apply_incoming_sync_items_impl, build_sync_items_for_peer_impl, LocalPeerSyncExchangeResultDto,
     LocalPeerSyncOptionsDto,
 };
-use crate::state::RequiredAccess;
+use crate::state::{
+    canonicalize_did, load_outgoing_bundles, load_store_or_default, RequiredAccess,
+    STORE_TRANSACTION_HISTORY,
+};
 use crate::AppState;
 use human_money_core::app_service::AppService;
 use humoco_market::local_peer::PeerTransferItem;
@@ -58,30 +60,89 @@ fn extract_unlocked_peer_identity(
         .map_err(FrontendError::from)
 }
 
+fn load_recipient_bound_transfer_item(
+    service: &mut AppService,
+    bundle_id: &str,
+    pw: Option<&str>,
+) -> Result<(String, PeerTransferItem), FrontendError> {
+    let bid = bundle_id.trim();
+    if bid.is_empty() {
+        return Err(FrontendError::from(
+            "Transfer bundleId must not be empty".to_string(),
+        ));
+    }
+    let outgoing = load_outgoing_bundles(service, pw)?;
+    let stored = outgoing
+        .bundles
+        .get(bid)
+        .ok_or_else(|| FrontendError::from("Outgoing transfer bundle not found".to_string()))?;
+    if stored.bundle_bytes.is_empty() {
+        return Err(FrontendError::from(
+            "Outgoing transfer bundle is empty".to_string(),
+        ));
+    }
+    let mut recipient_raw = stored.recipient_id.trim().to_string();
+    if recipient_raw.is_empty() {
+        let history = load_store_or_default(service, STORE_TRANSACTION_HISTORY, pw)
+            .map_err(FrontendError::from)?;
+        if let Some(rec) = history.iter().find(|r| r.bundle_id == bid) {
+            recipient_raw = rec.recipient_id.trim().to_string();
+        }
+    }
+    let recipient_can = canonicalize_did(&recipient_raw).map_err(|e| {
+        FrontendError::from(format!("Invalid recipient DID for outgoing bundle: {e}"))
+    })?;
+    let short_id: String = bid
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .collect();
+    let filename = if short_id.is_empty() {
+        "payment.transfer".to_string()
+    } else {
+        format!("payment_{short_id}.transfer")
+    };
+    Ok((
+        recipient_can,
+        PeerTransferItem {
+            filename,
+            kind: "transfer".to_string(),
+            bytes: stored.bundle_bytes.clone(),
+        },
+    ))
+}
+
 #[tauri::command]
 pub async fn start_local_peer_session(
-    reply_items: Option<Vec<LocalPeerTransferItemDto>>,
+    bundle_id: Option<String>,
     label: Option<String>,
     sync_options: Option<LocalPeerSyncOptionsDto>,
     password: Option<String>,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalPeerHostSessionDto, FrontendError> {
-    let ((did, sk, resolved_label), resolved_pw) = {
-        let (service, resolved_pw) =
+    let ((did, sk, resolved_label), resolved_pw, transfer_handover) = {
+        let (mut service, resolved_pw) =
             state.authorize_and_lock_secret(RequiredAccess::DailyPay, password.as_deref())?;
-        (
-            extract_unlocked_peer_identity(&service, label.as_deref())?,
-            resolved_pw,
-        )
+        let pw = resolved_pw.as_deref().map(String::as_str);
+        let identity = extract_unlocked_peer_identity(&service, label.as_deref())?;
+        let transfer_handover = match bundle_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(bid) => Some(load_recipient_bound_transfer_item(&mut service, bid, pw)?),
+            None => None,
+        };
+        (identity, resolved_pw, transfer_handover)
     };
 
     state.stop_local_peer_host();
-    let handle = if let Some(raw_reply) = reply_items {
-        let items: Vec<PeerTransferItem> = raw_reply.into_iter().map(Into::into).collect();
-        start_host_session_core(did, sk, resolved_label, items, false)
-            .await
-            .map_err(FrontendError::from)?
+    let mode = if let Some((recipient_can, item)) = transfer_handover {
+        HostSessionMode::StaticReply {
+            expected_peer_did: Some(recipient_can),
+            items: vec![item],
+        }
     } else {
         let opts = sync_options.unwrap_or_default();
         let app_handle = app.clone();
@@ -105,10 +166,12 @@ pub async fn start_local_peer_session(
             .map_err(|e| e.message)?;
             Ok((reply, Some(sum)))
         });
-        start_host_session_with_handler(did, sk, resolved_label, vec![], false, Some(handler))
-            .await
-            .map_err(FrontendError::from)?
+        HostSessionMode::SyncHandler(handler)
     };
+
+    let handle = start_host_session(did, sk, resolved_label, mode, false)
+        .await
+        .map_err(FrontendError::from)?;
 
     let snapshot = handle.snapshot();
     let mut guard = state
@@ -134,24 +197,6 @@ pub fn get_local_peer_session_status(
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     Ok(guard.as_ref().map(|h| h.snapshot()))
-}
-
-#[tauri::command]
-pub async fn discover_local_peers(
-    timeout_ms: Option<u64>,
-    state: tauri::State<'_, AppState>,
-) -> Result<Vec<DiscoveredLocalPeerDto>, FrontendError> {
-    state.authorize(RequiredAccess::Unlocked, None)?;
-    let ignore_sid = {
-        let guard = state
-            .local_peer_host
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        guard.as_ref().map(|h| h.session_id.clone())
-    };
-    discover_lan_peers_core(timeout_ms.unwrap_or(1_800), ignore_sid.as_deref())
-        .await
-        .map_err(FrontendError::from)
 }
 
 #[tauri::command]
@@ -200,16 +245,10 @@ pub async fn sync_with_local_peer(
         .unwrap_or_else(|e| e.into_inner())
         .take()
         .unwrap_or_default();
-    let reply_items: Vec<PeerTransferItem> = exchange
-        .received_items
-        .iter()
-        .cloned()
-        .map(Into::into)
-        .collect();
     let sync_summary = apply_incoming_sync_items_impl(
         &state,
         &exchange.peer_did,
-        &reply_items,
+        &exchange.received_items,
         seed,
         resolved_pw.as_deref().map(String::as_str),
     )?;

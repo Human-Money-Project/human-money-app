@@ -25,7 +25,8 @@ import {
     CheckCircle2,
     AlertTriangle,
     RefreshCw,
-    UploadCloud
+    UploadCloud,
+    Wifi
 } from 'lucide-react';
 import { buildTransferFilename, findContactByDid } from '../../utils/userIdHelper';
 import { hasTransferSyncCapability } from '../../utils/syncCapability';
@@ -300,6 +301,38 @@ export function TransferSuccessView({
                 >
                     {isSaving ? <Download className="animate-bounce" size={20} /> : <Download size={20} />}
                     {isSaving ? t('transfer.success.savingFile') : t('transfer.success.saveFile')}
+                </Button>
+            )}
+
+            {bundleId && (
+                <Button
+                    variant="outline"
+                    size="lg"
+                    onClick={() =>
+                        window.dispatchEvent(
+                            new CustomEvent('humoco:open-local-peer', {
+                                detail: {
+                                    mode: 'host',
+                                    bundleId,
+                                    recipientName: safeRecipientDisplayName,
+                                    onHandoverComplete: () => {
+                                        setHasExportedFile(true);
+                                        setFeedback(
+                                            t(
+                                                'transfer.localPeer.handoverDoneFeedback',
+                                                'Zahlung direkt im WLAN übergeben.',
+                                            ),
+                                        );
+                                    },
+                                },
+                            }),
+                        )
+                    }
+                    data-testid="transfer-local-peer-handover-btn"
+                    className="w-full max-w-sm py-3 rounded-2xl text-sm font-bold gap-2"
+                >
+                    <Wifi size={18} />
+                    {t('transfer.localPeer.handoverCtaBtn', 'Direkt im WLAN übergeben')}
                 </Button>
             )}
 

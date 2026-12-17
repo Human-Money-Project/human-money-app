@@ -328,12 +328,17 @@ impl AppState {
         self.session_token_for_service(&service)
     }
 
-    /// Synchronizes host session caches, one-shot grants, and generation when Core
-    /// intentionally locks itself (e.g. post-mutation failure in `TransactionOrchestrator`).
+    /// Synchronizes host session caches, one-shot grants, active local peer host, and generation
+    /// when Core intentionally locks itself (e.g. post-mutation failure in `TransactionOrchestrator`).
     pub fn sync_if_core_locked(&self, service: &AppService) {
         if !service.is_wallet_unlocked() {
             let has_host_state = self.profile_caches.lock().unwrap().is_some()
-                || self.one_shot_pin_grant.lock().unwrap().is_some();
+                || self.one_shot_pin_grant.lock().unwrap().is_some()
+                || self
+                    .local_peer_host
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some();
             if has_host_state {
                 self.clear_all_caches();
             }
@@ -687,11 +692,13 @@ impl AppState {
             .saturating_add(1);
         let _ = self.session_gen_tx.send(next);
         *guard = None;
+        drop(guard);
         self.sync_control
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .visibility_changed_to_visible = false;
         self.clear_one_shot_pin_grant();
+        self.stop_local_peer_host();
     }
 
     /// Updates the session's dual-clock inactivity timestamp if an active profile cache exists.

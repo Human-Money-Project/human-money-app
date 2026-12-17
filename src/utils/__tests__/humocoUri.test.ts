@@ -16,6 +16,7 @@ import {
   buildSyncShareUri,
   parseSyncUri,
   extractCardPayload,
+  extractPeerUri,
   isValidUserIdFormat,
 } from '../humocoUri';
 import { formatShortSyncUrl, isSyncListJsonUrl } from '../syncUrl';
@@ -634,6 +635,16 @@ describe('humocoUri Utilities', () => {
       expect(base64UrlToHex64(`${'A'.repeat(42)}=`)).toBeUndefined();
       expect(base64UrlToHex64('')).toBeUndefined();
       expect(base64UrlToHex64(null)).toBeUndefined();
+    });
+
+    it('extracts wrapped humoco://peer URIs via extractHumocoDeepLink and extractPeerUri', () => {
+      const wrapped =
+        'Verbinde dich:\nhumoco://peer?v=1&addrs=192.168.2.10:47800&\nepk=0011&tok=2233&label=Alice!';
+      const expected = 'humoco://peer?v=1&addrs=192.168.2.10:47800&epk=0011&tok=2233&label=Alice';
+      expect(extractHumocoDeepLink(wrapped)).toBe(expected);
+      expect(extractPeerUri(wrapped)).toBe(expected);
+      expect(extractPeerUri('humoco://pay?to=did:key:abc&amount=5')).toBeNull();
+      expect(extractPeerUri('https://example.org')).toBeNull();
     });
   });
 });
