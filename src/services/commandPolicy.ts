@@ -117,10 +117,8 @@ export const COMMAND_ACCESS_POLICY = {
     get_recovery_protection_status: "unlocked",
     inspect_guardian_recovery_request: "unlocked",
     export_sync_update_zip: "unlocked",
-    start_local_peer_session: "unlocked",
     get_local_peer_session_status: "unlocked",
     discover_local_peers: "unlocked",
-    connect_local_peer_and_exchange: "unlocked",
 
     // DailyPay (allowed with DailyPay secondary secret or active DailyPay+ session)
     create_transfer_bundle: "dailyPay",
@@ -161,6 +159,8 @@ export const COMMAND_ACCESS_POLICY = {
     clear_app_notices: "dailyPay",
     deposit_transfer_to_post: "dailyPay",
     send_signing_request_via_post: "dailyPay",
+    sync_with_local_peer: "dailyPay",
+    start_local_peer_session: "dailyPay",
     send_payment_request_via_post: "dailyPay",
     send_resolution_endorsement_via_post: "dailyPay",
     accept_wot_handshake: "dailyPay",

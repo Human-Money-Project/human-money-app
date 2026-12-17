@@ -1,7 +1,7 @@
 // src/components/contacts/AddressBook.tsx
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Building2, QrCode, Search, UserPlus, Users, X } from 'lucide-react';
+import { Building2, QrCode, Search, UserPlus, Users, Wifi, X } from 'lucide-react';
 import { useOptionalNavigation } from '../../context/NavigationContext';
 import { postService } from '../../services/postService';
 import type { Contact } from '../../types';
@@ -14,6 +14,7 @@ import { PageEmptyState, PageLoadingState } from '../ui/PageState';
 import { SearchFilterBar } from '../ui/SearchFilterBar';
 import { SegmentedTabs } from '../ui/SegmentedTabs';
 import { QuickContactModal } from '../profile/QuickContactModal';
+import { LocalPeerSyncModal } from '../transfer/LocalPeerSyncModal';
 import { WotNetworkOptionsPanel } from '../wot/WotNetworkOptionsPanel';
 import { WotTrustCircleCard } from '../wot/WotTrustCircleCard';
 import { ComposeMessageModal } from '../messages/ComposeMessageModal';
@@ -44,6 +45,7 @@ const AddressBook: React.FC<AddressBookProps> = ({
     const navigation = useOptionalNavigation();
     const { getActiveBalanceForDid } = useCreatorBalances();
     const [composeContact, setComposeContact] = useState<Contact | null>(null);
+    const [isLocalPeerOpen, setIsLocalPeerOpen] = useState(false);
     const state = useAddressBook({
         initialSearchQuery,
         initialOpenAddModal,
@@ -228,6 +230,17 @@ const AddressBook: React.FC<AddressBookProps> = ({
                     >
                         <QrCode size={16} />
                         <span>{t('contacts.shareMyProfileBtn', 'Mein Profil teilen')}</span>
+                    </Button>
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setIsLocalPeerOpen(true)}
+                        className="gap-1.5"
+                        title={t('transfer.localPeer.shortBtn', 'Vor Ort abgleichen')}
+                        data-testid="address-book-local-peer-btn"
+                    >
+                        <Wifi size={16} />
+                        <span>{t('transfer.localPeer.shortBtn', 'Vor Ort abgleichen')}</span>
                     </Button>
                     <Button
                         size="sm"
@@ -436,6 +449,12 @@ const AddressBook: React.FC<AddressBookProps> = ({
                 confirmVariant="danger"
                 onConfirm={state.handleDeleteProvider}
                 onCancel={() => state.setDeleteProviderRequest(null)}
+            />
+
+            <LocalPeerSyncModal
+                isOpen={isLocalPeerOpen}
+                onClose={() => setIsLocalPeerOpen(false)}
+                onSyncSuccess={() => void state.loadContacts()}
             />
         </PageLayout>
     );

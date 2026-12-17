@@ -10,6 +10,7 @@ import { useReceiveFlow } from './receive/useReceiveFlow';
 import { ReceivePaymentRequestCard } from './receive/ReceivePaymentRequestCard';
 import { ReceiveInputStep } from './receive/ReceiveInputStep';
 import { ReceivePreviewStep } from './receive/ReceivePreviewStep';
+import { LocalPeerSyncModal } from './LocalPeerSyncModal';
 
 type ReceiveTabId = 'request' | 'import';
 
@@ -27,6 +28,8 @@ export function ReceiveView({ onBack, onReceiveSuccess, droppedFile, onFinishLau
     const { t } = useTranslation();
     const flow = useReceiveFlow({ onBack, onReceiveSuccess, droppedFile, onFinishLaunchItem });
     const [activeTab, setActiveTab] = useState<ReceiveTabId>(() => (droppedFile ? 'import' : 'request'));
+    const [isLocalPeerOpen, setIsLocalPeerOpen] = useState(false);
+    const [localPeerUri, setLocalPeerUri] = useState('');
     const lastPostStatusRef = useRef(flow.postCheckStatus);
 
     useEffect(() => {
@@ -101,7 +104,19 @@ export function ReceiveView({ onBack, onReceiveSuccess, droppedFile, onFinishLau
                         isCheckingPost={flow.isCheckingPost}
                         postCheckStatus={flow.postCheckStatus}
                         onCheckPostNow={() => void flow.handleCheckPostNow()}
-                        onPasteRawInput={flow.handlePasteRawInput}
+                        onOpenLocalPeerSync={() => {
+                            setLocalPeerUri('');
+                            setIsLocalPeerOpen(true);
+                        }}
+                        onPasteRawInput={async (rawText) => {
+                            const peerMatch = rawText.trim().match(/humoco:\/\/peer\?[^\s<>"']+/i);
+                            if (peerMatch) {
+                                setLocalPeerUri(peerMatch[0]);
+                                setIsLocalPeerOpen(true);
+                                return true;
+                            }
+                            return flow.handlePasteRawInput(rawText);
+                        }}
                         isDragOver={flow.isDragOver}
                         bundleName={flow.bundleName}
                         onDragOver={(e) => {
@@ -153,6 +168,13 @@ export function ReceiveView({ onBack, onReceiveSuccess, droppedFile, onFinishLau
                 onCloseWotContactDialog={() => flow.setWotContactDialogOpen(false)}
                 wotExistingContact={flow.wotExistingContact}
                 onSaveContactFromWot={flow.handleSaveContactFromWot}
+            />
+
+            <LocalPeerSyncModal
+                isOpen={isLocalPeerOpen}
+                onClose={() => setIsLocalPeerOpen(false)}
+                initialMode={localPeerUri ? 'connect' : 'host'}
+                initialConnectUri={localPeerUri}
             />
         </PageLayout>
     );

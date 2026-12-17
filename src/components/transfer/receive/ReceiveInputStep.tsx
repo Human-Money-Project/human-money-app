@@ -12,6 +12,7 @@ import {
     ClipboardPaste,
     ArrowRightLeft,
     Users,
+    Wifi,
 } from 'lucide-react';
 import { Button } from '../../ui/Button';
 import { Textarea } from '../../ui/Textarea';
@@ -25,6 +26,7 @@ interface ReceiveInputStepProps {
     postCheckStatus?: { variant: 'info' | 'success' | 'error'; message: string } | null;
     onCheckPostNow?: () => void;
     onPasteRawInput?: (rawText: string) => Promise<boolean>;
+    onOpenLocalPeerSync?: () => void;
     isDragOver: boolean;
     bundleName: string | null;
     onDragOver: (e: React.DragEvent<HTMLDivElement>) => void;
@@ -40,6 +42,7 @@ export function ReceiveInputStep({
     postCheckStatus = null,
     onCheckPostNow,
     onPasteRawInput,
+    onOpenLocalPeerSync,
     isDragOver,
     bundleName,
     onDragOver,
@@ -173,6 +176,21 @@ export function ReceiveInputStep({
                                 >
                                     <ClipboardPaste size={14} />
                                     <span>{t('common.pasteLinkBtn', 'Link / Code einfügen')}</span>
+                                </Button>
+                            )}
+                            {onOpenLocalPeerSync && (
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    data-testid="receive-local-peer-btn"
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        onOpenLocalPeerSync();
+                                    }}
+                                    className="rounded-2xl gap-1.5"
+                                >
+                                    <Wifi size={14} />
+                                    <span>{t('transfer.localPeer.shortBtn', 'Vor Ort abgleichen')}</span>
                                 </Button>
                             )}
                         </div>

@@ -52,6 +52,29 @@ impl From<LocalPeerTransferItemDto> for PeerTransferItem {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalPeerSyncSummaryDto {
+    pub peer_did: String,
+    pub peer_trust_level: u8,
+    pub sent_own_card: bool,
+    pub sent_cards_count: usize,
+    pub sent_wot_entries: usize,
+    pub cards_imported: usize,
+    pub wot_lists_imported: usize,
+    pub wot_entries_updated: usize,
+    pub warnings: Vec<String>,
+}
+
+pub type HostExchangeHandler = Arc<
+    dyn Fn(
+            &str,
+            &[PeerTransferItem],
+        ) -> Result<(Vec<PeerTransferItem>, Option<LocalPeerSyncSummaryDto>), String>
+        + Send
+        + Sync,
+>;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceivedLocalPeerExchangeDto {
@@ -61,6 +84,8 @@ pub struct ReceivedLocalPeerExchangeDto {
     pub remote_addr: String,
     pub received_at_unix: u64,
     pub items: Vec<LocalPeerTransferItemDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync_summary: Option<LocalPeerSyncSummaryDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -227,6 +252,7 @@ async fn handle_incoming_peer_connection(
     host_epk: [u8; 32],
     token: [u8; 16],
     reply_items: Arc<Mutex<Vec<PeerTransferItem>>>,
+    exchange_handler: Option<HostExchangeHandler>,
     received: Arc<Mutex<Vec<ReceivedLocalPeerExchangeDto>>>,
     exchange_notify: Arc<Notify>,
 ) -> Result<(), String> {
@@ -290,11 +316,18 @@ async fn handle_incoming_peer_connection(
         .map_err(|e| format!("Malformed client payload JSON: {e}"))?;
     incoming_env.validate().map_err(|e| e.to_string())?;
 
-    // Send host's reply payload envelope
-    let reply_vec = reply_items
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    // Build/send host's reply payload envelope (using verified peer handler when configured)
+    let (reply_vec, sync_summary) = if let Some(handler) = exchange_handler {
+        handler(&client_hello.did, &incoming_env.items)?
+    } else {
+        (
+            reply_items
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            None,
+        )
+    };
     let reply_env = PeerPayloadEnvelope { items: reply_vec };
     reply_env.validate().map_err(|e| e.to_string())?;
     let ct_reply = cipher
@@ -309,6 +342,7 @@ async fn handle_incoming_peer_connection(
         remote_addr: remote_addr.to_string(),
         received_at_unix: unix_now_secs(),
         items: incoming_env.items.iter().map(Into::into).collect(),
+        sync_summary,
     };
     let mut guard = received.lock().unwrap_or_else(|e| e.into_inner());
     if guard.len() >= MAX_STORED_HOST_EXCHANGES {
@@ -327,6 +361,26 @@ pub async fn start_host_session_core(
     display_name: String,
     reply_items: Vec<PeerTransferItem>,
     allow_loopback_uri: bool,
+) -> Result<ActiveLocalPeerHostHandle, String> {
+    start_host_session_with_handler(
+        host_did,
+        host_sk,
+        display_name,
+        reply_items,
+        allow_loopback_uri,
+        None,
+    )
+    .await
+}
+
+/// Starts a short-lived authenticated local LAN host session with an optional post-auth exchange handler.
+pub async fn start_host_session_with_handler(
+    host_did: String,
+    host_sk: SigningKey,
+    display_name: String,
+    reply_items: Vec<PeerTransferItem>,
+    allow_loopback_uri: bool,
+    exchange_handler: Option<HostExchangeHandler>,
 ) -> Result<ActiveLocalPeerHostHandle, String> {
     let reply_env = PeerPayloadEnvelope {
         items: reply_items.clone(),
@@ -437,6 +491,7 @@ pub async fn start_host_session_core(
                     let sec = host_secret.clone();
                     let recv_conn = Arc::clone(&recv_clone);
                     let reply_conn = Arc::clone(&reply_clone);
+                    let handler_conn = exchange_handler.clone();
                     let notify_conn = Arc::clone(&notify_clone);
                     tokio::spawn(async move {
                         if let Err(err) = handle_incoming_peer_connection(
@@ -449,6 +504,7 @@ pub async fn start_host_session_core(
                             host_epk,
                             token,
                             reply_conn,
+                            handler_conn,
                             recv_conn,
                             notify_conn,
                         ).await {
@@ -545,13 +601,32 @@ pub async fn connect_and_exchange_core(
     outgoing_items: Vec<PeerTransferItem>,
     allow_loopback: bool,
 ) -> Result<LocalPeerExchangeResultDto, String> {
+    connect_and_exchange_with_builder(
+        connect_uri,
+        client_did,
+        client_sk,
+        client_label,
+        |_peer_did| Ok(outgoing_items),
+        allow_loopback,
+    )
+    .await
+}
+
+/// Connects to a host `humoco://peer?...` URI, verifies the peer's Ed25519 identity FIRST,
+/// and invokes `build_outgoing(&host_did)` only after mutual authentication succeeds.
+pub async fn connect_and_exchange_with_builder<F>(
+    connect_uri: &str,
+    client_did: String,
+    client_sk: SigningKey,
+    client_label: String,
+    build_outgoing: F,
+    allow_loopback: bool,
+) -> Result<LocalPeerExchangeResultDto, String>
+where
+    F: FnOnce(&str) -> Result<Vec<PeerTransferItem>, String>,
+{
     let parsed = parse_peer_connect_uri_with_options(connect_uri, allow_loopback)
         .map_err(|e| e.to_string())?;
-    let outgoing_env = PeerPayloadEnvelope {
-        items: outgoing_items,
-    };
-    outgoing_env.validate().map_err(|e| e.to_string())?;
-    let sent_count = outgoing_env.items.len();
 
     let started = Instant::now();
     let mut connected_stream: Option<(TcpStream, SocketAddrV4)> = None;
@@ -630,6 +705,13 @@ pub async fn connect_and_exchange_core(
         &host_sig,
     )
     .map_err(|e| e.to_string())?;
+
+    let outgoing_items = build_outgoing(&host_hello.did)?;
+    let outgoing_env = PeerPayloadEnvelope {
+        items: outgoing_items,
+    };
+    outgoing_env.validate().map_err(|e| e.to_string())?;
+    let sent_count = outgoing_env.items.len();
 
     let ct_outgoing = cipher
         .encrypt_frame(&serde_json::to_vec(&outgoing_env).map_err(|e| e.to_string())?)

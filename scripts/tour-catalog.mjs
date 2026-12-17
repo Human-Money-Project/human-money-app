@@ -1459,14 +1459,27 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
         "stop_local_peer_session": () => null,
         "get_local_peer_session_status": () => null,
         "discover_local_peers": () => [],
-        "connect_local_peer_and_exchange": () => ({
-            peerDid: MOCK_USER_DID,
-            peerLabel: "Mock Peer",
-            sasCode: "123456",
-            remoteAddr: "192.168.1.20:47800",
-            rttMs: 12,
-            sentCount: 1,
-            receivedItems: []
+        "sync_with_local_peer": () => ({
+            exchange: {
+                peerDid: MOCK_USER_DID,
+                peerLabel: "Mock Peer",
+                sasCode: "123456",
+                remoteAddr: "192.168.1.20:47800",
+                rttMs: 14,
+                sentCount: 2,
+                receivedItems: []
+            },
+            syncSummary: {
+                peerDid: MOCK_USER_DID,
+                peerTrustLevel: 2,
+                sentOwnCard: true,
+                sentCardsCount: 2,
+                sentWotEntries: 3,
+                cardsImported: 2,
+                wotListsImported: 1,
+                wotEntriesUpdated: 2,
+                warnings: []
+            }
         }),
         "sync_backup": () => ({ uploadedTo: 1, authorizedTargets: 1, paddedBytes: 4096, errors: [] }),
         "probe_sync_backup": () => ({
