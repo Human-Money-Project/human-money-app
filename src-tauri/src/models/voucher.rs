@@ -994,6 +994,8 @@ mod tests {
                 is_test_voucher: false,
                 display_currency: "FT".into(),
                 display_standard_name: "FreeTaler".into(),
+                parent_l2_intent_pending: false,
+                unspendable_reason: None,
             };
             let fe_sum = FrontendVoucherSummary::from(summary);
             assert_eq!(fe_sum.status, expected_str);
@@ -1138,6 +1140,8 @@ mod tests {
             is_test_voucher: false,
             display_currency: "FT".into(),
             display_standard_name: "FreeTaler".into(),
+            parent_l2_intent_pending: false,
+            unspendable_reason: None,
         };
         assert_eq!(
             FrontendVoucherSummary::from(summary).status,

@@ -1230,6 +1230,7 @@ mod tests {
                     use_privacy_mode: Some(false),
                     wot_sync_json: None,
                     contact_card_json: None,
+                    allow_known_offender_recipient: false,
                 },
                 standards,
                 None,
@@ -2249,7 +2250,8 @@ mod tests {
             1
         );
 
-        // App aggregated balance must match Core spendable balance (50.00, excluding intent-blocked 20.00).
+        // B4: While parent intent is unresolved without conflict, 20.00 split change stays spendable (70.00 total)
+        // with `parent_l2_intent_pending == true`, matching Core and App parity.
         let (app_after, core_after) = alice
             .with_wallet_and_identity(|w, id| {
                 (
@@ -2261,26 +2263,55 @@ mod tests {
         assert_eq!(core_after.len(), 1);
         assert_eq!(
             parse_fixed_point(&core_after[0].total_amount),
-            parse_fixed_point("50")
+            parse_fixed_point("70")
         );
         assert_eq!(app_after.len(), 1);
         assert_eq!(
             parse_fixed_point(&app_after[0].total_amount),
-            parse_fixed_point("50"),
-            "M7b: calculate_aggregated_balances must exclude Active vouchers blocked by unresolved L2 send intents"
+            parse_fixed_point("70"),
+            "B4: unconflicted split change remains available before L2 confirmation"
+        );
+
+        // Once the parent intent encounters a conflict/suspicion, both Core and App exclude the blocked 20.00 change.
+        {
+            let (w, _) = alice.get_unlocked_mut_for_test();
+            let intent = w.profile.l2_send_intents.values_mut().next().unwrap();
+            intent.terminal_resolution = Some(
+                human_money_core::models::l2_intent::IntentTerminalResolution::Conflicted {
+                    resolved_at_ms: 1_760_000_000_000,
+                    observed_child: "competing-child".into(),
+                },
+            );
+        }
+        let (app_blocked, core_blocked) = alice
+            .with_wallet_and_identity(|w, id| {
+                (
+                    calculate_aggregated_balances(w, id),
+                    w.get_total_balance_by_currency(id),
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            parse_fixed_point(&core_blocked[0].total_amount),
+            parse_fixed_point("50")
         );
         assert_eq!(
-            parse_fixed_point(&app_after[0].own_available_amount),
+            parse_fixed_point(&app_blocked[0].total_amount),
+            parse_fixed_point("50"),
+            "M7b: calculate_aggregated_balances must exclude Active vouchers blocked by conflicted L2 send intents"
+        );
+        assert_eq!(
+            parse_fixed_point(&app_blocked[0].own_available_amount),
             parse_fixed_point("50")
         );
         // R3-1: The blocked 20.00 own Active change voucher is NOT circulating debt (only 10.00 sent to Bob is).
         assert_eq!(
-            parse_fixed_point(&app_after[0].own_circulating_amount),
+            parse_fixed_point(&app_blocked[0].own_circulating_amount),
             parse_fixed_point("10"),
             "R3-1: intent-blocked own Active voucher must not inflate own_circulating_amount"
         );
         assert_eq!(
-            parse_fixed_point(&app_after[0].net_balance),
+            parse_fixed_point(&app_blocked[0].net_balance),
             parse_fixed_point("-10"),
             "R3-1: net_balance must reflect 10.00 actually circulating, not 30.00"
         );

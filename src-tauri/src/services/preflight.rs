@@ -715,6 +715,7 @@ mod tests {
             "proof-h5-pre".to_string(),
             ProofStoreEntry {
                 proof: ProofOfDoubleSpend {
+                    schema_version: 1,
                     proof_id: "proof-h5-pre".to_string(),
                     offender_id: bob_did.to_string(),
                     fork_point_prev_hash: "00".repeat(32),
@@ -871,6 +872,7 @@ mod tests {
                 "proof-own".to_string(),
                 human_money_core::models::conflict::ProofStoreEntry {
                     proof: human_money_core::models::conflict::ProofOfDoubleSpend {
+                        schema_version: 1,
                         proof_id: "proof-own".to_string(),
                         offender_id: alice_id.clone(),
                         fork_point_prev_hash: "00".repeat(32),
@@ -1062,6 +1064,7 @@ mod tests {
                     use_privacy_mode: Some(false),
                     wot_sync_json: None,
                     contact_card_json: None,
+                    allow_known_offender_recipient: false,
                 },
                 &stds,
                 None,

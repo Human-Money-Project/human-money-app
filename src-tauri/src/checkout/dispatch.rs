@@ -231,7 +231,7 @@ pub(super) async fn dispatch_checkout_with_upgrade_and_equivocation(
                         password,
                     )
                     .map_err(FrontendError::from)?;
-                if let Some((ctx, chunks)) = pairs.get_mut(v_idx) {
+                if let Some(Some((ctx, chunks))) = pairs.get_mut(v_idx) {
                     item.context = ctx.clone();
                     item.request_chunks = std::mem::take(chunks);
                 }
@@ -330,7 +330,7 @@ pub(super) async fn dispatch_checkout_with_upgrade_and_equivocation(
                             password,
                         )
                         .map_err(FrontendError::from)?;
-                    if let Some((ctx, chunks)) = pairs.get_mut(v_idx) {
+                    if let Some(Some((ctx, chunks))) = pairs.get_mut(v_idx) {
                         item.context = ctx.clone();
                         item.request_chunks = std::mem::take(chunks);
                     }

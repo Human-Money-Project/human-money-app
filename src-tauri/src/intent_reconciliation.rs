@@ -1539,6 +1539,7 @@ mod tests {
                     use_privacy_mode: None,
                     wot_sync_json: None,
                     contact_card_json: None,
+                    allow_known_offender_recipient: false,
                 },
                 &standards,
                 None,
@@ -1580,6 +1581,7 @@ mod tests {
                     use_privacy_mode: None,
                     wot_sync_json: None,
                     contact_card_json: None,
+                    allow_known_offender_recipient: false,
                 },
                 &standards,
                 None,
@@ -2021,6 +2023,7 @@ mod tests {
                     use_privacy_mode: None,
                     wot_sync_json: None,
                     contact_card_json: None,
+                    allow_known_offender_recipient: false,
                 },
                 &HashMap::from([(
                     test_utils::REGULAR_TEST_STANDARD
@@ -2339,31 +2342,13 @@ mod tests {
         let intent1 = svc.pending_l2_send_intent(&v_lid).unwrap();
         let change1 = intent1.created_change_local_id.clone().unwrap();
 
-        // Core enforces that `change1` cannot be spent while parent `intent1` is unresolved.
-        let blocked_err = svc
-            .create_transfer_bundle_with_l2_intents(
-                human_money_core::wallet::types::MultiTransferRequest::new(
-                    did_of(0xCD),
-                    vec![human_money_core::wallet::types::SourceTransfer {
-                        local_instance_id: change1.clone(),
-                        amount_to_send: "20".into(),
-                    }],
-                ),
-                &standards,
-                None,
-                Some(pw),
-                0,
-            )
-            .unwrap_err();
-        assert!(
-            matches!(
-                blocked_err,
-                human_money_core::Error::Validation(
-                    human_money_core::error::ValidationError::SecurityViolation(ref msg)
-                ) if msg == "Split change voucher is blocked by unresolved or conflicted parent intent"
-            ),
-            "expected split-change block while parent intent1 unresolved, got: {blocked_err:?}"
-        );
+        // B4: Unconflicted split change stays spendable offline while flagging `parent_l2_intent_pending`.
+        svc.with_wallet(|w| {
+            assert!(w.has_pending_parent_l2_intent(&change1));
+            w.assert_no_blocking_l2_intent(&change1)
+                .expect("B4: unconflicted split change must remain spendable offline");
+        })
+        .unwrap();
 
         let (comp_v, _) = v_init
             .create_transaction(

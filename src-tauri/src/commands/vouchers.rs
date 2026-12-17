@@ -468,6 +468,7 @@ pub(crate) fn open_voucher_signing_request_impl(
     match service.open_voucher_signing_request(container_bytes, password) {
         Ok(bundle) => {
             let human_money_core::SigningRequestBundle {
+                schema_version: _,
                 voucher: v,
                 anchor_manifest: embedded_manifest,
                 anchor_delegations_json,

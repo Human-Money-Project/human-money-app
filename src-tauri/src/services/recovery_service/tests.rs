@@ -2442,6 +2442,7 @@ async fn validate_guardians_rejects_known_offender_with_structured_i18n_code() {
             "proof-offender-bob".to_string(),
             ProofStoreEntry {
                 proof: ProofOfDoubleSpend {
+                    schema_version: 1,
                     proof_id: "proof-offender-bob".to_string(),
                     offender_id: bob_did.clone(),
                     fork_point_prev_hash: "00".repeat(32),

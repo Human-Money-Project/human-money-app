@@ -3192,6 +3192,7 @@ mod tests {
             let session = state.session_token_for_service(&s).unwrap();
             let id = s.with_wallet_and_identity(|_, id| id.clone()).unwrap();
             let bundle = human_money_core::models::signature::SigningRequestBundle {
+                schema_version: 1,
                 voucher,
                 anchor_manifest: None,
                 anchor_delegations_json: None,

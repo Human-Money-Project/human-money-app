@@ -408,7 +408,7 @@ fn classify_validation_message(msg: &str) -> Option<(String, HashMap<String, Str
         }
         return Some(("error.validation.insufficientFunds".into(), details));
     }
-    if msg.contains("Split change voucher is blocked by unresolved or conflicted parent intent") {
+    if msg.contains("Split change voucher is blocked by conflicted or suspicious parent intent") {
         return Some(("error.validation.splitChangePendingL2".into(), details));
     }
     if msg.contains("Output has an unresolved durable L2 send intent") {
@@ -650,7 +650,7 @@ mod tests {
     fn test_error_mapping_pending_l2_intents() {
         let split_err = AppFacadeError::Validation(
             human_money_core::error::ValidationError::SecurityViolation(
-                "Split change voucher is blocked by unresolved or conflicted parent intent".into(),
+                "Split change voucher is blocked by conflicted or suspicious parent intent".into(),
             ),
         );
         let mapped_split = FrontendError::from(split_err);
@@ -665,7 +665,7 @@ mod tests {
         assert_eq!(mapped_intent.code, "error.validation.intentPendingL2");
 
         let (classified_split, _) = classify_error(
-            "Validation Error: Security violation: Split change voucher is blocked by unresolved or conflicted parent intent",
+            "Validation Error: Security violation: Split change voucher is blocked by conflicted or suspicious parent intent",
         );
         assert_eq!(classified_split, "error.validation.splitChangePendingL2");
 

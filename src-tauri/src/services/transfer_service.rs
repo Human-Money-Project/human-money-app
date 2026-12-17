@@ -327,6 +327,7 @@ pub async fn create_transfer_bundle_with_hints_impl(
                         use_privacy_mode,
                         wot_sync_json,
                         contact_card_json,
+                        allow_known_offender_recipient: false,
                     };
 
                     let archive =
@@ -2199,6 +2200,7 @@ mod offline_and_degraded_transfer_tests {
                     proof_id.to_string(),
                     human_money_core::models::conflict::ProofStoreEntry {
                         proof: human_money_core::models::conflict::ProofOfDoubleSpend {
+                            schema_version: 1,
                             proof_id: proof_id.to_string(),
                             offender_id: did.to_string(),
                             fork_point_prev_hash: "ff".repeat(32),
@@ -2251,6 +2253,7 @@ mod offline_and_degraded_transfer_tests {
                 "proof-decoy-ec".to_string(),
                 human_money_core::models::conflict::ProofStoreEntry {
                     proof: human_money_core::models::conflict::ProofOfDoubleSpend {
+                        schema_version: 1,
                         proof_id: "proof-decoy-ec".to_string(),
                         offender_id: did.to_string(),
                         fork_point_prev_hash: "ff".repeat(32),
@@ -3343,6 +3346,7 @@ mod offline_and_degraded_transfer_tests {
                 "witness-ds-match".into(),
                 human_money_core::models::conflict::ProofStoreEntry {
                     proof: human_money_core::models::conflict::ProofOfDoubleSpend {
+                        schema_version: 1,
                         proof_id: "witness-ds-match".into(),
                         offender_id: "ephemeral:dummy".into(),
                         fork_point_prev_hash: last_tx.prev_hash.clone(),
@@ -3647,6 +3651,26 @@ mod offline_and_degraded_transfer_tests {
         let (_dir, alice_state, bob_did, _parent_id, change_id, std_map, _online, srv) =
             setup_split_outage_fixture("split_timeout_zero_offline", password).await;
 
+        // B4: Unconflicted offline split change is NOT blocked (`has_pending_parent_l2_intent == true`),
+        // whereas a parent intent marked Conflicted still blocks fail-closed with `splitChangePendingL2`.
+        {
+            let mut s = alice_state.service.lock().unwrap();
+            s.with_wallet(|w| {
+                assert!(w.has_pending_parent_l2_intent(&change_id));
+                w.assert_no_blocking_l2_intent(&change_id).unwrap();
+            })
+            .unwrap();
+            let (w, _) = s.get_unlocked_mut_for_test();
+            let intent = w.profile.l2_send_intents.values_mut().next().unwrap();
+            intent.terminal_resolution = Some(
+                human_money_core::models::l2_intent::IntentTerminalResolution::Conflicted {
+                    resolved_at_ms: 1_760_000_000_000,
+                    observed_child: "competing-child".into(),
+                },
+            );
+            s.flush_wallet_and_seal_for_test(Some(password)).unwrap();
+        }
+
         let err = create_transfer_bundle_impl(
             None,
             bob_did,
@@ -3664,7 +3688,7 @@ mod offline_and_degraded_transfer_tests {
             &alice_state,
         )
         .await
-        .expect_err("offline committee must still fail closed with splitChangePendingL2");
+        .expect_err("conflicted parent intent must fail closed with splitChangePendingL2");
         assert_eq!(err.code, "error.validation.splitChangePendingL2");
         srv.abort();
     }
@@ -4351,6 +4375,7 @@ mod offline_and_degraded_transfer_tests {
                 sender_signature: "sig".into(),
                 direction: TransactionDirection::Received,
                 sender_profile_name: None,
+                max_valid_until: None,
             },
             check_result: DoubleSpendCheckResult::default(),
             transfer_summary: Default::default(),

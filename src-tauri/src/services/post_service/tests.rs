@@ -162,6 +162,7 @@ fn create_and_record_transfer_bundle(
         use_privacy_mode: Some(true),
         wot_sync_json: None,
         contact_card_json: None,
+        allow_known_offender_recipient: false,
     };
     let mut s = state.service.lock().unwrap();
     let bundle_res = s
@@ -401,6 +402,7 @@ fn dummy_known_offender_proof(
     use human_money_core::models::conflict::{ConflictRole, ProofOfDoubleSpend, ProofStoreEntry};
     ProofStoreEntry {
         proof: ProofOfDoubleSpend {
+            schema_version: 1,
             proof_id: proof_id.to_string(),
             offender_id: offender_id.to_string(),
             fork_point_prev_hash: "00".repeat(32),

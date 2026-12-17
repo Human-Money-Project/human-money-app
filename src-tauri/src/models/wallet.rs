@@ -253,9 +253,8 @@ pub struct FrontendTransactionFingerprint {
     pub sigma_c: String,
     pub sigma_z_x: String,
     pub sigma_z_h: String,
-    pub layer2_voucher_id: String,
+    pub voucher_hop_binding: String,
     pub privacy_guard_hash: String,
-    pub created_at_ms: u64,
     #[serde(default)]
     pub non_redeemable_test_voucher: bool,
 }
@@ -276,9 +275,8 @@ impl From<human_money_core::models::conflict::TransactionFingerprint>
             sigma_c: fp.sigma_c,
             sigma_z_x: fp.sigma_z_x,
             sigma_z_h: fp.sigma_z_h,
-            layer2_voucher_id: fp.layer2_voucher_id,
+            voucher_hop_binding: fp.voucher_hop_binding,
             privacy_guard_hash: fp.privacy_guard_hash,
-            created_at_ms: fp.created_at_ms,
             non_redeemable_test_voucher: fp.non_redeemable_test_voucher,
         }
     }
@@ -370,9 +368,8 @@ mod tests {
             sigma_c: "sigma-c-1".to_string(),
             sigma_z_x: "sigma-zx-1".to_string(),
             sigma_z_h: "sigma-zh-1".to_string(),
-            layer2_voucher_id: "l2-vid-1".to_string(),
+            voucher_hop_binding: "hop-bind-1".to_string(),
             privacy_guard_hash: "pg-hash-1".to_string(),
-            created_at_ms: 1_760_000_000_123,
             non_redeemable_test_voucher: true,
         };
 
@@ -416,16 +413,12 @@ mod tests {
             Some("sigma-zh-1")
         );
         assert_eq!(
-            obj.get("layer2VoucherId").and_then(|v| v.as_str()),
-            Some("l2-vid-1")
+            obj.get("voucherHopBinding").and_then(|v| v.as_str()),
+            Some("hop-bind-1")
         );
         assert_eq!(
             obj.get("privacyGuardHash").and_then(|v| v.as_str()),
             Some("pg-hash-1")
-        );
-        assert_eq!(
-            obj.get("createdAtMs").and_then(|v| v.as_u64()),
-            Some(1_760_000_000_123)
         );
         assert_eq!(
             obj.get("nonRedeemableTestVoucher")

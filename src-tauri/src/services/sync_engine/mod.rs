@@ -4454,6 +4454,7 @@ pub(crate) mod tests {
                 "proof-s09-offender".to_string(),
                 ProofStoreEntry {
                     proof: ProofOfDoubleSpend {
+                        schema_version: 1,
                         proof_id: "proof-s09-offender".to_string(),
                         offender_id: bob_did.clone(),
                         fork_point_prev_hash: "00".repeat(32),

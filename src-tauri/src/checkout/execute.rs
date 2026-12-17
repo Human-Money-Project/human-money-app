@@ -543,8 +543,9 @@ async fn prepare_checkout_bundle_requests(
     let vouchers = opened_bundle
         .vouchers
         .iter()
-        .zip(prepared_pairs.into_iter())
-        .map(|(voucher, (context, request_chunks))| {
+        .zip(prepared_pairs)
+        .filter_map(|(voucher, pair_opt)| {
+            let (context, request_chunks) = pair_opt?;
             let anchor_id = context.anchor_id;
             let guarantor_dids: Vec<String> = voucher
                 .signatures
@@ -556,14 +557,14 @@ async fn prepare_checkout_bundle_requests(
                 .get(&anchor_id)
                 .copied()
                 .unwrap_or(DEFAULT_LOCK_POW_BASE_BITS);
-            PreparedVoucherContext {
+            Some(PreparedVoucherContext {
                 voucher: voucher.clone(),
                 anchor_id,
                 guarantor_dids,
                 pow_base_bits,
                 context,
                 request_chunks,
-            }
+            })
         })
         .collect();
 

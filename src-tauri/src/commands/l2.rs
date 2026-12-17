@@ -409,7 +409,6 @@ mod tests {
     use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
     use human_money_core::wallet::Wallet;
     use human_money_core::{test_utils, SecondaryScope};
-    use std::collections::HashMap;
 
     struct TempDirGuard(std::path::PathBuf);
 
@@ -1117,40 +1116,31 @@ mod tests {
                 .local_instance_id
         };
 
-        // Positive baseline: spending `f.change_id` while servers are offline fails closed.
-        let blocked = crate::services::transfer_service::create_transfer_bundle_impl(
-            None,
-            f.bob_id.clone(),
-            vec![crate::models::FrontendSourceTransfer {
-                local_instance_id: f.change_id.clone(),
-                amount_to_send: "20".into(),
-            }],
-            None,
-            None,
-            HashMap::from([(
-                human_money_core::VoucherStandardDefinition::from_toml(&f.std_toml)
-                    .unwrap()
-                    .0
-                    .immutable
-                    .identity
-                    .uuid,
-                f.std_toml.clone(),
-            )]),
-            None,
-            Some(false),
-            None,
-            Some(pw.into()),
-            &f.alice_state,
-        )
-        .await
-        .expect_err("split change must be blocked before abandoning dead-quorum parent intent");
-        assert_eq!(blocked.code, "error.validation.splitChangePendingL2");
+        // B4: While parent intent is unresolved without conflict, change flags pending parent intent.
+        assert!(
+            f.alice_state
+                .service
+                .lock()
+                .unwrap()
+                .with_wallet(|w| w.has_pending_parent_l2_intent(&f.change_id))
+                .unwrap(),
+            "split change must expose pending parent L2 intent before abandoning"
+        );
 
-        // Abandon dead-quorum intent cleanly via command impl, then confirm change spends offline.
+        // Abandon dead-quorum intent cleanly via command impl, clearing pending parent notice and claiming.
         let outcome =
             abandon_dead_quorum_l2_intent_impl(&parent_local_id, Some(pw), &f.alice_state)
                 .expect("abandon_dead_quorum_l2_intent_impl must succeed in Full access mode");
         assert_eq!(outcome, "abandoned_by_user");
+        assert!(
+            !f.alice_state
+                .service
+                .lock()
+                .unwrap()
+                .with_wallet(|w| w.has_pending_parent_l2_intent(&f.change_id))
+                .unwrap(),
+            "abandoned parent intent must clear has_pending_parent_l2_intent"
+        );
 
         let unblocked = create_guarantor_claim_bundle_impl(
             None,

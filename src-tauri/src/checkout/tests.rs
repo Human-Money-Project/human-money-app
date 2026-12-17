@@ -189,6 +189,7 @@ impl TwoPartyEnv {
                     use_privacy_mode: None,
                     wot_sync_json: None,
                     contact_card_json: None,
+                    allow_known_offender_recipient: false,
                 },
                 &self.standards,
                 None,
@@ -299,6 +300,7 @@ fn build_competing_lock_entry(
                 use_privacy_mode: None,
                 wot_sync_json: None,
                 contact_card_json: None,
+                allow_known_offender_recipient: false,
             },
             standards,
             None,
@@ -1649,6 +1651,7 @@ async fn test_s04_f8_hop2_contact_trusted_until_bridge_marked_known_offender() {
             "proof-s04-f8".to_string(),
             ProofStoreEntry {
                 proof: ProofOfDoubleSpend {
+                    schema_version: 1,
                     proof_id: "proof-s04-f8".to_string(),
                     offender_id: alice_did.clone(),
                     fork_point_prev_hash: "00".repeat(32),
@@ -3291,6 +3294,7 @@ fn m1_resolve_trusted_guarantor_ids_gates_cosigner_seat_and_excludes_offender() 
             "proof-m1-offender".to_string(),
             ProofStoreEntry {
                 proof: ProofOfDoubleSpend {
+                    schema_version: 1,
                     proof_id: "proof-m1-offender".to_string(),
                     offender_id: charlie_did,
                     fork_point_prev_hash: "00".repeat(32),
