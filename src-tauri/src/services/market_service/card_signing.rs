@@ -412,9 +412,15 @@ fn collect_profile_card_items_with_coords(
         max_hops,
         humoco_market::CardItem::Picture,
     );
+    let card_gender = profile
+        .gender
+        .as_deref()
+        .map(str::trim)
+        .filter(|g| matches!(*g, "1" | "2" | "9"))
+        .map(str::to_string);
     push_optional_trimmed_card_item(
         &mut items,
-        profile.gender.as_ref(),
+        card_gender.as_ref(),
         stored.visibility.gender,
         max_hops,
         humoco_market::CardItem::Gender,

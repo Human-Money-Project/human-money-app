@@ -4020,3 +4020,69 @@ fn test_parse_card_envelope_payload_returns_localized_codes() {
     let err_big = parse_card_envelope_payload(&oversized).unwrap_err();
     assert_eq!(err_big.code, "error.market.payloadTooLarge");
 }
+
+#[test]
+fn test_save_my_market_profile_enforces_iso_5218_gender() {
+    let base_dir = temp_test_dir("save_market_profile_iso_gender");
+    let password = "TestPassword123!";
+    let alice_service = setup_test_app(
+        &base_dir.path().join("alice"),
+        "Alice",
+        ALICE_PHRASE,
+        password,
+    );
+    let alice_state = create_test_state(alice_service);
+
+    let make_req = |gender: Option<&str>| FrontendSaveMyMarketProfileRequest {
+        profile: FrontendUserProfile {
+            first_name: Some("Alice".to_string()),
+            gender: gender.map(str::to_string),
+            ..Default::default()
+        },
+        visibility: crate::models::CardFieldVisibility {
+            gender: crate::models::FieldAudience::Everyone,
+            ..Default::default()
+        },
+        skills: vec![],
+        max_hops: 2,
+        validity_years: 2,
+        allow_inquiries: true,
+        published: None,
+    };
+
+    // Valid ISO codes ("1", "2", "9") persist on Core profile & signed card
+    for valid in ["1", "2", "9"] {
+        let saved = save_my_market_profile_impl(
+            make_req(Some(valid)),
+            Some(password.to_string()),
+            &alice_state,
+        )
+        .unwrap();
+        assert_eq!(saved.profile.gender.as_deref(), Some(valid));
+    }
+
+    // "0" and whitespace-only strings normalize to None (and are not placed on the signed card)
+    for empty_like in ["0", "  ", ""] {
+        let saved = save_my_market_profile_impl(
+            make_req(Some(empty_like)),
+            Some(password.to_string()),
+            &alice_state,
+        )
+        .unwrap();
+        assert_eq!(saved.profile.gender, None);
+    }
+
+    // Free-text or non-ISO gender must fail cleanly
+    for bad in ["weiblich", "male", "3"] {
+        let err = save_my_market_profile_impl(
+            make_req(Some(bad)),
+            Some(password.to_string()),
+            &alice_state,
+        )
+        .unwrap_err();
+        assert!(
+            err.message.contains("Invalid ISO 5218 gender code"),
+            "expected ISO 5218 validation error for {bad:?}, got {err:?}"
+        );
+    }
+}

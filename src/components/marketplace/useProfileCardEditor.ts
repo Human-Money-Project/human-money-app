@@ -18,6 +18,7 @@ import {
     roundCoordinates,
 } from '../../utils/geoUtils';
 import { compressAvatarToWebpDataUri } from '../../utils/imageCompression';
+import { isSpecifiedIsoGender, normalizeProfileGender } from '../../utils/gender';
 import { translateError } from '../../utils/errorHelper';
 
 export type CardPresetId = 'private' | 'local' | 'business';
@@ -137,7 +138,7 @@ export function hasPublicCardContent(
     const hasPhone = Boolean(profile.phone?.trim()) && isVis(visibility?.phone);
     const hasUrl = Boolean(profile.url?.trim()) && isVis(visibility?.url);
     const hasPicture = Boolean(profile.pictureUrl?.trim()) && isVis(visibility?.picture);
-    const hasGender = Boolean(profile.gender?.trim()) && isVis(visibility?.gender);
+    const hasGender = isSpecifiedIsoGender(profile.gender) && isVis(visibility?.gender);
     const hasCoords = Boolean(profile.coordinates?.trim()) && isVis(visibility?.coordinates);
 
     return (
@@ -203,7 +204,11 @@ export function useProfileCardEditor({
         loadedDidRef.current = currentDid;
         const clampedVis = clampStreetVisibility(myProfile.visibility);
         const initialProfile = roundProfileCoordinatesIfPublic(
-            { ...myProfile.profile, geo: normalizeGeoList(myProfile.profile.geo) },
+            {
+                ...myProfile.profile,
+                gender: normalizeProfileGender(myProfile.profile.gender) || undefined,
+                geo: normalizeGeoList(myProfile.profile.geo),
+            },
             clampedVis.coordinates,
         );
         const initialCoords = initialProfile.coordinates?.trim() || '';
@@ -421,6 +426,7 @@ export function useProfileCardEditor({
             finalProfile = roundProfileCoordinatesIfPublic(finalProfile, finalVisibility.coordinates);
             finalProfile = {
                 ...finalProfile,
+                gender: normalizeProfileGender(finalProfile.gender) || undefined,
                 geo: finalGeo,
             };
 

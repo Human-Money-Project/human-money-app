@@ -9,6 +9,7 @@ import { TechId } from '../ui/TechId';
 import { useTranslation } from 'react-i18next';
 import { PublicProfile, TrustStatus } from '../../types';
 import { formatGeoChipLabel } from '../../utils/offlineGeoMap';
+import { formatIsoGender, isSpecifiedIsoGender } from '../../utils/gender';
 import { buildCleanAddress } from '../../utils/profileDisclosure';
 
 interface CreatorSectionProps {
@@ -104,9 +105,9 @@ export function CreatorSection({
                 )}
               </InfoRow>
             )}
-            {(creator.gender === "1" || creator.gender === "2") && (
+            {isSpecifiedIsoGender(creator.gender) && (
               <InfoRow label={t('voucher.genderOrientationLabel')}>
-                {creator.gender === "1" ? t('gender.male') : t('gender.female')}
+                {formatIsoGender(creator.gender, t)}
               </InfoRow>
             )}
             <InfoRow label={t('voucher.reputationStatusLabel')}>

@@ -17922,36 +17922,6 @@
       "it": "ai-translated"
     }
   },
-  "profile.genderFemale": {
-    "source_text": "Female",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "profile.genderMale": {
-    "source_text": "Male",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "profile.genderPlaceholder": {
-    "source_text": "e.g. female, male, diverse (optional)",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "profile.genderSelectPlaceholder": {
     "source_text": "Please select gender...",
     "status": {

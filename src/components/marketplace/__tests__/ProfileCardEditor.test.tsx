@@ -1046,4 +1046,59 @@ describe('ProfileCardEditor Component', () => {
     });
     resolveSave?.();
   });
+
+  it('uses an ISO 5218 select for profile gender and normalizes legacy free-text values to undefined', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const legacyProfile: FrontendMyMarketProfile = {
+      ...mockMyProfile,
+      profile: {
+        ...mockMyProfile.profile,
+        gender: 'weiblich',
+      },
+    };
+
+    const { rerender } = render(
+      <UiModeProvider initialMode="simple">
+        <ProfileCardEditor
+          isOpen={true}
+          onClose={vi.fn()}
+          myProfile={legacyProfile}
+          onSave={onSave}
+        />
+      </UiModeProvider>,
+    );
+
+    const genderSelect = screen.getByTestId('profile-gender-select') as HTMLSelectElement;
+    expect(Array.from(genderSelect.options).map((o) => o.value)).toEqual(['', '1', '2', '9']);
+    expect(genderSelect.value).toBe('');
+
+    // Saving without changing gender strips stale free-text instead of re-sending "weiblich"
+    fireEvent.click(screen.getByTestId('save-profile-card-button'));
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledTimes(1);
+    });
+    expect(onSave.mock.calls[0][0].profile.gender).toBeUndefined();
+
+    // Selecting ISO 5218 "2" saves "2"
+    onSave.mockClear();
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <ProfileCardEditor
+          isOpen={true}
+          onClose={vi.fn()}
+          myProfile={mockMyProfile}
+          onSave={onSave}
+        />
+      </UiModeProvider>,
+    );
+    fireEvent.change(screen.getByTestId('profile-gender-select'), { target: { value: '2' } });
+    fireEvent.click(screen.getByTestId('save-profile-card-button'));
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          profile: expect.objectContaining({ gender: '2' }),
+        }),
+      );
+    });
+  });
 });

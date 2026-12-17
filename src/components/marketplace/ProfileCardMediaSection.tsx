@@ -3,6 +3,7 @@ import React, { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Upload, User } from 'lucide-react';
 import { CardFieldVisibility, FrontendUserProfile } from '../../types';
+import { normalizeProfileGender } from '../../utils/gender';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import { isSafeAvatarDataUri } from '../ui/UserAvatar';
@@ -162,17 +163,31 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
 
             <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                    <label className="text-[11px] font-bold text-theme-secondary">
+                    <label
+                        htmlFor="profile-gender"
+                        className="text-[11px] font-bold text-theme-secondary"
+                    >
                         {t('profile.gender', 'Geschlecht')}
                     </label>
                     <VisibilityCycleButton field="gender" visibility={visibility} onCycle={onCycleVisibility} />
                 </div>
-                <Input
-                    placeholder={t('profile.genderPlaceholder', 'z. B. weiblich / männlich')}
-                    value={profile.gender || ''}
-                    maxLength={20}
-                    onChange={(e) => onProfileChange({ ...profile, gender: e.target.value })}
-                />
+                <select
+                    id="profile-gender"
+                    data-testid="profile-gender-select"
+                    value={normalizeProfileGender(profile.gender)}
+                    onChange={(e) =>
+                        onProfileChange((prev) => ({
+                            ...prev,
+                            gender: e.target.value || undefined,
+                        }))
+                    }
+                    className="w-full bg-white border border-theme-subtle rounded-xl px-3 py-2 text-xs font-bold text-theme-secondary focus:ring-2 focus:ring-theme-primary/10 outline-none"
+                >
+                    <option value="">{t('gender.notKnown', 'Nicht bekannt')}</option>
+                    <option value="1">{t('gender.male', 'Männlich')}</option>
+                    <option value="2">{t('gender.female', 'Weiblich')}</option>
+                    <option value="9">{t('gender.notApplicable', 'Nicht zutreffend')}</option>
+                </select>
             </div>
         </div>
     );

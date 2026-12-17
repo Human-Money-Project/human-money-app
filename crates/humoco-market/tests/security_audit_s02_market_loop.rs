@@ -501,8 +501,8 @@ fn s02_f7_sd_card_validates_profile_url_and_raw_field_lengths() {
             "Url must be 1..=200",
         ),
         (
-            CardItem::Gender(format!("{}1{}", pad, pad)),
-            "Gender must be 1..=20",
+            CardItem::Gender("weiblich".to_string()),
+            "Gender on card must be an ISO 5218 code",
         ),
         (
             CardItem::Skill(Skill {
@@ -547,6 +547,44 @@ fn s02_f7_sd_card_validates_profile_url_and_raw_field_lengths() {
         assert_validation_err(
             sign_sd_card(base_input.clone(), vec![(item, 1)], &sk),
             expected_err,
+        );
+    }
+}
+
+#[test]
+fn sd_card_enforces_iso_5218_gender_codes() {
+    let sk = make_key(72);
+    let did = create_user_id(&sk.verifying_key()).unwrap();
+    let base_input = CardPayloadInput {
+        did,
+        v: 100,
+        valid_until: 1_800_000_000,
+        max_hops: 2,
+        ad_count: 0,
+        allow_inquiries: true,
+        drops: vec![],
+    };
+
+    for valid in ["1", "2", "9"] {
+        assert!(
+            sign_sd_card(
+                base_input.clone(),
+                vec![(CardItem::Gender(valid.to_string()), 1)],
+                &sk,
+            )
+            .is_ok(),
+            "ISO 5218 gender {valid:?} must be accepted on card"
+        );
+    }
+
+    for invalid in ["0", "weiblich", "male", " 1 ", "", "3"] {
+        assert_validation_err(
+            sign_sd_card(
+                base_input.clone(),
+                vec![(CardItem::Gender(invalid.to_string()), 1)],
+                &sk,
+            ),
+            "Gender on card must be an ISO 5218 code",
         );
     }
 }

@@ -471,9 +471,9 @@ fn validate_card_item_fields(item: &CardItem, valid_until: u64) -> Result<(), Ma
             crate::media::validate_avatar_data_uri(s)?;
         }
         CardItem::Gender(s) => {
-            if s.trim().is_empty() || s.chars().count() > 20 {
+            if !matches!(s.as_str(), "1" | "2" | "9") {
                 return Err(MarketError::Validation(
-                    "Gender must be 1..=20 characters".to_string(),
+                    "Gender on card must be an ISO 5218 code (\"1\", \"2\", or \"9\")".to_string(),
                 ));
             }
         }

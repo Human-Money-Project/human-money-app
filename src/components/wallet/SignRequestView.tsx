@@ -11,6 +11,7 @@ import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { logger } from '../../utils/log';
 import { translateError, stringifyError } from '../../utils/errorHelper';
 import { translateRuleMessage, translateGentleHint, getRequiredSignatureProgress, getRoleMeta } from '../../utils/signatureHints';
+import { isBinaryIsoGender } from '../../utils/gender';
 import { isExactSameUserId } from '../../utils/userIdHelper';
 import {
     clearSignerFields,
@@ -235,8 +236,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
         () => listExtendedFieldLabels(signerIdentity, t),
         [signerIdentity, t],
     );
-    const hasValidSignerGender =
-        signerIdentity.gender === '1' || signerIdentity.gender === '2';
+    const hasValidSignerGender = isBinaryIsoGender(signerIdentity.gender);
     const canClearSignerFields = useMemo(
         () => hasClearableSignerFields(signerIdentity),
         [signerIdentity],
@@ -1207,8 +1207,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                                     id="signer-editor-gender"
                                                     data-testid="signer-editor-gender-select"
                                                     value={
-                                                        signerIdentity.gender === '1' ||
-                                                        signerIdentity.gender === '2'
+                                                        isBinaryIsoGender(signerIdentity.gender)
                                                             ? signerIdentity.gender
                                                             : ''
                                                     }
@@ -1226,12 +1225,12 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                                         })}
                                                     </option>
                                                     <option value="1">
-                                                        {t('profile.genderMale', {
+                                                        {t('gender.male', {
                                                             defaultValue: 'Männlich',
                                                         })}
                                                     </option>
                                                     <option value="2">
-                                                        {t('profile.genderFemale', {
+                                                        {t('gender.female', {
                                                             defaultValue: 'Weiblich',
                                                         })}
                                                     </option>
@@ -1337,13 +1336,13 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                     <div className="flex items-center gap-3 pt-1">
                                         <select
                                             data-testid="signer-gender-select"
-                                            value={signerIdentity.gender === '1' || signerIdentity.gender === '2' ? signerIdentity.gender : ''}
+                                            value={isBinaryIsoGender(signerIdentity.gender) ? signerIdentity.gender : ''}
                                             onChange={(e) => handleSignerFieldChange('gender', e.target.value || '0')}
                                             className="flex-1 bg-white border border-amber-300 rounded-xl px-3 py-2 text-xs font-bold text-theme-secondary focus:ring-2 focus:ring-amber-400 outline-none"
                                         >
                                             <option value="">{t('profile.genderSelectPlaceholder', { defaultValue: 'Bitte Geschlecht wählen...' })}</option>
-                                            <option value="1">{t('profile.genderMale', { defaultValue: 'Männlich' })}</option>
-                                            <option value="2">{t('profile.genderFemale', { defaultValue: 'Weiblich' })}</option>
+                                            <option value="1">{t('gender.male', { defaultValue: 'Männlich' })}</option>
+                                            <option value="2">{t('gender.female', { defaultValue: 'Weiblich' })}</option>
                                         </select>
                                         <Button
                                             size="sm"

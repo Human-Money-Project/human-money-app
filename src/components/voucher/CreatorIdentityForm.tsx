@@ -23,6 +23,7 @@ import { Disclosure } from "../ui/Disclosure";
 import { HelpIcon } from "../ui/HelpIcon";
 import { ExpertTabsLayout } from "../ui/ExpertTabsLayout";
 import { CreatorData } from "../../types";
+import { isBinaryIsoGender } from "../../utils/gender";
 import { GeoRegionEditor } from "../geo/GeoRegionEditor";
 import {
     listExtendedFieldLabels,
@@ -135,14 +136,13 @@ export function CreatorIdentityForm({
                     id="creator-gender"
                     data-testid="creator-gender-select"
                     ref={genderRef}
-                    value={identity.gender}
-                    onChange={(e) => handleChange("gender", e.target.value)}
+                    value={isBinaryIsoGender(identity.gender) ? identity.gender : ""}
+                    onChange={(e) => handleChange("gender", e.target.value || "0")}
                     className={`w-full bg-white border rounded-xl px-4 py-3 text-xs font-bold text-theme-secondary focus:ring-2 focus:ring-theme-primary/10 outline-none shadow-inner-soft appearance-none ${errors.gender ? "border-rose-500" : "border-theme-subtle"}`}
                 >
+                    <option value="">{t("profile.genderSelectPlaceholder")}</option>
                     <option value="1">{t("gender.male")}</option>
                     <option value="2">{t("gender.female")}</option>
-                    <option value="0">{t("gender.notKnown")}</option>
-                    <option value="9">{t("gender.notApplicable")}</option>
                 </select>
                 <p className="text-[11px] text-theme-light">
                     {t(
