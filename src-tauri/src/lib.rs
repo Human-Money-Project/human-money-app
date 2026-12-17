@@ -45,9 +45,9 @@ use tauri_plugin_log::{
 };
 
 use crate::commands::{
-    auth::*, backup::*, contacts::*, integrity::*, l2::*, market::*, post::*, profile::*,
-    queries::*, recovery::*, settings_cmd::*, standards::*, sync::*, transfers::*, update::*,
-    utils::*, vouchers::*, wot::*,
+    auth::*, backup::*, contacts::*, integrity::*, l2::*, local_peer::*, market::*, post::*,
+    profile::*, queries::*, recovery::*, settings_cmd::*, standards::*, sync::*, transfers::*,
+    update::*, utils::*, vouchers::*, wot::*,
 };
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -792,6 +792,12 @@ pub fn run() {
             delete_contact,
             get_my_quick_contact,
             encode_text_qr_svg,
+            // Local LAN Peer Exchange
+            start_local_peer_session,
+            stop_local_peer_session,
+            get_local_peer_session_status,
+            discover_local_peers,
+            connect_local_peer_and_exchange,
             // WalletSeal / Sync Locks
             check_voucher_l2_status,
             get_lock_protection_overview,

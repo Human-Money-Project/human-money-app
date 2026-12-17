@@ -3,6 +3,7 @@ pub mod balance_service;
 pub mod common;
 pub mod fs_helpers;
 pub mod l2_anchor_service;
+pub mod local_peer;
 pub mod market_service;
 #[cfg(test)]
 mod payment_routing_tests;

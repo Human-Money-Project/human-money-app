@@ -3,6 +3,7 @@
 pub mod card;
 pub mod card_store;
 pub mod error;
+pub mod local_peer;
 pub mod market_view;
 pub mod media;
 pub mod model;
@@ -16,6 +17,7 @@ pub mod sync_access;
 pub use card::*;
 pub use card_store::*;
 pub use error::*;
+pub use local_peer::*;
 pub use market_view::*;
 pub use media::*;
 pub use model::*;

@@ -573,6 +573,7 @@ pub fn logout_impl(state: &AppState) {
     }
     state.release_profile_lock();
     state.clear_sync_cooldown();
+    state.stop_local_peer_host();
     info!("Logout complete.");
 }
 
@@ -714,6 +715,7 @@ pub fn lock_session(state: tauri::State<AppState>) {
     let mut service = state.service.lock().unwrap();
     service.lock_session();
     state.clear_one_shot_pin_grant();
+    state.stop_local_peer_host();
 }
 
 pub fn refresh_session_activity_impl(state: &AppState) -> bool {

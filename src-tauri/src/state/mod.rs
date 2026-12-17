@@ -149,6 +149,7 @@ pub struct AppState {
     pub intent_reconciliation_wake: std::sync::Arc<tokio::sync::Notify>,
     pub intent_reconciliation_in_flight: std::sync::Arc<Mutex<std::collections::HashSet<String>>>,
     pub sync_connect_cancel: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+    pub local_peer_host: Mutex<Option<crate::services::local_peer::ActiveLocalPeerHostHandle>>,
     pub(in crate::state) session_lock_dir: Option<std::path::PathBuf>,
     pub(in crate::state) active_profile_lock: Mutex<Option<ProfileSessionLock>>,
     pub(in crate::state) one_shot_pin_grant: Mutex<Option<OneShotPinGrant>>,
@@ -181,6 +182,7 @@ impl AppState {
                 std::collections::HashSet::new(),
             )),
             sync_connect_cancel: Mutex::new(None),
+            local_peer_host: Mutex::new(None),
             session_lock_dir: None,
             active_profile_lock: Mutex::new(None),
             one_shot_pin_grant: Mutex::new(None),
@@ -225,6 +227,17 @@ impl AppState {
             .is_some_and(|active| std::sync::Arc::ptr_eq(active, token))
         {
             *guard = None;
+        }
+    }
+
+    /// Stops and clears any active local LAN peer host session immediately.
+    pub fn stop_local_peer_host(&self) {
+        let mut guard = self
+            .local_peer_host
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(handle) = guard.take() {
+            handle.stop();
         }
     }
 }

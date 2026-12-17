@@ -1447,6 +1447,27 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
         }),
         "stage_dropped_backup_bytes": () => "/tmp/staged_dropped.hmcbackup",
         "prepare_android_share_file": () => "10000-mock/sample.transfer",
+        "start_local_peer_session": () => ({
+            active: true,
+            sessionId: "mock-peer-01",
+            connectUri: "humoco://peer?v=1&addrs=192.168.1.20:47800&epk=00&tok=00&label=Mock",
+            localIps: ["192.168.1.20"],
+            port: 47800,
+            expiresAtUnix: 1800000000,
+            receivedExchanges: []
+        }),
+        "stop_local_peer_session": () => null,
+        "get_local_peer_session_status": () => null,
+        "discover_local_peers": () => [],
+        "connect_local_peer_and_exchange": () => ({
+            peerDid: MOCK_USER_DID,
+            peerLabel: "Mock Peer",
+            sasCode: "123456",
+            remoteAddr: "192.168.1.20:47800",
+            rttMs: 12,
+            sentCount: 1,
+            receivedItems: []
+        }),
         "sync_backup": () => ({ uploadedTo: 1, authorizedTargets: 1, paddedBytes: 4096, errors: [] }),
         "probe_sync_backup": () => ({
             status: "found",

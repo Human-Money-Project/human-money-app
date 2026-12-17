@@ -30,6 +30,7 @@ export const COMMAND_ACCESS_POLICY = {
     peek_startup_launch_items: "public",
     ack_startup_launch_item: "public",
     prepare_android_share_file: "public",
+    stop_local_peer_session: "public",
     update_network_status: "public",
     log_to_backend: "public",
     parse_standard_toml: "public",
@@ -116,6 +117,10 @@ export const COMMAND_ACCESS_POLICY = {
     get_recovery_protection_status: "unlocked",
     inspect_guardian_recovery_request: "unlocked",
     export_sync_update_zip: "unlocked",
+    start_local_peer_session: "unlocked",
+    get_local_peer_session_status: "unlocked",
+    discover_local_peers: "unlocked",
+    connect_local_peer_and_exchange: "unlocked",
 
     // DailyPay (allowed with DailyPay secondary secret or active DailyPay+ session)
     create_transfer_bundle: "dailyPay",
