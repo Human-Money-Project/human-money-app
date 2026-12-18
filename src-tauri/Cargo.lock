@@ -2334,6 +2334,7 @@ dependencies = [
  "cairo-rs",
  "chrono",
  "crc32fast",
+ "curve25519-dalek",
  "ed25519-dalek",
  "hex",
  "human_money_core",

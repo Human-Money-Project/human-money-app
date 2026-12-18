@@ -380,6 +380,18 @@ export function SendView({
                         </div>
                     </Disclosure>
 
+                    {flow.hasMixedOnlineBackends && (
+                        <AlertBanner
+                            variant="warning"
+                            data-testid="mixed-online-backends-banner"
+                        >
+                            {t(
+                                'transfer.mixedOnlineBackendsBlocked',
+                                'Gutscheine aus Online-Postfach und Notar-Zelle können nicht zusammen in einer Zahlung gemischt werden. Bitte sende sie in zwei getrennten Zahlungen.',
+                            )}
+                        </AlertBanner>
+                    )}
+
                     {flow.courtesyRedeemMeta && (
                         <AlertBanner
                             variant="info"
@@ -403,7 +415,7 @@ export function SendView({
                         privacyMode={state.privacyMode}
                         isProcessing={state.isProcessing}
                         isPreviewPending={flow.isPreviewPending}
-                        isSpendBlocked={flow.isSpendBlocked}
+                        isSpendBlocked={flow.isSpendBlocked || flow.hasMixedOnlineBackends}
                         showConfirm={state.showConfirm}
                         confirmedSnapshot={flow.confirmedSnapshot}
                         defaultCurrency={flow.filteredVouchers[0]?.displayCurrency}

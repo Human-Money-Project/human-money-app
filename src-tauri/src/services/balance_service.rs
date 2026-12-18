@@ -394,6 +394,12 @@ pub fn get_voucher_summaries_impl(
                 }
                 if let Some(instance) = w.voucher_store.vouchers.get(&summary.local_instance_id) {
                     summary.has_layer2_anchor = instance.voucher.layer2_anchor.is_some();
+                    summary.l2_backend_kind = match human_money_core::wallet::coin_selection::classify_voucher_l2_backend(w, instance) {
+                        human_money_core::wallet::coin_selection::BundleL2BackendKind::Offline => "none",
+                        human_money_core::wallet::coin_selection::BundleL2BackendKind::SyncLock => "sync_lock",
+                        human_money_core::wallet::coin_selection::BundleL2BackendKind::Hmnn => "hmnn",
+                    }
+                    .to_string();
                     summary.description = instance
                         .voucher
                         .nominal_value

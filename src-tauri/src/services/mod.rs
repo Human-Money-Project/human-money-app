@@ -2,6 +2,7 @@ pub mod backup_service;
 pub mod balance_service;
 pub mod common;
 pub mod fs_helpers;
+pub mod hmnn_service;
 pub mod l2_anchor_service;
 pub mod local_peer;
 pub mod local_peer_sync;

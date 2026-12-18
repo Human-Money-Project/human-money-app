@@ -63,6 +63,7 @@ const CONTACT_URI_REGEX = /(?<![A-Za-z0-9/._-])humoco:\/\/contact\?([^\s<>"'`„
 const PAY_URI_REGEX = /(?<![A-Za-z0-9/._-])humoco:\/\/pay\?([^\s<>"'`„“”‚‘’«»‹›#]+)/i;
 const CARD_URI_REGEX = /(?<![A-Za-z0-9/._-])humoco:\/\/card\?([^\s<>"'`„“”‚‘’«»‹›#]+)/i;
 const SYNC_URI_REGEX = /(?<![A-Za-z0-9/._-])humoco:\/\/sync\?([^\s<>"'`„“”‚‘’«»‹›#]+)/i;
+const CELL_URI_REGEX = /(?<![A-Za-z0-9/._-])humoco:\/\/cell\?([^\s<>"'`„“”‚‘’«»‹›#]+)/i;
 
 const TRAILING_PUNCT_REGEX = /[.,;:!?)\]"'>`„“”‚‘’«»‹›]+$/;
 const CONTINUATION_LINE_REGEX = /^[A-Za-z0-9\-_=+&%.:/@]+$/;
@@ -145,15 +146,24 @@ export interface ParsedSyncUri {
   isList: boolean;
 }
 
+export interface ParsedCellUri {
+  networkId: string;
+  bootstrapUrl: string;
+  claimCode?: string;
+  preferredServerId?: number;
+  cellNameHint?: string;
+}
+
 export type ParsedHumocoInput =
   | { kind: 'payment'; payment: ParsedPaymentRequest; uri: string }
   | { kind: 'card'; card: ParsedCardUri; payload: string }
   | { kind: 'contact'; contact: ParsedContactCard }
   | { kind: 'sync'; sync: ParsedSyncUri }
+  | { kind: 'cell'; cell: ParsedCellUri }
   | { kind: 'did'; did: string };
 
 const DEEPLINK_PATTERN =
-  /(?<![A-Za-z0-9/._-])(humoco:\/\/(?:recovery-reply|kit|recovery-req|card|pay|contact|sync|peer)[^\s"'`<>„“”‚‘’«»‹›)#]+)/i;
+  /(?<![A-Za-z0-9/._-])(humoco:\/\/(?:cell|recovery-reply|kit|recovery-req|card|pay|contact|sync|peer)[^\s"'`<>„“”‚‘’«»‹›)#]+)/i;
 
 function hasAllowedSyncSchemeOrHost(raw: string): boolean {
   if (raw.includes('://')) {
@@ -714,6 +724,11 @@ export function parseHumocoInput(raw: string): ParsedHumocoInput | null {
     return { kind: 'sync', sync: parsedSyncUri };
   }
 
+  const parsedCellUri = parseCellUri(trimmed);
+  if (parsedCellUri) {
+    return { kind: 'cell', cell: parsedCellUri };
+  }
+
   const cardJsonPayload = extractCardPayload(trimmed);
   if (cardJsonPayload && cardJsonPayload.startsWith('{')) {
     return {
@@ -751,6 +766,8 @@ export function normalizeUserIdInput(raw: string): string | null {
     case 'card':
       return null;
     case 'sync':
+      return null;
+    case 'cell':
       return null;
     case 'did':
       return parsed.did;
@@ -797,6 +814,78 @@ export function parseSyncUri(input: string): ParsedSyncUri | null {
     return {
       url: normalized,
       isList: isSyncListJsonUrl(normalized),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function normalizeCellBootstrapUrl(raw: string): string | null {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed || trimmed.length > 512 || hasControlOrWhitespace(trimmed)) return null;
+  try {
+    const u = new URL(trimmed);
+    if (u.username || u.password) return null;
+    if (u.protocol === 'https:') {
+      return trimmed;
+    }
+    if (
+      u.protocol === 'http:' &&
+      (u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]')
+    ) {
+      return trimmed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildCellUri(params: ParsedCellUri): string {
+  const qs = new URLSearchParams();
+  qs.set('net', params.networkId.trim().toLowerCase());
+  qs.set('url', params.bootstrapUrl.trim().replace(/\/+$/, ''));
+  if (params.claimCode?.trim()) {
+    qs.set('claim', params.claimCode.trim());
+  }
+  if (typeof params.preferredServerId === 'number' && params.preferredServerId >= 1) {
+    qs.set('server', String(Math.floor(params.preferredServerId)));
+  }
+  if (params.cellNameHint?.trim()) {
+    qs.set('name', params.cellNameHint.trim());
+  }
+  return `humoco://cell?${qs.toString()}`;
+}
+
+export function parseCellUri(input: string): ParsedCellUri | null {
+  if (!input || typeof input !== 'string') return null;
+  const unwrapped = unwrapHumocoUriLines(input, 'humoco://cell?');
+  const match = unwrapped.match(CELL_URI_REGEX);
+  if (!match || !match[1]) return null;
+
+  try {
+    const searchParams = new URLSearchParams(stripTrailingPunctuation(match[1]));
+    const rawNet = (searchParams.get('net') || searchParams.get('network_id') || '').trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(rawNet)) return null;
+    const rawUrl = searchParams.get('url')?.trim() ?? '';
+    const bootstrapUrl = normalizeCellBootstrapUrl(rawUrl);
+    if (!bootstrapUrl) return null;
+    const claimCode = searchParams.get('claim')?.trim() || undefined;
+    const cellNameHint = searchParams.get('name')?.trim() || undefined;
+    const serverRaw = searchParams.get('server')?.trim();
+    let preferredServerId: number | undefined;
+    if (serverRaw && /^\d+$/.test(serverRaw)) {
+      const parsedNum = Number.parseInt(serverRaw, 10);
+      if (parsedNum >= 1 && parsedNum <= 65535) {
+        preferredServerId = parsedNum;
+      }
+    }
+    return {
+      networkId: rawNet,
+      bootstrapUrl,
+      ...(claimCode ? { claimCode } : {}),
+      ...(preferredServerId !== undefined ? { preferredServerId } : {}),
+      ...(cellNameHint ? { cellNameHint } : {}),
     };
   } catch {
     return null;

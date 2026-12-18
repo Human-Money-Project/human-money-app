@@ -10,6 +10,27 @@ import {
 
 export { parseDecimalToScaledBigInt };
 
+/**
+ * Enforces B7 Tier-3 strict separation: Sync-Lock (`sync_lock`) and HMNN Notary Cell
+ * (`hmnn`) vouchers must never be mixed inside the same manual transaction bundle.
+ * Pure offline vouchers (`none` / undefined) may freely combine with either online backend.
+ */
+export function hasMixedOnlineBackends(selectedVouchers: VoucherSummary[]): boolean {
+  let sawSyncLock = false;
+  let sawHmnn = false;
+  for (const v of selectedVouchers) {
+    if (v.l2BackendKind === 'sync_lock') {
+      sawSyncLock = true;
+    } else if (v.l2BackendKind === 'hmnn') {
+      sawHmnn = true;
+    }
+    if (sawSyncLock && sawHmnn) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const STRICT_POSITIVE_DECIMAL_RE = /^\d+(?:[.,]\d+)?$/;
 
 export function parseStrictPositiveDecimal(
@@ -300,6 +321,15 @@ export function useVoucherSelection(vouchers: VoucherSummary[]) {
     return stats;
   }, [selectedMap, vouchers]);
 
+  const mixedOnlineBackends = useMemo(() => {
+    const selectedList: VoucherSummary[] = [];
+    selectedMap.forEach((_amt, id) => {
+      const v = vouchers.find((item) => item.localInstanceId === id);
+      if (v) selectedList.push(v);
+    });
+    return hasMixedOnlineBackends(selectedList);
+  }, [selectedMap, vouchers]);
+
   return {
     selectedMap,
     toggleVoucher,
@@ -311,6 +341,7 @@ export function useVoucherSelection(vouchers: VoucherSummary[]) {
     previewRevision,
     resolvedDraftKey,
     selectionStats,
+    hasMixedOnlineBackends: mixedOnlineBackends,
     currentPlan,
     autoSelectGravitational
   };

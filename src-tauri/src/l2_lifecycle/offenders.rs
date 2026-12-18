@@ -7,8 +7,8 @@ use human_money_core::humoco_proto::{
     AnchorManifest,
 };
 use humoco_wot::{
-    ServerOffenderList, ServerOffenderRecord, WotEquivocationProof, WotLockDelegation,
-    WotLockReceipt, WotLockReceiptKind,
+    HmnnOffenderRecord, ServerOffenderList, ServerOffenderRecord, WotEquivocationProof,
+    WotHmnnEquivocationProof, WotLockDelegation, WotLockReceipt, WotLockReceiptKind,
 };
 
 use crate::models::FrontendError;
@@ -337,6 +337,67 @@ pub(crate) fn attach_server_equivocations_to_pkg(
             pkg.server_equivocations.push(rec.clone());
         }
     }
+    if cap > 0 && !offenders.hmnn_records.is_empty() {
+        let mut hmnn_existing: std::collections::BTreeSet<[u8; 32]> = pkg
+            .hmnn_server_equivocations
+            .iter()
+            .map(|r| r.proof.lock_pub)
+            .collect();
+        for rec in &offenders.hmnn_records {
+            if pkg.hmnn_server_equivocations.len() >= cap {
+                break;
+            }
+            if hmnn_existing.insert(rec.proof.lock_pub) {
+                pkg.hmnn_server_equivocations.push(rec.clone());
+            }
+        }
+    }
+}
+
+/// Records one verified HMNN v2+ notary equivocation proof into `ServerOffenderList` + `AppState` cache.
+pub fn record_hmnn_equivocation_proof_impl(
+    state: &AppState,
+    service: &mut human_money_core::app_service::AppService,
+    proof: WotHmnnEquivocationProof,
+    now_secs: u64,
+    password: Option<&str>,
+) -> Result<bool, FrontendError> {
+    let mut offenders = state.get_or_load_server_offender_list(service, password)?;
+    let lock_pub = proof.lock_pub;
+    let already_revoked = offenders.is_lock_pub_revoked(&lock_pub);
+    let rec = HmnnOffenderRecord {
+        proof,
+        recorded_at: now_secs,
+    };
+    offenders
+        .insert_verified_hmnn(rec, now_secs)
+        .map_err(|e| FrontendError::from(e.to_string()))?;
+    if !already_revoked {
+        save_server_offender_list(service, &offenders, password)?;
+        state.write_cache_slot_for_service(service, |c| &mut c.server_offenders, Some(offenders));
+    }
+    Ok(!already_revoked)
+}
+
+/// Verifies and merges peer-propagated `HmnnOffenderRecord` entries into the profile's
+/// `ServerOffenderList` + `AppState` cache, persisting only when new revocations land.
+pub(crate) fn merge_pkg_hmnn_equivocations_for_service(
+    state: &AppState,
+    service: &mut human_money_core::app_service::AppService,
+    incoming: &[HmnnOffenderRecord],
+    now_secs: u64,
+    password: Option<&str>,
+) -> Result<usize, FrontendError> {
+    if incoming.is_empty() {
+        return Ok(0);
+    }
+    let mut offenders = state.get_or_load_server_offender_list(service, password)?;
+    let added = offenders.merge_verified_hmnn_records(incoming, now_secs);
+    if added > 0 {
+        save_server_offender_list(service, &offenders, password)?;
+        state.write_cache_slot_for_service(service, |c| &mut c.server_offenders, Some(offenders));
+    }
+    Ok(added)
 }
 
 /// Verifies and merges peer-propagated `ServerOffenderRecord` entries into the profile's
@@ -436,6 +497,7 @@ mod tests {
             format_version: 1,
             lists: Vec::new(),
             server_equivocations: Vec::new(),
+            hmnn_server_equivocations: Vec::new(),
         };
         attach_server_equivocations_to_pkg(&mut pkg, &source_list, 4);
         assert_eq!(pkg.server_equivocations.len(), 1);
@@ -459,5 +521,60 @@ mod tests {
         assert!(persisted.is_lock_pub_revoked(&lock_valid));
         assert!(persisted.is_admin_pub_revoked(&admin_valid));
         assert!(!persisted.is_lock_pub_revoked(&lock_forged));
+    }
+
+    #[test]
+    fn wp42_hmnn_equivocation_persists_valid_and_rejects_forged() {
+        let dir = TempDirGuard(crate::test_support::temp_test_dir("wp42_hmnn_offenders"));
+        let pw = "pw-wp42";
+        let svc = crate::test_support::setup_test_app(
+            &dir.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let state = crate::test_support::create_test_state(svc);
+        let now = 1_796_000_000u64;
+
+        let notary_sk = SigningKey::from_bytes(&[91; 32]);
+        let lock_pub = notary_sk.verifying_key().to_bytes();
+        let net_id = [0xAA; 32];
+        let slot = [0xBB; 32];
+        let mut valid_proof = WotHmnnEquivocationProof {
+            network_id: net_id,
+            epoch_id: 0,
+            slot,
+            lock_pub,
+            entry_hash_a: [0x11; 32],
+            sig_a: [0u8; 64],
+            entry_hash_b: [0x22; 32],
+            sig_b: [0u8; 64],
+            operator_idx: 0,
+        };
+        let msg_a = valid_proof.digest_for_hash(&[0x11; 32]);
+        let msg_b = valid_proof.digest_for_hash(&[0x22; 32]);
+        valid_proof.sig_a = notary_sk.sign(&msg_a).to_bytes();
+        valid_proof.sig_b = notary_sk.sign(&msg_b).to_bytes();
+        let mut forged_proof = valid_proof.clone();
+        forged_proof.sig_b[0] ^= 0xFF;
+
+        let mut s = state.service.lock().unwrap();
+        assert!(record_hmnn_equivocation_proof_impl(&state, &mut s, valid_proof.clone(), now, Some(pw)).unwrap());
+        assert!(!record_hmnn_equivocation_proof_impl(&state, &mut s, valid_proof, now + 1, Some(pw)).unwrap());
+        let forged_err = record_hmnn_equivocation_proof_impl(
+            &state,
+            &mut s,
+            forged_proof,
+            now + 2,
+            Some(pw),
+        )
+        .unwrap_err();
+        assert!(
+            forged_err.message.to_ascii_lowercase().contains("sig"),
+            "unexpected forged error: {forged_err:?}"
+        );
+
+        let persisted = load_server_offender_list(&mut s, Some(pw)).unwrap();
+        assert!(persisted.is_lock_pub_revoked(&lock_pub));
     }
 }

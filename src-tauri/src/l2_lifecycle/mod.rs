@@ -19,11 +19,13 @@ mod tests;
 pub(crate) use offenders::apply_equivocation_proof_to_list;
 pub(crate) use offenders::{
     attach_server_equivocations_to_pkg, collect_and_record_equivocations, manifest_admin_by_lock,
-    merge_pkg_server_equivocations_for_service, strip_revoked_for_manifest,
+    merge_pkg_hmnn_equivocations_for_service, merge_pkg_server_equivocations_for_service,
+    strip_revoked_for_manifest,
 };
 pub use offenders::{
     collect_all_equivocation_proofs, is_server_key_revoked, load_server_offender_list,
-    record_equivocation_and_refresh_cache, record_equivocation_proof, save_server_offender_list,
+    record_equivocation_and_refresh_cache, record_equivocation_proof,
+    record_hmnn_equivocation_proof_impl, save_server_offender_list,
 };
 pub(crate) use relocation::{
     apply_probe_to_manifest_locator, refresh_manifest_locators_from_known_sources,

@@ -432,6 +432,20 @@ impl AppState {
                 );
             }
         }
+        if !pkg.hmnn_server_equivocations.is_empty() {
+            if let Err(e) = crate::l2_lifecycle::merge_pkg_hmnn_equivocations_for_service(
+                self,
+                service,
+                &pkg.hmnn_server_equivocations,
+                now_secs,
+                password,
+            ) {
+                log::warn!(
+                    "Failed to merge incoming HMNN server equivocations: {}",
+                    e.message
+                );
+            }
+        }
 
         if reg.own_list_dirty {
             self.ensure_wot_list_signed(service, reg)

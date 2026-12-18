@@ -267,6 +267,20 @@ pub async fn create_transfer_bundle_with_hints_impl(
                         }
                     }
 
+                    let selected_ids: Vec<String> = source_transfers
+                        .iter()
+                        .map(|s| s.local_instance_id.clone())
+                        .collect();
+                    service
+                        .with_wallet(|wallet| {
+                            human_money_core::wallet::coin_selection::validate_manual_selection_b7(
+                                wallet,
+                                &selected_ids,
+                            )
+                        })
+                        .map_err(FrontendError::from)?
+                        .map_err(FrontendError::from)?;
+
                     let (pow_bits, all_anchored_have_manifest) = service
                         .with_wallet(|wallet| {
                             let mut lock_pubs: Vec<[u8; 32]> = Vec::new();

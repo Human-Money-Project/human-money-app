@@ -549,6 +549,7 @@ fn build_wot_tombstone_bundle(
                 format_version: 1,
                 lists: vec![format!("{}~", own_list.jws_compact)],
                 server_equivocations: Vec::new(),
+                hmnn_server_equivocations: Vec::new(),
             };
             crate::l2_lifecycle::attach_server_equivocations_to_pkg(
                 &mut pkg,

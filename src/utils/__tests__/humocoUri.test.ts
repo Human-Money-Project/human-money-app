@@ -15,6 +15,8 @@ import {
   normalizeSyncUrlInput,
   buildSyncShareUri,
   parseSyncUri,
+  buildCellUri,
+  parseCellUri,
   extractCardPayload,
   extractPeerUri,
   isValidUserIdFormat,
@@ -645,6 +647,31 @@ describe('humocoUri Utilities', () => {
       expect(extractPeerUri(wrapped)).toBe(expected);
       expect(extractPeerUri('humoco://pay?to=did:key:abc&amount=5')).toBeNull();
       expect(extractPeerUri('https://example.org')).toBeNull();
+    });
+
+    it('builds and parses valid humoco://cell links while rejecting malformed net_id or insecure http URLs', () => {
+      const net = 'a'.repeat(64);
+      const uri = buildCellUri({
+        networkId: net,
+        bootstrapUrl: 'https://cell.verein.example/node',
+        claimCode: 'VEREIN-START-1',
+        preferredServerId: 2,
+        cellNameHint: 'Dorf-Verein',
+      });
+      const parsed = parseCellUri(uri);
+      expect(parsed).toEqual({
+        networkId: net,
+        bootstrapUrl: 'https://cell.verein.example/node',
+        claimCode: 'VEREIN-START-1',
+        preferredServerId: 2,
+        cellNameHint: 'Dorf-Verein',
+      });
+      expect(parseHumocoInput(uri)).toEqual({ kind: 'cell', cell: parsed });
+      expect(parseCellUri(`humoco://cell?net=short&url=https://cell.example`)).toBeNull();
+      expect(parseCellUri(`humoco://cell?net=${net}&url=http://public-non-tls.example`)).toBeNull();
+      expect(parseCellUri(`humoco://cell?net=${net}&url=http://127.0.0.1:8080`)?.bootstrapUrl).toBe(
+        'http://127.0.0.1:8080',
+      );
     });
   });
 });

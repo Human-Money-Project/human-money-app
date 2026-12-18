@@ -45,7 +45,7 @@ use tauri_plugin_log::{
 };
 
 use crate::commands::{
-    auth::*, backup::*, contacts::*, integrity::*, l2::*, local_peer::*, market::*, post::*,
+    auth::*, backup::*, contacts::*, hmnn::*, integrity::*, l2::*, local_peer::*, market::*, post::*,
     profile::*, queries::*, recovery::*, settings_cmd::*, standards::*, sync::*, transfers::*,
     update::*, utils::*, vouchers::*, wot::*,
 };
@@ -805,6 +805,12 @@ pub fn run() {
             prewarm_l2_checkout,
             create_guarantor_claim_bundle,
             abandon_dead_quorum_l2_intent,
+            // HMNN v2+ Cooperative Cells
+            list_hmnn_cells,
+            join_hmnn_cell,
+            refresh_hmnn_cell,
+            switch_hmnn_primary_issuer,
+            remove_hmnn_cell,
             // Integrity
             check_wallet_integrity,
             repair_wallet_integrity,

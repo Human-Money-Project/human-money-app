@@ -16,6 +16,7 @@ import { useSession } from '../../context/SessionContext';
 import { Button } from '../ui/Button';
 import { HelpIcon } from '../ui/HelpIcon';
 import { Disclosure } from '../ui/Disclosure';
+import { HmnnCellsSection } from './HmnnCellsSection';
 import { stringifyError, translateError } from '../../utils/errorHelper';
 import { logger } from '../../utils/log';
 
@@ -330,6 +331,8 @@ export const NetworkProtectionCard: React.FC<NetworkProtectionCardProps> = ({
                             ))}
                         </div>
                     )}
+
+                    <HmnnCellsSection protectAction={protectAction} />
                 </div>
             </Disclosure>
         </div>

@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod backup;
 pub mod contacts;
+pub mod hmnn;
 pub mod integrity;
 pub mod l2;
 pub mod local_peer;

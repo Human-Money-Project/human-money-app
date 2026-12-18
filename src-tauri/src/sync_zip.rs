@@ -1,19 +1,19 @@
 // src-tauri/src/sync_zip.rs
 use crc32fast::Hasher;
 
-const SYNC_PHP: &[u8] = include_bytes!("../../../humoco-sync/php/sync.php");
-const LOCK_HANDLER_PHP: &[u8] = include_bytes!("../../../humoco-sync/php/lock_handler.php");
-const CONFIG_EXAMPLE_PHP: &[u8] = include_bytes!("../../../humoco-sync/php/config.example.php");
-const HTACCESS: &[u8] = include_bytes!("../../../humoco-sync/php/.htaccess");
-const ROBOTS_TXT: &[u8] = include_bytes!("../../../humoco-sync/php/robots.txt");
-const INDEX_HTML: &[u8] = include_bytes!("../../../humoco-sync/php/index.html");
-const README_MD: &[u8] = include_bytes!("../../../humoco-sync/php/README.md");
+const SYNC_PHP: &[u8] = include_bytes!("../../../human-money-postbox/php/sync.php");
+const LOCK_HANDLER_PHP: &[u8] = include_bytes!("../../../human-money-postbox/php/lock_handler.php");
+const CONFIG_EXAMPLE_PHP: &[u8] = include_bytes!("../../../human-money-postbox/php/config.example.php");
+const HTACCESS: &[u8] = include_bytes!("../../../human-money-postbox/php/.htaccess");
+const ROBOTS_TXT: &[u8] = include_bytes!("../../../human-money-postbox/php/robots.txt");
+const INDEX_HTML: &[u8] = include_bytes!("../../../human-money-postbox/php/index.html");
+const README_MD: &[u8] = include_bytes!("../../../human-money-postbox/php/README.md");
 
-const RUST_DOCKER_COMPOSE: &[u8] = include_bytes!("../../../humoco-sync/docker/docker-compose.yml");
-const RUST_CADDYFILE: &[u8] = include_bytes!("../../../humoco-sync/docker/Caddyfile");
+const RUST_DOCKER_COMPOSE: &[u8] = include_bytes!("../../../human-money-postbox/docker/docker-compose.yml");
+const RUST_CADDYFILE: &[u8] = include_bytes!("../../../human-money-postbox/docker/Caddyfile");
 const RUST_SYSTEMD_SERVICE: &[u8] =
-    include_bytes!("../../../humoco-sync/docker/humoco-sync.service");
-const RUST_INSTALL_SH: &[u8] = include_bytes!("../../../humoco-sync/scripts/install.sh");
+    include_bytes!("../../../human-money-postbox/docker/human-money-postbox.service");
+const RUST_INSTALL_SH: &[u8] = include_bytes!("../../../human-money-postbox/scripts/install.sh");
 
 fn escape_php_single_quoted(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -985,7 +985,7 @@ mod tests {
 
         let caddy = std::str::from_utf8(&extracted["Caddyfile"]).unwrap();
         assert!(caddy.contains("sync.humoco.test {"));
-        assert!(caddy.contains("reverse_proxy humoco-sync:8080"));
+        assert!(caddy.contains("reverse_proxy postbox:8080"));
         assert!(!caddy.contains("sync.example.org"));
 
         let bad_zip = build_rust_sync_bundle_zip_bytes(

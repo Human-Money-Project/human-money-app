@@ -141,6 +141,8 @@ pub struct FrontendVoucherSummary {
     #[serde(default)]
     pub has_layer2_anchor: bool,
     #[serde(default)]
+    pub l2_backend_kind: String,
+    #[serde(default)]
     pub trust: super::wot::FrontendVoucherTrustDto,
 }
 
@@ -179,6 +181,7 @@ impl From<human_money_core::wallet::types::VoucherSummary> for FrontendVoucherSu
             // Full divisibility is resolved from parsed standards in the frontend.
             allow_partial_transfers: true,
             has_layer2_anchor: false,
+            l2_backend_kind: "none".to_string(),
             trust: super::wot::FrontendVoucherTrustDto::default(),
         }
     }

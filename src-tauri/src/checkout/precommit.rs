@@ -1390,6 +1390,7 @@ mod tests {
             genesis_tickets: Default::default(),
             root_mig_sigs: Default::default(),
             lock_receipts: Default::default(),
+            ..Default::default()
         };
         let merged = resolve_voucher_precommit_manifest(
             &state,

@@ -211,6 +211,7 @@ export function useSendTransfer({
         previewRevision,
         resolvedDraftKey,
         selectionStats,
+        hasMixedOnlineBackends,
         currentPlan,
         autoSelectGravitational,
     } = useVoucherSelection(availableVouchers);
@@ -869,6 +870,16 @@ export function useSendTransfer({
         if (isPreviewPending || isResolvingCard) {
             return;
         }
+        if (hasMixedOnlineBackends) {
+            dispatch({
+                type: 'SET_FEEDBACK',
+                msg: t(
+                    'transfer.mixedOnlineBackendsBlocked',
+                    'Gutscheine aus Online-Postfach und Notar-Zelle können nicht zusammen in einer Zahlung gemischt werden. Bitte sende sie in zwei getrennten Zahlungen.',
+                ),
+            });
+            return;
+        }
         if (isSpendBlocked) {
             const blockedMsg =
                 alertKind === 'fork_detected' || alertKind === 'stale_local_backup'
@@ -1152,7 +1163,7 @@ export function useSendTransfer({
         paymentRequestSuccessMsg, isEditingSender, setIsEditingSender,
         availableVouchers, pendingReconciliationCount, filteredVouchers, activeAssetClasses, ownUserId, trustStatus,
         appConfig, contacts, standardIdToUuidMap, uuidToPrecisionMap,
-        isReconcilingL2, isSpendBlocked, hasPublishedCard, sendCardOverride, setSendCardOverride,
+        isReconcilingL2, isSpendBlocked, hasMixedOnlineBackends, hasPublishedCard, sendCardOverride, setSendCardOverride,
         selectedMap, selectionStats, currentPlan, detectedPrivacy,
         roundUpAnchor: activeRoundUpAnchor, activeRoundUpSummary, handleSelectRoundUp,
         isResolvingCard, isPreviewPending, confirmedSnapshot, closeConfirm,

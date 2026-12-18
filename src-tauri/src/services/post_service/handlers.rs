@@ -1689,6 +1689,15 @@ fn handle_trust_assertion(
                             ctx.password,
                         )?;
                     }
+                    if !pkg.hmnn_server_equivocations.is_empty() {
+                        crate::l2_lifecycle::merge_pkg_hmnn_equivocations_for_service(
+                            ctx.state,
+                            service,
+                            &pkg.hmnn_server_equivocations,
+                            ctx.now_secs,
+                            ctx.password,
+                        )?;
+                    }
                     Ok(None)
                 }) {
                     Ok(Some(None)) => {
@@ -2968,7 +2977,7 @@ mod tests {
             (session, id, did)
         };
 
-        let future_bundle_json = br#"{"schema_version":2,"hmnn_anchors":{}}"#;
+        let future_bundle_json = br#"{"schema_version":3,"hmnn_anchors":{}}"#;
         let container = human_money_core::models::secure_container::SecureContainer::seal(
             &my_identity,
             &human_money_core::models::secure_container::ContainerConfig::TargetDid(
@@ -3024,7 +3033,7 @@ mod tests {
         assert_eq!(
             outcome,
             PostDispatchOutcome::UnsupportedPayload {
-                payload_type: "transaction_bundle_v2".to_string(),
+                payload_type: "transaction_bundle_v3".to_string(),
             }
         );
 
