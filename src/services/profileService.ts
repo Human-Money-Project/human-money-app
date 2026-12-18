@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { PublicProfile, TrustStatus, FrontendQuickContact } from "../types";
+import { PublicProfile, TrustStatus, FrontendQuickContact, ReachPresetId, ResolvedSyncTargetDto } from "../types";
 import { marketService } from "./marketService";
 
 export interface CreateProfileArgs {
@@ -10,6 +10,9 @@ export interface CreateProfileArgs {
     password: string;
     localInstanceId: string;
     language: string;
+    retainMnemonic?: boolean;
+    initialReachPreset?: ReachPresetId;
+    initialSyncTargets?: ResolvedSyncTargetDto[];
 }
 
 export interface RecoverWalletArgs {
@@ -48,19 +51,26 @@ export const profileService = {
         return await invoke<FrontendQuickContact>("get_my_quick_contact");
     },
 
+    encodeTextQrSvg: async (text: string): Promise<string> => {
+        return await invoke<string>("encode_text_qr_svg", { text });
+    },
+
     generateMnemonic: async (wordCount: number, language: string) => {
         return await invoke<string>("generate_mnemonic", { wordCount, language });
     },
 
-    createProfile: async (args: CreateProfileArgs) => {
-        return await invoke<void>("create_profile", {
+    createProfile: async (args: CreateProfileArgs): Promise<string | void> => {
+        return await invoke<string>("create_profile", {
             profileName: args.profileName,
             mnemonic: args.mnemonic,
             passphrase: args.passphrase,
             userPrefix: args.userPrefix,
             password: args.password,
             localInstanceId: args.localInstanceId,
-            language: args.language
+            language: args.language,
+            retainMnemonic: args.retainMnemonic ?? true,
+            initialReachPreset: args.initialReachPreset,
+            initialSyncTargets: args.initialSyncTargets ?? null,
         });
     },
 

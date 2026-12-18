@@ -34,16 +34,6 @@ export interface SourceTransfer {
     amountToSend: string;
 }
 
-export interface MultiTransferRequest {
-    recipientId: string;
-    sources: SourceTransfer[];
-    notes?: string | null;
-    senderProfileName?: string | null;
-    standardDefinitionsToml: Record<string, string>;
-    usePrivacyMode?: boolean | null;
-    password?: string | null;
-}
-
 export interface TransactionRecord {
     id: string;
     direction: 'sent' | 'received';
@@ -73,16 +63,17 @@ export interface CheckoutReleaseVerdict {
     requiresMerchantApproval: boolean;
     isGoodsReleaseAuthorized: boolean;
     merchantWarning?: string;
+    reducedGuarantorProtection?: boolean;
+    manifestRevision?: number | null;
 }
 
 export interface PurchaseCompletion {
     purchaseId: string;
     newlyCommitted: boolean;
+    isReplay?: boolean;
     verdict: CheckoutReleaseVerdict;
     receivePayload?: ReceiveSuccessPayload;
 }
-
-export type CheckoutExecutionSummary = PurchaseCompletion;
 
 export interface IntentDispatchObservation {
     localInstanceId: string;
@@ -101,7 +92,9 @@ export interface ReceiveSuccessPayload {
     voucherId?: string;
     verifiableConflicts?: Record<string, TransactionFingerprint[]>;
     conflictSummaries?: ProofOfDoubleSpendSummary[];
+    unrelatedOpenConflictsCount?: number;
     l2Quorum?: L2QuorumInfo;
+    receiveKind?: 'transfer' | 'claim' | 'redeem';
     checkoutVerdict?: CheckoutReleaseVerdict;
     purchaseId?: string;
     newlyCommitted?: boolean;
@@ -111,12 +104,16 @@ export interface ReceiveSuccessPayload {
 
 export interface TransactionFingerprint {
     dsTag: string;
-    u: string;
-    blindedId: string;
     tId: string;
-    encryptedTimestamp: string; // u128 usually serializes to string
+    encryptedTimestamp: string; // u128 serialized as string
     layer2Signature: string;
+    senderEphemeralPub: string;
     deletableAt: string;
+    trapR: string;
+    trapS: string;
+    layer2VoucherId: string;
+    privacyGuardHash: string;
+    createdAtMs: number;
 }
 
 export type ConflictRole = "victim" | "witness";
@@ -128,10 +125,10 @@ export interface ProofOfDoubleSpendSummary {
     forkPointPrevHash: string;
     reportTimestamp: string;
     isResolved: boolean;
-    hasL2Verdict: boolean;
     localOverride: boolean;
     conflictRole: ConflictRole;
     affectedVoucherName?: string;
+    displayAffectedVoucherName?: string;
     voucherStandardUuid?: string;
     localNote?: string;
     isTestVoucher: boolean;
@@ -148,8 +145,8 @@ export interface ProofOfDoubleSpend {
     reportTimestamp: string;
     reporterSignature: string;
     resolutions?: ResolutionEndorsement[];
-    layer2Verdict?: unknown;
     affectedVoucherName?: string;
+    displayAffectedVoucherName?: string;
     voucherStandardUuid?: string;
     isResolved?: boolean;
     nonRedeemableTestVoucher: boolean;

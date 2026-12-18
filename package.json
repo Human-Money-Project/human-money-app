@@ -1,7 +1,7 @@
 {
   "name": "human_money_app",
   "private": true,
-  "version": "0.5.5",
+  "version": "0.5.9",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -19,7 +19,7 @@
     "i18n:check": "node scripts/i18n-check-keys.js",
     "tour": "node scripts/ui-tour.mjs",
     "tour:auto": "node scripts/ui-tour.mjs --auto",
-    "sync:server": "bash tools/humoco-sync/start-sync-server.sh"
+    "sync:server": "bash ../humoco-sync/php/start-sync-server.sh"
   },
   "dependencies": {
     "@tauri-apps/api": "~2.11.0",
@@ -28,7 +28,6 @@
     "@tauri-apps/plugin-fs": "^2.5.0",
     "@tauri-apps/plugin-log": "^2.8.0",
     "@tauri-apps/plugin-opener": "^2.5.3",
-    "boring-avatars": "^1.11.2",
     "i18next": "^26.2.0",
     "lucide-react": "^1.14.0",
     "react": "^19.1.0",

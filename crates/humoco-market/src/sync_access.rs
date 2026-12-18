@@ -206,7 +206,11 @@ pub fn compute_drop_members_with_stats(
 // =========================================================================
 
 pub fn parse_ed25519_pubkey_hex64(hex_str: &str) -> Result<VerifyingKey, MarketError> {
-    if hex_str.len() != 64 || !hex_str.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if hex_str.len() != 64
+        || !hex_str
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
         return Err(MarketError::Validation(format!(
             "Public key must be a 64-character lowercase hex string, got '{}'",
             hex_str
@@ -228,10 +232,7 @@ fn sha256_hex(data: &[u8]) -> String {
 //  DETERMINISTIC ADMIN KEY & DATADIR (§7.1)
 // =========================================================================
 
-pub fn derive_drop_admin_seed(
-    master_seed: &[u8; 32],
-    drop_index: u32,
-) -> [u8; 32] {
+pub fn derive_drop_admin_seed(master_seed: &[u8; 32], drop_index: u32) -> [u8; 32] {
     let mut material = [0u8; 36];
     material[..32].copy_from_slice(master_seed);
     material[32..36].copy_from_slice(&drop_index.to_be_bytes());
@@ -386,17 +387,16 @@ pub fn canonicalize_write_url(raw_url: &str) -> Result<String, MarketError> {
     let host_lower = host.to_ascii_lowercase();
 
     let port_num: Option<u16> = if let Some(p) = port_opt {
-        let p_num = p.parse::<u16>().map_err(|e| {
-            MarketError::Validation(format!("Invalid port '{}': {}", p, e))
-        })?;
+        let p_num = p
+            .parse::<u16>()
+            .map_err(|e| MarketError::Validation(format!("Invalid port '{}': {}", p, e)))?;
         Some(p_num)
     } else {
         None
     };
 
-    let is_loopback = host_lower == "localhost"
-        || host_lower == "127.0.0.1"
-        || host_lower == "[::1]";
+    let is_loopback =
+        host_lower == "localhost" || host_lower == "127.0.0.1" || host_lower == "[::1]";
 
     match scheme_lower.as_str() {
         "https" => {}
@@ -531,13 +531,39 @@ pub fn format_admin_request_message(
     nonce_hex: &str,
     body: &[u8],
 ) -> String {
-    format!(
-        "HUMOCO-DROP-ADMIN-V1\n{}\n{}\n{}\n{}\n{}",
+    if matches!(
         action,
-        channel,
-        timestamp,
-        nonce_hex,
-        sha256_hex(body)
+        "PUT_REVOKE" | "PUT_LOCK_DELEGATE" | "POST_LOCK_SELFTEST"
+    ) {
+        format!(
+            "HUMOCO-DROP-ADMIN-V1\n{}\n{}\n{}\n{}",
+            action,
+            timestamp,
+            nonce_hex,
+            sha256_hex(body)
+        )
+    } else {
+        format!(
+            "HUMOCO-DROP-ADMIN-V1\n{}\n{}\n{}\n{}\n{}",
+            action,
+            channel,
+            timestamp,
+            nonce_hex,
+            sha256_hex(body)
+        )
+    }
+}
+
+pub fn format_lock_delegate_signature_message(
+    admin_pub: &str,
+    lock_pub: &str,
+    issued_at: u64,
+) -> String {
+    format!(
+        "HUMOCO-LOCK-DELEGATE-V1\n{}\n{}\n{}",
+        admin_pub.trim().to_ascii_lowercase(),
+        lock_pub.trim().to_ascii_lowercase(),
+        issued_at
     )
 }
 
@@ -659,4 +685,64 @@ pub fn sign_admin_request(
     }
 }
 
+/// Format a card `DropDescriptor.slot_id` (`<pubkey_hex>` or `<pubkey_hex>_<prefix>`).
+pub fn format_slot_id(pubkey_hex: &str, prefix: Option<&str>) -> Result<String, MarketError> {
+    parse_ed25519_pubkey_hex64(pubkey_hex)?;
+    match validate_sync_prefix(prefix)? {
+        Some(p) => Ok(format!("{}_{}", pubkey_hex, p)),
+        None => Ok(pubkey_hex.to_string()),
+    }
+}
 
+/// Parse a card `DropDescriptor.slot_id` into `(pubkey_hex64, Option<prefix>)`.
+pub fn parse_slot_id(slot_id: &str) -> Result<(String, Option<String>), MarketError> {
+    if let Some((base_pk, raw_prefix)) = slot_id.split_once('_') {
+        parse_ed25519_pubkey_hex64(base_pk)?;
+        if raw_prefix.is_empty() {
+            return Err(MarketError::Validation(
+                "slot_id must not end with '_' without a prefix".to_string(),
+            ));
+        }
+        let prefix = validate_sync_prefix(Some(raw_prefix))?;
+        Ok((base_pk.to_string(), prefix))
+    } else {
+        parse_ed25519_pubkey_hex64(slot_id)?;
+        Ok((slot_id.to_string(), None))
+    }
+}
+
+/// Derive the `X-Drop-Prefix` used for the differential card bundle slot (`delta` or `<pfx>-delta`).
+pub fn derive_delta_prefix(base_prefix: Option<&str>) -> String {
+    match base_prefix.map(str::trim).filter(|p| !p.is_empty()) {
+        None => "delta".to_string(),
+        Some(pfx) => {
+            if pfx.len() + 6 <= 63 {
+                format!("{}-delta", pfx)
+            } else {
+                let truncated = pfx[..57].trim_end_matches('-');
+                if truncated.is_empty() {
+                    "delta".to_string()
+                } else {
+                    format!("{}-delta", truncated)
+                }
+            }
+        }
+    }
+}
+
+/// Sign a full remote account deletion request (`DELETE <write_url>?account`).
+pub fn sign_delete_account_request(
+    signing_key: &SigningKey,
+    timestamp: u64,
+    nonce_hex: &str,
+) -> SignedDropHeaders {
+    sign_member_request_direct(
+        signing_key,
+        "DELETE_ACCOUNT",
+        "",
+        None,
+        timestamp,
+        nonce_hex,
+        &[],
+    )
+}

@@ -1,6 +1,7 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import { MineTab } from '../MineTab';
+import { UiModeProvider } from '../../../context/UiModeContext';
 import {
   FrontendMyMarketProfile,
   FrontendPostInboxSummary,
@@ -70,18 +71,29 @@ describe('MineTab Component', () => {
   const mockInbox: FrontendPostInboxSummary = {
     pendingSignRequests: [],
     pendingWotHandshakes: [],
-    sellerInquiries: [
+    inquiries: [
       {
         inquiryId: 'inq-1',
+        role: 'seller',
         counterpartyDid: 'did:key:z6MkuSender',
         counterpartyName: 'Interessent Peter',
+        isContact: false,
+        status: 'open',
         target: { kind: 'ad', ad_id: 'ad-1', ad_title: 'IT-Beratung kostenlos' },
-        message: 'Hallo, ich hätte Interesse an einer Beratung.',
         createdAt: nowSecs - 3600,
-        replySyncs: [],
+        updatedAt: nowSecs - 3600,
+        unread: true,
+        replySyncs: [{ writeUrl: 'https://sync.example/w', readUrl: 'https://sync.example/r', dropPub: 'pub', failCount: 0, status: 'active' }],
+        messages: [
+          {
+            msgId: 'msg-1',
+            sender: 'them',
+            text: 'Hallo, ich hätte Interesse an einer Beratung.',
+            createdAt: nowSecs - 3600,
+          },
+        ],
       },
     ],
-    buyerInquiries: [],
     unacknowledgedPayments: [],
   };
 
@@ -147,8 +159,59 @@ describe('MineTab Component', () => {
     expect(screen.getByText('Altes Inserat')).toBeInTheDocument();
   });
 
-  it('renders inquiries section with received inquiries and handles reply', () => {
-    const onReplyInquiry = vi.fn();
+  it('supports 1-click +90 day renewal in Simple mode and hides custom modal trigger until Expert mode', () => {
+    localStorage.clear();
+    const onQuickRenewAd = vi.fn();
+    const onRenewAd = vi.fn();
+
+    const { unmount } = render(
+      <MineTab
+        myProfile={mockMyProfile}
+        inbox={mockInbox}
+        onOpenProfileEditor={vi.fn()}
+        onOpenShareCard={vi.fn()}
+        onTogglePublished={vi.fn()}
+        onCreateAd={vi.fn()}
+        onEditAd={vi.fn()}
+        onQuickRenewAd={onQuickRenewAd}
+        onRenewAd={onRenewAd}
+        onDeleteAd={vi.fn()}
+      />
+    );
+
+    const quickRenewBtn = screen.getByTestId('quick-renew-ad-ad-active-1');
+    expect(quickRenewBtn).toBeInTheDocument();
+    expect(screen.queryByTestId('custom-renew-ad-ad-active-1')).not.toBeInTheDocument();
+
+    fireEvent.click(quickRenewBtn);
+    expect(onQuickRenewAd).toHaveBeenCalledWith(expect.objectContaining({ id: 'ad-active-1' }));
+    unmount();
+
+    render(
+      <UiModeProvider initialMode="expert">
+        <MineTab
+          myProfile={mockMyProfile}
+          inbox={mockInbox}
+          onOpenProfileEditor={vi.fn()}
+          onOpenShareCard={vi.fn()}
+          onTogglePublished={vi.fn()}
+          onCreateAd={vi.fn()}
+          onEditAd={vi.fn()}
+          onQuickRenewAd={onQuickRenewAd}
+          onRenewAd={onRenewAd}
+          onDeleteAd={vi.fn()}
+        />
+      </UiModeProvider>
+    );
+
+    const customRenewBtn = screen.getByTestId('custom-renew-ad-ad-active-1');
+    expect(customRenewBtn).toBeInTheDocument();
+    fireEvent.click(customRenewBtn);
+    expect(onRenewAd).toHaveBeenCalledWith(expect.objectContaining({ id: 'ad-active-1' }));
+  });
+
+  it('renders inquiries section with chat messages and handles reply', () => {
+    const onSendInquiryMessage = vi.fn().mockResolvedValue(undefined);
 
     render(
       <MineTab
@@ -161,12 +224,73 @@ describe('MineTab Component', () => {
         onEditAd={vi.fn()}
         onRenewAd={vi.fn()}
         onDeleteAd={vi.fn()}
-        onReplyInquiry={onReplyInquiry}
+        onSendInquiryMessage={onSendInquiryMessage}
       />
     );
 
     expect(screen.getByText(/Interessent Peter/i)).toBeInTheDocument();
     expect(screen.getByText('Hallo, ich hätte Interesse an einer Beratung.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Antworten|Reply/i })).toBeInTheDocument();
+    expect(screen.getByTestId('inquiry-confirm-btn-inq-1')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('inquiry-confirm-btn-inq-1'));
+    expect(onSendInquiryMessage).toHaveBeenCalledWith('inq-1', {
+      text: undefined,
+      decision: 'confirm',
+    });
+  });
+
+  it('shows pay button on confirmed buyer inquiry even without paymentUri and passes counterpartyDid', () => {
+    const onPayInquiry = vi.fn();
+    const inboxWithConfirmedSent: FrontendPostInboxSummary = {
+      ...mockInbox,
+      inquiries: [
+        {
+          inquiryId: 'inq-sent-1',
+          role: 'buyer',
+          counterpartyDid: 'did:key:z6MkuSeller',
+          counterpartyName: 'Bäcker Bernd',
+          isContact: true,
+          status: 'confirmed',
+          target: { kind: 'ad', ad_id: 'ad-2', ad_title: 'Sauerteigbrot' },
+          createdAt: nowSecs - 1200,
+          updatedAt: nowSecs - 600,
+          unread: false,
+          replySyncs: [],
+          messages: [
+            {
+              msgId: 'm1',
+              sender: 'me',
+              text: 'Noch 2 Brote da?',
+              createdAt: nowSecs - 1200,
+            },
+            {
+              msgId: 'm2',
+              sender: 'them',
+              text: 'Gerne ab 16 Uhr',
+              decision: 'confirm',
+              createdAt: nowSecs - 600,
+            },
+          ],
+        },
+      ],
+    };
+
+    render(
+      <MineTab
+        myProfile={mockMyProfile}
+        inbox={inboxWithConfirmedSent}
+        onOpenProfileEditor={vi.fn()}
+        onOpenShareCard={vi.fn()}
+        onTogglePublished={vi.fn()}
+        onCreateAd={vi.fn()}
+        onEditAd={vi.fn()}
+        onRenewAd={vi.fn()}
+        onDeleteAd={vi.fn()}
+        onPayInquiry={onPayInquiry}
+      />
+    );
+
+    const payBtn = screen.getByTestId('inquiry-pay-btn-inq-sent-1');
+    fireEvent.click(payBtn);
+    expect(onPayInquiry).toHaveBeenCalledWith('did:key:z6MkuSeller', undefined);
   });
 });

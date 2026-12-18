@@ -3,8 +3,8 @@ use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::voucher::{Voucher, VoucherStandard};
 use human_money_core::services::crypto::create_user_id;
 use humoco_market::{
-    build_ad_board, build_market_view, new_ad_id, render_wire, sign_sd_card, Ad, AdKind,
-    CardItem, CardPayloadInput, EntrySource, Skill, SkillOrigin, StoredCard, TrustTier, WireFilter,
+    build_ad_board, build_market_view, new_ad_id, render_wire, sign_sd_card, Ad, AdKind, CardItem,
+    CardPayloadInput, EntrySource, Skill, SkillOrigin, StoredCard, TrustTier, WireFilter,
     MAX_SKILL_TEXT_CHARS, MAX_SKILL_TITLE_CHARS,
 };
 use proptest::prelude::*;
@@ -222,8 +222,24 @@ fn test_hidden_trust_tier_excluded() {
     let sk2 = create_keypair();
     let did2 = create_user_id(&sk2.verifying_key(), None).unwrap();
 
-    let v1 = make_test_voucher(&did1, "2026-01-01T10:00:00Z", Some("Good"), None, "M", "1", false);
-    let v2 = make_test_voucher(&did2, "2026-01-01T10:00:00Z", Some("Offender"), None, "M", "1", false);
+    let v1 = make_test_voucher(
+        &did1,
+        "2026-01-01T10:00:00Z",
+        Some("Good"),
+        None,
+        "M",
+        "1",
+        false,
+    );
+    let v2 = make_test_voucher(
+        &did2,
+        "2026-01-01T10:00:00Z",
+        Some("Offender"),
+        None,
+        "M",
+        "1",
+        false,
+    );
 
     let vouchers = vec![v1, v2];
     let classify = |did: &str| {
@@ -244,7 +260,15 @@ fn test_person_without_skills_is_included() {
     let sk = create_keypair();
     let did = create_user_id(&sk.verifying_key(), None).unwrap();
 
-    let v = make_test_voucher(&did, "2026-01-01T10:00:00Z", None, Some("   "), "M", "1", false);
+    let v = make_test_voucher(
+        &did,
+        "2026-01-01T10:00:00Z",
+        None,
+        Some("   "),
+        "M",
+        "1",
+        false,
+    );
     let vouchers = vec![v];
     let classify = |_did: &str| TrustTier::Unknown;
 
@@ -269,28 +293,84 @@ fn test_word_boundary_truncation_rules() {
     let text_250 = format!("{} end of offer", "d ".repeat(100));
 
     // Test text_60: title len 60, text None
-    let v1 = make_test_voucher(&did, "2026-01-01T10:00:00Z", Some(&text_60), None, "M", "1", false);
-    let p1 = build_market_view(&[v1], &[], "did:key:other", &|_| TrustTier::Trusted, 1700000000);
+    let v1 = make_test_voucher(
+        &did,
+        "2026-01-01T10:00:00Z",
+        Some(&text_60),
+        None,
+        "M",
+        "1",
+        false,
+    );
+    let p1 = build_market_view(
+        &[v1],
+        &[],
+        "did:key:other",
+        &|_| TrustTier::Trusted,
+        1700000000,
+    );
     assert_eq!(p1[0].skills[0].title.chars().count(), 60);
     assert_eq!(p1[0].skills[0].text, None);
 
     // Test text_70_words: title truncated at word boundary <= 60, text is Some(text_70_words)
-    let v2 = make_test_voucher(&did, "2026-01-01T10:00:00Z", Some(&text_70_words), None, "M", "1", false);
-    let p2 = build_market_view(&[v2], &[], "did:key:other", &|_| TrustTier::Trusted, 1700000000);
+    let v2 = make_test_voucher(
+        &did,
+        "2026-01-01T10:00:00Z",
+        Some(&text_70_words),
+        None,
+        "M",
+        "1",
+        false,
+    );
+    let p2 = build_market_view(
+        &[v2],
+        &[],
+        "did:key:other",
+        &|_| TrustTier::Trusted,
+        1700000000,
+    );
     assert!(p2[0].skills[0].title.chars().count() <= 60);
     assert!(p2[0].skills[0].title.ends_with('…'));
     assert_eq!(p2[0].skills[0].text, Some(text_70_words));
 
     // Test text_80_single_word: hard cut at 59 + '…' = 60 chars
-    let v3 = make_test_voucher(&did, "2026-01-01T10:00:00Z", Some(&text_80_single_word), None, "M", "1", false);
-    let p3 = build_market_view(&[v3], &[], "did:key:other", &|_| TrustTier::Trusted, 1700000000);
+    let v3 = make_test_voucher(
+        &did,
+        "2026-01-01T10:00:00Z",
+        Some(&text_80_single_word),
+        None,
+        "M",
+        "1",
+        false,
+    );
+    let p3 = build_market_view(
+        &[v3],
+        &[],
+        "did:key:other",
+        &|_| TrustTier::Trusted,
+        1700000000,
+    );
     assert_eq!(p3[0].skills[0].title.chars().count(), 60);
     assert_eq!(p3[0].skills[0].title, format!("{}…", "c".repeat(59)));
     assert_eq!(p3[0].skills[0].text, Some(text_80_single_word));
 
     // Test text_250: title <= 60, text <= 160
-    let v4 = make_test_voucher(&did, "2026-01-01T10:00:00Z", Some(&text_250), None, "M", "1", false);
-    let p4 = build_market_view(&[v4], &[], "did:key:other", &|_| TrustTier::Trusted, 1700000000);
+    let v4 = make_test_voucher(
+        &did,
+        "2026-01-01T10:00:00Z",
+        Some(&text_250),
+        None,
+        "M",
+        "1",
+        false,
+    );
+    let p4 = build_market_view(
+        &[v4],
+        &[],
+        "did:key:other",
+        &|_| TrustTier::Trusted,
+        1700000000,
+    );
     assert!(p4[0].skills[0].title.chars().count() <= 60);
     let text = p4[0].skills[0].text.as_ref().unwrap();
     assert!(text.chars().count() <= 160);
@@ -308,9 +388,33 @@ fn test_sorting_order() {
     let sk3 = create_keypair();
     let did3 = create_user_id(&sk3.verifying_key(), None).unwrap();
 
-    let v1 = make_test_voucher(&did1, "2026-05-01T10:00:00Z", Some("U2"), None, "M", "1", false);
-    let v2 = make_test_voucher(&did2, "2026-01-01T10:00:00Z", Some("T1"), None, "M", "1", false);
-    let v3 = make_test_voucher(&did3, "2026-08-01T10:00:00Z", Some("T3"), None, "M", "1", false);
+    let v1 = make_test_voucher(
+        &did1,
+        "2026-05-01T10:00:00Z",
+        Some("U2"),
+        None,
+        "M",
+        "1",
+        false,
+    );
+    let v2 = make_test_voucher(
+        &did2,
+        "2026-01-01T10:00:00Z",
+        Some("T1"),
+        None,
+        "M",
+        "1",
+        false,
+    );
+    let v3 = make_test_voucher(
+        &did3,
+        "2026-08-01T10:00:00Z",
+        Some("T3"),
+        None,
+        "M",
+        "1",
+        false,
+    );
 
     let vouchers = vec![v1, v2, v3];
     let classify = |did: &str| {
@@ -574,4 +678,249 @@ proptest! {
             }
         }
     }
+}
+
+#[test]
+fn test_empty_redacted_card_hides_person_and_ads_and_blocks_stale_zombie() {
+    use humoco_market::{
+        accept_envelope, forward_envelope, verify_sd_card, AcceptOutcome, CardEnvelope, CardStore,
+    };
+
+    let now = 1_700_000_000;
+    let alice_sk = create_keypair();
+    let alice_did = create_user_id(&alice_sk.verifying_key(), None).unwrap();
+
+    // v1 published at max_hops = 3 with Name + Ad
+    let card_v1 = sign_sd_card(
+        CardPayloadInput {
+            did: alice_did.clone(),
+            v: 100,
+            valid_until: now + 30 * 86_400,
+            max_hops: 3,
+            ad_count: 1,
+            allow_inquiries: true,
+            drops: vec![],
+        },
+        vec![
+            (
+                CardItem::Name {
+                    first_name: Some("Alice".to_string()),
+                    last_name: None,
+                },
+                3,
+            ),
+            (
+                CardItem::Ad(Ad {
+                    id: "0000000000000011".to_string(),
+                    kind: AdKind::Offer,
+                    title: "Fresh Honey".to_string(),
+                    text: None,
+                    pricing: None,
+                    published_at: now - 10,
+                    renewed_at: None,
+                    expires_at: now + 86_400,
+                    allow_inquiries: true,
+                    is_remote: false,
+                    image_token: None,
+                }),
+                3,
+            ),
+        ],
+        &alice_sk,
+    )
+    .unwrap();
+
+    // Bob (Hop 1) and Carol (Hop 2) receive v1
+    let mut carol_store = CardStore::default();
+    let v1_hop2_wire = render_wire(&card_v1, 2, WireFilter::Full).unwrap();
+    assert!(matches!(
+        accept_envelope(
+            &mut carol_store,
+            &CardEnvelope {
+                hops: 2,
+                card_wire: v1_hop2_wire.clone(),
+            },
+            now,
+            500,
+            None,
+            &|_| false
+        ),
+        AcceptOutcome::Accepted { .. }
+    ));
+
+    let carol_cards_v1: Vec<StoredCard> = carol_store.cards.values().cloned().collect();
+    let carol_view_v1 = build_market_view(
+        &[],
+        &carol_cards_v1,
+        "did:key:carol",
+        &|_| TrustTier::Trusted,
+        now,
+    );
+    assert_eq!(carol_view_v1.len(), 1);
+    assert_eq!(build_ad_board(&carol_view_v1).len(), 1);
+
+    // v2 shrinks items to Hop 1 while keeping envelope max_hops = 3 (shrink_hops)
+    let card_v2 = sign_sd_card(
+        CardPayloadInput {
+            did: alice_did.clone(),
+            v: 200,
+            valid_until: now + 30 * 86_400,
+            max_hops: 3,
+            ad_count: 1,
+            allow_inquiries: true,
+            drops: vec![],
+        },
+        vec![
+            (
+                CardItem::Name {
+                    first_name: Some("Alice".to_string()),
+                    last_name: None,
+                },
+                1,
+            ),
+            (
+                CardItem::Ad(Ad {
+                    id: "0000000000000011".to_string(),
+                    kind: AdKind::Offer,
+                    title: "Fresh Honey".to_string(),
+                    text: None,
+                    pricing: None,
+                    published_at: now - 10,
+                    renewed_at: None,
+                    expires_at: now + 86_400,
+                    allow_inquiries: true,
+                    is_remote: false,
+                    image_token: None,
+                }),
+                1,
+            ),
+        ],
+        &alice_sk,
+    )
+    .unwrap();
+
+    // Hop 1 forwards v2 to Hop 2 -> produces bare `<jws>~`
+    let hop1_stored = StoredCard {
+        card_wire: render_wire(&card_v2, 1, WireFilter::Full).unwrap(),
+        card: verify_sd_card(&render_wire(&card_v2, 1, WireFilter::Full).unwrap()).unwrap(),
+        hops: 1,
+        received_at: now,
+    };
+    let fwd_to_carol = forward_envelope(&hop1_stored).unwrap();
+    assert!(fwd_to_carol.card_wire.ends_with('~'));
+
+    assert!(matches!(
+        accept_envelope(&mut carol_store, &fwd_to_carol, now + 5, 500, None, &|_| {
+            false
+        }),
+        AcceptOutcome::Accepted { replaced: true, .. }
+    ));
+
+    // Carol still stores the empty shell (to forward to Dave & block v1 zombies),
+    // but MarketView & AdBoard show NOTHING!
+    assert_eq!(carol_store.cards.len(), 1);
+    let carol_cards_v2: Vec<StoredCard> = carol_store.cards.values().cloned().collect();
+    let carol_view_v2 = build_market_view(
+        &[],
+        &carol_cards_v2,
+        "did:key:carol",
+        &|_| TrustTier::Trusted,
+        now + 5,
+    );
+    assert!(carol_view_v2.is_empty());
+    assert!(build_ad_board(&carol_view_v2).is_empty());
+
+    // Delayed v1 replay MUST be ignored as stale!
+    assert!(matches!(
+        accept_envelope(
+            &mut carol_store,
+            &CardEnvelope {
+                hops: 2,
+                card_wire: v1_hop2_wire,
+            },
+            now + 10,
+            500,
+            None,
+            &|_| false
+        ),
+        AcceptOutcome::IgnoredStale
+    ));
+}
+
+#[test]
+fn test_subaccount_card_preserves_recipient_did_for_market_and_board() {
+    let now = 1_700_000_000;
+    let anna_sk = create_keypair();
+    let anna_root_did = create_user_id(&anna_sk.verifying_key(), None).unwrap();
+    let anna_shop_did = create_user_id(&anna_sk.verifying_key(), Some("laden")).unwrap();
+
+    let card = sign_sd_card(
+        CardPayloadInput {
+            did: anna_shop_did.clone(),
+            v: 100,
+            valid_until: now + 30 * 86_400,
+            max_hops: 2,
+            ad_count: 1,
+            allow_inquiries: true,
+            drops: vec![],
+        },
+        vec![
+            (
+                CardItem::Name {
+                    first_name: Some("Anna Laden".to_string()),
+                    last_name: None,
+                },
+                2,
+            ),
+            (
+                CardItem::Ad(Ad {
+                    id: "0000000000000099".to_string(),
+                    kind: AdKind::Offer,
+                    title: "Bio Brot".to_string(),
+                    text: None,
+                    pricing: None,
+                    published_at: now - 5,
+                    renewed_at: None,
+                    expires_at: now + 86_400,
+                    allow_inquiries: true,
+                    is_remote: false,
+                    image_token: None,
+                }),
+                2,
+            ),
+        ],
+        &anna_sk,
+    )
+    .unwrap();
+
+    assert_eq!(card.payload.did, anna_root_did);
+    assert_eq!(card.payload.recipient_did.as_deref(), Some(anna_shop_did.as_str()));
+    assert_eq!(card.payload.recipient_id(), anna_shop_did);
+
+    let wire = render_wire(&card, 1, WireFilter::Full).unwrap();
+    let verified = humoco_market::verify_sd_card(&wire).unwrap();
+    assert_eq!(verified.payload.did, anna_root_did);
+    assert_eq!(verified.payload.recipient_id(), anna_shop_did);
+
+    let stored = StoredCard {
+        card_wire: wire,
+        card: verified,
+        hops: 1,
+        received_at: now,
+    };
+    let persons = build_market_view(
+        &[],
+        &[stored],
+        "did:key:bernd",
+        &|_| TrustTier::Trusted,
+        now,
+    );
+    assert_eq!(persons.len(), 1);
+    assert_eq!(persons[0].did, anna_root_did);
+    assert_eq!(persons[0].recipient_did, anna_shop_did);
+
+    let board = build_ad_board(&persons);
+    assert_eq!(board.len(), 1);
+    assert_eq!(board[0].owner_did, anna_root_did);
+    assert_eq!(board[0].recipient_did, anna_shop_did);
 }

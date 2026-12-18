@@ -1,9 +1,34 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ProfileInfo } from "../types";
 
+export type SessionAccessMode = 'full' | 'dailyPay';
+export type PinScope = 'dailyPay';
+
+export interface SessionStatusDto {
+    isUnlocked: boolean;
+    hasCachedSession: boolean;
+    accessMode: SessionAccessMode | 'locked';
+    baseAccessMode: SessionAccessMode | 'locked';
+}
+
+export interface ProfilePinStatusDto {
+    enabled: boolean;
+    scope: PinScope | null;
+    failedAttempts: number;
+    maxAttempts: number;
+    remainingAttempts: number;
+}
+
 export interface LoginArgs {
     folderName: string;
     password?: string;
+    cleanupOnLogin?: boolean;
+    localInstanceId?: string;
+}
+
+export interface PinLoginArgs {
+    folderName: string;
+    pin: string;
     cleanupOnLogin?: boolean;
     localInstanceId?: string;
 }
@@ -58,16 +83,70 @@ export const authService = {
         return await invoke<void>("refresh_session_activity");
     },
 
-    isSessionActive: async () => {
-        return await invoke<boolean>("is_session_active");
+    getSessionStatus: async (): Promise<SessionStatusDto> => {
+        return await invoke<SessionStatusDto>("get_session_status");
     },
 
-    unlockSession: async (password: string, timeout: number) => {
-        return await invoke<void>("unlock_session", { password, durationSeconds: timeout });
+    unlockSession: async (password: string, timeout: number): Promise<SessionStatusDto> => {
+        return await invoke<SessionStatusDto>("unlock_session", { password, durationSeconds: timeout });
+    },
+
+    unlockSessionWithPin: async (
+        pin: string,
+        timeout: number,
+        folderName?: string
+    ): Promise<SessionStatusDto> => {
+        return await invoke<SessionStatusDto>("unlock_session_with_pin", {
+            pin,
+            durationSeconds: timeout,
+            folderName: folderName ?? null,
+        });
     },
 
     lockSession: async () => {
         return await invoke<void>("lock_session");
-    }
+    },
+
+    getProfilePinStatus: async (folderName?: string): Promise<ProfilePinStatusDto> => {
+        return await invoke<ProfilePinStatusDto>("get_profile_pin_status", {
+            folderName: folderName || undefined,
+        });
+    },
+
+    enableProfilePin: async (
+        masterPassword: string,
+        pin: string,
+        scope: PinScope,
+        folderName?: string
+    ): Promise<ProfilePinStatusDto> => {
+        return await invoke<ProfilePinStatusDto>("enable_profile_pin", {
+            masterPassword,
+            pin,
+            scope,
+            folderName: folderName ?? null,
+        });
+    },
+
+    disableProfilePin: async (masterPassword: string, folderName?: string): Promise<void> => {
+        return await invoke<void>("disable_profile_pin", {
+            masterPassword,
+            folderName: folderName ?? null,
+        });
+    },
+
+    loginWithPin: async (args: PinLoginArgs): Promise<SessionAccessMode> => {
+        return await invoke<SessionAccessMode>("login_with_pin", {
+            folderName: args.folderName,
+            pin: args.pin,
+            cleanupOnLogin: args.cleanupOnLogin ?? true,
+            localInstanceId: args.localInstanceId,
+        });
+    },
+
+    elevateSessionWithPassword: async (masterPassword: string): Promise<SessionStatusDto> => {
+        return await invoke<SessionStatusDto>("elevate_session_with_password", {
+            masterPassword,
+        });
+    },
 };
 

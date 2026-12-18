@@ -4,9 +4,9 @@ use humoco_market::{
     canonicalize_write_url, derive_drop_admin_keypair, derive_drop_admin_seed,
     derive_drop_data_dir, derive_member_stealth_pubkey, derive_member_stealth_pubkey_admin,
     derive_public_drop_keypair, format_admin_request_message, format_member_request_message,
-    sign_admin_request, sign_member_request_direct, sign_member_request_stealth,
-    sign_member_stealth_message, validate_sync_prefix, verify_ed25519_detached_hex,
-    MemberPolicy, SignedDropHeaders,
+    format_slot_id, parse_slot_id, sign_admin_request, sign_delete_account_request,
+    sign_member_request_direct, sign_member_request_stealth, sign_member_stealth_message,
+    validate_sync_prefix, verify_ed25519_detached_hex, MemberPolicy, SignedDropHeaders,
 };
 use proptest::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -64,10 +64,7 @@ fn test_drop_access_deterministic_vectors() {
     assert_eq!(data_dir.len(), 18); // "d-" + 16 hex chars
 
     // Member stealth key derivation
-    let member_seeds = [
-        [17u8; 32],
-        [34u8; 32],
-    ];
+    let member_seeds = [[17u8; 32], [34u8; 32]];
 
     let mut members = Vec::new();
     let test_message = b"Humoco Stealth Protocol Test Message V1";
@@ -241,14 +238,7 @@ fn test_http_request_signers() {
 
     // Stealth member signer (None prefix)
     let stealth_headers = sign_member_request_stealth(
-        &member_sk,
-        &admin_pub,
-        "PUT",
-        "card",
-        None,
-        timestamp,
-        nonce,
-        body,
+        &member_sk, &admin_pub, "PUT", "card", None, timestamp, nonce, body,
     )
     .unwrap();
     assert_eq!(stealth_headers.timestamp, timestamp);
@@ -264,8 +254,12 @@ fn test_http_request_signers() {
     .is_ok());
 
     // Direct member signer (for public drop user R, None prefix)
-    let direct_headers = sign_member_request_direct(&member_sk, "PUT", "card", None, timestamp, nonce, body);
-    assert_eq!(direct_headers.pubkey_hex, hex::encode(member_sk.verifying_key().as_bytes()));
+    let direct_headers =
+        sign_member_request_direct(&member_sk, "PUT", "card", None, timestamp, nonce, body);
+    assert_eq!(
+        direct_headers.pubkey_hex,
+        hex::encode(member_sk.verifying_key().as_bytes())
+    );
     assert_eq!(direct_headers.prefix, None);
     assert!(verify_ed25519_detached_hex(
         &direct_headers.pubkey_hex,
@@ -287,7 +281,8 @@ fn test_http_request_signers() {
     )
     .unwrap();
     assert_eq!(stealth_pfx_headers.prefix, Some("alice-1".to_string()));
-    let expected_pfx_msg = format_member_request_message("PUT", "card", Some("alice-1"), timestamp, nonce, body);
+    let expected_pfx_msg =
+        format_member_request_message("PUT", "card", Some("alice-1"), timestamp, nonce, body);
     assert!(expected_pfx_msg.contains("HUMOCO-DROP-REQ-V1\nPUT\ncard\nalice-1\n1700000000\n"));
     assert!(verify_ed25519_detached_hex(
         &stealth_pfx_headers.pubkey_hex,
@@ -307,7 +302,8 @@ fn test_http_request_signers() {
         body,
     );
     assert_eq!(direct_pfx_headers.prefix, Some("bob-2".to_string()));
-    let expected_bob_msg = format_member_request_message("PUT", "card", Some("bob-2"), timestamp, nonce, body);
+    let expected_bob_msg =
+        format_member_request_message("PUT", "card", Some("bob-2"), timestamp, nonce, body);
     assert!(expected_bob_msg.contains("HUMOCO-DROP-REQ-V1\nPUT\ncard\nbob-2\n1700000000\n"));
     assert!(verify_ed25519_detached_hex(
         &direct_pfx_headers.pubkey_hex,
@@ -328,7 +324,8 @@ fn test_http_request_signers() {
     assert_eq!(de_some.prefix, Some("bob-2".to_string()));
 
     // Admin request signer
-    let admin_headers = sign_admin_request(&admin_sk, "PUT_MEMBERS", "card", timestamp, nonce, body);
+    let admin_headers =
+        sign_admin_request(&admin_sk, "PUT_MEMBERS", "card", timestamp, nonce, body);
     assert_eq!(admin_headers.pubkey_hex, admin_pub);
     let admin_msg = format_admin_request_message("PUT_MEMBERS", "card", timestamp, nonce, body);
     assert!(verify_ed25519_detached_hex(
@@ -346,13 +343,28 @@ fn test_validate_sync_prefix_rules() {
     assert_eq!(validate_sync_prefix(Some("")).unwrap(), None);
 
     // Valid prefixes
-    assert_eq!(validate_sync_prefix(Some("a")).unwrap(), Some("a".to_string()));
-    assert_eq!(validate_sync_prefix(Some("alice")).unwrap(), Some("alice".to_string()));
-    assert_eq!(validate_sync_prefix(Some("alice-123")).unwrap(), Some("alice-123".to_string()));
-    assert_eq!(validate_sync_prefix(Some("alice-bob-charlie")).unwrap(), Some("alice-bob-charlie".to_string()));
+    assert_eq!(
+        validate_sync_prefix(Some("a")).unwrap(),
+        Some("a".to_string())
+    );
+    assert_eq!(
+        validate_sync_prefix(Some("alice")).unwrap(),
+        Some("alice".to_string())
+    );
+    assert_eq!(
+        validate_sync_prefix(Some("alice-123")).unwrap(),
+        Some("alice-123".to_string())
+    );
+    assert_eq!(
+        validate_sync_prefix(Some("alice-bob-charlie")).unwrap(),
+        Some("alice-bob-charlie".to_string())
+    );
 
     let max_len_63 = "a".repeat(63);
-    assert_eq!(validate_sync_prefix(Some(&max_len_63)).unwrap(), Some(max_len_63));
+    assert_eq!(
+        validate_sync_prefix(Some(&max_len_63)).unwrap(),
+        Some(max_len_63)
+    );
 
     // > 63 chars rejected
     let too_long_64 = "a".repeat(64);
@@ -493,4 +505,97 @@ proptest! {
 
         prop_assert_ne!(r1_hex, r2_hex);
     }
+}
+
+#[test]
+fn test_format_and_parse_slot_id() {
+    let sk = SigningKey::from_bytes(&[42u8; 32]);
+    let pk_hex = hex::encode(sk.verifying_key().as_bytes());
+
+    let unprefixed = format_slot_id(&pk_hex, None).unwrap();
+    assert_eq!(unprefixed, pk_hex);
+    assert_eq!(parse_slot_id(&unprefixed).unwrap(), (pk_hex.clone(), None));
+
+    let empty_pfx = format_slot_id(&pk_hex, Some("")).unwrap();
+    assert_eq!(empty_pfx, pk_hex);
+
+    let prefixed = format_slot_id(&pk_hex, Some("alice-1")).unwrap();
+    assert_eq!(prefixed, format!("{}_alice-1", pk_hex));
+    assert_eq!(
+        parse_slot_id(&prefixed).unwrap(),
+        (pk_hex.clone(), Some("alice-1".to_string()))
+    );
+
+    assert!(parse_slot_id(&format!("{}_", pk_hex)).is_err());
+    assert!(parse_slot_id(&format!("{}_BAD", pk_hex)).is_err());
+    assert!(parse_slot_id(&format!("{}_a_b", pk_hex)).is_err());
+    assert!(parse_slot_id("not-a-pubkey").is_err());
+}
+
+#[test]
+fn test_sign_delete_account_request_matches_spec() {
+    let sk = SigningKey::from_bytes(&[7u8; 32]);
+    let headers = sign_delete_account_request(&sk, 1700000123, "abcdef0123456789abcdef0123456789");
+    let expected_msg = format_member_request_message(
+        "DELETE_ACCOUNT",
+        "",
+        None,
+        1700000123,
+        "abcdef0123456789abcdef0123456789",
+        &[],
+    );
+    verify_ed25519_detached_hex(
+        &headers.pubkey_hex,
+        expected_msg.as_bytes(),
+        &headers.signature_hex,
+    )
+    .unwrap();
+    assert_eq!(headers.prefix, None);
+}
+
+#[test]
+fn test_channelless_admin_actions_omit_channel_line() {
+    let body = b"{\"test\":true}";
+    for action in ["PUT_REVOKE", "PUT_LOCK_DELEGATE", "POST_LOCK_SELFTEST"] {
+        let msg = format_admin_request_message(
+            action,
+            "",
+            1700000000,
+            "0123456789abcdef0123456789abcdef",
+            body,
+        );
+        let lines: Vec<&str> = msg.lines().collect();
+        assert_eq!(
+            lines.len(),
+            5,
+            "{} must sign 5 lines without empty channel line",
+            action
+        );
+        assert_eq!(lines[0], "HUMOCO-DROP-ADMIN-V1");
+        assert_eq!(lines[1], action);
+        assert_eq!(lines[2], "1700000000");
+    }
+
+    let status_msg = format_admin_request_message(
+        "STATUS",
+        "",
+        1700000000,
+        "0123456789abcdef0123456789abcdef",
+        b"",
+    );
+    assert_eq!(status_msg.lines().count(), 6);
+
+    let del_msg = humoco_market::format_lock_delegate_signature_message(
+        &"aa".repeat(32),
+        &"bb".repeat(32),
+        1700000000,
+    );
+    assert_eq!(
+        del_msg,
+        format!(
+            "HUMOCO-LOCK-DELEGATE-V1\n{}\n{}\n1700000000",
+            "aa".repeat(32),
+            "bb".repeat(32)
+        )
+    );
 }

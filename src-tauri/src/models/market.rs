@@ -65,6 +65,8 @@ pub struct StoredOwnMarketProfile {
     pub ads: Vec<humoco_market::Ad>,
     #[serde(default = "default_max_hops")]
     pub max_hops: u8,
+    pub shrink_hops: u8,
+    pub shrink_until: u64,
     #[serde(default = "default_validity_years")]
     pub validity_years: u8,
     #[serde(default = "default_true")]
@@ -73,8 +75,6 @@ pub struct StoredOwnMarketProfile {
     pub published: bool,
     #[serde(default)]
     pub last_card: Option<humoco_market::SdCard>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub picture_url: Option<String>,
 }
 
 impl Default for StoredOwnMarketProfile {
@@ -84,11 +84,12 @@ impl Default for StoredOwnMarketProfile {
             skills: Vec::new(),
             ads: Vec::new(),
             max_hops: humoco_market::DEFAULT_MAX_HOPS,
+            shrink_hops: 0,
+            shrink_until: 0,
             validity_years: 2,
             allow_inquiries: true,
             published: false,
             last_card: None,
-            picture_url: None,
         }
     }
 }
@@ -230,6 +231,16 @@ pub struct FrontendSaveMyMarketProfileRequest {
     #[serde(default = "default_validity_years")]
     pub validity_years: u8,
     pub allow_inquiries: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<bool>,
+}
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -246,14 +257,19 @@ pub struct FrontendAdInput {
     pub allow_inquiries: bool,
     #[serde(default)]
     pub is_remote: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_webp_data_uri: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub image_webp_data_uri: Option<Option<String>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FrontendBoardItem {
     pub owner_did: String,
+    pub recipient_did: String,
     pub owner_name: String,
     pub trust: FrontendTrustTier,
     pub ad: humoco_market::Ad,
@@ -270,6 +286,7 @@ impl FrontendBoardItem {
         };
         Self {
             owner_did: bi.owner_did,
+            recipient_did: bi.recipient_did,
             owner_name: bi.owner_name,
             trust: bi.trust.into(),
             ad: bi.ad,
@@ -283,9 +300,13 @@ impl FrontendBoardItem {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum FrontendEntrySource {
     Voucher,
-    Card { hops: u8 },
+    Card {
+        hops: u8,
+    },
     #[serde(rename_all = "camelCase")]
-    Sync { read_url: String },
+    Sync {
+        read_url: String,
+    },
 }
 
 impl From<humoco_market::EntrySource> for FrontendEntrySource {
@@ -334,6 +355,34 @@ impl From<humoco_market::StandardRef> for FrontendStandardRef {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct FrontendSyncReplacementTarget {
+    pub write_url: String,
+    pub read_url: String,
+    pub drop_pub: String,
+}
+
+impl From<crate::sync_client::SyncReplacementTarget> for FrontendSyncReplacementTarget {
+    fn from(r: crate::sync_client::SyncReplacementTarget) -> Self {
+        Self {
+            write_url: r.write_url,
+            read_url: r.read_url,
+            drop_pub: r.drop_pub,
+        }
+    }
+}
+
+impl From<FrontendSyncReplacementTarget> for crate::sync_client::SyncReplacementTarget {
+    fn from(r: FrontendSyncReplacementTarget) -> Self {
+        Self {
+            write_url: r.write_url,
+            read_url: r.read_url,
+            drop_pub: r.drop_pub,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct FrontendSyncDescriptor {
     pub write_url: String,
     pub read_url: String,
@@ -350,10 +399,60 @@ pub struct FrontendSyncDescriptor {
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_probed_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sunset_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revocation_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<FrontendSyncReplacementTarget>,
+}
+
+pub trait SyncRevocationFields {
+    fn status_mut(&mut self) -> &mut String;
+    fn sunset_at_mut(&mut self) -> &mut Option<u64>;
+    fn revocation_reason_mut(&mut self) -> &mut Option<String>;
+    fn replacement_mut(&mut self) -> &mut Option<FrontendSyncReplacementTarget>;
+}
+
+impl SyncRevocationFields for FrontendSyncDescriptor {
+    fn status_mut(&mut self) -> &mut String {
+        &mut self.status
+    }
+
+    fn sunset_at_mut(&mut self) -> &mut Option<u64> {
+        &mut self.sunset_at
+    }
+
+    fn revocation_reason_mut(&mut self) -> &mut Option<String> {
+        &mut self.revocation_reason
+    }
+
+    fn replacement_mut(&mut self) -> &mut Option<FrontendSyncReplacementTarget> {
+        &mut self.replacement
+    }
 }
 
 pub fn default_sync_status() -> String {
     "unverified".to_string()
+}
+
+impl Default for FrontendSyncDescriptor {
+    fn default() -> Self {
+        Self {
+            write_url: String::new(),
+            read_url: String::new(),
+            slot_id: None,
+            drop_pub: String::new(),
+            last_seen_at: None,
+            last_error_at: None,
+            fail_count: 0,
+            status: default_sync_status(),
+            last_probed_at: None,
+            sunset_at: None,
+            revocation_reason: None,
+            replacement: None,
+        }
+    }
 }
 
 impl From<humoco_market::DropDescriptor> for FrontendSyncDescriptor {
@@ -368,6 +467,9 @@ impl From<humoco_market::DropDescriptor> for FrontendSyncDescriptor {
             fail_count: 0,
             status: "unverified".to_string(),
             last_probed_at: None,
+            sunset_at: None,
+            revocation_reason: None,
+            replacement: None,
         }
     }
 }
@@ -404,6 +506,7 @@ pub struct FrontendImportCardResult {
 #[serde(rename_all = "camelCase")]
 pub struct FrontendMarketPerson {
     pub did: String,
+    pub recipient_did: String,
     pub profile: crate::models::FrontendUserProfile,
     pub skills: Vec<FrontendMarketSkill>,
     pub active_ads: Vec<humoco_market::Ad>,
@@ -421,6 +524,7 @@ impl From<humoco_market::MarketPerson> for FrontendMarketPerson {
     fn from(p: humoco_market::MarketPerson) -> Self {
         Self {
             did: p.did,
+            recipient_did: p.recipient_did,
             profile: p.profile.into(),
             skills: p.skills.into_iter().map(Into::into).collect(),
             active_ads: p.active_ads,
@@ -491,8 +595,11 @@ pub struct FrontendSyncSetupDraft {
     pub admin_pubkey: String,
     pub max_members: usize,
     pub max_total_storage_mb: usize,
+    pub max_user_storage_mb: usize,
     pub policy: FrontendMemberPolicyDto,
     pub zip_base64: String,
+    #[serde(default)]
+    pub rust_config_toml: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -503,6 +610,7 @@ pub struct FrontendSyncAdminStatus {
     pub data_dir: String,
     pub max_members: usize,
     pub max_total_storage_mb: usize,
+    pub max_user_storage_mb: usize,
     pub used_bytes: Option<u64>,
     pub max_bytes: Option<u64>,
     pub soft_warning: bool,
@@ -516,6 +624,8 @@ pub struct FrontendSyncAdminStatus {
     pub active_slot_ids: Vec<String>,
     #[serde(default)]
     pub channel_counts: std::collections::BTreeMap<String, usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revocation: Option<crate::sync_client::SyncRevocationNotice>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
@@ -527,6 +637,7 @@ pub struct FrontendSyncAdminUpdateRequest {
     pub blocked_pubkeys: Option<Vec<String>>,
     pub max_members: Option<usize>,
     pub max_total_storage_mb: Option<usize>,
+    pub max_user_storage_mb: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -548,7 +659,6 @@ pub struct FrontendSyncOverviewStatus {
     pub friend_syncs: usize,
     pub public_syncs: usize,
     pub has_own_sync: bool,
-    pub own_sync_soft_warning: bool,
     pub last_sync_at: Option<u64>,
     #[serde(default)]
     pub pending_auth_count: usize,
@@ -584,9 +694,43 @@ pub struct FrontendMarketSyncResult {
     pub polled_syncs: usize,
     pub decrypted_slots: usize,
     pub imported_cards: usize,
+    pub new_ads: usize,
     pub imported_wot_lists: usize,
     pub errors: Vec<String>,
     pub retry_after_secs: Option<u64>,
+    #[serde(default)]
+    pub revoked_own_syncs: Vec<FrontendSyncDescriptor>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendAppNotice {
+    pub id: String,
+    pub kind: String, // "payment" | "inquiry" | "market" | "trust"
+    pub created_at: u64,
+    pub read: bool,
+    pub imported_payments: usize,
+    pub imported_receipts: usize,
+    pub imported_signatures: usize,
+    pub new_sign_requests: usize,
+    pub new_wot_handshakes: usize,
+    pub new_inquiries: usize,
+    pub new_inquiry_messages: usize,
+    pub imported_cards: usize,
+    pub new_ads: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counterparty_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inquiry_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredAppNotices {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sync_at: Option<u64>,
+    #[serde(default)]
+    pub notices: Vec<FrontendAppNotice>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

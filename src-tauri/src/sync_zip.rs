@@ -1,25 +1,30 @@
 // src-tauri/src/sync_zip.rs
 use crc32fast::Hasher;
 
-const SYNC_PHP: &[u8] = include_bytes!("../../tools/humoco-sync/sync.php");
-const HTACCESS: &[u8] = include_bytes!("../../tools/humoco-sync/.htaccess");
-const ROBOTS_TXT: &[u8] = include_bytes!("../../tools/humoco-sync/robots.txt");
-const INDEX_HTML: &[u8] = include_bytes!("../../tools/humoco-sync/index.html");
-const README_MD: &[u8] = include_bytes!("../../tools/humoco-sync/README.md");
+const SYNC_PHP: &[u8] = include_bytes!("../../../humoco-sync/php/sync.php");
+const LOCK_HANDLER_PHP: &[u8] = include_bytes!("../../../humoco-sync/php/lock_handler.php");
+const LOCK_ROTATION_PHP: &[u8] = include_bytes!("../../../humoco-sync/php/lock_rotation.php");
+const HTACCESS: &[u8] = include_bytes!("../../../humoco-sync/php/.htaccess");
+const ROBOTS_TXT: &[u8] = include_bytes!("../../../humoco-sync/php/robots.txt");
+const INDEX_HTML: &[u8] = include_bytes!("../../../humoco-sync/php/index.html");
+const README_MD: &[u8] = include_bytes!("../../../humoco-sync/php/README.md");
 
 pub fn generate_sync_config_php(
     admin_pubkey: &str,
     data_dir: &str,
     max_members: usize,
     max_total_storage_mb: usize,
+    max_user_storage_mb: usize,
     register_url: Option<&str>,
 ) -> String {
     let register_url_val = match register_url {
         Some(url) => format!("'{}'", url.replace('\'', "\\'")),
         None => "null".to_string(),
     };
+    let max_media_user_bytes: u64 =
+        6_291_456u64.min((max_user_storage_mb as u64).saturating_mul(1024 * 1024));
     format!(
-r#"<?php // config.php – adjust to your needs
+        r#"<?php // config.php – adjust to your needs
 return [
     // 64-hex lowercase Ed25519 VerifyingKey of the sync admin
     'admin_pubkey'         => '{}',
@@ -36,20 +41,252 @@ return [
     // Total storage quota in megabytes across all channels
     'max_total_storage_mb' => {},
 
+    // Per-member storage quota in megabytes across all channels (min 10 MB)
+    'max_user_storage_mb'  => {},
+
     // Set to true (or export HUMOCO_DISABLE_RATE_LIMIT=1 in env) to disable the IP rate limiter
     // for local multi-wallet development and testing. Keep false in production.
     'disable_rate_limit'   => false,
 
     // Configured channels: max byte sizes and retention TTL
     'channels' => [
-        'card'   => ['max_bytes' => 65536,   'ttl_days' => 30],
-        'wot'    => ['max_bytes' => 131072,  'ttl_days' => 30],
+        'card'   => ['max_bytes' => 524288,  'ttl_days' => 30],
+        'wot'    => ['max_bytes' => 524288,  'ttl_days' => 30],
         'backup' => ['max_bytes' => 5242880, 'ttl_days' => 180],
         'post'   => ['max_bytes' => 524288,  'ttl_days' => 21],
+        'media'  => [
+            'max_bytes'      => 524288,
+            'max_user_count' => 12,
+            'max_user_bytes' => {},
+            'max_channel_mb' => 512,
+            'ttl_days'       => 90,
+        ],
+    ],
+
+    // Lock channel settings (SPEC.md Section 6, Concept Sections 5 & 6)
+    'lock' => [
+        'enabled'               => true,
+        'max_retention_quarter' => 8159,
+        'max_inodes'            => 50000,
+        'pow_base_bits'         => 8,
+        'allow_pow_tickets'     => false,
+        'ticket_pow_bits'       => 16,
     ],
 ];
 "#,
-        admin_pubkey, data_dir, register_url_val, max_members, max_total_storage_mb
+        admin_pubkey,
+        data_dir,
+        register_url_val,
+        max_members,
+        max_total_storage_mb,
+        max_user_storage_mb,
+        max_media_user_bytes
+    )
+}
+
+fn escape_toml_basic_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn generate_rust_sync_config_toml(
+    admin_pubkey: &str,
+    data_dir: &str,
+    max_members: usize,
+    max_total_storage_mb: usize,
+    max_user_storage_mb: usize,
+    register_url: Option<&str>,
+) -> String {
+    let esc_admin = escape_toml_basic_string(admin_pubkey);
+    let esc_dir = escape_toml_basic_string(data_dir);
+    let max_free_pool_mb = (max_total_storage_mb / 4).max(1);
+    let max_user_bytes: u64 = (max_user_storage_mb as u64).saturating_mul(1024 * 1024);
+    let max_friends_media_user_bytes: u64 = 6_291_456u64.min(max_user_bytes);
+    let public_base_url = register_url
+        .and_then(|u| {
+            let trimmed = u.trim();
+            if trimmed.is_empty() {
+                None
+            } else if let Some(idx) = trimmed.find("://") {
+                let after = &trimmed[idx + 3..];
+                let host = after.split('/').next().unwrap_or(after);
+                Some(format!("{}://{}", &trimmed[..idx], host))
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| "https://sync.example.org".to_string());
+    let esc_base_url = escape_toml_basic_string(&public_base_url);
+
+    format!(
+        r#"# HuMoCo Rust Sync Server Configuration (generated by Human Money App)
+# Copy this file to config.toml next to humoco-sync-server.
+
+[server]
+bind = "127.0.0.1:8080"
+public_base_url = "{esc_base_url}"
+data_dir = "{esc_dir}"
+db_path = "./data/humoco-sync.redb"
+admin_pubkey = "{esc_admin}"
+server_pepper_hex = ""
+soft_warning_percent = 80
+trusted_proxy_hops = 1
+
+[mode]
+enable_admin_app = true
+admin_app_profile = "friends"
+max_admin_members = {max_members}
+max_admin_user_storage_mb = {max_user_storage_mb}
+
+# Toggle to true to also allow public/community self-registration on the same server
+enable_public_registration = false
+default_public_profile = "free"
+registration_gates = ["email", "code"]
+enable_builtin_ui = true
+service_name = "HuMoCo Personal Sync"
+operator_contact = ""
+register_path = "/register"
+
+[storage]
+max_total_storage_mb = {max_total_storage_mb}
+max_free_pool_mb = {max_free_pool_mb}
+downgrade_grace_days = 7
+
+[media]
+max_bytes = 524288
+max_user_count = 12
+max_user_bytes = 3145728
+max_channel_mb = 512
+ttl_days = 90
+
+[lock]
+enabled = true
+max_retention_quarter = 8159
+max_inodes = 50000
+pow_base_bits = 8
+allow_pow_tickets = false
+ticket_pow_bits = 16
+pre_freeze_ttl_secs = 1800
+proposal_timelock_secs = 259200
+creator_inactivity_secs = 2592000
+
+[security]
+# Generate via: humoco-sync-server hash-token
+admin_token_hash = ""
+api_bearer_token_hash = ""
+pow_difficulty_bits = 20
+max_registrations_per_ipv4_24_per_day = 10
+max_registrations_per_ipv6_48_per_day = 10
+ip_requests_per_minute = 120
+pubkey_requests_per_minute = 60
+
+[email]
+enabled = false
+transport = "log"
+smtp_host = "mail.example.org"
+smtp_port = 587
+smtp_username = ""
+smtp_password = ""
+smtp_tls_mode = "starttls"
+from_address = "noreply@example.org"
+from_name = "HuMoCo Sync"
+token_ttl_minutes = 30
+sendmail_path = "/usr/sbin/sendmail"
+
+[profiles.free]
+display_name = "Community Free"
+max_total_bytes = 1572864
+is_free_pool = true
+store_contact_email = false
+
+[profiles.free.channels.card]
+max_bytes = 524288
+ttl_days = 90
+
+[profiles.free.channels.wot]
+max_bytes = 131072
+ttl_days = 90
+
+[profiles.free.channels.backup]
+max_bytes = 524288
+ttl_days = 180
+
+[profiles.free.channels.post]
+max_bytes = 131072
+ttl_days = 30
+
+[profiles.free.channels.media]
+max_bytes = 524288
+ttl_days = 60
+max_user_count = 6
+max_user_bytes = 1048576
+
+[profiles.friends]
+display_name = "Friends & Host Circle"
+max_total_bytes = {max_user_bytes}
+is_free_pool = false
+store_contact_email = false
+
+[profiles.friends.channels.card]
+max_bytes = 1048576
+ttl_days = 0
+
+[profiles.friends.channels.wot]
+max_bytes = 262144
+ttl_days = 0
+
+[profiles.friends.channels.backup]
+max_bytes = 4194304
+ttl_days = 0
+
+[profiles.friends.channels.post]
+max_bytes = 262144
+ttl_days = 90
+
+[profiles.friends.channels.media]
+max_bytes = 524288
+ttl_days = 90
+max_user_count = 16
+max_user_bytes = {max_friends_media_user_bytes}
+
+[profiles.pro]
+display_name = "Supporter Pro"
+max_total_bytes = 104857600
+is_free_pool = false
+store_contact_email = true
+
+[profiles.pro.channels.card]
+max_bytes = 2097152
+ttl_days = 365
+
+[profiles.pro.channels.wot]
+max_bytes = 524288
+ttl_days = 365
+
+[profiles.pro.channels.backup]
+max_bytes = 16777216
+ttl_days = 365
+
+[profiles.pro.channels.post]
+max_bytes = 524288
+ttl_days = 180
+
+[profiles.pro.channels.media]
+max_bytes = 2097152
+ttl_days = 365
+max_user_count = 64
+max_user_bytes = 52428800
+"#,
     )
 }
 
@@ -63,6 +300,7 @@ pub fn build_sync_zip_bytes(
     data_dir: &str,
     max_members: usize,
     max_total_storage_mb: usize,
+    max_user_storage_mb: usize,
     register_url: Option<&str>,
 ) -> Vec<u8> {
     let config_php = generate_sync_config_php(
@@ -70,6 +308,7 @@ pub fn build_sync_zip_bytes(
         data_dir,
         max_members,
         max_total_storage_mb,
+        max_user_storage_mb,
         register_url,
     );
     let config_bytes = config_php.as_bytes();
@@ -78,6 +317,14 @@ pub fn build_sync_zip_bytes(
         ZipEntry {
             name: "sync.php",
             data: SYNC_PHP,
+        },
+        ZipEntry {
+            name: "lock_handler.php",
+            data: LOCK_HANDLER_PHP,
+        },
+        ZipEntry {
+            name: "lock_rotation.php",
+            data: LOCK_ROTATION_PHP,
         },
         ZipEntry {
             name: "config.php",
@@ -150,7 +397,7 @@ fn build_pkzip_archive(entries: &[ZipEntry]) -> Vec<u8> {
         central_dir.extend_from_slice(&[0x00, 0x00]); // Comment len
         central_dir.extend_from_slice(&[0x00, 0x00]); // Disk number start
         central_dir.extend_from_slice(&[0x00, 0x00]); // Internal attributes
-        // External attributes: 0o100644 << 16 = 0x81a40000 -> little endian [0x00, 0x00, 0xa4, 0x81]
+                                                      // External attributes: 0o100644 << 16 = 0x81a40000 -> little endian [0x00, 0x00, 0xa4, 0x81]
         central_dir.extend_from_slice(&[0x00, 0x00, 0xa4, 0x81]);
         central_dir.extend_from_slice(&offset.to_le_bytes()); // Relative offset of local header
         central_dir.extend_from_slice(name_bytes);
@@ -184,7 +431,8 @@ mod tests {
         let admin_pubkey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let data_dir = "d-test1234";
         let max_members = 250;
-        let max_total_storage_mb = 256;
+        let max_total_storage_mb = 2048;
+        let max_user_storage_mb = 25;
         let register_url = Some("https://example.com/register");
 
         let zip_bytes = build_sync_zip_bytes(
@@ -192,6 +440,7 @@ mod tests {
             data_dir,
             max_members,
             max_total_storage_mb,
+            max_user_storage_mb,
             register_url,
         );
         assert!(!zip_bytes.is_empty());
@@ -209,13 +458,24 @@ mod tests {
                 // Central directory or EOCD reached
                 break;
             }
-            assert_eq!(sig, [0x50, 0x4b, 0x03, 0x04], "Invalid local header signature at {}", offset);
+            assert_eq!(
+                sig,
+                [0x50, 0x4b, 0x03, 0x04],
+                "Invalid local header signature at {}",
+                offset
+            );
 
             let crc = u32::from_le_bytes(zip_bytes[offset + 14..offset + 18].try_into().unwrap());
-            let c_size = u32::from_le_bytes(zip_bytes[offset + 18..offset + 22].try_into().unwrap()) as usize;
-            let u_size = u32::from_le_bytes(zip_bytes[offset + 22..offset + 26].try_into().unwrap()) as usize;
-            let name_len = u16::from_le_bytes(zip_bytes[offset + 26..offset + 28].try_into().unwrap()) as usize;
-            let extra_len = u16::from_le_bytes(zip_bytes[offset + 28..offset + 30].try_into().unwrap()) as usize;
+            let c_size = u32::from_le_bytes(zip_bytes[offset + 18..offset + 22].try_into().unwrap())
+                as usize;
+            let u_size = u32::from_le_bytes(zip_bytes[offset + 22..offset + 26].try_into().unwrap())
+                as usize;
+            let name_len =
+                u16::from_le_bytes(zip_bytes[offset + 26..offset + 28].try_into().unwrap())
+                    as usize;
+            let extra_len =
+                u16::from_le_bytes(zip_bytes[offset + 28..offset + 30].try_into().unwrap())
+                    as usize;
 
             assert_eq!(c_size, u_size);
             let name_start = offset + 30;
@@ -231,9 +491,11 @@ mod tests {
             offset = data_start + c_size;
         }
 
-        // Verify all 6 files are present
-        assert_eq!(extracted_files.len(), 6);
+        // Verify all 8 files are present
+        assert_eq!(extracted_files.len(), 8);
         assert!(extracted_files.contains_key("sync.php"));
+        assert!(extracted_files.contains_key("lock_handler.php"));
+        assert!(extracted_files.contains_key("lock_rotation.php"));
         assert!(extracted_files.contains_key("config.php"));
         assert!(extracted_files.contains_key(".htaccess"));
         assert!(extracted_files.contains_key("robots.txt"));
@@ -242,6 +504,8 @@ mod tests {
 
         // Verify embedded files equality
         assert_eq!(extracted_files["sync.php"], SYNC_PHP);
+        assert_eq!(extracted_files["lock_handler.php"], LOCK_HANDLER_PHP);
+        assert_eq!(extracted_files["lock_rotation.php"], LOCK_ROTATION_PHP);
         assert_eq!(extracted_files[".htaccess"], HTACCESS);
         assert_eq!(extracted_files["robots.txt"], ROBOTS_TXT);
         assert_eq!(extracted_files["index.html"], INDEX_HTML);
@@ -252,12 +516,41 @@ mod tests {
         assert!(cfg_str.contains(admin_pubkey));
         assert!(cfg_str.contains(data_dir));
         assert!(cfg_str.contains("250"));
-        assert!(cfg_str.contains("256"));
+        assert!(cfg_str.contains("2048"));
+        assert!(cfg_str.contains("'max_user_storage_mb'  => 25"));
         assert!(cfg_str.contains("'disable_rate_limit'"));
         assert!(cfg_str.contains("https://example.com/register"));
         assert!(cfg_str.contains("'card'"));
+        assert!(cfg_str.contains("524288"));
         assert!(cfg_str.contains("'wot'"));
         assert!(cfg_str.contains("'backup'"));
         assert!(cfg_str.contains("'post'"));
+        assert!(cfg_str.contains("'media'"));
+        assert!(cfg_str.contains("'lock'"));
+        assert!(cfg_str.contains("'max_retention_quarter'"));
+    }
+
+    #[test]
+    fn test_generate_rust_sync_config_toml() {
+        let admin_pubkey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let toml_cfg = generate_rust_sync_config_toml(
+            admin_pubkey,
+            "d-test1234",
+            300,
+            2048,
+            25,
+            Some("https://sync.example.org/register"),
+        );
+        assert!(toml_cfg.contains(&format!("admin_pubkey = \"{}\"", admin_pubkey)));
+        assert!(toml_cfg.contains("data_dir = \"d-test1234\""));
+        assert!(toml_cfg.contains("public_base_url = \"https://sync.example.org\""));
+        assert!(toml_cfg.contains("max_admin_members = 300"));
+        assert!(toml_cfg.contains("max_admin_user_storage_mb = 25"));
+        assert!(toml_cfg.contains("max_total_storage_mb = 2048"));
+        assert!(toml_cfg.contains("max_free_pool_mb = 512"));
+        assert!(toml_cfg.contains("[lock]"));
+        assert!(toml_cfg.contains("[profiles.free]"));
+        assert!(toml_cfg.contains("[profiles.friends]"));
+        assert!(toml_cfg.contains("[profiles.pro]"));
     }
 }

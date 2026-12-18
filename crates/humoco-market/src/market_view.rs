@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::card::forward_envelope;
 use crate::model::{
-    Ad, DropDescriptor, EntrySource, StandardRef, StoredCard, TrustTier,
-    MAX_SKILL_TEXT_CHARS, MAX_SKILL_TITLE_CHARS,
+    Ad, DropDescriptor, EntrySource, StandardRef, StoredCard, TrustTier, MAX_SKILL_TEXT_CHARS,
+    MAX_SKILL_TITLE_CHARS,
 };
 use crate::sd_card::{active_ads, decoded_items, extract_public_profile, extract_skills, CardItem};
 
@@ -35,6 +35,7 @@ pub struct MarketSkill {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MarketPerson {
     pub did: String,
+    pub recipient_did: String,
     pub profile: PublicProfile,
     pub skills: Vec<MarketSkill>,
     pub active_ads: Vec<Ad>,
@@ -51,6 +52,7 @@ pub struct MarketPerson {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardItem {
     pub owner_did: String,
+    pub recipient_did: String,
     pub owner_name: String,
     pub trust: TrustTier,
     pub ad: Ad,
@@ -208,6 +210,10 @@ pub fn build_market_view<'a>(
 
     // 2. Process stored cards
     for stored in cards {
+        // Ignore empty `<jws>~` redacted/tombstone cards for UI rendering while keeping them in CardStore.
+        if stored.card.disclosures.is_empty() {
+            continue;
+        }
         let card_pk = match get_pubkey_from_user_id(&stored.card.payload.did) {
             Ok(pk) => pk,
             Err(_) => continue,
@@ -285,7 +291,11 @@ pub fn build_market_view<'a>(
                 .iter()
                 .filter(|(item, _)| matches!(item, CardItem::Ad(_)))
                 .count() as u8;
-            ads_pending = stored.card.payload.ad_count.saturating_sub(disclosed_ads_count);
+            ads_pending = stored
+                .card
+                .payload
+                .ad_count
+                .saturating_sub(disclosed_ads_count);
             allow_inquiries = stored.card.payload.allow_inquiries;
             sources.push(EntrySource::Card { hops: stored.hops });
             can_forward = forward_envelope(stored).is_some();
@@ -330,8 +340,21 @@ pub fn build_market_view<'a>(
             (None, None) => continue,
         };
 
+        let recipient_did = if let Some(ref c) = entry.card_data {
+            c.card.payload.recipient_id().to_string()
+        } else if let Some(ref v) = entry.voucher_data {
+            v.newest_profile
+                .id
+                .as_deref()
+                .and_then(|id| crate::recovery::canonicalize_owner_account_id(id).ok())
+                .unwrap_or_else(|| entry.canonical_did.clone())
+        } else {
+            entry.canonical_did.clone()
+        };
+
         persons.push(MarketPerson {
             did: entry.canonical_did,
+            recipient_did,
             profile,
             skills,
             active_ads: ads,
@@ -398,6 +421,7 @@ pub fn build_ad_board(people: &[MarketPerson]) -> Vec<BoardItem> {
         for ad in &person.active_ads {
             board.push(BoardItem {
                 owner_did: person.did.clone(),
+                recipient_did: person.recipient_did.clone(),
                 owner_name: owner_name.clone(),
                 trust: person.trust,
                 ad: ad.clone(),

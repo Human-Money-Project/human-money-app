@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { triggerAutoBackup } from "../utils/autoBackup";
+import { afterWalletMutation } from "../sync/autoBackup";
 import { TransactionRecord, AssetClassSummary, ReceiveSuccessPayload, WalletEvent, SourceTransfer, IntentDispatchObservation, PurchaseCompletion } from "../types";
 
 interface ReceiveBundleArgs {
@@ -52,6 +52,7 @@ export interface TransferPlan {
     target: string;
     needsSplit: boolean;
     planReason: string;
+    minRecipientTrustPercent?: number | null;
 }
 
 export const transferService = {
@@ -59,19 +60,17 @@ export const transferService = {
         return await invoke<TransactionRecord[]>("get_transaction_history");
     },
 
-    prepareTransferPlan: async (args: { targetAmount: string; standardUuidFilter?: string | null; recipientId: string }) => {
+    prepareTransferPlan: async (args: {
+        targetAmount: string;
+        standardUuidFilter?: string | null;
+        recipientId: string;
+        isTestVoucher?: boolean | null;
+    }) => {
         return await invoke<TransferPlan>("prepare_transfer_plan", {
             targetAmount: args.targetAmount,
             standardUuidFilter: args.standardUuidFilter ?? null,
-            recipientId: args.recipientId
-        });
-    },
-
-    rankVouchers: async (args: { targetAmount: string; standardUuidFilter?: string | null; recipientId: string }) => {
-        return await invoke<RankedVoucher[]>("rank_vouchers_for_recipient", {
-            targetAmount: args.targetAmount,
-            standardUuidFilter: args.standardUuidFilter ?? null,
-            recipientId: args.recipientId
+            recipientId: args.recipientId,
+            isTestVoucher: args.isTestVoucher ?? null,
         });
     },
 
@@ -89,13 +88,13 @@ export const transferService = {
             sendCardOverride: args.sendCardOverride ?? null,
             password: args.password
         });
-        triggerAutoBackup();
+        afterWalletMutation(args.password);
         return result;
     },
 
     saveTransactionRecord: async (record: TransactionRecord, password?: string) => {
         const result = await invoke<void>("save_transaction_record", { record, password });
-        triggerAutoBackup();
+        afterWalletMutation(password);
         return result;
     },
 
@@ -110,59 +109,12 @@ export const transferService = {
             password: args.password,
             forceAcceptToleranceBundle: args.forceAcceptToleranceBundle
         });
-        triggerAutoBackup();
+        afterWalletMutation(args.password);
         return result;
     },
 
     getEventHistory: async (offset: number, limit: number) => {
         return await invoke<WalletEvent[]>("get_event_history", { offset, limit });
-    },
-
-    verifyLiveCheckoutAndRelease: async (
-        proofJson: string,
-        expectedContextJson: string,
-        regionalViewsJson?: string | null,
-        explicitMerchantApproval: boolean = false,
-        password?: string | null
-    ) => {
-        return await invoke<import("../types").CheckoutReleaseVerdict>("verify_live_checkout_and_release", {
-            proofJson,
-            expectedContextJson,
-            regionalViewsJson: regionalViewsJson ?? null,
-            explicitMerchantApproval,
-            password: password ?? null,
-        });
-    },
-
-    evaluateCheckoutRelease: async (outcome: string, explicitMerchantApproval: boolean = false) => {
-        return await invoke<import("../types").CheckoutReleaseVerdict>("evaluate_checkout_release", {
-            outcome,
-            explicitMerchantApproval,
-        });
-    },
-
-    verifyCheckoutResponseWithAuthority: async (args: {
-        localId: string;
-        responseBytes: number[];
-        network: number;
-        shardId: number;
-        parentLockHex: string;
-        childLockHex: string;
-        committeePubkeysHex: string[];
-        explicitMerchantApproval?: boolean;
-        password?: string;
-    }) => {
-        return await invoke<import("../types").CheckoutReleaseVerdict>("verify_checkout_response_with_authority", {
-            localId: args.localId,
-            responseBytes: args.responseBytes,
-            network: args.network,
-            shardId: args.shardId,
-            parentLockHex: args.parentLockHex,
-            childLockHex: args.childLockHex,
-            committeePubkeysHex: args.committeePubkeysHex,
-            explicitMerchantApproval: args.explicitMerchantApproval ?? false,
-            password: args.password,
-        });
     },
 
     checkoutReceivedBundle: async (args: {
@@ -177,17 +129,7 @@ export const transferService = {
             standardDefinitionsToml: args.standardDefinitionsToml,
             password: args.password ?? null,
         });
-        triggerAutoBackup();
+        afterWalletMutation(args.password);
         return result;
     },
-
-    submitL2SendIntent: async (args: {
-        localInstanceId: string;
-        password?: string | null;
-    }) => {
-        return await invoke<IntentDispatchObservation>("submit_l2_send_intent", {
-            localInstanceId: args.localInstanceId,
-            password: args.password ?? null,
-        });
-    }
 };

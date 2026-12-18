@@ -61,7 +61,7 @@ function NavigationConsumer() {
         Nav Voucher Details
       </button>
       <button onClick={() => navigate({ view: 'settings' })}>Nav Settings</button>
-      <button onClick={() => navigate({ view: 'activities' })}>Nav Activities</button>
+      <button onClick={() => navigate({ view: 'transaction_history' })}>Nav History</button>
       <button onClick={() => navigate({ view: 'logged_in' })}>Nav Logged In</button>
       <button onClick={() => navigate({ view: 'needs_login' })}>Nav Needs Login</button>
       <button
@@ -389,5 +389,36 @@ describe('NavigationContext', () => {
 
     render(<OptionalConsumer />);
     expect(capturedContext).toBeNull();
+  });
+
+  it('does not overwrite non-loading startup navigation when async checkProfile finishes later', async () => {
+    let resolveProfiles!: (val: unknown[]) => void;
+    (profileService.getProfile as Mock).mockRejectedValue(new Error('No active session'));
+    (authService.listProfiles as Mock).mockReturnValue(
+      new Promise((resolve) => {
+        resolveProfiles = resolve;
+      })
+    );
+
+    render(
+      <NavigationProvider>
+        <NavigationConsumer />
+      </NavigationProvider>
+    );
+
+    expect(screen.getByTestId('current-view')).toHaveTextContent('loading');
+
+    await act(async () => {
+      screen.getByText('Nav Wallet').click();
+    });
+    expect(screen.getByTestId('current-view')).toHaveTextContent('wallet');
+
+    await act(async () => {
+      resolveProfiles([]);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('current-view')).toHaveTextContent('wallet');
+    });
   });
 });

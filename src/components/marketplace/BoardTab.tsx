@@ -3,7 +3,7 @@ import React, { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Search, Plus, Cloud, FileUp, RotateCcw, MapPin } from 'lucide-react';
 import { Ad, FrontendBoardItem, FrontendMarketPerson } from '../../types';
-import { AdCard } from './AdCard';
+import { AdCard, resolveAuthorHops } from './AdCard';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import { calculateDistanceKm } from '../../utils/geoUtils';
@@ -22,6 +22,8 @@ export interface BoardTabProps {
     onPay?: (ownerDid: string) => void;
     onOwnerClick?: (ownerDid: string, isOwn?: boolean) => void;
     onEditOwnAd?: (ad: Ad) => void;
+    mediaAutoLoadMaxHops?: number;
+    wifiOnly?: boolean;
 }
 
 export type BoardFilter = 'all' | 'offer' | 'request';
@@ -40,6 +42,8 @@ export const BoardTab: React.FC<BoardTabProps> = ({
     onPay,
     onOwnerClick,
     onEditOwnAd,
+    mediaAutoLoadMaxHops = 2,
+    wifiOnly = false,
 }) => {
     const { t } = useTranslation();
     const [searchQuery, setSearchQuery] = useState('');
@@ -48,6 +52,15 @@ export const BoardTab: React.FC<BoardTabProps> = ({
 
     const effectiveMaxDistance = maxDistanceKm !== undefined ? maxDistanceKm : internalMaxDistance;
     const setEffectiveMaxDistance = onMaxDistanceChange || setInternalMaxDistance;
+
+    const hopsByDid = useMemo(() => {
+        const map = new Map<string, number>();
+        if (!people) return map;
+        for (const p of people) {
+            map.set(p.did, resolveAuthorHops(p.sources));
+        }
+        return map;
+    }, [people]);
 
     const filteredItems = useMemo(() => {
         return items.filter((item) => {
@@ -87,11 +100,19 @@ export const BoardTab: React.FC<BoardTabProps> = ({
     }, [items, people, filterKind, searchQuery, effectiveMaxDistance, myCoordinates]);
 
     const isBoardEmptyOverall = items.length === 0;
+    const hasCoords = Boolean(myCoordinates?.trim());
 
     return (
         <div className="space-y-6">
-            {/* Missing coords hint when radius is selected */}
-            {effectiveMaxDistance !== null && effectiveMaxDistance > 0 && !myCoordinates && (
+            {/* Subtle section subtitle */}
+            {!isBoardEmptyOverall && (
+                <p className="text-xs font-semibold text-theme-light" data-testid="board-subtitle">
+                    {t('marketplace.tabBoardSubtitle', 'Aktuelle Anzeigen')}
+                </p>
+            )}
+
+            {/* Missing coords hint when coordinates are missing */}
+            {((!hasCoords && !isBoardEmptyOverall) || (effectiveMaxDistance !== null && effectiveMaxDistance > 0 && !hasCoords)) && (
                 <div
                     className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2"
                     data-testid="missing-coordinates-hint"
@@ -99,8 +120,8 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                     <MapPin size={14} className="text-amber-600 shrink-0" />
                     <span>
                         {t(
-                            'marketplace.radiusMissingCoordsHint',
-                            'Für den Umkreisfilter werden eigene Koordinaten in deiner Visitenkarte benötigt.'
+                            'marketplace.radiusDisabledNoLocationHint',
+                            'Standort in deiner Visitenkarte angeben, um nach Umkreis zu filtern.'
                         )}
                     </span>
                 </div>
@@ -127,7 +148,9 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                         <select
                             value={effectiveMaxDistance === null ? '' : String(effectiveMaxDistance)}
                             onChange={(e) => setEffectiveMaxDistance(e.target.value === '' ? null : Number(e.target.value))}
-                            className="px-3 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer shrink-0"
+                            disabled={!hasCoords}
+                            title={!hasCoords ? t('marketplace.radiusDisabledNoLocationHint', 'Standort in deiner Visitenkarte angeben, um nach Umkreis zu filtern.') : undefined}
+                            className="px-3 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer shrink-0 disabled:opacity-50 disabled:bg-slate-100 disabled:cursor-not-allowed"
                             data-testid="board-radius-select"
                             aria-label={t('marketplace.radiusLabel', 'Umkreis')}
                         >
@@ -193,9 +216,12 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                             trust={item.trust}
                             daysLeft={item.daysLeft}
                             isOwn={item.isOwn}
+                            authorHops={item.isOwn ? 0 : (hopsByDid.get(item.ownerDid) ?? 99)}
+                            mediaAutoLoadMaxHops={mediaAutoLoadMaxHops}
+                            wifiOnly={wifiOnly}
                             onEditOwnAd={onEditOwnAd}
                             onInquire={onInquire}
-                            onPay={onPay}
+                            onPay={onPay ? () => onPay(item.recipientDid || item.ownerDid) : undefined}
                             onOwnerClick={onOwnerClick}
                         />
                     ))}
@@ -262,6 +288,7 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                         onClick={() => {
                             setSearchQuery('');
                             setFilterKind('all');
+                            setEffectiveMaxDistance(null);
                         }}
                         className="flex items-center gap-1.5 mx-auto"
                     >

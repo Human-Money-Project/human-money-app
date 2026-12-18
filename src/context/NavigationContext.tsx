@@ -1,6 +1,6 @@
 // src/context/NavigationContext.tsx
 import { createContext, useContext, useState, ReactNode, useEffect, useCallback, useRef } from 'react';
-import { AppState } from '../types';
+import { AppState, SettingsSection } from '../types';
 import { getVersion } from "@tauri-apps/api/app";
 import { profileService } from "../services/profileService";
 import { authService } from "../services/authService";
@@ -10,15 +10,22 @@ import { error } from "@tauri-apps/plugin-log";
 import { stringifyError } from '../utils/errorHelper';
 import { tourBridge } from '../utils/tourBridge';
 
+export interface PendingDroppedFile {
+    name: string;
+    bytes: number[];
+}
+
 export interface NavigationContextType {
     appState: AppState;
     navigate: (newState: AppState) => void;
-    navigateToSettingsSection: (section: 'sync' | 'backup' | 'network' | 'profile' | 'standards' | 'security' | 'connection' | 'advanced') => void;
+    navigateToSettingsSection: (section: SettingsSection) => void;
     goBack: () => void;
     isSidebarOpen: boolean;
     setSidebarOpen: (open: boolean) => void;
     appVersion: string;
     checkProfile: () => Promise<void>;
+    pendingDroppedFile: PendingDroppedFile | null;
+    setPendingDroppedFile: (file: PendingDroppedFile | null) => void;
 }
 
 const NavigationContext = createContext<NavigationContextType | null>(null);
@@ -37,6 +44,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
     const [appState, setAppState] = useState<AppState>({ view: "loading" });
     const [isSidebarOpen, setSidebarOpen] = useState(false);
     const [appVersion, setAppVersion] = useState<string>("");
+    const [pendingDroppedFile, setPendingDroppedFile] = useState<PendingDroppedFile | null>(null);
     const { notifyLogin } = useSession();
 
     // Store state in ref for checkProfile to avoid stale closures
@@ -63,7 +71,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
         setAppState(newState);
     }, []);
 
-    const navigateToSettingsSection = useCallback((section: 'sync' | 'backup' | 'network' | 'profile' | 'standards' | 'security' | 'connection' | 'advanced') => {
+    const navigateToSettingsSection = useCallback((section: SettingsSection) => {
         navigate({ view: 'settings', initialSection: section });
     }, [navigate]);
 
@@ -92,25 +100,38 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
             try {
                 const profile = await profileService.getProfile();
                 const displayName = profile.firstName || profile.id;
-                logger.info(`Auto-login successful for profile: ${displayName}`);
-                notifyLoginRef.current(displayName);
-                if (tourBridge.getState().appState) return;
+                const profiles = await authService.listProfiles().catch(() => []);
+                const matched = profiles.find((p) => p.userId && p.userId === profile.id);
+                const resolvedName = matched?.profileName || displayName;
+                logger.info(`Auto-login successful for profile: ${resolvedName}`);
+                if (matched?.folderName) {
+                    notifyLoginRef.current(resolvedName, matched.folderName);
+                } else {
+                    notifyLoginRef.current(resolvedName);
+                }
+                if (tourBridge.getState().appState || appStateRef.current.view !== 'loading') return;
                 historyRef.current = [];
-                setAppState({ view: "logged_in" });
+                const nextState: AppState = { view: "logged_in" };
+                appStateRef.current = nextState;
+                setAppState(nextState);
                 return;
             } catch {
                 logger.info("No active session found, checking available profiles.");
             }
 
             await authService.listProfiles();
-            if (tourBridge.getState().appState) return;
+            if (tourBridge.getState().appState || appStateRef.current.view !== 'loading') return;
             historyRef.current = [];
-            setAppState({ view: "needs_login" });
+            const nextState: AppState = { view: "needs_login" };
+            appStateRef.current = nextState;
+            setAppState(nextState);
         } catch (e) {
             error(`Failed to check if profile exists: ${stringifyError(e)}`);
-            if (tourBridge.getState().appState) return;
+            if (tourBridge.getState().appState || appStateRef.current.view !== 'loading') return;
             historyRef.current = [];
-            setAppState({ view: "needs_login" });
+            const nextState: AppState = { view: "needs_login" };
+            appStateRef.current = nextState;
+            setAppState(nextState);
         }
     }, []);
 
@@ -144,7 +165,9 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
             isSidebarOpen, 
             setSidebarOpen, 
             appVersion,
-            checkProfile
+            checkProfile,
+            pendingDroppedFile,
+            setPendingDroppedFile
         }}>
             {children}
         </NavigationContext.Provider>

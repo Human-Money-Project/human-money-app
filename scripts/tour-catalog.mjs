@@ -1,6 +1,11 @@
 // scripts/tour-catalog.mjs
 // Canonical tour steps and Tauri mock initialization script for HuMoCo UI Tour & Audit.
 
+import fs from 'node:fs';
+
+const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+export const APP_VERSION = pkg.version;
+
 export const MOCK_USER_DID = 'did:key:z6MkuSLmPtN3yDiCuPebk3Y7Y4YtK8m5eALICE';
 export const MOCK_RECIPIENT_DID = 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doKBOB';
 export const MOCK_CAROL_DID = 'did:key:z6MktfW8w21oXgD9z5mNuZ2gR5c7bW5vE9k1mP4jL8yQCAROL';
@@ -15,7 +20,7 @@ export const TOUR_STEPS = [
         id: '1.1',
         chapter: 1,
         title: 'Login & Profilauswahl',
-        file: 'src/components/Login.tsx',
+        file: 'src/components/auth/Login.tsx',
         description: 'Auswahl eines lokalen Profils, Passworteingabe und Schnellzugriff auf Wiederherstellung.',
         auth: false,
         appState: { view: 'needs_login' }
@@ -24,7 +29,7 @@ export const TOUR_STEPS = [
         id: '1.2',
         chapter: 1,
         title: 'Neues Profil erstellen',
-        file: 'src/components/CreateNewProfile.tsx',
+        file: 'src/components/auth/CreateNewProfile.tsx',
         description: 'Erstellung einer neuen Identität mit Mnemonic BIP-39 Seed-Phrase, Passwort und Profildaten.',
         auth: false,
         appState: { view: 'needs_profile' }
@@ -32,18 +37,18 @@ export const TOUR_STEPS = [
     {
         id: '1.3',
         chapter: 1,
-        title: 'Profil aus Seed wiederherstellen',
-        file: 'src/components/RecreateProfile.tsx',
-        description: 'Wiederherstellung einer bestehenden Identität über 12/24 Wörter BIP-39 Mnemonic.',
+        title: 'Profil öffnen oder wiederherstellen (Wörter / Notfall-Blatt)',
+        file: 'src/components/auth/RestoreBackupView.tsx',
+        description: 'Öffnen eines bestehenden Profils oder Unterkontos über 12/24 Wiederherstellungswörter, Notfall-Blatt oder Sync-Dienst.',
         auth: false,
-        appState: { view: 'recreate_profile' }
+        appState: { view: 'restore_backup', initialMethod: 'words_or_sheet' }
     },
     {
         id: '1.4',
         chapter: 1,
-        title: 'Backup-Datei wiederherstellen',
-        file: 'src/components/RestoreBackupView.tsx',
-        description: 'Prüfung und Import eines verschlüsselten Wallet-Backups mit L2 Reconcile.',
+        title: 'Bestehendes Profil öffnen / wiederherstellen (Übersicht)',
+        file: 'src/components/auth/RestoreBackupView.tsx',
+        description: '3 gleichberechtigte Wege: Vertrauenskontakte, Wiederherstellungswörter/Notfall-Blatt oder Sicherungsdatei/-ordner.',
         auth: false,
         appState: { view: 'restore_backup' }
     },
@@ -51,7 +56,7 @@ export const TOUR_STEPS = [
         id: '1.5',
         chapter: 1,
         title: 'Passwort vergessen / Wallet-Recovery',
-        file: 'src/components/WalletRecovery.tsx',
+        file: 'src/components/auth/WalletRecovery.tsx',
         description: 'Notfall-Rettung eines Profils mit Mnemonic bei vergessenem Passwort.',
         auth: false,
         appState: { view: 'needs_recovery' }
@@ -62,7 +67,7 @@ export const TOUR_STEPS = [
         id: '2.1',
         chapter: 2,
         title: 'Dashboard & Startübersicht',
-        file: 'src/components/Dashboard.tsx',
+        file: 'src/components/wallet/Dashboard.tsx',
         description: 'Aggregierte Guthaben nach Standards, Schnellaktionen und Status-Badges.',
         auth: true,
         appState: { view: 'logged_in' }
@@ -71,7 +76,7 @@ export const TOUR_STEPS = [
         id: '2.2',
         chapter: 2,
         title: 'Wallet & Gutscheinliste',
-        file: 'src/components/WalletView.tsx',
+        file: 'src/components/wallet/WalletView.tsx',
         description: 'Vollständige Liste aller Gutscheine mit Filterung, Status und Standards.',
         auth: true,
         appState: { view: 'wallet' }
@@ -80,7 +85,7 @@ export const TOUR_STEPS = [
         id: '2.3',
         chapter: 2,
         title: 'Gutschein-Details & Timeline',
-        file: 'src/components/VoucherDetailsView.tsx',
+        file: 'src/components/wallet/VoucherDetailsView.tsx',
         description: 'Audit-Trail, kryptographische ProofChain, Bürgenliste und L2 Quorum Status.',
         auth: true,
         appState: { view: 'voucher_details', voucherId: MOCK_VOUCHER_ID }
@@ -89,7 +94,7 @@ export const TOUR_STEPS = [
         id: '2.4',
         chapter: 2,
         title: 'Neuen Gutschein ausstellen',
-        file: 'src/components/CreateVoucher.tsx',
+        file: 'src/components/wallet/CreateVoucher.tsx',
         description: 'Erstellung eines werthaltigen L1 Gutscheins basierend auf Standard, Wert und Frist.',
         auth: true,
         appState: { view: 'create_voucher' }
@@ -98,7 +103,7 @@ export const TOUR_STEPS = [
         id: '2.5',
         chapter: 2,
         title: 'Gutschein senden',
-        file: 'src/components/SendView.tsx',
+        file: 'src/components/transfer/SendView.tsx',
         description: 'Multi-Transfer, Empfängerauswahl aus Adressbuch und SST V4 Trap-Vorbereitung.',
         auth: true,
         appState: { view: 'send_vouchers' }
@@ -107,7 +112,7 @@ export const TOUR_STEPS = [
         id: '2.6',
         chapter: 2,
         title: 'Gutschein-Versand erfolgreich',
-        file: 'src/components/TransferSuccessView.tsx',
+        file: 'src/components/transfer/TransferSuccessView.tsx',
         description: 'Erfolgsmeldung nach Transfer mit L2 Shard-Quorum Bestätigung und Export-Option.',
         auth: true,
         appState: {
@@ -123,7 +128,7 @@ export const TOUR_STEPS = [
         id: '2.7',
         chapter: 2,
         title: 'Gutschein / Bundle empfangen',
-        file: 'src/components/ReceiveView.tsx',
+        file: 'src/components/transfer/ReceiveView.tsx',
         description: 'Import von Gutschein-Dateien, QR-Codes oder BLE/NFC Payloads.',
         auth: true,
         appState: { view: 'receive_bundle' }
@@ -132,7 +137,7 @@ export const TOUR_STEPS = [
         id: '2.8',
         chapter: 2,
         title: 'Empfang erfolgreich',
-        file: 'src/components/ReceiveSuccessView.tsx',
+        file: 'src/components/transfer/ReceiveSuccessView.tsx',
         description: 'Bestätigung des importierten Gutscheins und Verbuchung im L1 Speicher.',
         auth: true,
         appState: {
@@ -166,7 +171,7 @@ export const TOUR_STEPS = [
         id: '2.9',
         chapter: 2,
         title: 'Bürgschafts- / Signaturanfrage',
-        file: 'src/components/SignRequestView.tsx',
+        file: 'src/components/wallet/SignRequestView.tsx',
         description: 'Prüfung und Unterzeichnung einer Bürgschaftsanfrage für einen Mitmenschen.',
         auth: true,
         appState: {
@@ -207,20 +212,11 @@ export const TOUR_STEPS = [
         }
     },
     {
-        id: '2.10',
-        chapter: 2,
-        title: 'Aktivitäten & Verlauf',
-        file: 'src/components/Activities.tsx',
-        description: 'Echtzeit-Chronik aller Wallet-Ereignisse, Bürgschaften und Übertragungen.',
-        auth: true,
-        appState: { view: 'activities' }
-    },
-    {
         id: '2.11',
         chapter: 2,
         title: 'Transaktionshistorie',
-        file: 'src/components/TransactionHistoryView.tsx',
-        description: 'Detaillierter Audit-Trail über alle Transaktionen mit CSV-Export.',
+        file: 'src/components/transfer/TransactionHistoryView.tsx',
+        description: 'Detaillierter Zahlungsverlauf mit Filter, CSV-Export und integriertem Ereignis-Protokoll im Expertenmodus.',
         auth: true,
         appState: { view: 'transaction_history' }
     },
@@ -230,7 +226,7 @@ export const TOUR_STEPS = [
         id: '3.1',
         chapter: 3,
         title: 'Kontakte & Vertrauen (Übersicht)',
-        file: 'src/components/AddressBook.tsx',
+        file: 'src/components/contacts/AddressBook.tsx',
         description: 'Subjektives Vertrauensnetzwerk mit 4 Stufen (Als Mensch bestätigt, Bekannt, Freund, Enger Vertrauter), Reichweite und Visitenkarten-Teilen.',
         auth: true,
         appState: { view: 'address_book' }
@@ -239,7 +235,7 @@ export const TOUR_STEPS = [
         id: '3.2',
         chapter: 3,
         title: 'Kontakt hinzufügen (Einstieg)',
-        file: 'src/components/AddContactModal.tsx',
+        file: 'src/components/contacts/AddContactModal.tsx',
         description: 'Zentrales Einstiegsmodal mit 4 Wegen: QR scannen, Zwischenablage, Datei (.hmcard) und Benutzer-ID.',
         auth: true,
         appState: { view: 'address_book', initialOpenAddModal: true }
@@ -317,7 +313,7 @@ export const TOUR_STEPS = [
         chapter: 4,
         title: 'Einstellungen: Erweitert',
         file: 'src/components/settings/AdvancedTab.tsx',
-        description: 'L2 Collision Lock Shards, Host-Modus für eigene Dienste, CEL-Gutschein-Standards und Entwickleroptionen.',
+        description: 'L2 Collision Lock Shards, CEL-Gutschein-Standards und Entwickleroptionen.',
         auth: true,
         appState: { view: 'settings', initialSection: 'advanced' },
         settingsTab: 'advanced'
@@ -328,7 +324,7 @@ export const TOUR_STEPS = [
         id: '5.1',
         chapter: 5,
         title: 'Konflikt-Übersicht',
-        file: 'src/components/ConflictListView.tsx',
+        file: 'src/components/conflicts/ConflictListView.tsx',
         description: 'Erkannte Double-Spend Versuche und Shared-Signature Trap (SST V4) Meldungen.',
         auth: true,
         appState: { view: 'conflict_list' }
@@ -337,7 +333,7 @@ export const TOUR_STEPS = [
         id: '5.2',
         chapter: 5,
         title: 'Konflikt-Details',
-        file: 'src/components/ConflictDetailsView.tsx',
+        file: 'src/components/conflicts/ConflictDetailsView.tsx',
         description: 'Kryptographischer Beweis des Double-Spend Betrugs mit Offender-Enttarnung.',
         auth: true,
         appState: { view: 'conflict_details', proofId: MOCK_PROOF_ID }
@@ -346,7 +342,7 @@ export const TOUR_STEPS = [
         id: '5.3',
         chapter: 5,
         title: 'Fork-Lock Sicherheits-Sperre',
-        file: 'src/components/ForkLockOverlay.tsx',
+        file: 'src/components/auth/ForkLockOverlay.tsx',
         description: 'Sofortige Profil-Sperre bei gleichzeitiger Fork-/Klon-Nutzung auf mehreren Geräten.',
         auth: true,
         appState: { view: 'logged_in' },
@@ -356,7 +352,7 @@ export const TOUR_STEPS = [
         id: '5.4',
         chapter: 5,
         title: 'Hilfe-Center',
-        file: 'src/components/HelpCenterView.tsx',
+        file: 'src/components/support/HelpCenterView.tsx',
         description: 'Zentrales Hilfe-Center mit thematischen Erklärungen, Suchfunktion, Kategorien und Verwandten Themen.',
         auth: false,
         appState: { view: 'help_center' }
@@ -365,7 +361,7 @@ export const TOUR_STEPS = [
         id: '5.5',
         chapter: 5,
         title: 'Support & Spenden',
-        file: 'src/components/SupportView.tsx',
+        file: 'src/components/support/SupportView.tsx',
         description: 'Hilfskanäle, Projektbeitrag, Feedback und Spendenmöglichkeiten für die Entwickler.',
         auth: true,
         appState: { view: 'support' }
@@ -374,7 +370,7 @@ export const TOUR_STEPS = [
         id: '5.6',
         chapter: 5,
         title: 'Bug-Report & Diagnose',
-        file: 'src/components/BugReportView.tsx',
+        file: 'src/components/support/BugReportView.tsx',
         description: 'Systemdiagnose, anonymisierte Fehler-Logs und GitHub-Issue Vorbereitung.',
         auth: true,
         appState: { view: 'bug_report' }
@@ -424,13 +420,58 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
         devModeUnlocked: true,
         privacyDefault: "ask",
         preferredLanguage: "de",
+        shareMinLevel: 1,
+        mediaAutoLoadMaxHops: 2,
+        marketPollWifiOnly: false,
+        marketSyncEnabled: true,
+        wotShareViaSync: true,
+        postAcceptFromContacts: true,
+        syncBackupEnabled: true,
+        autoBackupEnabled: true,
+        uiMode: "simple",
         customServers: [
             { url: "https://l2-node1.humoco.org", name: "Frankfurt Shard #1", isActive: true },
             { url: "https://l2-node2.humoco.org", name: "Zürich Shard #2", isActive: true },
             { url: "https://l2-node3.humoco.org", name: "Wien Shard #3", isActive: true }
         ],
-        regionalMeshSources: []
+        regionalMeshSources: [],
+        marketSelectedSyncs: [
+            {
+                writeUrl: "https://sync-freiburg.humoco.org/write",
+                readUrl: "https://sync-freiburg.humoco.org/read",
+                dropPub: "drop_pub_freiburg_01"
+            }
+        ],
+        publicSyncs: []
     };
+
+    const MOCK_WOT_SUMMARY = {
+        ratedContactsCount: 2,
+        verifiedHumansCount: 0,
+        closeConfidantsCount: 1,
+        importedPeerListsCount: 2,
+        ownListVersion: 1,
+        ownListMaxHops: 2,
+        providerFiltersCount: 0
+    };
+
+    function detectMockReachPreset() {
+        const wot = MOCK_WOT_SUMMARY.ownListMaxHops;
+        const share = MOCK_SETTINGS.shareMinLevel;
+        const card = MOCK_MY_MARKET_PROFILE.maxHops;
+        const media = MOCK_SETTINGS.mediaAutoLoadMaxHops;
+        let preset = 'custom';
+        if (wot === 1 && share === 2 && card === 1 && media === 1) preset = 'near';
+        else if (wot === 2 && share === 1 && card === 2 && media === 2) preset = 'medium';
+        else if (wot === 3 && share === 1 && card === 3 && media === 2) preset = 'far';
+        return {
+            preset: preset,
+            ownListMaxHops: wot,
+            cardMaxHops: card,
+            shareMinLevel: share,
+            mediaAutoLoadMaxHops: media
+        };
+    }
 
     const MOCK_STANDARDS = [
         {
@@ -466,7 +507,16 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
             displayCurrency: "Minuto",
             displayStandardName: "Minuto Standard",
             allowPartialTransfers: true,
-            trust: { trustScore: 0.85, level: 3, directEndorsements: 3 }
+            trust: {
+                score: 0.85,
+                trustPercent: 85,
+                isOwnVoucher: true,
+                blockedByOffender: false,
+                shortestHops: 0,
+                additionalPathsCount: 0,
+                viaGuarantor: false,
+                bestPathNames: ["Alice Musterfrau"],
+            }
         },
         {
             localInstanceId: "inst_sample_02",
@@ -487,7 +537,17 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
             displayCurrency: "FreeTaler",
             displayStandardName: "FreeTaler Standard",
             allowPartialTransfers: true,
-            trust: { trustScore: 0.60, level: 2, directEndorsements: 2 }
+            trust: {
+                score: 0.60,
+                trustPercent: 60,
+                isOwnVoucher: false,
+                blockedByOffender: false,
+                shortestHops: 1,
+                primaryBridgeName: "Bob Baumeister",
+                additionalPathsCount: 1,
+                viaGuarantor: false,
+                bestPathNames: ["Bob Baumeister"],
+            }
         }
     ];
 
@@ -497,7 +557,17 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
         displayCurrency: "Minuto",
         displayStandardName: "Minuto Standard",
         isTestVoucher: false,
-        trust: { trustScore: 0.85, level: 3, directEndorsements: 3 },
+        trust: {
+            score: 0.85,
+            trustPercent: 85,
+            isOwnVoucher: false,
+            blockedByOffender: false,
+            shortestHops: 1,
+            primaryBridgeName: "Bob Baumeister",
+            additionalPathsCount: 1,
+            viaGuarantor: false,
+            bestPathNames: ["Bob Baumeister"],
+        },
         voucher: {
             voucherStandard: {
                 name: "Minuto",
@@ -807,18 +877,38 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
         },
         "get_user_id": () => MOCK_USER_DID,
         "get_local_instance_id": () => "inst_alice_local_dev_node",
-        "is_session_active": () => {
-            if (window.__HUMOCO_SCENARIO__ === 'empty') return false;
-            if (window.__HUMOCO_TOUR__) {
+        "get_session_status": () => {
+            let isUnlocked = true;
+            let hasCachedSession = true;
+            if (window.__HUMOCO_SCENARIO__ === 'empty') {
+                isUnlocked = false;
+                hasCachedSession = false;
+            } else if (window.__HUMOCO_TOUR__) {
                 const s = window.__HUMOCO_TOUR__.getState();
-                if (s.isSessionActive !== undefined) return s.isSessionActive;
-                if (s.isAuthenticated !== undefined) return s.isAuthenticated;
+                isUnlocked = s.isAuthenticated ?? true;
+                hasCachedSession = s.hasCachedSession ?? isUnlocked;
             }
-            return true;
+            return {
+                isUnlocked,
+                hasCachedSession,
+                accessMode: isUnlocked ? 'full' : 'locked',
+                baseAccessMode: isUnlocked ? 'full' : 'locked',
+            };
         },
         "login": () => null,
         "logout": () => null,
-        "unlock_session": () => null,
+        "unlock_session": () => ({
+            isUnlocked: true,
+            hasCachedSession: true,
+            accessMode: 'full',
+            baseAccessMode: 'full',
+        }),
+        "unlock_session_with_pin": () => ({
+            isUnlocked: true,
+            hasCachedSession: true,
+            accessMode: 'dailyPay',
+            baseAccessMode: 'dailyPay',
+        }),
         "lock_session": () => null,
         "refresh_session_activity": () => null,
         "update_user_profile": () => null,
@@ -833,7 +923,45 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
 
         // --- Settings ---
         "get_settings": () => MOCK_SETTINGS,
-        "save_settings": () => null,
+        "get_app_settings": () => MOCK_SETTINGS,
+        "save_settings": (args) => {
+            if (args && args.settings) Object.assign(MOCK_SETTINGS, args.settings);
+            return null;
+        },
+        "save_app_settings": (args) => {
+            if (args && args.settings) Object.assign(MOCK_SETTINGS, args.settings);
+            return null;
+        },
+        "get_reach_preset": () => detectMockReachPreset(),
+        "apply_reach_preset": (args) => {
+            const p = args && args.preset;
+            if (p === 'near') {
+                MOCK_WOT_SUMMARY.ownListMaxHops = 1;
+                MOCK_SETTINGS.shareMinLevel = 2;
+                MOCK_MY_MARKET_PROFILE.maxHops = 1;
+                MOCK_SETTINGS.mediaAutoLoadMaxHops = 1;
+            } else if (p === 'medium') {
+                MOCK_WOT_SUMMARY.ownListMaxHops = 2;
+                MOCK_SETTINGS.shareMinLevel = 1;
+                MOCK_MY_MARKET_PROFILE.maxHops = 2;
+                MOCK_SETTINGS.mediaAutoLoadMaxHops = 2;
+            } else if (p === 'far') {
+                MOCK_WOT_SUMMARY.ownListMaxHops = 3;
+                MOCK_SETTINGS.shareMinLevel = 1;
+                MOCK_MY_MARKET_PROFILE.maxHops = 3;
+                MOCK_SETTINGS.mediaAutoLoadMaxHops = 2;
+            } else {
+                throw new Error('Invalid reach preset: ' + p);
+            }
+            return detectMockReachPreset();
+        },
+        "get_wot_summary": () => MOCK_WOT_SUMMARY,
+        "set_wot_max_hops": (args) => {
+            if (args && typeof args.maxHops === 'number') {
+                MOCK_WOT_SUMMARY.ownListMaxHops = Math.min(3, Math.max(1, args.maxHops));
+            }
+            return MOCK_WOT_SUMMARY;
+        },
         "benchmark_l2_servers": () => [
             { url: "https://l2-node1.humoco.org", latencyMs: 14, reachable: true },
             { url: "https://l2-node2.humoco.org", latencyMs: 22, reachable: true },
@@ -938,6 +1066,14 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
         "get_contacts": () => window.__HUMOCO_SCENARIO__ === 'empty' ? [] : MOCK_CONTACTS,
         "save_contact": () => null,
         "delete_contact": () => null,
+        "get_my_quick_contact": () => ({
+            did: MOCK_USER_DID,
+            name: "Alice Musterfrau",
+            syncUrls: ["https://sync.humoco.org"],
+            uri: 'humoco://contact?did=' + encodeURIComponent(MOCK_USER_DID) + '&name=Alice%20Musterfrau',
+            qrSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#ffffff"/><rect x="12" y="12" width="24" height="24" fill="#0f172a"/></svg>'
+        }),
+        "encode_text_qr_svg": () => '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#ffffff"/><rect x="12" y="12" width="24" height="24" fill="#0f172a"/></svg>',
         "get_market_view": () => window.__HUMOCO_SCENARIO__ === 'empty' ? { board: [], people: [], now: Math.floor(Date.now() / 1000) } : MOCK_MARKET_SNAPSHOT,
         "get_my_market_profile": () => window.__HUMOCO_SCENARIO__ === 'empty' ? null : MOCK_MY_MARKET_PROFILE,
         "save_my_market_profile": (args) => {
@@ -987,7 +1123,6 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
             return MOCK_MY_MARKET_PROFILE;
         },
         "export_forward_card": () => ({ exportPayload: "humoco://card/alice_payload", targetDid: MOCK_USER_DID }),
-        "recommend_market_card": () => ({ exportPayload: "humoco://card/rec_payload", targetDid: MOCK_USER_DID }),
         "import_contact_card": () => ({ did: MOCK_CAROL_DID, importedCount: 1 }),
         "delete_foreign_contact_card": () => null,
         "preview_contact_trust_change": () => ({ scoreDelta: 0.25, newLevel: 3, bottlenecks: [] }),
@@ -1076,7 +1211,8 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
             sealTimestamp: "2026-11-10T07:00:00Z",
             blobCount: 42,
             customStandardCount: 2,
-            protectionMode: "password"
+            protectionMode: "password",
+            localCollision: null
         }),
         "restore_wallet_backup": () => ({
             folderName: "alice_wallet",
@@ -1086,13 +1222,29 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
             restoredStandardsCount: 2,
             l2ReconciliationStatus: "reconciled"
         }),
+        "reset_local_password_via_backup": () => null,
+        "preview_mnemonic_identity": () => ({
+            userId: MOCK_USER_DID,
+            localCollision: null
+        }),
+        "stage_dropped_backup_bytes": () => "/tmp/staged_dropped.hmcbackup",
         "run_auto_backup_sync": () => handlers["get_backup_status"](),
         "sync_backup": () => ({ uploadedTo: 1, authorizedTargets: 1, paddedBytes: 4096, errors: [] }),
-        "fetch_and_inspect_backup": () => ({
+        "probe_sync_backup": () => ({
+            status: "found",
             stagedPath: "/tmp/staged_backup",
-            matchedKeyKind: "password",
+            matchedKeyKind: "stealth",
             sourceUrl: "https://sync.humoco.org",
-            inspection: handlers["inspect_wallet_backup"]()
+            inspection: handlers["inspect_wallet_backup"](),
+            userId: MOCK_USER_DID,
+            localCollision: null,
+            resolvedSyncTargets: [{
+                writeUrl: "https://sync.humoco.org/sync.php",
+                readUrl: "https://sync.humoco.org/data",
+                dropPub: "drop_pub_01",
+                registerUrl: null
+            }],
+            error: null
         }),
         "reconcile_restored_wallet_l2": () => ({
             activeVoucherQueriesCount: 2,
@@ -1136,8 +1288,7 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
             marketInquiries: 0,
             pendingSignRequests: [],
             pendingWotHandshakes: [],
-            sellerInquiries: [],
-            buyerInquiries: [],
+            inquiries: [],
             unacknowledgedPayments: []
         }),
         "sync_post_channels": () => ({ fetchedItems: 1, processedItems: 1, errors: [] }),
@@ -1145,22 +1296,178 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
         "reply_detached_signature_via_post": () => ({ success: true }),
         "send_wot_handshake_via_post": () => ({ success: true }),
         "accept_wot_handshake": () => ({ success: true }),
-        "send_market_inquiry_via_post": () => ({ inquiryId: "inq_01", status: "sent" }),
-        "reply_market_inquiry_via_post": () => ({ inquiryId: "inq_01", status: "replied" }),
+        "send_market_inquiry_via_post": () => ({ inquiryId: "inq_01", status: "open" }),
+        "send_market_inquiry_message_via_post": () => ({ inquiryId: "inq_01", status: "confirmed" }),
+        "mark_inquiry_read": () => null,
         "dismiss_pending_post_item": () => null,
+        "get_app_notices": () => ({ lastSyncAt: null, notices: [] }),
+        "mark_app_notices_read": () => ({ lastSyncAt: null, notices: [] }),
+        "clear_app_notices": () => ({ lastSyncAt: null, notices: [] }),
+
+        // --- Social & Emergency Recovery ---
+        "export_profile_mnemonic": () => ({
+            phrase: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            languageCode: 0,
+            hasBip39Passphrase: false,
+            kitUri: "humoco://kit?v=1&ent=00000000000000000000000000000000&lang=0",
+            qrSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#eee"/></svg>',
+            syncUrls: ["https://sync.humoco.org"],
+            guardianNames: ["Bob", "Carol", "David"]
+        }),
+        "confirm_emergency_sheet_saved": () => ({
+            confirmedAt: Math.floor(Date.now() / 1000),
+            backupSyncResult: { uploadedTo: 1, authorizedTargets: 1, paddedBytes: 65536, errors: [] }
+        }),
+        "get_recovery_protection_status": () => ({
+            hasVoucher: true,
+            confirmedGuardiansCount: 2,
+            requiredThreshold: 2,
+            guardians: [
+                {
+                    userId: MOCK_RECIPIENT_DID,
+                    displayName: "Bob Baumeister",
+                    shareIndex: 1,
+                    status: { status: "confirmed", ackedAt: Math.floor(Date.now() / 1000) - 3600 },
+                    assignedAt: Math.floor(Date.now() / 1000) - 7200,
+                    lastContactedAt: Math.floor(Date.now() / 1000) - 3600,
+                    isStale90d: false,
+                    updatedAt: Math.floor(Date.now() / 1000) - 3600
+                },
+                {
+                    userId: MOCK_CAROL_DID,
+                    displayName: "Carol Designer",
+                    shareIndex: 2,
+                    status: { status: "confirmed", ackedAt: Math.floor(Date.now() / 1000) - 3600 },
+                    assignedAt: Math.floor(Date.now() / 1000) - 7200,
+                    lastContactedAt: Math.floor(Date.now() / 1000) - 3600,
+                    isStale90d: false,
+                    updatedAt: Math.floor(Date.now() / 1000) - 3600
+                },
+                {
+                    userId: "did:key:z6MkdDavidHelper789",
+                    displayName: "David Helfer",
+                    shareIndex: 3,
+                    status: { status: "pending" },
+                    assignedAt: Math.floor(Date.now() / 1000) - 7200,
+                    lastContactedAt: null,
+                    isStale90d: false,
+                    updatedAt: Math.floor(Date.now() / 1000) - 7200
+                }
+            ],
+            emergencySheetConfirmedAt: Math.floor(Date.now() / 1000) - 86400,
+            hasIdentityRecovery: true,
+            syncBackupCount: 2,
+            hasSyncBackup: true,
+            hasLocalBackup: true,
+            hasVoucherBackup: true,
+            guardianWards: []
+        }),
+        "setup_social_recovery_guardians": () => ({
+            rotationEpoch: 1,
+            thresholdM: 2,
+            guardiansCount: 3,
+            postSyncResult: { fetchedItems: 0, processedItems: 0, errors: [] },
+            backupSyncResult: { uploadedTo: 1, authorizedTargets: 1, paddedBytes: 65536, errors: [] }
+        }),
+        "revoke_social_recovery": () => ({
+            rotationEpoch: 2,
+            revokedGuardiansCount: 3,
+            postSyncResult: { fetchedItems: 0, processedItems: 0, errors: [] },
+            backupSyncResult: null
+        }),
+        "inspect_emergency_kit_uri": () => ({
+            phrase: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            wordCount: 12,
+            language: "english",
+            hasBip39Passphrase: false,
+            userPrefix: null,
+            syncUrls: ["https://sync.humoco.org"],
+            syncDescriptorsJson: []
+        }),
+        "start_social_recovery_session": () => ({
+            sasCode: "482-910",
+            createdAt: Math.floor(Date.now() / 1000),
+            nameHint: "Alice",
+            requestUri: "humoco://recovery-req?v=1&pk=abcdef&ts=" + Math.floor(Date.now() / 1000) + "&name=Alice",
+            sessionMode: "restore_new_device",
+            targetFolderName: null,
+            ownerDid: null,
+            ownerDisplayName: null,
+            rotationEpoch: null,
+            thresholdM: null,
+            collectedCount: 0,
+            questionIds: null,
+            hasEnoughShares: false,
+            discoveredSyncUrls: []
+        }),
+        "get_active_recovery_session": () => null,
+        "cancel_social_recovery_session": () => null,
+        "import_guardian_recovery_reply": () => ({
+            sasCode: "482-910",
+            createdAt: Math.floor(Date.now() / 1000),
+            nameHint: "Alice",
+            requestUri: "humoco://recovery-req?v=1&pk=abcdef&ts=" + Math.floor(Date.now() / 1000) + "&name=Alice",
+            sessionMode: "restore_new_device",
+            targetFolderName: null,
+            ownerDid: MOCK_USER_DID,
+            ownerDisplayName: "Alice",
+            rotationEpoch: 1,
+            thresholdM: 2,
+            collectedCount: 2,
+            questionIds: [1, 2, 3],
+            hasEnoughShares: true,
+            discoveredSyncUrls: ["https://sync.humoco.org"]
+        }),
+        "inspect_guardian_recovery_request": () => ({
+            sasCode: "482-910",
+            requestedAt: Math.floor(Date.now() / 1000) - 60,
+            isStale48h: false,
+            nameHint: "Alice",
+            wards: [
+                {
+                    ownerDid: MOCK_USER_DID,
+                    ownerDisplayName: "Alice",
+                    rotationEpoch: 1,
+                    thresholdM: 2,
+                    totalN: 3,
+                    updatedAt: Math.floor(Date.now() / 1000) - 3600
+                }
+            ]
+        }),
+        "approve_guardian_recovery_request": () => ({
+            replyUri: "humoco://recovery-reply?v=1&data=mockdata",
+            replyQrSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#eee"/></svg>',
+            sasCode: "482-910",
+            ownerDisplayName: "Alice"
+        }),
+        "complete_social_recovery": () => ({
+            folderName: "alice_wallet",
+            profileName: "Alice",
+            mode: "restore_new_device",
+            outcome: "restored_from_sync",
+            backupEpoch: 1,
+            backupTxNonce: 2,
+            activeVoucherQueriesCount: 2,
+            reconciledSpentCount: 0,
+            restoredStandardsCount: 1,
+            l2ReconciliationStatus: "reconciled",
+            pendingRestoreL2Reconciliation: false,
+            localCollision: null,
+            resolvedSyncTargets: []
+        }),
 
         // --- Logs & Diagnostics ---
         "get_latest_logs": () => [
-            "[INFO] HuMoCo Core v0.5.1 initialized with strict L1 autonomy",
+            "[INFO] HuMoCo Core v${APP_VERSION} initialized with strict L1 autonomy",
             "[INFO] SST V4 Trap verification: deterministic double-spend protection armed",
             "[INFO] Connected to 3/3 configured L2 Collision Lock nodes (14/20 mesh quorum ready)",
             "[DEBUG] Background PostBox poll: 1 pending item retrieved (latency 22ms)",
-            "[DEBUG] Web of Trust SD-JWT sync completed: 2 contacts verified (depth=3)"
+            "[DEBUG] Web of Trust SD-JWT sync completed: 2 contacts verified (depth=2)"
         ].join("\\n"),
         "log_to_backend": () => null,
 
         // --- Tauri Plugins ---
-        "plugin:app|version": () => "0.5.1",
+        "plugin:app|version": () => "${APP_VERSION}",
         "plugin:app|name": () => "HuMoCo Wallet",
         "plugin:app|tauri_version": () => "2.11.0",
         "plugin:log|log": () => null,

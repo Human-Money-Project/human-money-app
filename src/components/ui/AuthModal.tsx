@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from './Button';
 import { Input } from './Input';
+import { ModalShell } from './ModalShell';
 
 interface AuthModalProps {
     isOpen: boolean;
@@ -9,44 +10,91 @@ interface AuthModalProps {
     onCancel: () => void;
     title?: string;
     description?: string;
+    errorMsg?: string;
+    credentialKind?: 'password' | 'pin';
+    canSwitchToPassword?: boolean;
+    onSwitchToPassword?: () => void;
 }
 
-export function AuthModal({ isOpen, onConfirm, onCancel, title, description }: AuthModalProps) {
+export function AuthModal({
+    isOpen,
+    onConfirm,
+    onCancel,
+    title,
+    description,
+    errorMsg,
+    credentialKind = 'password',
+    canSwitchToPassword = false,
+    onSwitchToPassword,
+}: AuthModalProps) {
     const { t } = useTranslation();
     const [password, setPassword] = useState('');
+    const isPin = credentialKind === 'pin';
 
-    // Reset password field when modal opens
+    // Reset credential field when modal opens or switches between PIN and password
     useEffect(() => {
         if (isOpen) setPassword('');
-    }, [isOpen]);
-
-    if (!isOpen) return null;
+    }, [isOpen, credentialKind]);
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
         onConfirm(password);
     };
 
+    const resolvedTitle = title || (isPin ? t('auth.pinReauthTitle') : t('auth.authenticationRequired'));
+    const resolvedDescription = description || (isPin ? t('auth.pinReauthDesc') : t('auth.enterPasswordToContinue'));
+
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
-            <div className="w-full max-w-md rounded-lg bg-bg-card border border-theme-subtle p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-200">
-                <h2 className="text-xl font-bold text-theme-primary mb-2">{title || t('auth.authenticationRequired')}</h2>
-                <p className="text-sm text-theme-light mb-6">{description || t('auth.enterPasswordToContinue')}</p>
-                
+        <ModalShell
+            isOpen={isOpen}
+            onClose={onCancel}
+            closeOnBackdrop={false}
+            hideCloseButton={true}
+            maxWidth="md"
+            zIndexClass="z-50"
+            title={resolvedTitle}
+            description={resolvedDescription}
+        >
+            <div className="space-y-4">
+                {errorMsg && (
+                    <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+                        {errorMsg}
+                    </div>
+                )}
+
                 <form onSubmit={handleSubmit} className="space-y-4">
-                    <Input 
-                        type="password" 
-                        value={password} 
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder={t('auth.walletPasswordPlaceholder')}
+                    <Input
+                        type="password"
+                        inputMode={isPin ? 'numeric' : undefined}
+                        maxLength={isPin ? 8 : undefined}
+                        value={password}
+                        onChange={(e) => {
+                            const val = e.target.value;
+                            setPassword(isPin ? val.replace(/\D/g, '').slice(0, 8) : val);
+                        }}
+                        placeholder={isPin ? t('auth.enterQuickPinPlaceholder') : t('auth.walletPasswordPlaceholder')}
                         autoFocus
                     />
-                    <div className="flex justify-end gap-3 mt-6">
-                        <Button type="button" variant="secondary" onClick={onCancel}>{t('common.cancel')}</Button>
-                        <Button type="submit" disabled={!password}>{t('common.confirm')}</Button>
+                    <div className="flex items-center justify-between gap-3 pt-2">
+                        <div>
+                            {isPin && canSwitchToPassword && onSwitchToPassword && (
+                                <button
+                                    type="button"
+                                    data-testid="auth-modal-switch-password"
+                                    onClick={onSwitchToPassword}
+                                    className="text-xs font-semibold text-theme-primary hover:underline cursor-pointer"
+                                >
+                                    {t('auth.useMasterPasswordInstead')}
+                                </button>
+                            )}
+                        </div>
+                        <div className="flex justify-end gap-3">
+                            <Button type="button" variant="secondary" onClick={onCancel}>{t('common.cancel')}</Button>
+                            <Button type="submit" disabled={isPin ? password.length < 6 : !password}>{t('common.confirm')}</Button>
+                        </div>
                     </div>
                 </form>
             </div>
-        </div>
+        </ModalShell>
     );
 }

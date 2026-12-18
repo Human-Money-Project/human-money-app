@@ -1,10 +1,13 @@
 // src-tauri/src/state.rs
-use std::sync::{Mutex, MutexGuard};
-use log::{info, error};
+use crate::models::{FrontendAddressBook, FrontendContact, TransactionRecord};
+use crate::settings::{
+    AppConfigDto, InternalLifecycleState, SecurityPolicy, UiPreferences,
+    INTERNAL_LIFECYCLE_STATE_KEY, SECURITY_POLICY_KEY, UI_PREFERENCES_KEY,
+};
 use chrono::{Duration, Utc};
-use human_money_core::app_service::{AppService, AppFacadeError};
-use crate::models::{TransactionRecord, FrontendAddressBook, FrontendContact};
-use crate::settings::{AppSettings, SETTINGS_KEY};
+use human_money_core::app_service::{AppFacadeError, AppService};
+use log::{error, info};
+use std::sync::{Mutex, MutexGuard};
 
 pub const TRANSACTION_HISTORY_KEY: &str = "transaction_history";
 pub const CONTACTS_DATA_NAME: &str = "address_book";
@@ -13,7 +16,12 @@ pub const MARKET_CARD_STORE_KEY: &str = "market_card_store";
 pub const MARKET_OWN_PROFILE_KEY: &str = "market_own_profile";
 pub const MARKET_SYNC_ADMIN_KEY: &str = "market_sync_admin";
 pub const MARKET_SYNC_KEY: &str = "market_sync_state";
+pub const BACKUP_SYNC_STATE_KEY: &str = "backup_sync_state";
 pub const MARKET_POST_STATE_KEY: &str = "market_post_state";
+pub const APP_NOTICES_KEY: &str = "app_notices";
+pub const MAX_APP_NOTICES: usize = 50;
+pub const RECOVERY_OWNER_STATE_KEY: &str = "recovery_owner_state";
+pub const RECOVERY_GUARDIAN_VAULT_KEY: &str = "recovery_guardian_vault";
 pub const BUNDLE_RETENTION_DAYS: i64 = 90;
 
 pub fn own_media_storage_key(image_token: &str) -> String {
@@ -22,6 +30,13 @@ pub fn own_media_storage_key(image_token: &str) -> String {
 
 pub fn cached_media_storage_key(blob_id: &str) -> String {
     format!("market_media_cache_{}", blob_id)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequiredAccess {
+    Unlocked,
+    DailyPay,
+    Full,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -50,9 +65,7 @@ pub struct StoredPostState {
     #[serde(default)]
     pub pending_wot_packages_by_msg_id: std::collections::BTreeMap<String, String>,
     #[serde(default)]
-    pub seller_inquiries: Vec<crate::models::FrontendMarketInquiryItem>,
-    #[serde(default)]
-    pub buyer_inquiries: Vec<crate::models::FrontendMarketInquiryItem>,
+    pub inquiries: Vec<crate::models::FrontendMarketInquiryItem>,
     #[serde(default)]
     pub inquiry_rate_tracker: humoco_market::InquiryRateTracker,
 }
@@ -64,8 +77,8 @@ pub struct StoredSyncAdmin {
     pub sync_index: u32,
     pub data_dir: String,
     pub max_members: usize,
-    #[serde(default = "default_max_total_storage_mb")]
     pub max_total_storage_mb: usize,
+    pub max_user_storage_mb: usize,
     #[serde(default)]
     pub register_url: Option<String>,
     pub policies: std::collections::BTreeMap<String, humoco_market::MemberPolicy>,
@@ -73,38 +86,162 @@ pub struct StoredSyncAdmin {
     pub deny: Vec<String>,
     pub blocked_pubkeys: Vec<String>,
     pub last_members_hash: std::collections::BTreeMap<String, String>,
-}
-
-fn default_max_total_storage_mb() -> usize {
-    256
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revocation: Option<crate::sync_client::SyncRevocationNotice>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct StoredSyncState {
     pub last_upload_at: Option<u64>,
+    #[serde(default)]
+    pub last_poll_at: Option<u64>,
     pub last_readers_hash: Option<String>,
-    pub last_uploaded_card_v: Option<u64>,
     #[serde(default)]
     pub etags_by_read_url: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub last_modified_by_read_url: std::collections::BTreeMap<String, String>,
     #[serde(default)]
-    pub slot_mtimes: std::collections::BTreeMap<String, u64>,
+    pub slot_etags: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub channel_max_bytes_by_write_url: std::collections::BTreeMap<String, usize>,
+    #[serde(default)]
+    pub card_base_uploaded_at_by_write_url: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
+    pub card_base_size_by_write_url: std::collections::BTreeMap<String, usize>,
+    #[serde(default)]
+    pub card_base_versions_by_write_url:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, u64>>,
+    #[serde(default)]
+    pub card_delta_active_by_write_url: std::collections::BTreeMap<String, bool>,
+    #[serde(default)]
+    pub card_last_uploaded_versions_by_write_url:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, u64>>,
+    #[serde(default)]
+    pub last_revocation_check_at: std::collections::BTreeMap<String, u64>,
     #[serde(default)]
     pub sync_sources_by_did: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub uploaded_media_blobs: std::collections::HashSet<String>,
+    pub wot_tombstone_fp_by_write_url: std::collections::BTreeMap<String, String>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackupMirrorState {
+    pub base_manifest_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_slot_etag: Option<String>,
+    pub base_uploaded_at: u64,
+    pub base_padded_bytes: usize,
+    pub delta_active: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoredBackupSyncState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_manifest_bytes: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_manifest_sha256: Option<String>,
+    #[serde(default)]
+    pub mirrors_by_write_url: std::collections::BTreeMap<String, BackupMirrorState>,
+}
+
+/// Central application state shared across Tauri commands and background workers.
+///
+/// # Lock Ordering Invariant
+/// Whenever multiple mutexes on `AppState` must be acquired simultaneously,
+/// acquire them strictly in the following total order to prevent deadlocks:
+/// `service -> ui_preferences -> security_policy -> internal_lifecycle -> own_market_profile -> contacts -> wot -> history -> events -> media_negative_cache`.
+///
+/// Never hold any `MutexGuard` across an `.await` point.
 pub struct AppState {
     pub service: Mutex<AppService>,
     pub history: Mutex<Option<Vec<TransactionRecord>>>,
     pub events: Mutex<Option<Vec<human_money_core::models::wallet_event::WalletEvent>>>,
     pub contacts: Mutex<Option<crate::models::FrontendAddressBook>>,
-    pub settings: Mutex<Option<AppSettings>>,
-    pub(crate) regional_views: Mutex<Option<crate::checkout::RegionalViewCache>>,
+    pub ui_preferences: Mutex<Option<UiPreferences>>,
+    pub security_policy: Mutex<Option<SecurityPolicy>>,
+    pub internal_lifecycle: Mutex<Option<InternalLifecycleState>>,
+    pub own_market_profile: Mutex<Option<crate::models::StoredOwnMarketProfile>>,
     pub wot: Mutex<Option<humoco_wot::TrustRegister>>,
+    pub recovery_owner: Mutex<Option<Option<crate::models::recovery::RecoveryOwnerState>>>,
+    pub guardian_vault: Mutex<Option<humoco_market::GuardianVaultStore>>,
+    pub app_notices: Mutex<Option<crate::models::StoredAppNotices>>,
+    pub post_op_lock: tokio::sync::Mutex<()>,
     pub media_negative_cache: Mutex<std::collections::HashMap<String, u64>>,
+    pub startup_launch_items: Mutex<Vec<String>>,
+}
+
+/// Loads an encrypted raw byte block, returning `Ok(None)` only on `StorageError::NotFound`.
+///
+/// Propagates lock, session, authentication, and I/O errors without silent defaults.
+pub fn load_encrypted_bytes_opt(
+    service: &mut AppService,
+    key: &str,
+    password: Option<&str>,
+) -> Result<Option<Vec<u8>>, AppFacadeError> {
+    match service.load_encrypted_data(key, password) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(AppFacadeError::Storage(human_money_core::StorageError::NotFound)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Loads and deserializes an encrypted JSON block, returning `Ok(None)` only on `StorageError::NotFound`.
+///
+/// Propagates lock, session, authentication, I/O, and JSON parse errors without silent defaults.
+pub fn load_encrypted_json_opt<T: serde::de::DeserializeOwned>(
+    service: &mut AppService,
+    key: &str,
+    password: Option<&str>,
+) -> Result<Option<T>, AppFacadeError> {
+    match load_encrypted_bytes_opt(service, key, password)? {
+        Some(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| AppFacadeError::Json(format!("Failed to parse {}: {}", key, e))),
+        None => Ok(None),
+    }
+}
+
+/// Loads and deserializes an encrypted JSON block, falling back to `T::default()` only on `StorageError::NotFound`.
+///
+/// Propagates lock, session, authentication, I/O, and JSON parse errors so corrupt or locked
+/// storage is never silently treated as empty state.
+pub fn load_encrypted_json_or_default<T: serde::de::DeserializeOwned + Default>(
+    service: &mut AppService,
+    key: &str,
+    password: Option<&str>,
+) -> Result<T, AppFacadeError> {
+    Ok(load_encrypted_json_opt(service, key, password)?.unwrap_or_default())
+}
+
+/// Saves raw encrypted bytes under `key`.
+pub fn save_encrypted_bytes(
+    service: &mut AppService,
+    key: &str,
+    bytes: &[u8],
+    password: Option<&str>,
+) -> Result<(), AppFacadeError> {
+    service.save_encrypted_data(key, bytes, password)
+}
+
+/// Serializes `value` as JSON and saves it to the encrypted store under `key`.
+pub fn save_encrypted_json<T: serde::Serialize>(
+    service: &mut AppService,
+    key: &str,
+    value: &T,
+    password: Option<&str>,
+) -> Result<(), AppFacadeError> {
+    let bytes = serde_json::to_vec(value)
+        .map_err(|e| AppFacadeError::Json(format!("Failed to serialize {}: {}", key, e)))?;
+    save_encrypted_bytes(service, key, &bytes, password)
+}
+
+fn endpoints_overlap(a_read: &str, a_write: &str, b_read: &str, b_write: &str) -> bool {
+    let ar = crate::services::common::normalize_sync_url(a_read);
+    let aw = crate::services::common::normalize_sync_url(a_write);
+    let br = crate::services::common::normalize_sync_url(b_read);
+    let bw = crate::services::common::normalize_sync_url(b_write);
+    (!ar.is_empty() && (ar == br || ar == bw)) || (!aw.is_empty() && (aw == br || aw == bw))
 }
 
 impl AppState {
@@ -114,50 +251,438 @@ impl AppState {
             history: Mutex::new(None),
             events: Mutex::new(None),
             contacts: Mutex::new(None),
-            settings: Mutex::new(None),
-            regional_views: Mutex::new(None),
+            ui_preferences: Mutex::new(None),
+            security_policy: Mutex::new(None),
+            internal_lifecycle: Mutex::new(None),
+            own_market_profile: Mutex::new(None),
             wot: Mutex::new(None),
+            recovery_owner: Mutex::new(None),
+            guardian_vault: Mutex::new(None),
+            app_notices: Mutex::new(None),
+            post_op_lock: tokio::sync::Mutex::new(()),
             media_negative_cache: Mutex::new(std::collections::HashMap::new()),
+            startup_launch_items: Mutex::new(Vec::new()),
         }
     }
 
-    // 1. Central helper method to access the locked service
+    // 1. Central helper methods to access the locked service
     pub fn service(&self) -> MutexGuard<'_, AppService> {
         self.service.lock().unwrap()
     }
 
-    // 2. Settings Helpers
-    pub fn get_cached_settings(&self) -> Result<AppSettings, AppFacadeError> {
-        let cache = self.settings.lock().unwrap();
+    pub fn lock_service(&self) -> Result<MutexGuard<'_, AppService>, crate::models::FrontendError> {
+        self.service.lock().map_err(|_| {
+            crate::models::FrontendError::from("Wallet service unavailable".to_string())
+        })
+    }
+
+    /// Enforces `required` access at the Tauri boundary and returns the locked `AppService`.
+    pub fn authorize_and_lock(
+        &self,
+        required: RequiredAccess,
+        password: Option<&str>,
+    ) -> Result<MutexGuard<'_, AppService>, crate::models::FrontendError> {
+        let service = self.lock_service()?;
+        match required {
+            RequiredAccess::Unlocked => {
+                if !service.is_wallet_unlocked() {
+                    return Err(crate::models::FrontendError::from(
+                        AppFacadeError::WalletLocked,
+                    ));
+                }
+            }
+            RequiredAccess::DailyPay => {
+                service
+                    .require_access_mode(human_money_core::AccessMode::DailyPay, password)
+                    .map_err(crate::models::FrontendError::from)?;
+            }
+            RequiredAccess::Full => {
+                service
+                    .require_access_mode(human_money_core::AccessMode::Full, password)
+                    .map_err(crate::models::FrontendError::from)?;
+            }
+        }
+        Ok(service)
+    }
+
+    /// Enforces `required` access without holding `AppService` mutex across `.await` points.
+    pub fn authorize(
+        &self,
+        required: RequiredAccess,
+        password: Option<&str>,
+    ) -> Result<(), crate::models::FrontendError> {
+        let _service = self.authorize_and_lock(required, password)?;
+        Ok(())
+    }
+
+    // 2. Settings Helpers (Split into UiPreferences, SecurityPolicy, InternalLifecycleState)
+    fn get_cached_store<T: Clone>(
+        cache: &Mutex<Option<T>>,
+        name: &str,
+    ) -> Result<T, AppFacadeError> {
         cache
+            .lock()
+            .unwrap()
             .as_ref()
             .cloned()
-            .ok_or_else(|| AppFacadeError::Generic("Settings not loaded".to_string()))
+            .ok_or_else(|| AppFacadeError::Generic(format!("{} not loaded", name)))
     }
 
-    pub fn load_settings(&self, service: &mut AppService, password: Option<&str>) -> Result<AppSettings, AppFacadeError> {
-        let settings: AppSettings = match service.load_encrypted_data(SETTINGS_KEY, password) {
-            Ok(data) => serde_json::from_slice(&data).unwrap_or_default(),
-            Err(_) => {
-                info!("No settings file found, creating default settings.");
-                let default_settings = AppSettings::default();
-                let bytes = serde_json::to_vec(&default_settings).unwrap();
-                service
-                    .save_encrypted_data(SETTINGS_KEY, &bytes, password)
-                    .map_err(|e| AppFacadeError::Generic(format!("Failed to save default settings: {}", e)))?;
-                default_settings
+    fn load_store<T>(
+        service: &mut AppService,
+        cache: &Mutex<Option<T>>,
+        key: &str,
+        password: Option<&str>,
+    ) -> Result<T, AppFacadeError>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Default + Clone,
+    {
+        let value: T = match load_encrypted_json_opt::<T>(service, key, password)? {
+            Some(loaded) => loaded,
+            None => {
+                info!("No {} file found, creating default.", key);
+                let default_value = T::default();
+                save_encrypted_json(service, key, &default_value, password).map_err(|e| {
+                    AppFacadeError::Generic(format!("Failed to save default {}: {}", key, e))
+                })?;
+                default_value
             }
         };
-
-        *self.settings.lock().unwrap() = Some(settings.clone());
-        Ok(settings)
+        *cache.lock().unwrap() = Some(value.clone());
+        Ok(value)
     }
 
-    pub fn save_settings(&self, service: &mut AppService, settings: AppSettings, password: Option<&str>) -> Result<(), AppFacadeError> {
-        let bytes = serde_json::to_vec(&settings).map_err(|e| AppFacadeError::Json(e.to_string()))?;
-        service.save_encrypted_data(SETTINGS_KEY, &bytes, password)?;
-        *self.settings.lock().unwrap() = Some(settings);
+    fn get_or_load_store<T>(
+        service: &mut AppService,
+        cache: &Mutex<Option<T>>,
+        key: &str,
+        name: &str,
+        password: Option<&str>,
+    ) -> Result<T, AppFacadeError>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Default + Clone,
+    {
+        if let Ok(cached) = Self::get_cached_store(cache, name) {
+            return Ok(cached);
+        }
+        Self::load_store(service, cache, key, password)
+    }
+
+    fn get_or_load_store_locked<T>(
+        &self,
+        cache: &Mutex<Option<T>>,
+        key: &str,
+        name: &str,
+        password: Option<&str>,
+    ) -> Result<T, crate::models::FrontendError>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Default + Clone,
+    {
+        if let Ok(cached) = Self::get_cached_store(cache, name) {
+            return Ok(cached);
+        }
+        let mut service = self.lock_service()?;
+        Self::load_store(&mut service, cache, key, password)
+            .map_err(crate::models::FrontendError::from)
+    }
+
+    fn save_store<T>(
+        service: &mut AppService,
+        cache: &Mutex<Option<T>>,
+        key: &str,
+        value: T,
+        password: Option<&str>,
+    ) -> Result<(), AppFacadeError>
+    where
+        T: serde::Serialize + Clone,
+    {
+        save_encrypted_json(service, key, &value, password)?;
+        *cache.lock().unwrap() = Some(value);
         Ok(())
+    }
+
+    fn mutate_store_for_owner<T>(
+        &self,
+        expected_owner_did: &str,
+        cache: &Mutex<Option<T>>,
+        key: &str,
+        name: &str,
+        password: Option<&str>,
+        f: impl FnOnce(&mut T) -> bool,
+    ) -> Result<Option<T>, crate::models::FrontendError>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Default + Clone,
+    {
+        let mut service = self.lock_service()?;
+        let Ok(current_did) = service.with_wallet(|w| w.get_user_id().to_string()) else {
+            return Ok(None);
+        };
+        if current_did != expected_owner_did {
+            return Ok(None);
+        }
+        let mut value = Self::get_or_load_store(&mut service, cache, key, name, password)
+            .map_err(crate::models::FrontendError::from)?;
+        if f(&mut value) {
+            Self::save_store(&mut service, cache, key, value.clone(), password)
+                .map_err(crate::models::FrontendError::from)?;
+        }
+        Ok(Some(value))
+    }
+
+    pub fn get_cached_ui_preferences(&self) -> Result<UiPreferences, AppFacadeError> {
+        Self::get_cached_store(&self.ui_preferences, "UiPreferences")
+    }
+
+    pub fn get_or_load_ui_preferences(
+        &self,
+        service: &mut AppService,
+        password: Option<&str>,
+    ) -> Result<UiPreferences, AppFacadeError> {
+        Self::get_or_load_store(
+            service,
+            &self.ui_preferences,
+            UI_PREFERENCES_KEY,
+            "UiPreferences",
+            password,
+        )
+    }
+
+    pub fn get_or_load_ui_preferences_locked(
+        &self,
+        password: Option<&str>,
+    ) -> Result<UiPreferences, crate::models::FrontendError> {
+        self.get_or_load_store_locked(
+            &self.ui_preferences,
+            UI_PREFERENCES_KEY,
+            "UiPreferences",
+            password,
+        )
+    }
+
+    pub fn load_ui_preferences(
+        &self,
+        service: &mut AppService,
+        password: Option<&str>,
+    ) -> Result<UiPreferences, AppFacadeError> {
+        Self::load_store(service, &self.ui_preferences, UI_PREFERENCES_KEY, password)
+    }
+
+    pub fn save_ui_preferences(
+        &self,
+        service: &mut AppService,
+        prefs: UiPreferences,
+        password: Option<&str>,
+    ) -> Result<(), AppFacadeError> {
+        let prev_min = match self
+            .ui_preferences
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|p| p.share_min_level)
+        {
+            Some(v) => Some(v),
+            None => load_encrypted_json_opt::<UiPreferences>(
+                service,
+                UI_PREFERENCES_KEY,
+                password,
+            )?
+            .map(|p| p.share_min_level),
+        };
+        let new_min = prefs.share_min_level;
+        Self::save_store(service, &self.ui_preferences, UI_PREFERENCES_KEY, prefs, password)?;
+        if prev_min.is_some_and(|prev| new_min > prev) {
+            crate::services::market_service::bump_own_card_version_for_eviction(
+                self, service, password,
+            );
+        }
+        Ok(())
+    }
+
+    pub fn mutate_ui_preferences(
+        &self,
+        service: &mut AppService,
+        password: Option<&str>,
+        f: impl FnOnce(&mut UiPreferences),
+    ) -> Result<UiPreferences, AppFacadeError> {
+        let mut prefs = self.get_or_load_ui_preferences(service, password)?;
+        f(&mut prefs);
+        self.save_ui_preferences(service, prefs.clone(), password)?;
+        Ok(prefs)
+    }
+
+    pub fn get_cached_security_policy(&self) -> Result<SecurityPolicy, AppFacadeError> {
+        Self::get_cached_store(&self.security_policy, "SecurityPolicy")
+    }
+
+    pub fn get_or_load_security_policy(
+        &self,
+        service: &mut AppService,
+        password: Option<&str>,
+    ) -> Result<SecurityPolicy, AppFacadeError> {
+        Self::get_or_load_store(
+            service,
+            &self.security_policy,
+            SECURITY_POLICY_KEY,
+            "SecurityPolicy",
+            password,
+        )
+    }
+
+    pub fn get_or_load_security_policy_locked(
+        &self,
+        password: Option<&str>,
+    ) -> Result<SecurityPolicy, crate::models::FrontendError> {
+        self.get_or_load_store_locked(
+            &self.security_policy,
+            SECURITY_POLICY_KEY,
+            "SecurityPolicy",
+            password,
+        )
+    }
+
+    pub fn load_security_policy(
+        &self,
+        service: &mut AppService,
+        password: Option<&str>,
+    ) -> Result<SecurityPolicy, AppFacadeError> {
+        Self::load_store(service, &self.security_policy, SECURITY_POLICY_KEY, password)
+    }
+
+    pub fn save_security_policy(
+        &self,
+        service: &mut AppService,
+        policy: SecurityPolicy,
+        password: Option<&str>,
+    ) -> Result<(), AppFacadeError> {
+        Self::save_store(
+            service,
+            &self.security_policy,
+            SECURITY_POLICY_KEY,
+            policy,
+            password,
+        )
+    }
+
+    pub fn mutate_security_policy(
+        &self,
+        service: &mut AppService,
+        password: Option<&str>,
+        f: impl FnOnce(&mut SecurityPolicy),
+    ) -> Result<SecurityPolicy, AppFacadeError> {
+        let mut policy = self.get_or_load_security_policy(service, password)?;
+        f(&mut policy);
+        self.save_security_policy(service, policy.clone(), password)?;
+        Ok(policy)
+    }
+
+    pub fn mutate_security_policy_for_owner(
+        &self,
+        expected_owner_did: &str,
+        password: Option<&str>,
+        f: impl FnOnce(&mut SecurityPolicy) -> bool,
+    ) -> Result<Option<SecurityPolicy>, crate::models::FrontendError> {
+        self.mutate_store_for_owner(
+            expected_owner_did,
+            &self.security_policy,
+            SECURITY_POLICY_KEY,
+            "SecurityPolicy",
+            password,
+            f,
+        )
+    }
+
+    pub fn get_cached_internal_lifecycle(&self) -> Result<InternalLifecycleState, AppFacadeError> {
+        Self::get_cached_store(&self.internal_lifecycle, "InternalLifecycleState")
+    }
+
+    pub fn get_or_load_internal_lifecycle(
+        &self,
+        service: &mut AppService,
+        password: Option<&str>,
+    ) -> Result<InternalLifecycleState, AppFacadeError> {
+        Self::get_or_load_store(
+            service,
+            &self.internal_lifecycle,
+            INTERNAL_LIFECYCLE_STATE_KEY,
+            "InternalLifecycleState",
+            password,
+        )
+    }
+
+    pub fn get_or_load_internal_lifecycle_locked(
+        &self,
+        password: Option<&str>,
+    ) -> Result<InternalLifecycleState, crate::models::FrontendError> {
+        self.get_or_load_store_locked(
+            &self.internal_lifecycle,
+            INTERNAL_LIFECYCLE_STATE_KEY,
+            "InternalLifecycleState",
+            password,
+        )
+    }
+
+    pub fn load_internal_lifecycle(
+        &self,
+        service: &mut AppService,
+        password: Option<&str>,
+    ) -> Result<InternalLifecycleState, AppFacadeError> {
+        Self::load_store(
+            service,
+            &self.internal_lifecycle,
+            INTERNAL_LIFECYCLE_STATE_KEY,
+            password,
+        )
+    }
+
+    pub fn save_internal_lifecycle(
+        &self,
+        service: &mut AppService,
+        lifecycle: InternalLifecycleState,
+        password: Option<&str>,
+    ) -> Result<(), AppFacadeError> {
+        Self::save_store(
+            service,
+            &self.internal_lifecycle,
+            INTERNAL_LIFECYCLE_STATE_KEY,
+            lifecycle,
+            password,
+        )
+    }
+
+    pub fn mutate_internal_lifecycle(
+        &self,
+        service: &mut AppService,
+        password: Option<&str>,
+        f: impl FnOnce(&mut InternalLifecycleState),
+    ) -> Result<InternalLifecycleState, AppFacadeError> {
+        let mut lifecycle = self.get_or_load_internal_lifecycle(service, password)?;
+        f(&mut lifecycle);
+        self.save_internal_lifecycle(service, lifecycle.clone(), password)?;
+        Ok(lifecycle)
+    }
+
+    pub fn mutate_internal_lifecycle_for_owner(
+        &self,
+        expected_owner_did: &str,
+        password: Option<&str>,
+        f: impl FnOnce(&mut InternalLifecycleState) -> bool,
+    ) -> Result<Option<InternalLifecycleState>, crate::models::FrontendError> {
+        self.mutate_store_for_owner(
+            expected_owner_did,
+            &self.internal_lifecycle,
+            INTERNAL_LIFECYCLE_STATE_KEY,
+            "InternalLifecycleState",
+            password,
+            f,
+        )
+    }
+
+    pub fn get_cached_app_config(&self) -> Result<AppConfigDto, AppFacadeError> {
+        Ok(AppConfigDto {
+            ui_preferences: self.get_cached_ui_preferences()?,
+            security_policy: self.get_cached_security_policy()?,
+            lifecycle: self.get_cached_internal_lifecycle()?,
+        })
     }
 
     // 3. Contacts Helpers
@@ -176,71 +701,93 @@ impl AppState {
             });
             Ok(contacts)
         } else {
-            Err(AppFacadeError::Generic("Contacts cache not initialized".to_string()))
+            Err(AppFacadeError::Generic(
+                "Contacts cache not initialized".to_string(),
+            ))
         }
     }
 
-    pub fn load_contacts(&self, service: &mut AppService, password: Option<&str>) -> Result<Vec<FrontendContact>, AppFacadeError> {
+    pub fn load_contacts(
+        &self,
+        service: &mut AppService,
+        password: Option<&str>,
+    ) -> Result<Vec<FrontendContact>, AppFacadeError> {
         info!("Fetching all contacts from address book from disk...");
-        match service.load_encrypted_data(CONTACTS_DATA_NAME, password) {
-            Ok(data) => {
-                let address_book: FrontendAddressBook = serde_json::from_slice(&data)
-                    .map_err(|e| {
-                        error!("Failed to parse address book: {}", e);
-                        AppFacadeError::Json(format!("Failed to parse address book: {}", e))
-                    })?;
+        let address_book: FrontendAddressBook =
+            load_encrypted_json_or_default(service, CONTACTS_DATA_NAME, password).map_err(|e| {
+                error!("Failed to load address book: {:?}", e);
+                e
+            })?;
 
-                *self.contacts.lock().unwrap() = Some(address_book.clone());
+        *self.contacts.lock().unwrap() = Some(address_book.clone());
 
-                let wot_guard = self.wot.lock().unwrap();
-                let mut contacts: Vec<FrontendContact> = address_book.contacts.into_values().collect();
-                for c in contacts.iter_mut() {
-                    enrich_contact_with_wot(c, wot_guard.as_ref());
-                    c.syncs.truncate(2);
-                }
-                contacts.sort_by(|a, b| {
-                    let name_a = a.profile.first_name.as_deref().unwrap_or("");
-                    let name_b = b.profile.first_name.as_deref().unwrap_or("");
-                    name_a.to_lowercase().cmp(&name_b.to_lowercase())
-                });
-                Ok(contacts)
-            }
-            Err(e) => {
-                if matches!(&e, AppFacadeError::Storage(human_money_core::StorageError::NotFound)) {
-                    info!("No address book found, returning empty list.");
-                    let default_book = FrontendAddressBook::default();
-                    *self.contacts.lock().unwrap() = Some(default_book);
-                    Ok(vec![])
-                } else if matches!(&e, AppFacadeError::WalletLocked | AppFacadeError::SessionExpired(_) | AppFacadeError::SessionNotActive(_)) {
-                    error!("Error loading address book (locked/session issue): {:?}", e);
-                    Err(e)
-                } else {
-                    error!("Error loading address book: {:?}", e);
-                    Ok(vec![])
-                }
-            }
+        let wot_guard = self.wot.lock().unwrap();
+        let mut contacts: Vec<FrontendContact> = address_book.contacts.into_values().collect();
+        for c in contacts.iter_mut() {
+            enrich_contact_with_wot(c, wot_guard.as_ref());
+            c.syncs.truncate(2);
         }
+        contacts.sort_by(|a, b| {
+            let name_a = a.profile.first_name.as_deref().unwrap_or("");
+            let name_b = b.profile.first_name.as_deref().unwrap_or("");
+            name_a.to_lowercase().cmp(&name_b.to_lowercase())
+        });
+        Ok(contacts)
     }
 
-    pub fn save_contact(&self, service: &mut AppService, mut contact: FrontendContact, password: Option<&str>) -> Result<(), AppFacadeError> {
-        let mut address_book = match service.load_encrypted_data(CONTACTS_DATA_NAME, password) {
-            Ok(data) => serde_json::from_slice::<FrontendAddressBook>(&data).unwrap_or_default(),
-            Err(e) => {
-                if matches!(&e, AppFacadeError::WalletLocked | AppFacadeError::SessionExpired(_) | AppFacadeError::SessionNotActive(_)) {
-                    return Err(e);
-                }
-                FrontendAddressBook::default()
-            }
-        };
+    pub fn save_contact(
+        &self,
+        service: &mut AppService,
+        mut contact: FrontendContact,
+        password: Option<&str>,
+    ) -> Result<(), AppFacadeError> {
+        let validated_did = human_money_core::ValidatedUserId::parse(&contact.did)
+            .map_err(|e| AppFacadeError::Generic(format!("Invalid contact DID: {}", e)))?;
+        contact.did = validated_did.into_string();
+        let mut address_book: FrontendAddressBook =
+            load_encrypted_json_or_default(service, CONTACTS_DATA_NAME, password)?;
 
         let can_did = canonicalize_did(&contact.did)
             .map_err(|e| AppFacadeError::Generic(format!("Invalid contact DID: {}", e)))?;
 
-        // Deduplicate address_book.contacts by canonical DID
-        let keys_to_remove: Vec<String> = address_book.contacts.keys()
+        let own_ids: Option<(String, String)> = service
+            .with_wallet(|w| {
+                let uid = w.get_user_id().trim().to_string();
+                let can = canonicalize_did(&uid).unwrap_or_else(|_| uid.clone());
+                (uid, can)
+            })
+            .ok();
+
+        if own_ids
+            .as_ref()
+            .is_some_and(|(own_uid, _)| contact.did == *own_uid)
+        {
+            return Err(AppFacadeError::Generic(
+                "Cannot add your own active profile as a contact".to_string(),
+            ));
+        }
+
+        let is_own_root = own_ids
+            .as_ref()
+            .is_some_and(|(_, own_can)| *own_can == can_did);
+
+        if is_own_root && contact.trust_level.is_some() {
+            return Err(AppFacadeError::Generic(
+                "Self trust forbidden: cannot assign a trust level to your own subaccount"
+                    .to_string(),
+            ));
+        }
+
+        // Deduplicate address_book.contacts: for own subaccounts keep distinct prefixes separate;
+        // for external contacts deduplicate by canonical DID.
+        let keys_to_remove: Vec<String> = address_book
+            .contacts
+            .keys()
             .filter(|k| {
                 if *k == &contact.did {
                     false
+                } else if is_own_root {
+                    k.trim() == contact.did
                 } else if let Ok(k_can) = canonicalize_did(k) {
                     k_can == can_did
                 } else {
@@ -250,7 +797,8 @@ impl AppState {
             .cloned()
             .collect();
 
-        let is_existing = address_book.contacts.contains_key(&contact.did) || !keys_to_remove.is_empty();
+        let is_existing =
+            address_book.contacts.contains_key(&contact.did) || !keys_to_remove.is_empty();
 
         let mut old_contact_syncs: Vec<crate::models::FrontendSyncDescriptor> = address_book
             .contacts
@@ -258,9 +806,19 @@ impl AppState {
             .map(|c| c.syncs.clone())
             .unwrap_or_default();
 
+        let mut existing_profile: Option<crate::models::FrontendUserProfile> = address_book
+            .contacts
+            .get(&contact.did)
+            .map(|c| c.profile.clone());
+
         if let Some(old) = address_book.contacts.get(&contact.did) {
             if contact.added_at.is_empty() {
                 contact.added_at = old.added_at.clone();
+            }
+            if !contact.has_peer_list && old.has_peer_list {
+                contact.has_peer_list = true;
+                contact.peer_list_updated_at =
+                    contact.peer_list_updated_at.or(old.peer_list_updated_at);
             }
         }
 
@@ -272,6 +830,53 @@ impl AppState {
                 if contact.added_at.is_empty() {
                     contact.added_at = old.added_at;
                 }
+                if !contact.has_peer_list && old.has_peer_list {
+                    contact.has_peer_list = true;
+                    contact.peer_list_updated_at =
+                        contact.peer_list_updated_at.or(old.peer_list_updated_at);
+                }
+                if existing_profile.is_none() {
+                    existing_profile = Some(old.profile);
+                }
+            }
+        }
+
+        if let Some(ref old_prof) = existing_profile {
+            if contact.profile.protocol_version.is_none() {
+                contact.profile.protocol_version = old_prof.protocol_version.clone();
+            }
+            if contact.profile.id.is_none() {
+                contact.profile.id = old_prof.id.clone();
+            }
+            if contact.profile.community.is_none() {
+                contact.profile.community = old_prof.community.clone();
+            }
+            if contact.profile.address.is_none() {
+                contact.profile.address = old_prof.address.clone();
+            }
+            if contact.profile.gender.is_none() {
+                contact.profile.gender = old_prof.gender.clone();
+            }
+            if contact.profile.email.is_none() {
+                contact.profile.email = old_prof.email.clone();
+            }
+            if contact.profile.phone.is_none() {
+                contact.profile.phone = old_prof.phone.clone();
+            }
+            if contact.profile.coordinates.is_none() {
+                contact.profile.coordinates = old_prof.coordinates.clone();
+            }
+            if contact.profile.url.is_none() {
+                contact.profile.url = old_prof.url.clone();
+            }
+            if contact.profile.service_offer.is_none() {
+                contact.profile.service_offer = old_prof.service_offer.clone();
+            }
+            if contact.profile.needs.is_none() {
+                contact.profile.needs = old_prof.needs.clone();
+            }
+            if contact.profile.picture_url.is_none() {
+                contact.profile.picture_url = old_prof.picture_url.clone();
             }
         }
 
@@ -283,16 +888,33 @@ impl AppState {
             contact.syncs = merge_contact_syncs(&[], &contact.syncs);
             contact.syncs.truncate(2);
         } else {
-            let card_syncs: Vec<crate::models::FrontendSyncDescriptor> = service
-                .load_encrypted_data(MARKET_CARD_STORE_KEY, password)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<humoco_market::CardStore>(&bytes).ok())
-                .and_then(|store| {
-                    store.cards.values()
-                        .find(|sc| canonicalize_did(&sc.card.payload.did).ok().as_deref() == Some(&can_did))
-                        .map(|sc| sc.card.payload.drops.iter().cloned().map(Into::into).collect())
-                })
-                .unwrap_or_default();
+            let card_syncs: Vec<crate::models::FrontendSyncDescriptor> =
+                match load_encrypted_json_or_default::<humoco_market::CardStore>(
+                    service,
+                    MARKET_CARD_STORE_KEY,
+                    password,
+                ) {
+                    Ok(store) => store
+                        .cards
+                        .values()
+                        .find(|sc| {
+                            canonicalize_did(&sc.card.payload.did).ok().as_deref() == Some(&can_did)
+                        })
+                        .map(|sc| {
+                            sc.card
+                                .payload
+                                .drops
+                                .iter()
+                                .cloned()
+                                .map(Into::into)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    Err(e) => {
+                        log::warn!("Failed to load CardStore during save_contact: {}", e);
+                        Vec::new()
+                    }
+                };
 
             let mut all_syncs = Vec::new();
             all_syncs.extend(contact.syncs);
@@ -301,77 +923,125 @@ impl AppState {
             contact.syncs.truncate(2);
         }
 
-        // Synchronize TrustRegister if wallet is unlocked
-        if service.with_wallet(|_| ()).is_ok() {
+        // Synchronize TrustRegister if wallet is unlocked (skip for own subaccounts: self-trust is forbidden)
+        if is_own_root {
+            contact.trust_level = None;
+            contact.desired_hops = None;
+        } else if service.with_wallet(|_| ()).is_ok() {
             let mut reg = self.get_or_load_wot_register(service, password)?;
             let now_secs = Utc::now().timestamp() as u64;
+            let prev_level = reg.own_contacts.get(&can_did).map(|e| e.level).unwrap_or(0);
+            let new_eff_level = contact.trust_level.unwrap_or(0);
 
             if let Some(level) = contact.trust_level {
                 if level > 3 {
-                    return Err(AppFacadeError::Generic(format!("Invalid trust level: {}", level)));
+                    return Err(AppFacadeError::Generic(format!(
+                        "Invalid trust level: {}",
+                        level
+                    )));
                 }
-                let hops = if level == 0 { 0 } else { reg.policy.own_list_max_hops };
+                let hops = if level == 0 {
+                    0
+                } else {
+                    reg.policy.own_list_max_hops
+                };
                 reg.set_contact_trust(&can_did, level, hops, now_secs)
                     .map_err(|e| AppFacadeError::Generic(e.to_string()))?;
-                reg.prune_unreachable_lists();
+                if level == 0 {
+                    self.prune_local_data_on_trust_withdrawal(
+                        service,
+                        &mut reg,
+                        Some(&can_did),
+                        password,
+                    );
+                } else {
+                    reg.prune_unreachable_lists();
+                }
                 self.ensure_wot_list_signed(service, &mut reg)?;
                 self.save_wot_register(service, &reg, password)?;
                 contact.trust_level = Some(level);
                 contact.desired_hops = Some(hops);
             } else {
-                let removed = reg.remove_contact_trust(&can_did)
+                let removed = reg
+                    .remove_contact_trust(&can_did)
                     .map_err(|e| AppFacadeError::Generic(e.to_string()))?;
                 if removed {
-                    reg.prune_unreachable_lists();
+                    self.prune_local_data_on_trust_withdrawal(
+                        service,
+                        &mut reg,
+                        Some(&can_did),
+                        password,
+                    );
                     if reg.own_list_dirty {
                         self.ensure_wot_list_signed(service, &mut reg)?;
                     }
                     self.save_wot_register(service, &reg, password)?;
                 }
             }
+
+            if new_eff_level < prev_level {
+                crate::services::market_service::bump_own_card_version_for_eviction(
+                    self, service, password,
+                );
+            }
         }
 
         let removed_endpoints: Vec<crate::models::FrontendSyncDescriptor> = old_contact_syncs
             .into_iter()
             .filter(|old_ep| {
-                let old_r = old_ep.read_url.trim().trim_end_matches('/').to_lowercase();
-                let old_w = old_ep.write_url.trim().trim_end_matches('/').to_lowercase();
                 !contact.syncs.iter().any(|new_ep| {
-                    let new_r = new_ep.read_url.trim().trim_end_matches('/').to_lowercase();
-                    let new_w = new_ep.write_url.trim().trim_end_matches('/').to_lowercase();
-                    (!old_r.is_empty() && (new_r == old_r || new_w == old_r))
-                        || (!old_w.is_empty() && (new_r == old_w || new_w == old_w))
+                    endpoints_overlap(
+                        &old_ep.read_url,
+                        &old_ep.write_url,
+                        &new_ep.read_url,
+                        &new_ep.write_url,
+                    )
                 })
             })
             .collect();
 
         address_book.contacts.insert(contact.did.clone(), contact);
 
-        let data = serde_json::to_vec(&address_book)
-            .map_err(|e| AppFacadeError::Json(format!("Failed to serialize address book: {}", e)))?;
-
-        service.save_encrypted_data(CONTACTS_DATA_NAME, &data, password)
+        save_encrypted_json(service, CONTACTS_DATA_NAME, &address_book, password)
             .map_err(|e| AppFacadeError::Generic(format!("Failed to save address book: {}", e)))?;
 
         *self.contacts.lock().unwrap() = Some(address_book.clone());
-        self.prune_orphaned_market_selected_syncs(service, &address_book, &removed_endpoints, password);
+        self.prune_orphaned_market_selected_syncs(
+            service,
+            &address_book,
+            &removed_endpoints,
+            password,
+        );
         Ok(())
     }
 
-    pub fn delete_contact(&self, service: &mut AppService, did: &str, password: Option<&str>) -> Result<(), AppFacadeError> {
-        let mut address_book = match service.load_encrypted_data(CONTACTS_DATA_NAME, password) {
-            Ok(data) => serde_json::from_slice::<FrontendAddressBook>(&data).unwrap_or_default(),
-            Err(e) => {
-                if matches!(&e, AppFacadeError::WalletLocked | AppFacadeError::SessionExpired(_) | AppFacadeError::SessionNotActive(_)) {
-                    return Err(e);
-                }
-                return Ok(());
-            }
-        };
+    pub fn delete_contact(
+        &self,
+        service: &mut AppService,
+        did: &str,
+        password: Option<&str>,
+    ) -> Result<(), AppFacadeError> {
+        let did = did.trim();
+        let mut address_book: FrontendAddressBook =
+            load_encrypted_json_or_default(service, CONTACTS_DATA_NAME, password)?;
 
         let can_target = canonicalize_did(did).ok();
-        let keys_to_remove: Vec<String> = address_book.contacts.keys()
-            .filter(|k| *k == did || (can_target.is_some() && canonicalize_did(k).ok() == can_target))
+        let own_can_did = service
+            .with_wallet(|w| canonicalize_did(w.get_user_id()).ok())
+            .ok()
+            .flatten();
+        let is_own_root = can_target.is_some() && own_can_did == can_target;
+
+        let keys_to_remove: Vec<String> = address_book
+            .contacts
+            .keys()
+            .filter(|k| {
+                if is_own_root {
+                    k.trim() == did
+                } else {
+                    *k == did || (can_target.is_some() && canonicalize_did(k).ok() == can_target)
+                }
+            })
             .cloned()
             .collect();
 
@@ -385,22 +1055,30 @@ impl AppState {
         }
 
         if changed {
-            let data = serde_json::to_vec(&address_book)
-                .map_err(|e| AppFacadeError::Json(format!("Failed to serialize address book: {}", e)))?;
-
-            service.save_encrypted_data(CONTACTS_DATA_NAME, &data, password)
-                .map_err(|e| AppFacadeError::Generic(format!("Failed to save address book: {}", e)))?;
+            save_encrypted_json(service, CONTACTS_DATA_NAME, &address_book, password).map_err(
+                |e| AppFacadeError::Generic(format!("Failed to save address book: {}", e)),
+            )?;
 
             *self.contacts.lock().unwrap() = Some(address_book.clone());
-            self.prune_orphaned_market_selected_syncs(service, &address_book, &removed_endpoints, password);
+            self.prune_orphaned_market_selected_syncs(
+                service,
+                &address_book,
+                &removed_endpoints,
+                password,
+            );
         }
 
-        if service.with_wallet(|_| ()).is_ok() {
+        if !is_own_root && service.with_wallet(|_| ()).is_ok() {
             if let Ok(mut reg) = self.get_or_load_wot_register(service, password) {
                 let target_key = can_target.as_deref().unwrap_or(did);
                 if let Ok(removed) = reg.remove_contact_trust(target_key) {
                     if removed {
-                        reg.prune_unreachable_lists();
+                        self.prune_local_data_on_trust_withdrawal(
+                            service,
+                            &mut reg,
+                            Some(target_key),
+                            password,
+                        );
                         if reg.own_list_dirty {
                             self.ensure_wot_list_signed(service, &mut reg)?;
                         }
@@ -422,49 +1100,57 @@ impl AppState {
             .ok_or_else(|| AppFacadeError::Generic("History cache not initialized".to_string()))
     }
 
-    pub fn load_history_from_disk(&self, service: &mut AppService, password: Option<&str>) -> Result<Vec<TransactionRecord>, AppFacadeError> {
-        match service.load_encrypted_data(TRANSACTION_HISTORY_KEY, password) {
-            Ok(data) => {
-                let records: Result<Vec<TransactionRecord>, _> = serde_json::from_slice(&data);
-                match records {
-                    Ok(parsed_records) => {
-                        *self.history.lock().unwrap() = Some(parsed_records.clone());
-                        Ok(parsed_records)
-                    }
-                    Err(e) => {
-                        let msg = format!("Failed to parse transaction history: {}", e);
-                        error!("{}", msg);
-                        Err(AppFacadeError::Json(msg))
-                    }
-                }
-            }
-            Err(e) => {
-                if matches!(&e, AppFacadeError::WalletLocked | AppFacadeError::SessionExpired(_) | AppFacadeError::SessionNotActive(_)) {
-                    return Err(e);
-                }
-                info!("Keine Transaktionshistorie auf Festplatte gefunden. Erstelle neue.");
-                let empty = Vec::new();
-                *self.history.lock().unwrap() = Some(empty.clone());
-                Ok(empty)
-            }
-        }
+    pub fn load_history_from_disk(
+        &self,
+        service: &mut AppService,
+        password: Option<&str>,
+    ) -> Result<Vec<TransactionRecord>, AppFacadeError> {
+        let records: Vec<TransactionRecord> =
+            load_encrypted_json_or_default(service, TRANSACTION_HISTORY_KEY, password).map_err(
+                |e| {
+                    error!("Failed to load transaction history: {}", e);
+                    e
+                },
+            )?;
+        *self.history.lock().unwrap() = Some(records.clone());
+        Ok(records)
     }
 
-    pub fn save_history(&self, service: &mut AppService, history: Vec<TransactionRecord>, password: Option<&str>) -> Result<(), AppFacadeError> {
-        let history_bytes = serde_json::to_vec(&history).map_err(|e| AppFacadeError::Json(e.to_string()))?;
-        service.save_encrypted_data(TRANSACTION_HISTORY_KEY, &history_bytes, password)?;
+    pub fn save_history(
+        &self,
+        service: &mut AppService,
+        history: Vec<TransactionRecord>,
+        password: Option<&str>,
+    ) -> Result<(), AppFacadeError> {
+        save_encrypted_json(service, TRANSACTION_HISTORY_KEY, &history, password)?;
         *self.history.lock().unwrap() = Some(history);
         Ok(())
     }
 
-    pub fn append_to_history(&self, service: &mut AppService, record: TransactionRecord, password: Option<&str>) -> Result<(), AppFacadeError> {
+    pub fn append_to_history(
+        &self,
+        service: &mut AppService,
+        record: TransactionRecord,
+        password: Option<&str>,
+    ) -> Result<(), AppFacadeError> {
         let mut history = self.load_history_from_disk(service, password)?;
+        if !record.bundle_id.is_empty()
+            && history
+                .iter()
+                .any(|r| r.bundle_id == record.bundle_id && r.direction == record.direction)
+        {
+            return Ok(());
+        }
         history.push(record);
         self.save_history(service, history, password)
     }
 
     // 5. Events Helpers
-    pub fn refresh_events_cache(&self, service: &mut AppService, password: Option<&str>) -> Result<(), AppFacadeError> {
+    pub fn refresh_events_cache(
+        &self,
+        service: &mut AppService,
+        password: Option<&str>,
+    ) -> Result<(), AppFacadeError> {
         info!("Refreshing events cache...");
         let events = service.get_event_history(0, 50, password)?;
         *self.events.lock().unwrap() = Some(events);
@@ -474,12 +1160,17 @@ impl AppState {
     // 6. Logout Helpers
     pub fn clear_all_caches(&self) {
         info!("Clearing all caches on logout...");
-        *self.regional_views.lock().unwrap() = None;
         *self.history.lock().unwrap() = None;
         *self.events.lock().unwrap() = None;
         *self.contacts.lock().unwrap() = None;
-        *self.settings.lock().unwrap() = None;
+        *self.ui_preferences.lock().unwrap() = None;
+        *self.security_policy.lock().unwrap() = None;
+        *self.internal_lifecycle.lock().unwrap() = None;
+        *self.own_market_profile.lock().unwrap() = None;
         *self.wot.lock().unwrap() = None;
+        *self.recovery_owner.lock().unwrap() = None;
+        *self.guardian_vault.lock().unwrap() = None;
+        *self.app_notices.lock().unwrap() = None;
     }
 
     /// Central session initializer — called after Login, Create Profile, Recovery, and Handover.
@@ -489,26 +1180,45 @@ impl AppState {
         service: &mut AppService,
         password: &str,
     ) -> Result<(), AppFacadeError> {
+        self.initialize_profile_session_inner(service, password, false)
+    }
+
+    /// Central session initializer for secondary (PIN / Cashier) logins.
+    pub fn initialize_profile_session_with_secondary(
+        &self,
+        service: &mut AppService,
+        secondary_secret: &str,
+    ) -> Result<(), AppFacadeError> {
+        self.initialize_profile_session_inner(service, secondary_secret, true)
+    }
+
+    fn initialize_profile_session_inner(
+        &self,
+        service: &mut AppService,
+        credential: &str,
+        is_secondary: bool,
+    ) -> Result<(), AppFacadeError> {
         info!("Initializing profile session and member caches...");
 
-        // 1. Load or create settings
-        let settings = self.load_settings(service, Some(password))?;
-
-        if let Some(policy) = crate::checkout::configured_policy(&settings)
-            .map_err(|e| AppFacadeError::Generic(e.message))?
-        {
-            service
-                .configure_regional_mesh_authority(policy, Some(password))
-                .map_err(|e| AppFacadeError::Generic(e.to_string()))?;
-        }
+        // 1. Load or create split configuration stores
+        let _ui_prefs = self.load_ui_preferences(service, Some(credential))?;
+        let security_policy = self.load_security_policy(service, Some(credential))?;
+        let _lifecycle = self.load_internal_lifecycle(service, Some(credential))?;
 
         // 2. Start session timer if configured
-        if settings.session_timeout_seconds > 0 {
-            service.unlock_session(password, settings.session_timeout_seconds)?;
+        if security_policy.session_timeout_seconds > 0 {
+            if is_secondary {
+                service.unlock_secondary_session(
+                    credential,
+                    security_policy.session_timeout_seconds,
+                )?;
+            } else {
+                service.unlock_session(credential, security_policy.session_timeout_seconds)?;
+            }
         }
 
         // 3. Load transaction history and clean up expired bundle data
-        let mut history = self.load_history_from_disk(service, Some(password))?;
+        let mut history = self.load_history_from_disk(service, Some(credential))?;
         let mut changed = false;
         let retention_duration = Duration::days(BUNDLE_RETENTION_DAYS);
 
@@ -518,7 +1228,7 @@ impl AppState {
             }
             if let Ok(timestamp) = record.timestamp.parse::<chrono::DateTime<Utc>>() {
                 if Utc::now().signed_duration_since(timestamp) > retention_duration {
-                    info!("Clearing bundle data for old transaction record: {}", record.id);
+                    log::debug!("Clearing bundle data for expired transaction record");
                     record.bundle_data.clear();
                     changed = true;
                 }
@@ -527,22 +1237,125 @@ impl AppState {
 
         if changed {
             info!("Saving cleaned transaction history back to disk...");
-            self.save_history(service, history, Some(password))?;
+            self.save_history(service, history, Some(credential))?;
         }
 
         // 4. Pre-cache the last 50 wallet events
-        self.refresh_events_cache(service, Some(password))?;
+        self.refresh_events_cache(service, Some(credential))?;
 
         // 5. Load the address book
-        let _ = self.load_contacts(service, Some(password));
+        if let Err(e) = self.load_contacts(service, Some(credential)) {
+            log::warn!("Failed to pre-load contacts during session init: {}", e);
+        }
 
         // 6. Load the Web of Trust register
-        self.load_wot_register(service, Some(password))?;
+        self.load_wot_register(service, Some(credential))?;
+
+        // 7. Pre-cache Social Recovery owner state and guardian vault (supports timeout = 0)
+        match load_encrypted_json_opt::<crate::models::recovery::RecoveryOwnerState>(
+            service,
+            RECOVERY_OWNER_STATE_KEY,
+            Some(credential),
+        ) {
+            Ok(owner_opt) => {
+                *self.recovery_owner.lock().unwrap() = Some(owner_opt);
+            }
+            Err(e) => {
+                log::warn!("Failed to pre-load recovery owner state: {}", e);
+            }
+        }
+        match load_encrypted_json_or_default::<humoco_market::GuardianVaultStore>(
+            service,
+            RECOVERY_GUARDIAN_VAULT_KEY,
+            Some(credential),
+        ) {
+            Ok(vault) => {
+                *self.guardian_vault.lock().unwrap() = Some(vault);
+            }
+            Err(e) => {
+                log::warn!("Failed to pre-load guardian vault: {}", e);
+            }
+        }
+
+        // 8. Pre-cache own market profile (supports timeout = 0)
+        match load_encrypted_json_or_default::<crate::models::StoredOwnMarketProfile>(
+            service,
+            MARKET_OWN_PROFILE_KEY,
+            Some(credential),
+        ) {
+            Ok(own_profile) => {
+                *self.own_market_profile.lock().unwrap() = Some(own_profile);
+            }
+            Err(e) => {
+                log::warn!("Failed to pre-load own market profile: {}", e);
+            }
+        }
+
+        // 9. Pre-cache app notices (supports timeout = 0)
+        match load_encrypted_json_or_default::<crate::models::StoredAppNotices>(
+            service,
+            APP_NOTICES_KEY,
+            Some(credential),
+        ) {
+            Ok(notices) => {
+                *self.app_notices.lock().unwrap() = Some(notices);
+            }
+            Err(e) => {
+                log::warn!("Failed to pre-load app notices: {}", e);
+            }
+        }
 
         Ok(())
     }
 
     // 7. Web of Trust (WoT) Helpers
+    pub fn prune_local_data_on_trust_withdrawal(
+        &self,
+        service: &mut AppService,
+        reg: &mut humoco_wot::TrustRegister,
+        revoked_did: Option<&str>,
+        password: Option<&str>,
+    ) {
+        let can_revoked = revoked_did.and_then(|d| canonicalize_did(d).ok());
+        if let Some(ref can) = can_revoked {
+            reg.raw_list_store.remove(can);
+            reg.invalidate_graph_cache();
+        }
+        reg.prune_unreachable_lists();
+        reg.clear_drop_sent_log(None);
+
+        match load_encrypted_json_or_default::<humoco_market::CardStore>(
+            service,
+            MARKET_CARD_STORE_KEY,
+            password,
+        ) {
+            Ok(mut store) => {
+                let before = store.cards.len();
+                if let Some(ref can) = can_revoked {
+                    if let Ok(pk) = human_money_core::crypto::get_pubkey_from_user_id(can) {
+                        store.cards.remove(pk.as_bytes());
+                    }
+                }
+                store.cards.retain(|_, sc| {
+                    if sc.hops < 2 {
+                        return true;
+                    }
+                    reg.evaluate_did(&sc.card.payload.did, None)
+                        .is_ok_and(|ev| ev.shortest_hops.is_some())
+                });
+                if store.cards.len() != before {
+                    let _ = save_encrypted_json(service, MARKET_CARD_STORE_KEY, &store, password);
+                }
+            }
+            Err(e) => {
+                log::warn!(
+                    "Failed to load CardStore during trust withdrawal prune: {}",
+                    e
+                );
+            }
+        }
+    }
+
     pub fn ensure_wot_list_signed(
         &self,
         service: &mut AppService,
@@ -550,9 +1363,10 @@ impl AppState {
     ) -> Result<bool, AppFacadeError> {
         let now_secs = Utc::now().timestamp() as u64;
         service.with_wallet_and_identity(|_wallet, identity| {
-            let signer = CoreIdentitySigner::new(identity);
-            reg.ensure_own_list_signed(&signer, now_secs)
-                .map_err(|e| AppFacadeError::Generic(format!("Failed to sign WoT trust list: {}", e)))
+            let signer = DidWotSigner::from_identity(identity);
+            reg.ensure_own_list_signed(&signer, now_secs).map_err(|e| {
+                AppFacadeError::Generic(format!("Failed to sign WoT trust list: {}", e))
+            })
         })?
     }
 
@@ -565,27 +1379,25 @@ impl AppState {
         let own_user_id = service.with_wallet(|w| w.get_user_id().to_string())?;
         let own_can_did = canonicalize_did(&own_user_id)
             .map_err(|e| AppFacadeError::Generic(format!("Invalid own wallet DID: {}", e)))?;
-        let mut reg = match service.load_encrypted_data(WOT_DATA_NAME, password) {
-            Ok(data) => {
-                serde_json::from_slice::<humoco_wot::TrustRegister>(&data)
-                    .map_err(|e| AppFacadeError::Json(format!("Failed to deserialize TrustRegister: {}", e)))?
-            }
-            Err(e) => {
-                if matches!(&e, AppFacadeError::Storage(human_money_core::StorageError::NotFound)) {
-                    info!("No WoT register found, creating new one for {}", own_can_did);
-                    humoco_wot::TrustRegister::new(&own_can_did, humoco_wot::WotPolicy::default())
-                        .map_err(|e| AppFacadeError::Generic(format!("Failed to initialize TrustRegister: {}", e)))?
-                } else if matches!(&e, AppFacadeError::WalletLocked | AppFacadeError::SessionExpired(_) | AppFacadeError::SessionNotActive(_)) {
-                    return Err(e);
-                } else {
-                    info!("Error loading WoT register ({:?}), creating fallback.", e);
-                    humoco_wot::TrustRegister::new(&own_can_did, humoco_wot::WotPolicy::default())
-                        .map_err(|e| AppFacadeError::Generic(format!("Failed to initialize TrustRegister: {}", e)))?
-                }
+        let mut reg = match load_encrypted_json_opt::<humoco_wot::TrustRegister>(
+            service,
+            WOT_DATA_NAME,
+            password,
+        )? {
+            Some(loaded) => loaded,
+            None => {
+                info!("No WoT register found, creating new one");
+                humoco_wot::TrustRegister::new(&own_can_did, humoco_wot::WotPolicy::default())
+                    .map_err(|e| {
+                        AppFacadeError::Generic(format!(
+                            "Failed to initialize TrustRegister: {}",
+                            e
+                        ))
+                    })?
             }
         };
 
-        reg.policy.own_list_max_hops = reg.policy.own_list_max_hops.clamp(1, 4);
+        reg.policy.own_list_max_hops = reg.policy.own_list_max_hops.clamp(1, 3);
         reg.policy.max_eval_depth = reg.policy.max_eval_depth.max(5);
         reg.policy.max_import_depth = reg.policy.max_import_depth.max(5);
         for entry in reg.own_contacts.values_mut() {
@@ -616,9 +1428,7 @@ impl AppState {
         reg: &humoco_wot::TrustRegister,
         password: Option<&str>,
     ) -> Result<(), AppFacadeError> {
-        let bytes = serde_json::to_vec(reg)
-            .map_err(|e| AppFacadeError::Json(format!("Failed to serialize TrustRegister: {}", e)))?;
-        service.save_encrypted_data(WOT_DATA_NAME, &bytes, password)
+        save_encrypted_json(service, WOT_DATA_NAME, reg, password)
             .map_err(|e| AppFacadeError::Generic(format!("Failed to save TrustRegister: {}", e)))?;
         *self.wot.lock().unwrap() = Some(reg.clone());
         Ok(())
@@ -630,8 +1440,8 @@ impl AppState {
         creator_id: &str,
         guarantor_ids: &[&str],
     ) -> crate::models::FrontendVoucherTrustDto {
-        use human_money_core::models::conflict::TrustStatus;
         use crate::models::FrontendVoucherTrustDto;
+        use human_money_core::models::conflict::TrustStatus;
 
         let own_did_can = canonicalize_did(wallet.get_user_id()).ok();
         let creator_can = canonicalize_did(creator_id).ok();
@@ -648,7 +1458,10 @@ impl AppState {
             }
         }
 
-        let is_offender = matches!(wallet.check_reputation(creator_id), TrustStatus::KnownOffender(_));
+        let is_offender = matches!(
+            wallet.check_reputation(creator_id),
+            TrustStatus::KnownOffender(_)
+        );
         if is_offender {
             return FrontendVoucherTrustDto {
                 score: 0.0,
@@ -659,30 +1472,56 @@ impl AppState {
             };
         }
 
-        let valid_guarantors: Vec<&str> = guarantor_ids.iter().copied()
+        let valid_guarantors: Vec<&str> = guarantor_ids
+            .iter()
+            .copied()
             .filter(|gid| !matches!(wallet.check_reputation(gid), TrustStatus::KnownOffender(_)))
             .collect();
 
-        let guarantor_canonical_set: std::collections::HashSet<String> = valid_guarantors.iter()
+        let guarantor_canonical_set: std::collections::HashSet<String> = valid_guarantors
+            .iter()
             .filter_map(|gid| canonicalize_did(gid).ok())
             .collect();
 
-        let wot_guard = self.wot.lock().unwrap();
-        let reg = match wot_guard.as_ref() {
-            Some(r) => r,
-            None => return FrontendVoucherTrustDto::default(),
-        };
+        let (eval, provider_filter_names) = {
+            let wot_guard = self.wot.lock().unwrap();
+            let reg = match wot_guard.as_ref() {
+                Some(r) => r,
+                None => return FrontendVoucherTrustDto::default(),
+            };
 
-        let creator_canonical = creator_can.as_deref().unwrap_or(creator_id);
-        let valid_guarantor_canonicals: Vec<String> = valid_guarantors.iter()
-            .map(|gid| canonicalize_did(gid).unwrap_or_else(|_| gid.to_string()))
-            .collect();
-        let valid_guarantor_refs: Vec<&str> = valid_guarantor_canonicals.iter().map(|s| s.as_str()).collect();
+            let creator_canonical = creator_can.as_deref().unwrap_or(creator_id);
+            let valid_guarantor_canonicals: Vec<String> = valid_guarantors
+                .iter()
+                .map(|gid| canonicalize_did(gid).unwrap_or_else(|_| gid.to_string()))
+                .collect();
+            let valid_guarantor_refs: Vec<&str> = valid_guarantor_canonicals
+                .iter()
+                .map(|s| s.as_str())
+                .collect();
 
-        let now_secs = Utc::now().timestamp() as u64;
-        let eval = match reg.evaluate_voucher(creator_canonical, &valid_guarantor_refs, false, Some(now_secs)) {
-            Ok(e) => e,
-            Err(_) => return FrontendVoucherTrustDto::default(),
+            let now_secs = Utc::now().timestamp() as u64;
+            let eval = match reg.evaluate_voucher(
+                creator_canonical,
+                &valid_guarantor_refs,
+                false,
+                Some(now_secs),
+            ) {
+                Ok(e) => e,
+                Err(_) => return FrontendVoucherTrustDto::default(),
+            };
+
+            let mut provider_filter_names = std::collections::HashMap::new();
+            if let Some(best_path) = eval.paths.first() {
+                for hop in &best_path.hops {
+                    if let Ok(can) = canonicalize_did(hop) {
+                        if let Some(pf) = reg.provider_filters.get(&can) {
+                            provider_filter_names.insert(can, pf.payload.name.clone());
+                        }
+                    }
+                }
+            }
+            (eval, provider_filter_names)
         };
 
         let score = eval.score;
@@ -702,8 +1541,8 @@ impl AppState {
             lookup_contact_name(contacts_ref, did).or_else(|| {
                 canonicalize_did(did)
                     .ok()
-                    .and_then(|can| reg.provider_filters.get(&can))
-                    .map(|p| p.payload.name.clone())
+                    .and_then(|can| provider_filter_names.get(&can))
+                    .cloned()
             })
         };
 
@@ -752,7 +1591,8 @@ impl AppState {
         creator_id: &str,
         signatures: &[human_money_core::models::voucher::VoucherSignature],
     ) -> crate::models::FrontendVoucherTrustDto {
-        let guarantor_ids: Vec<&str> = signatures.iter()
+        let guarantor_ids: Vec<&str> = signatures
+            .iter()
             .filter(|s| s.role.eq_ignore_ascii_case("guarantor"))
             .map(|s| s.signer_id.as_str())
             .collect();
@@ -808,7 +1648,10 @@ impl AppState {
         }
 
         if let Err(e) = self.save_wot_register(service, &reg, password) {
-            log::warn!("Failed to save WoT register after piggybacked import: {}", e);
+            log::warn!(
+                "Failed to save WoT register after piggybacked import: {}",
+                e
+            );
         }
 
         Some(stats.imported + stats.updated + stats.merged)
@@ -833,17 +1676,30 @@ impl AppState {
             }
         };
 
-        let settings = self
-            .get_cached_settings()
-            .or_else(|_| self.load_settings(service, password))
-            .unwrap_or_default();
-        let max_stored_cards = settings.max_stored_cards.clamp(100, 10_000);
+        let ui_prefs = match self.get_or_load_ui_preferences(service, password) {
+            Ok(p) => p,
+            Err(e) => {
+                log::warn!(
+                    "Failed to load ui_preferences for piggybacked contact card: {}",
+                    e
+                );
+                return;
+            }
+        };
+        let max_stored_cards = ui_prefs.max_stored_cards.clamp(100, 10_000);
         let now = Utc::now().timestamp().max(0) as u64;
 
-        let mut store = match service.load_encrypted_data(MARKET_CARD_STORE_KEY, password) {
-            Ok(data) => serde_json::from_slice::<humoco_market::CardStore>(&data).unwrap_or_default(),
-            Err(_) => humoco_market::CardStore::default(),
-        };
+        let mut store: humoco_market::CardStore =
+            match load_encrypted_json_or_default(service, MARKET_CARD_STORE_KEY, password) {
+                Ok(s) => s,
+                Err(e) => {
+                    log::warn!(
+                        "Failed to load CardStore for piggybacked contact card: {}",
+                        e
+                    );
+                    return;
+                }
+            };
 
         let outcome = service.with_wallet(|wallet| {
             let is_offender = |did: &str| -> bool {
@@ -867,35 +1723,55 @@ impl AppState {
 
         match outcome {
             Ok(humoco_market::AcceptOutcome::Accepted { did, replaced }) => {
-                log::info!("Accepted piggybacked contact card for did: {}, replaced: {}", did, replaced);
-                if let Ok(bytes) = serde_json::to_vec(&store) {
-                    if let Err(e) = service.save_encrypted_data(MARKET_CARD_STORE_KEY, &bytes, password) {
-                        log::warn!("Failed to save CardStore after accepting piggybacked card: {}", e);
-                    }
+                log::info!("Accepted piggybacked contact card (replaced={})", replaced);
+                if let Err(e) =
+                    save_encrypted_json(service, MARKET_CARD_STORE_KEY, &store, password)
+                {
+                    log::warn!(
+                        "Failed to save CardStore after accepting piggybacked card: {}",
+                        e
+                    );
                 }
                 if let Some(stored) = store.cards.values().find(|sc| sc.card.payload.did == did) {
-                    let card_syncs: Vec<crate::models::FrontendSyncDescriptor> =
-                        stored.card.payload.drops.iter().cloned().map(Into::into).collect();
-                    self.update_contact_syncs_from_card(service, &did, &card_syncs, password);
+                    let card_syncs: Vec<crate::models::FrontendSyncDescriptor> = stored
+                        .card
+                        .payload
+                        .drops
+                        .iter()
+                        .cloned()
+                        .map(Into::into)
+                        .collect();
+                    let card_profile = humoco_market::extract_public_profile(&stored.card);
+                    self.update_contact_from_card(
+                        service,
+                        &did,
+                        &card_syncs,
+                        Some(&card_profile),
+                        password,
+                    );
                 }
             }
             Ok(other) => {
                 log::debug!("Piggybacked contact card outcome: {:?}", other);
             }
             Err(e) => {
-                log::warn!("Error verifying reputation for piggybacked contact card: {}", e);
+                log::warn!(
+                    "Error verifying reputation for piggybacked contact card: {}",
+                    e
+                );
             }
         }
     }
 
-    pub fn update_contact_syncs_from_card(
+    pub fn update_contact_from_card(
         &self,
         service: &mut AppService,
         card_did: &str,
         card_syncs: &[crate::models::FrontendSyncDescriptor],
+        card_profile: Option<&human_money_core::models::profile::PublicProfile>,
         password: Option<&str>,
     ) {
-        if card_syncs.is_empty() {
+        if card_syncs.is_empty() && card_profile.is_none() {
             return;
         }
         let can_card_did = match canonicalize_did(card_did) {
@@ -903,27 +1779,40 @@ impl AppState {
             Err(_) => return,
         };
 
-        let mut address_book = match service.load_encrypted_data(CONTACTS_DATA_NAME, password) {
-            Ok(data) => serde_json::from_slice::<crate::models::FrontendAddressBook>(&data).unwrap_or_default(),
-            Err(_) => return,
-        };
+        let mut address_book: FrontendAddressBook =
+            match load_encrypted_json_or_default(service, CONTACTS_DATA_NAME, password) {
+                Ok(ab) => ab,
+                Err(e) => {
+                    log::warn!(
+                        "Failed to load address book in update_contact_from_card: {}",
+                        e
+                    );
+                    return;
+                }
+            };
 
         let mut updated = false;
         for (k, contact) in address_book.contacts.iter_mut() {
-            let is_match = k == card_did || canonicalize_did(k).ok().as_deref() == Some(&can_card_did);
+            let is_match =
+                k == card_did || canonicalize_did(k).ok().as_deref() == Some(&can_card_did);
             if is_match {
-                let merged = merge_contact_syncs(&contact.syncs, card_syncs);
-                if contact.syncs != merged {
-                    contact.syncs = merged;
-                    updated = true;
+                if !card_syncs.is_empty() {
+                    let merged = merge_contact_syncs(&contact.syncs, card_syncs);
+                    if contact.syncs != merged {
+                        contact.syncs = merged;
+                        updated = true;
+                    }
+                }
+                if let Some(prof) = card_profile {
+                    if apply_card_profile_to_contact(contact, prof) {
+                        updated = true;
+                    }
                 }
             }
         }
 
         if updated {
-            if let Ok(bytes) = serde_json::to_vec(&address_book) {
-                let _ = service.save_encrypted_data(CONTACTS_DATA_NAME, &bytes, password);
-            }
+            let _ = save_encrypted_json(service, CONTACTS_DATA_NAME, &address_book, password);
             *self.contacts.lock().unwrap() = Some(address_book);
         }
     }
@@ -939,52 +1828,86 @@ impl AppState {
             return false;
         }
 
-        let mut address_book = match service.load_encrypted_data(CONTACTS_DATA_NAME, password) {
-            Ok(data) => serde_json::from_slice::<crate::models::FrontendAddressBook>(&data).unwrap_or_default(),
-            Err(_) => return false,
-        };
+        let mut address_book: FrontendAddressBook =
+            match load_encrypted_json_or_default(service, CONTACTS_DATA_NAME, password) {
+                Ok(ab) => ab,
+                Err(e) => {
+                    log::warn!(
+                        "Failed to load address book in record_contact_sync_health_batch: {}",
+                        e
+                    );
+                    return false;
+                }
+            };
 
-        let settings_res = self.load_settings(service, password);
-        let settings_opt = settings_res.ok();
+        let policy_opt = match self.get_or_load_security_policy(service, password) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                log::warn!(
+                    "Failed to load security policy during record_contact_sync_health_batch: {}",
+                    e
+                );
+                None
+            }
+        };
 
         let mut updated = false;
         for (url, success) in results {
-            let norm_target = url.trim().trim_end_matches('/').to_lowercase();
+            let norm_target = crate::services::common::normalize_sync_url(url);
             if norm_target.is_empty() {
                 continue;
             }
             for contact in address_book.contacts.values_mut() {
                 for sync_ep in &mut contact.syncs {
-                    let norm_read = sync_ep.read_url.trim().trim_end_matches('/').to_lowercase();
-                    let norm_write = sync_ep.write_url.trim().trim_end_matches('/').to_lowercase();
+                    let norm_read = crate::services::common::normalize_sync_url(&sync_ep.read_url);
+                    let norm_write =
+                        crate::services::common::normalize_sync_url(&sync_ep.write_url);
                     if norm_read == norm_target || norm_write == norm_target {
+                        if sync_ep.status == "deprecating"
+                            && sync_ep.sunset_at.is_some_and(|eff| now_secs >= eff)
+                        {
+                            sync_ep.status = "revoked".to_string();
+                        }
+                        let is_revocation_state =
+                            sync_ep.status == "deprecating" || sync_ep.status == "revoked";
                         if *success {
                             sync_ep.last_seen_at = Some(now_secs);
                             sync_ep.fail_count = 0;
-                            if sync_ep.status == "active" {
-                                // remains active
-                            } else if sync_ep.status == "unreachable" {
-                                let is_selected = settings_opt.as_ref().map(|s| {
-                                    s.market_selected_syncs.iter().any(|sel| {
-                                        let sr = sel.read_url.trim().trim_end_matches('/').to_lowercase();
-                                        let sw = sel.write_url.trim().trim_end_matches('/').to_lowercase();
-                                        (!sr.is_empty() && (sr == norm_read || sr == norm_write))
-                                            || (!sw.is_empty() && (sw == norm_read || sw == norm_write))
-                                    })
-                                }).unwrap_or(false);
-                                if is_selected {
-                                    sync_ep.status = "active".to_string();
-                                } else {
+                            if !is_revocation_state {
+                                if sync_ep.status == "active" {
+                                    // remains active
+                                } else if sync_ep.status == "unreachable" {
+                                    let is_selected = policy_opt
+                                        .as_ref()
+                                        .map(|s| {
+                                            s.market_selected_syncs.iter().any(|sel| {
+                                                endpoints_overlap(
+                                                    &sel.read_url,
+                                                    &sel.write_url,
+                                                    &norm_read,
+                                                    &norm_write,
+                                                )
+                                            })
+                                        })
+                                        .unwrap_or(false);
+                                    if is_selected {
+                                        sync_ep.status = "active".to_string();
+                                    } else {
+                                        sync_ep.status = "unverified".to_string();
+                                    }
+                                } else if sync_ep.status.is_empty() {
                                     sync_ep.status = "unverified".to_string();
                                 }
-                            } else if sync_ep.status.is_empty() {
-                                sync_ep.status = "unverified".to_string();
+                                // pending_auth and unverified remain unchanged on list_index read success!
                             }
-                            // pending_auth and unverified remain unchanged on list_index read success!
                         } else {
                             sync_ep.last_error_at = Some(now_secs);
                             sync_ep.fail_count = sync_ep.fail_count.saturating_add(1);
-                            sync_ep.status = "unreachable".to_string();
+                            if !is_revocation_state
+                                && (sync_ep.status != "pending_auth" || sync_ep.fail_count >= 3)
+                            {
+                                sync_ep.status = "unreachable".to_string();
+                            }
                         }
                         updated = true;
                     }
@@ -993,38 +1916,47 @@ impl AppState {
         }
 
         if updated {
-            if let Ok(bytes) = serde_json::to_vec(&address_book) {
-                let _ = service.save_encrypted_data(CONTACTS_DATA_NAME, &bytes, password);
-            }
+            let _ = save_encrypted_json(service, CONTACTS_DATA_NAME, &address_book, password);
             *self.contacts.lock().unwrap() = Some(address_book);
         }
 
-        if let Some(mut settings) = settings_opt {
-            let mut settings_updated = false;
+        if let Some(mut policy) = policy_opt {
+            let mut policy_updated = false;
             for (url, success) in results {
-                let norm_target = url.trim().trim_end_matches('/').to_lowercase();
+                let norm_target = crate::services::common::normalize_sync_url(url);
                 if norm_target.is_empty() {
                     continue;
                 }
-                for sel in &mut settings.market_selected_syncs {
-                    let norm_read = sel.read_url.trim().trim_end_matches('/').to_lowercase();
-                    let norm_write = sel.write_url.trim().trim_end_matches('/').to_lowercase();
+                for sel in &mut policy.market_selected_syncs {
+                    let norm_read = crate::services::common::normalize_sync_url(&sel.read_url);
+                    let norm_write = crate::services::common::normalize_sync_url(&sel.write_url);
                     if norm_read == norm_target || norm_write == norm_target {
+                        if sel.status == "deprecating"
+                            && sel.sunset_at.is_some_and(|eff| now_secs >= eff)
+                        {
+                            sel.status = "revoked".to_string();
+                        }
+                        let is_revocation_state =
+                            sel.status == "deprecating" || sel.status == "revoked";
                         if *success {
                             sel.last_seen_at = Some(now_secs);
                             sel.fail_count = 0;
-                            sel.status = "active".to_string();
+                            if !is_revocation_state {
+                                sel.status = "active".to_string();
+                            }
                         } else {
                             sel.last_error_at = Some(now_secs);
                             sel.fail_count = sel.fail_count.saturating_add(1);
-                            sel.status = "unreachable".to_string();
+                            if !is_revocation_state {
+                                sel.status = "unreachable".to_string();
+                            }
                         }
-                        settings_updated = true;
+                        policy_updated = true;
                     }
                 }
             }
-            if settings_updated {
-                let _ = self.save_settings(service, settings, password);
+            if policy_updated {
+                let _ = self.save_security_policy(service, policy, password);
             }
         }
         updated
@@ -1041,44 +1973,51 @@ impl AppState {
             return;
         }
 
-        let mut settings = match self.load_settings(service, password) {
-            Ok(s) => s,
+        let mut policy = match self.get_or_load_security_policy(service, password) {
+            Ok(p) => p,
             Err(_) => return,
         };
 
-        if settings.market_selected_syncs.is_empty() {
+        if policy.market_selected_syncs.is_empty() {
             return;
         }
 
-        let admin_opt: Option<StoredSyncAdmin> = service
-            .load_encrypted_data(MARKET_SYNC_ADMIN_KEY, password)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let admin_opt: Option<StoredSyncAdmin> = match load_encrypted_json_opt::<Option<StoredSyncAdmin>>(
+            service,
+            MARKET_SYNC_ADMIN_KEY,
+            password,
+        ) {
+            Ok(opt) => opt.flatten(),
+            Err(e) => {
+                log::warn!(
+                    "Failed to load {} during prune_orphaned_market_selected_syncs: {}",
+                    MARKET_SYNC_ADMIN_KEY,
+                    e
+                );
+                return;
+            }
+        };
 
-        let initial_count = settings.market_selected_syncs.len();
-        settings.market_selected_syncs.retain(|sel| {
-            let sr = sel.read_url.trim().trim_end_matches('/').to_lowercase();
-            let sw = sel.write_url.trim().trim_end_matches('/').to_lowercase();
+        let initial_count = policy.market_selected_syncs.len();
+        policy.market_selected_syncs.retain(|sel| {
+            let sr = crate::services::common::normalize_sync_url(&sel.read_url);
+            let sw = crate::services::common::normalize_sync_url(&sel.write_url);
             if sr.is_empty() && sw.is_empty() {
                 return false;
             }
 
-            let was_removed = removed_endpoints.iter().any(|rem| {
-                let rr = rem.read_url.trim().trim_end_matches('/').to_lowercase();
-                let rw = rem.write_url.trim().trim_end_matches('/').to_lowercase();
-                (!rr.is_empty() && (rr == sr || rr == sw)) || (!rw.is_empty() && (rw == sr || rw == sw))
-            });
+            let was_removed = removed_endpoints
+                .iter()
+                .any(|rem| endpoints_overlap(&rem.read_url, &rem.write_url, &sr, &sw));
 
             if !was_removed {
                 return true;
             }
 
             // 1. Matches StoredSyncAdmin?
-            let matches_admin = admin_opt.as_ref().map(|a| {
-                let ar = a.descriptor.read_url.trim().trim_end_matches('/').to_lowercase();
-                let aw = a.descriptor.write_url.trim().trim_end_matches('/').to_lowercase();
-                (!ar.is_empty() && (ar == sr || ar == sw)) || (!aw.is_empty() && (aw == sr || aw == sw))
-            }).unwrap_or(false);
+            let matches_admin = admin_opt.as_ref().is_some_and(|a| {
+                endpoints_overlap(&a.descriptor.read_url, &a.descriptor.write_url, &sr, &sw)
+            });
 
             if matches_admin {
                 return true;
@@ -1086,31 +2025,31 @@ impl AppState {
 
             // 2. Matches any remaining contact's syncs?
             let matches_contact = address_book.contacts.values().any(|c| {
-                c.syncs.iter().any(|ep| {
-                    let er = ep.read_url.trim().trim_end_matches('/').to_lowercase();
-                    let ew = ep.write_url.trim().trim_end_matches('/').to_lowercase();
-                    (!er.is_empty() && (er == sr || er == sw)) || (!ew.is_empty() && (ew == sr || ew == sw))
-                })
+                c.syncs
+                    .iter()
+                    .any(|ep| endpoints_overlap(&ep.read_url, &ep.write_url, &sr, &sw))
             });
 
             if matches_contact {
                 return true;
             }
 
-            // 3. Matches any settings.public_syncs?
-            let matches_public = settings.public_syncs.iter().any(|ps| {
-                let pr = ps.read_url.trim().trim_end_matches('/').to_lowercase();
-                let pw = ps.write_url.trim().trim_end_matches('/').to_lowercase();
-                (!pr.is_empty() && (pr == sr || pr == sw)) || (!pw.is_empty() && (pw == sr || pw == sw))
-            });
-
-            matches_public
+            // 3. Matches any policy.public_syncs?
+            policy
+                .public_syncs
+                .iter()
+                .any(|ps| endpoints_overlap(&ps.read_url, &ps.write_url, &sr, &sw))
         });
 
-        if settings.market_selected_syncs.len() != initial_count {
-            let updated_syncs = settings.market_selected_syncs.clone();
-            let _ = self.save_settings(service, settings, password);
-            crate::commands::market::sync_own_card_drops_on_settings_change(service, &updated_syncs, password);
+        if policy.market_selected_syncs.len() != initial_count {
+            let updated_syncs = policy.market_selected_syncs.clone();
+            let _ = self.save_security_policy(service, policy, password);
+            crate::services::market_service::sync_own_card_drops_on_settings_change(
+                self,
+                service,
+                &updated_syncs,
+                password,
+            );
         }
     }
 
@@ -1122,54 +2061,65 @@ impl AppState {
         now_secs: u64,
         password: Option<&str>,
     ) -> bool {
-        self.record_contact_sync_health_batch(service, &[(endpoint_url.to_string(), success)], now_secs, password)
+        self.record_contact_sync_health_batch(
+            service,
+            &[(endpoint_url.to_string(), success)],
+            now_secs,
+            password,
+        )
     }
 }
 
 pub fn canonicalize_did(input: &str) -> Result<String, humoco_wot::WotError> {
-    let trimmed = input.trim();
-    let did_part = if let Some((_, did)) = trimmed.split_once('@') {
-        did
-    } else {
-        trimmed
-    };
-    humoco_wot::canonicalize_did(did_part)
+    let validated = human_money_core::ValidatedUserId::parse(input)
+        .map_err(|e| humoco_wot::WotError::InvalidDid(format!("{input}: {e}")))?;
+    humoco_wot::canonicalize_did(validated.canonical_did())
 }
 
-pub struct CoreIdentitySigner<'a> {
-    pub identity: &'a human_money_core::models::profile::UserIdentity,
-    pub canonical_did: String,
+pub struct DidWotSigner {
+    pub did: String,
+    pub signing_key: ed25519_dalek::SigningKey,
 }
 
-impl<'a> CoreIdentitySigner<'a> {
-    pub fn new(identity: &'a human_money_core::models::profile::UserIdentity) -> Self {
-        let canonical_did = canonicalize_did(&identity.user_id).unwrap_or_else(|_| {
+impl DidWotSigner {
+    pub fn from_identity(identity: &human_money_core::models::profile::UserIdentity) -> Self {
+        let did = canonicalize_did(&identity.user_id).unwrap_or_else(|_| {
             identity
                 .user_id
                 .split_once('@')
-                .map(|(_, did)| did.to_string())
+                .map(|(_, d)| d.to_string())
                 .unwrap_or_else(|| identity.user_id.clone())
         });
         Self {
-            identity,
-            canonical_did,
+            did,
+            signing_key: identity.signing_key.clone(),
         }
     }
 }
 
-impl<'a> humoco_wot::WotSigner for CoreIdentitySigner<'a> {
+impl humoco_wot::WotSigner for DidWotSigner {
     fn did(&self) -> &str {
-        &self.canonical_did
+        &self.did
     }
 
     fn sign(&self, message: &[u8]) -> [u8; 64] {
-        human_money_core::services::crypto::sign_ed25519(&self.identity.signing_key, message).to_bytes()
+        human_money_core::services::crypto::sign_ed25519(&self.signing_key, message).to_bytes()
     }
 }
 
-fn enrich_contact_with_wot(contact: &mut FrontendContact, wot_opt: Option<&humoco_wot::TrustRegister>) {
+fn enrich_contact_with_wot(
+    contact: &mut FrontendContact,
+    wot_opt: Option<&humoco_wot::TrustRegister>,
+) {
     if let Some(reg) = wot_opt {
         if let Ok(can_did) = canonicalize_did(&contact.did) {
+            if reg.self_did == can_did {
+                contact.trust_level = None;
+                contact.desired_hops = None;
+                contact.has_peer_list = false;
+                contact.peer_list_updated_at = None;
+                return;
+            }
             contact.trust_level = reg.own_contacts.get(&can_did).map(|e| e.level);
             contact.desired_hops = reg.own_contacts.get(&can_did).map(|e| e.desired_hops);
             contact.has_peer_list = reg.raw_list_store.contains_key(&can_did);
@@ -1178,20 +2128,47 @@ fn enrich_contact_with_wot(contact: &mut FrontendContact, wot_opt: Option<&humoc
     }
 }
 
-fn lookup_contact_name(contacts_map: Option<&FrontendAddressBook>, target_did: &str) -> Option<String> {
+fn format_contact_display_name(c: &FrontendContact) -> Option<String> {
+    let first = c.profile.first_name.as_deref().unwrap_or("").trim();
+    let last = c.profile.last_name.as_deref().unwrap_or("").trim();
+    let name = match (first.is_empty(), last.is_empty()) {
+        (false, false) => format!("{} {}", first, last),
+        (false, true) => first.to_string(),
+        (true, false) => last.to_string(),
+        (true, true) => c
+            .profile
+            .organization
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+    };
+    if name.is_empty() {
+        None
+    } else {
+        Some(name)
+    }
+}
+
+fn lookup_contact_name(
+    contacts_map: Option<&FrontendAddressBook>,
+    target_did: &str,
+) -> Option<String> {
     let book = contacts_map?;
-    let can_target = canonicalize_did(target_did).ok()?;
-    for (k, c) in &book.contacts {
-        if k == target_did || canonicalize_did(k).ok().as_ref() == Some(&can_target) {
-            let first = c.profile.first_name.as_deref().unwrap_or("").trim();
-            let last = c.profile.last_name.as_deref().unwrap_or("").trim();
-            let name = match (first.is_empty(), last.is_empty()) {
-                (false, false) => format!("{} {}", first, last),
-                (false, true) => first.to_string(),
-                (true, false) => last.to_string(),
-                (true, true) => c.profile.organization.as_deref().unwrap_or("").trim().to_string(),
-            };
-            if !name.is_empty() {
+    let trimmed_target = target_did.trim();
+    if let Some((_, exact_contact)) = book
+        .contacts
+        .iter()
+        .find(|(k, _)| k.trim() == trimmed_target)
+    {
+        if let Some(name) = format_contact_display_name(exact_contact) {
+            return Some(name);
+        }
+    }
+    let can_target = canonicalize_did(trimmed_target).ok()?;
+    for c in book.contacts.values() {
+        if canonicalize_did(&c.did).ok().as_ref() == Some(&can_target) {
+            if let Some(name) = format_contact_display_name(c) {
                 return Some(name);
             }
         }
@@ -1208,11 +2185,153 @@ fn truncate_did(did: &str) -> String {
 }
 
 pub fn sync_endpoint_key(d: &crate::models::FrontendSyncDescriptor) -> String {
-    let w = d.write_url.trim().trim_end_matches('/');
+    let w = crate::services::common::normalize_sync_url(&d.write_url);
     if !w.is_empty() {
-        w.to_string()
+        w
     } else {
-        d.read_url.trim().trim_end_matches('/').to_string()
+        crate::services::common::normalize_sync_url(&d.read_url)
+    }
+}
+
+/// Applies disclosed business card profile fields to an existing address-book contact.
+/// Always updates `picture_url` when present on the card, and populates missing names
+/// without overwriting custom names already set by the user.
+pub fn apply_card_profile_to_contact(
+    contact: &mut FrontendContact,
+    card_profile: &human_money_core::models::profile::PublicProfile,
+) -> bool {
+    let mut changed = false;
+
+    if let Some(ref pic) = card_profile.picture_url {
+        let trimmed = pic.trim();
+        if !trimmed.is_empty() && contact.profile.picture_url.as_deref() != Some(trimmed) {
+            contact.profile.picture_url = Some(trimmed.to_string());
+            changed = true;
+        }
+    }
+
+    let has_existing_name = contact
+        .profile
+        .first_name
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || contact
+            .profile
+            .last_name
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || contact
+            .profile
+            .organization
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+
+    if !has_existing_name {
+        if let Some(ref first) = card_profile.first_name {
+            if !first.trim().is_empty() {
+                contact.profile.first_name = Some(first.trim().to_string());
+                changed = true;
+            }
+        }
+        if let Some(ref last) = card_profile.last_name {
+            if !last.trim().is_empty() {
+                contact.profile.last_name = Some(last.trim().to_string());
+                changed = true;
+            }
+        }
+        if let Some(ref org) = card_profile.organization {
+            if !org.trim().is_empty() {
+                contact.profile.organization = Some(org.trim().to_string());
+                changed = true;
+            }
+        }
+    }
+
+    changed
+}
+
+impl AppState {
+    pub fn load_app_notices(
+        &self,
+        service: &mut AppService,
+        password: Option<&str>,
+    ) -> crate::models::StoredAppNotices {
+        match load_encrypted_json_or_default::<crate::models::StoredAppNotices>(
+            service,
+            APP_NOTICES_KEY,
+            password,
+        ) {
+            Ok(loaded) => {
+                *self.app_notices.lock().unwrap() = Some(loaded.clone());
+                loaded
+            }
+            Err(
+                AppFacadeError::SessionNotActive(_)
+                | AppFacadeError::SessionExpired(_)
+                | AppFacadeError::App(
+                    human_money_core::error::AppError::SessionNotActive { .. }
+                    | human_money_core::error::AppError::SessionExpired { .. },
+                ),
+            ) if password.is_none() => {
+                if let Some(cached) = self.app_notices.lock().unwrap().clone() {
+                    return cached;
+                }
+                Default::default()
+            }
+            Err(e) => {
+                log::warn!("Failed to load {}: {}", APP_NOTICES_KEY, e);
+                if password.is_none() {
+                    if let Some(cached) = self.app_notices.lock().unwrap().clone() {
+                        return cached;
+                    }
+                }
+                Default::default()
+            }
+        }
+    }
+
+    pub fn save_app_notices(
+        &self,
+        service: &mut AppService,
+        notices: &crate::models::StoredAppNotices,
+        password: Option<&str>,
+    ) -> Result<(), crate::models::FrontendError> {
+        save_encrypted_json(service, APP_NOTICES_KEY, notices, password)
+            .map_err(crate::models::FrontendError::from)?;
+        *self.app_notices.lock().unwrap() = Some(notices.clone());
+        Ok(())
+    }
+
+    /// Updates `last_sync_at` and prepends new notices, truncating to `MAX_APP_NOTICES` (50).
+    pub fn append_app_notices(
+        &self,
+        last_sync_at: Option<u64>,
+        mut new_items: Vec<crate::models::FrontendAppNotice>,
+        password: Option<&str>,
+    ) {
+        if last_sync_at.is_none() && new_items.is_empty() {
+            return;
+        }
+        let mut service = self.service.lock().unwrap();
+        let mut store: crate::models::StoredAppNotices =
+            match load_encrypted_json_or_default(&mut service, APP_NOTICES_KEY, password) {
+                Ok(s) => s,
+                Err(e) => {
+                    log::warn!("Failed to load app notices before append: {}", e);
+                    return;
+                }
+            };
+        if let Some(ts) = last_sync_at {
+            store.last_sync_at = Some(store.last_sync_at.map_or(ts, |prev| prev.max(ts)));
+        }
+        if !new_items.is_empty() {
+            new_items.extend(store.notices);
+            new_items.truncate(MAX_APP_NOTICES);
+            store.notices = new_items;
+        }
+        if let Err(e) = self.save_app_notices(&mut service, &store, password) {
+            log::warn!("Failed to persist app notices: {:?}", e);
+        }
     }
 }
 
@@ -1222,16 +2341,17 @@ pub fn merge_contact_syncs(
 ) -> Vec<crate::models::FrontendSyncDescriptor> {
     let mut result: Vec<crate::models::FrontendSyncDescriptor> = Vec::with_capacity(2);
 
-    let merge_entry = |res: &mut Vec<crate::models::FrontendSyncDescriptor>, d: &crate::models::FrontendSyncDescriptor| {
-        let w = d.write_url.trim().trim_end_matches('/');
-        let r = d.read_url.trim().trim_end_matches('/');
+    let merge_entry = |res: &mut Vec<crate::models::FrontendSyncDescriptor>,
+                       d: &crate::models::FrontendSyncDescriptor| {
+        let w = crate::services::common::normalize_sync_url(&d.write_url);
+        let r = crate::services::common::normalize_sync_url(&d.read_url);
         if w.is_empty() && r.is_empty() {
             return;
         }
 
         if let Some(target) = res.iter_mut().find(|existing_entry| {
-            let ew = existing_entry.write_url.trim().trim_end_matches('/');
-            let er = existing_entry.read_url.trim().trim_end_matches('/');
+            let ew = crate::services::common::normalize_sync_url(&existing_entry.write_url);
+            let er = crate::services::common::normalize_sync_url(&existing_entry.read_url);
             (!w.is_empty() && !ew.is_empty() && w == ew)
                 || (!r.is_empty() && !er.is_empty() && r == er)
         }) {
@@ -1270,30 +2390,164 @@ pub fn merge_contact_syncs(
     result
 }
 
+pub use crate::models::SyncRevocationFields;
+
+pub fn apply_revocation_notice<T: SyncRevocationFields>(
+    ep: &mut T,
+    notice: &crate::sync_client::SyncRevocationNotice,
+    now_secs: u64,
+) {
+    *ep.status_mut() = if now_secs >= notice.effective_at {
+        "revoked".to_string()
+    } else {
+        "deprecating".to_string()
+    };
+    *ep.sunset_at_mut() = Some(notice.effective_at);
+    *ep.revocation_reason_mut() = notice.reason.clone();
+    *ep.replacement_mut() = notice.replacement.clone().map(Into::into);
+}
+
+pub fn clear_revocation<T: SyncRevocationFields>(ep: &mut T, fallback_status: &str) -> bool {
+    let is_rev_status = {
+        let s = ep.status_mut().as_str();
+        s == "deprecating" || s == "revoked"
+    };
+    if ep.sunset_at_mut().is_some()
+        || ep.revocation_reason_mut().is_some()
+        || ep.replacement_mut().is_some()
+        || is_rev_status
+    {
+        if is_rev_status {
+            *ep.status_mut() = fallback_status.to_string();
+        }
+        *ep.sunset_at_mut() = None;
+        *ep.revocation_reason_mut() = None;
+        *ep.replacement_mut() = None;
+        true
+    } else {
+        false
+    }
+}
+
+pub fn apply_revocation_notice_to_address_book(
+    address_book: &mut crate::models::FrontendAddressBook,
+    old_read_url: &str,
+    notice: &crate::sync_client::SyncRevocationNotice,
+    now_secs: u64,
+) -> bool {
+    let old_norm = crate::services::common::normalize_sync_url(old_read_url);
+    let notice_pub = notice.drop_pub.trim().to_lowercase();
+    let is_revoked_now = now_secs >= notice.effective_at;
+    let mut updated = false;
+
+    for contact in address_book.contacts.values_mut() {
+        let syncs_len = contact.syncs.len();
+        let existing_endpoints: Vec<(String, String)> = contact
+            .syncs
+            .iter()
+            .map(|o| {
+                (
+                    crate::services::common::normalize_sync_url(&o.read_url),
+                    crate::services::common::normalize_sync_url(&o.write_url),
+                )
+            })
+            .collect();
+        let mut idx_to_replace: Option<(usize, crate::models::FrontendSyncDescriptor)> = None;
+        let mut idx_to_append: Option<crate::models::FrontendSyncDescriptor> = None;
+
+        for (idx, ep) in contact.syncs.iter_mut().enumerate() {
+            if crate::services::common::normalize_sync_url(&ep.read_url) != old_norm {
+                continue;
+            }
+            if !ep.drop_pub.trim().eq_ignore_ascii_case(&notice_pub) {
+                continue;
+            }
+
+            let prev_status = ep.status.clone();
+            let prev_sunset = ep.sunset_at;
+            let prev_reason = ep.revocation_reason.clone();
+            let prev_rep = ep.replacement.clone();
+
+            apply_revocation_notice(ep, notice, now_secs);
+            if ep.status != prev_status
+                || ep.sunset_at != prev_sunset
+                || ep.revocation_reason != prev_reason
+                || ep.replacement != prev_rep
+            {
+                updated = true;
+            }
+
+            if let Some(ref rep) = notice.replacement {
+                let rep_r = crate::services::common::normalize_sync_url(&rep.read_url);
+                let rep_w = crate::services::common::normalize_sync_url(&rep.write_url);
+                let ep_r = crate::services::common::normalize_sync_url(&ep.read_url);
+                let ep_w = crate::services::common::normalize_sync_url(&ep.write_url);
+
+                // Anti-loop: ignore self-redirects or targets already present on this contact
+                let is_self_redirect = rep_r == ep_r || (!rep_w.is_empty() && rep_w == ep_w);
+                let already_present = existing_endpoints
+                    .iter()
+                    .any(|(or, ow)| *or == rep_r || (!rep_w.is_empty() && *ow == rep_w));
+
+                if !is_self_redirect && !already_present {
+                    let new_desc = crate::models::FrontendSyncDescriptor {
+                        write_url: rep.write_url.clone(),
+                        read_url: rep.read_url.clone(),
+                        slot_id: None, // Force index resolution on new server until contact's new SdCard arrives
+                        drop_pub: rep.drop_pub.clone(),
+                        status: "unverified".to_string(),
+                        ..Default::default()
+                    };
+                    if is_revoked_now {
+                        idx_to_replace = Some((idx, new_desc));
+                    } else if syncs_len < 2 {
+                        idx_to_append = Some(new_desc);
+                    }
+                }
+            }
+        }
+
+        if let Some((idx, new_desc)) = idx_to_replace {
+            contact.syncs[idx] = new_desc;
+            updated = true;
+        } else if let Some(new_desc) = idx_to_append {
+            if contact.syncs.len() < 2 {
+                contact.syncs.push(new_desc);
+                updated = true;
+            }
+        }
+    }
+
+    updated
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::models::{FrontendContact, FrontendSyncDescriptor, FrontendUserProfile};
     use chrono::Utc;
-    use crate::models::{FrontendContact, FrontendUserProfile, FrontendSyncDescriptor};
 
     #[test]
     fn test_save_contact_authoritative_syncs_deletion() {
-        let temp_dir = std::env::temp_dir().join(format!("humoco_state_test_{}", uuid::Uuid::new_v4()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("humoco_state_test_{}", uuid::Uuid::new_v4()));
         let password = "test-password-123";
-        let alice_service = crate::commands::sync::tests::setup_test_app(
+        let alice_service = crate::test_support::setup_test_app(
             &temp_dir.join("alice"),
             "Test Alice",
-            crate::commands::sync::tests::ALICE_PHRASE,
+            crate::test_support::ALICE_PHRASE,
             password,
         );
-        let bob_service = crate::commands::sync::tests::setup_test_app(
+        let bob_service = crate::test_support::setup_test_app(
             &temp_dir.join("bob"),
             "Test Bob",
-            crate::commands::sync::tests::BOB_PHRASE,
+            crate::test_support::BOB_PHRASE,
             password,
         );
-        let bob_did = bob_service.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let bob_did = bob_service
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
 
-        let state = crate::commands::sync::tests::create_test_state(alice_service);
+        let state = crate::test_support::create_test_state(alice_service);
         let mut service = state.service.lock().unwrap();
 
         let sync1 = FrontendSyncDescriptor {
@@ -1306,6 +2560,7 @@ mod tests {
             fail_count: 0,
             status: "unverified".to_string(),
             last_probed_at: None,
+            ..Default::default()
         };
         let sync2 = FrontendSyncDescriptor {
             read_url: "https://sync2.example.org/sync.php".to_string(),
@@ -1317,6 +2572,7 @@ mod tests {
             fail_count: 0,
             status: "unverified".to_string(),
             last_probed_at: None,
+            ..Default::default()
         };
 
         // 1. Initial contact with 2 sync endpoints
@@ -1337,7 +2593,9 @@ mod tests {
             syncs: vec![sync1.clone(), sync2.clone()],
         };
 
-        state.save_contact(&mut service, initial_contact, Some(password)).unwrap();
+        state
+            .save_contact(&mut service, initial_contact, Some(password))
+            .unwrap();
 
         let loaded = state.load_contacts(&mut service, Some(password)).unwrap();
         let bob = loaded.iter().find(|c| c.did == bob_did).unwrap();
@@ -1361,7 +2619,9 @@ mod tests {
             syncs: vec![sync1.clone()], // sync2 removed!
         };
 
-        state.save_contact(&mut service, updated_one_sync, Some(password)).unwrap();
+        state
+            .save_contact(&mut service, updated_one_sync, Some(password))
+            .unwrap();
 
         // 3. Verify sync2 is deleted and NOT resurrected from old syncs
         let loaded2 = state.load_contacts(&mut service, Some(password)).unwrap();
@@ -1387,33 +2647,103 @@ mod tests {
             syncs: vec![], // All removed!
         };
 
-        state.save_contact(&mut service, updated_zero_syncs, Some(password)).unwrap();
+        state
+            .save_contact(&mut service, updated_zero_syncs, Some(password))
+            .unwrap();
 
         // 5. Verify all syncs deleted
         let loaded3 = state.load_contacts(&mut service, Some(password)).unwrap();
         let bob3 = loaded3.iter().find(|c| c.did == bob_did).unwrap();
-        assert_eq!(bob3.syncs.len(), 0, "All syncs must be removed authoritatively");
+        assert_eq!(
+            bob3.syncs.len(),
+            0,
+            "All syncs must be removed authoritatively"
+        );
+    }
+
+    #[test]
+    fn test_save_contact_allows_clearing_last_tag() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("humoco_tag_clear_test_{}", uuid::Uuid::new_v4()));
+        let password = "test-password-123";
+        let alice_service = crate::test_support::setup_test_app(
+            &temp_dir.join("alice"),
+            "Test Alice",
+            crate::test_support::ALICE_PHRASE,
+            password,
+        );
+        let state = super::AppState::new(alice_service);
+        let bob_did = "did:key:z6MkrJVnaZkeFzdQyMZu1cgjg7k1pZZ6pvBQ7XJPt4swbTQ2";
+        let mut service = state.service.lock().unwrap();
+
+        let with_tags = crate::models::FrontendContact {
+            did: bob_did.to_string(),
+            profile: crate::models::FrontendUserProfile {
+                first_name: Some("Bob".to_string()),
+                ..Default::default()
+            },
+            tags: vec!["friend".to_string(), "neighbor".to_string()],
+            added_at: String::new(),
+            notes: None,
+            trust_level: Some(2),
+            desired_hops: Some(2),
+            has_peer_list: false,
+            peer_list_updated_at: None,
+            syncs: vec![],
+        };
+        state
+            .save_contact(&mut service, with_tags, Some(password))
+            .unwrap();
+
+        let cleared_tags = crate::models::FrontendContact {
+            did: bob_did.to_string(),
+            profile: crate::models::FrontendUserProfile {
+                first_name: Some("Bob".to_string()),
+                ..Default::default()
+            },
+            tags: vec![],
+            added_at: String::new(),
+            notes: None,
+            trust_level: Some(2),
+            desired_hops: Some(2),
+            has_peer_list: false,
+            peer_list_updated_at: None,
+            syncs: vec![],
+        };
+        state
+            .save_contact(&mut service, cleared_tags, Some(password))
+            .unwrap();
+
+        let contacts = state.load_contacts(&mut service, Some(password)).unwrap();
+        let bob = contacts.iter().find(|c| c.did == bob_did).unwrap();
+        assert!(
+            bob.tags.is_empty(),
+            "Clearing the last tag must persist empty tags instead of restoring old tags"
+        );
     }
 
     #[test]
     fn test_record_contact_sync_health_batch() {
-        let temp_dir = std::env::temp_dir().join(format!("humoco_health_test_{}", uuid::Uuid::new_v4()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("humoco_health_test_{}", uuid::Uuid::new_v4()));
         let password = "test-password-123";
-        let alice_service = crate::commands::sync::tests::setup_test_app(
+        let alice_service = crate::test_support::setup_test_app(
             &temp_dir.join("alice"),
             "Test Alice",
-            crate::commands::sync::tests::ALICE_PHRASE,
+            crate::test_support::ALICE_PHRASE,
             password,
         );
-        let bob_service = crate::commands::sync::tests::setup_test_app(
+        let bob_service = crate::test_support::setup_test_app(
             &temp_dir.join("bob"),
             "Test Bob",
-            crate::commands::sync::tests::BOB_PHRASE,
+            crate::test_support::BOB_PHRASE,
             password,
         );
-        let bob_did = bob_service.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let bob_did = bob_service
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
 
-        let state = crate::commands::sync::tests::create_test_state(alice_service);
+        let state = crate::test_support::create_test_state(alice_service);
         let mut service = state.service.lock().unwrap();
 
         let sync_desc = FrontendSyncDescriptor {
@@ -1426,6 +2756,7 @@ mod tests {
             fail_count: 0,
             status: "unverified".to_string(),
             last_probed_at: None,
+            ..Default::default()
         };
 
         let contact = FrontendContact {
@@ -1444,99 +2775,180 @@ mod tests {
             peer_list_updated_at: None,
             syncs: vec![sync_desc],
         };
-        state.save_contact(&mut service, contact, Some(password)).unwrap();
+        state
+            .save_contact(&mut service, contact, Some(password))
+            .unwrap();
 
         // 1. Success update preserves "unverified" (does NOT overwrite with "active")
-        let updated = state.update_contact_sync_health(&mut service, "https://sync-endpoint.org/sync.php", true, 1000, Some(password));
+        let updated = state.update_contact_sync_health(
+            &mut service,
+            "https://sync-endpoint.org/sync.php",
+            true,
+            1000,
+            Some(password),
+        );
         assert!(updated);
         let contacts = state.load_contacts(&mut service, Some(password)).unwrap();
         let bob = contacts.iter().find(|c| c.did == bob_did).unwrap();
         assert_eq!(bob.syncs[0].last_seen_at, Some(1000));
         assert_eq!(bob.syncs[0].fail_count, 0);
-        assert_eq!(bob.syncs[0].status, "unverified", "unverified status must not be overwritten with active on static read success");
+        assert_eq!(
+            bob.syncs[0].status, "unverified",
+            "unverified status must not be overwritten with active on static read success"
+        );
 
         // 1b. Test that "pending_auth" is also preserved on read success
         let mut bob_pending = bob.clone();
         bob_pending.syncs[0].status = "pending_auth".to_string();
-        state.save_contact(&mut service, bob_pending, Some(password)).unwrap();
-        let updated_pending = state.update_contact_sync_health(&mut service, "https://sync-endpoint.org/sync.php", true, 1050, Some(password));
+        state
+            .save_contact(&mut service, bob_pending, Some(password))
+            .unwrap();
+        let updated_pending = state.update_contact_sync_health(
+            &mut service,
+            "https://sync-endpoint.org/sync.php",
+            true,
+            1050,
+            Some(password),
+        );
         assert!(updated_pending);
         let contacts = state.load_contacts(&mut service, Some(password)).unwrap();
         let bob = contacts.iter().find(|c| c.did == bob_did).unwrap();
-        assert_eq!(bob.syncs[0].status, "pending_auth", "pending_auth status must not be overwritten with active on static read success");
+        assert_eq!(
+            bob.syncs[0].status, "pending_auth",
+            "pending_auth status must not be overwritten with active on static read success"
+        );
 
-        // 2. Failure update (sets status to unreachable and increments fail_count)
-        let updated2 = state.update_contact_sync_health(&mut service, "https://sync-endpoint.org/sync.php", false, 1100, Some(password));
+        // 2. Transient failure on pending_auth increments fail_count without immediately flipping to unreachable
+        let updated2 = state.update_contact_sync_health(
+            &mut service,
+            "https://sync-endpoint.org/sync.php",
+            false,
+            1100,
+            Some(password),
+        );
         assert!(updated2);
         let contacts = state.load_contacts(&mut service, Some(password)).unwrap();
         let bob = contacts.iter().find(|c| c.did == bob_did).unwrap();
         assert_eq!(bob.syncs[0].last_error_at, Some(1100));
         assert_eq!(bob.syncs[0].fail_count, 1);
-        assert_eq!(bob.syncs[0].status, "unreachable");
+        assert_eq!(bob.syncs[0].status, "pending_auth");
 
-        // 3. Second failure
-        let updated3 = state.update_contact_sync_health(&mut service, "https://sync-endpoint.org/sync.php", false, 1200, Some(password));
+        // 3. Second failure still keeps pending_auth; third consecutive failure transitions to unreachable
+        let updated3 = state.update_contact_sync_health(
+            &mut service,
+            "https://sync-endpoint.org/sync.php",
+            false,
+            1200,
+            Some(password),
+        );
         assert!(updated3);
         let contacts = state.load_contacts(&mut service, Some(password)).unwrap();
         let bob = contacts.iter().find(|c| c.did == bob_did).unwrap();
         assert_eq!(bob.syncs[0].last_error_at, Some(1200));
         assert_eq!(bob.syncs[0].fail_count, 2);
+        assert_eq!(bob.syncs[0].status, "pending_auth");
+
+        let updated3b = state.update_contact_sync_health(
+            &mut service,
+            "https://sync-endpoint.org/sync.php",
+            false,
+            1250,
+            Some(password),
+        );
+        assert!(updated3b);
+        let contacts = state.load_contacts(&mut service, Some(password)).unwrap();
+        let bob = contacts.iter().find(|c| c.did == bob_did).unwrap();
+        assert_eq!(bob.syncs[0].last_error_at, Some(1250));
+        assert_eq!(bob.syncs[0].fail_count, 3);
         assert_eq!(bob.syncs[0].status, "unreachable");
 
         // 4. Recovery success resets fail_count; since not in market_selected_syncs, transitions to "unverified"
-        let updated4 = state.update_contact_sync_health(&mut service, "https://sync-endpoint.org/sync.php", true, 1300, Some(password));
+        let updated4 = state.update_contact_sync_health(
+            &mut service,
+            "https://sync-endpoint.org/sync.php",
+            true,
+            1300,
+            Some(password),
+        );
         assert!(updated4);
         let contacts = state.load_contacts(&mut service, Some(password)).unwrap();
         let bob = contacts.iter().find(|c| c.did == bob_did).unwrap();
         assert_eq!(bob.syncs[0].last_seen_at, Some(1300));
         assert_eq!(bob.syncs[0].fail_count, 0);
-        assert_eq!(bob.syncs[0].status, "unverified", "unreachable contact sync transitions to unverified on read success when not in market_selected_syncs");
+        assert_eq!(
+            bob.syncs[0].status, "unverified",
+            "unreachable contact sync transitions to unverified on read success when not in market_selected_syncs"
+        );
 
         // 5. If sync is in market_selected_syncs, unreachable transitions to "active" on recovery
-        let mut settings = state.load_settings(&mut service, Some(password)).unwrap();
-        settings.market_selected_syncs = vec![FrontendSyncDescriptor {
-            read_url: "https://sync-endpoint.org/sync.php".to_string(),
-            write_url: "https://sync-endpoint.org/sync.php".to_string(),
-            drop_pub: "pub123".to_string(),
-            slot_id: None,
-            last_seen_at: None,
-            last_error_at: None,
-            fail_count: 0,
-            status: "active".to_string(),
-            last_probed_at: None,
-        }];
-        state.save_settings(&mut service, settings, Some(password)).unwrap();
+        state
+            .mutate_security_policy(&mut service, Some(password), |policy| {
+                policy.market_selected_syncs = vec![FrontendSyncDescriptor {
+                    read_url: "https://sync-endpoint.org/sync.php".to_string(),
+                    write_url: "https://sync-endpoint.org/sync.php".to_string(),
+                    drop_pub: "pub123".to_string(),
+                    slot_id: None,
+                    last_seen_at: None,
+                    last_error_at: None,
+                    fail_count: 0,
+                    status: "active".to_string(),
+                    last_probed_at: None,
+                    ..Default::default()
+                }];
+            })
+            .unwrap();
 
         // Mark contact as unreachable again
-        let _ = state.update_contact_sync_health(&mut service, "https://sync-endpoint.org/sync.php", false, 1400, Some(password));
+        let _ = state.update_contact_sync_health(
+            &mut service,
+            "https://sync-endpoint.org/sync.php",
+            false,
+            1400,
+            Some(password),
+        );
         let contacts = state.load_contacts(&mut service, Some(password)).unwrap();
-        assert_eq!(contacts.iter().find(|c| c.did == bob_did).unwrap().syncs[0].status, "unreachable");
+        assert_eq!(
+            contacts.iter().find(|c| c.did == bob_did).unwrap().syncs[0].status,
+            "unreachable"
+        );
 
         // Now recover: should transition to "active" because it's in market_selected_syncs
-        let _ = state.update_contact_sync_health(&mut service, "https://sync-endpoint.org/sync.php", true, 1500, Some(password));
+        let _ = state.update_contact_sync_health(
+            &mut service,
+            "https://sync-endpoint.org/sync.php",
+            true,
+            1500,
+            Some(password),
+        );
         let contacts = state.load_contacts(&mut service, Some(password)).unwrap();
-        assert_eq!(contacts.iter().find(|c| c.did == bob_did).unwrap().syncs[0].status, "active");
+        assert_eq!(
+            contacts.iter().find(|c| c.did == bob_did).unwrap().syncs[0].status,
+            "active"
+        );
     }
 
     #[test]
     fn test_prune_orphaned_market_selected_syncs() {
-        let temp_dir = std::env::temp_dir().join(format!("humoco_prune_test_{}", uuid::Uuid::new_v4()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("humoco_prune_test_{}", uuid::Uuid::new_v4()));
         let password = "test-password-123";
-        let alice_service = crate::commands::sync::tests::setup_test_app(
+        let alice_service = crate::test_support::setup_test_app(
             &temp_dir.join("alice"),
             "Test Alice",
-            crate::commands::sync::tests::ALICE_PHRASE,
+            crate::test_support::ALICE_PHRASE,
             password,
         );
-        let bob_service = crate::commands::sync::tests::setup_test_app(
+        let bob_service = crate::test_support::setup_test_app(
             &temp_dir.join("bob"),
             "Test Bob",
-            crate::commands::sync::tests::BOB_PHRASE,
+            crate::test_support::BOB_PHRASE,
             password,
         );
-        let bob_did = bob_service.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let bob_did = bob_service
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
 
-        let state = crate::commands::sync::tests::create_test_state(alice_service);
+        let state = crate::test_support::create_test_state(alice_service);
         let mut service = state.service.lock().unwrap();
 
         let bob_sync = FrontendSyncDescriptor {
@@ -1549,6 +2961,7 @@ mod tests {
             fail_count: 0,
             status: "active".to_string(),
             last_probed_at: None,
+            ..Default::default()
         };
 
         let contact = FrontendContact {
@@ -1567,25 +2980,43 @@ mod tests {
             peer_list_updated_at: None,
             syncs: vec![bob_sync.clone()],
         };
-        state.save_contact(&mut service, contact.clone(), Some(password)).unwrap();
+        state
+            .save_contact(&mut service, contact.clone(), Some(password))
+            .unwrap();
 
-        // Put Bob's sync into settings.market_selected_syncs
-        let mut settings = state.load_settings(&mut service, Some(password)).unwrap();
-        settings.market_selected_syncs = vec![bob_sync];
-        state.save_settings(&mut service, settings, Some(password)).unwrap();
+        // Put Bob's sync into security_policy.market_selected_syncs
+        let mut policy = state
+            .load_security_policy(&mut service, Some(password))
+            .unwrap();
+        policy.market_selected_syncs = vec![bob_sync];
+        state
+            .save_security_policy(&mut service, policy, Some(password))
+            .unwrap();
 
-        // 1. Updating contact to remove sync should prune it from settings.market_selected_syncs
+        // 1. Updating contact to remove sync should prune it from security_policy.market_selected_syncs
         let mut updated_contact = contact.clone();
         updated_contact.syncs = vec![];
-        state.save_contact(&mut service, updated_contact, Some(password)).unwrap();
+        state
+            .save_contact(&mut service, updated_contact, Some(password))
+            .unwrap();
 
-        let s_after = state.load_settings(&mut service, Some(password)).unwrap();
-        assert_eq!(s_after.market_selected_syncs.len(), 0, "Orphaned contact sync must be pruned from market_selected_syncs on save_contact");
+        let s_after = state
+            .load_security_policy(&mut service, Some(password))
+            .unwrap();
+        assert_eq!(
+            s_after.market_selected_syncs.len(),
+            0,
+            "Orphaned contact sync must be pruned from market_selected_syncs on save_contact"
+        );
 
         // 2. Add contact back with sync, add to market_selected_syncs, then delete_contact
-        state.save_contact(&mut service, contact, Some(password)).unwrap();
-        let mut settings2 = state.load_settings(&mut service, Some(password)).unwrap();
-        settings2.market_selected_syncs = vec![FrontendSyncDescriptor {
+        state
+            .save_contact(&mut service, contact, Some(password))
+            .unwrap();
+        let mut policy2 = state
+            .load_security_policy(&mut service, Some(password))
+            .unwrap();
+        policy2.market_selected_syncs = vec![FrontendSyncDescriptor {
             read_url: "https://bob-sync.org/sync.php".to_string(),
             write_url: "https://bob-sync.org/sync.php".to_string(),
             drop_pub: "pub_bob".to_string(),
@@ -1595,12 +3026,23 @@ mod tests {
             fail_count: 0,
             status: "active".to_string(),
             last_probed_at: None,
+            ..Default::default()
         }];
-        state.save_settings(&mut service, settings2, Some(password)).unwrap();
+        state
+            .save_security_policy(&mut service, policy2, Some(password))
+            .unwrap();
 
-        state.delete_contact(&mut service, &bob_did, Some(password)).unwrap();
-        let s_after_del = state.load_settings(&mut service, Some(password)).unwrap();
-        assert_eq!(s_after_del.market_selected_syncs.len(), 0, "Orphaned contact sync must be pruned from market_selected_syncs on delete_contact");
+        state
+            .delete_contact(&mut service, &bob_did, Some(password))
+            .unwrap();
+        let s_after_del = state
+            .load_security_policy(&mut service, Some(password))
+            .unwrap();
+        assert_eq!(
+            s_after_del.market_selected_syncs.len(),
+            0,
+            "Orphaned contact sync must be pruned from market_selected_syncs on delete_contact"
+        );
     }
 
     #[test]
@@ -1615,6 +3057,7 @@ mod tests {
             fail_count: 0,
             status: "unverified".to_string(),
             last_probed_at: None,
+            ..Default::default()
         };
         let ep2 = FrontendSyncDescriptor {
             write_url: "https://sync-b.example.com/sync.php".to_string(),
@@ -1626,10 +3069,12 @@ mod tests {
             fail_count: 0,
             status: "unverified".to_string(),
             last_probed_at: None,
+            ..Default::default()
         };
 
         // Merge two unprobed syncs with distinct write URLs: neither should be dropped
-        let merged = super::merge_contact_syncs(std::slice::from_ref(&ep1), std::slice::from_ref(&ep2));
+        let merged =
+            super::merge_contact_syncs(std::slice::from_ref(&ep1), std::slice::from_ref(&ep2));
         assert_eq!(merged.len(), 2, "Both distinct unprobed syncs must be kept");
         assert_eq!(merged[0].write_url, "https://sync-b.example.com/sync.php");
         assert_eq!(merged[1].write_url, "https://sync-a.example.com/sync.php");
@@ -1645,11 +3090,643 @@ mod tests {
             fail_count: 0,
             status: "unverified".to_string(),
             last_probed_at: None,
+            ..Default::default()
         };
         let merged2 = super::merge_contact_syncs(&[ep1], &[populated_card]);
-        assert_eq!(merged2.len(), 1, "Matching write_url should be merged into single entry");
+        assert_eq!(
+            merged2.len(),
+            1,
+            "Matching write_url should be merged into single entry"
+        );
         assert_eq!(merged2[0].read_url, "https://sync-a.example.com/read");
         assert_eq!(merged2[0].drop_pub, "pubkey_a");
         assert_eq!(merged2[0].slot_id, Some("slot123".to_string()));
+    }
+
+    #[test]
+    fn test_apply_revocation_notice_to_address_book_grace_and_inplace_replace() {
+        use std::collections::HashMap;
+        let old_pub = "aa".repeat(32);
+        let new_pub = "bb".repeat(32);
+        let other_pub = "cc".repeat(32);
+
+        let mut contacts = HashMap::new();
+        contacts.insert(
+            "did:key:zAlice".to_string(),
+            FrontendContact {
+                did: "did:key:zAlice".to_string(),
+                profile: FrontendUserProfile::default(),
+                tags: vec![],
+                added_at: "100".to_string(),
+                notes: None,
+                trust_level: None,
+                desired_hops: None,
+                has_peer_list: false,
+                peer_list_updated_at: None,
+                syncs: vec![FrontendSyncDescriptor {
+                    write_url: "https://old.example.org/sync.php".to_string(),
+                    read_url: "https://old.example.org/d-old".to_string(),
+                    slot_id: Some("oldslot".to_string()),
+                    drop_pub: old_pub.clone(),
+                    status: "active".to_string(),
+                    ..Default::default()
+                }],
+            },
+        );
+        contacts.insert(
+            "did:key:zBob".to_string(),
+            FrontendContact {
+                did: "did:key:zBob".to_string(),
+                profile: FrontendUserProfile::default(),
+                tags: vec![],
+                added_at: "100".to_string(),
+                notes: None,
+                trust_level: None,
+                desired_hops: None,
+                has_peer_list: false,
+                peer_list_updated_at: None,
+                syncs: vec![
+                    FrontendSyncDescriptor {
+                        write_url: "https://old.example.org/sync.php".to_string(),
+                        read_url: "https://old.example.org/d-old".to_string(),
+                        slot_id: Some("bobold".to_string()),
+                        drop_pub: old_pub.clone(),
+                        status: "active".to_string(),
+                        ..Default::default()
+                    },
+                    FrontendSyncDescriptor {
+                        write_url: "https://keep.example.org/sync.php".to_string(),
+                        read_url: "https://keep.example.org/d-keep".to_string(),
+                        slot_id: Some("keep".to_string()),
+                        drop_pub: other_pub.clone(),
+                        status: "active".to_string(),
+                        ..Default::default()
+                    },
+                ],
+            },
+        );
+
+        let mut ab = crate::models::FrontendAddressBook { contacts };
+        let notice = crate::sync_client::SyncRevocationNotice {
+            drop_pub: old_pub.clone(),
+            issued_at: 1000,
+            effective_at: 2000,
+            reason: Some("Server-Umzug".to_string()),
+            replacement: Some(crate::sync_client::SyncReplacementTarget {
+                write_url: "https://new.example.org/sync.php".to_string(),
+                read_url: "https://new.example.org/d-new".to_string(),
+                drop_pub: new_pub.clone(),
+            }),
+            signature: "00".repeat(64),
+        };
+
+        // Wrong drop_pub -> no changes (anti-hijacking)
+        let mut wrong_notice = notice.clone();
+        wrong_notice.drop_pub = "ff".repeat(32);
+        assert!(!super::apply_revocation_notice_to_address_book(
+            &mut ab,
+            "https://old.example.org/d-old",
+            &wrong_notice,
+            1500
+        ));
+
+        // During grace period (now = 1500 < 2000):
+        // Alice (1 sync) gets replacement appended with slot_id = None
+        // Bob (2 syncs) keeps 2 entries, old marked deprecating with replacement metadata
+        assert!(super::apply_revocation_notice_to_address_book(
+            &mut ab,
+            "https://old.example.org/d-old",
+            &notice,
+            1500
+        ));
+        let alice = &ab.contacts["did:key:zAlice"];
+        assert_eq!(alice.syncs.len(), 2);
+        assert_eq!(alice.syncs[0].status, "deprecating");
+        assert_eq!(alice.syncs[1].read_url, "https://new.example.org/d-new");
+        assert_eq!(alice.syncs[1].slot_id, None);
+
+        let bob = &ab.contacts["did:key:zBob"];
+        assert_eq!(bob.syncs.len(), 2);
+        assert_eq!(bob.syncs[0].status, "deprecating");
+        assert!(bob.syncs[0].replacement.is_some());
+
+        // After effective_at (now = 2500 >= 2000):
+        // Bob's expired entry is replaced in-place with new server (slot_id = None)
+        assert!(super::apply_revocation_notice_to_address_book(
+            &mut ab,
+            "https://old.example.org/d-old",
+            &notice,
+            2500
+        ));
+        let bob_after = &ab.contacts["did:key:zBob"];
+        assert_eq!(bob_after.syncs.len(), 2);
+        assert_eq!(bob_after.syncs[0].read_url, "https://new.example.org/d-new");
+        assert_eq!(bob_after.syncs[0].slot_id, None);
+        assert_eq!(
+            bob_after.syncs[1].read_url,
+            "https://keep.example.org/d-keep"
+        );
+    }
+
+    #[test]
+    fn test_record_contact_sync_health_preserves_deprecating_and_revoked() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("humoco_health_rev_{}", uuid::Uuid::new_v4()));
+        let password = "test-password-123";
+        let alice_service = crate::test_support::setup_test_app(
+            &temp_dir.join("alice"),
+            "Test Alice",
+            crate::test_support::ALICE_PHRASE,
+            password,
+        );
+        let bob_service = crate::test_support::setup_test_app(
+            &temp_dir.join("bob"),
+            "Test Bob",
+            crate::test_support::BOB_PHRASE,
+            password,
+        );
+        let bob_did = bob_service
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+
+        let state = crate::test_support::create_test_state(alice_service);
+        let mut service = state.service.lock().unwrap();
+
+        let dep_ep = FrontendSyncDescriptor {
+            write_url: "https://dep.example.org/sync.php".to_string(),
+            read_url: "https://dep.example.org/d-dep".to_string(),
+            drop_pub: "aa".repeat(32),
+            status: "deprecating".to_string(),
+            sunset_at: Some(2000),
+            revocation_reason: Some("Umzug".to_string()),
+            ..Default::default()
+        };
+        let rev_ep = FrontendSyncDescriptor {
+            write_url: "https://rev.example.org/sync.php".to_string(),
+            read_url: "https://rev.example.org/d-rev".to_string(),
+            drop_pub: "bb".repeat(32),
+            status: "revoked".to_string(),
+            sunset_at: Some(1500),
+            ..Default::default()
+        };
+
+        let contact = FrontendContact {
+            did: bob_did.clone(),
+            profile: FrontendUserProfile {
+                id: Some(bob_did.clone()),
+                first_name: Some("Bob".to_string()),
+                ..Default::default()
+            },
+            tags: vec![],
+            added_at: Utc::now().to_rfc3339(),
+            notes: None,
+            trust_level: Some(2),
+            desired_hops: Some(2),
+            has_peer_list: false,
+            peer_list_updated_at: None,
+            syncs: vec![dep_ep.clone(), rev_ep.clone()],
+        };
+        state
+            .save_contact(&mut service, contact, Some(password))
+            .unwrap();
+
+        state
+            .mutate_security_policy(&mut service, Some(password), |policy| {
+                policy.market_selected_syncs = vec![dep_ep.clone(), rev_ep.clone()];
+            })
+            .unwrap();
+
+        // 1. Before sunset (now = 1800 < 2000): success=true keeps deprecating, failure=false keeps revoked
+        state.record_contact_sync_health_batch(
+            &mut service,
+            &[
+                ("https://dep.example.org/d-dep".to_string(), true),
+                ("https://rev.example.org/d-rev".to_string(), false),
+            ],
+            1800,
+            Some(password),
+        );
+
+        let contacts_1 = state.load_contacts(&mut service, Some(password)).unwrap();
+        let bob_1 = contacts_1.iter().find(|c| c.did == bob_did).unwrap();
+        assert_eq!(bob_1.syncs[0].status, "deprecating");
+        assert_eq!(bob_1.syncs[0].last_seen_at, Some(1800));
+        assert_eq!(bob_1.syncs[1].status, "revoked");
+        assert_eq!(bob_1.syncs[1].fail_count, 1);
+
+        let policy_1 = state
+            .load_security_policy(&mut service, Some(password))
+            .unwrap();
+        assert_eq!(policy_1.market_selected_syncs[0].status, "deprecating");
+        assert_eq!(policy_1.market_selected_syncs[1].status, "revoked");
+
+        // 2. Failure on deprecating before sunset preserves deprecating (not "unreachable")
+        state.record_contact_sync_health_batch(
+            &mut service,
+            &[("https://dep.example.org/d-dep".to_string(), false)],
+            1900,
+            Some(password),
+        );
+        let contacts_2 = state.load_contacts(&mut service, Some(password)).unwrap();
+        let bob_2 = contacts_2.iter().find(|c| c.did == bob_did).unwrap();
+        assert_eq!(bob_2.syncs[0].status, "deprecating");
+        assert_eq!(bob_2.syncs[0].fail_count, 1);
+
+        // 3. Past sunset (now = 2100 >= 2000): deprecating is promoted to revoked even on success/fail
+        state.record_contact_sync_health_batch(
+            &mut service,
+            &[("https://dep.example.org/d-dep".to_string(), false)],
+            2100,
+            Some(password),
+        );
+        let contacts_3 = state.load_contacts(&mut service, Some(password)).unwrap();
+        let bob_3 = contacts_3.iter().find(|c| c.did == bob_did).unwrap();
+        assert_eq!(bob_3.syncs[0].status, "revoked");
+
+        let policy_3 = state
+            .load_security_policy(&mut service, Some(password))
+            .unwrap();
+        assert_eq!(policy_3.market_selected_syncs[0].status, "revoked");
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_save_and_delete_own_subaccounts_and_reject_self_profile_and_self_trust() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "humoco_subaccount_contact_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let password = "test-password-123";
+        let alice_service = crate::test_support::setup_test_app(
+            &temp_dir.join("alice"),
+            "Test Alice",
+            crate::test_support::ALICE_PHRASE,
+            password,
+        );
+        let (own_uid, own_vk) = alice_service
+            .with_wallet_and_identity(|w, id| {
+                (w.get_user_id().to_string(), id.signing_key.verifying_key())
+            })
+            .unwrap();
+        let laden_uid = human_money_core::crypto::create_user_id(&own_vk, Some("laden")).unwrap();
+        let privat_uid = human_money_core::crypto::create_user_id(&own_vk, Some("privat")).unwrap();
+
+        let state = crate::test_support::create_test_state(alice_service);
+        let mut service = state.service.lock().unwrap();
+
+        // 1. Exact own active profile must be rejected
+        let self_contact = FrontendContact {
+            did: own_uid.clone(),
+            profile: FrontendUserProfile {
+                id: Some(own_uid.clone()),
+                first_name: Some("Ich".to_string()),
+                ..Default::default()
+            },
+            tags: vec![],
+            added_at: Utc::now().to_rfc3339(),
+            notes: None,
+            trust_level: None,
+            desired_hops: None,
+            has_peer_list: false,
+            peer_list_updated_at: None,
+            syncs: vec![],
+        };
+        let self_err = state
+            .save_contact(&mut service, self_contact, Some(password))
+            .unwrap_err();
+        assert!(self_err.to_string().contains("active profile"));
+
+        // 2. Own subaccount with trust_level must be rejected (Self trust forbidden)
+        let rated_sub = FrontendContact {
+            did: laden_uid.clone(),
+            profile: FrontendUserProfile {
+                id: Some(laden_uid.clone()),
+                first_name: Some("Mein Laden".to_string()),
+                ..Default::default()
+            },
+            tags: vec![],
+            added_at: Utc::now().to_rfc3339(),
+            notes: None,
+            trust_level: Some(1),
+            desired_hops: None,
+            has_peer_list: false,
+            peer_list_updated_at: None,
+            syncs: vec![],
+        };
+        let trust_err = state
+            .save_contact(&mut service, rated_sub, Some(password))
+            .unwrap_err();
+        assert!(trust_err.to_string().contains("Self trust forbidden"));
+
+        // 3. Two distinct own subaccounts (trust_level: None) co-exist without overwriting each other
+        let laden_contact = FrontendContact {
+            did: laden_uid.clone(),
+            profile: FrontendUserProfile {
+                id: Some(laden_uid.clone()),
+                first_name: Some("Mein Laden".to_string()),
+                ..Default::default()
+            },
+            tags: vec![],
+            added_at: Utc::now().to_rfc3339(),
+            notes: None,
+            trust_level: None,
+            desired_hops: None,
+            has_peer_list: false,
+            peer_list_updated_at: None,
+            syncs: vec![],
+        };
+        let privat_contact = FrontendContact {
+            did: privat_uid.clone(),
+            profile: FrontendUserProfile {
+                id: Some(privat_uid.clone()),
+                first_name: Some("Mein Privat".to_string()),
+                ..Default::default()
+            },
+            tags: vec![],
+            added_at: Utc::now().to_rfc3339(),
+            notes: None,
+            trust_level: None,
+            desired_hops: None,
+            has_peer_list: false,
+            peer_list_updated_at: None,
+            syncs: vec![],
+        };
+        state
+            .save_contact(&mut service, laden_contact, Some(password))
+            .unwrap();
+        state
+            .save_contact(&mut service, privat_contact, Some(password))
+            .unwrap();
+
+        let contacts = state.load_contacts(&mut service, Some(password)).unwrap();
+        assert_eq!(
+            contacts.len(),
+            2,
+            "Both own subaccounts must stay in address book"
+        );
+        assert!(contacts
+            .iter()
+            .any(|c| c.did == laden_uid && c.trust_level.is_none()));
+        assert!(contacts
+            .iter()
+            .any(|c| c.did == privat_uid && c.trust_level.is_none()));
+
+        // 4. lookup_contact_name resolves exact subaccount name rather than sibling
+        let book = state.contacts.lock().unwrap().clone();
+        assert_eq!(
+            super::lookup_contact_name(book.as_ref(), &laden_uid).as_deref(),
+            Some("Mein Laden")
+        );
+        assert_eq!(
+            super::lookup_contact_name(book.as_ref(), &privat_uid).as_deref(),
+            Some("Mein Privat")
+        );
+
+        // 5. Deleting one subaccount must leave sibling intact
+        state
+            .delete_contact(&mut service, &privat_uid, Some(password))
+            .unwrap();
+        let remaining = state.load_contacts(&mut service, Some(password)).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].did, laden_uid);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_encrypted_json_helpers_reject_corrupt_and_locked_state() {
+        use human_money_core::app_service::AppFacadeError;
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("humoco_json_hardening_{}", uuid::Uuid::new_v4()));
+        let password = "test-password-123";
+        let alice_service = crate::test_support::setup_test_app(
+            &temp_dir.join("alice"),
+            "Test Alice",
+            crate::test_support::ALICE_PHRASE,
+            password,
+        );
+        let state = crate::test_support::create_test_state(alice_service);
+        let mut service = state.lock_service().unwrap();
+
+        // Missing keys cleanly return defaults or initialize defaults
+        let book: crate::models::FrontendAddressBook = super::load_encrypted_json_or_default(
+            &mut service,
+            super::CONTACTS_DATA_NAME,
+            Some(password),
+        )
+        .unwrap();
+        assert!(book.contacts.is_empty());
+        assert!(state.load_ui_preferences(&mut service, Some(password)).is_ok());
+        assert!(state.load_security_policy(&mut service, Some(password)).is_ok());
+        assert!(state
+            .load_internal_lifecycle(&mut service, Some(password))
+            .is_ok());
+
+        // Missing session / wrong auth propagates error instead of silent fallback
+        assert!(matches!(
+            state.load_ui_preferences(&mut service, None),
+            Err(AppFacadeError::SessionNotActive(_))
+        ));
+        assert!(matches!(
+            state.load_security_policy(&mut service, None),
+            Err(AppFacadeError::SessionNotActive(_))
+        ));
+        assert!(matches!(
+            state.load_contacts(&mut service, Some("wrong-password")),
+            Err(AppFacadeError::Storage(
+                human_money_core::StorageError::AuthenticationFailed
+            ))
+        ));
+
+        // Corrupt JSON on disk MUST return AppFacadeError::Json (never silent default)
+        for key in [
+            crate::settings::UI_PREFERENCES_KEY,
+            crate::settings::SECURITY_POLICY_KEY,
+            crate::settings::INTERNAL_LIFECYCLE_STATE_KEY,
+            super::CONTACTS_DATA_NAME,
+            super::WOT_DATA_NAME,
+            super::TRANSACTION_HISTORY_KEY,
+        ] {
+            service
+                .save_encrypted_data(key, b"{corrupt-json", Some(password))
+                .unwrap();
+        }
+        assert!(matches!(
+            state.load_ui_preferences(&mut service, Some(password)),
+            Err(AppFacadeError::Json(_))
+        ));
+        assert!(matches!(
+            state.load_security_policy(&mut service, Some(password)),
+            Err(AppFacadeError::Json(_))
+        ));
+        assert!(matches!(
+            state.load_internal_lifecycle(&mut service, Some(password)),
+            Err(AppFacadeError::Json(_))
+        ));
+        assert!(matches!(
+            state.load_contacts(&mut service, Some(password)),
+            Err(AppFacadeError::Json(_))
+        ));
+        assert!(matches!(
+            state.load_wot_register(&mut service, Some(password)),
+            Err(AppFacadeError::Json(_))
+        ));
+        assert!(matches!(
+            state.load_history_from_disk(&mut service, Some(password)),
+            Err(AppFacadeError::Json(_))
+        ));
+
+        drop(service);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_generic_revocation_helpers_for_descriptor_and_public_sync() {
+        let notice = crate::sync_client::SyncRevocationNotice {
+            drop_pub: "aa".repeat(32),
+            issued_at: 1000,
+            effective_at: 2000,
+            reason: Some("Umzug".to_string()),
+            replacement: Some(crate::sync_client::SyncReplacementTarget {
+                write_url: "https://new.example.org/sync.php".to_string(),
+                read_url: "https://new.example.org/d".to_string(),
+                drop_pub: "bb".repeat(32),
+            }),
+            signature: "00".repeat(64),
+        };
+
+        let mut desc = FrontendSyncDescriptor::default();
+        super::apply_revocation_notice(&mut desc, &notice, 1500);
+        assert_eq!(desc.status, "deprecating");
+        assert_eq!(desc.sunset_at, Some(2000));
+        assert_eq!(desc.revocation_reason.as_deref(), Some("Umzug"));
+        assert!(desc.replacement.is_some());
+        assert!(super::clear_revocation(&mut desc, "active"));
+        assert_eq!(desc.status, "active");
+        assert!(desc.sunset_at.is_none());
+        assert!(desc.revocation_reason.is_none());
+        assert!(desc.replacement.is_none());
+        assert!(!super::clear_revocation(&mut desc, "active"));
+
+        let mut pub_sync = crate::settings::StoredPublicSync::default();
+        super::apply_revocation_notice(&mut pub_sync, &notice, 2500);
+        assert_eq!(pub_sync.status, "revoked");
+        assert_eq!(pub_sync.sunset_at, Some(2000));
+        assert!(super::clear_revocation(&mut pub_sync, "active"));
+        assert_eq!(pub_sync.status, "active");
+        assert!(pub_sync.sunset_at.is_none());
+    }
+
+    #[test]
+    fn test_split_config_stores_isolation_and_owner_checked_mutator() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("humoco_split_cfg_test_{}", uuid::Uuid::new_v4()));
+        let pw = "split-cfg-pw-2026";
+        let alice_svc = crate::test_support::setup_test_app(
+            &temp_dir.join("alice"),
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let alice_did = alice_svc
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let state = crate::test_support::create_test_state(alice_svc);
+
+        {
+            let mut s = state.lock_service().unwrap();
+            state
+                .mutate_ui_preferences(&mut s, Some(pw), |p| {
+                    p.ui_mode = "expert".to_string();
+                })
+                .unwrap();
+            state
+                .mutate_security_policy(&mut s, Some(pw), |p| {
+                    p.session_timeout_seconds = 900;
+                })
+                .unwrap();
+            state
+                .mutate_internal_lifecycle(&mut s, Some(pw), |lc| {
+                    lc.pending_restore_l2_reconciliation = true;
+                })
+                .unwrap();
+        }
+
+        // Same owner: clears flag without clobbering UiPreferences or SecurityPolicy
+        let updated = state
+            .mutate_internal_lifecycle_for_owner(&alice_did, Some(pw), |lc| {
+                lc.pending_restore_l2_reconciliation = false;
+                lc.last_sync_backup_at = Some("2026-11-19T12:00:00Z".to_string());
+                true
+            })
+            .unwrap()
+            .expect("matching owner must mutate lifecycle");
+        assert!(!updated.pending_restore_l2_reconciliation);
+        assert_eq!(
+            updated.last_sync_backup_at.as_deref(),
+            Some("2026-11-19T12:00:00Z")
+        );
+
+        let cfg = state.get_cached_app_config().unwrap();
+        assert_eq!(cfg.ui_preferences.ui_mode, "expert");
+        assert_eq!(cfg.security_policy.session_timeout_seconds, 900);
+
+        // Stale owner DID: returns Ok(None) and does NOT touch store
+        let stale = state
+            .mutate_internal_lifecycle_for_owner("did:key:zStaleOwner", Some(pw), |lc| {
+                lc.backup_dirty = true;
+                true
+            })
+            .unwrap();
+        assert!(stale.is_none());
+        assert!(!state
+            .get_cached_internal_lifecycle()
+            .unwrap()
+            .backup_dirty);
+
+        // Logged-out / locked wallet: returns Ok(None) and does NOT touch store
+        state.lock_service().unwrap().logout();
+        let locked = state
+            .mutate_internal_lifecycle_for_owner(&alice_did, Some(pw), |lc| {
+                lc.backup_dirty = true;
+                true
+            })
+            .unwrap();
+        assert!(locked.is_none());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_canonicalize_did_rejects_malformed_prefixes_and_checksums() {
+        let kp = human_money_core::test_utils::ACTORS.bob.identity.clone();
+        let root_did = human_money_core::crypto::create_user_id(&kp.public_key, None).unwrap();
+        let valid_sai =
+            human_money_core::crypto::create_user_id(&kp.public_key, Some("shop-1")).unwrap();
+
+        assert_eq!(super::canonicalize_did(&root_did).unwrap(), root_did);
+        assert_eq!(
+            super::canonicalize_did(&format!("  {} \n", valid_sai)).unwrap(),
+            root_did
+        );
+
+        let broken_variants = [
+            format!("fake@{}", root_did),
+            format!("shop-1:BAD@{}", root_did),
+            format!(":abc@{}", root_did),
+            format!("@{}", root_did),
+            format!("a@b:abc@{}", root_did),
+            format!("Shop:abc@{}", root_did),
+            format!("{}\n{}", &root_did[..12], &root_did[12..]),
+        ];
+        for invalid in &broken_variants {
+            assert!(
+                super::canonicalize_did(invalid).is_err(),
+                "canonicalize_did must reject malformed input '{}'",
+                invalid
+            );
+        }
     }
 }

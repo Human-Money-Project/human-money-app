@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::sd_card::SdCard;
 
@@ -31,7 +31,6 @@ pub const MAX_QR_SHARE_BYTES: usize = 2900;
 pub const DEFAULT_MAX_HOPS: u8 = 2;
 pub const MAX_CARD_DROPS: usize = 3;
 pub const MAX_STORED_CARDS: usize = 2000;
-pub const MAX_FORWARDED_CARDS: usize = 20;
 pub const MAX_SLOT_RECIPIENTS: usize = 256;
 
 pub fn is_false(v: &bool) -> bool {
@@ -121,8 +120,8 @@ pub struct StoredCard {
 }
 
 pub mod hex_key_map {
-    use std::collections::BTreeMap;
     use serde::{de::Deserializer, ser::Serializer, Deserialize, Serialize};
+    use std::collections::BTreeMap;
 
     pub fn serialize<S, V>(map: &BTreeMap<[u8; 32], V>, serializer: S) -> Result<S::Ok, S::Error>
     where

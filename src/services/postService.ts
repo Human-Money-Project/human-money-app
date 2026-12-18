@@ -9,14 +9,15 @@ import {
     FrontendSyncDescriptor,
     InquiryTarget,
 } from "../types";
-import { triggerAutoBackup } from "../utils/autoBackup";
+import { afterWalletMutation, triggerAutoBackup } from "../sync/autoBackup";
+import { APP_EVENTS, emitAppEvent, POST_INBOX_UPDATED_EVENT } from "../utils/appEvents";
+import { detectIsWifiConnection } from "../utils/networkStatus";
+import { notifyAppNoticesUpdated } from "../utils/syncEvents";
 
-export const POST_INBOX_UPDATED_EVENT = 'humoco:post-inbox-updated';
+export { POST_INBOX_UPDATED_EVENT };
 
 export function notifyPostInboxUpdated(): void {
-    if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent(POST_INBOX_UPDATED_EVENT));
-    }
+    emitAppEvent(APP_EVENTS.POST_INBOX_UPDATED);
 }
 
 export const postService = {
@@ -35,12 +36,14 @@ export const postService = {
     sendSigningRequestViaPost: async (
         recipientDid: string,
         containerBytes: number[] | Uint8Array,
-        password?: string
+        password?: string,
+        localInstanceId?: string
     ): Promise<FrontendPostDepositResult> => {
         const bytes = Array.isArray(containerBytes) ? containerBytes : Array.from(containerBytes);
         const res = await invoke<FrontendPostDepositResult>("send_signing_request_via_post", {
             recipientDid,
             containerBytes: bytes,
+            localInstanceId: localInstanceId || undefined,
             password: password || undefined,
         });
         notifyPostInboxUpdated();
@@ -92,7 +95,12 @@ export const postService = {
             sendReturnHandshake,
             password: password || undefined,
         });
-        triggerAutoBackup();
+        afterWalletMutation(password, {
+            syncMembers: true,
+            scheduleMarket: trustLevel >= 1,
+            contactsUpdated: true,
+            wotUpdated: true,
+        });
         notifyPostInboxUpdated();
         return res;
     },
@@ -115,30 +123,43 @@ export const postService = {
         return res;
     },
 
-    replyMarketInquiryViaPost: async (
+    sendMarketInquiryMessageViaPost: async (
         inquiryId: string,
-        decision: string,
-        note?: string | null,
-        paymentUri?: string | null,
-        amountHint?: string | null,
-        standardUuid?: string | null,
+        options: {
+            text?: string | null;
+            decision?: 'confirm' | 'decline' | null;
+            paymentUri?: string | null;
+            amountHint?: string | null;
+            standardUuid?: string | null;
+        },
         password?: string
     ): Promise<FrontendMarketInquiryItem> => {
-        const res = await invoke<FrontendMarketInquiryItem>("reply_market_inquiry_via_post", {
+        const res = await invoke<FrontendMarketInquiryItem>("send_market_inquiry_message_via_post", {
             inquiryId,
-            decision,
-            note: note || undefined,
-            paymentUri: paymentUri || undefined,
-            amountHint: amountHint || undefined,
-            standardUuid: standardUuid || undefined,
+            text: options.text || undefined,
+            decision: options.decision || undefined,
+            paymentUri: options.paymentUri || undefined,
+            amountHint: options.amountHint || undefined,
+            standardUuid: options.standardUuid || undefined,
             password: password || undefined,
         });
         notifyPostInboxUpdated();
         return res;
     },
 
+    markInquiryRead: async (
+        inquiryId: string,
+        password?: string
+    ): Promise<void> => {
+        await invoke<void>("mark_inquiry_read", {
+            inquiryId,
+            password: password || undefined,
+        });
+        notifyPostInboxUpdated();
+    },
+
     dismissPendingPostItem: async (
-        itemKind: 'sign_request' | 'wot_handshake' | 'seller_inquiry' | 'buyer_inquiry',
+        itemKind: 'sign_request' | 'wot_handshake' | 'inquiry',
         id: string,
         password?: string
     ): Promise<void> => {
@@ -161,13 +182,36 @@ export const postService = {
         password?: string
     ): Promise<FrontendPostSyncResult> => {
         const res = await invoke<FrontendPostSyncResult>("sync_post_channels", {
-            isWifi: typeof isWifi === 'boolean' ? isWifi : undefined,
+            isWifi: typeof isWifi === 'boolean' ? isWifi : detectIsWifiConnection(),
             password: password || undefined,
         });
-        if (res.importedPayments > 0 || res.importedSignatures > 0) {
+        if (!res) {
+            return res;
+        }
+        const hasBackupChanges =
+            res.uploadedTo > 0 ||
+            res.importedPayments > 0 ||
+            res.importedReceipts > 0 ||
+            res.importedSignatures > 0 ||
+            res.newSignRequests > 0 ||
+            res.newWotHandshakes > 0 ||
+            res.newInquiries > 0 ||
+            res.newInquiryMessages > 0;
+        const hasInboxChanges = hasBackupChanges || res.prunedBoxes > 0;
+
+        if (hasBackupChanges) {
             triggerAutoBackup();
         }
-        notifyPostInboxUpdated();
+        if (hasInboxChanges) {
+            notifyPostInboxUpdated();
+            emitAppEvent(APP_EVENTS.SYNC_COMPLETED, { source: 'post' });
+        }
+        if (res.newWotHandshakes > 0) {
+            emitAppEvent(APP_EVENTS.WOT_UPDATED);
+        }
+        if (hasInboxChanges || res.polledSyncs > 0) {
+            notifyAppNoticesUpdated();
+        }
         return res;
     },
 };

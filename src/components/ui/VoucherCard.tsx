@@ -12,7 +12,7 @@ import { Card } from "./Card";
 import { Button } from "./Button";
 import { TrustBadge } from "./TrustBadge";
 import { formatAmount, formatDate } from "../../utils/format";
-import Avatar from "boring-avatars";
+import { UserAvatar } from "./UserAvatar";
 
 interface VoucherCardProps {
     voucher: VoucherSummary;
@@ -160,7 +160,10 @@ export const VoucherCard = React.memo(({
                                     </span>
                                 </div>
                                 <div className="flex items-center gap-2 mt-1">
-                                    <Avatar size={16} name={voucher.creatorId || voucher.localInstanceId} variant="pixel" />
+                                    <UserAvatar
+                                        size={18}
+                                        name={`${voucher.creatorFirstName || ''} ${voucher.creatorLastName || ''}`.trim() || voucher.creatorId || voucher.localInstanceId}
+                                    />
                                     <p className="text-xs font-bold text-theme-secondary flex items-center gap-2">
                                         {t('voucher.issuedBy')}{' '}
                                         <span className="text-theme-primary">{voucher.creatorFirstName} {voucher.creatorLastName}</span>
@@ -200,13 +203,12 @@ export const VoucherCard = React.memo(({
                                     <span className="text-[9px] font-black text-theme-primary uppercase tracking-widest">{t('transfer.partialSend')}</span>
                                     <div className="flex items-center gap-2">
                                         <input 
-                                            type="number" 
+                                            type="text"
+                                            inputMode="decimal"
                                             value={selectedAmount} 
-                                            onChange={(e) => onAmountChange?.(voucher.localInstanceId, e.target.value, voucher.currentAmount)}
+                                            onChange={(e) => onAmountChange?.(voucher.localInstanceId, e.target.value.replace(',', '.'), voucher.currentAmount)}
                                             className="w-24 py-1.5 px-3 text-right font-black text-xs rounded-xl border border-theme-primary/30 focus:outline-none focus:ring-2 focus:ring-theme-primary/20"
-                                            max={voucher.currentAmount}
-                                            min="0"
-                                            step="any"
+                                            aria-label={t('transfer.partialSend')}
                                         />
                                     </div>
                                 </div>

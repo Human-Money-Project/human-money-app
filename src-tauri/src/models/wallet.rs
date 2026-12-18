@@ -29,8 +29,12 @@ impl From<MnemonicLanguage> for human_money_core::MnemonicLanguage {
             MnemonicLanguage::Korean => human_money_core::MnemonicLanguage::Korean,
             MnemonicLanguage::Portuguese => human_money_core::MnemonicLanguage::Portuguese,
             MnemonicLanguage::Czech => human_money_core::MnemonicLanguage::Czech,
-            MnemonicLanguage::ChineseSimplified => human_money_core::MnemonicLanguage::ChineseSimplified,
-            MnemonicLanguage::ChineseTraditional => human_money_core::MnemonicLanguage::ChineseTraditional,
+            MnemonicLanguage::ChineseSimplified => {
+                human_money_core::MnemonicLanguage::ChineseSimplified
+            }
+            MnemonicLanguage::ChineseTraditional => {
+                human_money_core::MnemonicLanguage::ChineseTraditional
+            }
         }
     }
 }
@@ -42,6 +46,8 @@ pub struct ProfileInfo {
     pub folder_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_used: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -62,24 +68,6 @@ pub struct FrontendAggregatedBalance {
     pub own_circulating_amount: String,
     #[serde(default)]
     pub net_balance: String,
-}
-
-impl From<human_money_core::wallet::types::AggregatedBalance> for FrontendAggregatedBalance {
-    fn from(b: human_money_core::wallet::types::AggregatedBalance) -> Self {
-        Self {
-            standard_name: b.standard_name,
-            standard_uuid: b.standard_uuid,
-            unit: b.unit,
-            total_amount: b.total_amount.clone(),
-            display_currency: b.display_currency,
-            display_standard_name: b.display_standard_name,
-            is_test_voucher: b.is_test_voucher,
-            received_amount: b.total_amount.clone(),
-            own_available_amount: "0".to_string(),
-            own_circulating_amount: "0".to_string(),
-            net_balance: b.total_amount,
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -178,23 +166,6 @@ impl From<human_money_core::models::storage_integrity::IntegrityReport> for Inte
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
-pub struct FrontendTransactionRecord {
-    pub id: String,
-    pub direction: String, // "sent" or "received"
-    pub recipient_id: String,
-    pub sender_id: String,
-    pub timestamp: String, // ISO 8601
-    pub summable_amounts: std::collections::HashMap<String, String>,
-    pub countable_items: std::collections::HashMap<String, u32>,
-    pub involved_vouchers: Vec<String>, // local_instance_ids
-    pub involved_sources_details: Option<Vec<FrontendInvolvedVoucherInfo>>,
-    pub bundle_data: Vec<u8>,
-    pub bundle_id: String,
-    pub notes: Option<String>,
-    pub sender_profile_name: Option<String>,
-}
-
-#[derive(Deserialize, Serialize, Debug, Clone)]
 pub struct TransactionRecord {
     pub id: String,
     pub direction: String, // "sent" or "received"
@@ -204,9 +175,9 @@ pub struct TransactionRecord {
 
     pub summable_amounts: std::collections::HashMap<String, String>,
     pub countable_items: std::collections::HashMap<String, u32>,
-    
+
     pub involved_vouchers: Vec<String>, // local_instance_ids
-    pub involved_sources_details: Option<Vec<human_money_core::wallet::types::InvolvedVoucherInfo>>,
+    pub involved_sources_details: Option<Vec<FrontendInvolvedVoucherInfo>>,
 
     pub bundle_data: Vec<u8>,
     pub bundle_id: String,
@@ -214,57 +185,59 @@ pub struct TransactionRecord {
     pub sender_profile_name: Option<String>,
 }
 
-impl From<TransactionRecord> for FrontendTransactionRecord {
-    fn from(r: TransactionRecord) -> Self {
-        (&r).into()
-    }
-}
-
-impl From<&TransactionRecord> for FrontendTransactionRecord {
-    fn from(r: &TransactionRecord) -> Self {
-        Self {
-            id: r.id.clone(),
-            direction: r.direction.clone(),
-            recipient_id: r.recipient_id.clone(),
-            sender_id: r.sender_id.clone(),
-            timestamp: r.timestamp.clone(),
-            summable_amounts: r.summable_amounts.clone(),
-            countable_items: r.countable_items.clone(),
-            involved_vouchers: r.involved_vouchers.clone(),
-            involved_sources_details: r.involved_sources_details.as_ref().map(|v| v.iter().map(|i| i.clone().into()).collect()),
-            bundle_data: r.bundle_data.clone(),
-            bundle_id: r.bundle_id.clone(),
-            notes: r.notes.clone(),
-            sender_profile_name: r.sender_profile_name.clone(),
-        }
-    }
-}
-
-impl From<FrontendTransactionRecord> for TransactionRecord {
-    fn from(r: FrontendTransactionRecord) -> Self {
-        Self {
-            id: r.id,
-            direction: r.direction,
-            recipient_id: r.recipient_id,
-            sender_id: r.sender_id,
-            timestamp: r.timestamp,
-            summable_amounts: r.summable_amounts,
-            countable_items: r.countable_items,
-            involved_vouchers: r.involved_vouchers,
-            involved_sources_details: r.involved_sources_details.map(|v| v.into_iter().map(|i| i.into()).collect()),
-            bundle_data: r.bundle_data,
-            bundle_id: r.bundle_id,
-            notes: r.notes,
-            sender_profile_name: r.sender_profile_name,
-        }
-    }
-}
-
 #[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct FrontendSourceTransfer {
     pub local_instance_id: String,
     pub amount_to_send: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendL2QuorumDto {
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signer_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_nodes_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendTransactionFingerprint {
+    pub ds_tag: String,
+    pub t_id: String,
+    pub encrypted_timestamp: String,
+    pub layer2_signature: String,
+    pub sender_ephemeral_pub: String,
+    pub deletable_at: String,
+    pub trap_r: String,
+    pub trap_s: String,
+    pub layer2_voucher_id: String,
+    pub privacy_guard_hash: String,
+    pub created_at_ms: u64,
+}
+
+impl From<human_money_core::models::conflict::TransactionFingerprint>
+    for FrontendTransactionFingerprint
+{
+    fn from(fp: human_money_core::models::conflict::TransactionFingerprint) -> Self {
+        Self {
+            ds_tag: fp.ds_tag,
+            t_id: fp.t_id,
+            encrypted_timestamp: fp.encrypted_timestamp.to_string(),
+            layer2_signature: fp.layer2_signature,
+            sender_ephemeral_pub: fp.sender_ephemeral_pub,
+            deletable_at: fp.deletable_at,
+            trap_r: fp.trap_r,
+            trap_s: fp.trap_s,
+            layer2_voucher_id: fp.layer2_voucher_id,
+            privacy_guard_hash: fp.privacy_guard_hash,
+            created_at_ms: fp.created_at_ms,
+        }
+    }
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -276,8 +249,13 @@ pub struct ReceiveSuccessPayload {
     pub transfer_summary: crate::models::FrontendTransferSummary,
     pub involved_vouchers: Vec<String>,
     pub involved_vouchers_details: Vec<crate::models::FrontendInvolvedVoucherInfo>,
-    pub verifiable_conflicts: std::collections::HashMap<String, Vec<human_money_core::models::conflict::TransactionFingerprint>>,
+    pub verifiable_conflicts:
+        std::collections::HashMap<String, Vec<FrontendTransactionFingerprint>>,
     pub conflict_summaries: Vec<crate::models::FrontendProofOfDoubleSpendSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub l2_quorum: Option<FrontendL2QuorumDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receive_kind: Option<String>,
     pub checkout_verdict: Option<crate::models::FrontendCheckoutReleaseVerdict>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purchase_id: Option<String>,
@@ -287,6 +265,8 @@ pub struct ReceiveSuccessPayload {
     pub is_replay: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wot_imported_lists: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unrelated_open_conflicts_count: Option<usize>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -300,41 +280,75 @@ pub struct CreateBundleResult {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct SealUploadData {
-    pub seal_bytes: Vec<u8>,
-    pub seal_hash: String,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct FrontendRollbackReconciliationDto {
-    pub quarantined_voucher_ids: Vec<String>,
-    pub archived_voucher_ids: Vec<String>,
-    pub retained_voucher_ids: Vec<String>,
-    pub new_tx_nonce: u64,
-    pub consolidated_state_hash: String,
-    pub message: String,
-}
-
-impl From<human_money_core::models::seal::RollbackReconciliationReport> for FrontendRollbackReconciliationDto {
-    fn from(r: human_money_core::models::seal::RollbackReconciliationReport) -> Self {
-        Self {
-            quarantined_voucher_ids: r.quarantined_voucher_ids,
-            archived_voucher_ids: r.archived_voucher_ids,
-            retained_voucher_ids: r.retained_voucher_ids,
-            new_tx_nonce: r.new_tx_nonce,
-            consolidated_state_hash: r.consolidated_state_hash,
-            message: r.message,
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
 pub struct FrontendVoucherL2StatusDto {
     pub status: String,
     pub archived: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub successor_t_id: Option<String>,
+    pub reduced_guarantor_protection: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest_revision: Option<u64>,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::FrontendTransactionFingerprint;
+    use human_money_core::models::conflict::TransactionFingerprint;
+
+    #[test]
+    fn frontend_transaction_fingerprint_serializes_v4_camel_case_without_legacy_fields() {
+        let core_fp = TransactionFingerprint {
+            ds_tag: "ds-1".to_string(),
+            t_id: "tx-1".to_string(),
+            encrypted_timestamp: 340282366920938463463374607431768211455,
+            layer2_signature: "sig-1".to_string(),
+            sender_ephemeral_pub: "eph-1".to_string(),
+            deletable_at: "2028-01-01T00:00:00Z".to_string(),
+            trap_r: "trap-r-1".to_string(),
+            trap_s: "trap-s-1".to_string(),
+            layer2_voucher_id: "l2-vid-1".to_string(),
+            privacy_guard_hash: "pg-hash-1".to_string(),
+            created_at_ms: 1_760_000_000_123,
+        };
+
+        let dto = FrontendTransactionFingerprint::from(core_fp);
+        let value = serde_json::to_value(&dto).unwrap();
+        let obj = value.as_object().expect("must serialize as JSON object");
+
+        assert_eq!(obj.get("dsTag").and_then(|v| v.as_str()), Some("ds-1"));
+        assert_eq!(obj.get("tId").and_then(|v| v.as_str()), Some("tx-1"));
+        assert_eq!(
+            obj.get("encryptedTimestamp").and_then(|v| v.as_str()),
+            Some("340282366920938463463374607431768211455")
+        );
+        assert_eq!(
+            obj.get("layer2Signature").and_then(|v| v.as_str()),
+            Some("sig-1")
+        );
+        assert_eq!(
+            obj.get("senderEphemeralPub").and_then(|v| v.as_str()),
+            Some("eph-1")
+        );
+        assert_eq!(
+            obj.get("deletableAt").and_then(|v| v.as_str()),
+            Some("2028-01-01T00:00:00Z")
+        );
+        assert_eq!(obj.get("trapR").and_then(|v| v.as_str()), Some("trap-r-1"));
+        assert_eq!(obj.get("trapS").and_then(|v| v.as_str()), Some("trap-s-1"));
+        assert_eq!(
+            obj.get("layer2VoucherId").and_then(|v| v.as_str()),
+            Some("l2-vid-1")
+        );
+        assert_eq!(
+            obj.get("privacyGuardHash").and_then(|v| v.as_str()),
+            Some("pg-hash-1")
+        );
+        assert_eq!(
+            obj.get("createdAtMs").and_then(|v| v.as_u64()),
+            Some(1_760_000_000_123)
+        );
+        assert!(!obj.contains_key("u"));
+        assert!(!obj.contains_key("blindedId"));
+        assert!(!obj.contains_key("ds_tag"));
+    }
+}

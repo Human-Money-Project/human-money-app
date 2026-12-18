@@ -41,20 +41,9 @@ export interface Ad {
     imageToken?: string | null;
 }
 
-export interface FrontendMyAd {
-    id: string;
-    kind: AdKind;
-    title: string;
-    text?: string | null;
-    pricing?: string | null;
-    publishedAt: number;
-    renewedAt?: number | null;
-    expiresAt: number;
-    allowInquiries: boolean;
-    isRemote?: boolean;
+export interface FrontendMyAd extends Ad {
     status: 'active' | 'expired' | string;
     daysLeft: number;
-    imageToken?: string | null;
 }
 
 export interface FrontendMyMarketProfile {
@@ -82,6 +71,7 @@ export interface FrontendSaveMyMarketProfileRequest {
     maxHops: number;
     validityYears?: number;
     allowInquiries: boolean;
+    published?: boolean;
 }
 
 export interface FrontendAdInput {
@@ -100,6 +90,7 @@ export type FrontendTrustTier = 'trusted' | 'unknown' | 'hidden';
 
 export interface FrontendBoardItem {
     ownerDid: string;
+    recipientDid?: string;
     ownerName: string;
     trust: FrontendTrustTier;
     ad: Ad;
@@ -127,7 +118,26 @@ export interface FrontendStandardRef {
     uuid: string;
 }
 
-export type SyncEndpointStatus = 'unverified' | 'pending_auth' | 'active' | 'unreachable';
+export type SyncEndpointStatus = 'unverified' | 'pending_auth' | 'active' | 'unreachable' | 'deprecating' | 'revoked';
+
+export interface FrontendSyncReplacementTarget {
+    writeUrl: string;
+    readUrl: string;
+    dropPub: string;
+}
+
+export interface SyncRevocationNotice {
+    drop_pub: string;
+    issued_at: number;
+    effective_at: number;
+    reason?: string | null;
+    replacement?: {
+        write_url: string;
+        read_url: string;
+        drop_pub: string;
+    } | null;
+    signature: string;
+}
 
 export interface FrontendSyncDescriptor {
     writeUrl: string;
@@ -139,10 +149,14 @@ export interface FrontendSyncDescriptor {
     failCount?: number;
     status?: SyncEndpointStatus | string;
     lastProbedAt?: number | null;
+    sunsetAt?: number | null;
+    revocationReason?: string | null;
+    replacement?: FrontendSyncReplacementTarget | null;
 }
 
 export interface FrontendMarketPerson {
     did: string;
+    recipientDid?: string;
     profile: FrontendUserProfile;
     skills: FrontendMarketSkill[];
     activeAds: Ad[];
@@ -189,8 +203,10 @@ export interface FrontendSyncSetupDraft {
     adminPubkey: string;
     maxMembers: number;
     maxTotalStorageMb: number;
+    maxUserStorageMb: number;
     policy: FrontendMemberPolicyDto;
     zipBase64: string;
+    rustConfigToml?: string;
 }
 
 export interface FrontendSyncAdminStatus {
@@ -199,6 +215,7 @@ export interface FrontendSyncAdminStatus {
     dataDir: string;
     maxMembers: number;
     maxTotalStorageMb: number;
+    maxUserStorageMb: number;
     usedBytes?: number | null;
     maxBytes?: number | null;
     softWarning: boolean;
@@ -211,6 +228,7 @@ export interface FrontendSyncAdminStatus {
     totalMemberCount: number;
     activeSlotIds: string[];
     channelCounts?: Record<string, number>;
+    revocation?: SyncRevocationNotice | null;
 }
 
 export interface FrontendSyncAdminUpdateRequest {
@@ -220,6 +238,7 @@ export interface FrontendSyncAdminUpdateRequest {
     blockedPubkeys?: string[] | null;
     maxMembers?: number | null;
     maxTotalStorageMb?: number | null;
+    maxUserStorageMb?: number | null;
 }
 
 export interface FrontendPublicSyncInfo {
@@ -237,7 +256,6 @@ export interface FrontendSyncOverviewStatus {
     friendSyncs: number;
     publicSyncs: number;
     hasOwnSync: boolean;
-    ownSyncSoftWarning: boolean;
     lastSyncAt?: number | null;
     pendingAuthCount?: number;
     failingCount?: number;
@@ -251,6 +269,10 @@ export interface StoredPublicSync {
     accessPubkey: string;
     enabled: boolean;
     authorizedChannels: string[];
+    status?: SyncEndpointStatus | string;
+    sunsetAt?: number | null;
+    revocationReason?: string | null;
+    replacement?: FrontendSyncReplacementTarget | null;
 }
 
 export interface FrontendSyncConnectionTestResult {
@@ -274,9 +296,34 @@ export interface FrontendMarketSyncResult {
     polledSyncs: number;
     decryptedSlots: number;
     importedCards: number;
+    newAds?: number;
     importedWotLists: number;
     errors: string[];
     retryAfterSecs?: number | null;
+    revokedOwnSyncs?: FrontendSyncDescriptor[];
+}
+
+export interface FrontendAppNotice {
+    id: string;
+    kind: 'payment' | 'inquiry' | 'market' | 'trust' | string;
+    createdAt: number;
+    read: boolean;
+    importedPayments: number;
+    importedReceipts: number;
+    importedSignatures: number;
+    newSignRequests: number;
+    newWotHandshakes: number;
+    newInquiries: number;
+    newInquiryMessages: number;
+    importedCards: number;
+    newAds: number;
+    counterpartyName?: string | null;
+    inquiryId?: string | null;
+}
+
+export interface FrontendAppNoticesResponse {
+    lastSyncAt?: number | null;
+    notices: FrontendAppNotice[];
 }
 
 export interface FrontendTrustChangeImpact {
@@ -292,7 +339,10 @@ export interface FrontendTrustChangeImpact {
 
 export interface FrontendPostDepositResult {
     depositedTo: number;
+    recipientDepositedTo: number;
     msgId: string;
+    deferredCount?: number;
+    queuedForNextFlush?: boolean;
     errors: string[];
 }
 
@@ -303,6 +353,7 @@ export interface FrontendPendingSignRequest {
     createdAt: number;
     replySyncs: FrontendSyncDescriptor[];
     containerBytes: number[];
+    anchorManifestJson?: string | null;
 }
 
 export interface FrontendPendingWotHandshake {
@@ -318,32 +369,37 @@ export type InquiryTarget =
     | { kind: 'ad'; ad_id: string; ad_title: string }
     | { kind: 'person'; skill_title?: string };
 
-export interface FrontendMarketInquiryReplyDto {
-    inquiryId: string;
-    decision: 'confirm' | 'decline' | string;
-    note?: string | null;
-    paymentUri?: string | null;
-    amountHint?: string | null;
-    standardUuid?: string | null;
-    repliedAt: number;
+export interface FrontendInquiryChatMessage {
+    msgId: string;
+    sender: 'me' | 'them' | string;
+    text?: string | null;
+    decision?: 'confirm' | 'decline' | string | null;
+    createdAt: number;
 }
 
 export interface FrontendMarketInquiryItem {
     inquiryId: string;
+    role: 'seller' | 'buyer' | string;
     target: InquiryTarget;
     counterpartyDid: string;
     counterpartyName?: string | null;
-    message: string;
+    counterpartyPictureUrl?: string | null;
+    isContact: boolean;
+    status: 'open' | 'confirmed' | 'declined' | string;
+    paymentUri?: string | null;
+    amountHint?: string | null;
+    standardUuid?: string | null;
     createdAt: number;
+    updatedAt: number;
+    unread: boolean;
     replySyncs: FrontendSyncDescriptor[];
-    reply?: FrontendMarketInquiryReplyDto | null;
+    messages: FrontendInquiryChatMessage[];
 }
 
 export interface FrontendPostInboxSummary {
     pendingSignRequests: FrontendPendingSignRequest[];
     pendingWotHandshakes: FrontendPendingWotHandshake[];
-    sellerInquiries: FrontendMarketInquiryItem[];
-    buyerInquiries: FrontendMarketInquiryItem[];
+    inquiries: FrontendMarketInquiryItem[];
     unacknowledgedPayments: string[];
 }
 
@@ -356,8 +412,10 @@ export interface FrontendPostSyncResult {
     newSignRequests: number;
     newWotHandshakes: number;
     newInquiries: number;
-    newInquiryReplies: number;
+    newInquiryMessages: number;
     prunedBoxes: number;
+    deferredOutboxBoxes?: number;
+    skippedWifiOnly?: boolean;
     errors: string[];
     retryAfterSecs?: number | null;
 }

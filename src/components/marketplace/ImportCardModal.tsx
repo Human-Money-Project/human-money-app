@@ -1,18 +1,21 @@
 // src/components/marketplace/ImportCardModal.tsx
 import { useState, useRef, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Download, FileText, CheckCircle2, AlertCircle, Info, Upload, Check } from 'lucide-react';
+import { Download, FileText, CheckCircle2, AlertCircle, Info, Upload, Check, QrCode } from 'lucide-react';
 import { ModalShell } from '../ui/ModalShell';
+import { QrScannerModal } from '../ui/QrScannerModal';
 import { Button } from '../ui/Button';
 import { Textarea } from '../ui/Textarea';
 import { marketService } from '../../services/marketService';
 import { contactService } from '../../services/contactService';
+import { profileService } from '../../services/profileService';
 import { useSession } from '../../context/SessionContext';
-import { open } from '@tauri-apps/plugin-dialog';
-import { readFile } from '@tauri-apps/plugin-fs';
+import { openFileAsBytes } from '../../utils/fileIo';
 import { logger } from '../../utils/log';
 import { translateError, stringifyError } from '../../utils/errorHelper';
-import { truncateUserId } from '../../utils/userIdHelper';
+import { isExactSameUserId, truncateUserId } from '../../utils/userIdHelper';
+import { parseHumocoInput } from '../../utils/humocoUri';
+import { notifySyncStatusUpdated } from '../../utils/syncEvents';
 import { Contact, FrontendMyMarketProfile } from '../../types';
 
 export interface ImportCardModalProps {
@@ -38,8 +41,11 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
     const [partnerName, setPartnerName] = useState<string | null>(null);
     const [selectedTrustLevel, setSelectedTrustLevel] = useState<number | null>(null);
     const [isSavingTrust, setIsSavingTrust] = useState(false);
+    const [isQrOpen, setIsQrOpen] = useState(false);
 
     const fileInputRef = useRef<HTMLInputElement>(null);
+    const hadExistingContactRef = useRef<boolean>(false);
+    const lastImportedPayloadRef = useRef<string | null>(null);
 
     useEffect(() => {
         let active = true;
@@ -60,6 +66,8 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
         setSelectedTrustLevel(null);
         setIsSavingTrust(false);
         setPartnerName(null);
+        hadExistingContactRef.current = false;
+        lastImportedPayloadRef.current = null;
     };
 
     const handleClose = () => {
@@ -71,17 +79,17 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
         if (!resultFeedback?.did) return;
         setIsSavingTrust(true);
         try {
-            if (level > 0) {
-                const did = resultFeedback.did;
-                const existingContacts = await contactService.getContacts().catch(() => []);
-                const existing = existingContacts.find(c => c.did === did);
+            const did = resultFeedback.did;
+            const existingContacts = (await contactService.getContacts().catch(() => [])) || [];
+            const existing = existingContacts.find(c => isExactSameUserId(c.did, did));
 
+            if (level > 0) {
                 let profile = existing?.profile;
                 let syncs = existing?.syncs;
                 if (!profile) {
                     const snap = await marketService.getMarketView().catch(() => null);
                     const people = snap?.people ?? [];
-                    const p = people.find((x) => x.did === did);
+                    const p = people.find((x) => isExactSameUserId(x.did, did));
                     profile = p?.profile;
                     syncs = p?.cardSyncs;
                 }
@@ -92,12 +100,14 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
                 };
 
                 const contactToSave: Contact = {
+                    ...(existing || {}),
                     did,
-                    profile: profile || defaultProfile,
+                    profile: existing?.profile ? { ...existing.profile, ...(profile || {}), id: did } : (profile || defaultProfile),
                     tags: existing?.tags || [],
+                    notes: existing?.notes,
                     addedAt: existing?.addedAt || new Date().toISOString(),
                     trustLevel: level,
-                    syncs: syncs || [],
+                    syncs: (existing?.syncs && existing.syncs.length > 0 ? existing.syncs : syncs) || [],
                 };
 
                 await protectAction(async (pwd) => {
@@ -105,6 +115,27 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
                 });
 
                 marketService.syncMarketChannels().catch(() => {});
+            } else if (existing) {
+                if (!hadExistingContactRef.current) {
+                    await protectAction(async (pwd) => {
+                        await contactService.deleteContact(did, pwd || undefined);
+                        if (lastImportedPayloadRef.current) {
+                            await marketService.importContactCard(lastImportedPayloadRef.current, pwd || undefined);
+                        }
+                    });
+                } else {
+                    const contactToSave: Contact = {
+                        ...existing,
+                        trustLevel: null,
+                        desiredHops: null,
+                    };
+                    await protectAction(async (pwd) => {
+                        await contactService.saveContact(contactToSave, pwd || undefined);
+                        if (lastImportedPayloadRef.current) {
+                            await marketService.importContactCard(lastImportedPayloadRef.current, pwd || undefined);
+                        }
+                    });
+                }
             }
             setSelectedTrustLevel(level);
         } catch (err) {
@@ -127,8 +158,80 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
         setResultFeedback(null);
 
         try {
+            let effectivePayload = trimmed;
+            const parsedInput = parseHumocoInput(trimmed);
+            if (parsedInput?.kind === 'card') {
+                effectivePayload = parsedInput.payload;
+            } else if (parsedInput?.kind === 'contact' || parsedInput?.kind === 'did') {
+                const parsedContact =
+                    parsedInput.kind === 'contact' ? parsedInput.contact : { did: parsedInput.did };
+                if (parsedContact.did) {
+                    const ownUid = (await Promise.resolve(profileService.getUserId?.()).catch(() => '')) || '';
+                    if (isExactSameUserId(parsedContact.did, ownUid)) {
+                        setResultFeedback({
+                            type: 'error',
+                            title: t('marketplace.importInvalidTitle'),
+                            message: t('contacts.selfActiveProfileHint'),
+                        });
+                        return;
+                    }
+                    const existingContacts = (await contactService.getContacts().catch(() => [])) || [];
+                    const existing = existingContacts.find(c => isExactSameUserId(c.did, parsedContact.did));
+                    hadExistingContactRef.current = Boolean(existing);
+                    lastImportedPayloadRef.current = null;
+                    let firstName = existing?.profile.firstName;
+                    let lastName = existing?.profile.lastName;
+                    if (!firstName && parsedContact.name) {
+                        const parts = parsedContact.name.trim().split(/\s+/);
+                        if (parts.length > 1) {
+                            firstName = parts.slice(0, -1).join(' ');
+                            lastName = parts[parts.length - 1];
+                        } else if (parts[0]) {
+                            firstName = parts[0];
+                        }
+                    }
+                    const mappedSyncs = (parsedContact.syncUrls || []).map((url) => ({
+                        readUrl: '',
+                        writeUrl: url,
+                        dropPub: '',
+                        status: 'unverified',
+                        failCount: 0,
+                    }));
+                    const mergedSyncs = existing?.syncs && existing.syncs.length > 0 ? existing.syncs : mappedSyncs;
+                    const contactToSave: Contact = {
+                        ...(existing || {}),
+                        did: parsedContact.did,
+                        profile: {
+                            ...(existing?.profile || {}),
+                            id: parsedContact.did,
+                            firstName: firstName || t('contacts.defaultContactName', 'Kontakt'),
+                            lastName,
+                        },
+                        tags: existing?.tags || [],
+                        notes: existing?.notes,
+                        addedAt: existing?.addedAt || new Date().toISOString(),
+                        trustLevel: existing?.trustLevel,
+                        syncs: mergedSyncs,
+                    };
+                    await protectAction(async (pwd) => {
+                        await contactService.saveContact(contactToSave, pwd || undefined);
+                    });
+                    marketService.probeContactSyncs?.(false)?.then(() => notifySyncStatusUpdated())?.catch(() => {});
+                    setPartnerName([firstName, lastName].filter(Boolean).join(' ') || null);
+                    setResultFeedback({
+                        type: 'success',
+                        title: t('marketplace.importSuccessTitle'),
+                        message: t('contacts.contactSavedSuccess', 'Kontakt gespeichert.'),
+                        did: parsedContact.did,
+                    });
+                    onImportSuccess(parsedContact.did);
+                    return;
+                }
+            }
+
+            lastImportedPayloadRef.current = effectivePayload;
             const res = await protectAction(async (pwd) => {
-                return await marketService.importContactCard(trimmed, pwd || undefined);
+                return await marketService.importContactCard(effectivePayload, pwd || undefined);
             });
 
             if (!res) {
@@ -136,6 +239,12 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
             }
 
             if (res.status === 'accepted') {
+                if (res.did) {
+                    const existingContacts = (await contactService.getContacts().catch(() => [])) || [];
+                    hadExistingContactRef.current = existingContacts.some((c) => isExactSameUserId(c.did, res.did!));
+                } else {
+                    hadExistingContactRef.current = false;
+                }
                 setResultFeedback({
                     type: 'success',
                     title: res.replaced
@@ -203,17 +312,15 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
 
     const handleFilePicker = async () => {
         try {
-            const selectedPath = await open({
-                multiple: false,
+            const fileResult = await openFileAsBytes({
                 filters: [
                     { name: t('marketplace.cardFilterName'), extensions: ['hmcard', 'json'] },
                     { name: t('common.allFiles', 'All Files'), extensions: ['*'] },
                 ],
             });
 
-            if (typeof selectedPath === 'string') {
-                const bytes = await readFile(selectedPath);
-                const text = new TextDecoder().decode(bytes);
+            if (fileResult) {
+                const text = new TextDecoder().decode(new Uint8Array(fileResult.bytes));
                 setPayloadText(text);
                 await processImportPayload(text);
             }
@@ -332,8 +439,9 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
                                     size="sm"
                                     onClick={() => handleSetTrustLevel(0)}
                                     disabled={isSavingTrust}
-                                    className="text-xs text-theme-light"
+                                    className="text-xs text-theme-light gap-1.5"
                                 >
+                                    {selectedTrustLevel === 0 && <Check size={13} />}
                                     <span>{t('marketplace.trustLevelNoneBtn', 'Nur im Marktplatz merken')}</span>
                                 </Button>
                             </div>
@@ -383,8 +491,8 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
                             </div>
                         )}
 
-                        {/* File Upload Option */}
-                        <div>
+                        {/* File Upload & QR Option */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                             <input
                                 ref={fileInputRef}
                                 type="file"
@@ -401,6 +509,17 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
                             >
                                 <Upload size={16} className="text-theme-primary" />
                                 <span>{t('marketplace.chooseCardFileBtn')}</span>
+                            </Button>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => setIsQrOpen(true)}
+                                disabled={isImporting}
+                                data-testid="import-card-scan-qr-btn"
+                                className="w-full h-auto py-3 px-4 flex items-center justify-center gap-2 border-dashed border-2 border-theme-subtle hover:border-theme-primary/40 bg-bg-app rounded-2xl text-xs font-bold text-theme-secondary cursor-pointer"
+                            >
+                                <QrCode size={16} className="text-theme-primary" />
+                                <span>{t('common.scanQrCode')}</span>
                             </Button>
                         </div>
 
@@ -431,6 +550,15 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
                     </div>
                 )}
             </div>
+
+            <QrScannerModal
+                isOpen={isQrOpen}
+                onClose={() => setIsQrOpen(false)}
+                onScan={(decoded) => {
+                    setPayloadText(decoded);
+                    void processImportPayload(decoded);
+                }}
+            />
         </ModalShell>
     );
 }

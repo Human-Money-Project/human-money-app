@@ -5,7 +5,6 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
-use human_money_core::crypto::get_pubkey_from_user_id;
 use human_money_core::services::crypto::dh::{ed25519_pub_to_x25519, ed25519_sk_to_x25519_sk};
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
@@ -18,15 +17,32 @@ use crate::model::{DropDescriptor, MAX_AD_TITLE_CHARS, MAX_SKILL_TITLE_CHARS};
 type HmacSha256 = Hmac<Sha256>;
 
 pub const POST_SLOT_MAGIC: &[u8; 8] = b"HMPOST01";
+pub const POST_SLOT_HEADER_BYTES: usize = 10;
+pub const POST_ENTRY_HEADER_BYTES: usize = 44;
 pub const DROP_POST_MAX_BYTES: usize = 524_288; // 512 KB (§2)
+
+/// Wire size (header + ciphertext) of a single `PostBoxEntry` inside an `HMPOST01` frame.
+pub fn post_entry_wire_len(entry: &PostBoxEntry) -> usize {
+    POST_ENTRY_HEADER_BYTES + entry.ciphertext.len()
+}
+
+/// Outcome of priority-windowed packing of `PostBoxEntry` items into a bounded `post` slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackedPostSlot {
+    pub blob: Vec<u8>,
+    pub included_tags: Vec<[u8; 16]>,
+    pub deferred_tags: Vec<[u8; 16]>,
+    pub oversized_tags: Vec<[u8; 16]>,
+}
 pub const POST_TTL_SECS: u64 = 21 * 86_400; // 21 days (§2)
 pub const POST_BOX_TIERS: [usize; 4] = [4_096, 16_384, 65_536, 262_144]; // 4 KB / 16 KB / 64 KB / 256 KB (§6.1)
 
 pub const PAYLOAD_POST_RECEIPT_V1: &str = "post_delivery_receipt_v1";
 pub const PAYLOAD_MARKET_INQUIRY_V1: &str = "market_inquiry_v1";
-pub const PAYLOAD_MARKET_INQUIRY_REPLY_V1: &str = "market_inquiry_reply_v1";
+pub const PAYLOAD_MARKET_INQUIRY_MESSAGE_V1: &str = "market_inquiry_message_v1";
 
 pub const MAX_INQUIRY_CHARS: usize = 280;
+pub const MAX_INQUIRY_MESSAGES_PER_THREAD: usize = 20;
 pub const DEFAULT_MAX_OPEN_INQUIRIES_PER_LISTING: usize = 20;
 
 /// Derives a contributory X25519 shared secret between an Ed25519 signing key and a peer Ed25519 verifying key.
@@ -51,8 +67,8 @@ pub fn derive_post_shared_secret(
 
 /// Computes the 16-byte recipient tag for fast, trial-decryption-free routing (§6.1).
 pub fn compute_post_tag16(shared_secret: &[u8; 32], msg_nonce: &[u8; 24]) -> [u8; 16] {
-    let mut mac =
-        <HmacSha256 as Mac>::new_from_slice(shared_secret).expect("HMAC can accept key of any size");
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(shared_secret)
+        .expect("HMAC can accept key of any size");
     mac.update(b"humoco-post-tag-v1");
     mac.update(msg_nonce);
     let result = mac.finalize().into_bytes();
@@ -123,6 +139,8 @@ pub struct PostEnvelope {
     pub reply_drops: Vec<DropDescriptor>,
     /// Raw serialized `SecureContainer` bytes (JSON/JWE).
     pub container_bytes: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_manifest_json: Option<String>,
 }
 
 impl PostEnvelope {
@@ -137,7 +155,13 @@ impl PostEnvelope {
             created_at,
             reply_drops,
             container_bytes,
+            anchor_manifest_json: None,
         }
+    }
+
+    pub fn with_anchor_manifest_json(mut self, manifest_json: Option<String>) -> Self {
+        self.anchor_manifest_json = manifest_json;
+        self
     }
 }
 
@@ -251,7 +275,9 @@ pub fn try_open_post_box_from_sender(
         .map_err(|e| MarketError::Crypto(format!("AEAD authentication failed: {}", e)))?;
 
     if decrypted.len() < 4 {
-        return Err(MarketError::Slot("Decrypted post box too short".to_string()));
+        return Err(MarketError::Slot(
+            "Decrypted post box too short".to_string(),
+        ));
     }
 
     let inner_len =
@@ -303,8 +329,11 @@ pub fn encode_post_slot(
     let needed_dummies = 2usize.saturating_sub(entries.len());
     for _ in 0..needed_dummies {
         let dummy = create_dummy_post_box(master_seed);
-        let current_size: usize =
-            10 + entries.iter().map(|e| 44 + e.ciphertext.len()).sum::<usize>();
+        let current_size: usize = 10
+            + entries
+                .iter()
+                .map(|e| 44 + e.ciphertext.len())
+                .sum::<usize>();
         if current_size + 44 + dummy.ciphertext.len() <= max_bytes {
             entries.push(dummy);
         } else {
@@ -321,7 +350,11 @@ pub fn encode_post_slot(
         )));
     }
 
-    let total_len: usize = 10 + entries.iter().map(|e| 44 + e.ciphertext.len()).sum::<usize>();
+    let total_len: usize = 10
+        + entries
+            .iter()
+            .map(|e| 44 + e.ciphertext.len())
+            .sum::<usize>();
     if total_len > max_bytes {
         return Err(MarketError::PayloadTooLarge(format!(
             "Encoded post slot size {} exceeds max allowed {}",
@@ -468,6 +501,101 @@ pub fn merge_post_slot(
     encode_post_slot(master_seed, &retained_entries, max_bytes)
 }
 
+/// Work-conserving priority packing of ordered real `PostBoxEntry` items into a size-bounded `post` slot (§6.1).
+///
+/// Strips own dummy boxes, deduplicates by `tag16` while preserving caller priority order, packs entries
+/// fitting within `max_bytes`, isolates entries that exceed `max_bytes` even alone into `oversized_tags`
+/// so they never block smaller queued entries, and records skipped overflowing items in `deferred_tags`.
+pub fn pack_post_slot(
+    master_seed: &[u8; 32],
+    ordered_entries: &[PostBoxEntry],
+    max_bytes: usize,
+) -> Result<PackedPostSlot, MarketError> {
+    let mut deduped: Vec<PostBoxEntry> = Vec::with_capacity(ordered_entries.len());
+    let mut seen_tags: BTreeSet<[u8; 16]> = BTreeSet::new();
+    for entry in ordered_entries {
+        if is_own_dummy_post_box(master_seed, entry) {
+            continue;
+        }
+        if seen_tags.insert(entry.tag16) {
+            deduped.push(entry.clone());
+        }
+    }
+
+    let mut used_bytes = POST_SLOT_HEADER_BYTES;
+    let mut included_entries: Vec<PostBoxEntry> = Vec::new();
+    let mut included_tags: Vec<[u8; 16]> = Vec::new();
+    let mut deferred_tags: Vec<[u8; 16]> = Vec::new();
+    let mut oversized_tags: Vec<[u8; 16]> = Vec::new();
+
+    for entry in deduped {
+        let wire_len = post_entry_wire_len(&entry);
+        if POST_SLOT_HEADER_BYTES.saturating_add(wire_len) > max_bytes {
+            oversized_tags.push(entry.tag16);
+        } else if used_bytes.saturating_add(wire_len) <= max_bytes
+            && included_entries.len() < u16::MAX as usize
+        {
+            used_bytes += wire_len;
+            included_tags.push(entry.tag16);
+            included_entries.push(entry);
+        } else {
+            deferred_tags.push(entry.tag16);
+        }
+    }
+
+    let blob = encode_post_slot(master_seed, &included_entries, max_bytes)?;
+    Ok(PackedPostSlot {
+        blob,
+        included_tags,
+        deferred_tags,
+        oversized_tags,
+    })
+}
+
+/// Merges remote slot entries with higher-priority local additions (removing own dummies and
+/// acknowledged `remove_tags`) and packs the result within `max_bytes` via `pack_post_slot`.
+pub fn merge_and_pack_post_slot(
+    master_seed: &[u8; 32],
+    remote_slot_bytes: Option<&[u8]>,
+    local_additions: &[PostBoxEntry],
+    remove_tags: &[[u8; 16]],
+    max_bytes: usize,
+) -> Result<PackedPostSlot, MarketError> {
+    let mut merged: Vec<PostBoxEntry> = Vec::new();
+    let mut seen_tags: BTreeSet<[u8; 16]> = BTreeSet::new();
+
+    for addition in local_additions {
+        if is_own_dummy_post_box(master_seed, addition) {
+            continue;
+        }
+        if remove_tags.iter().any(|t| t == &addition.tag16) {
+            continue;
+        }
+        if seen_tags.insert(addition.tag16) {
+            merged.push(addition.clone());
+        }
+    }
+
+    if let Some(bytes) = remote_slot_bytes {
+        if !bytes.is_empty() {
+            let remote_entries = decode_post_slot(bytes)?;
+            for entry in remote_entries {
+                if is_own_dummy_post_box(master_seed, &entry) {
+                    continue;
+                }
+                if remove_tags.iter().any(|t| t == &entry.tag16) {
+                    continue;
+                }
+                if seen_tags.insert(entry.tag16) {
+                    merged.push(entry);
+                }
+            }
+        }
+    }
+
+    pack_post_slot(master_seed, &merged, max_bytes)
+}
+
 /// Delivery receipt payload (§6.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostDeliveryReceipt {
@@ -514,7 +642,7 @@ pub fn validate_wot_handshake_assertion(
             "sender_did cannot be empty".to_string(),
         ));
     }
-    get_pubkey_from_user_id(&assertion.sender_did)
+    human_money_core::ValidatedUserId::parse(&assertion.sender_did)
         .map_err(|e| MarketError::Identity(format!("Invalid sender_did: {}", e)))?;
 
     if assertion.proposed_level > 1 {
@@ -574,9 +702,7 @@ pub fn validate_market_inquiry(inquiry: &MarketInquiry) -> Result<(), MarketErro
     }
     match &inquiry.target {
         InquiryTarget::Ad { ad_id, ad_title } => {
-            if ad_id.len() != 16
-                || !ad_id.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
-            {
+            if ad_id.len() != 16 || !ad_id.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
                 return Err(MarketError::Validation(format!(
                     "ad_id must be exactly 16 lowercase hex chars, got {}",
                     ad_id
@@ -619,7 +745,7 @@ pub fn validate_market_inquiry(inquiry: &MarketInquiry) -> Result<(), MarketErro
     Ok(())
 }
 
-/// Seller decision on a 1-step marketplace inquiry (§6.4).
+/// Seller decision on a marketplace inquiry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MarketInquiryDecision {
@@ -627,34 +753,51 @@ pub enum MarketInquiryDecision {
     Decline,
 }
 
-/// 1-Step Marketplace Inquiry Reply payload (§6.4).
+/// Follow-up chat message or seller decision within an existing marketplace inquiry thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MarketInquiryReply {
+pub struct MarketInquiryMessage {
     pub inquiry_id: String,
-    pub decision: MarketInquiryDecision,
+    pub msg_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>, // optional <= 280 chars
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<MarketInquiryDecision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payment_uri: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount_hint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standard_uuid: Option<String>,
-    pub replied_at: u64,
+    pub created_at: u64,
 }
 
-pub fn validate_market_inquiry_reply(reply: &MarketInquiryReply) -> Result<(), MarketError> {
-    if reply.inquiry_id.trim().is_empty() {
+pub fn validate_market_inquiry_message(msg: &MarketInquiryMessage) -> Result<(), MarketError> {
+    if msg.inquiry_id.trim().is_empty() {
         return Err(MarketError::Validation(
             "inquiry_id cannot be empty".to_string(),
         ));
     }
-    if let Some(ref note) = reply.note {
-        let note_chars = note.trim().chars().count();
-        if note_chars > MAX_INQUIRY_CHARS {
+    if msg.msg_id.trim().is_empty() {
+        return Err(MarketError::Validation(
+            "msg_id cannot be empty".to_string(),
+        ));
+    }
+    if msg.decision.is_none() && msg.text.is_none() {
+        return Err(MarketError::Validation(
+            "message must include either text or a decision".to_string(),
+        ));
+    }
+    if let Some(ref txt) = msg.text {
+        let trimmed_chars = txt.trim().chars().count();
+        if trimmed_chars == 0 {
+            return Err(MarketError::Validation(
+                "message text cannot be blank".to_string(),
+            ));
+        }
+        if trimmed_chars > MAX_INQUIRY_CHARS {
             return Err(MarketError::Validation(format!(
-                "reply note length {} exceeds MAX_INQUIRY_CHARS ({})",
-                note_chars, MAX_INQUIRY_CHARS
+                "message text length {} exceeds MAX_INQUIRY_CHARS ({})",
+                trimmed_chars, MAX_INQUIRY_CHARS
             )));
         }
     }

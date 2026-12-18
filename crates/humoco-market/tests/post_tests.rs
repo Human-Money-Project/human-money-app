@@ -4,10 +4,10 @@ use humoco_market::{
     compute_dummy_tag16, compute_post_tag16, create_dummy_post_box, decode_post_slot,
     derive_dummy_key, derive_post_box_key, derive_post_shared_secret, encode_post_slot,
     is_own_dummy_post_box, merge_post_slot, seal_post_box, try_open_post_box_any_sender,
-    try_open_post_box_from_sender, validate_market_inquiry, validate_market_inquiry_reply,
+    try_open_post_box_from_sender, validate_market_inquiry, validate_market_inquiry_message,
     validate_post_delivery_receipt, validate_wot_handshake_assertion, DropDescriptor,
     InquiryRateTracker, InquiryTarget, MarketError, MarketInquiry, MarketInquiryDecision,
-    MarketInquiryReply, PostDeliveryReceipt, PostEnvelope, WotHandshakeAssertion,
+    MarketInquiryMessage, PostDeliveryReceipt, PostEnvelope, WotHandshakeAssertion,
     DROP_POST_MAX_BYTES, MAX_INQUIRY_CHARS, POST_BOX_TIERS, POST_SLOT_MAGIC,
 };
 use proptest::prelude::*;
@@ -55,6 +55,7 @@ fn sample_envelope(msg_id: &str, byte_len: usize) -> PostEnvelope {
             drop_pub: hex::encode([7u8; 32]),
         }],
         container_bytes: vec![42u8; byte_len],
+        anchor_manifest_json: None,
     }
 }
 
@@ -99,8 +100,7 @@ fn test_post_tag16_and_box_sealing_unauthorized_isolation() {
 
     // Multi-sender lookup without Alice returns Ok(None)
     let senders_without_alice = vec![(charlie_did, charlie_vk)];
-    let unmatched =
-        try_open_post_box_any_sender(&bob_sk, &senders_without_alice, &entry).unwrap();
+    let unmatched = try_open_post_box_any_sender(&bob_sk, &senders_without_alice, &entry).unwrap();
     assert_eq!(unmatched, None);
 }
 
@@ -234,8 +234,12 @@ fn test_multi_device_if_match_merge() {
     let entry_3 = seal_post_box(&alice_sk, &bob_vk, &sample_envelope("item-3", 80)).unwrap();
 
     // Device A encodes slot with entry_1 (generates 1 dummy)
-    let slot_dev_a =
-        encode_post_slot(&master_seed, std::slice::from_ref(&entry_1), DROP_POST_MAX_BYTES).unwrap();
+    let slot_dev_a = encode_post_slot(
+        &master_seed,
+        std::slice::from_ref(&entry_1),
+        DROP_POST_MAX_BYTES,
+    )
+    .unwrap();
 
     // Device B merges entry_2 and entry_3, acknowledging entry_1's tag
     let merged_slot = merge_post_slot(
@@ -280,8 +284,12 @@ fn test_decode_post_slot_corruptions() {
     let bob_vk = make_key(2).verifying_key();
     let real_entry = seal_post_box(&alice_sk, &bob_vk, &sample_envelope("c", 20)).unwrap();
 
-    let valid_slot =
-        encode_post_slot(&master_seed, std::slice::from_ref(&real_entry), DROP_POST_MAX_BYTES).unwrap();
+    let valid_slot = encode_post_slot(
+        &master_seed,
+        std::slice::from_ref(&real_entry),
+        DROP_POST_MAX_BYTES,
+    )
+    .unwrap();
 
     // Too short (< 10 bytes)
     assert!(matches!(
@@ -351,21 +359,42 @@ fn test_market_inquiry_models_and_rate_limiting() {
     long_msg.message = "A".repeat(MAX_INQUIRY_CHARS);
     assert!(validate_market_inquiry(&long_msg).is_ok());
 
-    // Reply testing
-    let reply = MarketInquiryReply {
+    // Thread message & decision testing
+    let msg_confirm = MarketInquiryMessage {
         inquiry_id: "inq-123".to_string(),
-        decision: MarketInquiryDecision::Confirm,
-        note: Some("Yes, pickup available!".to_string()),
+        msg_id: "msg-1".to_string(),
+        text: Some("Yes, pickup available!".to_string()),
+        decision: Some(MarketInquiryDecision::Confirm),
         payment_uri: Some("humoco:transfer?amount=5".to_string()),
         amount_hint: Some("5 Minuto".to_string()),
         standard_uuid: None,
-        replied_at: 1700001000,
+        created_at: 1700001000,
     };
-    assert!(validate_market_inquiry_reply(&reply).is_ok());
+    assert!(validate_market_inquiry_message(&msg_confirm).is_ok());
 
-    let mut long_note = reply.clone();
-    long_note.note = Some("B".repeat(MAX_INQUIRY_CHARS + 1));
-    assert!(validate_market_inquiry_reply(&long_note).is_err());
+    let msg_text_only = MarketInquiryMessage {
+        inquiry_id: "inq-123".to_string(),
+        msg_id: "msg-2".to_string(),
+        text: Some("Does 4pm work?".to_string()),
+        decision: None,
+        payment_uri: None,
+        amount_hint: None,
+        standard_uuid: None,
+        created_at: 1700002000,
+    };
+    assert!(validate_market_inquiry_message(&msg_text_only).is_ok());
+
+    let mut empty_both = msg_text_only.clone();
+    empty_both.text = None;
+    assert!(validate_market_inquiry_message(&empty_both).is_err());
+
+    let mut blank_text = msg_text_only.clone();
+    blank_text.text = Some("   ".to_string());
+    assert!(validate_market_inquiry_message(&blank_text).is_err());
+
+    let mut long_note = msg_confirm.clone();
+    long_note.text = Some("B".repeat(MAX_INQUIRY_CHARS + 1));
+    assert!(validate_market_inquiry_message(&long_note).is_err());
 
     // Rate tracker testing (max 3 for testing)
     let mut tracker = InquiryRateTracker::new(3);
@@ -480,4 +509,64 @@ proptest! {
         let opened = try_open_post_box_from_sender(&bob_sk, &alice_sk.verifying_key(), &entry).unwrap();
         prop_assert_eq!(opened, Some(env));
     }
+}
+
+#[test]
+fn test_pack_post_slot_defers_overflow_and_isolates_oversized_entries() {
+    use humoco_market::{merge_and_pack_post_slot, pack_post_slot, POST_SLOT_HEADER_BYTES};
+
+    let alice_sk = make_key(11);
+    let bob_sk = make_key(12);
+    let bob_vk = bob_sk.verifying_key();
+    let master_seed = [22u8; 32];
+
+    // Two ~120KB JSON payloads seal into the 256 KB tier; one small payload seals into the 4 KB tier.
+    let e1 = seal_post_box(&alice_sk, &bob_vk, &sample_envelope("m1", 40_000)).unwrap();
+    let e2 = seal_post_box(&alice_sk, &bob_vk, &sample_envelope("m2", 40_000)).unwrap();
+    let e3_small = seal_post_box(&alice_sk, &bob_vk, &sample_envelope("m3", 120)).unwrap();
+
+    assert_eq!(e1.ciphertext.len(), POST_BOX_TIERS[3]);
+    assert_eq!(e2.ciphertext.len(), POST_BOX_TIERS[3]);
+    assert_eq!(e3_small.ciphertext.len(), POST_BOX_TIERS[0]);
+
+    // Total raw size exceeds 512 KB, so work-conserving FIFO packing includes e1 + e3_small and defers e2.
+    let packed = pack_post_slot(
+        &master_seed,
+        &[e1.clone(), e2.clone(), e3_small.clone()],
+        DROP_POST_MAX_BYTES,
+    )
+    .unwrap();
+    assert!(packed.blob.len() <= DROP_POST_MAX_BYTES);
+    assert_eq!(packed.included_tags, vec![e1.tag16, e3_small.tag16]);
+    assert_eq!(packed.deferred_tags, vec![e2.tag16]);
+    assert!(packed.oversized_tags.is_empty());
+
+    let decoded = decode_post_slot(&packed.blob).unwrap();
+    assert_eq!(decoded.len(), 2);
+
+    // Oversized single entry (> max_bytes) is reported in oversized_tags without blocking smaller entries.
+    let small_cap = 8_192usize;
+    let oversized_pack =
+        pack_post_slot(&master_seed, &[e1.clone(), e3_small.clone()], small_cap).unwrap();
+    assert!(oversized_pack.blob.len() <= small_cap);
+    assert!(POST_SLOT_HEADER_BYTES + 44 + e3_small.ciphertext.len() <= small_cap);
+    assert_eq!(oversized_pack.included_tags, vec![e3_small.tag16]);
+    assert_eq!(oversized_pack.oversized_tags, vec![e1.tag16]);
+    assert!(oversized_pack.deferred_tags.is_empty());
+
+    // 412 conflict merge with remote 256 KB box + local 256 KB + local 4 KB must succeed within 512 KB,
+    // prioritizing local additions and deferring the overflowing entry.
+    let remote_blob =
+        encode_post_slot(&master_seed, std::slice::from_ref(&e1), DROP_POST_MAX_BYTES).unwrap();
+    let merged = merge_and_pack_post_slot(
+        &master_seed,
+        Some(&remote_blob),
+        &[e2.clone(), e3_small.clone()],
+        &[],
+        DROP_POST_MAX_BYTES,
+    )
+    .unwrap();
+    assert!(merged.blob.len() <= DROP_POST_MAX_BYTES);
+    assert_eq!(merged.included_tags, vec![e2.tag16, e3_small.tag16]);
+    assert_eq!(merged.deferred_tags, vec![e1.tag16]);
 }

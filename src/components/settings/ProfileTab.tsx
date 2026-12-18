@@ -1,60 +1,58 @@
 // src/components/settings/ProfileTab.tsx
 import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Fingerprint, Globe, User, Copy, CheckCircle2 } from 'lucide-react';
+import { Fingerprint, Globe, User, SlidersHorizontal, Radio } from 'lucide-react';
 import { Card } from '../ui/Card';
-import { Button } from '../ui/Button';
-import { Input } from '../ui/Input';
 import { LanguageSelector } from '../ui/LanguageSelector';
+import { UiModeToggle } from '../ui/UiModeToggle';
 import { InfoHint } from '../ui/InfoHint';
-import { useOptionalNavigation } from '../../context/NavigationContext';
-import { copyToClipboard } from '../../utils/clipboard';
-import { AppSettings } from '../../types';
+import { TechId } from '../ui/TechId';
+import { ReachPresetSelector } from './ReachPresetSelector';
+import { MyProfileCard } from '../profile/MyProfileCard';
+import { useSession } from '../../context/SessionContext';
+import { AppConfigDto } from '../../types';
 import { settingsService } from '../../services/settingsService';
 import { logger } from '../../utils/log';
 import { stringifyError, translateError } from '../../utils/errorHelper';
 
 export interface ProfileTabProps {
     userId: string;
-    settings?: AppSettings | null;
-    onSettingsUpdated?: (newSettings: AppSettings) => void;
+    config?: AppConfigDto | null;
+    onConfigUpdated?: (newConfig: AppConfigDto) => void;
 }
 
-export const ProfileTab: React.FC<ProfileTabProps> = ({ 
+export const ProfileTab: React.FC<ProfileTabProps> = ({
     userId,
-    settings,
-    onSettingsUpdated,
+    config,
+    onConfigUpdated,
 }) => {
     const { t } = useTranslation();
-    const nav = useOptionalNavigation();
-    const [copiedUserId, setCopiedUserId] = useState(false);
-    const [marketSendCardOnPayment, setMarketSendCardOnPayment] = useState<boolean>(settings?.marketSendCardOnPayment ?? false);
+    const { protectAction } = useSession();
+    const [marketSendCardOnPayment, setMarketSendCardOnPayment] = useState<boolean>(
+        config?.uiPreferences.marketSendCardOnPayment ?? false,
+    );
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
     useEffect(() => {
-        if (settings) {
-            setMarketSendCardOnPayment(settings.marketSendCardOnPayment ?? false);
+        if (config) {
+            setMarketSendCardOnPayment(config.uiPreferences.marketSendCardOnPayment ?? false);
         }
-    }, [settings]);
-
-    const handleCopyUserId = async () => {
-        if (!userId) return;
-        const ok = await copyToClipboard(userId);
-        if (ok) {
-            setCopiedUserId(true);
-            setTimeout(() => setCopiedUserId(false), 2000);
-        }
-    };
+    }, [config]);
 
     const handleSaveSendCardToggle = async (val: boolean) => {
         const prev = marketSendCardOnPayment;
         setMarketSendCardOnPayment(val);
         setErrorMsg(null);
         try {
-            const current = settings || await settingsService.getSettings();
-            const updated: AppSettings = { ...current, marketSendCardOnPayment: val };
-            await settingsService.saveSettings(updated);
-            if (onSettingsUpdated) onSettingsUpdated(updated);
+            const updatedUi = await protectAction(async (pwd) => {
+                return await settingsService.patchUiPreferences(
+                    { marketSendCardOnPayment: val },
+                    pwd || undefined,
+                );
+            });
+            if (updatedUi && config && onConfigUpdated) {
+                onConfigUpdated({ ...config, uiPreferences: updatedUi });
+            }
         } catch (err) {
             logger.error(`Failed to save marketSendCardOnPayment: ${stringifyError(err)}`);
             setMarketSendCardOnPayment(prev);
@@ -75,33 +73,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
             }>
                 <div className="space-y-3">
                     <InfoHint topic="benutzerId" />
-                    <div className="flex items-center gap-2">
-                        <Input
-                            readOnly
-                            value={userId}
-                            className="font-mono text-xs bg-bg-app border-theme-subtle"
-                        />
-                        <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={handleCopyUserId}
-                            className="shrink-0 flex items-center gap-1.5"
-                            aria-label={t('common.copy')}
-                        >
-                            {copiedUserId ? (
-                                <>
-                                    <CheckCircle2 size={14} className="text-theme-success" />
-                                    <span>{t('common.copied')}</span>
-                                </>
-                            ) : (
-                                <>
-                                    <Copy size={14} />
-                                    <span>{t('common.copy')}</span>
-                                </>
-                            )}
-                        </Button>
-                    </div>
+                    <TechId value={userId} kind="did" className="py-1.5 px-3" />
                 </div>
             </Card>
 
@@ -115,26 +87,30 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                 <LanguageSelector />
             </Card>
 
-            {/* Verweis auf Marktplatz */}
+            {/* Ansicht (Einfach / Erweitert) */}
+            <Card header={
+                <div className="flex items-center gap-2">
+                    <SlidersHorizontal size={18} className="text-theme-primary" />
+                    <span className="font-black text-xs uppercase tracking-widest">{t('settings.viewModeTitle')}</span>
+                </div>
+            }>
+                <div className="space-y-3">
+                    <p className="text-xs text-theme-light leading-relaxed">
+                        {t('settings.viewModeSubtitle')}
+                    </p>
+                    <UiModeToggle variant="full" />
+                </div>
+            </Card>
+
+            {/* Profil & Visitenkarte */}
             <Card header={
                 <div className="flex items-center gap-2">
                     <User size={18} className="text-theme-primary" />
-                    <span className="font-black text-xs uppercase tracking-widest">{t('profile.businessCardSectionTitle')}</span>
+                    <span className="font-black text-xs uppercase tracking-widest">{t('settings.profileAndCardTitle')}</span>
                 </div>
             }>
                 <div className="space-y-4">
-                    <p className="text-xs text-theme-light leading-relaxed">
-                        {t('profile.marketplaceRedirectDesc')}
-                    </p>
-                    <Button
-                        type="button"
-                        variant="primary"
-                        size="sm"
-                        onClick={() => nav?.navigate({ view: 'marketplace', initialTab: 'mine', initialOpenEditor: true })}
-                        className="flex items-center gap-2"
-                    >
-                        <span>{t('profile.openInMarketplaceBtn')}</span>
-                    </Button>
+                    <MyProfileCard compact showSkills={false} />
 
                     {/* Marketplace Send Card On Payment Toggle */}
                     {errorMsg && (
@@ -165,6 +141,28 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                     </div>
                 </div>
             </Card>
+
+            {/* Sichtbarkeit & Reichweite */}
+            <div id="settings-reach-section">
+                <Card
+                    header={
+                        <div className="flex items-center justify-between w-full">
+                            <div className="flex items-center gap-2">
+                                <Radio size={18} className="text-theme-primary" />
+                                <span className="font-black text-xs uppercase tracking-widest">
+                                    {t('settings.reachTitle')}
+                                </span>
+                            </div>
+                            <InfoHint topic="visibilityReach" />
+                        </div>
+                    }
+                >
+                    <p className="text-xs text-theme-light leading-relaxed mb-4">
+                        {t('settings.reachSubtitle')}
+                    </p>
+                    <ReachPresetSelector protectAction={protectAction} showHeader={false} />
+                </Card>
+            </div>
         </div>
     );
 };

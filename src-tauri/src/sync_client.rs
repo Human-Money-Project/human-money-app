@@ -1,6 +1,14 @@
-use ed25519_dalek::SigningKey;
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use human_money_core::humoco_proto::{
+    causal::{LockEntry, LOCK_ENTRY_WIRE_LEN},
+    crypto::{solve_ticket_pow, verify_ed25519_strict},
+    decode_hex_fixed, AnchorManifest, CommitteeSignature, GenesisTicket, ImportAck, MigrationCert,
+    MigrationProposal, QuorumCertificate, SnapshotExport,
+};
+use human_money_core::models::layer2_api::{SyncLockBatchRequest, SyncLockBatchResponse};
 use humoco_market::SignedDropHeaders;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SyncIndexEntry {
@@ -24,6 +32,86 @@ pub enum IndexFetchResult {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlotFetchResult {
+    NotModified,
+    NotFound,
+    Modified {
+        bytes: Vec<u8>,
+        etag: Option<String>,
+    },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SyncReplacementTarget {
+    pub write_url: String,
+    pub read_url: String,
+    pub drop_pub: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SyncRevocationNotice {
+    pub drop_pub: String,
+    pub issued_at: u64,
+    pub effective_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<SyncReplacementTarget>,
+    pub signature: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SyncLockDelegationDto {
+    pub admin_pub: String,
+    pub lock_pub: String,
+    pub issued_at: u64,
+    pub sig: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SyncLockSelftestChecksDto {
+    pub ext_sodium: String,
+    pub sha3_256: String,
+    pub atomic_link_eexist: String,
+    pub fsync: String,
+    pub ignore_user_abort: String,
+    pub storage_writable: String,
+    pub inode_budget: String,
+    pub fastcgi_finish_request: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SyncLockSelftestReportDto {
+    pub runtime: String,
+    pub checked_at: u64,
+    pub lock_pub: String,
+    pub php_version: Option<String>,
+    pub checks: SyncLockSelftestChecksDto,
+    pub free_inodes: u64,
+    pub all_passed: bool,
+    pub sig: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SyncLockInfoDto {
+    pub lock_pub: String,
+    #[serde(default)]
+    pub delegation: Option<SyncLockDelegationDto>,
+    pub max_retention_quarter: u16,
+    #[serde(default)]
+    pub max_inodes: u64,
+    #[serde(default)]
+    pub used_inodes: u64,
+    #[serde(default)]
+    pub inode_warning: bool,
+    pub pow_base_bits: u32,
+    #[serde(default)]
+    pub allow_pow_tickets: bool,
+    #[serde(default)]
+    pub selftest: Option<SyncLockSelftestReportDto>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SyncServerInfo {
     pub drop_pub: String,
@@ -32,6 +120,34 @@ pub struct SyncServerInfo {
     pub register_url: Option<String>,
     #[serde(default)]
     pub channels: Vec<String>,
+    #[serde(default)]
+    pub revocation: Option<SyncRevocationNotice>,
+    #[serde(default)]
+    pub lock: Option<SyncLockInfoDto>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendLockServerProbeResult {
+    pub write_url: String,
+    pub read_url: String,
+    pub drop_pub: String,
+    pub admin_pub: String,
+    pub lock_pub: String,
+    pub delegation_valid: bool,
+    pub waf_probe_passed: bool,
+    pub selftest_passed: bool,
+    pub key_leak_safe: bool,
+    pub passed: bool,
+    pub latency_ms: u64,
+    pub max_retention_quarter: u16,
+    pub pow_base_bits: u32,
+    pub allow_pow_tickets: bool,
+    pub inode_warning: bool,
+    pub used_inodes: u64,
+    pub max_inodes: u64,
+    pub probed_at_secs: u64,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -48,12 +164,8 @@ pub struct SyncCapabilityResult {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PutSlotOutcome {
-    Saved {
-        etag: Option<String>,
-    },
-    PreconditionFailed {
-        current_etag: Option<String>,
-    },
+    Saved { etag: Option<String> },
+    PreconditionFailed { current_etag: Option<String> },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -66,25 +178,309 @@ pub struct SyncServerAdminStatus {
     #[serde(default)]
     pub channel_counts: std::collections::BTreeMap<String, usize>,
     pub admin_pubkey: String,
+    pub max_members: usize,
+    pub max_user_bytes: u64,
+}
+
+pub fn canonical_revocation_message(
+    drop_pub: &str,
+    issued_at: u64,
+    effective_at: u64,
+    replacement: Option<&SyncReplacementTarget>,
+    reason: Option<&str>,
+) -> String {
+    let (rep_w, rep_r, rep_p) = match replacement {
+        Some(r) => (
+            r.write_url.as_str(),
+            r.read_url.as_str(),
+            r.drop_pub.to_lowercase(),
+        ),
+        None => ("", "", String::new()),
+    };
+    format!(
+        "HUMOCO-DROP-REVOKE-V1\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        drop_pub.to_lowercase(),
+        issued_at,
+        effective_at,
+        rep_w,
+        rep_r,
+        rep_p,
+        reason.unwrap_or("")
+    )
+}
+
+pub fn sign_revocation_notice(
+    admin_sk: &SigningKey,
+    issued_at: u64,
+    effective_at: u64,
+    reason: Option<String>,
+    replacement: Option<SyncReplacementTarget>,
+) -> Result<SyncRevocationNotice, String> {
+    if let Some(ref r_txt) = reason {
+        if r_txt.len() > 200 || r_txt.contains('\n') || r_txt.contains('\r') || r_txt.contains('\0')
+        {
+            return Err("Invalid revocation reason (max 200 chars, single-line)".to_string());
+        }
+    }
+    if let Some(ref rep) = replacement {
+        validate_sync_url(&rep.write_url)?;
+        validate_sync_url(&rep.read_url)?;
+        if rep.drop_pub.len() != 64 || !rep.drop_pub.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("Invalid replacement drop_pub".to_string());
+        }
+    }
+    let drop_pub = hex::encode(admin_sk.verifying_key().as_bytes());
+    let clean_reason = reason
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let clean_rep = replacement.map(|r| SyncReplacementTarget {
+        write_url: r.write_url.trim().to_string(),
+        read_url: r.read_url.trim().to_string(),
+        drop_pub: r.drop_pub.trim().to_lowercase(),
+    });
+    let canonical = canonical_revocation_message(
+        &drop_pub,
+        issued_at,
+        effective_at,
+        clean_rep.as_ref(),
+        clean_reason.as_deref(),
+    );
+    let sig = admin_sk.sign(canonical.as_bytes());
+    Ok(SyncRevocationNotice {
+        drop_pub,
+        issued_at,
+        effective_at,
+        reason: clean_reason,
+        replacement: clean_rep,
+        signature: hex::encode(sig.to_bytes()),
+    })
+}
+
+pub fn verify_revocation_notice(
+    notice: &SyncRevocationNotice,
+    expected_drop_pub: &str,
+) -> Result<(), String> {
+    let expected = expected_drop_pub.trim().to_lowercase();
+    if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Missing or invalid expected drop_pub".to_string());
+    }
+    if notice.drop_pub.trim().to_lowercase() != expected {
+        return Err("Revocation notice drop_pub mismatch".to_string());
+    }
+    if notice.issued_at == 0 || notice.effective_at == 0 {
+        return Err("Revocation notice missing timestamps".to_string());
+    }
+    if let Some(ref r_txt) = notice.reason {
+        if r_txt.len() > 200 || r_txt.contains('\n') || r_txt.contains('\r') || r_txt.contains('\0')
+        {
+            return Err("Revocation notice contains invalid reason".to_string());
+        }
+    }
+    if let Some(ref rep) = notice.replacement {
+        validate_sync_url(&rep.write_url)?;
+        validate_sync_url(&rep.read_url)?;
+        if rep.drop_pub.len() != 64 || !rep.drop_pub.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("Revocation notice contains invalid replacement drop_pub".to_string());
+        }
+    }
+    let pk_bytes: [u8; 32] = hex::decode(&expected)
+        .map_err(|_| "Invalid drop_pub hex".to_string())?
+        .try_into()
+        .map_err(|_| "Invalid drop_pub length".to_string())?;
+    let vk =
+        VerifyingKey::from_bytes(&pk_bytes).map_err(|_| "Invalid Ed25519 drop_pub".to_string())?;
+    let sig_bytes: [u8; 64] = hex::decode(notice.signature.trim())
+        .map_err(|_| "Invalid signature hex".to_string())?
+        .try_into()
+        .map_err(|_| "Invalid signature length".to_string())?;
+    let sig = Signature::from_bytes(&sig_bytes);
+
+    let canonical = canonical_revocation_message(
+        &expected,
+        notice.issued_at,
+        notice.effective_at,
+        notice.replacement.as_ref(),
+        notice.reason.as_deref(),
+    );
+    vk.verify(canonical.as_bytes(), &sig)
+        .map_err(|_| "Invalid revocation notice Ed25519 signature".to_string())
+}
+
+pub async fn fetch_revocation_notice(
+    client: &reqwest::Client,
+    read_url: &str,
+    expected_drop_pub: &str,
+) -> Result<Option<SyncRevocationNotice>, String> {
+    let url = append_sync_path(read_url, "revocation.json")?;
+    let resp = client.get(&url).send().await.map_err(|e| {
+        format!(
+            "Network error fetching revocation.json from {}: {}",
+            read_url, e
+        )
+    })?;
+    if resp.status().as_u16() == 404 {
+        return Ok(None);
+    }
+    let resp = map_unexpected_status(resp, "fetching revocation.json").await?;
+    let notice: SyncRevocationNotice = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse revocation.json: {}", e))?;
+    verify_revocation_notice(&notice, expected_drop_pub)?;
+    Ok(Some(notice))
+}
+
+pub async fn push_revocation_notice(
+    client: &reqwest::Client,
+    write_url: &str,
+    admin_sk: &SigningKey,
+    notice: Option<&SyncRevocationNotice>,
+    issued_at: u64,
+) -> Result<(), String> {
+    let url = append_sync_query(write_url, "revoke")?;
+    let body_json = match notice {
+        Some(n) => serde_json::to_string(n)
+            .map_err(|e| format!("Failed to serialize revocation notice: {}", e))?,
+        None => serde_json::to_string(&serde_json::json!({
+            "issued_at": issued_at,
+            "effective_at": null
+        }))
+        .map_err(|e| format!("Failed to serialize revocation clear payload: {}", e))?,
+    };
+
+    let req = apply_admin_headers(
+        client.put(&url),
+        admin_sk,
+        "PUT_REVOKE",
+        "",
+        body_json.as_bytes(),
+    )
+    .header("Content-Type", "application/json")
+    .body(body_json);
+
+    send_sync_request(req, "pushing revocation").await?;
+    Ok(())
+}
+
+pub async fn push_lock_delegation(
+    client: &reqwest::Client,
+    write_url: &str,
+    admin_sk: &SigningKey,
+    lock_pub_hex: &str,
+    issued_at: u64,
+) -> Result<SyncLockDelegationDto, String> {
+    let url = append_sync_query(write_url, "lock_delegate")?;
+    let admin_pub = hex::encode(admin_sk.verifying_key().as_bytes());
+    let lock_pub = lock_pub_hex.trim().to_ascii_lowercase();
+    let msg =
+        humoco_market::format_lock_delegate_signature_message(&admin_pub, &lock_pub, issued_at);
+    let sig = hex::encode(admin_sk.sign(msg.as_bytes()).to_bytes());
+    let payload = SyncLockDelegationDto {
+        admin_pub,
+        lock_pub,
+        issued_at,
+        sig,
+    };
+    let body_json = serde_json::to_string(&payload)
+        .map_err(|e| format!("Failed to serialize lock delegation payload: {}", e))?;
+
+    let req = apply_admin_headers(
+        client.put(&url),
+        admin_sk,
+        "PUT_LOCK_DELEGATE",
+        "",
+        body_json.as_bytes(),
+    )
+    .header("Content-Type", "application/json")
+    .body(body_json);
+
+    let resp = send_sync_request(req, "pushing lock delegation").await?;
+    resp.json()
+        .await
+        .map_err(|e| format!("Failed to parse lock delegation response JSON: {}", e))
+}
+
+fn loopback_sync_allowed() -> bool {
+    cfg!(test) || std::env::var("HUMOCO_ALLOW_LOOPBACK_SYNC").ok().as_deref() == Some("1")
+}
+
+fn is_blocked_ip(ip: std::net::IpAddr, allow_loopback: bool) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            if v4.is_loopback() {
+                !allow_loopback
+            } else {
+                v4.is_private() || v4.is_link_local() || v4.is_unspecified() || v4.is_multicast()
+            }
+        }
+        std::net::IpAddr::V6(v6) => {
+            if v6.is_loopback() {
+                !allow_loopback
+            } else {
+                let seg0 = v6.segments()[0];
+                v6.is_unspecified()
+                    || v6.is_multicast()
+                    || (seg0 & 0xfe00) == 0xfc00
+                    || (seg0 & 0xffc0) == 0xfe80
+            }
+        }
+    }
 }
 
 pub fn validate_sync_url(url: &str) -> Result<(), String> {
+    validate_sync_url_strict(url, loopback_sync_allowed())
+}
+
+pub fn validate_sync_url_strict(url: &str, allow_loopback: bool) -> Result<(), String> {
     let trimmed = url.trim();
-    if trimmed.starts_with("https://")
-        || trimmed.starts_with("http://127.0.0.1")
-        || trimmed.starts_with("http://localhost")
-        || trimmed.starts_with("http://[::1]")
-    {
-        return Ok(());
+    let parsed =
+        reqwest::Url::parse(trimmed).map_err(|e| format!("Invalid Sync URL '{}': {}", url, e))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() || parsed.fragment().is_some() {
+        return Err(format!(
+            "Sync URL must not contain credentials or fragment: '{}'",
+            url
+        ));
     }
-    Err(format!(
-        "Sync URL must use HTTPS (or local dev loopback, got '{}')",
-        url
-    ))
+    let Some(host) = parsed.host_str() else {
+        return Err(format!("Sync URL missing host: '{}'", url));
+    };
+    let host_lower = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    let is_loopback_name = host_lower == "localhost"
+        || host_lower.ends_with(".localhost")
+        || host_lower == "127.0.0.1"
+        || host_lower == "::1";
+
+    if let Ok(ip) = host_lower.parse::<std::net::IpAddr>() {
+        if is_blocked_ip(ip, allow_loopback) {
+            return Err(format!(
+                "Sync URL targets blocked internal/private address '{}'",
+                url
+            ));
+        }
+    } else if host_lower.ends_with(".local") || host_lower.ends_with(".internal") {
+        return Err(format!("Sync URL targets internal hostname '{}'", url));
+    } else if is_loopback_name && !allow_loopback {
+        return Err(format!(
+            "Sync URL loopback is forbidden in production: '{}'",
+            url
+        ));
+    }
+
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if allow_loopback && is_loopback_name => Ok(()),
+        _ => Err(format!(
+            "Sync URL must use HTTPS (or allowed dev loopback, got '{}')",
+            url
+        )),
+    }
 }
 
 pub fn create_sync_http_client() -> reqwest::Client {
     reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
@@ -92,7 +488,8 @@ pub fn create_sync_http_client() -> reqwest::Client {
 
 pub fn create_sync_probe_client() -> reqwest::Client {
     reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(6))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }
@@ -144,41 +541,184 @@ pub fn extract_retry_after_from_error_str(err: &str) -> Option<u64> {
     None
 }
 
+/// Validates `url` against SSRF rules and returns the trimmed slice.
+fn validated_sync_url(url: &str) -> Result<&str, String> {
+    validate_sync_url(url)?;
+    Ok(url.trim())
+}
+
+/// Validates `base_url` against SSRF rules and appends `query` using `?` or `&`.
+fn append_sync_query(base_url: &str, query: &str) -> Result<String, String> {
+    let clean = validated_sync_url(base_url)?;
+    let sep = if clean.contains('?') { "&" } else { "?" };
+    Ok(format!("{}{}{}", clean, sep, query))
+}
+
+/// Validates `base_url` against SSRF rules and appends a relative path segment.
+fn append_sync_path(base_url: &str, path: &str) -> Result<String, String> {
+    let clean = validated_sync_url(base_url)?.trim_end_matches('/');
+    let rel = path.trim_start_matches('/');
+    Ok(format!("{}/{}", clean, rel))
+}
+
+/// Attaches `X-Drop-*` authentication headers (and optionally `X-Drop-Prefix`) to `req`.
+fn apply_signed_headers(
+    req: reqwest::RequestBuilder,
+    headers: &SignedDropHeaders,
+    include_prefix: bool,
+) -> reqwest::RequestBuilder {
+    let mut req = req
+        .header("X-Drop-Pubkey", &headers.pubkey_hex)
+        .header("X-Drop-Timestamp", headers.timestamp.to_string())
+        .header("X-Drop-Nonce", &headers.nonce_hex)
+        .header("X-Drop-Signature", &headers.signature_hex);
+    if include_prefix {
+        if let Some(ref prefix) = headers.prefix {
+            if !prefix.is_empty() {
+                req = req.header("X-Drop-Prefix", prefix);
+            }
+        }
+    }
+    req
+}
+
+/// Signs an admin operation with a fresh timestamp/nonce and attaches `X-Drop-*` headers.
+fn apply_admin_headers(
+    req: reqwest::RequestBuilder,
+    admin_sk: &SigningKey,
+    action: &str,
+    channel: &str,
+    body: &[u8],
+) -> reqwest::RequestBuilder {
+    let timestamp = current_unix_timestamp();
+    let nonce = generate_sync_nonce();
+    let signed =
+        humoco_market::sign_admin_request(admin_sk, action, channel, timestamp, &nonce, body);
+    apply_signed_headers(req, &signed, false)
+}
+
+/// Parses a trimmed ASCII header value into `T`, returning `None` if missing or invalid.
+fn parse_header<T: std::str::FromStr>(
+    headers: &reqwest::header::HeaderMap,
+    name: &str,
+) -> Option<T> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<T>().ok())
+}
+
+/// Formats an HTTP 429 rate-limit error string including the `Retry-After` duration.
+fn rate_limit_error(op: &str, headers: &reqwest::header::HeaderMap) -> String {
+    let secs = parse_retry_after(headers);
+    format!("Rate limited {} (HTTP 429). Retry-After: {}s", op, secs)
+}
+
+/// Converts a non-success HTTP response into a rate-limit or contextual HTTP error string.
+async fn error_from_response(resp: reqwest::Response, op: &str) -> String {
+    let status = resp.status();
+    if status.as_u16() == 429 {
+        return rate_limit_error(op, resp.headers());
+    }
+    let text = resp.text().await.unwrap_or_default();
+    let detail = text.trim();
+    if detail.is_empty() {
+        format!("Server returned HTTP {} {}", status, op)
+    } else {
+        format!("Server returned HTTP {} {}: {}", status, op, detail)
+    }
+}
+
+/// Returns `Ok(resp)` for 2xx responses, or a standardized HTTP 429 / 4xx / 5xx error.
+async fn map_unexpected_status(
+    resp: reqwest::Response,
+    op: &str,
+) -> Result<reqwest::Response, String> {
+    if resp.status().is_success() {
+        return Ok(resp);
+    }
+    Err(error_from_response(resp, op).await)
+}
+
+/// Executes `req`, mapping transport failures and non-2xx responses with `op` context.
+async fn send_sync_request(
+    req: reqwest::RequestBuilder,
+    op: &str,
+) -> Result<reqwest::Response, String> {
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Network error {}: {}", op, e))?;
+    map_unexpected_status(resp, op).await
+}
+
+/// Executes a `DELETE` request treating HTTP 200, 204, and 404 (idempotent delete) as success.
+async fn send_delete_request(req: reqwest::RequestBuilder, op: &str) -> Result<(), String> {
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Network error {}: {}", op, e))?;
+    match resp.status().as_u16() {
+        200 | 204 | 404 => Ok(()),
+        _ => Err(error_from_response(resp, op).await),
+    }
+}
+
+/// Handles `PUT` responses for slot and media uploads, preserving 412, 413, 429, and 507 semantics.
+async fn handle_put_slot_response(
+    resp: reqwest::Response,
+    target: &str,
+    op: &str,
+) -> Result<PutSlotOutcome, String> {
+    match resp.status().as_u16() {
+        200 | 201 | 204 => Ok(PutSlotOutcome::Saved {
+            etag: extract_etag(resp.headers()),
+        }),
+        412 => Ok(PutSlotOutcome::PreconditionFailed {
+            current_etag: extract_etag(resp.headers()),
+        }),
+        413 => Err(format!(
+            "Payload too large: sync server rejected {} size (HTTP 413)",
+            target
+        )),
+        507 => Err("Insufficient storage: sync server quota exceeded (HTTP 507)".to_string()),
+        _ => Err(error_from_response(resp, op).await),
+    }
+}
+
+/// Validates `write_url`, sends a JSON `POST` to `?query`, and checks for non-2xx status.
+async fn post_sync_json<T: Serialize + ?Sized>(
+    client: &reqwest::Client,
+    write_url: &str,
+    query: &str,
+    payload: &T,
+    op: &str,
+) -> Result<reqwest::Response, String> {
+    let url = append_sync_query(write_url, query)?;
+    send_sync_request(client.post(&url).json(payload), op).await
+}
+
 pub async fn fetch_sync_info(
     client: &reqwest::Client,
     write_url: &str,
 ) -> Result<SyncServerInfo, String> {
-    validate_sync_url(write_url)?;
-    let sep = if write_url.contains('?') { "&" } else { "?" };
-    let url = format!("{}{}info", write_url, sep);
+    let url = append_sync_query(write_url, "info")?;
+    let resp = send_sync_request(
+        client.get(&url),
+        &format!("fetching sync info from {}", write_url),
+    )
+    .await?;
 
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| format!("Network error fetching sync info from {}: {}", write_url, e))?;
-
-    let status = resp.status();
-    if status.as_u16() == 429 {
-        let secs = parse_retry_after(resp.headers());
-        return Err(format!(
-            "Rate limited fetching sync info from {} (HTTP 429). Retry-After: {}s",
-            write_url, secs
-        ));
-    }
-    if !status.is_success() {
-        let text = resp.text().await.unwrap_or_default();
-        return Err(format!(
-            "Server returned HTTP {} on ?info: {}",
-            status,
-            text.trim()
-        ));
-    }
-
-    let info: SyncServerInfo = resp
+    let mut info: SyncServerInfo = resp
         .json()
         .await
         .map_err(|e| format!("Failed to parse sync info JSON: {}", e))?;
+
+    info.register_url = info
+        .register_url
+        .take()
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty() && validate_sync_url(u).is_ok());
 
     Ok(info)
 }
@@ -190,10 +730,10 @@ pub async fn head_slot_capability(
     prefix: Option<&str>,
     channel: &str,
 ) -> Result<SyncCapabilityResult, String> {
-    validate_sync_url(write_url)?;
+    let clean_url = validated_sync_url(write_url)?;
 
     let mut req = client
-        .head(write_url)
+        .head(clean_url)
         .header("X-Drop-Pubkey", pubkey_hex64)
         .header("X-Channel", channel);
 
@@ -207,75 +747,33 @@ pub async fn head_slot_capability(
         .map_err(|e| format!("Network error checking capability on {}: {}", write_url, e))?;
 
     let status = resp.status();
-
-    if status.as_u16() == 200 {
-        let max_bytes = resp
-            .headers()
-            .get("x-drop-max-bytes")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<usize>().ok());
-        let ttl_days = resp
-            .headers()
-            .get("x-drop-ttl-days")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u32>().ok());
-        let slot_etag = resp
-            .headers()
-            .get("x-drop-slot-etag")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.trim().trim_matches('"').to_string())
-            .filter(|s| !s.is_empty());
-        let media_max_count = resp
-            .headers()
-            .get("x-drop-media-max-count")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<usize>().ok());
-        let media_max_user_bytes = resp
-            .headers()
-            .get("x-drop-media-max-user-bytes")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<usize>().ok());
-        let media_used_count = resp
-            .headers()
-            .get("x-drop-media-used-count")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<usize>().ok());
-        let media_used_bytes = resp
-            .headers()
-            .get("x-drop-media-used-bytes")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<usize>().ok());
-
-        Ok(SyncCapabilityResult {
-            authorized: true,
-            max_bytes,
-            ttl_days,
-            slot_etag,
-            media_max_count,
-            media_max_user_bytes,
-            media_used_count,
-            media_used_bytes,
-        })
-    } else if status.as_u16() == 403 {
-        Ok(SyncCapabilityResult {
-            authorized: false,
-            max_bytes: None,
-            ttl_days: None,
-            slot_etag: None,
-            media_max_count: None,
-            media_max_user_bytes: None,
-            media_used_count: None,
-            media_used_bytes: None,
-        })
-    } else if status.as_u16() == 429 {
-        let secs = parse_retry_after(resp.headers());
-        Err(format!("Rate limited by sync server (HTTP 429). Retry-After: {}s", secs))
-    } else {
-        Err(format!(
+    if status.as_u16() == 429 {
+        return Err(rate_limit_error("by sync server", resp.headers()));
+    }
+    if status.as_u16() != 200 {
+        return Err(format!(
             "Server returned HTTP {} on slot capability check",
             status
-        ))
+        ));
     }
+
+    let headers = resp.headers();
+    let authorized = headers
+        .get("x-drop-authorized")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+
+    Ok(SyncCapabilityResult {
+        authorized,
+        max_bytes: parse_header(headers, "x-channel-max-bytes"),
+        ttl_days: parse_header(headers, "x-channel-ttl-days"),
+        slot_etag: extract_etag(headers),
+        media_max_count: parse_header(headers, "x-media-max-count"),
+        media_max_user_bytes: parse_header(headers, "x-media-max-bytes"),
+        media_used_count: parse_header(headers, "x-media-count"),
+        media_used_bytes: parse_header(headers, "x-media-bytes"),
+    })
 }
 
 pub async fn put_slot(
@@ -286,22 +784,10 @@ pub async fn put_slot(
     blob_bytes: &[u8],
     if_match: Option<&str>,
 ) -> Result<PutSlotOutcome, String> {
-    validate_sync_url(write_url)?;
-
-    let mut req = client
-        .put(write_url)
-        .header("X-Drop-Pubkey", &signed_headers.pubkey_hex)
+    let clean_url = validated_sync_url(write_url)?;
+    let mut req = apply_signed_headers(client.put(clean_url), signed_headers, true)
         .header("X-Channel", channel)
-        .header("X-Drop-Timestamp", signed_headers.timestamp.to_string())
-        .header("X-Drop-Nonce", &signed_headers.nonce_hex)
-        .header("X-Drop-Signature", &signed_headers.signature_hex)
         .header("Content-Type", "application/octet-stream");
-
-    if let Some(ref p) = signed_headers.prefix {
-        if !p.is_empty() {
-            req = req.header("X-Drop-Prefix", p);
-        }
-    }
 
     if let Some(im) = if_match {
         if im == "none" {
@@ -317,30 +803,7 @@ pub async fn put_slot(
         .await
         .map_err(|e| format!("Network error sending slot: {}", e))?;
 
-    let status = resp.status();
-    let status_code = status.as_u16();
-
-    if status_code == 200 || status_code == 201 || status_code == 204 {
-        let etag = extract_etag(resp.headers());
-        Ok(PutSlotOutcome::Saved { etag })
-    } else if status_code == 412 {
-        let current_etag = extract_etag(resp.headers());
-        Ok(PutSlotOutcome::PreconditionFailed { current_etag })
-    } else if status_code == 413 {
-        Err("Payload too large: sync server rejected slot size (HTTP 413)".to_string())
-    } else if status_code == 429 {
-        let secs = parse_retry_after(resp.headers());
-        Err(format!("Too many requests: sync server rate limit exceeded (HTTP 429). Retry-After: {}s", secs))
-    } else if status_code == 507 {
-        Err("Insufficient storage: sync server quota exceeded (HTTP 507)".to_string())
-    } else {
-        let text = resp.text().await.unwrap_or_default();
-        Err(format!(
-            "Server returned HTTP {} on slot PUT: {}",
-            status,
-            text.trim()
-        ))
-    }
+    handle_put_slot_response(resp, "slot", "on slot PUT").await
 }
 
 pub async fn delete_slot(
@@ -349,41 +812,20 @@ pub async fn delete_slot(
     signed_headers: &SignedDropHeaders,
     channel: &str,
 ) -> Result<(), String> {
-    validate_sync_url(write_url)?;
+    let clean_url = validated_sync_url(write_url)?;
+    let req = apply_signed_headers(client.delete(clean_url), signed_headers, true)
+        .header("X-Channel", channel);
+    send_delete_request(req, "deleting slot").await
+}
 
-    let mut req = client
-        .delete(write_url)
-        .header("X-Drop-Pubkey", &signed_headers.pubkey_hex)
-        .header("X-Channel", channel)
-        .header("X-Drop-Timestamp", signed_headers.timestamp.to_string())
-        .header("X-Drop-Nonce", &signed_headers.nonce_hex)
-        .header("X-Drop-Signature", &signed_headers.signature_hex);
-
-    if let Some(ref p) = signed_headers.prefix {
-        if !p.is_empty() {
-            req = req.header("X-Drop-Prefix", p);
-        }
-    }
-
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("Network error deleting slot: {}", e))?;
-
-    let status = resp.status();
-    if status.as_u16() == 200 || status.as_u16() == 204 {
-        Ok(())
-    } else if status.as_u16() == 429 {
-        let secs = parse_retry_after(resp.headers());
-        Err(format!("Rate limited deleting slot (HTTP 429). Retry-After: {}s", secs))
-    } else {
-        let text = resp.text().await.unwrap_or_default();
-        Err(format!(
-            "Server returned HTTP {} on slot DELETE: {}",
-            status,
-            text.trim()
-        ))
-    }
+pub async fn delete_account(
+    client: &reqwest::Client,
+    write_url: &str,
+    signed_headers: &SignedDropHeaders,
+) -> Result<(), String> {
+    let url = append_sync_query(write_url, "account")?;
+    let req = apply_signed_headers(client.delete(&url), signed_headers, false);
+    send_delete_request(req, "deleting account").await
 }
 
 pub async fn put_media_blob(
@@ -393,46 +835,17 @@ pub async fn put_media_blob(
     blob_id: &str,
     blob_bytes: &[u8],
 ) -> Result<PutSlotOutcome, String> {
-    validate_sync_url(write_url)?;
-
-    let resp = client
-        .put(write_url)
-        .header("X-Drop-Pubkey", &signed_headers.pubkey_hex)
+    let clean_url = validated_sync_url(write_url)?;
+    let resp = apply_signed_headers(client.put(clean_url), signed_headers, false)
         .header("X-Channel", "media")
         .header("X-Media-Id", blob_id)
-        .header("X-Drop-Timestamp", signed_headers.timestamp.to_string())
-        .header("X-Drop-Nonce", &signed_headers.nonce_hex)
-        .header("X-Drop-Signature", &signed_headers.signature_hex)
         .header("Content-Type", "application/octet-stream")
         .body(blob_bytes.to_vec())
         .send()
         .await
         .map_err(|e| format!("Network error sending media blob: {}", e))?;
 
-    let status = resp.status();
-    let status_code = status.as_u16();
-
-    if status_code == 200 || status_code == 201 || status_code == 204 {
-        let etag = extract_etag(resp.headers());
-        Ok(PutSlotOutcome::Saved { etag })
-    } else if status_code == 412 {
-        let current_etag = extract_etag(resp.headers());
-        Ok(PutSlotOutcome::PreconditionFailed { current_etag })
-    } else if status_code == 413 {
-        Err("Payload too large: sync server rejected media size (HTTP 413)".to_string())
-    } else if status_code == 429 {
-        let secs = parse_retry_after(resp.headers());
-        Err(format!("Too many requests: sync server rate limit exceeded (HTTP 429). Retry-After: {}s", secs))
-    } else if status_code == 507 {
-        Err("Insufficient storage: sync server quota exceeded (HTTP 507)".to_string())
-    } else {
-        let text = resp.text().await.unwrap_or_default();
-        Err(format!(
-            "Server returned HTTP {} on media PUT: {}",
-            status,
-            text.trim()
-        ))
-    }
+    handle_put_slot_response(resp, "media", "on media PUT").await
 }
 
 pub async fn delete_media_blob(
@@ -441,39 +854,13 @@ pub async fn delete_media_blob(
     signed_headers: &SignedDropHeaders,
     blob_id: Option<&str>,
 ) -> Result<(), String> {
-    validate_sync_url(write_url)?;
-
-    let mut req = client
-        .delete(write_url)
-        .header("X-Drop-Pubkey", &signed_headers.pubkey_hex)
-        .header("X-Channel", "media")
-        .header("X-Drop-Timestamp", signed_headers.timestamp.to_string())
-        .header("X-Drop-Nonce", &signed_headers.nonce_hex)
-        .header("X-Drop-Signature", &signed_headers.signature_hex);
-
+    let clean_url = validated_sync_url(write_url)?;
+    let mut req = apply_signed_headers(client.delete(clean_url), signed_headers, false)
+        .header("X-Channel", "media");
     if let Some(id) = blob_id {
         req = req.header("X-Media-Id", id);
     }
-
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("Network error deleting media blob: {}", e))?;
-
-    let status = resp.status();
-    if status.as_u16() == 200 || status.as_u16() == 204 {
-        Ok(())
-    } else if status.as_u16() == 429 {
-        let secs = parse_retry_after(resp.headers());
-        Err(format!("Rate limited deleting media blob (HTTP 429). Retry-After: {}s", secs))
-    } else {
-        let text = resp.text().await.unwrap_or_default();
-        Err(format!(
-            "Server returned HTTP {} on media DELETE: {}",
-            status,
-            text.trim()
-        ))
-    }
+    send_delete_request(req, "deleting media blob").await
 }
 
 pub async fn push_members(
@@ -483,104 +870,67 @@ pub async fn push_members(
     channel: &str,
     pubkeys: &[String],
 ) -> Result<(), String> {
-    validate_sync_url(write_url)?;
-    let sep = if write_url.contains('?') { "&" } else { "?" };
-    let url = format!("{}{}members&channel={}", write_url, sep, channel);
-
+    let url = append_sync_query(write_url, &format!("members&channel={}", channel))?;
     let body_json = serde_json::to_string(&serde_json::json!({ "pubkeys": pubkeys }))
         .map_err(|e| format!("Failed to serialize members payload: {}", e))?;
 
-    let timestamp = current_unix_timestamp();
-    let nonce = generate_sync_nonce();
-    let signed = humoco_market::sign_admin_request(
+    let req = apply_admin_headers(
+        client.put(&url),
         admin_sk,
         "PUT_MEMBERS",
         channel,
-        timestamp,
-        &nonce,
         body_json.as_bytes(),
-    );
+    )
+    .header("Content-Type", "application/json")
+    .body(body_json);
 
-    let resp = client
-        .put(&url)
-        .header("X-Drop-Pubkey", &signed.pubkey_hex)
-        .header("X-Drop-Timestamp", signed.timestamp.to_string())
-        .header("X-Drop-Nonce", &signed.nonce_hex)
-        .header("X-Drop-Signature", &signed.signature_hex)
-        .header("Content-Type", "application/json")
-        .body(body_json)
-        .send()
-        .await
-        .map_err(|e| format!("Network error pushing members: {}", e))?;
-
-    let status = resp.status();
-    if status.as_u16() == 200 || status.as_u16() == 204 {
-        Ok(())
-    } else if status.as_u16() == 429 {
-        let secs = parse_retry_after(resp.headers());
-        Err(format!("Rate limited pushing members (HTTP 429). Retry-After: {}s", secs))
-    } else {
-        let text = resp.text().await.unwrap_or_default();
-        Err(format!(
-            "Server returned HTTP {} pushing members: {}",
-            status,
-            text.trim()
-        ))
-    }
+    send_sync_request(req, "pushing members").await?;
+    Ok(())
 }
-
-
 
 pub async fn fetch_admin_status(
     client: &reqwest::Client,
     write_url: &str,
     admin_sk: &SigningKey,
 ) -> Result<SyncServerAdminStatus, String> {
-    validate_sync_url(write_url)?;
-    let sep = if write_url.contains('?') { "&" } else { "?" };
-    let url = format!("{}{}status", write_url, sep);
+    let url = append_sync_query(write_url, "status")?;
+    let req = apply_admin_headers(client.get(&url), admin_sk, "STATUS", "", b"");
+    let resp = send_sync_request(req, "fetching admin status").await?;
+    resp.json()
+        .await
+        .map_err(|e| format!("Failed to parse admin status JSON: {}", e))
+}
 
-    let timestamp = current_unix_timestamp();
-    let nonce = generate_sync_nonce();
-    let signed = humoco_market::sign_admin_request(
+pub async fn put_admin_config(
+    client: &reqwest::Client,
+    write_url: &str,
+    admin_sk: &SigningKey,
+    max_total_storage_mb: usize,
+    max_members: usize,
+    max_user_storage_mb: usize,
+) -> Result<SyncServerAdminStatus, String> {
+    let url = append_sync_query(write_url, "admin_config")?;
+    let body_json = serde_json::to_string(&serde_json::json!({
+        "max_total_storage_mb": max_total_storage_mb,
+        "max_members": max_members,
+        "max_user_storage_mb": max_user_storage_mb,
+    }))
+    .map_err(|e| format!("Failed to serialize admin_config payload: {}", e))?;
+
+    let req = apply_admin_headers(
+        client.put(&url),
         admin_sk,
-        "STATUS",
+        "PUT_ADMIN_CONFIG",
         "",
-        timestamp,
-        &nonce,
-        b"",
-    );
+        body_json.as_bytes(),
+    )
+    .header("Content-Type", "application/json")
+    .body(body_json);
 
-    let resp = client
-        .get(&url)
-        .header("X-Drop-Pubkey", &signed.pubkey_hex)
-        .header("X-Drop-Timestamp", signed.timestamp.to_string())
-        .header("X-Drop-Nonce", &signed.nonce_hex)
-        .header("X-Drop-Signature", &signed.signature_hex)
-        .send()
+    let resp = send_sync_request(req, "pushing admin_config").await?;
+    resp.json()
         .await
-        .map_err(|e| format!("Network error fetching admin status: {}", e))?;
-
-    let status = resp.status();
-    if status.as_u16() == 429 {
-        let secs = parse_retry_after(resp.headers());
-        return Err(format!("Rate limited fetching admin status (HTTP 429). Retry-After: {}s", secs));
-    }
-    if !status.is_success() {
-        let text = resp.text().await.unwrap_or_default();
-        return Err(format!(
-            "Server returned HTTP {} on ?status: {}",
-            status,
-            text.trim()
-        ));
-    }
-
-    let status_data: SyncServerAdminStatus = resp
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse admin status JSON: {}", e))?;
-
-    Ok(status_data)
+        .map_err(|e| format!("Failed to parse admin_config response JSON: {}", e))
 }
 
 pub async fn list_index(
@@ -589,10 +939,7 @@ pub async fn list_index(
     cached_etag: Option<&str>,
     cached_last_modified: Option<&str>,
 ) -> Result<IndexFetchResult, String> {
-    validate_sync_url(read_url)?;
-    let base = read_url.trim().trim_end_matches('/');
-    let url = format!("{}/index.json", base);
-
+    let url = append_sync_path(read_url, "index.json")?;
     let mut req = client.get(&url);
     if let Some(etag) = cached_etag {
         req = req.header("If-None-Match", etag);
@@ -606,30 +953,19 @@ pub async fn list_index(
         .await
         .map_err(|e| format!("Network error fetching index: {}", e))?;
 
-    let status = resp.status();
-    if status.as_u16() == 304 {
-        return Ok(IndexFetchResult::NotModified);
-    }
-    if status.as_u16() == 404 {
-        return Ok(IndexFetchResult::Modified {
-            entries: Vec::new(),
-            etag: None,
-            last_modified: None,
-        });
-    }
-    if status.as_u16() == 429 {
-        let secs = parse_retry_after(resp.headers());
-        return Err(format!("Rate limited fetching index (HTTP 429). Retry-After: {}s", secs));
-    }
-    if !status.is_success() {
-        let text = resp.text().await.unwrap_or_default();
-        return Err(format!(
-            "Server returned HTTP {} fetching index: {}",
-            status,
-            text.trim()
-        ));
+    match resp.status().as_u16() {
+        304 => return Ok(IndexFetchResult::NotModified),
+        404 => {
+            return Ok(IndexFetchResult::Modified {
+                entries: Vec::new(),
+                etag: None,
+                last_modified: None,
+            })
+        }
+        _ => {}
     }
 
+    let resp = map_unexpected_status(resp, "fetching index").await?;
     let new_etag = extract_etag(resp.headers());
     let new_last_modified = resp
         .headers()
@@ -655,44 +991,44 @@ pub async fn get_slot(
     id: &str,
     prefix: Option<&str>,
     channel: &str,
-) -> Result<Option<Vec<u8>>, String> {
-    validate_sync_url(read_url)?;
-    let base = read_url.trim().trim_end_matches('/');
+    cached_etag: Option<&str>,
+) -> Result<SlotFetchResult, String> {
     let slot_key = match prefix.filter(|s| !s.is_empty()) {
         Some(p) => format!("{}_{}", id, p),
         None => id.to_string(),
     };
-    let url = format!("{}/{}.{}.bin", base, slot_key, channel);
+    let url = append_sync_path(read_url, &format!("{}.{}.bin", slot_key, channel))?;
 
-    let resp = client
-        .get(&url)
+    let mut req = client.get(&url);
+    if let Some(etag) = cached_etag
+        .map(|s| s.trim().trim_matches('"'))
+        .filter(|s| !s.is_empty())
+    {
+        req = req.header("If-None-Match", format!("\"{}\"", etag));
+    }
+
+    let resp = req
         .send()
         .await
         .map_err(|e| format!("Network error fetching slot: {}", e))?;
 
-    if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(None);
+    match resp.status().as_u16() {
+        304 => return Ok(SlotFetchResult::NotModified),
+        404 => return Ok(SlotFetchResult::NotFound),
+        _ => {}
     }
 
-    if resp.status().as_u16() == 429 {
-        let secs = parse_retry_after(resp.headers());
-        return Err(format!("Rate limited fetching slot {} (HTTP 429). Retry-After: {}s", id, secs));
-    }
-
-    if !resp.status().is_success() {
-        return Err(format!(
-            "Server returned HTTP {} fetching slot {}",
-            resp.status(),
-            id
-        ));
-    }
-
+    let resp = map_unexpected_status(resp, &format!("fetching slot {}", id)).await?;
+    let etag = extract_etag(resp.headers());
     let bytes = resp
         .bytes()
         .await
         .map_err(|e| format!("Failed to read slot bytes: {}", e))?;
 
-    Ok(Some(bytes.to_vec()))
+    Ok(SlotFetchResult::Modified {
+        bytes: bytes.to_vec(),
+        etag,
+    })
 }
 
 pub async fn get_media_blob(
@@ -706,7 +1042,726 @@ pub async fn get_media_blob(
             blob_id
         ));
     }
-    get_slot(client, read_url, blob_id, None, "media").await
+    match get_slot(client, read_url, blob_id, None, "media", None).await? {
+        SlotFetchResult::Modified { bytes, .. } => Ok(Some(bytes)),
+        SlotFetchResult::NotFound | SlotFetchResult::NotModified => Ok(None),
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SyncLockProbeResponseDto {
+    pub probe_ok: bool,
+    pub lock_pub: String,
+    pub client_nonce: String,
+    pub server_time: u64,
+    pub sig: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct GenesisTicketResponse {
+    pub ticket: GenesisTicket,
+}
+
+#[derive(Debug, Clone)]
+pub enum SyncLockBatchOutcome {
+    Response {
+        status_code: u16,
+        body: Box<SyncLockBatchResponse>,
+    },
+    EpochFrozen {
+        status_code: u16,
+        error: String,
+        latest_manifest: Option<Box<AnchorManifest>>,
+    },
+    Revoked {
+        status_code: u16,
+        notice: Option<Box<SyncRevocationNotice>>,
+    },
+    Rejected {
+        status_code: u16,
+        error: String,
+    },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct LockFreezeStatusDto {
+    pub anchor_id: String,
+    pub bucket: String,
+    pub active_manifest: Option<AnchorManifest>,
+    pub last_creator_activity_secs: Option<u64>,
+    pub bucket_freeze_state: serde_json::Value,
+    pub voted_proposal: Option<MigrationProposal>,
+    pub snapshot_export: Option<SnapshotExport>,
+}
+
+pub fn normalize_lock_read_base(read_url: &str) -> String {
+    let trimmed = read_url.trim().trim_end_matches('/');
+    trimmed
+        .strip_suffix("/locks")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/')
+        .to_string()
+}
+
+pub fn generate_lock_probe_nonce() -> String {
+    let mut bytes = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
+    hex::encode(bytes)
+}
+
+fn verify_ed25519_hex_strict(pubkey_hex: &str, sig_hex: &str, msg: &[u8]) -> bool {
+    let Ok(pk_bytes) = decode_hex_fixed::<32>(pubkey_hex.trim()) else {
+        return false;
+    };
+    let Ok(sig_bytes) = decode_hex_fixed::<64>(sig_hex.trim()) else {
+        return false;
+    };
+    let Ok(vk) = VerifyingKey::from_bytes(&pk_bytes) else {
+        return false;
+    };
+    let sig = Signature::from_bytes(&sig_bytes);
+    vk.verify_strict(msg, &sig).is_ok()
+}
+
+pub fn verify_lock_delegation(
+    info_lock_pub: &str,
+    delegation: &SyncLockDelegationDto,
+    expected_admin_pub: Option<&str>,
+) -> bool {
+    if delegation.issued_at == 0 {
+        return false;
+    }
+    let lock_lower = delegation.lock_pub.trim().to_ascii_lowercase();
+    let admin_lower = delegation.admin_pub.trim().to_ascii_lowercase();
+    if lock_lower != info_lock_pub.trim().to_ascii_lowercase() {
+        return false;
+    }
+    if let Some(exp) = expected_admin_pub {
+        if admin_lower != exp.trim().to_ascii_lowercase() {
+            return false;
+        }
+    }
+    let msg = format!(
+        "HUMOCO-LOCK-DELEGATE-V1\n{}\n{}\n{}",
+        admin_lower, lock_lower, delegation.issued_at
+    );
+    verify_ed25519_hex_strict(&admin_lower, &delegation.sig, msg.as_bytes())
+}
+
+pub fn verify_lock_selftest(expected_lock_pub: &str, report: &SyncLockSelftestReportDto) -> bool {
+    if !report.all_passed {
+        return false;
+    }
+    let runtime = report.runtime.trim();
+    if runtime != "rust" && runtime != "php" {
+        return false;
+    }
+    let lock_lower = report.lock_pub.trim().to_ascii_lowercase();
+    if lock_lower != expected_lock_pub.trim().to_ascii_lowercase() {
+        return false;
+    }
+    let c = &report.checks;
+    let canonical_checks_line = format!(
+        "{},{},{},{},{},{},{},{},{}",
+        c.ext_sodium,
+        c.sha3_256,
+        c.atomic_link_eexist,
+        c.fsync,
+        c.ignore_user_abort,
+        c.storage_writable,
+        c.inode_budget,
+        c.fastcgi_finish_request,
+        report.free_inodes
+    );
+    let checks_digest_hex = hex::encode(Sha256::digest(canonical_checks_line.as_bytes()));
+    let msg = format!(
+        "HUMOCO-LOCK-SELFTEST-V1\n{}\n{}\n{}\n{}\n{}",
+        runtime, report.checked_at, lock_lower, 1, checks_digest_hex
+    );
+    verify_ed25519_hex_strict(&lock_lower, &report.sig, msg.as_bytes())
+}
+
+pub fn verify_lock_probe_response(
+    expected_lock_pub: &str,
+    expected_nonce: &str,
+    resp: &SyncLockProbeResponseDto,
+) -> bool {
+    if !resp.probe_ok {
+        return false;
+    }
+    let lock_lower = resp.lock_pub.trim().to_ascii_lowercase();
+    let nonce_lower = resp.client_nonce.trim().to_ascii_lowercase();
+    if lock_lower != expected_lock_pub.trim().to_ascii_lowercase()
+        || nonce_lower != expected_nonce.trim().to_ascii_lowercase()
+    {
+        return false;
+    }
+    let msg = format!(
+        "HUMOCO-LOCK-PROBE-V1\n{}\n{}\n{}",
+        lock_lower, nonce_lower, resp.server_time
+    );
+    verify_ed25519_hex_strict(&lock_lower, &resp.sig, msg.as_bytes())
+}
+
+pub async fn probe_lock_server(
+    client: &reqwest::Client,
+    write_url: &str,
+    expected_admin_pub: Option<&str>,
+) -> FrontendLockServerProbeResult {
+    let start = std::time::Instant::now();
+    let clean_write_url = write_url.trim().to_string();
+    let now_secs = current_unix_timestamp();
+
+    let mut failed = FrontendLockServerProbeResult {
+        write_url: clean_write_url.clone(),
+        read_url: String::new(),
+        drop_pub: String::new(),
+        admin_pub: String::new(),
+        lock_pub: String::new(),
+        delegation_valid: false,
+        waf_probe_passed: false,
+        selftest_passed: false,
+        key_leak_safe: false,
+        passed: false,
+        latency_ms: 0,
+        max_retention_quarter: 0,
+        pow_base_bits: 0,
+        allow_pow_tickets: false,
+        inode_warning: false,
+        used_inodes: 0,
+        max_inodes: 0,
+        probed_at_secs: now_secs,
+        error: None,
+    };
+
+    if let Err(e) = validate_sync_url(&clean_write_url) {
+        failed.error = Some(e);
+        failed.latency_ms = start.elapsed().as_millis() as u64;
+        return failed;
+    }
+
+    let info = match fetch_sync_info(client, &clean_write_url).await {
+        Ok(i) => i,
+        Err(e) => {
+            failed.error = Some(e);
+            failed.latency_ms = start.elapsed().as_millis() as u64;
+            return failed;
+        }
+    };
+
+    failed.drop_pub = info.drop_pub.trim().to_ascii_lowercase();
+    failed.read_url = info.read_url.trim().to_string();
+
+    if failed.read_url.is_empty() {
+        failed.error = Some("Server ?info did not return a read_url".to_string());
+        failed.latency_ms = start.elapsed().as_millis() as u64;
+        return failed;
+    }
+    if let Err(e) = validate_sync_url(&failed.read_url) {
+        failed.error = Some(format!(
+            "Invalid server read_url '{}': {}",
+            failed.read_url, e
+        ));
+        failed.latency_ms = start.elapsed().as_millis() as u64;
+        return failed;
+    }
+
+    let Some(lock_info) = info.lock else {
+        failed.error = Some("Lock channel is not enabled on this server".to_string());
+        failed.latency_ms = start.elapsed().as_millis() as u64;
+        return failed;
+    };
+
+    let lock_pub = lock_info.lock_pub.trim().to_ascii_lowercase();
+    failed.lock_pub = lock_pub.clone();
+    failed.max_retention_quarter = lock_info.max_retention_quarter;
+    failed.pow_base_bits = lock_info.pow_base_bits;
+    failed.allow_pow_tickets = lock_info.allow_pow_tickets;
+    failed.inode_warning = lock_info.inode_warning;
+    failed.used_inodes = lock_info.used_inodes;
+    failed.max_inodes = lock_info.max_inodes;
+
+    failed.delegation_valid = lock_info
+        .delegation
+        .as_ref()
+        .map(|d| {
+            let valid = verify_lock_delegation(&lock_pub, d, expected_admin_pub);
+            if valid {
+                failed.admin_pub = d.admin_pub.trim().to_ascii_lowercase();
+            }
+            valid
+        })
+        .unwrap_or(false);
+
+    if let Ok(lock_url) = append_sync_query(&clean_write_url, "lock") {
+        let client_nonce = generate_lock_probe_nonce();
+        let probe_body = serde_json::json!({
+            "probe": true,
+            "client_nonce": client_nonce,
+        });
+        if let Ok(resp) = client.post(&lock_url).json(&probe_body).send().await {
+            if resp.status().is_success() {
+                if let Ok(parsed) = resp.json::<SyncLockProbeResponseDto>().await {
+                    failed.waf_probe_passed =
+                        verify_lock_probe_response(&lock_pub, &client_nonce, &parsed);
+                }
+            }
+        }
+    }
+
+    if let Ok(selftest_url) = append_sync_query(&clean_write_url, "lock_selftest") {
+        if let Ok(resp) = client.get(&selftest_url).send().await {
+            if resp.status().is_success() {
+                if let Ok(report) = resp.json::<SyncLockSelftestReportDto>().await {
+                    failed.selftest_passed = verify_lock_selftest(&lock_pub, &report);
+                }
+            }
+        }
+    }
+    if !failed.selftest_passed {
+        if let Some(ref cached_report) = lock_info.selftest {
+            failed.selftest_passed = verify_lock_selftest(&lock_pub, cached_report);
+        }
+    }
+
+    let base_read = normalize_lock_read_base(&failed.read_url);
+    let key_probe_url = format!("{}/.lock_key.php", base_read);
+    if let Ok(resp) = client.get(&key_probe_url).send().await {
+        let code = resp.status().as_u16();
+        failed.key_leak_safe = code == 403 || code == 404;
+    }
+
+    failed.passed = failed.delegation_valid
+        && failed.waf_probe_passed
+        && failed.selftest_passed
+        && failed.key_leak_safe;
+    if !failed.passed {
+        failed.error = Some(format!(
+            "Lock server probe failed (delegation={}, waf_probe={}, selftest={}, key_leak_safe={})",
+            failed.delegation_valid,
+            failed.waf_probe_passed,
+            failed.selftest_passed,
+            failed.key_leak_safe
+        ));
+    }
+    failed.latency_ms = start.elapsed().as_millis() as u64;
+    failed
+}
+
+pub async fn request_genesis_ticket(
+    client: &reqwest::Client,
+    write_url: &str,
+    anchor_id: &[u8; 32],
+    retain_until_quarter: u16,
+    pow_bits: Option<u32>,
+    caller_signing_key: Option<&SigningKey>,
+) -> Result<GenesisTicket, String> {
+    let url = append_sync_query(write_url, "lock_ticket")?;
+    let now_secs = current_unix_timestamp();
+
+    let (pow_ts, pow_nonce) = if caller_signing_key.is_none() || pow_bits.is_some() {
+        let bits = pow_bits.unwrap_or(16);
+        let found = solve_ticket_pow(
+            anchor_id,
+            retain_until_quarter,
+            now_secs,
+            bits,
+            0,
+            2_000_000,
+        )
+        .ok_or_else(|| format!("Failed to solve GenesisTicket PoW ({} bits)", bits))?;
+        (Some(now_secs), Some(found))
+    } else {
+        (None, None)
+    };
+
+    let req_body = serde_json::json!({
+        "anchor_id": hex::encode(anchor_id),
+        "retain_until_quarter": retain_until_quarter,
+        "pow_timestamp": pow_ts,
+        "pow_nonce": pow_nonce,
+    });
+    let raw_bytes = serde_json::to_vec(&req_body)
+        .map_err(|e| format!("Failed to encode lock_ticket request: {}", e))?;
+
+    let mut req = client
+        .post(&url)
+        .header(reqwest::header::CONTENT_TYPE, "application/json");
+
+    if let Some(sk) = caller_signing_key {
+        let nonce = generate_sync_nonce();
+        let signed = humoco_market::sign_member_request_direct(
+            sk,
+            "POST",
+            "lock_ticket",
+            None,
+            now_secs,
+            &nonce,
+            &raw_bytes,
+        );
+        req = apply_signed_headers(req, &signed, false);
+    }
+
+    let resp = send_sync_request(
+        req.body(raw_bytes),
+        &format!("requesting lock_ticket from {}", write_url),
+    )
+    .await?;
+
+    let parsed: GenesisTicketResponse = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse GenesisTicket JSON: {}", e))?;
+    if !parsed.ticket.verify()
+        || parsed.ticket.anchor_id != *anchor_id
+        || parsed.ticket.retain_until_quarter != retain_until_quarter
+    {
+        return Err("Returned GenesisTicket failed verification or anchor binding".to_string());
+    }
+    Ok(parsed.ticket)
+}
+
+pub async fn post_lock_batch(
+    client: &reqwest::Client,
+    write_url: &str,
+    request: &SyncLockBatchRequest,
+) -> Result<SyncLockBatchOutcome, String> {
+    let url = append_sync_query(write_url, "lock")?;
+
+    let resp = client
+        .post(&url)
+        .json(request)
+        .send()
+        .await
+        .map_err(|e| format!("Network error posting lock batch to {}: {}", write_url, e))?;
+
+    let status_code = resp.status().as_u16();
+    if status_code == 429 {
+        return Err(rate_limit_error(
+            &format!("posting lock batch to {}", write_url),
+            resp.headers(),
+        ));
+    }
+
+    let text = resp.text().await.map_err(|e| {
+        format!(
+            "Failed reading lock batch response from {}: {}",
+            write_url, e
+        )
+    })?;
+
+    if status_code == 410 {
+        let notice = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.get("revocation").cloned())
+            .and_then(|rv| serde_json::from_value::<SyncRevocationNotice>(rv).ok());
+        return Ok(SyncLockBatchOutcome::Revoked {
+            status_code,
+            notice: notice.map(Box::new),
+        });
+    }
+
+    if status_code == 200 || status_code == 201 || status_code == 409 {
+        let val: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+            format!(
+                "Invalid JSON in lock batch response (HTTP {}): {}",
+                status_code, e
+            )
+        })?;
+        if val.get("receipts").is_some() {
+            let body: SyncLockBatchResponse = serde_json::from_value(val)
+                .map_err(|e| format!("Invalid SyncLockBatchResponse JSON: {}", e))?;
+            return Ok(SyncLockBatchOutcome::Response {
+                status_code,
+                body: Box::new(body),
+            });
+        }
+        let err_msg = val
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or(text.trim())
+            .to_string();
+        if status_code == 409 && err_msg == "epoch_frozen" {
+            let latest_manifest = val
+                .get("latest_manifest")
+                .cloned()
+                .and_then(|m| serde_json::from_value::<AnchorManifest>(m).ok());
+            return Ok(SyncLockBatchOutcome::EpochFrozen {
+                status_code,
+                error: err_msg,
+                latest_manifest: latest_manifest.map(Box::new),
+            });
+        }
+        return Ok(SyncLockBatchOutcome::Rejected {
+            status_code,
+            error: err_msg,
+        });
+    }
+
+    Err(format!(
+        "Lock server {} returned HTTP {}: {}",
+        write_url,
+        status_code,
+        text.trim()
+    ))
+}
+
+pub async fn get_lock_freeze_status(
+    client: &reqwest::Client,
+    write_url: &str,
+    anchor_id_hex: &str,
+) -> Result<Option<LockFreezeStatusDto>, String> {
+    let url = append_sync_query(
+        write_url,
+        &format!("lock_freeze&anchor_id={}", anchor_id_hex.trim()),
+    )?;
+    let resp = client.get(&url).send().await.map_err(|e| {
+        format!(
+            "Network error querying ?lock_freeze on {}: {}",
+            write_url, e
+        )
+    })?;
+    if resp.status().as_u16() == 404 {
+        return Ok(None);
+    }
+    let resp =
+        map_unexpected_status(resp, &format!("querying ?lock_freeze on {}", write_url)).await?;
+    let parsed: LockFreezeStatusDto = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid ?lock_freeze status JSON: {}", e))?;
+    Ok(Some(parsed))
+}
+
+pub async fn post_lock_freeze_action(
+    client: &reqwest::Client,
+    write_url: &str,
+    body: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let resp = post_sync_json(
+        client,
+        write_url,
+        "lock_freeze",
+        body,
+        &format!("posting ?lock_freeze to {}", write_url),
+    )
+    .await?;
+    resp.json()
+        .await
+        .map_err(|e| format!("Invalid POST ?lock_freeze response JSON: {}", e))
+}
+
+#[derive(Deserialize)]
+struct LockImportResponseDto {
+    import_ack: ImportAck,
+}
+
+pub async fn post_lock_import(
+    client: &reqwest::Client,
+    write_url: &str,
+    anchor_id: &[u8; 32],
+    active_manifest: &AnchorManifest,
+    proposal: &MigrationProposal,
+    snapshots: &[SnapshotExport],
+    quorum_certificates: &[QuorumCertificate],
+) -> Result<ImportAck, String> {
+    let payload = serde_json::json!({
+        "anchor_id": hex::encode(anchor_id),
+        "active_manifest": active_manifest,
+        "proposal": proposal,
+        "snapshots": snapshots,
+        "quorum_certificates": quorum_certificates,
+    });
+    let resp = post_sync_json(
+        client,
+        write_url,
+        "lock_import",
+        &payload,
+        &format!("posting ?lock_import to {}", write_url),
+    )
+    .await?;
+    let parsed: LockImportResponseDto = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid ?lock_import response JSON: {}", e))?;
+    if parsed.import_ack.anchor_id != *anchor_id || !parsed.import_ack.verify() {
+        return Err("Returned ImportAck failed signature or anchor_id verification".to_string());
+    }
+    Ok(parsed.import_ack)
+}
+
+#[derive(Deserialize)]
+struct LockCommitSignResponseDto {
+    committee_signature: CommitteeSignature,
+}
+
+pub async fn post_lock_commit_sign(
+    client: &reqwest::Client,
+    write_url: &str,
+    anchor_id: &[u8; 32],
+    proposal: &MigrationProposal,
+    imported_state_hash: &[u8; 32],
+    import_acks: &[ImportAck],
+) -> Result<CommitteeSignature, String> {
+    let payload = serde_json::json!({
+        "action": "sign_commit",
+        "anchor_id": hex::encode(anchor_id),
+        "proposal": proposal,
+        "imported_state_hash": hex::encode(imported_state_hash),
+        "import_acks": import_acks,
+    });
+    let resp = post_sync_json(
+        client,
+        write_url,
+        "lock_commit",
+        &payload,
+        &format!("posting ?lock_commit sign_commit to {}", write_url),
+    )
+    .await?;
+    let parsed: LockCommitSignResponseDto = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid ?lock_commit response JSON: {}", e))?;
+    let prop_hash = proposal.core_digest()?;
+    let digest =
+        MigrationCert::commit_digest(anchor_id, &prop_hash, proposal.to_rev, imported_state_hash);
+    if !verify_ed25519_strict(
+        &parsed.committee_signature.lock_pub,
+        &digest,
+        &parsed.committee_signature.sig,
+    ) {
+        return Err("Returned CommitteeSignature failed verification".to_string());
+    }
+    Ok(parsed.committee_signature)
+}
+
+pub async fn post_lock_commit_finalize(
+    client: &reqwest::Client,
+    write_url: &str,
+    anchor_id: &[u8; 32],
+    new_manifest: &AnchorManifest,
+) -> Result<(), String> {
+    let payload = serde_json::json!({
+        "action": "finalize",
+        "anchor_id": hex::encode(anchor_id),
+        "new_manifest": new_manifest,
+    });
+    post_sync_json(
+        client,
+        write_url,
+        "lock_commit",
+        &payload,
+        &format!("finalizing ?lock_commit on {}", write_url),
+    )
+    .await?;
+    Ok(())
+}
+
+pub fn anchor_manifest_candidate_urls(
+    base_url: &str,
+    anchor_hex: &str,
+) -> Result<Vec<String>, String> {
+    let trimmed = validated_sync_url(base_url)?.trim_end_matches('/');
+    let mut urls = Vec::new();
+    if trimmed.ends_with("/sync.php") || trimmed.ends_with("/sync") {
+        let root = trimmed
+            .rsplit_once('/')
+            .map(|(prefix, _)| prefix)
+            .unwrap_or(trimmed);
+        urls.push(format!("{}/anchors/{}.bin", root, anchor_hex));
+    } else {
+        let read_base = normalize_lock_read_base(trimmed);
+        urls.push(format!("{}/anchors/{}.bin", read_base, anchor_hex));
+        if let Ok(parsed) = reqwest::Url::parse(&read_base) {
+            if let Some(host) = parsed.host_str() {
+                let port_part = parsed.port().map(|p| format!(":{}", p)).unwrap_or_default();
+                urls.push(format!(
+                    "{}://{}{}/anchors/{}.bin",
+                    parsed.scheme(),
+                    host,
+                    port_part,
+                    anchor_hex
+                ));
+            }
+        }
+    }
+    urls.dedup();
+    Ok(urls)
+}
+
+pub async fn fetch_anchor_manifest_bin(
+    client: &reqwest::Client,
+    base_url: &str,
+    anchor_id: &[u8; 32],
+) -> Result<Option<AnchorManifest>, String> {
+    let anchor_hex = hex::encode(anchor_id);
+    let urls = anchor_manifest_candidate_urls(base_url, &anchor_hex)?;
+    for url in urls {
+        let Ok(resp) = client.get(&url).send().await else {
+            continue;
+        };
+        let code = resp.status().as_u16();
+        if code == 404 {
+            continue;
+        }
+        if code == 429 {
+            return Err(rate_limit_error("fetching anchor manifest", resp.headers()));
+        }
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(bytes) = resp.bytes().await else {
+            continue;
+        };
+        let Ok(manifest) = serde_json::from_slice::<AnchorManifest>(&bytes) else {
+            continue;
+        };
+        if manifest.verify_anchor_id(anchor_id).is_ok() {
+            return Ok(Some(manifest));
+        }
+    }
+    Ok(None)
+}
+
+pub async fn fetch_static_lock_entry(
+    client: &reqwest::Client,
+    read_url: &str,
+    rel_path: &str,
+) -> Result<Option<LockEntry>, String> {
+    let clean_read_url = validated_sync_url(read_url)?;
+    let base = normalize_lock_read_base(clean_read_url);
+    let clean_rel = rel_path.trim().trim_start_matches('/');
+    let clean_rel = clean_rel.strip_prefix("locks/").unwrap_or(clean_rel);
+    if clean_rel.is_empty() || clean_rel.contains("..") {
+        return Err(format!("Invalid static lock path '{}'", rel_path));
+    }
+    let url = format!("{}/locks/{}", base, clean_rel);
+
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Network error fetching static lock '{}': {}", url, e))?;
+
+    if resp.status().as_u16() == 404 {
+        return Ok(None);
+    }
+    let resp = map_unexpected_status(resp, &format!("fetching static lock '{}'", url)).await?;
+
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed reading static lock bytes: {}", e))?;
+    if bytes.len() != LOCK_ENTRY_WIRE_LEN {
+        return Err(format!(
+            "Invalid static lock entry size {} bytes (expected {} bytes)",
+            bytes.len(),
+            LOCK_ENTRY_WIRE_LEN
+        ));
+    }
+    let entry = LockEntry::from_wire_bytes(&bytes)
+        .map_err(|e| format!("Corrupt static lock entry bytes: {}", e))?;
+    Ok(Some(entry))
 }
 
 #[cfg(test)]
@@ -724,7 +1779,10 @@ mod tests {
         assert_eq!(parse_retry_after(&headers), 45);
 
         // Invalid string -> 60s fallback
-        headers.insert(reqwest::header::RETRY_AFTER, "invalid_seconds".parse().unwrap());
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            "invalid_seconds".parse().unwrap(),
+        );
         assert_eq!(parse_retry_after(&headers), 60);
     }
 
@@ -744,11 +1802,15 @@ mod tests {
     async fn test_get_media_blob_id_validation() {
         let client = create_sync_http_client();
         // Invalid length
-        let err_short = get_media_blob(&client, "https://example.com/sync", "abc").await.unwrap_err();
+        let err_short = get_media_blob(&client, "https://example.com/sync", "abc")
+            .await
+            .unwrap_err();
         assert!(err_short.contains("Invalid blob_id"));
 
         // Invalid characters (uppercase or non-hex)
-        let err_chars = get_media_blob(&client, "https://example.com/sync", &"G".repeat(64)).await.unwrap_err();
+        let err_chars = get_media_blob(&client, "https://example.com/sync", &"G".repeat(64))
+            .await
+            .unwrap_err();
         assert!(err_chars.contains("Invalid blob_id"));
     }
 
@@ -787,5 +1849,539 @@ mod tests {
         let de_raw: SyncIndexEntry = serde_json::from_str(raw_json).unwrap();
         assert_eq!(de_raw.prefix, None);
         assert_eq!(de_raw.etag, None);
+    }
+
+    #[test]
+    fn test_sign_and_verify_revocation_notice() {
+        let sk = SigningKey::from_bytes(&[42u8; 32]);
+        let drop_pub = hex::encode(sk.verifying_key().as_bytes());
+        let rep = SyncReplacementTarget {
+            write_url: "https://new.example.org/sync.php".to_string(),
+            read_url: "https://new.example.org/d-1234567890abcdef".to_string(),
+            drop_pub: hex::encode([7u8; 32]),
+        };
+        let notice = sign_revocation_notice(
+            &sk,
+            1_700_000_000,
+            1_700_864_000,
+            Some("Serverumzug".to_string()),
+            Some(rep),
+        )
+        .unwrap();
+
+        assert!(verify_revocation_notice(&notice, &drop_pub).is_ok());
+
+        // Wrong expected drop_pub
+        let wrong_pub = hex::encode([99u8; 32]);
+        assert!(verify_revocation_notice(&notice, &wrong_pub).is_err());
+
+        // Tampered replacement URL
+        let mut tampered = notice.clone();
+        tampered.replacement.as_mut().unwrap().write_url =
+            "https://evil.example.org/sync.php".to_string();
+        assert!(verify_revocation_notice(&tampered, &drop_pub).is_err());
+
+        // Insecure http:// replacement URL rejected
+        let bad_rep = SyncReplacementTarget {
+            write_url: "http://insecure.example.org/sync.php".to_string(),
+            read_url: "https://new.example.org/d-1234".to_string(),
+            drop_pub: hex::encode([7u8; 32]),
+        };
+        assert!(sign_revocation_notice(&sk, 100, 200, None, Some(bad_rep)).is_err());
+
+        // Newline injection in reason rejected
+        assert!(
+            sign_revocation_notice(&sk, 100, 200, Some("bad\nline".to_string()), None).is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_get_slot_etag_304_not_modified() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_if_none_match = Arc::new(AtomicUsize::new(0));
+        let seen_clone = Arc::clone(&seen_if_none_match);
+
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let seen_inner = Arc::clone(&seen_clone);
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let mut lines = req.lines();
+                let req_line = lines.next().unwrap_or("");
+                let path = req_line.split_whitespace().nth(1).unwrap_or("");
+                let inm = lines
+                    .filter_map(|l| l.split_once(':'))
+                    .find(|(k, _)| k.eq_ignore_ascii_case("if-none-match"))
+                    .map(|(_, v)| v.trim().to_string());
+
+                let resp: Vec<u8> = if path.ends_with("missing.card.bin") {
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec()
+                } else if inm.as_deref() == Some("\"slot-v1\"") {
+                    seen_inner.fetch_add(1, Ordering::SeqCst);
+                    b"HTTP/1.1 304 Not Modified\r\nETag: \"slot-v1\"\r\nContent-Length: 0\r\n\r\n"
+                        .to_vec()
+                } else {
+                    let payload = b"opaque-slot-bytes";
+                    let mut out = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nETag: \"slot-v1\"\r\nContent-Length: {}\r\n\r\n",
+                        payload.len()
+                    )
+                    .into_bytes();
+                    out.extend_from_slice(payload);
+                    out
+                };
+                stream.write_all(&resp).await.unwrap();
+            }
+        });
+
+        let client = create_sync_http_client();
+        let read_url = format!("http://127.0.0.1:{}/d-test", addr.port());
+
+        // 1. Cold fetch without cached ETag -> 200 Modified with ETag
+        let first = get_slot(&client, &read_url, "alice", None, "card", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            first,
+            SlotFetchResult::Modified {
+                bytes: b"opaque-slot-bytes".to_vec(),
+                etag: Some("slot-v1".to_string()),
+            }
+        );
+
+        // 2. Conditional fetch with cached ETag -> 304 NotModified
+        let second = get_slot(&client, &read_url, "alice", None, "card", Some("slot-v1"))
+            .await
+            .unwrap();
+        assert_eq!(second, SlotFetchResult::NotModified);
+        assert_eq!(seen_if_none_match.load(Ordering::SeqCst), 1);
+
+        // 3. Missing slot -> NotFound
+        let third = get_slot(&client, &read_url, "missing", None, "card", None)
+            .await
+            .unwrap();
+        assert_eq!(third, SlotFetchResult::NotFound);
+
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn test_ssrf_and_production_https_validation() {
+        assert!(validate_sync_url("https://sync.example.com/api.php").is_ok());
+        assert!(validate_sync_url("https://10.0.0.1/api.php").is_err());
+        assert!(validate_sync_url("https://192.168.1.50/api.php").is_err());
+        assert!(validate_sync_url("https://169.254.169.254/latest/meta-data").is_err());
+        assert!(validate_sync_url("https://printer.local/sync").is_err());
+        assert!(validate_sync_url("https://user:pass@sync.example.com/api.php").is_err());
+
+        // Strict production check (allow_loopback = false):
+        assert!(validate_sync_url_strict("http://sync.example.com/api.php", false).is_err());
+        assert!(validate_sync_url_strict("http://127.0.0.1:8080/api.php", false).is_err());
+        assert!(validate_sync_url_strict("https://sync.example.com/api.php", false).is_ok());
+
+        // Dev loopback allowed:
+        assert!(validate_sync_url_strict("http://127.0.0.1:8080/api.php", true).is_ok());
+        assert_eq!(
+            normalize_lock_read_base("https://sync.example.com/data/locks/"),
+            "https://sync.example.com/data"
+        );
+    }
+
+    #[test]
+    fn test_verify_lock_delegation_selftest_and_probe() {
+        let admin_sk = SigningKey::from_bytes(&[11u8; 32]);
+        let admin_hex = hex::encode(admin_sk.verifying_key().as_bytes());
+        let lock_sk = SigningKey::from_bytes(&[22u8; 32]);
+        let lock_hex = hex::encode(lock_sk.verifying_key().as_bytes());
+
+        let del_msg = format!(
+            "HUMOCO-LOCK-DELEGATE-V1\n{}\n{}\n{}",
+            admin_hex, lock_hex, 1700000000u64
+        );
+        let del = SyncLockDelegationDto {
+            admin_pub: admin_hex.clone(),
+            lock_pub: lock_hex.clone(),
+            issued_at: 1700000000,
+            sig: hex::encode(admin_sk.sign(del_msg.as_bytes()).to_bytes()),
+        };
+        assert!(verify_lock_delegation(&lock_hex, &del, Some(&admin_hex)));
+        assert!(!verify_lock_delegation(
+            &lock_hex,
+            &del,
+            Some(&hex::encode([99u8; 32]))
+        ));
+
+        let checks = SyncLockSelftestChecksDto {
+            ext_sodium: "pass".into(),
+            sha3_256: "pass".into(),
+            atomic_link_eexist: "pass".into(),
+            fsync: "pass".into(),
+            ignore_user_abort: "pass".into(),
+            storage_writable: "pass".into(),
+            inode_budget: "pass".into(),
+            fastcgi_finish_request: "pass".into(),
+        };
+        let line = format!(
+            "{},{},{},{},{},{},{},{},{}",
+            checks.ext_sodium,
+            checks.sha3_256,
+            checks.atomic_link_eexist,
+            checks.fsync,
+            checks.ignore_user_abort,
+            checks.storage_writable,
+            checks.inode_budget,
+            checks.fastcgi_finish_request,
+            50000u64
+        );
+        let digest = hex::encode(Sha256::digest(line.as_bytes()));
+        let st_msg = format!(
+            "HUMOCO-LOCK-SELFTEST-V1\nrust\n1700000010\n{}\n1\n{}",
+            lock_hex, digest
+        );
+        let report = SyncLockSelftestReportDto {
+            runtime: "rust".into(),
+            checked_at: 1700000010,
+            lock_pub: lock_hex.clone(),
+            php_version: None,
+            checks,
+            free_inodes: 50000,
+            all_passed: true,
+            sig: hex::encode(lock_sk.sign(st_msg.as_bytes()).to_bytes()),
+        };
+        assert!(verify_lock_selftest(&lock_hex, &report));
+
+        let nonce = "ab".repeat(32);
+        let probe_msg = format!("HUMOCO-LOCK-PROBE-V1\n{}\n{}\n1700000020", lock_hex, nonce);
+        let probe_resp = SyncLockProbeResponseDto {
+            probe_ok: true,
+            lock_pub: lock_hex.clone(),
+            client_nonce: nonce.clone(),
+            server_time: 1700000020,
+            sig: hex::encode(lock_sk.sign(probe_msg.as_bytes()).to_bytes()),
+        };
+        assert!(verify_lock_probe_response(&lock_hex, &nonce, &probe_resp));
+    }
+
+    #[tokio::test]
+    async fn test_fetch_static_lock_entry_404_and_200() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let entry = LockEntry {
+            slot: [1u8; 32],
+            parent_slot: [0u8; 32],
+            output_branch: 0,
+            depth: 0,
+            child_lock: [2u8; 32],
+            sender_pubkey: [3u8; 32],
+            receiver_pubkey_hash: [4u8; 32],
+            change_pubkey_hash: None,
+            causal_sig: [5u8; 64],
+            root_mig_sig: Some([6u8; 64]),
+            encrypted_payload: [7u8; 265],
+            pow_nonce: 1,
+        };
+        let wire = entry.to_wire_bytes().unwrap();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("");
+                let resp: Vec<u8> = if path.contains("missing.lock") {
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec()
+                } else {
+                    let mut out = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
+                        wire.len()
+                    )
+                    .into_bytes();
+                    out.extend_from_slice(&wire);
+                    out
+                };
+                stream.write_all(&resp).await.unwrap();
+            }
+        });
+
+        let client = create_sync_http_client();
+        let read_url = format!("http://127.0.0.1:{}/d-test", addr.port());
+
+        let miss = fetch_static_lock_entry(&client, &read_url, "2027-Q4/aa/missing.lock")
+            .await
+            .unwrap();
+        assert!(miss.is_none());
+
+        let hit = fetch_static_lock_entry(&client, &read_url, "2027-Q4/aa/present.lock")
+            .await
+            .unwrap();
+        assert_eq!(hit, Some(entry));
+
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn test_append_sync_query_and_path_helpers() {
+        assert_eq!(
+            append_sync_query(" https://sync.example.com/api.php ", "info").unwrap(),
+            "https://sync.example.com/api.php?info"
+        );
+        assert_eq!(
+            append_sync_query("https://sync.example.com/index.php?drop=1", "lock_ticket").unwrap(),
+            "https://sync.example.com/index.php?drop=1&lock_ticket"
+        );
+        assert!(append_sync_query("https://10.0.0.1/api.php", "info").is_err());
+
+        assert_eq!(
+            append_sync_path("https://sync.example.com/d-123/", "/index.json").unwrap(),
+            "https://sync.example.com/d-123/index.json"
+        );
+        assert!(append_sync_path("https://192.168.1.10/d-123", "index.json").is_err());
+    }
+
+    #[test]
+    fn test_rate_limit_error_and_header_helpers() {
+        let mut hdrs = reqwest::header::HeaderMap::new();
+        assert_eq!(
+            rate_limit_error("fetching index", &hdrs),
+            "Rate limited fetching index (HTTP 429). Retry-After: 60s"
+        );
+        hdrs.insert(reqwest::header::RETRY_AFTER, "42".parse().unwrap());
+        let formatted = rate_limit_error("fetching index", &hdrs);
+        assert_eq!(
+            formatted,
+            "Rate limited fetching index (HTTP 429). Retry-After: 42s"
+        );
+        assert_eq!(extract_retry_after_from_error_str(&formatted), Some(42));
+
+        let client = create_sync_http_client();
+        let signed = SignedDropHeaders {
+            pubkey_hex: "aa".repeat(32),
+            prefix: Some("delta".to_string()),
+            timestamp: 1_700_000_000,
+            nonce_hex: "bb".repeat(16),
+            signature_hex: "cc".repeat(64),
+        };
+        let req_with_pfx = apply_signed_headers(
+            client.put("https://sync.example.com/api.php"),
+            &signed,
+            true,
+        )
+        .build()
+        .unwrap();
+        assert_eq!(
+            req_with_pfx.headers().get("X-Drop-Prefix").unwrap(),
+            "delta"
+        );
+        assert_eq!(
+            req_with_pfx.headers().get("X-Drop-Timestamp").unwrap(),
+            "1700000000"
+        );
+
+        let req_without_pfx = apply_signed_headers(
+            client.put("https://sync.example.com/api.php"),
+            &signed,
+            false,
+        )
+        .build()
+        .unwrap();
+        assert!(req_without_pfx.headers().get("X-Drop-Prefix").is_none());
+
+        let admin_sk = SigningKey::from_bytes(&[33u8; 32]);
+        let admin_req = apply_admin_headers(
+            client.get("https://sync.example.com/api.php?status"),
+            &admin_sk,
+            "STATUS",
+            "",
+            b"",
+        )
+        .build()
+        .unwrap();
+        assert_eq!(
+            admin_req.headers().get("X-Drop-Pubkey").unwrap(),
+            hex::encode(admin_sk.verifying_key().as_bytes()).as_str()
+        );
+        assert!(admin_req.headers().get("X-Drop-Signature").is_some());
+        assert!(admin_req.headers().get("X-Drop-Prefix").is_none());
+    }
+
+    #[tokio::test]
+    async fn test_put_slot_special_status_codes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let responses = vec![
+            "HTTP/1.1 412 Precondition Failed\r\nETag: \"remote-v2\"\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 17\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 507 Insufficient Storage\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 204 No Content\r\nETag: \"saved-v3\"\r\nContent-Length: 0\r\n\r\n",
+        ];
+
+        let server = tokio::spawn(async move {
+            for raw in responses {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await.unwrap();
+                stream.write_all(raw.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client = create_sync_http_client();
+        let write_url = format!("http://127.0.0.1:{}/sync.php", addr.port());
+        let signed = SignedDropHeaders {
+            pubkey_hex: "aa".repeat(32),
+            prefix: None,
+            timestamp: 1_700_000_000,
+            nonce_hex: "bb".repeat(16),
+            signature_hex: "cc".repeat(64),
+        };
+
+        let r412 = put_slot(&client, &write_url, &signed, "card", b"abc", Some("old"))
+            .await
+            .unwrap();
+        assert_eq!(
+            r412,
+            PutSlotOutcome::PreconditionFailed {
+                current_etag: Some("remote-v2".to_string())
+            }
+        );
+
+        let r413 = put_slot(&client, &write_url, &signed, "card", b"abc", None)
+            .await
+            .unwrap_err();
+        assert!(r413.contains("HTTP 413"));
+
+        let r429 = put_slot(&client, &write_url, &signed, "card", b"abc", None)
+            .await
+            .unwrap_err();
+        assert_eq!(extract_retry_after_from_error_str(&r429), Some(17));
+        assert!(r429.contains("(HTTP 429). Retry-After: 17s"));
+
+        let r507 = put_slot(&client, &write_url, &signed, "card", b"abc", None)
+            .await
+            .unwrap_err();
+        assert!(r507.contains("HTTP 507"));
+
+        let r204 = put_slot(&client, &write_url, &signed, "card", b"abc", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            r204,
+            PutSlotOutcome::Saved {
+                etag: Some("saved-v3".to_string())
+            }
+        );
+
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_push_lock_delegation_signs_put_lock_delegate() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let admin_sk = SigningKey::from_bytes(&[44u8; 32]);
+        let admin_pub = hex::encode(admin_sk.verifying_key().as_bytes());
+        let lock_sk = SigningKey::from_bytes(&[55u8; 32]);
+        let lock_pub = hex::encode(lock_sk.verifying_key().as_bytes());
+        let issued_at = 1_760_123_456u64;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let admin_pub_expected = admin_pub.clone();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).await.unwrap();
+            let raw = String::from_utf8_lossy(&buf[..n]);
+            let (head, body) = raw.split_once("\r\n\r\n").unwrap();
+            let mut lines = head.lines();
+            let req_line = lines.next().unwrap();
+            assert!(
+                req_line.starts_with("PUT /sync.php?lock_delegate"),
+                "Unexpected request line: {}",
+                req_line
+            );
+
+            let mut hdr_pub = String::new();
+            let mut hdr_sig = String::new();
+            let mut hdr_ts = 0u64;
+            let mut hdr_nonce = String::new();
+            for line in lines {
+                if let Some((k, v)) = line.split_once(':') {
+                    match k.trim().to_ascii_lowercase().as_str() {
+                        "x-drop-pubkey" => hdr_pub = v.trim().to_string(),
+                        "x-drop-signature" => hdr_sig = v.trim().to_string(),
+                        "x-drop-timestamp" => hdr_ts = v.trim().parse().unwrap(),
+                        "x-drop-nonce" => hdr_nonce = v.trim().to_string(),
+                        _ => {}
+                    }
+                }
+            }
+
+            assert_eq!(hdr_pub, admin_pub_expected);
+            let canonical = humoco_market::format_admin_request_message(
+                "PUT_LOCK_DELEGATE",
+                "",
+                hdr_ts,
+                &hdr_nonce,
+                body.as_bytes(),
+            );
+            assert!(verify_ed25519_hex_strict(
+                &admin_pub_expected,
+                &hdr_sig,
+                canonical.as_bytes()
+            ));
+
+            let dto: SyncLockDelegationDto = serde_json::from_str(body).unwrap();
+            assert!(verify_lock_delegation(
+                &dto.lock_pub,
+                &dto,
+                Some(&admin_pub_expected)
+            ));
+
+            let resp_body = serde_json::to_string(&dto).unwrap();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            stream.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let client = create_sync_http_client();
+        let write_url = format!("http://127.0.0.1:{}/sync.php", addr.port());
+        let returned = push_lock_delegation(&client, &write_url, &admin_sk, &lock_pub, issued_at)
+            .await
+            .unwrap();
+        assert_eq!(returned.admin_pub, admin_pub);
+        assert_eq!(returned.lock_pub, lock_pub);
+        assert_eq!(returned.issued_at, issued_at);
+        assert!(verify_lock_delegation(
+            &lock_pub,
+            &returned,
+            Some(&admin_pub)
+        ));
+
+        server.await.unwrap();
     }
 }

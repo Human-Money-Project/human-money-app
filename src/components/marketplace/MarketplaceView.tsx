@@ -10,8 +10,10 @@ import {
     SlidersHorizontal,
     ChevronUp,
     ChevronDown,
+    RefreshCw,
 } from 'lucide-react';
 import {
+    Contact,
     FrontendMarketSnapshot,
     FrontendMyMarketProfile,
     FrontendMyAd,
@@ -24,7 +26,10 @@ import { useNavigation } from '../../context/NavigationContext';
 import { useSession } from '../../context/SessionContext';
 import { marketService } from '../../services/marketService';
 import { postService, POST_INBOX_UPDATED_EVENT } from '../../services/postService';
+import { APP_EVENTS } from '../../utils/appEvents';
 import { settingsService } from '../../services/settingsService';
+import { contactService } from '../../services/contactService';
+import ContactDialog from '../contacts/ContactDialog';
 import { PageLayout } from '../ui/PageLayout';
 import { Button } from '../ui/Button';
 import { PageLoadingState } from '../ui/PageState';
@@ -40,7 +45,14 @@ import { ShareCardModal } from './ShareCardModal';
 import { ImportCardModal } from './ImportCardModal';
 import { MarketplaceOptionsPanel } from './MarketplaceOptionsPanel';
 import { translateError, stringifyError } from '../../utils/errorHelper';
-import { SYNC_STATUS_UPDATED_EVENT } from '../../utils/syncEvents';
+import { isExactSameUserId } from '../../utils/userIdHelper';
+import {
+    SYNC_STATUS_UPDATED_EVENT,
+    MY_PROFILE_UPDATED_EVENT,
+    APP_NOTICES_UPDATED_EVENT,
+    showTransientSyncToast,
+} from '../../utils/syncEvents';
+import { formatLastSyncLabel } from '../../utils/appNotices';
 import { logger } from '../../utils/log';
 
 export interface MarketplaceViewProps {
@@ -67,7 +79,11 @@ export function MarketplaceView({
     const [snapshot, setSnapshot] = useState<FrontendMarketSnapshot | null>(null);
     const [myProfile, setMyProfile] = useState<FrontendMyMarketProfile | null>(null);
     const [inboxSummary, setInboxSummary] = useState<FrontendPostInboxSummary | null>(null);
+    const [contacts, setContacts] = useState<Contact[]>([]);
+    const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
+    const [addContactTarget, setAddContactTarget] = useState<{ did: string; suggestedName?: string | null } | null>(null);
     const [isLoading, setIsLoading] = useState<boolean>(true);
+    const [isSyncing, setIsSyncing] = useState<boolean>(false);
     const [error, setError] = useState<string | null>(null);
 
     // Selected person DID for detail view
@@ -88,8 +104,10 @@ export function MarketplaceView({
     const [isOptionsOpen, setIsOptionsOpen] = useState(false);
     const [maxDistanceKm, setMaxDistanceKm] = useState<number | null>(null);
 
-    // Sync status count
+    // Sync status & reader image settings
     const [connectedSyncCount, setConnectedSyncCount] = useState<number | null>(null);
+    const [mediaAutoLoadMaxHops, setMediaAutoLoadMaxHops] = useState<number>(2);
+    const [marketPollWifiOnly, setMarketPollWifiOnly] = useState<boolean>(false);
 
     // React to navigation state changes
     useEffect(() => {
@@ -108,9 +126,18 @@ export function MarketplaceView({
 
     const refreshSyncStatus = useCallback(async () => {
         try {
-            const settings = await settingsService.getSettings();
-            const count = (settings.marketSelectedSyncs || []).length;
+            const [config, overview] = await Promise.all([
+                settingsService.getConfig(),
+                typeof marketService?.getSyncOverviewStatus === 'function'
+                    ? marketService.getSyncOverviewStatus().catch(() => null)
+                    : Promise.resolve(null),
+            ]);
+            const count = overview
+                ? overview.connectedCount
+                : (config.securityPolicy.marketSelectedSyncs || []).length;
             setConnectedSyncCount(count);
+            setMediaAutoLoadMaxHops(config.uiPreferences.mediaAutoLoadMaxHops ?? 2);
+            setMarketPollWifiOnly(Boolean(config.uiPreferences.marketPollWifiOnly));
         } catch (err) {
             logger.debug('Failed to check sync settings in marketplace: ' + stringifyError(err));
             setConnectedSyncCount(0);
@@ -121,6 +148,12 @@ export function MarketplaceView({
         try {
             const inbox = await postService.getPostInboxSummary();
             setInboxSummary(inbox);
+            if (typeof contactService?.getContacts === 'function') {
+                contactService.getContacts().then((list) => setContacts(list || [])).catch(() => {});
+            }
+            if (typeof marketService?.getAppNotices === 'function') {
+                marketService.getAppNotices().then((res) => setLastSyncAt(res?.lastSyncAt ?? null)).catch(() => {});
+            }
         } catch (err) {
             logger.debug('Failed to load post inbox in marketplace: ' + stringifyError(err));
         }
@@ -159,12 +192,35 @@ export function MarketplaceView({
             refreshData(false);
         };
 
+        const handleProfileUpdate = (e: Event) => {
+            const detail = (e as CustomEvent<FrontendMyMarketProfile | undefined>).detail;
+            if (detail?.profile) {
+                setMyProfile(detail);
+            } else {
+                refreshData(false);
+            }
+        };
+        const handleNoticesUpdate = () => {
+            if (typeof marketService?.getAppNotices === 'function') {
+                marketService.getAppNotices().then((res) => setLastSyncAt(res?.lastSyncAt ?? null)).catch(() => {});
+            }
+        };
+        const handleMarketCardUpdate = () => {
+            refreshData(false);
+        };
+
         window.addEventListener(POST_INBOX_UPDATED_EVENT, handleInboxUpdate);
         window.addEventListener(SYNC_STATUS_UPDATED_EVENT, handleSyncUpdate);
+        window.addEventListener(MY_PROFILE_UPDATED_EVENT, handleProfileUpdate);
+        window.addEventListener(APP_NOTICES_UPDATED_EVENT, handleNoticesUpdate);
+        window.addEventListener(APP_EVENTS.MARKET_CARD_UPDATED, handleMarketCardUpdate);
 
         return () => {
             window.removeEventListener(POST_INBOX_UPDATED_EVENT, handleInboxUpdate);
             window.removeEventListener(SYNC_STATUS_UPDATED_EVENT, handleSyncUpdate);
+            window.removeEventListener(MY_PROFILE_UPDATED_EVENT, handleProfileUpdate);
+            window.removeEventListener(APP_NOTICES_UPDATED_EVENT, handleNoticesUpdate);
+            window.removeEventListener(APP_EVENTS.MARKET_CARD_UPDATED, handleMarketCardUpdate);
         };
     }, [refreshInbox, refreshSyncStatus, refreshData]);
 
@@ -252,10 +308,14 @@ export function MarketplaceView({
     };
 
     const handleSaveProfile = async (req: FrontendSaveMyMarketProfileRequest) => {
+        if (!myProfile) return;
         try {
-            const updated = await protectAction(async (pwd) => {
-                return await marketService.saveMyMarketProfile(req, pwd || undefined);
-            });
+            const updated = await protectAction(
+                async (pwd) => {
+                    return await marketService.saveMyMarketProfile(req, pwd || undefined);
+                },
+                { requireFullAccess: true },
+            );
             if (updated) {
                 setMyProfile(updated);
             }
@@ -269,18 +329,23 @@ export function MarketplaceView({
     };
 
     const handleUpdateMyProfileOptions = async (patch: { maxHops?: number; validityYears?: number; allowInquiries?: boolean }) => {
+        if (!myProfile) return;
         try {
             const req: FrontendSaveMyMarketProfileRequest = {
-                profile: currentProfile.profile,
-                visibility: currentProfile.visibility,
-                skills: currentProfile.skills,
-                maxHops: patch.maxHops ?? currentProfile.maxHops,
-                validityYears: patch.validityYears ?? currentProfile.validityYears ?? 2,
-                allowInquiries: patch.allowInquiries ?? currentProfile.allowInquiries,
+                profile: myProfile.profile,
+                visibility: myProfile.visibility,
+                skills: myProfile.skills,
+                maxHops: patch.maxHops ?? myProfile.maxHops,
+                validityYears: patch.validityYears ?? myProfile.validityYears ?? 2,
+                allowInquiries: patch.allowInquiries ?? myProfile.allowInquiries,
+                published: myProfile.published,
             };
-            const updated = await protectAction(async (pwd) => {
-                return await marketService.saveMyMarketProfile(req, pwd || undefined);
-            });
+            const updated = await protectAction(
+                async (pwd) => {
+                    return await marketService.saveMyMarketProfile(req, pwd || undefined);
+                },
+                { requireFullAccess: true },
+            );
             if (updated) {
                 setMyProfile(updated);
             }
@@ -292,33 +357,127 @@ export function MarketplaceView({
         }
     };
 
-    const handleReplyInquiry = async (
+    const handleSendInquiryMessage = async (
         inquiryId: string,
-        decision: 'confirm' | 'decline',
-        note?: string,
-        paymentUri?: string
+        options: { text?: string; decision?: 'confirm' | 'decline' }
     ) => {
         try {
             await protectAction(async (pwd) => {
-                await postService.replyMarketInquiryViaPost(
+                await postService.sendMarketInquiryMessageViaPost(
                     inquiryId,
-                    decision,
-                    note,
-                    paymentUri,
-                    undefined,
-                    undefined,
+                    {
+                        text: options.text,
+                        decision: options.decision,
+                    },
                     pwd || undefined
                 );
             });
             await refreshInbox();
         } catch (err) {
-            logger.error('Failed to reply to inquiry: ' + stringifyError(err));
+            logger.error('Failed to send inquiry message: ' + stringifyError(err));
+            setError(translateError(err, t));
+            throw err;
+        }
+    };
+
+    const handleMarkInquiryRead = async (inquiryId: string) => {
+        const target = inboxSummary?.inquiries.find((i) => i.inquiryId === inquiryId);
+        if (target && !target.unread) {
+            return;
+        }
+        try {
+            if (typeof postService?.markInquiryRead === 'function') {
+                await protectAction(async (pwd) => {
+                    await postService.markInquiryRead(inquiryId, pwd || undefined);
+                });
+                await refreshInbox();
+            }
+        } catch (err) {
+            logger.debug('Failed to mark inquiry read: ' + stringifyError(err));
+        }
+    };
+
+    const handleDismissInquiry = async (inquiryId: string) => {
+        try {
+            await protectAction(async (pwd) => {
+                await postService.dismissPendingPostItem('inquiry', inquiryId, pwd || undefined);
+            });
+            await refreshInbox();
+        } catch (err) {
+            logger.error('Failed to dismiss inquiry: ' + stringifyError(err));
             setError(translateError(err, t));
         }
     };
 
-    const handlePayInquiry = (_paymentUri: string) => {
-        navigate({ view: 'send_vouchers' });
+    const handleSaveContactFromInquiry = async (contact: Contact) => {
+        await protectAction(async (pwd) => {
+            await contactService.saveContact(contact, pwd || undefined);
+        });
+        setAddContactTarget(null);
+        await refreshInbox();
+    };
+
+    const handlePayInquiry = (counterpartyDid: string, paymentUri?: string | null) => {
+        navigate({
+            view: 'send_vouchers',
+            initialRecipientId: counterpartyDid,
+            ...(paymentUri ? { initialPaymentUri: paymentUri } : {}),
+        });
+    };
+
+    const handleManualSync = async () => {
+        if (isSyncing) return;
+        setIsSyncing(true);
+        setError(null);
+        try {
+            const results = await Promise.allSettled([
+                marketService.syncMarketChannels(),
+                postService.syncPostChannels(),
+            ]);
+            const syncErrors: string[] = [];
+            for (const res of results) {
+                if (res.status === 'rejected') {
+                    syncErrors.push(translateError(res.reason, t));
+                } else if (res.value) {
+                    if (res.value.retryAfterSecs && res.value.retryAfterSecs > 0) {
+                        syncErrors.push(
+                            t('marketplace.syncRateLimited', {
+                                seconds: res.value.retryAfterSecs,
+                            })
+                        );
+                    }
+                    if (Array.isArray(res.value.errors) && res.value.errors.length > 0) {
+                        syncErrors.push(...res.value.errors);
+                    }
+                }
+            }
+            const mktRes = results[0].status === 'fulfilled' ? results[0].value : null;
+            const postRes = results[1].status === 'fulfilled' ? results[1].value : null;
+            const hasNewItems =
+                (mktRes?.importedCards ?? 0) > 0 ||
+                (mktRes?.newAds ?? 0) > 0 ||
+                (postRes?.importedPayments ?? 0) > 0 ||
+                (postRes?.newInquiries ?? 0) > 0 ||
+                (postRes?.newInquiryMessages ?? 0) > 0 ||
+                (postRes?.newWotHandshakes ?? 0) > 0 ||
+                (postRes?.newSignRequests ?? 0) > 0 ||
+                (postRes?.importedSignatures ?? 0) > 0;
+
+            await refreshData(false);
+            if (syncErrors.length > 0) {
+                setError(syncErrors.join(' · '));
+            } else if (!hasNewItems) {
+                showTransientSyncToast({
+                    message: t('common.syncUpToDateToast', 'Alles aktuell – keine neuen Einträge.'),
+                    variant: 'info',
+                });
+            }
+        } catch (err) {
+            logger.error('Failed to sync marketplace manually: ' + stringifyError(err));
+            setError(translateError(err, t));
+        } finally {
+            setIsSyncing(false);
+        }
     };
 
     const handleBoardInquire = (ad: Ad, ownerDid: string, _ownerName: string) => {
@@ -333,7 +492,7 @@ export function MarketplaceView({
     // If person detail view is active
     const selectedPerson = useMemo(() => {
         if (!selectedPersonDid || !snapshot) return null;
-        return snapshot.people.find((p) => p.did === selectedPersonDid) || null;
+        return snapshot.people.find((p) => isExactSameUserId(p.did, selectedPersonDid)) || null;
     }, [selectedPersonDid, snapshot]);
 
     if (isLoading) {
@@ -353,6 +512,8 @@ export function MarketplaceView({
             <MarketPersonView
                 person={selectedPerson}
                 initialInquiryAd={inquiryTargetAd}
+                mediaAutoLoadMaxHops={mediaAutoLoadMaxHops}
+                wifiOnly={marketPollWifiOnly}
                 onBack={() => {
                     setSelectedPersonDid(null);
                     setInquiryTargetAd(null);
@@ -364,8 +525,7 @@ export function MarketplaceView({
     const defaultEmptyInbox: FrontendPostInboxSummary = {
         pendingSignRequests: [],
         pendingWotHandshakes: [],
-        sellerInquiries: [],
-        buyerInquiries: [],
+        inquiries: [],
         unacknowledgedPayments: [],
     };
 
@@ -378,11 +538,11 @@ export function MarketplaceView({
             city: 'everyone',
             url: 'everyone',
             picture: 'everyone',
-            street: 'everyone',
-            email: 'everyone',
-            phone: 'everyone',
+            street: 'contacts',
+            email: 'contacts',
+            phone: 'contacts',
             coordinates: 'everyone',
-            gender: 'everyone',
+            gender: 'nobody',
         },
         skills: [],
         ads: [],
@@ -395,6 +555,7 @@ export function MarketplaceView({
     const currentProfile = myProfile || defaultEmptyProfile;
 
     const activeMyAdsCount = currentProfile.ads.filter((a) => a.status === 'active').length;
+    const unreadInquiriesCount = (inboxSummary?.inquiries || []).filter((i) => i.unread).length;
 
     return (
         <PageLayout
@@ -418,6 +579,19 @@ export function MarketplaceView({
                 <div className="flex items-center gap-2">
                     <Button
                         size="sm"
+                        variant="outline"
+                        onClick={handleManualSync}
+                        disabled={isSyncing}
+                        data-testid="refresh-marketplace-button"
+                        title={t('marketplace.refresh')}
+                        aria-label={t('marketplace.refresh')}
+                        className="flex items-center gap-1.5"
+                    >
+                        <RefreshCw size={15} className={isSyncing ? 'animate-spin' : ''} />
+                        <span className="hidden sm:inline text-xs font-bold">{t('marketplace.refresh')}</span>
+                    </Button>
+                    <Button
+                        size="sm"
                         variant={isOptionsOpen ? 'primary' : 'outline'}
                         onClick={() => setIsOptionsOpen((prev) => !prev)}
                         className="flex items-center gap-1.5"
@@ -433,7 +607,10 @@ export function MarketplaceView({
                         <Button
                             size="sm"
                             variant="outline"
-                            onClick={() => setIsProfileEditorOpen(true)}
+                            onClick={() => {
+                                if (myProfile) setIsProfileEditorOpen(true);
+                            }}
+                            disabled={!myProfile}
                             className="flex items-center gap-1.5"
                         >
                             <Edit3 size={15} />
@@ -467,9 +644,9 @@ export function MarketplaceView({
                     </div>
                 )}
 
-                {/* Segmented Control Tabs */}
-                <div className="flex items-center justify-center sm:justify-start">
-                    <div className="inline-flex p-1 bg-theme-subtle/40 rounded-2xl border border-theme-subtle/60 shadow-xs">
+                {/* Segmented Control Tabs & Last Updated */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="inline-flex p-1 bg-theme-subtle/40 rounded-2xl border border-theme-subtle/60 shadow-xs self-center sm:self-auto">
                         <button
                             type="button"
                             onClick={() => setActiveTab('board')}
@@ -529,7 +706,15 @@ export function MarketplaceView({
                         >
                             <User size={15} />
                             <span>{t('marketplace.tabMine', 'Meins')}</span>
-                            {activeMyAdsCount > 0 && (
+                            {unreadInquiriesCount > 0 && (
+                                <span
+                                    data-testid="marketplace-unread-inquiries-badge"
+                                    className="px-1.5 py-0.2 rounded-full text-[10px] bg-rose-600 text-white font-bold"
+                                >
+                                    {unreadInquiriesCount}
+                                </span>
+                            )}
+                            {unreadInquiriesCount === 0 && activeMyAdsCount > 0 && (
                                 <span
                                     className={`px-1.5 py-0.2 rounded-full text-[10px] ${
                                         activeTab === 'mine'
@@ -542,6 +727,11 @@ export function MarketplaceView({
                             )}
                         </button>
                     </div>
+                    {lastSyncAt && (
+                        <span className="text-[11px] text-theme-light self-center sm:self-auto" data-testid="marketplace-last-sync">
+                            {t('common.lastUpdatedPrefix', 'Zuletzt aktualisiert:')} {formatLastSyncLabel(lastSyncAt, t)}
+                        </span>
+                    )}
                 </div>
 
                 {/* Tab content */}
@@ -553,6 +743,8 @@ export function MarketplaceView({
                             myCoordinates={currentProfile.profile.coordinates}
                             maxDistanceKm={maxDistanceKm}
                             onMaxDistanceChange={setMaxDistanceKm}
+                            mediaAutoLoadMaxHops={mediaAutoLoadMaxHops}
+                            wifiOnly={marketPollWifiOnly}
                             hasSyncService={connectedSyncCount !== null && connectedSyncCount > 0}
                             onCreateAd={handleCreateAdClick}
                             onImportCard={() => setIsImportModalOpen(true)}
@@ -560,7 +752,7 @@ export function MarketplaceView({
                             onInquire={handleBoardInquire}
                             onPay={handleBoardPay}
                             onOwnerClick={(ownerDid, isOwn) => {
-                                if (isOwn || (currentProfile?.profile?.id && ownerDid === currentProfile.profile.id)) {
+                                if (isOwn || (currentProfile?.profile?.id && isExactSameUserId(ownerDid, currentProfile.profile.id))) {
                                     setActiveTab('mine');
                                 } else {
                                     setSelectedPersonDid(ownerDid);
@@ -588,7 +780,10 @@ export function MarketplaceView({
                         <MineTab
                             myProfile={currentProfile}
                             inbox={inboxSummary || defaultEmptyInbox}
-                            onOpenProfileEditor={() => setIsProfileEditorOpen(true)}
+                            contacts={contacts}
+                            onOpenProfileEditor={() => {
+                                if (myProfile) setIsProfileEditorOpen(true);
+                            }}
                             onOpenShareCard={() => setIsShareModalOpen(true)}
                             onTogglePublished={handleTogglePublished}
                             onCreateAd={handleCreateAdClick}
@@ -597,9 +792,19 @@ export function MarketplaceView({
                                 setIsCreateAdOpen(true);
                             }}
                             onRenewAd={(ad) => setRenewingAd(ad)}
+                            onQuickRenewAd={(ad) => handleRenewAd(ad.id, 90)}
                             onDeleteAd={handleDeleteAd}
-                            onReplyInquiry={handleReplyInquiry}
+                            onSendInquiryMessage={handleSendInquiryMessage}
+                            onMarkInquiryRead={handleMarkInquiryRead}
                             onPayInquiry={handlePayInquiry}
+                            onDismissInquiry={handleDismissInquiry}
+                            onAddContact={(did, suggestedName) => setAddContactTarget({ did, suggestedName })}
+                            onViewCard={(did) => {
+                                const match = snapshot?.people.find((p) => isExactSameUserId(p.did, did));
+                                if (match) {
+                                    setSelectedPersonDid(match.did);
+                                }
+                            }}
                         />
                     )}
                 </div>
@@ -617,6 +822,7 @@ export function MarketplaceView({
                 onSave={handleSaveAd}
                 editingAd={editingAd}
                 activeAdsCount={activeMyAdsCount}
+                allowInquiries={currentProfile.allowInquiries}
                 ownerDid={currentProfile?.profile?.id}
                 mediaMaxBytes={currentProfile?.mediaMaxBytes}
                 mediaMaxCount={currentProfile?.mediaMaxCount}
@@ -632,12 +838,14 @@ export function MarketplaceView({
             />
 
             {/* Profile & Business Card Editor */}
-            <ProfileCardEditor
-                isOpen={isProfileEditorOpen}
-                onClose={() => setIsProfileEditorOpen(false)}
-                myProfile={currentProfile}
-                onSave={handleSaveProfile}
-            />
+            {myProfile && (
+                <ProfileCardEditor
+                    isOpen={isProfileEditorOpen}
+                    onClose={() => setIsProfileEditorOpen(false)}
+                    myProfile={myProfile}
+                    onSave={handleSaveProfile}
+                />
+            )}
 
             {/* Share Card Modal */}
             <ShareCardModal
@@ -677,6 +885,20 @@ export function MarketplaceView({
                 confirmText={t('marketplace.publishAndCreateAdBtn', 'Veröffentlichen & Inserat aufgeben')}
                 cancelText={t('common.cancel', 'Abbrechen')}
             />
+
+            {addContactTarget && (
+                <ContactDialog
+                    isOpen={!!addContactTarget}
+                    onClose={() => setAddContactTarget(null)}
+                    onSave={handleSaveContactFromInquiry}
+                    initialDid={addContactTarget.did}
+                    initialProfile={
+                        addContactTarget.suggestedName
+                            ? { firstName: addContactTarget.suggestedName }
+                            : undefined
+                    }
+                />
+            )}
         </PageLayout>
     );
 }

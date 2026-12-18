@@ -1,7 +1,7 @@
 // src/components/marketplace/MarketPersonView.tsx
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import Avatar from 'boring-avatars';
+import { UserAvatar } from '../ui/UserAvatar';
 import {
     Send,
     UserPlus,
@@ -42,11 +42,11 @@ import { contactService } from '../../services/contactService';
 import { marketService } from '../../services/marketService';
 import { postService } from '../../services/postService';
 import { useRateLimitCooldown } from '../../hooks/useRateLimitCooldown';
-import ContactDialog from '../ContactDialog';
+import ContactDialog from '../contacts/ContactDialog';
 import { ShareCardModal } from './ShareCardModal';
-import { AdCard } from './AdCard';
+import { AdCard, resolveAuthorHops } from './AdCard';
 import { copyToClipboard } from '../../utils/clipboard';
-import { truncateUserId } from '../../utils/userIdHelper';
+import { truncateUserId, isExactSameUserId } from '../../utils/userIdHelper';
 import { translateError, stringifyError } from '../../utils/errorHelper';
 import { logger } from '../../utils/log';
 import { Card } from '../ui/Card';
@@ -58,9 +58,17 @@ export interface MarketPersonViewProps {
     person: FrontendMarketPerson;
     onBack: () => void;
     initialInquiryAd?: Ad | null;
+    mediaAutoLoadMaxHops?: number;
+    wifiOnly?: boolean;
 }
 
-export const MarketPersonView: React.FC<MarketPersonViewProps> = ({ person, onBack, initialInquiryAd }) => {
+export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
+    person,
+    onBack,
+    initialInquiryAd,
+    mediaAutoLoadMaxHops = 2,
+    wifiOnly = false,
+}) => {
     const { t } = useTranslation();
     const { navigate } = useNavigation();
     const { protectAction } = useSession();
@@ -71,11 +79,6 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({ person, onBa
     const [contacts, setContacts] = useState<Contact[]>([]);
     const [isContactDialogOpen, setIsContactDialogOpen] = useState(false);
     const [copiedDid, setCopiedDid] = useState(false);
-    const [avatarError, setAvatarError] = useState(false);
-
-    useEffect(() => {
-        setAvatarError(false);
-    }, [currentPerson.profile.pictureUrl]);
 
     // Forwarding
     const [isForwarding, setIsForwarding] = useState(false);
@@ -113,7 +116,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({ person, onBa
                 checkAndTriggerCooldown(res);
             }
             const snapshot = await marketService.getMarketView();
-            const updated = (snapshot.people || []).find((p) => p.did === currentPerson.did);
+            const updated = (snapshot.people || []).find((p) => isExactSameUserId(p.did, currentPerson.did));
             if (updated) {
                 setCurrentPerson(updated);
             }
@@ -138,12 +141,15 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({ person, onBa
         loadContacts();
     }, [loadContacts]);
 
+    const paymentRecipientId = currentPerson.recipientDid || currentPerson.did;
     const existingContact = Array.isArray(contacts)
-        ? contacts.find((c) => c.did === currentPerson.did)
+        ? contacts.find((c) => isExactSameUserId(c.did, currentPerson.did) || isExactSameUserId(c.did, paymentRecipientId))
         : undefined;
+    const hasReachableInquirySync =
+        (currentPerson.cardSyncs?.length ?? 0) > 0 || (existingContact?.syncs?.length ?? 0) > 0;
 
     const handleCopyDid = async () => {
-        const success = await copyToClipboard(currentPerson.did);
+        const success = await copyToClipboard(paymentRecipientId);
         if (success) {
             setCopiedDid(true);
             if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
@@ -152,7 +158,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({ person, onBa
     };
 
     const handlePay = () => {
-        navigate({ view: 'send_vouchers', initialRecipientId: currentPerson.did });
+        navigate({ view: 'send_vouchers', initialRecipientId: paymentRecipientId });
     };
 
     const hasCardSource = currentPerson.sources.some((s) => s.kind === 'card');
@@ -214,7 +220,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({ person, onBa
         try {
             await protectAction(async (pwd) => {
                 return await postService.sendMarketInquiryViaPost(
-                    currentPerson.did,
+                    paymentRecipientId,
                     inquiryTarget,
                     inquiryMessage.trim(),
                     currentPerson.cardSyncs,
@@ -284,7 +290,11 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({ person, onBa
                         {existingContact ? (
                             <>
                                 <UserCheck size={15} className="text-theme-success" />
-                                <span>{t('marketplace.editContact', 'Kontakt bearbeiten')}</span>
+                                <span>
+                                    {existingContact.trustLevel == null
+                                        ? t('marketplace.rateTrust', 'Vertrauen einstufen')
+                                        : t('marketplace.editContact', 'Kontakt bearbeiten')}
+                                </span>
                             </>
                         ) : (
                             <>
@@ -338,22 +348,12 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({ person, onBa
             {/* Profile Overview Card */}
             <Card className="p-6 sm:p-8 bg-white border border-theme-subtle rounded-3xl shadow-soft space-y-6">
                 <div className="flex flex-col sm:flex-row items-start sm:items-center gap-6">
-                    <div className="ring-4 ring-theme-primary/10 rounded-full p-1 shrink-0 bg-white shadow-sm overflow-hidden w-20 h-20 flex items-center justify-center">
-                        {currentPerson.profile.pictureUrl && !avatarError ? (
-                            <img
-                                src={currentPerson.profile.pictureUrl}
-                                alt=""
-                                className="w-full h-full object-cover rounded-full"
-                                onError={() => setAvatarError(true)}
-                            />
-                        ) : (
-                            <Avatar
-                                size={72}
-                                name={displayName}
-                                variant="beam"
-                                colors={['#E63946', '#F4A261', '#E76F51', '#2A9D8F', '#2B1B17']}
-                            />
-                        )}
+                    <div className="ring-4 ring-theme-primary/10 rounded-full p-1 shrink-0 bg-white shadow-sm overflow-hidden flex items-center justify-center">
+                        <UserAvatar
+                            size={72}
+                            pictureUrl={currentPerson.profile.pictureUrl}
+                            name={displayName}
+                        />
                     </div>
 
                     <div className="space-y-2 flex-1 min-w-0">
@@ -399,10 +399,10 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({ person, onBa
                             <button
                                 type="button"
                                 onClick={handleCopyDid}
-                                title={currentPerson.did}
+                                title={paymentRecipientId}
                                 className="inline-flex items-center gap-1.5 font-mono bg-bg-app hover:bg-theme-subtle/30 px-2.5 py-1 rounded-lg border border-theme-subtle/50 transition-colors cursor-pointer"
                             >
-                                <span>{truncateUserId(currentPerson.did)}</span>
+                                <span>{truncateUserId(paymentRecipientId)}</span>
                                 {copiedDid ? <Check size={12} className="text-theme-success" /> : <Copy size={12} />}
                             </button>
 
@@ -659,6 +659,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({ person, onBa
                             const nowSecs = Math.floor(Date.now() / 1000);
                             const daysLeft =
                                 ad.expiresAt > nowSecs ? Math.ceil((ad.expiresAt - nowSecs) / 86400) : 0;
+                            const authorHops = resolveAuthorHops(currentPerson.sources);
 
                             return (
                                 <AdCard
@@ -668,6 +669,9 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({ person, onBa
                                     ownerName={displayName}
                                     trust={currentPerson.trust}
                                     daysLeft={daysLeft}
+                                    authorHops={authorHops}
+                                    mediaAutoLoadMaxHops={mediaAutoLoadMaxHops}
+                                    wifiOnly={wifiOnly}
                                     onInquire={() => openInquiryForAd(ad)}
                                     onPay={() => handlePay()}
                                 />
@@ -738,6 +742,22 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({ person, onBa
                 }
             >
                 <form onSubmit={handleSendInquiry} className="space-y-4 pt-2">
+                    {!hasReachableInquirySync && (
+                        <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-2">
+                            <p>{t('marketplace.inquiryNoSyncHint')}</p>
+                            <Button
+                                type="button"
+                                size="xs"
+                                variant="secondary"
+                                onClick={() => {
+                                    setInquiryModalOpen(false);
+                                    setIsContactDialogOpen(true);
+                                }}
+                            >
+                                {t('marketplace.addToContacts', 'Ins Adressbuch')}
+                            </Button>
+                        </div>
+                    )}
                     {inquiryFeedback && (
                         <div
                             className={`p-3 rounded-xl text-xs border ${

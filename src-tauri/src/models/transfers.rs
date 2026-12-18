@@ -1,6 +1,8 @@
 // src-tauri/src/models/transfers.rs
+use human_money_core::wallet::coin_selection::{
+    RankedVoucher, ScoreBreakdown, SelectionReason, TransferPlan,
+};
 use serde::{Deserialize, Serialize};
-use human_money_core::wallet::coin_selection::{RankedVoucher, ScoreBreakdown, SelectionReason, TransferPlan};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -84,6 +86,7 @@ pub struct FrontendTransferPlan {
     pub target: String,
     pub needs_split: bool,
     pub plan_reason: String,
+    pub min_recipient_trust_percent: Option<u8>,
 }
 
 impl From<TransferPlan> for FrontendTransferPlan {
@@ -94,6 +97,7 @@ impl From<TransferPlan> for FrontendTransferPlan {
             target: p.target.to_string(),
             needs_split: p.needs_split,
             plan_reason: reason_to_string(&p.plan_reason),
+            min_recipient_trust_percent: None,
         }
     }
 }
@@ -106,16 +110,24 @@ pub struct FrontendCheckoutReleaseVerdict {
     pub requires_merchant_approval: bool,
     pub is_goods_release_authorized: bool,
     pub merchant_warning: Option<String>,
+    pub reduced_guarantor_protection: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest_revision: Option<u64>,
 }
 
-impl From<human_money_core::models::layer2_api::CheckoutReleaseVerdict> for FrontendCheckoutReleaseVerdict {
+impl From<human_money_core::models::layer2_api::CheckoutReleaseVerdict>
+    for FrontendCheckoutReleaseVerdict
+{
     fn from(v: human_money_core::models::layer2_api::CheckoutReleaseVerdict) -> Self {
         let outcome_str = match &v.outcome {
-            human_money_core::models::layer2_api::L2ProcessingOutcome::Confirmed => "Confirmed".to_string(),
-            human_money_core::models::layer2_api::L2ProcessingOutcome::Found => "Found".to_string(),
-            human_money_core::models::layer2_api::L2ProcessingOutcome::Provisional => "Provisional".to_string(),
-            human_money_core::models::layer2_api::L2ProcessingOutcome::SyncRequired { sync_point } => {
-                format!("SyncRequired:{}", sync_point)
+            human_money_core::models::layer2_api::L2ProcessingOutcome::Confirmed { .. } => {
+                "Confirmed".to_string()
+            }
+            human_money_core::models::layer2_api::L2ProcessingOutcome::OfflineOnly => {
+                "OfflineOnly".to_string()
+            }
+            human_money_core::models::layer2_api::L2ProcessingOutcome::Yellow { reason } => {
+                format!("Yellow:{}", reason)
             }
             human_money_core::models::layer2_api::L2ProcessingOutcome::Quarantined { reason } => {
                 format!("Quarantined:{}", reason)
@@ -128,6 +140,8 @@ impl From<human_money_core::models::layer2_api::CheckoutReleaseVerdict> for Fron
             requires_merchant_approval: v.requires_merchant_approval,
             is_goods_release_authorized: v.is_goods_release_authorized,
             merchant_warning: v.merchant_warning,
+            reduced_guarantor_protection: false,
+            manifest_revision: None,
         }
     }
 }

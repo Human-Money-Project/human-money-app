@@ -1,11 +1,12 @@
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use human_money_core::crypto::{create_user_id, ed25519_sk_to_x25519_sk};
 use humoco_market::{
-    build_card_bundle, open_multi_class_slot_blob, open_slot_blob, open_slot_payload,
-    pad_backup_slot_bytes, seal_multi_class_slot_blob, seal_slot_blob, seal_slot_payload,
-    unpad_backup_slot_bytes, CardBundle, CardEnvelope, CardPayload, CardStore, MarketError, SdCard,
+    build_card_bundle, derive_delta_prefix, open_multi_class_slot_blob, open_slot_blob,
+    open_slot_payload, pad_backup_slot_bytes, seal_multi_class_slot_blob, seal_slot_blob,
+    seal_slot_payload, sign_sd_card, unpad_backup_slot_bytes, validate_sync_prefix, CardBundle,
+    CardEnvelope, CardItem, CardPayload, CardPayloadInput, CardStore, MarketError, SdCard, Skill,
     StoredCard, BACKUP_PAD_BLOCK_BYTES, BACKUP_SLOT_MAGIC, CARD_SD_PADDED_LEN,
-    DROP_BACKUP_MAX_BYTES, SLOT_MULTI_MAGIC,
+    DROP_BACKUP_MAX_BYTES, MAX_DECOMPRESSED_SLOT_BYTES, SLOT_MAGIC, SLOT_MULTI_MAGIC,
 };
 use proptest::prelude::*;
 
@@ -14,6 +15,7 @@ fn dummy_sd_card(did: &str, v: u64) -> SdCard {
         jws: format!("header.{}.signature", did),
         payload: CardPayload {
             did: did.to_string(),
+            recipient_did: None,
             v,
             valid_until: 1800000000,
             max_hops: 2,
@@ -45,6 +47,7 @@ fn test_slot_blob_seal_open_and_unauthorized() {
     };
 
     let blob = seal_slot_blob(&bundle, &[reader_vk], 65536).unwrap();
+    assert_eq!(&blob[0..8], SLOT_MAGIC);
 
     // Authorized reader opens successfully
     let opened = open_slot_blob(&blob, &reader_x_sk).unwrap();
@@ -155,12 +158,181 @@ fn test_build_card_bundle_sorting_and_trimming() {
         }
     };
 
-    let bundle = build_card_bundle(Some("own-wire~"), &store, &trust_level, 65536);
+    let now = 1_700_000_000;
+    let card_refs: Vec<&StoredCard> = store.cards.values().collect();
+    let bundle = build_card_bundle(
+        Some("own-wire~"),
+        &card_refs,
+        None,
+        now,
+        &trust_level,
+        16,
+        524_288,
+    );
     // Own card is first
     assert_eq!(bundle.envelopes[0].card_wire, "own-wire~");
     assert_eq!(bundle.envelopes[0].hops, 1);
-    // Max 1 own + 20 forwarded = 21 cards
-    assert_eq!(bundle.envelopes.len(), 21);
+    // No 20-card limit: all 1 own + 30 forwarded = 31 cards fit cleanly
+    assert_eq!(bundle.envelopes.len(), 31);
+
+    // Quiet friend (own_card_wire == None) still forwards stored cards
+    let quiet_bundle = build_card_bundle(None, &card_refs, None, now, &trust_level, 16, 524_288);
+    assert_eq!(quiet_bundle.envelopes.len(), 30);
+}
+
+#[test]
+fn test_slot_deflate_compression_and_zip_bomb_cap() {
+    let reader_sk = SigningKey::from_bytes(&[31u8; 32]);
+    let reader_vk = reader_sk.verifying_key();
+    let reader_x_sk = ed25519_sk_to_x25519_sk(&reader_sk);
+
+    // Build repetitive realistic JSON CardBundle (~40 KB raw JSON)
+    let envelopes: Vec<CardEnvelope> = (0..100)
+        .map(|i| CardEnvelope {
+            card_wire: format!(
+                "eyJhbGciOiJFZERTQSJ9.eyJkaWQiOiJkaWQ6a2V5OnoxMjM0NTY3ODkwIn0.{:04}~disclosure_abcdef_{:04}~",
+                i, i
+            ),
+            hops: (i % 2 + 1) as u8,
+        })
+        .collect();
+    let bundle = CardBundle { envelopes };
+    let raw_json = serde_json::to_vec(&bundle).unwrap();
+    let sealed = seal_slot_blob(&bundle, &[reader_vk], 65_536).unwrap();
+
+    // Compressed sealed blob (including 16-recipient overhead ~1.5 KB) must be far smaller than raw JSON
+    assert!(
+        sealed.len() * 2 < raw_json.len(),
+        "Expected Deflate sealed blob ({}) to be < 50% of raw JSON ({})",
+        sealed.len(),
+        raw_json.len()
+    );
+    assert_eq!(open_slot_blob(&sealed, &reader_x_sk).unwrap(), Some(bundle));
+
+    // Zip-bomb test: 9 MiB zeros Deflate-compress to ~9 KiB, seal succeeds, open must reject (> 8 MiB limit)
+    let oversized_zeros = vec![0u8; MAX_DECOMPRESSED_SLOT_BYTES + 1024 * 1024];
+    let bomb_blob = seal_slot_payload(&oversized_zeros, &[reader_vk], 65_536).unwrap();
+    let open_err = open_slot_payload(&bomb_blob, &reader_x_sk);
+    assert!(matches!(open_err, Err(MarketError::PayloadTooLarge(_))));
+}
+
+#[test]
+fn test_build_card_bundle_fair_hop_interleave_and_geo_remote_priority() {
+    let make_signed = |seed_byte: u8, coords: Option<&str>, remote: bool| -> StoredCard {
+        let sk = SigningKey::from_bytes(&[seed_byte; 32]);
+        let vk = sk.verifying_key();
+        let did = create_user_id(&vk, None).unwrap();
+        let mut items = Vec::new();
+        if let Some(c) = coords {
+            items.push((CardItem::Coordinates(c.to_string()), 3));
+        }
+        if remote {
+            items.push((
+                CardItem::Skill(Skill {
+                    title: "Online tutoring".to_string(),
+                    text: None,
+                    pricing: None,
+                    is_remote: true,
+                }),
+                3,
+            ));
+        }
+        let card = sign_sd_card(
+            CardPayloadInput {
+                did,
+                v: 100,
+                valid_until: 1_800_000_000,
+                max_hops: 3,
+                ad_count: 0,
+                allow_inquiries: true,
+                drops: vec![],
+            },
+            items,
+            &sk,
+        )
+        .unwrap();
+        StoredCard {
+            card,
+            card_wire: format!("wire-{:02}", seed_byte),
+            hops: if seed_byte < 50 { 1 } else { 2 },
+            received_at: 1000,
+        }
+    };
+
+    // Hop 1: near Berlin (~0km) vs far Munich (~500km) vs unknown remote
+    let h1_far = make_signed(10, Some("48.1351, 11.5820"), false);
+    let h1_near = make_signed(11, Some("52.5200, 13.4050"), false);
+    // Hop 2: one card with remote skill
+    let h2_remote = make_signed(60, Some("48.1351, 11.5820"), true);
+    let h2_far = make_signed(61, Some("48.1351, 11.5820"), false);
+
+    let h1_near_did = h1_near.card.payload.did.clone();
+    let h1_far_did = h1_far.card.payload.did.clone();
+    let h2_remote_did = h2_remote.card.payload.did.clone();
+    let h2_far_did = h2_far.card.payload.did.clone();
+
+    let refs = vec![&h1_far, &h1_near, &h2_far, &h2_remote];
+    let trust_level = |_did: &str| -> u8 { 2 };
+    let berlin = Some((52.52, 13.405));
+    let bundle = build_card_bundle(
+        Some("own~"),
+        &refs,
+        berlin,
+        1_700_000_000,
+        &trust_level,
+        16,
+        524_288,
+    );
+
+    // Expect fair 50/50 interleave with geo/remote priority:
+    // [own, H1_near, H2_remote, H1_far, H2_far]
+    assert_eq!(bundle.envelopes.len(), 5);
+    assert_eq!(bundle.envelopes[0].card_wire, "own~");
+    assert_eq!(bundle.envelopes[1].hops, 2);
+    assert_eq!(bundle.envelopes[2].hops, 3);
+    assert_eq!(bundle.envelopes[3].hops, 2);
+    assert_eq!(bundle.envelopes[4].hops, 3);
+    assert!(
+        humoco_market::verify_sd_card(&bundle.envelopes[1].card_wire)
+            .unwrap()
+            .payload
+            .did
+            == h1_near_did
+    );
+    assert!(
+        humoco_market::verify_sd_card(&bundle.envelopes[2].card_wire)
+            .unwrap()
+            .payload
+            .did
+            == h2_remote_did
+    );
+    assert!(
+        humoco_market::verify_sd_card(&bundle.envelopes[3].card_wire)
+            .unwrap()
+            .payload
+            .did
+            == h1_far_did
+    );
+    assert!(
+        humoco_market::verify_sd_card(&bundle.envelopes[4].card_wire)
+            .unwrap()
+            .payload
+            .did
+            == h2_far_did
+    );
+}
+
+#[test]
+fn test_derive_delta_prefix_valid_under_sync_spec() {
+    assert_eq!(derive_delta_prefix(None), "delta");
+    assert_eq!(derive_delta_prefix(Some("")), "delta");
+    assert_eq!(derive_delta_prefix(Some("work")), "work-delta");
+
+    let long_prefix = "a".repeat(63);
+    let derived = derive_delta_prefix(Some(&long_prefix));
+    assert!(derived.len() <= 63);
+    assert!(derived.ends_with("-delta"));
+    assert!(validate_sync_prefix(Some(&derived)).is_ok());
 }
 
 #[test]
@@ -242,15 +414,16 @@ fn test_multi_class_slot_blob_validation_and_errors() {
     let err_empty = seal_multi_class_slot_blob(&[], 65536);
     assert!(matches!(err_empty, Err(MarketError::Validation(_))));
 
-    // 4 classes -> Err(Validation)
-    let four_classes: Vec<(&[u8], &[VerifyingKey])> = vec![
+    // 5 classes -> Err(Validation) (1..=4 supported)
+    let five_classes: Vec<(&[u8], &[VerifyingKey])> = vec![
+        (payload, std::slice::from_ref(&reader_vk)),
         (payload, std::slice::from_ref(&reader_vk)),
         (payload, std::slice::from_ref(&reader_vk)),
         (payload, std::slice::from_ref(&reader_vk)),
         (payload, std::slice::from_ref(&reader_vk)),
     ];
-    let err_four = seal_multi_class_slot_blob(&four_classes, 131_072);
-    assert!(matches!(err_four, Err(MarketError::Validation(_))));
+    let err_five = seal_multi_class_slot_blob(&five_classes, 131_072);
+    assert!(matches!(err_five, Err(MarketError::Validation(_))));
 
     // Class with empty readers -> Err(Validation)
     let empty_readers: Vec<(&[u8], &[VerifyingKey])> = vec![(payload, &[])];
@@ -258,9 +431,13 @@ fn test_multi_class_slot_blob_validation_and_errors() {
     assert!(matches!(err_readers, Err(MarketError::Validation(_))));
 
     // Payload too large
-    let valid_single: Vec<(&[u8], &[VerifyingKey])> = vec![(payload, std::slice::from_ref(&reader_vk))];
+    let valid_single: Vec<(&[u8], &[VerifyingKey])> =
+        vec![(payload, std::slice::from_ref(&reader_vk))];
     let err_too_large = seal_multi_class_slot_blob(&valid_single, 100);
-    assert!(matches!(err_too_large, Err(MarketError::PayloadTooLarge(_))));
+    assert!(matches!(
+        err_too_large,
+        Err(MarketError::PayloadTooLarge(_))
+    ));
 
     // Truncated buffers
     let valid_blob = seal_multi_class_slot_blob(&valid_single, 65536).unwrap();
@@ -278,10 +455,10 @@ fn test_multi_class_slot_blob_validation_and_errors() {
     bad_count[8] = 0;
     assert!(open_multi_class_slot_blob(&bad_count, &reader_x_sk).is_err());
 
-    // Count is 4
-    let mut bad_count4 = valid_blob.clone();
-    bad_count4[8] = 4;
-    assert!(open_multi_class_slot_blob(&bad_count4, &reader_x_sk).is_err());
+    // Count is 5 (max is 4)
+    let mut bad_count5 = valid_blob.clone();
+    bad_count5[8] = 5;
+    assert!(open_multi_class_slot_blob(&bad_count5, &reader_x_sk).is_err());
 
     // Truncated during length header or sub-blob
     for len in 9..valid_blob.len() - 1 {
@@ -317,41 +494,46 @@ proptest! {
 
 #[test]
 fn test_backup_slot_padding_exact_multiples_across_sizes() {
-    let check_size = |size: usize, expected_padded_len: usize| {
-        let payload = vec![0x42u8; size];
-        let padded = pad_backup_slot_bytes(&payload, DROP_BACKUP_MAX_BYTES).unwrap();
-        assert_eq!(padded.len(), expected_padded_len);
-        assert_eq!(padded.len() % BACKUP_PAD_BLOCK_BYTES, 0);
-        assert_eq!(&padded[0..8], BACKUP_SLOT_MAGIC);
-        let unpadded = unpad_backup_slot_bytes(&padded).unwrap();
-        assert_eq!(unpadded, payload);
-    };
+    use rand::{rngs::OsRng, RngCore};
 
-    // 1 Byte -> 12 + 1 = 13 bytes -> rounded up to 65,536 bytes
-    check_size(1, 65_536);
+    // Highly compressible 200 KB payload -> shrinks well below 64 KB after Deflate
+    let compressible = vec![0x42u8; 200 * 1024];
+    let padded_comp = pad_backup_slot_bytes(&compressible, DROP_BACKUP_MAX_BYTES).unwrap();
+    assert_eq!(padded_comp.len(), BACKUP_PAD_BLOCK_BYTES);
+    assert_eq!(&padded_comp[0..8], BACKUP_SLOT_MAGIC);
+    assert_eq!(unpad_backup_slot_bytes(&padded_comp).unwrap(), compressible);
 
-    // 65,524 Bytes -> 12 + 65,524 = 65,536 bytes -> exactly 65,536 bytes
-    check_size(65_524, 65_536);
-
-    // 65,525 Bytes -> 12 + 65,525 = 65,537 bytes -> rounded up to 131,072 bytes
-    check_size(65_525, 131_072);
-
-    // 200 KB = 204,800 bytes -> 12 + 204,800 = 204,812 bytes -> 4 * 65,536 = 262,144 bytes
-    check_size(200 * 1024, 262_144);
+    // Incompressible 70 KB payload -> stays > 65,536 bytes -> rounds up to 2 * 64 KB
+    let mut random_payload = vec![0u8; 70 * 1024];
+    OsRng.fill_bytes(&mut random_payload);
+    let padded_rand = pad_backup_slot_bytes(&random_payload, DROP_BACKUP_MAX_BYTES).unwrap();
+    assert_eq!(padded_rand.len(), 2 * BACKUP_PAD_BLOCK_BYTES);
+    assert_eq!(padded_rand.len() % BACKUP_PAD_BLOCK_BYTES, 0);
+    assert_eq!(&padded_rand[0..8], BACKUP_SLOT_MAGIC);
+    assert_eq!(
+        unpad_backup_slot_bytes(&padded_rand).unwrap(),
+        random_payload
+    );
 }
 
 #[test]
 fn test_backup_slot_padding_rejections_and_limits() {
+    use rand::{rngs::OsRng, RngCore};
+
     // Empty payload rejected
     assert!(matches!(
         pad_backup_slot_bytes(&[], DROP_BACKUP_MAX_BYTES),
         Err(MarketError::Validation(_))
     ));
 
-    // Exceeds max_bytes
-    let payload = vec![0x55u8; 65_525]; // needs 131,072 bytes
+    // Exceeds max_bytes (incompressible 70 KB cannot fit in 64 KB)
+    let mut payload = vec![0u8; 70 * 1024];
+    OsRng.fill_bytes(&mut payload);
     let err_too_large = pad_backup_slot_bytes(&payload, 65_536);
-    assert!(matches!(err_too_large, Err(MarketError::PayloadTooLarge(_))));
+    assert!(matches!(
+        err_too_large,
+        Err(MarketError::PayloadTooLarge(_))
+    ));
 
     // Valid padding
     let valid_padded = pad_backup_slot_bytes(&[0x77u8; 100], DROP_BACKUP_MAX_BYTES).unwrap();
@@ -380,3 +562,67 @@ fn test_backup_slot_padding_rejections_and_limits() {
     assert!(unpad_backup_slot_bytes(&bad_huge_len).is_err());
 }
 
+#[test]
+fn test_open_slot_blob_supports_multi_class_tombstone_separation() {
+    let active_sk = SigningKey::from_bytes(&[11u8; 32]);
+    let active_vk = active_sk.verifying_key();
+    let active_x_sk = ed25519_sk_to_x25519_sk(&active_sk);
+
+    let evicted_sk = SigningKey::from_bytes(&[22u8; 32]);
+    let evicted_vk = evicted_sk.verifying_key();
+    let evicted_x_sk = ed25519_sk_to_x25519_sk(&evicted_sk);
+
+    let author_sk = SigningKey::from_bytes(&[33u8; 32]);
+    let author_did = create_user_id(&author_sk.verifying_key(), None).unwrap();
+    let card = sign_sd_card(
+        CardPayloadInput {
+            did: author_did,
+            v: 200,
+            valid_until: 1_900_000_000,
+            max_hops: 2,
+            ad_count: 0,
+            allow_inquiries: false,
+            drops: vec![],
+        },
+        vec![(
+            CardItem::Name {
+                first_name: Some("Alice".to_string()),
+                last_name: None,
+            },
+            2,
+        )],
+        &author_sk,
+    )
+    .unwrap();
+
+    let full_bundle = CardBundle {
+        envelopes: vec![CardEnvelope {
+            hops: 1,
+            card_wire: humoco_market::render_wire(&card, 1, humoco_market::WireFilter::Full)
+                .unwrap(),
+        }],
+    };
+    let tomb_bundle = CardBundle {
+        envelopes: vec![CardEnvelope {
+            hops: 1,
+            card_wire: format!("{}~", card.jws),
+        }],
+    };
+    let full_bytes = serde_json::to_vec(&full_bundle).unwrap();
+    let tomb_bytes = serde_json::to_vec(&tomb_bundle).unwrap();
+
+    let blob = seal_multi_class_slot_blob(
+        &[
+            (&full_bytes, std::slice::from_ref(&active_vk)),
+            (&tomb_bytes, std::slice::from_ref(&evicted_vk)),
+        ],
+        131_072,
+    )
+    .unwrap();
+
+    let active_opened = open_slot_blob(&blob, &active_x_sk).unwrap().unwrap();
+    assert_eq!(active_opened, full_bundle);
+
+    let evicted_opened = open_slot_blob(&blob, &evicted_x_sk).unwrap().unwrap();
+    assert_eq!(evicted_opened, tomb_bundle);
+}

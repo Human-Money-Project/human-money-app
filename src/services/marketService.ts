@@ -19,7 +19,11 @@ import {
     FrontendTrustChangeImpact,
     FrontendPublicSyncInfo,
     FrontendSyncOverviewStatus,
+    FrontendAppNoticesResponse,
 } from "../types";
+import { APP_EVENTS, emitAppEvent } from "../utils/appEvents";
+import { detectIsWifiConnection } from "../utils/networkStatus";
+import { notifyAppNoticesUpdated, notifyMyProfileUpdated } from "../utils/syncEvents";
 
 export const marketService = {
     getMyMarketProfile: async (password?: string): Promise<FrontendMyMarketProfile> => {
@@ -30,10 +34,13 @@ export const marketService = {
         request: FrontendSaveMyMarketProfileRequest,
         password?: string
     ): Promise<FrontendMyMarketProfile> => {
-        return await invoke<FrontendMyMarketProfile>("save_my_market_profile", {
+        const res = await invoke<FrontendMyMarketProfile>("save_my_market_profile", {
             request,
             password: password || undefined,
         });
+        notifyMyProfileUpdated(res);
+        emitAppEvent(APP_EVENTS.MARKET_CARD_UPDATED);
+        return res;
     },
 
     setCardPublished: async (
@@ -41,33 +48,42 @@ export const marketService = {
         deleteRemote: boolean = false,
         password?: string
     ): Promise<FrontendMyMarketProfile> => {
-        return await invoke<FrontendMyMarketProfile>("set_card_published", {
+        const res = await invoke<FrontendMyMarketProfile>("set_card_published", {
             published,
             deleteRemote,
             password: password || undefined,
         });
+        notifyMyProfileUpdated(res);
+        emitAppEvent(APP_EVENTS.MARKET_CARD_UPDATED);
+        return res;
     },
 
     upsertAd: async (ad: FrontendAdInput, password?: string): Promise<FrontendMyMarketProfile> => {
-        return await invoke<FrontendMyMarketProfile>("upsert_ad", {
+        const res = await invoke<FrontendMyMarketProfile>("upsert_ad", {
             ad,
             password: password || undefined,
         });
+        emitAppEvent(APP_EVENTS.MARKET_CARD_UPDATED);
+        return res;
     },
 
     renewAd: async (id: string, durationDays: number, password?: string): Promise<FrontendMyMarketProfile> => {
-        return await invoke<FrontendMyMarketProfile>("renew_ad", {
+        const res = await invoke<FrontendMyMarketProfile>("renew_ad", {
             id,
             durationDays,
             password: password || undefined,
         });
+        emitAppEvent(APP_EVENTS.MARKET_CARD_UPDATED);
+        return res;
     },
 
     deleteAd: async (id: string, password?: string): Promise<FrontendMyMarketProfile> => {
-        return await invoke<FrontendMyMarketProfile>("delete_ad", {
+        const res = await invoke<FrontendMyMarketProfile>("delete_ad", {
             id,
             password: password || undefined,
         });
+        emitAppEvent(APP_EVENTS.MARKET_CARD_UPDATED);
+        return res;
     },
 
     getMarketView: async (password?: string): Promise<FrontendMarketSnapshot> => {
@@ -78,16 +94,18 @@ export const marketService = {
         return await invoke<FrontendForwardCardExport>("export_forward_card", { did, password: password || undefined });
     },
 
-    recommendMarketCard: async (did: string, password?: string): Promise<FrontendForwardCardExport> => {
-        return await invoke<FrontendForwardCardExport>("recommend_market_card", { did, password: password || undefined });
-    },
-
     importContactCard: async (payload: string, password?: string): Promise<FrontendImportCardResult> => {
-        return await invoke<FrontendImportCardResult>("import_contact_card", { payload, password: password || undefined });
+        const res = await invoke<FrontendImportCardResult>("import_contact_card", { payload, password: password || undefined });
+        if (res?.status === 'accepted') {
+            emitAppEvent(APP_EVENTS.MARKET_CARD_UPDATED);
+            emitAppEvent(APP_EVENTS.CONTACTS_UPDATED);
+        }
+        return res;
     },
 
     deleteForeignContactCard: async (did: string, password?: string): Promise<void> => {
-        return await invoke<void>("delete_foreign_contact_card", { did, password: password || undefined });
+        await invoke<void>("delete_foreign_contact_card", { did, password: password || undefined });
+        emitAppEvent(APP_EVENTS.MARKET_CARD_UPDATED);
     },
 
     getAdImage: async (ownerDid: string, imageToken: string, password?: string): Promise<string | null> => {
@@ -97,13 +115,25 @@ export const marketService = {
     // --- Sync Service Management ---
 
     prepareSyncSetup: async (
-        args?: { policy?: FrontendMemberPolicyDto; maxMembers?: number; maxTotalStorageMb?: number },
+        args?: {
+            policy?: FrontendMemberPolicyDto;
+            maxMembers?: number;
+            maxTotalStorageMb?: number;
+            maxUserStorageMb?: number;
+        },
         password?: string
     ): Promise<FrontendSyncSetupDraft> => {
         return await invoke<FrontendSyncSetupDraft>("prepare_sync_setup", {
             policy: args?.policy,
             maxMembers: args?.maxMembers,
             maxTotalStorageMb: args?.maxTotalStorageMb,
+            maxUserStorageMb: args?.maxUserStorageMb,
+            password: password || undefined,
+        });
+    },
+
+    getRustSyncConfig: async (password?: string): Promise<string> => {
+        return await invoke<string>("get_rust_sync_config", {
             password: password || undefined,
         });
     },
@@ -199,6 +229,20 @@ export const marketService = {
         return await invoke<void>("delete_sync_admin", password ? { password } : {});
     },
 
+    revokeOwnSyncServer: async (
+        effectiveAt: number | null,
+        reason?: string,
+        replacementWriteUrl?: string,
+        password?: string
+    ): Promise<FrontendSyncAdminStatus | null> => {
+        return await invoke<FrontendSyncAdminStatus | null>("revoke_own_sync_server", {
+            effectiveAt,
+            reason: reason || undefined,
+            replacementWriteUrl: replacementWriteUrl || undefined,
+            password: password || undefined,
+        });
+    },
+
     discoverAvailableSyncs: async (password?: string): Promise<FrontendDiscoveredSync[]> => {
         return await invoke<FrontendDiscoveredSync[]>("discover_available_syncs", password ? { password } : {});
     },
@@ -221,14 +265,50 @@ export const marketService = {
     },
 
     syncMarketChannels: async (
-        args?: { isWifi?: boolean; forceUpload?: boolean },
+        args?: { isWifi?: boolean; forceUpload?: boolean; background?: boolean },
         password?: string
     ): Promise<FrontendMarketSyncResult> => {
-        return await invoke<FrontendMarketSyncResult>("sync_market_channels", {
-            isWifi: args?.isWifi,
-            forceUpload: args?.forceUpload,
+        const payload: Record<string, unknown> = {
+            isWifi: args?.isWifi !== undefined ? args.isWifi : detectIsWifiConnection(),
+        };
+        if (args?.forceUpload !== undefined) payload.forceUpload = args.forceUpload;
+        if (args?.background) payload.respectCooldown = true;
+        if (password) payload.password = password;
+        const res = await invoke<FrontendMarketSyncResult>("sync_market_channels", payload);
+        notifyAppNoticesUpdated();
+        if (res) {
+            if (res.importedCards > 0 || (res.newAds ?? 0) > 0) {
+                emitAppEvent(APP_EVENTS.MARKET_CARD_UPDATED);
+            }
+            if (res.importedCards > 0) {
+                emitAppEvent(APP_EVENTS.CONTACTS_UPDATED);
+            }
+            if (res.importedWotLists > 0) {
+                emitAppEvent(APP_EVENTS.WOT_UPDATED);
+            }
+            if (res.uploadedTo > 0 || res.polledSyncs > 0 || res.importedCards > 0 || res.importedWotLists > 0) {
+                emitAppEvent(APP_EVENTS.SYNC_COMPLETED, { source: 'market' });
+            }
+        }
+        return res;
+    },
+
+    getAppNotices: async (password?: string): Promise<FrontendAppNoticesResponse> => {
+        return await invoke<FrontendAppNoticesResponse>("get_app_notices", password ? { password } : {});
+    },
+
+    markAppNoticesRead: async (
+        noticeId?: string | null,
+        password?: string
+    ): Promise<FrontendAppNoticesResponse> => {
+        return await invoke<FrontendAppNoticesResponse>("mark_app_notices_read", {
+            noticeId: noticeId || undefined,
             password: password || undefined,
         });
+    },
+
+    clearAppNotices: async (password?: string): Promise<FrontendAppNoticesResponse> => {
+        return await invoke<FrontendAppNoticesResponse>("clear_app_notices", password ? { password } : {});
     },
 
     deleteOwnSyncSlots: async (password?: string): Promise<number> => {
@@ -251,15 +331,3 @@ export const marketService = {
         return await invoke<number>("sync_channel_members", password ? { password } : {});
     },
 };
-
-export { channelMembersSyncManager } from './channelMembersSyncManager';
-import { channelMembersSyncManager } from './channelMembersSyncManager';
-
-/**
- * Triggers a debounced call to sync_channel_members with retry and quota handling.
- * Rapid consecutive edits to contacts/trust levels coalesce into a single upload.
- * Defaults to 1500ms when called via legacy signature, or custom delayMs (e.g. 250ms for snappy single edits).
- */
-export function triggerDebouncedChannelMembersSync(delayMs: number = 1500): void {
-    channelMembersSyncManager.trigger({ delayMs, resetQuota: true });
-}

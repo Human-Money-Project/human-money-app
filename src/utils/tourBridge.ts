@@ -1,34 +1,35 @@
 // src/utils/tourBridge.ts
-import { AppState } from '../types';
+import { AppState, UiMode, isPublicView } from '../types';
 
 export type SettingsTabId = 'profile' | 'security' | 'connection' | 'advanced';
 
 export interface HumocoTourState {
     appState?: AppState;
     isAuthenticated?: boolean;
-    isSessionActive?: boolean;
+    hasCachedSession?: boolean;
     isForkLocked?: boolean;
     isRecoveryRequired?: boolean;
     settingsTab?: SettingsTabId;
     profileName?: string;
+    uiMode?: UiMode;
 }
 
 export type TourListener = (state: HumocoTourState) => void;
 
-const PUBLIC_VIEWS = new Set([
-    'loading',
-    'needs_profile',
-    'needs_login',
-    'recreate_profile',
-    'restore_backup',
-    'needs_recovery',
-    'help_center'
-]);
+export interface HumocoTourBridge {
+    setState: (partial: HumocoTourState) => void;
+    getState: () => HumocoTourState;
+    subscribe: (listener: TourListener) => () => void;
+    registerSettingsTabSetter: (setter: ((tab: SettingsTabId) => void) | null) => void;
+    registerUiModeSetter: (setter: ((mode: UiMode) => void) | null) => void;
+    setUiMode: (mode: UiMode) => void;
+}
 
 class TourBridge {
     private state: HumocoTourState = {};
     private listeners = new Set<TourListener>();
     private settingsTabSetter: ((tab: SettingsTabId) => void) | null = null;
+    private uiModeSetter: ((mode: UiMode) => void) | null = null;
 
     getState(): HumocoTourState {
         return { ...this.state };
@@ -39,10 +40,10 @@ class TourBridge {
 
         // Automatically align authentication state for non-public views if not explicitly specified
         if (nextPartial.appState && nextPartial.isAuthenticated === undefined) {
-            const isPublic = PUBLIC_VIEWS.has(nextPartial.appState.view);
+            const isPublic = isPublicView(nextPartial.appState.view);
             nextPartial.isAuthenticated = !isPublic;
-            if (nextPartial.isSessionActive === undefined) {
-                nextPartial.isSessionActive = !isPublic;
+            if (nextPartial.hasCachedSession === undefined) {
+                nextPartial.hasCachedSession = !isPublic;
             }
         }
 
@@ -60,6 +61,10 @@ class TourBridge {
 
         if (nextPartial.settingsTab && this.settingsTabSetter) {
             this.settingsTabSetter(nextPartial.settingsTab);
+        }
+
+        if (nextPartial.uiMode && this.uiModeSetter) {
+            this.uiModeSetter(nextPartial.uiMode);
         }
 
         for (const listener of this.listeners) {
@@ -80,6 +85,14 @@ class TourBridge {
 
     registerSettingsTabSetter(setter: ((tab: SettingsTabId) => void) | null): void {
         this.settingsTabSetter = setter;
+    }
+
+    registerUiModeSetter(setter: ((mode: UiMode) => void) | null): void {
+        this.uiModeSetter = setter;
+    }
+
+    setUiMode(mode: UiMode): void {
+        this.setState({ uiMode: mode });
     }
 }
 

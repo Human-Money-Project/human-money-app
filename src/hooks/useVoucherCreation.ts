@@ -1,8 +1,9 @@
 // src/hooks/useVoucherCreation.ts
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { standardsService } from "../services/standardsService";
 import { profileService } from "../services/profileService";
 import { marketService } from "../services/marketService";
+import { settingsService } from "../services/settingsService";
 import { logger } from "../utils/log";
 import { stringifyError } from "../utils/errorHelper";
 import { 
@@ -10,9 +11,87 @@ import {
     VoucherStandardDefinition, 
     CreatorData, 
     CollateralData, 
-    NewVoucherData
+    NewVoucherData,
+    PublicProfile,
+    StoredAnchorTemplateMeta
 } from "../types";
 import { normalizeCoordinates } from "../utils/geoUtils";
+import { estimateIsoDurationMs, quarterEndUtcMs, formatQuarter } from "../utils/retentionQuarter";
+import { APP_EVENTS, useAppEvent } from "../utils/appEvents";
+
+/**
+ * Checks whether a voucher standard's immutable custom CEL rules require the creator's own gender.
+ * Guarantor-only rules (`s.role != 'creator'`) are handled at countersignature time and return false.
+ */
+export function standardRequiresCreatorGender(
+    parsedStandard?: VoucherStandardDefinition | null
+): boolean {
+    const customRules = parsedStandard?.immutable?.customRules;
+    if (!customRules) return false;
+    return Object.values(customRules).some((rule) => {
+        const expr = rule.expression;
+        if (!expr || !expr.includes("gender")) return false;
+        if (expr.includes("creator.gender")) return true;
+        return !/role\s*!=\s*['"]creator['"]/.test(expr);
+    });
+}
+
+/**
+ * Formats a concise localized one-sentence summary for a selected voucher standard.
+ */
+export function getStandardShortSummary(
+    parsedStandard: VoucherStandardDefinition | null | undefined,
+    language: string,
+    amount: string,
+    fallback: (name: string, unit: string) => string
+): string | null {
+    if (!parsedStandard) return null;
+    const descriptions = parsedStandard.mutable?.i18n?.descriptions || {};
+    const langCode = language.split(/[-_]/)[0]?.toLowerCase() || "";
+    const rawTemplate =
+        (langCode ? descriptions[langCode] : undefined) ||
+        descriptions.de ||
+        descriptions.en ||
+        Object.values(descriptions).find((val) => typeof val === "string" && val.trim().length > 0);
+    if (rawTemplate && rawTemplate.trim().length > 0) {
+        return rawTemplate.replace(/\{\{amount\}\}/g, amount.trim() || "1");
+    }
+    return fallback(
+        parsedStandard.immutable.identity.name,
+        parsedStandard.immutable.blueprint.unit
+    );
+}
+
+function mergeProfileIntoCreatorIdentity(
+    prev: CreatorData,
+    profile: PublicProfile,
+    serviceOffer?: string
+): CreatorData {
+    return {
+        ...prev,
+        firstName: profile.firstName || prev.firstName,
+        lastName: profile.lastName || prev.lastName,
+        organization: profile.organization || prev.organization,
+        community: profile.community || prev.community,
+        gender: profile.gender || prev.gender,
+        email: profile.email || prev.email,
+        phone: profile.phone || prev.phone,
+        url: profile.url || prev.url,
+        coordinates: profile.coordinates || prev.coordinates,
+        serviceOffer: serviceOffer || prev.serviceOffer,
+        needs: profile.needs || prev.needs,
+        pictureUrl: profile.pictureUrl || prev.pictureUrl,
+        address: profile.address
+            ? {
+                  street: profile.address.street || prev.address.street,
+                  houseNumber: profile.address.houseNumber || prev.address.houseNumber,
+                  zipCode: profile.address.zipCode || prev.address.zipCode,
+                  city: profile.address.city || prev.address.city,
+                  country: profile.address.country || prev.address.country,
+              }
+            : prev.address,
+    };
+}
 
 export function useVoucherCreation() {
     const [standards, setStandards] = useState<VoucherStandardInfo[]>([]);
@@ -40,35 +119,71 @@ export function useVoucherCreation() {
     const [isLoading, setIsLoading] = useState(true);
     const [coordWarning, setCoordWarning] = useState("");
     const [errors, setErrors] = useState<Record<string, boolean>>({});
+    const [anchorTemplates, setAnchorTemplates] = useState<StoredAnchorTemplateMeta[]>([]);
+    const [selectedAnchorId, setSelectedAnchorId] = useState<string | null>(null);
+    const hasUserSelectedAnchorRef = useRef(false);
+    const isMountedRef = useRef(true);
+    const standardParseSeqRef = useRef(0);
+
+    const handleSelectAnchor = useCallback((anchorId: string | null) => {
+        hasUserSelectedAnchorRef.current = true;
+        setSelectedAnchorId(anchorId);
+    }, []);
+
+    useEffect(() => {
+        isMountedRef.current = true;
+        return () => {
+            isMountedRef.current = false;
+        };
+    }, []);
 
     useEffect(() => {
         let active = true;
-        async function fetchStandards() {
-            try {
-                const fetchedStandards = await standardsService.getStandards();
-                if (!active) return;
-                setStandards(fetchedStandards);
-            } catch (e) {
-                if (!active) return;
-                logger.error(`Failed to fetch standards: ${stringifyError(e)}`);
-            } finally {
-                if (active) setIsLoading(false);
-            }
-        }
-        fetchStandards();
+        settingsService
+            .getConfig()
+            .then((cfg) => {
+                if (!active || !cfg?.lifecycle?.l2AnchorTemplatesMeta) return;
+                setAnchorTemplates(cfg.lifecycle.l2AnchorTemplatesMeta);
+            })
+            .catch(() => {
+                // Keep offline-only default if config is unavailable in isolated tests
+            });
         return () => { active = false; };
     }, []);
 
+    const refreshStandards = useCallback(async () => {
+        try {
+            const fetchedStandards = await standardsService.getStandards();
+            if (!isMountedRef.current) return;
+            setStandards(fetchedStandards);
+        } catch (e) {
+            if (!isMountedRef.current) return;
+            logger.error(`Failed to fetch standards: ${stringifyError(e)}`);
+        } finally {
+            if (isMountedRef.current) setIsLoading(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        void refreshStandards();
+    }, [refreshStandards]);
+
+    useAppEvent(APP_EVENTS.STANDARDS_UPDATED, () => {
+        void refreshStandards();
+    });
+
     const handleStandardChange = useCallback(async (newId: string) => {
+        const seq = ++standardParseSeqRef.current;
         setSelectedStandardId(newId);
         setErrors(prev => ({ ...prev, standard: false }));
-        
+
         const selectedStd = standards.find(s => s.id === newId);
         if (selectedStd) {
             try {
                 const parsed = await standardsService.parseStandard(selectedStd.content);
+                if (!isMountedRef.current || standardParseSeqRef.current !== seq) return;
                 setParsedStandard(parsed);
-                
+
                 if (parsed.mutable.appConfig.defaultValidityDuration) {
                     const duration = parsed.mutable.appConfig.defaultValidityDuration;
                     const match = duration.match(/P(\d+)([YMD])/);
@@ -78,6 +193,7 @@ export function useVoucherCreation() {
                     }
                 }
             } catch (e) {
+                if (!isMountedRef.current || standardParseSeqRef.current !== seq) return;
                 logger.error(`Failed to parse standard: ${stringifyError(e)}`);
                 setParsedStandard(null);
             }
@@ -86,13 +202,16 @@ export function useVoucherCreation() {
         }
     }, [standards]);
 
-    const handleLoadProfile = useCallback(async () => {
+    const syncProfileIdentity = useCallback(async (isActive: () => boolean) => {
         try {
             const profile = await profileService.getProfile();
+            if (!isActive()) return;
+
             let serviceOffer = profile.serviceOffer;
             if (!serviceOffer || serviceOffer.trim() === '') {
                 try {
                     const myMarket = await marketService.getMyMarketProfile();
+                    if (!isActive()) return;
                     if (myMarket.skills && myMarket.skills.length > 0) {
                         serviceOffer = myMarket.skills.map(s => s.title.trim()).filter(Boolean).join(', ');
                     }
@@ -101,84 +220,24 @@ export function useVoucherCreation() {
                 }
             }
 
-            setIdentity(prev => ({
-                ...prev,
-                firstName: profile.firstName || prev.firstName,
-                lastName: profile.lastName || prev.lastName,
-                organization: profile.organization || prev.organization,
-                community: profile.community || prev.community,
-                gender: profile.gender || prev.gender,
-                email: profile.email || prev.email,
-                phone: profile.phone || prev.phone,
-                url: profile.url || prev.url,
-                coordinates: profile.coordinates || prev.coordinates,
-                serviceOffer: serviceOffer || prev.serviceOffer,
-                needs: profile.needs || prev.needs,
-                pictureUrl: profile.pictureUrl || prev.pictureUrl,
-                address: profile.address ? {
-                    street: profile.address.street || prev.address.street,
-                    houseNumber: profile.address.houseNumber || prev.address.houseNumber,
-                    zipCode: profile.address.zipCode || prev.address.zipCode,
-                    city: profile.address.city || prev.address.city,
-                    country: profile.address.country || prev.address.country,
-                } : prev.address
-            }));
+            if (!isActive()) return;
+            setIdentity(prev => mergeProfileIntoCreatorIdentity(prev, profile, serviceOffer));
             logger.info("CreateVoucher: Profile data synchronized.");
         } catch (e) {
+            if (!isActive()) return;
             logger.error(`Failed to load profile: ${stringifyError(e)}`);
         }
     }, []);
 
+    const handleLoadProfile = useCallback(async () => {
+        await syncProfileIdentity(() => isMountedRef.current);
+    }, [syncProfileIdentity]);
+
     useEffect(() => {
         let active = true;
-        (async () => {
-            try {
-                const profile = await profileService.getProfile();
-                if (!active) return;
-                let serviceOffer = profile.serviceOffer;
-                if (!serviceOffer || serviceOffer.trim() === '') {
-                    try {
-                        const myMarket = await marketService.getMyMarketProfile();
-                        if (!active) return;
-                        if (myMarket.skills && myMarket.skills.length > 0) {
-                            serviceOffer = myMarket.skills.map(s => s.title.trim()).filter(Boolean).join(', ');
-                        }
-                    } catch {
-                        // Ignore if market profile cannot be loaded
-                    }
-                }
-
-                if (!active) return;
-                setIdentity(prev => ({
-                    ...prev,
-                    firstName: profile.firstName || prev.firstName,
-                    lastName: profile.lastName || prev.lastName,
-                    organization: profile.organization || prev.organization,
-                    community: profile.community || prev.community,
-                    gender: profile.gender || prev.gender,
-                    email: profile.email || prev.email,
-                    phone: profile.phone || prev.phone,
-                    url: profile.url || prev.url,
-                    coordinates: profile.coordinates || prev.coordinates,
-                    serviceOffer: serviceOffer || prev.serviceOffer,
-                    needs: profile.needs || prev.needs,
-                    pictureUrl: profile.pictureUrl || prev.pictureUrl,
-                    address: profile.address ? {
-                        street: profile.address.street || prev.address.street,
-                        houseNumber: profile.address.houseNumber || prev.address.houseNumber,
-                        zipCode: profile.address.zipCode || prev.address.zipCode,
-                        city: profile.address.city || prev.address.city,
-                        country: profile.address.country || prev.address.country,
-                    } : prev.address
-                }));
-                logger.info("CreateVoucher: Profile data synchronized.");
-            } catch (e) {
-                if (!active) return;
-                logger.error(`Failed to load profile: ${stringifyError(e)}`);
-            }
-        })();
+        void syncProfileIdentity(() => active);
         return () => { active = false; };
-    }, []);
+    }, [syncProfileIdentity]);
 
     const handleCoordBlur = useCallback(() => {
         if (!identity.coordinates) {
@@ -212,33 +271,76 @@ export function useVoucherCreation() {
         }
     }, [identity.lastName]);
 
+    useEffect(() => {
+        if (!standardRequiresCreatorGender(parsedStandard) || identity.gender === "1" || identity.gender === "2") {
+            setErrors(prev => prev.gender ? { ...prev, gender: false } : prev);
+        }
+    }, [parsedStandard, identity.gender]);
+
     const validate = useCallback(() => {
         const newErrors: Record<string, boolean> = {};
         if (!selectedStandardId) newErrors.standard = true;
         if (!amount) newErrors.amount = true;
         if (!identity.firstName) newErrors.firstName = true;
         if (!identity.lastName) newErrors.lastName = true;
+        if (standardRequiresCreatorGender(parsedStandard) && identity.gender !== "1" && identity.gender !== "2") {
+            newErrors.gender = true;
+        }
         
         setErrors(newErrors);
         return newErrors;
-    }, [selectedStandardId, amount, identity]);
+    }, [selectedStandardId, amount, identity, parsedStandard]);
+
+    const validityDurationStr = validityValue > 0 ? `P${validityValue}${validityUnit}` : parsedStandard?.mutable?.appConfig?.defaultValidityDuration;
+    const historyRetentionIso = parsedStandard?.mutable?.appConfig?.serverHistoryRetention || "P1Y";
+    const estimatedDeletableAtMs =
+        Date.now() +
+        estimateIsoDurationMs(validityDurationStr) +
+        estimateIsoDurationMs(historyRetentionIso);
+
+    useEffect(() => {
+        if (hasUserSelectedAnchorRef.current) return;
+        if (anchorTemplates.length === 0) {
+            setSelectedAnchorId(null);
+            return;
+        }
+        const compatible = anchorTemplates.find(
+            (tpl) => (quarterEndUtcMs(tpl.retainUntilQuarter) ?? 0) >= estimatedDeletableAtMs
+        );
+        setSelectedAnchorId(compatible ? compatible.anchorId : null);
+    }, [anchorTemplates, estimatedDeletableAtMs]);
+
+    const selectedAnchorTemplate =
+        anchorTemplates.find((tpl) => tpl.anchorId === selectedAnchorId) || null;
+    const retentionInsufficient = Boolean(
+        selectedAnchorTemplate &&
+            (quarterEndUtcMs(selectedAnchorTemplate.retainUntilQuarter) ?? 0) < estimatedDeletableAtMs
+    );
+    const selectedAnchorQuarterLabel = selectedAnchorTemplate
+        ? formatQuarter(selectedAnchorTemplate.retainUntilQuarter)
+        : null;
 
     const prepareVoucherData = useCallback((): NewVoucherData => {
         const validityDuration = validityValue > 0 ? `P${validityValue}${validityUnit}` : null;
         const { street, houseNumber, zipCode, city, country } = identity.address;
         const fullAddress = `${street} ${houseNumber}, ${zipCode} ${city}, ${country}`.trim();
+        const creatorGender = standardRequiresCreatorGender(parsedStandard) ? identity.gender : "0";
+        const normalizedAmount = amount.trim().replace(',', '.');
+        const normalizedCollateral = collateral.amount.trim().replace(',', '.');
         
         return {
             validityDuration,
             nonRedeemableTestVoucher: nonRedeemable,
-            nominalValue: { amount, unit: parsedStandard?.immutable.blueprint.unit || "Units" },
-            collateral,
+            nominalValue: { amount: normalizedAmount, unit: parsedStandard?.immutable.blueprint.unit || "Units" },
+            collateral: { ...collateral, amount: normalizedCollateral },
             creator: {
                 ...identity,
+                gender: creatorGender,
                 address: { ...identity.address, fullAddress }
             },
+            layer2Anchor: selectedAnchorId || null,
         };
-    }, [identity, collateral, amount, nonRedeemable, parsedStandard, validityValue, validityUnit]);
+    }, [identity, collateral, amount, nonRedeemable, parsedStandard, validityValue, validityUnit, selectedAnchorId]);
 
     return {
         standards,
@@ -253,6 +355,11 @@ export function useVoucherCreation() {
         isLoading,
         coordWarning,
         errors,
+        anchorTemplates,
+        selectedAnchorId,
+        selectedAnchorTemplate,
+        selectedAnchorQuarterLabel,
+        retentionInsufficient,
         setAmount,
         setValidityValue,
         setValidityUnit,
@@ -260,6 +367,7 @@ export function useVoucherCreation() {
         setIdentity,
         setCollateral,
         setErrors,
+        setSelectedAnchorId: handleSelectAnchor,
         handleStandardChange,
         handleLoadProfile,
         handleCoordBlur,

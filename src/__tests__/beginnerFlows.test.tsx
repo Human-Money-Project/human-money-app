@@ -1,14 +1,27 @@
 // src/__tests__/beginnerFlows.test.tsx
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { FirstStepsChecklist } from '../components/FirstStepsChecklist';
-import { BackupSettingsCard } from '../components/BackupSettingsCard';
-import { AddContactModal } from '../components/AddContactModal';
-import ContactDialog from '../components/ContactDialog';
+import { invoke } from '@tauri-apps/api/core';
+import { FirstStepsChecklist } from '../components/wallet/FirstStepsChecklist';
+import { BackupSettingsCard } from '../components/settings/BackupSettingsCard';
+import { AddContactModal } from '../components/contacts/AddContactModal';
+import ContactDialog from '../components/contacts/ContactDialog';
 import { ProfileCardEditor } from '../components/marketplace/ProfileCardEditor';
 import { AdEditorModal } from '../components/marketplace/AdEditorModal';
+import { SendView } from '../components/transfer/SendView';
+import { ReceiveView } from '../components/transfer/ReceiveView';
+import { SettingsView } from '../components/settings/SettingsView';
+import { CreateVoucher } from '../components/wallet/CreateVoucher';
+import { HelpCenterView } from '../components/support/HelpCenterView';
+import { ConflictDetailsView } from '../components/conflicts/ConflictDetailsView';
+import { UiModeProvider } from '../context/UiModeContext';
+import { UiModeToggle } from '../components/ui/UiModeToggle';
+import { Advanced } from '../components/ui/Advanced';
+import { TechId } from '../components/ui/TechId';
 import { backupService } from '../services/backupService';
-import { FrontendMyMarketProfile, AppSettings } from '../types';
+import { contactService } from '../services/contactService';
+import { settingsService } from '../services/settingsService';
+import { AppConfigDto, FrontendMyMarketProfile, Contact } from '../types';
 
 const mockNavigate = vi.fn();
 const mockGoBack = vi.fn();
@@ -32,8 +45,10 @@ vi.mock('../context/NavigationContext', () => ({
 vi.mock('../context/SessionContext', () => ({
     useSession: () => ({
         protectAction: mockProtectAction,
-        isSessionActive: true,
+        isAuthenticated: true,
+        hasCachedSession: true,
     }),
+    useOptionalSession: () => null,
 }));
 
 vi.mock('../services/backupService', () => ({
@@ -53,7 +68,7 @@ vi.mock('../services/contactService', () => ({
 
 vi.mock('../services/marketService', () => ({
     marketService: {
-        getMyMarketProfile: vi.fn(),
+        getMyMarketProfile: vi.fn().mockResolvedValue(null),
         saveMyMarketProfile: vi.fn(),
         setCardPublished: vi.fn(),
         upsertAd: vi.fn(),
@@ -62,6 +77,7 @@ vi.mock('../services/marketService', () => ({
         getMarketView: vi.fn(),
         previewContactTrustChange: vi.fn().mockResolvedValue(null),
         probePublicSync: vi.fn(),
+        discoverAvailableSyncs: vi.fn().mockResolvedValue([]),
         getSyncOverviewStatus: vi.fn().mockResolvedValue({
             configuredCount: 1,
             activeCount: 1,
@@ -71,26 +87,69 @@ vi.mock('../services/marketService', () => ({
     },
 }));
 
+function createBeginnerConfig(backupSyncFolder: string | null = '/fake/backup/path'): AppConfigDto {
+    return {
+        uiPreferences: {
+            uiMode: 'simple',
+            lastUsedDirectory: null,
+            balanceViewMode: 'spendable',
+            marketShowUnknown: true,
+            maxStoredCards: 2000,
+            marketSendCardOnPayment: false,
+            marketSyncEnabled: true,
+            shareMinLevel: 1,
+            marketPollWifiOnly: false,
+            wotShareViaSync: true,
+            postAcceptFromContacts: true,
+            mediaAutoLoadMaxHops: 2,
+        },
+        securityPolicy: {
+            sessionTimeoutSeconds: 300,
+            privacyDefault: 'ask',
+            devModeUnlocked: false,
+            autoBackupEnabled: true,
+            syncBackupEnabled: true,
+            backupSyncFolder,
+            backupProtectionMode: null,
+            ownNominatedLockServer: null,
+            marketSelectedSyncs: [],
+            publicSyncs: [],
+        },
+        lifecycle: {
+            pendingRestoreL2Reconciliation: false,
+            backupDirty: false,
+            lastBackupAt: null,
+            lastSyncBackupAt: null,
+            l2ProbeCache: {},
+            l2AnchorTemplatesMeta: [],
+        },
+    };
+}
+
 vi.mock('../services/settingsService', () => ({
     settingsService: {
-        getSettings: vi.fn().mockResolvedValue({
-            autoLockMinutes: 15,
-            sessionTimeoutSeconds: 300,
-            devModeUnlocked: false,
-            privacyDefault: 'ask',
-            preferredLanguage: 'de',
-            customServers: [],
-            regionalMeshSources: [],
-            backupTargetFolder: '/fake/backup/path',
-            backupFrequency: 'always',
-        }),
-        saveSettings: vi.fn(),
+        getConfig: vi.fn().mockImplementation(async () => createBeginnerConfig()),
+        patchUiPreferences: vi.fn().mockImplementation(async (patch: any) => ({
+            ...createBeginnerConfig().uiPreferences,
+            ...patch,
+        })),
+        patchSecurityPolicy: vi.fn().mockImplementation(async (patch: any) => ({
+            ...createBeginnerConfig().securityPolicy,
+            ...patch,
+        })),
+        prewarmL2Checkout: vi.fn().mockResolvedValue(undefined),
+        getReachPreset: vi.fn().mockResolvedValue('medium'),
+        applyReachPreset: vi.fn().mockResolvedValue({}),
     },
 }));
 
 vi.mock('@tauri-apps/plugin-dialog', () => ({
     open: vi.fn(),
     save: vi.fn(),
+}));
+
+vi.mock('@tauri-apps/api/core', () => ({
+    invoke: vi.fn(),
 }));
 
 vi.mock('@tauri-apps/plugin-fs', () => ({
@@ -135,16 +194,7 @@ describe('Beginner User Tasks (Integration Flows)', () => {
         });
 
         // Step 2: Render BackupSettingsCard in the Security & Backup tab
-        const mockSettings: AppSettings = {
-            sessionTimeoutSeconds: 300,
-            devModeUnlocked: false,
-            privacyDefault: 'ask',
-            customServers: [],
-            regionalMeshSources: [],
-            backupSyncFolder: '/home/user/Backups',
-            backupFrequency: 'after_mutation',
-            marketSyncEnabled: true,
-        };
+        const mockConfig = createBeginnerConfig('/home/user/Backups');
 
         (backupService.getBackupStatus as any).mockResolvedValue({
             status: 'ok',
@@ -167,7 +217,7 @@ describe('Beginner User Tasks (Integration Flows)', () => {
             hasAuthorizedSyncBackupTarget: true,
         });
 
-        render(<BackupSettingsCard settings={mockSettings} onSettingsUpdated={vi.fn()} />);
+        render(<BackupSettingsCard config={mockConfig} onConfigUpdated={vi.fn()} />);
 
         // Wait for backup card to load
         await waitFor(() => {
@@ -200,7 +250,7 @@ describe('Beginner User Tasks (Integration Flows)', () => {
         const mockOpenManualAdd = vi.fn();
         const mockContactAdded = vi.fn();
 
-        // Step 1: User opens AddContactModal and chooses "Manuell eingeben"
+        // Step 1: User opens AddContactModal in Simple mode and chooses manual entry via Other ways disclosure
         const { unmount } = render(
             <AddContactModal
                 isOpen={true}
@@ -212,9 +262,10 @@ describe('Beginner User Tasks (Integration Flows)', () => {
             />
         );
 
-        expect(screen.getByTestId('add-contact-tiles')).toBeInTheDocument();
-        const manualTile = screen.getByTestId('add-tile-manual');
-        fireEvent.click(manualTile);
+        expect(screen.getByTestId('smart-add-contact-panel')).toBeInTheDocument();
+        expect(screen.queryByTestId('add-contact-tiles')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('add-contact-other-ways-toggle'));
+        fireEvent.click(screen.getByTestId('add-other-manual'));
 
         expect(mockOpenManualAdd).toHaveBeenCalled();
         unmount();
@@ -305,6 +356,10 @@ describe('Beginner User Tasks (Integration Flows)', () => {
             />
         );
 
+        // Verify Simple mode shows visibility presets instead of 11 individual badges
+        expect(screen.getByTestId('preset-option-local')).toBeInTheDocument();
+        expect(screen.queryByTestId('visibility-btn-name')).not.toBeInTheDocument();
+
         // Click "Fähigkeit hinzufügen"
         const addSkillBtn = screen.getByTestId('add-skill-button');
         fireEvent.click(addSkillBtn);
@@ -334,7 +389,7 @@ describe('Beginner User Tasks (Integration Flows)', () => {
         });
         unmountEditor();
 
-        // Step 2: Test AdEditorModal for creating a 90-day ad
+        // Step 2: Test AdEditorModal for creating a 90-day ad using Simple price chips
         const mockSaveAd = vi.fn().mockResolvedValue(undefined);
         render(
             <AdEditorModal
@@ -351,8 +406,8 @@ describe('Beginner User Tasks (Integration Flows)', () => {
         const textInput = screen.getByTestId('ad-text-input');
         fireEvent.change(textInput, { target: { value: 'Verschiedene samenfeste Sorten aus Freilandkultur.' } });
 
-        const pricingInput = screen.getByTestId('ad-pricing-input');
-        fireEvent.change(pricingInput, { target: { value: '15 Minuto' } });
+        fireEvent.click(screen.getByTestId('price-chip-minuto'));
+        fireEvent.change(screen.getByTestId('ad-price-amount-input'), { target: { value: '15' } });
 
         // Submit Ad
         const submitBtn = screen.getByTestId('ad-submit-button');
@@ -370,5 +425,365 @@ describe('Beginner User Tasks (Integration Flows)', () => {
                 })
             );
         });
+    });
+
+    it('Task 4: hides technical Advanced elements and raw did:key in Simple mode and reveals them in Expert mode', () => {
+        const sampleDid = 'did:key:z6MkuBeginnerSampleDid987654';
+
+        const { container } = render(
+            <UiModeProvider>
+                <UiModeToggle variant="compact" />
+                <TechId value={sampleDid} kind="did" />
+                <Advanced>
+                    <div data-testid="advanced-raw-panel">Raw Transaction JSON</div>
+                </Advanced>
+            </UiModeProvider>
+        );
+
+        // Simple mode by default: no Advanced panel, no raw did:key in DOM
+        expect(screen.queryByTestId('advanced-raw-panel')).not.toBeInTheDocument();
+        expect(screen.getByTestId('tech-id-value')).toHaveTextContent('…987654');
+        expect(container.innerHTML).not.toContain('did:key:');
+
+        // Switch to Expert mode
+        fireEvent.click(screen.getByTestId('ui-mode-expert'));
+        expect(screen.getByTestId('advanced-raw-panel')).toBeInTheDocument();
+        expect(screen.getByTestId('tech-id-value')).toHaveTextContent(sampleDid);
+        expect(localStorage.length).toBe(0);
+
+        // Switch back to Simple mode
+        fireEvent.click(screen.getByTestId('ui-mode-simple'));
+        expect(screen.queryByTestId('advanced-raw-panel')).not.toBeInTheDocument();
+        expect(container.innerHTML).not.toContain('did:key:');
+    });
+
+    it('Task 5 (APP-UX-09 P3): keeps SendView and ReceiveView simple, unified, and free of raw did:key in Simple mode', async () => {
+        const ownDid = 'did:key:z6MkuBeginnerOwnDid000111';
+        const aliceDid = 'did:key:z6MkuBeginnerAlice222333';
+        const sampleConfig = createBeginnerConfig('/fake/backup/path');
+        const sampleStandard = {
+            id: 'std-minuto',
+            displayName: 'Minuto (Min)',
+            content: 'name = "Minuto"\nuuid = "std-minuto"\nunit = "Min"\nabbreviation = "Min"\namount_decimal_places = 2',
+        };
+
+        const mockContacts: Contact[] = [
+            {
+                did: aliceDid,
+                profile: { id: aliceDid, firstName: 'Alice', lastName: 'Beginner' },
+                tags: [],
+                addedAt: '2026-01-01T00:00:00Z',
+            },
+        ];
+
+        vi.mocked(contactService.getContacts).mockResolvedValue(mockContacts);
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue({
+            status: 'ok',
+            lastBackupAt: null,
+            backupDirty: false,
+            syncFolder: null,
+            changedBlobs: 0,
+            syncBackupEnabled: true,
+            lastSyncBackupAt: null,
+            hasAuthorizedSyncBackupTarget: false,
+        });
+
+        vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+            if (cmd === 'get_voucher_summaries') {
+                return [
+                    {
+                        localInstanceId: 'v-real-1',
+                        status: 'active',
+                        validUntil: '2099-01-01',
+                        creatorId: ownDid,
+                        description: 'Zeitgutschein',
+                        currentAmount: '50.00',
+                        unit: 'Min',
+                        rawStandardName: 'Minuto',
+                        voucherStandardUuid: 'std-minuto',
+                        transactionCount: 1,
+                        signaturesCount: 1,
+                        hasCollateral: false,
+                        isTestVoucher: false,
+                        displayCurrency: 'Minuto',
+                        displayStandardName: 'Minuto',
+                        allowPartialTransfers: true,
+                    },
+                ];
+            }
+            if (cmd === 'get_active_asset_classes') {
+                return [
+                    {
+                        standardUuid: 'std-minuto',
+                        isTestVoucher: false,
+                        displayStandardName: 'Minuto',
+                        displayCurrency: 'Minuto',
+                    },
+                ];
+            }
+            if (cmd === 'get_voucher_standards') return [sampleStandard];
+            if (cmd === 'get_contacts') return mockContacts;
+            if (cmd === 'get_user_profile') {
+                return { id: ownDid, firstName: 'Max', lastName: 'Mustermann' };
+            }
+            if (cmd === 'get_user_id') return ownDid;
+            if (cmd === 'get_app_config') return sampleConfig;
+            if (cmd === 'encode_text_qr_svg') return '<svg data-testid="mock-beginner-qr"></svg>';
+            return undefined;
+        });
+
+        // 1. SendView in Simple mode
+        const sendRender = render(
+            <UiModeProvider>
+                <SendView />
+            </UiModeProvider>
+        );
+
+        await waitFor(() => {
+            expect(sendRender.container.querySelector('#target-amount')).toBeInTheDocument();
+        });
+
+        expect(sendRender.container.textContent).not.toContain('did:key:');
+        expect(screen.getByTestId('manual-voucher-selection-toggle')).toBeInTheDocument();
+        expect(screen.queryByTestId(`quick-contact-${aliceDid}`)).toBeInTheDocument();
+
+        fireEvent.click(screen.getByTestId(`quick-contact-${aliceDid}`));
+        const amountInput = sendRender.container.querySelector('#target-amount') as HTMLInputElement;
+        fireEvent.change(amountInput, { target: { value: '20' } });
+        expect(amountInput.value).toBe('20');
+
+        sendRender.unmount();
+
+        // 2. ReceiveView in Simple mode
+        const receiveRender = render(
+            <UiModeProvider>
+                <ReceiveView onBack={vi.fn()} onReceiveSuccess={vi.fn()} />
+            </UiModeProvider>
+        );
+
+        await waitFor(() => {
+            expect(screen.getByTestId('receive-qr-svg')).toBeInTheDocument();
+            expect(receiveRender.container.querySelector('#bundle-drop-zone')).toBeInTheDocument();
+        });
+
+        expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+        expect(receiveRender.container.textContent).not.toContain('did:key:');
+    });
+
+    /**
+     * Task 6: Simple-mode settings show 6 clear blocks without expert tabs or Save button,
+     * hide technical DIDs, and auto-save all 4 sync channels via the master toggle.
+     */
+    it('Task 6: beginner uses simple 6-block settings with auto-save master sync toggle', async () => {
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue({
+            status: 'ok',
+            lastBackupAt: '2026-11-15T12:00:00Z',
+            backupDirty: false,
+            syncFolder: '/fake/backup/path',
+            changedBlobs: 0,
+            syncBackupEnabled: true,
+            lastSyncBackupAt: null,
+            hasAuthorizedSyncBackupTarget: true,
+        } as Awaited<ReturnType<typeof backupService.getBackupStatus>>);
+        vi.mocked(settingsService.patchUiPreferences).mockResolvedValue({
+            ...createBeginnerConfig().uiPreferences,
+            postAcceptFromContacts: false,
+            marketSyncEnabled: false,
+            wotShareViaSync: false,
+        });
+        vi.mocked(settingsService.patchSecurityPolicy).mockResolvedValue({
+            ...createBeginnerConfig().securityPolicy,
+            syncBackupEnabled: false,
+        });
+
+        const settingsRender = render(
+            <UiModeProvider>
+                <SettingsView onBack={vi.fn()} />
+            </UiModeProvider>
+        );
+
+        await waitFor(() => {
+            expect(screen.getByTestId('simple-blocks-layout')).toBeInTheDocument();
+        });
+
+        expect(screen.queryByTestId('expert-tabs-layout')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Save System Changes|Einstellungen speichern/i })).not.toBeInTheDocument();
+        expect(settingsRender.container.textContent).not.toContain('did:key:');
+
+        expect(settingsRender.container.querySelector('#settings-profile-section')).toBeInTheDocument();
+        expect(settingsRender.container.querySelector('#settings-security-section')).toBeInTheDocument();
+        expect(settingsRender.container.querySelector('#settings-reach-section')).toBeInTheDocument();
+        expect(settingsRender.container.querySelector('#settings-sync-section')).toBeInTheDocument();
+        expect(settingsRender.container.querySelector('#settings-view-section')).toBeInTheDocument();
+        expect(settingsRender.container.querySelector('#settings-danger-section')).toBeInTheDocument();
+
+        const masterToggle = screen.getByTestId('auto-sync-master-toggle');
+        fireEvent.click(masterToggle);
+
+        await waitFor(() => {
+            expect(settingsService.patchSecurityPolicy).toHaveBeenCalledWith(
+                { syncBackupEnabled: false },
+                undefined
+            );
+            expect(settingsService.patchUiPreferences).toHaveBeenCalledWith(
+                {
+                    postAcceptFromContacts: false,
+                    marketSyncEnabled: false,
+                    wotShareViaSync: false,
+                },
+                undefined
+            );
+        });
+    });
+
+    /**
+     * Task 7: Simple-mode voucher creation adopts profile summary, defaults to Test mode,
+     * hides expert fields (validity, manage standards, gender for FreeTaler, collateral),
+     * and opens confirmation modal.
+     */
+    it('Task 7: beginner creates a test voucher in simple mode with adopted profile and no expert fields', async () => {
+        const simpleStandards = [
+            {
+                id: 'freetaler_v1',
+                displayName: 'FreeTaler',
+                content: 'name = "FreeTaler"\nunit = "Taler"',
+            },
+        ];
+
+        vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+            if (cmd === 'get_voucher_standards') return simpleStandards;
+            if (cmd === 'get_user_profile') {
+                return {
+                    firstName: 'Alice',
+                    lastName: 'Musterfrau',
+                    gender: '0',
+                    serviceOffer: 'Gardening',
+                    address: { city: 'Freiburg' },
+                };
+            }
+            if (cmd === 'parse_standard_toml') {
+                return {
+                    immutable: {
+                        identity: { uuid: 'freetaler-uuid', name: 'FreeTaler', abbreviation: 'Taler' },
+                        blueprint: {
+                            unit: 'Taler',
+                            primaryRedemptionType: 'goodsOrServices',
+                            collateralType: 'personalGuarantee',
+                        },
+                        features: {
+                            allowPartialTransfers: true,
+                            balancesAreSummable: true,
+                            amountDecimalPlaces: 4,
+                            privacyMode: 'public',
+                            allowedTTypes: [],
+                        },
+                        issuance: {
+                            validityDurationRange: [],
+                            issuanceMinimumValidityDuration: 'P1Y',
+                            additionalSignaturesRange: [],
+                            allowedSignatureRoles: [],
+                        },
+                        customRules: {},
+                    },
+                    mutable: {
+                        metadata: { issuerName: 'Human Money Project', keywords: [] },
+                        appConfig: { defaultValidityDuration: 'P1Y' },
+                        i18n: { descriptions: {}, footnotes: {}, collateralDescriptions: {} },
+                    },
+                };
+            }
+            return undefined;
+        });
+
+        const { container } = render(
+            <UiModeProvider>
+                <CreateVoucher onVoucherCreated={vi.fn()} onCancel={vi.fn()} />
+            </UiModeProvider>
+        );
+
+        await waitFor(() => {
+            expect(screen.getByTestId('creator-profile-summary')).toHaveTextContent('Alice Musterfrau, Freiburg');
+        });
+
+        expect(screen.queryByTestId('manage-standards-button')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('voucher-validity-toggle')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('creator-gender-select')).not.toBeInTheDocument();
+        expect(container.textContent).not.toContain('did:key:');
+
+        const typeSelect = container.querySelector('#voucher-type') as HTMLSelectElement;
+        expect(typeSelect).toBeInTheDocument();
+        fireEvent.change(typeSelect, { target: { value: 'freetaler_v1' } });
+
+        await waitFor(() => {
+            expect(screen.getByTestId('standard-short-description')).toBeInTheDocument();
+        });
+
+        const amountInput = container.querySelector('#voucher-amount') as HTMLInputElement;
+        fireEvent.change(amountInput, { target: { value: '25' } });
+
+        const submitButton = container.querySelector('form button[type="submit"]') as HTMLButtonElement;
+        fireEvent.click(submitButton);
+
+        await waitFor(() => {
+            expect(screen.getByRole('dialog')).toBeInTheDocument();
+        });
+    });
+
+    it('Task 8: P10 organizes Help Center for beginners and answers 3 conflict questions calmly', async () => {
+        render(
+            <UiModeProvider>
+                <HelpCenterView onBack={vi.fn()} />
+            </UiModeProvider>
+        );
+
+        await waitFor(() => {
+            expect(screen.getByTestId('help-group-heading-firstSteps')).toBeInTheDocument();
+        });
+
+        expect(screen.getByTestId('help-group-heading-faq')).toBeInTheDocument();
+        expect(screen.getByTestId('help-center-expert-topics-toggle')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'For Advanced Users' })).not.toBeInTheDocument();
+        expect(screen.getByText('Which Backup Do I Need?')).toBeInTheDocument();
+        expect(screen.getByText('Is This Bitcoin or Cryptocurrency?')).toBeInTheDocument();
+
+        vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+            if (cmd === 'get_proof_of_double_spend') {
+                return {
+                    proof: {
+                        proofId: 'proof-task8-abc',
+                        offenderId: 'did:key:z6MkTask8OffenderXYZ999',
+                        reportTimestamp: '2024-06-01T12:00:00Z',
+                        affectedVoucherName: 'Minuto Neighbor',
+                        conflictingTransactions: [
+                            { tId: 'tx-a', tTime: '2024-06-01T10:00:00Z', amount: '15', recipientId: 'did:key:rec1' },
+                            { tId: 'tx-b', tTime: '2024-06-01T10:05:00Z', amount: '15', recipientId: 'did:key:rec2' },
+                        ],
+                        isResolved: false,
+                        isCryptographicallyAttributed: true,
+                    },
+                    localOverride: false,
+                    conflictRole: 'victim',
+                };
+            }
+            if (cmd === 'get_contacts') return [];
+            return undefined;
+        });
+
+        const { container: conflictContainer } = render(
+            <UiModeProvider>
+                <ConflictDetailsView proofId="proof-task8-abc" onBack={vi.fn()} />
+            </UiModeProvider>
+        );
+
+        await waitFor(() => {
+            expect(screen.getByTestId('conflict-three-questions')).toBeInTheDocument();
+        });
+
+        expect(screen.getByText('What happened?')).toBeInTheDocument();
+        expect(screen.getByText('Is my voucher still valid?')).toBeInTheDocument();
+        expect(screen.getByText('What should I do?')).toBeInTheDocument();
+        expect(conflictContainer.textContent).not.toContain('did:key:z6MkTask8');
+        expect(screen.queryByTestId('conflict-evidence-section')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('conflict-local-override-section')).not.toBeInTheDocument();
     });
 });
