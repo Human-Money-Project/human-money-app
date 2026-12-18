@@ -20,7 +20,7 @@ import { translateError, stringifyError } from '../../utils/errorHelper';
 import type { DirectionFilter, PeriodFilter } from './HistoryFilterBar';
 import type { AppConfigDto, TransactionRecord, WalletEvent } from '../../types';
 
-export function useTransactionHistory() {
+export function useTransactionHistory(initialExpandedId?: string) {
     const { t } = useTranslation();
     const { navigate, goBack } = useNavigation();
     const session = useOptionalSession();
@@ -37,7 +37,13 @@ export function useTransactionHistory() {
     const [isLoading, setIsLoading] = useState(true);
     const [bundleFeedback, setBundleFeedback] = useState<Record<string, string>>({});
     const [isSavingBundle, setIsSavingBundle] = useState<string | null>(null);
-    const [expandedId, setExpandedId] = useState<string | null>(null);
+    const [expandedId, setExpandedId] = useState<string | null>(initialExpandedId ?? null);
+
+    useEffect(() => {
+        if (initialExpandedId !== undefined) {
+            setExpandedId(initialExpandedId);
+        }
+    }, [initialExpandedId]);
     const [unacknowledgedPayments, setUnacknowledgedPayments] = useState<string[]>([]);
     const [isRedepositingId, setIsRedepositingId] = useState<string | null>(null);
     const [redepositFeedback, setRedepositFeedback] = useState<Record<string, string>>({});

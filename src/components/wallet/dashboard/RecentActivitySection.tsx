@@ -1,5 +1,5 @@
 // src/components/wallet/dashboard/RecentActivitySection.tsx
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     Plus,
@@ -10,12 +10,14 @@ import {
     AlertCircle,
 } from 'lucide-react';
 import { Card } from '../../ui/Card';
+import { formatDateTime, formatSummary } from '../../../utils/format';
 import {
+    formatRecentActivityTimestamp,
     getWalletEventPresentation,
+    type DashboardActivityItem,
     type WalletEventKind,
 } from '../../../utils/walletEvents';
 import type { useNavigation } from '../../../context/NavigationContext';
-import type { WalletEvent } from '../../../types';
 
 type NavigateFn = ReturnType<typeof useNavigation>['navigate'];
 
@@ -30,106 +32,196 @@ const ICON_BY_KIND: Record<WalletEventKind, React.ElementType> = {
     unknown: AlertCircle,
 };
 
+const ONE_HOUR_MS = 60 * 60_000;
+
 interface RecentActivitySectionProps {
-    recentEvents: WalletEvent[];
+    recentActivities: DashboardActivityItem[];
     resolveIdentity: (did?: string | null, providedName?: string | null) => string;
     onNavigate: NavigateFn;
 }
 
-function formatEventMonthDay(isoString: string): string {
-    return new Date(isoString).toLocaleDateString(undefined, {
-        month: 'short',
-        day: 'numeric',
-    });
-}
-
 export function RecentActivitySection({
-    recentEvents,
+    recentActivities,
     resolveIdentity,
     onNavigate,
 }: RecentActivitySectionProps) {
     const { t } = useTranslation();
+    const [nowMs, setNowMs] = useState(() => Date.now());
+
+    useEffect(() => {
+        setNowMs(Date.now());
+    }, [recentActivities]);
+
+    const hasSubHourActivity = recentActivities.some((item) => {
+        const ms = new Date(item.timestamp).getTime();
+        if (Number.isNaN(ms)) return false;
+        const diff = nowMs - ms;
+        return diff >= 0 && diff < ONE_HOUR_MS;
+    });
+
+    useEffect(() => {
+        if (!hasSubHourActivity) return;
+        const timer = window.setInterval(() => {
+            setNowMs(Date.now());
+        }, 60_000);
+        return () => window.clearInterval(timer);
+    }, [hasSubHourActivity]);
 
     return (
-        <>
-            <section>
-                <div className="flex items-center justify-between mb-6 px-2">
-                    <h2 className="text-xs font-black text-theme-light uppercase tracking-[0.2em]">
-                        {t('dashboard.recentActivity')}
-                    </h2>
-                    <button
-                        onClick={() => onNavigate({ view: 'transaction_history' })}
-                        className="text-[10px] font-black text-theme-accent uppercase tracking-widest hover:underline"
-                    >
-                        {t('dashboard.historyLink')}
-                    </button>
-                </div>
+        <section>
+            <div className="flex items-center justify-between mb-6 px-2">
+                <h2 className="text-xs font-black text-theme-light uppercase tracking-[0.2em]">
+                    {t('dashboard.recentActivity')}
+                </h2>
+                <button
+                    onClick={() => onNavigate({ view: 'transaction_history' })}
+                    className="text-[10px] font-black text-theme-accent uppercase tracking-widest hover:underline"
+                >
+                    {t('dashboard.historyLink')}
+                </button>
+            </div>
 
-                <div className="space-y-3">
-                    {recentEvents.length > 0 ? (
-                        recentEvents.map((event) => {
-                            const presentation = getWalletEventPresentation(
-                                event,
-                                'dashboard',
-                                t,
-                                resolveIdentity,
-                            );
-                            const Icon = ICON_BY_KIND[presentation.kind];
+            <div className="space-y-3">
+                {recentActivities.length > 0 ? (
+                    recentActivities.map((item) => {
+                        const relativeTime = formatRecentActivityTimestamp(item.timestamp, t, nowMs);
+                        const fullDateTitle = formatDateTime(item.timestamp);
+
+                        if (item.kind === 'transaction') {
+                            const { record } = item;
+                            const isSent = record.direction === 'sent';
+                            const Icon = isSent ? ArrowUpRight : ArrowDownLeft;
+                            const counterpartyName = isSent
+                                ? resolveIdentity(record.recipientId, null)
+                                : resolveIdentity(record.senderId, record.senderProfileName);
+                            const label = isSent
+                                ? t('dashboard.eventSent', { name: counterpartyName })
+                                : t('dashboard.eventReceived', { name: counterpartyName });
+                            const amountText = `${isSent ? '-' : '+'}${formatSummary(
+                                record.summableAmounts,
+                                record.countableItems,
+                            )}`;
+
                             return (
                                 <Card
-                                    key={event.eventId}
+                                    key={item.id}
                                     variant="default"
-                                    className="p-4 flex items-center justify-between group"
+                                    className="p-4 flex items-center justify-between gap-3 group"
                                     hover
-                                    onClick={() => {
-                                        if (presentation.isTransfer) {
-                                            onNavigate({ view: 'transaction_history' });
-                                        } else {
-                                            onNavigate({
-                                                view: 'voucher_details',
-                                                voucherId: event.localInstanceId,
-                                                previousView: { view: 'logged_in' },
-                                            });
-                                        }
-                                    }}
+                                    data-testid={`recent-activity-tx-${record.id}`}
+                                    onClick={() =>
+                                        onNavigate({
+                                            view: 'transaction_history',
+                                            initialExpandedId: record.id,
+                                        })
+                                    }
                                 >
                                     <div className="flex items-center gap-4 flex-1 min-w-0">
                                         <div
-                                            className={`p-3 rounded-2xl ${presentation.bgColor} ${presentation.color} transition-transform group-hover:scale-110 shrink-0`}
+                                            className={`p-3 rounded-2xl transition-transform group-hover:scale-110 shrink-0 ${
+                                                isSent
+                                                    ? 'bg-rose-50 text-rose-600'
+                                                    : 'bg-emerald-50 text-emerald-600'
+                                            }`}
                                         >
                                             <Icon size={20} />
                                         </div>
                                         <div className="min-w-0">
                                             <p className="font-bold text-sm text-theme-secondary truncate">
-                                                {presentation.label}
+                                                {label}
                                             </p>
-                                            <p className="text-[10px] font-bold text-theme-light uppercase tracking-widest mt-0.5">
-                                                {presentation.amountDisplay}
+                                            <p
+                                                className={`text-xs font-bold tracking-tight mt-0.5 ${
+                                                    isSent ? 'text-slate-700' : 'text-emerald-600'
+                                                }`}
+                                            >
+                                                {amountText}
                                             </p>
+                                            {record.notes && record.notes.trim() !== '' && (
+                                                <p className="text-[11px] text-theme-light/80 italic truncate mt-0.5">
+                                                    &quot;{record.notes.trim()}&quot;
+                                                </p>
+                                            )}
                                         </div>
                                     </div>
                                     <div className="text-right shrink-0">
-                                        <span className="text-[10px] font-bold text-theme-placeholder uppercase tracking-widest">
-                                            {formatEventMonthDay(event.timestamp)}
+                                        <span
+                                            title={fullDateTitle}
+                                            className="text-[10px] font-bold text-theme-placeholder tracking-wide"
+                                        >
+                                            {relativeTime}
                                         </span>
                                     </div>
                                 </Card>
                             );
-                        })
-                    ) : (
-                        <div className="text-center py-8 px-6">
+                        }
+
+                        const { event } = item;
+                        const presentation = getWalletEventPresentation(
+                            event,
+                            'dashboard',
+                            t,
+                            resolveIdentity,
+                        );
+                        const Icon = ICON_BY_KIND[presentation.kind];
+                        return (
                             <Card
-                                variant="none"
-                                className="border-2 border-dashed border-theme-subtle p-8"
+                                key={item.id}
+                                variant="default"
+                                className="p-4 flex items-center justify-between gap-3 group"
+                                hover
+                                data-testid={`recent-activity-ev-${event.eventId}`}
+                                onClick={() => {
+                                    if (presentation.isTransfer) {
+                                        onNavigate({ view: 'transaction_history' });
+                                    } else {
+                                        onNavigate({
+                                            view: 'voucher_details',
+                                            voucherId: event.localInstanceId,
+                                            previousView: { view: 'logged_in' },
+                                        });
+                                    }
+                                }}
                             >
-                                <p className="text-sm font-bold uppercase tracking-widest text-theme-placeholder">
-                                    {t('dashboard.noRecentActivity')}
-                                </p>
+                                <div className="flex items-center gap-4 flex-1 min-w-0">
+                                    <div
+                                        className={`p-3 rounded-2xl ${presentation.bgColor} ${presentation.color} transition-transform group-hover:scale-110 shrink-0`}
+                                    >
+                                        <Icon size={20} />
+                                    </div>
+                                    <div className="min-w-0">
+                                        <p className="font-bold text-sm text-theme-secondary truncate">
+                                            {presentation.label}
+                                        </p>
+                                        <p className="text-[10px] font-bold text-theme-light uppercase tracking-widest mt-0.5">
+                                            {presentation.amountDisplay}
+                                        </p>
+                                    </div>
+                                </div>
+                                <div className="text-right shrink-0">
+                                    <span
+                                        title={fullDateTitle}
+                                        className="text-[10px] font-bold text-theme-placeholder tracking-wide"
+                                    >
+                                        {relativeTime}
+                                    </span>
+                                </div>
                             </Card>
-                        </div>
-                    )}
-                </div>
-            </section>
-        </>
+                        );
+                    })
+                ) : (
+                    <div className="text-center py-8 px-6">
+                        <Card
+                            variant="none"
+                            className="border-2 border-dashed border-theme-subtle p-8"
+                        >
+                            <p className="text-sm font-bold uppercase tracking-widest text-theme-placeholder">
+                                {t('dashboard.noRecentActivity')}
+                            </p>
+                        </Card>
+                    </div>
+                )}
+            </div>
+        </section>
     );
 }

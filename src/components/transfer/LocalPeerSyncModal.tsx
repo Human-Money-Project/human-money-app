@@ -43,6 +43,7 @@ export interface LocalPeerSyncModalProps {
     bundleId?: string;
     recipientName?: string;
     onHandoverComplete?: () => void;
+    onHandoverDismiss?: () => void;
     onOpenReceivedFile?: (item: { filename: string; bytes: number[] }) => void;
     onSyncSuccess?: () => void;
 }
@@ -72,6 +73,7 @@ export const LocalPeerSyncModal: React.FC<LocalPeerSyncModalProps> = ({
     bundleId,
     recipientName,
     onHandoverComplete,
+    onHandoverDismiss,
     onOpenReceivedFile,
     onSyncSuccess,
 }) => {
@@ -88,12 +90,17 @@ export const LocalPeerSyncModal: React.FC<LocalPeerSyncModalProps> = ({
     const [hostQrSvg, setHostQrSvg] = useState<string | null>(null);
     const [isStartingHost, setIsStartingHost] = useState(false);
     const [hostError, setHostError] = useState<string | null>(null);
+    const [completedHandover, setCompletedHandover] = useState<{
+        peerLabel: string;
+        sasCode: string;
+    } | null>(null);
     const seenHostExchangesRef = useRef(0);
     const handoverNotifiedRef = useRef(false);
     const isOpenRef = useRef(isOpen);
     isOpenRef.current = isOpen;
     const hostReqSeqRef = useRef(0);
     const syncReqSeqRef = useRef(0);
+    const startHostRef = useRef<() => Promise<void>>(async () => {});
 
     // Connect tab state
     const [connectUri, setConnectUri] = useState(initialConnectUri);
@@ -117,33 +124,50 @@ export const LocalPeerSyncModal: React.FC<LocalPeerSyncModalProps> = ({
     );
 
     const stopHostQuietly = useCallback(async () => {
-        hostReqSeqRef.current += 1;
+        const reqSeq = ++hostReqSeqRef.current;
+        setHostSession(null);
+        setHostQrSvg(null);
+        seenHostExchangesRef.current = 0;
         try {
             await localPeerService.stopSession();
         } catch {
             // Best-effort cleanup on modal close or switch
         }
-        setHostSession(null);
-        setHostQrSvg(null);
-        seenHostExchangesRef.current = 0;
+        if (reqSeq === hostReqSeqRef.current) {
+            setHostSession(null);
+            setHostQrSvg(null);
+            seenHostExchangesRef.current = 0;
+        }
     }, []);
 
     useEffect(() => {
         syncReqSeqRef.current += 1;
         if (!isOpen) {
             void stopHostQuietly();
+            setCompletedHandover(null);
             return;
         }
-        void stopHostQuietly();
         setMode(bundleId ? 'host' : initialMode);
         setConnectUri(initialConnectUri);
         setHostError(null);
         setConnectError(null);
         setSyncResult(null);
+        setCompletedHandover(null);
         setIsScannerOpen(false);
-        setIsStartingHost(false);
         setIsSyncing(false);
         handoverNotifiedRef.current = false;
+        if (bundleId) {
+            // Auto-start handover QR session without launching a racing stopHostQuietly();
+            // the backend command stops any previous host session before binding.
+            hostReqSeqRef.current += 1;
+            setHostSession(null);
+            setHostQrSvg(null);
+            seenHostExchangesRef.current = 0;
+            void startHostRef.current();
+        } else {
+            void stopHostQuietly();
+            setIsStartingHost(false);
+        }
     }, [isOpen, initialMode, initialConnectUri, bundleId, stopHostQuietly]);
 
     useEffect(() => {
@@ -179,6 +203,7 @@ export const LocalPeerSyncModal: React.FC<LocalPeerSyncModalProps> = ({
     useEffect(() => {
         if (!isOpen || !hostSession?.active) return;
         let cancelled = false;
+        const pollIntervalMs = isHandoverMode ? 750 : 2000;
         const timer = window.setInterval(() => {
             void localPeerService
                 .getSessionStatus()
@@ -188,14 +213,20 @@ export const LocalPeerSyncModal: React.FC<LocalPeerSyncModalProps> = ({
                         setHostSession(null);
                         return;
                     }
-                    setHostSession(snap);
                     const count = snap.receivedExchanges.length;
                     if (count > seenHostExchangesRef.current) {
                         const newItems = snap.receivedExchanges.slice(seenHostExchangesRef.current);
                         seenHostExchangesRef.current = count;
                         if (isHandoverMode && !handoverNotifiedRef.current) {
+                            const delivered = newItems[0];
                             handoverNotifiedRef.current = true;
+                            setCompletedHandover({
+                                peerLabel: delivered.peerLabel || recipientName || '',
+                                sasCode: delivered.sasCode,
+                            });
                             onHandoverComplete?.();
+                            void stopHostQuietly();
+                            return;
                         }
                         let totalCards = 0;
                         let totalWot = 0;
@@ -208,14 +239,23 @@ export const LocalPeerSyncModal: React.FC<LocalPeerSyncModalProps> = ({
                             onSyncSuccess?.();
                         }
                     }
+                    setHostSession(snap);
                 })
                 .catch(() => {});
-        }, 2000);
+        }, pollIntervalMs);
         return () => {
             cancelled = true;
             window.clearInterval(timer);
         };
-    }, [isOpen, hostSession?.active, isHandoverMode, onHandoverComplete, onSyncSuccess]);
+    }, [
+        isOpen,
+        hostSession?.active,
+        isHandoverMode,
+        recipientName,
+        stopHostQuietly,
+        onHandoverComplete,
+        onSyncSuccess,
+    ]);
 
     const formatHostError = useCallback(
         (err: unknown): string => {
@@ -262,6 +302,7 @@ export const LocalPeerSyncModal: React.FC<LocalPeerSyncModalProps> = ({
             }
         }
     };
+    startHostRef.current = handleStartHost;
 
     const handleSyncWithPeer = async (uriOverride?: string) => {
         const targetUri = extractDisplayUri(uriOverride ?? connectUri);
@@ -368,38 +409,50 @@ export const LocalPeerSyncModal: React.FC<LocalPeerSyncModalProps> = ({
         );
     };
 
+    const handleModalClose = useCallback(() => {
+        const shouldDismissParent = isHandoverMode && completedHandover !== null;
+        void stopHostQuietly();
+        onClose();
+        if (shouldDismissParent) {
+            onHandoverDismiss?.();
+        }
+    }, [isHandoverMode, completedHandover, stopHostQuietly, onClose, onHandoverDismiss]);
+
     const transferItem = syncResult?.exchange.receivedItems.find(
         (item) => item.kind === 'transfer',
     );
 
-    const modalTitle = isHandoverMode
-        ? t('transfer.localPeer.handoverModalTitle', 'Zahlung direkt im WLAN übergeben')
-        : t('transfer.localPeer.modalTitle', 'Direkt im WLAN abgleichen');
+    const isHandoverCompleted = isHandoverMode && completedHandover !== null;
 
-    const modalDescription = isHandoverMode
-        ? recipientName
-            ? t(
-                  'transfer.localPeer.handoverModalDescNamed',
-                  'Zeige {{name}} diesen QR-Code im selben WLAN — die Zahlung wird direkt und verschlüsselt übergeben.',
-                  { name: recipientName },
-              )
-            : t(
-                  'transfer.localPeer.handoverModalDesc',
-                  'Zeige der Person diesen QR-Code im selben WLAN — die Zahlung wird direkt und verschlüsselt übergeben.',
-              )
-        : t(
-              'transfer.localPeer.modalDesc',
-              'Visitenkarten und Vertrauenslisten direkt verschlüsselt von Gerät zu Gerät im selben WLAN austauschen — ganz ohne Umweg.',
-          );
+    const modalTitle = isHandoverCompleted
+        ? t('transfer.localPeer.handoverSuccessTitle', 'Zahlung übergeben')
+        : isHandoverMode
+          ? t('transfer.localPeer.handoverModalTitle', 'Zahlung direkt im WLAN übergeben')
+          : t('transfer.localPeer.modalTitle', 'Direkt im WLAN abgleichen');
+
+    const modalDescription = isHandoverCompleted
+        ? undefined
+        : isHandoverMode
+          ? recipientName
+              ? t(
+                    'transfer.localPeer.handoverModalDescNamed',
+                    'Zeige {{name}} diesen QR-Code im selben WLAN — die Zahlung wird direkt und verschlüsselt übergeben.',
+                    { name: recipientName },
+                )
+              : t(
+                    'transfer.localPeer.handoverModalDesc',
+                    'Zeige der Person diesen QR-Code im selben WLAN — die Zahlung wird direkt und verschlüsselt übergeben.',
+                )
+          : t(
+                'transfer.localPeer.modalDesc',
+                'Visitenkarten und Vertrauenslisten direkt verschlüsselt von Gerät zu Gerät im selben WLAN austauschen — ganz ohne Umweg.',
+            );
 
     return (
         <>
             <ModalShell
                 isOpen={isOpen}
-                onClose={() => {
-                    void stopHostQuietly();
-                    onClose();
-                }}
+                onClose={handleModalClose}
                 maxWidth="md"
                 title={modalTitle}
                 description={modalDescription}
@@ -418,7 +471,53 @@ export const LocalPeerSyncModal: React.FC<LocalPeerSyncModalProps> = ({
                         <div className="space-y-4" data-testid="local-peer-host-panel">
                             {hostError && <AlertBanner variant="error">{hostError}</AlertBanner>}
 
-                            {!hostSession?.active ? (
+                            {isHandoverCompleted ? (
+                                <div
+                                    className="p-6 bg-emerald-50 border border-emerald-200 rounded-2xl text-center space-y-4"
+                                    data-testid="local-peer-handover-success"
+                                >
+                                    <div className="mx-auto w-14 h-14 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center">
+                                        <CheckCircle2 size={32} />
+                                    </div>
+                                    <div className="space-y-1.5">
+                                        <h3 className="text-base font-bold text-emerald-950">
+                                            {completedHandover.peerLabel
+                                                ? t(
+                                                      'transfer.localPeer.handoverDelivered',
+                                                      'Zahlung an {{name}} übergeben!',
+                                                      { name: completedHandover.peerLabel },
+                                                  )
+                                                : t(
+                                                      'transfer.localPeer.handoverDeliveredGeneric',
+                                                      'Zahlung erfolgreich übergeben!',
+                                                  )}
+                                        </h3>
+                                        <p className="text-xs text-emerald-900/80 leading-relaxed">
+                                            {t(
+                                                'transfer.localPeer.handoverSuccessHint',
+                                                'Die Zahlung wurde direkt im WLAN übertragen. Die empfangende Person kann sie jetzt prüfen und annehmen.',
+                                            )}
+                                        </p>
+                                    </div>
+                                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-emerald-200 text-xs font-mono text-emerald-900">
+                                        <span>{t('transfer.localPeer.safetyCode', 'Prüfcode')}:</span>
+                                        <strong>{completedHandover.sasCode}</strong>
+                                    </div>
+                                    <Button
+                                        type="button"
+                                        variant="primary"
+                                        size="lg"
+                                        onClick={handleModalClose}
+                                        data-testid="local-peer-handover-done-btn"
+                                        className="w-full"
+                                    >
+                                        {t(
+                                            'transfer.localPeer.handoverFinishBtn',
+                                            'Fertig – zum Dashboard',
+                                        )}
+                                    </Button>
+                                </div>
+                            ) : !hostSession?.active ? (
                                 <div className="p-5 bg-white border border-theme-subtle rounded-2xl text-center space-y-3">
                                     <p className="text-xs text-theme-light leading-relaxed">
                                         {isHandoverMode

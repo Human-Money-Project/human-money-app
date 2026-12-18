@@ -306,31 +306,47 @@ export function isReceiveImportKind(kind: HumocoFileKind): kind is ReceiveImport
 /**
  * Builds canonical localized Tauri file dialog filters for the Receive / Import view.
  */
-export function getReceiveFileDialogFilters(t: TFunction): FileDialogFilter[] {
-    return [
+export function getReceiveFileDialogFilters(
+    t: TFunction,
+    options?: { includeQrImages?: boolean },
+): FileDialogFilter[] {
+    const qrImageExtensions = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'];
+    const allExtensions = [
+        'transfer',
+        'hmcbundle',
+        'hmc',
+        'hmcpost',
+        'humoco',
+        'json',
+        'ask',
+        'sig',
+        'standard',
+        'toml',
+        'hmcs',
+        'humocoreq',
+        'humocosig',
+        'wot',
+        'hmcwot',
+        'hmcproof',
+        'hmcard',
+        'hmcrec',
+        ...(options?.includeQrImages ? qrImageExtensions : []),
+    ];
+    const filters: FileDialogFilter[] = [
         {
             name: t('transfer.importFile.allFilesFilter', { defaultValue: 'Alle Human-Money-Dateien' }),
-            extensions: [
-                'transfer',
-                'hmcbundle',
-                'hmc',
-                'hmcpost',
-                'humoco',
-                'json',
-                'ask',
-                'sig',
-                'standard',
-                'toml',
-                'hmcs',
-                'humocoreq',
-                'humocosig',
-                'wot',
-                'hmcwot',
-                'hmcproof',
-                'hmcard',
-                'hmcrec',
-            ],
+            extensions: allExtensions,
         },
+        ...(options?.includeQrImages
+            ? [
+                  {
+                      name: t('transfer.importFile.qrImageFilter', {
+                          defaultValue: 'QR-Code-Bild (.png, .jpg, .webp)',
+                      }),
+                      extensions: qrImageExtensions,
+                  },
+              ]
+            : []),
         {
             name: t('transfer.importFile.transferFilter', { defaultValue: 'Zahlungsdatei (.transfer)' }),
             extensions: ['transfer', 'hmcbundle', 'hmc', 'hmcpost'],
@@ -368,6 +384,7 @@ export function getReceiveFileDialogFilters(t: TFunction): FileDialogFilter[] {
             extensions: ['*'],
         },
     ];
+    return filters;
 }
 
 /**

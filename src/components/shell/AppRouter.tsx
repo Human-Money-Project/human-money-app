@@ -180,7 +180,7 @@ export const AppRouter: React.FC<AppRouterProps> = ({ onFinishLaunchItem }) => {
             />;
         }
         case "transaction_history":
-            return <TransactionHistoryView />;
+            return <TransactionHistoryView initialExpandedId={appState.initialExpandedId} />;
         case "transfer_success":
             return <TransferSuccessView
                 bundleData={appState.bundleData}

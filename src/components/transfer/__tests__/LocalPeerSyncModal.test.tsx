@@ -133,14 +133,15 @@ describe('LocalPeerSyncModal', () => {
             // IP/Port stays hidden in Simple mode
             expect(screen.queryByText(/192\.168\.2\.10:47800/)).not.toBeInTheDocument();
 
-            await act(async () => {
-                await vi.advanceTimersByTimeAsync(2100);
-            });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(2100);
+        });
 
-            await waitFor(() => {
-                expect(screen.getByTestId('local-peer-host-exchanges')).toBeInTheDocument();
-            });
-            expect(screen.getByTestId('local-peer-host-exchanges')).toHaveTextContent('654321');
+        await waitFor(() => {
+            expect(screen.getByTestId('local-peer-host-exchanges')).toBeInTheDocument();
+        });
+        expect(screen.getByTestId('local-peer-host-qr')).toBeInTheDocument();
+        expect(screen.getByTestId('local-peer-host-exchanges')).toHaveTextContent('654321');
             expect(screen.getByTestId('local-peer-host-exchanges')).toHaveTextContent('Bob Phone');
             expect(marketHandler).toHaveBeenCalledTimes(1);
             expect(wotHandler).toHaveBeenCalledTimes(1);
@@ -329,7 +330,13 @@ describe('LocalPeerSyncModal', () => {
         const { rerender } = render(
             <LocalPeerSyncModal isOpen={true} onClose={vi.fn()} bundleId="bundle-1" />,
         );
-        fireEvent.click(screen.getByTestId('local-peer-host-toggle-btn'));
+        await waitFor(() => {
+            expect(localPeerService.startSession).toHaveBeenCalledWith({
+                bundleId: 'bundle-1',
+                syncOptions: undefined,
+                password: undefined,
+            });
+        });
 
         // User closes modal while backend start_local_peer_session is still resolving
         rerender(<LocalPeerSyncModal isOpen={false} onClose={vi.fn()} bundleId="bundle-1" />);
@@ -355,12 +362,13 @@ describe('LocalPeerSyncModal', () => {
             );
         });
 
-        // Re-opening for a different payment must NOT render the stale QR
+        // Re-opening for a different payment starts a fresh session and must NOT render the stale QR
+        vi.mocked(localPeerService.startSession).mockImplementationOnce(() => new Promise(() => {}));
         rerender(<LocalPeerSyncModal isOpen={true} onClose={vi.fn()} bundleId="bundle-2" />);
         expect(screen.queryByTestId('local-peer-host-qr')).not.toBeInTheDocument();
     });
 
-    it('runs dedicated payment handover mode with bundleId, friendly no-WiFi hint, and Expert IP visibility', async () => {
+    it('auto-starts handover mode, replaces QR with completion view on delivery, stops session, and dismisses parent on close', async () => {
         vi.mocked(localPeerService.startSession)
             .mockRejectedValueOnce(
                 new Error('No active local Wi-Fi or LAN IPv4 address found for direct peer session'),
@@ -395,16 +403,19 @@ describe('LocalPeerSyncModal', () => {
         });
 
         const onHandoverComplete = vi.fn();
+        const onHandoverDismiss = vi.fn();
+        const onClose = vi.fn();
         try {
             vi.useFakeTimers({ shouldAdvanceTime: true });
             render(
                 <UiModeProvider initialMode="expert">
                     <LocalPeerSyncModal
                         isOpen={true}
-                        onClose={vi.fn()}
+                        onClose={onClose}
                         bundleId="bundle-xyz-123"
                         recipientName="Bob"
                         onHandoverComplete={onHandoverComplete}
+                        onHandoverDismiss={onHandoverDismiss}
                     />
                 </UiModeProvider>,
             );
@@ -413,13 +424,13 @@ describe('LocalPeerSyncModal', () => {
             expect(screen.queryByTestId('local-peer-tab-connect')).not.toBeInTheDocument();
             expect(screen.queryByTestId('local-peer-options-toggle')).not.toBeInTheDocument();
 
-            // 1. Missing Wi-Fi shows friendly offline fallback hint
-            fireEvent.click(screen.getByTestId('local-peer-host-toggle-btn'));
+            // 1. Auto-start hits missing Wi-Fi and shows friendly offline fallback hint (no retry loop)
             await waitFor(() => {
+                expect(localPeerService.startSession).toHaveBeenCalledTimes(1);
                 expect(screen.getByText(/Kein gemeinsames WLAN aktiv/i)).toBeInTheDocument();
             });
 
-            // 2. Retry succeeds and exposes IP:Port in Expert mode
+            // 2. Manual retry succeeds and exposes IP:Port in Expert mode
             fireEvent.click(screen.getByTestId('local-peer-host-toggle-btn'));
             await waitFor(() => {
                 expect(localPeerService.startSession).toHaveBeenLastCalledWith({
@@ -431,15 +442,106 @@ describe('LocalPeerSyncModal', () => {
             });
             expect(screen.getByText(/192\.168\.2\.10:47899/)).toBeInTheDocument();
 
+            const stopsBeforeDelivery = vi.mocked(localPeerService.stopSession).mock.calls.length;
+            // Handover polls at 750ms
             await act(async () => {
-                await vi.advanceTimersByTimeAsync(2100);
+                await vi.advanceTimersByTimeAsync(800);
             });
             await waitFor(() => {
-                expect(screen.getByTestId('local-peer-host-exchanges')).toHaveTextContent(
-                    /Zahlung an Bob übergeben/i,
-                );
+                expect(screen.getByTestId('local-peer-handover-success')).toBeInTheDocument();
             });
+            expect(screen.queryByTestId('local-peer-host-qr')).not.toBeInTheDocument();
+            expect(screen.getByTestId('local-peer-handover-success')).toHaveTextContent(
+                /Zahlung an Bob übergeben/i,
+            );
+            expect(screen.getByTestId('local-peer-handover-success')).toHaveTextContent('998877');
             expect(onHandoverComplete).toHaveBeenCalledTimes(1);
+            expect(vi.mocked(localPeerService.stopSession).mock.calls.length).toBeGreaterThan(
+                stopsBeforeDelivery,
+            );
+
+            fireEvent.click(screen.getByTestId('local-peer-handover-done-btn'));
+            expect(onClose).toHaveBeenCalledTimes(1);
+            expect(onHandoverDismiss).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('keeps parent open when closing before handover completes, and dismisses parent on Escape after completion', async () => {
+        vi.mocked(localPeerService.startSession).mockResolvedValue({
+            active: true,
+            sessionId: 'sess-close',
+            connectUri: 'humoco://peer?v=1&addrs=192.168.2.10:47901&epk=aa&tok=bb&label=Alice',
+            localIps: ['192.168.2.10'],
+            port: 47901,
+            expiresAtUnix: 1800000000,
+            receivedExchanges: [],
+        });
+        vi.mocked(localPeerService.getSessionStatus).mockResolvedValue({
+            active: true,
+            sessionId: 'sess-close',
+            connectUri: 'humoco://peer?v=1&addrs=192.168.2.10:47901&epk=aa&tok=bb&label=Alice',
+            localIps: ['192.168.2.10'],
+            port: 47901,
+            expiresAtUnix: 1800000000,
+            receivedExchanges: [
+                {
+                    peerDid: 'did:key:z6MkBob',
+                    peerLabel: 'Bob',
+                    sasCode: '112233',
+                    remoteAddr: '192.168.2.199:51222',
+                    receivedAtUnix: 1800000010,
+                    items: [],
+                    syncSummary: null,
+                },
+            ],
+        });
+
+        const onCloseBefore = vi.fn();
+        const onDismissBefore = vi.fn();
+        const first = render(
+            <LocalPeerSyncModal
+                isOpen={true}
+                onClose={onCloseBefore}
+                bundleId="bundle-before"
+                recipientName="Bob"
+                onHandoverDismiss={onDismissBefore}
+            />,
+        );
+        await waitFor(() => {
+            expect(screen.getByTestId('local-peer-host-qr')).toBeInTheDocument();
+        });
+        fireEvent.keyDown(window, { key: 'Escape' });
+        expect(onCloseBefore).toHaveBeenCalledTimes(1);
+        expect(onDismissBefore).not.toHaveBeenCalled();
+        first.unmount();
+
+        const onCloseAfter = vi.fn();
+        const onDismissAfter = vi.fn();
+        try {
+            vi.useFakeTimers({ shouldAdvanceTime: true });
+            render(
+                <LocalPeerSyncModal
+                    isOpen={true}
+                    onClose={onCloseAfter}
+                    bundleId="bundle-after"
+                    recipientName="Bob"
+                    onHandoverDismiss={onDismissAfter}
+                />,
+            );
+            await waitFor(() => {
+                expect(screen.getByTestId('local-peer-host-qr')).toBeInTheDocument();
+            });
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(800);
+            });
+            await waitFor(() => {
+                expect(screen.getByTestId('local-peer-handover-success')).toBeInTheDocument();
+            });
+            fireEvent.keyDown(window, { key: 'Escape' });
+            expect(onCloseAfter).toHaveBeenCalledTimes(1);
+            expect(onDismissAfter).toHaveBeenCalledTimes(1);
         } finally {
             vi.useRealTimers();
         }

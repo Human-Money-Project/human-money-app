@@ -73,20 +73,121 @@ function loadImageElement(file: Blob): Promise<{ img: HTMLImageElement; cleanup:
     });
 }
 
-export interface QrScannerModalProps {
-    isOpen: boolean;
-    onClose: () => void;
-    onScan: (decodedText: string) => void;
-    title?: string;
-    hint?: string;
+/**
+ * Sniffs common image formats from file magic bytes so extensionless Android
+ * `content://` URIs (e.g. QR screenshots) are still recognized reliably.
+ */
+export function detectImageMimeFromBytes(bytes: Uint8Array | number[]): string | null {
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    if (view.length < 4) return null;
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (
+        view.length >= 8 &&
+        view[0] === 0x89 &&
+        view[1] === 0x50 &&
+        view[2] === 0x4e &&
+        view[3] === 0x47 &&
+        view[4] === 0x0d &&
+        view[5] === 0x0a &&
+        view[6] === 0x1a &&
+        view[7] === 0x0a
+    ) {
+        return 'image/png';
+    }
+    // JPEG: FF D8 FF
+    if (view[0] === 0xff && view[1] === 0xd8 && view[2] === 0xff) {
+        return 'image/jpeg';
+    }
+    // WebP: RIFF....WEBP
+    if (
+        view.length >= 12 &&
+        view[0] === 0x52 &&
+        view[1] === 0x49 &&
+        view[2] === 0x46 &&
+        view[3] === 0x46 &&
+        view[8] === 0x57 &&
+        view[9] === 0x45 &&
+        view[10] === 0x42 &&
+        view[11] === 0x50
+    ) {
+        return 'image/webp';
+    }
+    // GIF: GIF8
+    if (view[0] === 0x47 && view[1] === 0x49 && view[2] === 0x46 && view[3] === 0x38) {
+        return 'image/gif';
+    }
+    // BMP: BM
+    if (view[0] === 0x42 && view[1] === 0x4d) {
+        return 'image/bmp';
+    }
+    return null;
 }
 
-export const QrScannerModal: React.FC<QrScannerModalProps> = ({
-    isOpen,
-    onClose,
+/**
+ * Decodes a QR code from an image `Blob` using native `BarcodeDetector` when
+ * available, falling back cleanly to `jsQR` (with inversion attempts).
+ */
+export async function decodeQrFromBlob(
+    blob: Blob,
+    reusedCanvas: HTMLCanvasElement | null = null,
+): Promise<{ raw: string | null; canvas: HTMLCanvasElement | null }> {
+    const hasBarcodeDetector = typeof window !== 'undefined' && 'BarcodeDetector' in window;
+    if (typeof createImageBitmap === 'function') {
+        const bitmap = await createImageBitmap(blob);
+        try {
+            if (hasBarcodeDetector) {
+                try {
+                    const Ctor = (window as unknown as { BarcodeDetector: BarcodeDetectorConstructor }).BarcodeDetector;
+                    const detector = new Ctor({ formats: ['qr_code'] });
+                    const codes = await detector.detect(bitmap);
+                    const raw = codes?.[0]?.rawValue?.trim() || null;
+                    if (raw) {
+                        return { raw, canvas: reusedCanvas };
+                    }
+                    // Fall back to jsQR if BarcodeDetector returns empty on inverted/low-contrast images
+                    return decodeCanvasWithJsQr(bitmap, bitmap.width, bitmap.height, reusedCanvas, 'attemptBoth');
+                } catch (err) {
+                    logger.info(`BarcodeDetector image scan failed, trying jsQR: ${stringifyError(err)}`);
+                    return decodeCanvasWithJsQr(bitmap, bitmap.width, bitmap.height, reusedCanvas, 'attemptBoth');
+                }
+            }
+            return decodeCanvasWithJsQr(bitmap, bitmap.width, bitmap.height, reusedCanvas, 'attemptBoth');
+        } finally {
+            bitmap.close();
+        }
+    }
+    const { img, cleanup } = await loadImageElement(blob);
+    try {
+        return decodeCanvasWithJsQr(
+            img,
+            img.naturalWidth || img.width,
+            img.naturalHeight || img.height,
+            reusedCanvas,
+            'attemptBoth',
+        );
+    } finally {
+        cleanup();
+    }
+}
+
+export interface QrScannerViewProps {
+    active: boolean;
+    onScan: (decodedText: string) => void;
+    onCameraStateChange?: (state: { unavailable: boolean; error: string | null }) => void;
+    showFallbackButtons?: boolean;
+    compact?: boolean;
+    paused?: boolean;
+    stopOnScan?: boolean;
+}
+
+export const QrScannerView: React.FC<QrScannerViewProps> = ({
+    active,
     onScan,
-    title,
-    hint,
+    onCameraStateChange,
+    showFallbackButtons = true,
+    compact = false,
+    paused = false,
+    stopOnScan = true,
 }) => {
     const { t } = useTranslation();
     const [cameraError, setCameraError] = useState<string | null>(null);
@@ -98,15 +199,18 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
     const scanTimerRef = useRef<number | null>(null);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const lastScanRef = useRef<{ text: string; atMs: number } | null>(null);
 
     const hasBarcodeDetector = typeof window !== 'undefined' && 'BarcodeDetector' in window;
 
     const onScanRef = useRef(onScan);
-    const onCloseRef = useRef(onClose);
+    const onCameraStateChangeRef = useRef(onCameraStateChange);
+    const pausedRef = useRef(paused);
     useEffect(() => {
         onScanRef.current = onScan;
-        onCloseRef.current = onClose;
-    }, [onScan, onClose]);
+        onCameraStateChangeRef.current = onCameraStateChange;
+        pausedRef.current = paused;
+    }, [onScan, onCameraStateChange, paused]);
 
     const stopCamera = useCallback(() => {
         if (scanTimerRef.current) {
@@ -123,19 +227,23 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
     }, []);
 
     useEffect(() => {
-        if (!isOpen) {
+        if (!active) {
             stopCamera();
+            lastScanRef.current = null;
             setCameraError(null);
             setClipboardError(null);
+            onCameraStateChangeRef.current?.({ unavailable: false, error: null });
             return;
         }
 
         if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-            setCameraError(t('contacts.cameraNotSupported'));
+            const msg = t('contacts.cameraNotSupported');
+            setCameraError(msg);
+            onCameraStateChangeRef.current?.({ unavailable: true, error: msg });
             return;
         }
 
-        let active = true;
+        let effectActive = true;
         let detector: BarcodeDetectorInstance | null = null;
 
         if (hasBarcodeDetector) {
@@ -155,19 +263,21 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                         video: { facingMode: 'environment' },
                     }),
                 );
-                if (!active) {
+                if (!effectActive) {
                     stream.getTracks().forEach((track) => track.stop());
                     return;
                 }
                 streamRef.current = stream;
+                setCameraError(null);
+                onCameraStateChangeRef.current?.({ unavailable: false, error: null });
                 if (videoRef.current) {
                     videoRef.current.srcObject = stream;
                     videoRef.current.play().catch(() => {});
                 }
 
                 const scanLoop = async () => {
-                    if (!active) return;
-                    if (videoRef.current && videoRef.current.readyState >= 2) {
+                    if (!effectActive) return;
+                    if (!pausedRef.current && videoRef.current && videoRef.current.readyState >= 2) {
                         try {
                             let raw: string | null = null;
                             if (detector) {
@@ -184,36 +294,45 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                                 canvasRef.current = res.canvas;
                                 raw = res.raw;
                             }
-                            if (raw) {
-                                active = false;
-                                stopCamera();
-                                onScanRef.current(raw);
-                                onCloseRef.current();
-                                return;
+                            if (raw && !pausedRef.current) {
+                                if (stopOnScan) {
+                                    effectActive = false;
+                                    stopCamera();
+                                    onScanRef.current(raw);
+                                    return;
+                                }
+                                const now = Date.now();
+                                const prev = lastScanRef.current;
+                                if (!prev || prev.text !== raw || now - prev.atMs >= 2500) {
+                                    lastScanRef.current = { text: raw, atMs: now };
+                                    onScanRef.current(raw);
+                                }
                             }
                         } catch {
                             // Continue frame polling
                         }
                     }
-                    if (active) {
+                    if (effectActive) {
                         scanTimerRef.current = window.setTimeout(scanLoop, 250);
                     }
                 };
                 scanTimerRef.current = window.setTimeout(scanLoop, 350);
             } catch (err) {
-                if (!active) return;
+                if (!effectActive) return;
                 logger.info(`Camera access denied or unavailable: ${stringifyError(err)}`);
-                setCameraError(t('contacts.cameraAccessDenied'));
+                const msg = t('contacts.cameraAccessDenied');
+                setCameraError(msg);
+                onCameraStateChangeRef.current?.({ unavailable: true, error: msg });
             }
         };
 
         void start();
 
         return () => {
-            active = false;
+            effectActive = false;
             stopCamera();
         };
-    }, [isOpen, hasBarcodeDetector, stopCamera, t]);
+    }, [active, hasBarcodeDetector, stopCamera, stopOnScan, t]);
 
     const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
@@ -224,63 +343,11 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
         setClipboardError(null);
         setIsScanningFile(true);
         try {
-            let raw: string | null = null;
-            if (typeof createImageBitmap === 'function') {
-                const bitmap = await createImageBitmap(file);
-                try {
-                    if (hasBarcodeDetector) {
-                        try {
-                            const Ctor = (window as unknown as { BarcodeDetector: BarcodeDetectorConstructor }).BarcodeDetector;
-                            const detector = new Ctor({ formats: ['qr_code'] });
-                            const codes = await detector.detect(bitmap);
-                            raw = codes?.[0]?.rawValue?.trim() || null;
-                        } catch (err) {
-                            logger.info(`BarcodeDetector image scan failed, trying jsQR: ${stringifyError(err)}`);
-                            const res = decodeCanvasWithJsQr(
-                                bitmap,
-                                bitmap.width,
-                                bitmap.height,
-                                canvasRef.current,
-                                'attemptBoth',
-                            );
-                            canvasRef.current = res.canvas;
-                            raw = res.raw;
-                        }
-                    } else {
-                        const res = decodeCanvasWithJsQr(
-                            bitmap,
-                            bitmap.width,
-                            bitmap.height,
-                            canvasRef.current,
-                            'attemptBoth',
-                        );
-                        canvasRef.current = res.canvas;
-                        raw = res.raw;
-                    }
-                } finally {
-                    bitmap.close();
-                }
-            } else {
-                const { img, cleanup } = await loadImageElement(file);
-                try {
-                    const res = decodeCanvasWithJsQr(
-                        img,
-                        img.naturalWidth || img.width,
-                        img.naturalHeight || img.height,
-                        canvasRef.current,
-                        'attemptBoth',
-                    );
-                    canvasRef.current = res.canvas;
-                    raw = res.raw;
-                } finally {
-                    cleanup();
-                }
-            }
-
-            if (raw) {
+            const res = await decodeQrFromBlob(file, canvasRef.current);
+            canvasRef.current = res.canvas;
+            if (res.raw) {
                 stopCamera();
-                onScan(raw);
-                onClose();
+                onScan(res.raw);
                 return;
             }
             setCameraError(t('common.qrImageNoCodeFound'));
@@ -302,11 +369,115 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
             }
             stopCamera();
             onScan(text.trim());
-            onClose();
         } catch (err) {
             setClipboardError(stringifyError(err));
         }
     };
+
+    return (
+        <div data-testid="qr-scanner-view" className={compact ? 'space-y-2.5' : 'space-y-4'}>
+            {cameraError ? (
+                compact ? (
+                    <div
+                        data-testid="qr-scanner-camera-error"
+                        className="px-3.5 py-2.5 rounded-2xl border border-amber-200 bg-amber-50/80 text-amber-900 text-xs flex items-center gap-2"
+                    >
+                        <AlertTriangle size={15} className="text-amber-600 shrink-0" />
+                        <span className="font-medium leading-snug">{cameraError}</span>
+                    </div>
+                ) : (
+                    <div
+                        data-testid="qr-scanner-camera-error"
+                        className="p-4 rounded-2xl border border-amber-200 bg-amber-50/80 text-amber-900 text-xs flex items-start gap-2.5"
+                    >
+                        <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
+                        <div className="space-y-1">
+                            <p className="font-bold">{cameraError}</p>
+                            <p className="text-[11px] opacity-85">{t('common.qrFallbackHint')}</p>
+                        </div>
+                    </div>
+                )
+            ) : (
+                <div
+                    data-testid="qr-scanner-viewport"
+                    className={`relative rounded-2xl overflow-hidden bg-slate-950 aspect-square w-full mx-auto flex items-center justify-center border border-theme-subtle ${
+                        compact ? 'max-w-[230px] sm:max-w-[250px]' : 'max-w-[320px]'
+                    }`}
+                >
+                    <video
+                        ref={videoRef}
+                        playsInline
+                        muted
+                        className="w-full h-full object-cover"
+                    />
+                    <div className={`pointer-events-none absolute border-2 border-white/50 rounded-2xl ${compact ? 'inset-4' : 'inset-6'}`} />
+                    <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 max-w-[calc(100%-1.5rem)] px-3 py-1 rounded-full bg-black/60 text-white text-[11px] font-medium flex items-center gap-1.5">
+                        <Camera size={12} className="shrink-0" />
+                        <span className="truncate">{t('common.qrPointCameraHint')}</span>
+                    </div>
+                </div>
+            )}
+
+            {showFallbackButtons && (
+                <>
+                    {clipboardError && (
+                        <p className="text-xs font-semibold text-rose-600">{clipboardError}</p>
+                    )}
+
+                    <div className="flex flex-wrap gap-2">
+                        <input
+                            ref={fileInputRef}
+                            type="file"
+                            accept="image/*"
+                            onChange={handleImageFileChange}
+                            className="hidden"
+                        />
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={isScanningFile}
+                            onClick={() => fileInputRef.current?.click()}
+                            data-testid="qr-scanner-image-btn"
+                            className="flex-1 gap-1.5 text-xs"
+                        >
+                            <ImageIcon size={14} />
+                            <span>{t('common.qrChooseImageBtn')}</span>
+                        </Button>
+                        <Button
+                            type="button"
+                            variant={cameraError ? 'primary' : 'outline'}
+                            size="sm"
+                            onClick={handlePasteFallback}
+                            data-testid="qr-scanner-paste-btn"
+                            className="flex-1 gap-1.5 text-xs"
+                        >
+                            <Clipboard size={14} />
+                            <span>{t('common.qrPasteClipboardBtn')}</span>
+                        </Button>
+                    </div>
+                </>
+            )}
+        </div>
+    );
+};
+
+export interface QrScannerModalProps {
+    isOpen: boolean;
+    onClose: () => void;
+    onScan: (decodedText: string) => void;
+    title?: string;
+    hint?: string;
+}
+
+export const QrScannerModal: React.FC<QrScannerModalProps> = ({
+    isOpen,
+    onClose,
+    onScan,
+    title,
+    hint,
+}) => {
+    const { t } = useTranslation();
 
     return (
         <ModalShell
@@ -334,74 +505,14 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                 </div>
             }
         >
-            <div data-testid="qr-scanner-view" className="space-y-4">
-                {cameraError ? (
-                    <div
-                        data-testid="qr-scanner-camera-error"
-                        className="p-4 rounded-2xl border border-amber-200 bg-amber-50/80 text-amber-900 text-xs flex items-start gap-2.5"
-                    >
-                        <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
-                        <div className="space-y-1">
-                            <p className="font-bold">{cameraError}</p>
-                            <p className="text-[11px] opacity-85">{t('common.qrFallbackHint')}</p>
-                        </div>
-                    </div>
-                ) : (
-                    <div
-                        data-testid="qr-scanner-viewport"
-                        className="relative rounded-2xl overflow-hidden bg-slate-950 aspect-square w-full max-w-[320px] mx-auto flex items-center justify-center border border-theme-subtle"
-                    >
-                        <video
-                            ref={videoRef}
-                            playsInline
-                            muted
-                            className="w-full h-full object-cover"
-                        />
-                        <div className="pointer-events-none absolute inset-6 border-2 border-white/50 rounded-2xl" />
-                        <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 max-w-[calc(100%-1.5rem)] px-3 py-1 rounded-full bg-black/60 text-white text-[11px] font-medium flex items-center gap-1.5">
-                            <Camera size={12} className="shrink-0" />
-                            <span className="truncate">{t('common.qrPointCameraHint')}</span>
-                        </div>
-                    </div>
-                )}
-
-                {clipboardError && (
-                    <p className="text-xs font-semibold text-rose-600">{clipboardError}</p>
-                )}
-
-                <div className="flex flex-wrap gap-2">
-                    <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept="image/*"
-                        onChange={handleImageFileChange}
-                        className="hidden"
-                    />
-                    <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={isScanningFile}
-                        onClick={() => fileInputRef.current?.click()}
-                        data-testid="qr-scanner-image-btn"
-                        className="flex-1 gap-1.5 text-xs"
-                    >
-                        <ImageIcon size={14} />
-                        <span>{t('common.qrChooseImageBtn')}</span>
-                    </Button>
-                    <Button
-                        type="button"
-                        variant={cameraError ? 'primary' : 'outline'}
-                        size="sm"
-                        onClick={handlePasteFallback}
-                        data-testid="qr-scanner-paste-btn"
-                        className="flex-1 gap-1.5 text-xs"
-                    >
-                        <Clipboard size={14} />
-                        <span>{t('common.qrPasteClipboardBtn')}</span>
-                    </Button>
-                </div>
-            </div>
+            <QrScannerView
+                active={isOpen}
+                showFallbackButtons={true}
+                onScan={(raw) => {
+                    onScan(raw);
+                    onClose();
+                }}
+            />
         </ModalShell>
     );
 };

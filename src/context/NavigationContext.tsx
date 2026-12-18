@@ -72,6 +72,8 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
             newState.view === 'logged_in' ||
             newState.view === 'needs_login' ||
             newState.view === 'loading' ||
+            newState.view === 'transfer_success' ||
+            newState.view === 'receive_success' ||
             (PRE_AUTH_VIEWS.has(current.view) && !PRE_AUTH_VIEWS.has(newState.view))
         ) {
             historyRef.current = [];

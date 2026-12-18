@@ -16,9 +16,13 @@ import { HISTORY_EVENT_ICONS } from './TransactionDetailsModal';
 import { useTransactionHistory } from './useTransactionHistory';
 import type { Contact } from '../../types';
 
-export function TransactionHistoryView() {
+interface TransactionHistoryViewProps {
+    initialExpandedId?: string;
+}
+
+export function TransactionHistoryView({ initialExpandedId }: TransactionHistoryViewProps = {}) {
     const { t } = useTranslation();
-    const state = useTransactionHistory();
+    const state = useTransactionHistory(initialExpandedId);
 
     return (
         <PageLayout

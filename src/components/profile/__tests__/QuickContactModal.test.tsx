@@ -8,6 +8,7 @@ import { UiModeProvider } from '../../../context/UiModeContext';
 import { profileService } from '../../../services/profileService';
 import { marketService } from '../../../services/marketService';
 import * as clipboard from '../../../utils/clipboard';
+import * as qrScannerModule from '../../ui/QrScannerModal';
 
 vi.mock('../../../services/profileService', () => ({
     profileService: {
@@ -35,6 +36,7 @@ vi.mock('../../../context/SessionContext', () => ({
 
 vi.mock('../../../utils/clipboard', () => ({
     copyToClipboard: vi.fn().mockResolvedValue(true),
+    readFromClipboard: vi.fn().mockResolvedValue({ text: '', error: false }),
 }));
 
 describe('QuickContactModal Component', () => {
@@ -358,10 +360,13 @@ describe('QuickContactModal Component', () => {
             );
 
             fireEvent.click(await screen.findByTestId('quick-modal-mode-receive'));
-            expect(screen.getByTestId('quick-modal-scan-qr-btn')).toBeInTheDocument();
+            // Inline scanner replaces popup button; no camera in jsdom auto-opens manual paste disclosure
+            expect(screen.getByTestId('qr-scanner-view')).toBeInTheDocument();
+            expect(screen.getByTestId('qr-scanner-camera-error')).toBeInTheDocument();
             expect(screen.getByTestId('quick-modal-select-file-btn')).toBeInTheDocument();
+            expect(screen.getByTestId('header-paste-from-clipboard-btn')).toBeInTheDocument();
 
-            const textarea = screen.getByTestId('header-paste-textarea');
+            const textarea = await screen.findByTestId('header-paste-textarea');
             fireEvent.change(textarea, {
                 target: { value: 'Bitte zahlen: humoco://pay?to=did:key:z6MkuT52y5aBqB9R5e6v18c8P4h5M8Z7v&amount=12&unit=Taler&std=FreeTaler' },
             });
@@ -374,6 +379,78 @@ describe('QuickContactModal Component', () => {
                 'humoco://pay?to=did:key:z6MkuT52y5aBqB9R5e6v18c8P4h5M8Z7v&amount=12&unit=Taler&std=FreeTaler',
             ]);
         } finally {
+            window.removeEventListener('humoco:deeplink', onDeepLink);
+        }
+    });
+
+    it('opens recognized clipboard links in one tap and decodes extensionless PNG QR screenshots via magic bytes', async () => {
+        vi.mocked(profileService.getMyQuickContact).mockResolvedValueOnce({
+            did: 'did:key:z6MkpTHR8VNsBxYqzFoH1oMrY',
+            name: 'Alice',
+            syncUrls: [],
+            uri: 'humoco://contact?did=did%3Akey%3Az6MkpTHR8VNsBxYqzFoH1oMrY',
+            qrSvg: '<svg></svg>',
+        });
+        const onClose = vi.fn();
+        const dispatched: string[] = [];
+        const onDeepLink = (ev: Event) => {
+            dispatched.push((ev as CustomEvent<string>).detail);
+        };
+        window.addEventListener('humoco:deeplink', onDeepLink);
+        const qrUri = 'humoco://contact?did=did%3Akey%3Az6MkBob&name=Bob';
+        const decodeSpy = vi
+            .spyOn(qrScannerModule, 'decodeQrFromBlob')
+            .mockResolvedValueOnce({ raw: qrUri, canvas: null })
+            .mockResolvedValueOnce({ raw: null, canvas: null });
+        const pngHeaderBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+
+        try {
+            vi.mocked(clipboard.readFromClipboard).mockResolvedValueOnce({
+                text: 'humoco://pay?to=did:key:z6MkBob&amount=5&unit=Taler',
+                error: false,
+            });
+            const { unmount } = render(<QuickContactModal isOpen={true} onClose={onClose} />);
+            fireEvent.click(await screen.findByTestId('quick-modal-mode-receive'));
+            fireEvent.click(screen.getByTestId('header-paste-from-clipboard-btn'));
+
+            await waitFor(() => {
+                expect(onClose).toHaveBeenCalledTimes(1);
+            });
+            expect(dispatched).toEqual(['humoco://pay?to=did:key:z6MkBob&amount=5&unit=Taler']);
+            unmount();
+
+            // Extensionless Android content:// PNG QR screenshot decoded via magic bytes
+            vi.mocked(profileService.getMyQuickContact).mockResolvedValueOnce({
+                did: 'did:key:z6MkpTHR8VNsBxYqzFoH1oMrY',
+                name: 'Alice',
+                syncUrls: [],
+                uri: 'humoco://contact?did=did%3Akey%3Az6MkpTHR8VNsBxYqzFoH1oMrY',
+                qrSvg: '<svg></svg>',
+            });
+            vi.mocked(open).mockResolvedValueOnce('content://media/external/images/media/42');
+            vi.mocked(readFile).mockResolvedValueOnce(pngHeaderBytes);
+            render(<QuickContactModal isOpen={true} onClose={onClose} />);
+            fireEvent.click(await screen.findByTestId('quick-modal-mode-receive'));
+            fireEvent.click(screen.getByTestId('quick-modal-select-file-btn'));
+
+            await waitFor(() => {
+                expect(decodeSpy).toHaveBeenCalledTimes(1);
+                expect(onClose).toHaveBeenCalledTimes(2);
+            });
+            expect(dispatched).toContain(qrUri);
+
+            // Second PNG with no QR code surfaces error instead of misclassifying as text
+            vi.mocked(open).mockResolvedValueOnce('content://media/external/images/media/43');
+            vi.mocked(readFile).mockResolvedValueOnce(pngHeaderBytes);
+            fireEvent.click(screen.getByTestId('quick-modal-select-file-btn'));
+            await waitFor(() => {
+                expect(decodeSpy).toHaveBeenCalledTimes(2);
+                expect(
+                    screen.getByText('No QR code was detected in the selected image.'),
+                ).toBeInTheDocument();
+            });
+        } finally {
+            decodeSpy.mockRestore();
             window.removeEventListener('humoco:deeplink', onDeepLink);
         }
     });

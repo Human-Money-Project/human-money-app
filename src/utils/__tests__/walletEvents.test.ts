@@ -8,6 +8,8 @@ import {
     formatWalletEventAmount,
     getWalletEventPresentation,
     groupWalletEventsByDate,
+    buildRecentDashboardActivities,
+    formatRecentActivityTimestamp,
     summarizeWalletEventAmounts,
     matchEventsForTransactionRecord,
     summarizeTransactionHistory,
@@ -429,5 +431,131 @@ describe('walletEvents utilities', () => {
         expect(isVoucherExpiringSoon(new Date(now + 1).toISOString(), now)).toBe(true);
         expect(isVoucherExpiringSoon(new Date(now + 180 * dayMs).toISOString(), now)).toBe(true);
         expect(isVoucherExpiringSoon(new Date(now + 180 * dayMs + 1).toISOString(), now)).toBe(false);
+    });
+
+    it('collapses multi-voucher sent and received payments into single transaction items while preserving lifecycle events', () => {
+        const sentTx: TransactionRecord = {
+            id: 'tx-sent-80',
+            direction: 'sent',
+            recipientId: 'did:key:bob',
+            timestamp: '2026-12-18T14:00:30.000Z',
+            summableAmounts: { Taler: '80' },
+            countableItems: {},
+            involvedVouchers: ['inst-50', 'inst-30'],
+        };
+        const recvTx: TransactionRecord = {
+            id: 'tx-recv-80',
+            direction: 'received',
+            senderId: 'did:key:alice',
+            timestamp: '2026-12-18T13:00:00.000Z',
+            summableAmounts: { Taler: '80' },
+            countableItems: {},
+            involvedVouchers: ['inst-r50', 'inst-r30'],
+        };
+        const events: WalletEvent[] = [
+            // Voucher created 20s BEFORE being sent on the exact same instance -> MUST stay visible!
+            makeEvent({
+                eventId: 'ev-created-same-voucher',
+                localInstanceId: 'inst-50',
+                eventType: 'voucherCreated',
+                timestamp: '2026-12-18T14:00:10.000Z',
+            }),
+            makeEvent({
+                eventId: 'ev-sent-50',
+                localInstanceId: 'inst-50',
+                eventType: 'transferSent',
+                timestamp: '2026-12-18T14:00:30.000Z',
+            }),
+            makeEvent({
+                eventId: 'ev-sent-30',
+                localInstanceId: 'inst-30',
+                eventType: 'transferSent',
+                timestamp: '2026-12-18T14:00:30.000Z',
+            }),
+            makeEvent({
+                eventId: 'ev-recv-50',
+                localInstanceId: 'inst-r50',
+                eventType: 'transferReceived',
+                timestamp: '2026-12-18T13:00:00.000Z',
+            }),
+            makeEvent({
+                eventId: 'ev-recv-30',
+                localInstanceId: 'inst-r30',
+                eventType: 'transferReceived',
+                timestamp: '2026-12-18T13:00:00.000Z',
+            }),
+            makeEvent({
+                eventId: 'ev-activated',
+                localInstanceId: 'inst-act',
+                eventType: 'voucherActivated',
+                timestamp: '2026-12-18T12:00:00.000Z',
+            }),
+            // Unmatched legacy transfer event without a TransactionRecord -> retained as fallback
+            makeEvent({
+                eventId: 'ev-legacy-recv',
+                localInstanceId: 'inst-old',
+                eventType: 'transferReceived',
+                timestamp: '2026-12-17T09:00:00.000Z',
+            }),
+        ];
+
+        const activities = buildRecentDashboardActivities([sentTx, recvTx], events, 5);
+        expect(activities.map((a) => a.id)).toEqual([
+            'tx:tx-sent-80',
+            'ev:ev-created-same-voucher',
+            'tx:tx-recv-80',
+            'ev:ev-activated',
+            'ev:ev-legacy-recv',
+        ]);
+    });
+
+    it('formats recent activity timestamps across all 6 local buckets including midnight crossing', () => {
+        const now = new Date(2026, 11, 18, 15, 0, 0).getTime();
+
+        // < 1 minute
+        expect(
+            formatRecentActivityTimestamp(new Date(now - 30_000).toISOString(), translateMock, now),
+        ).toBe('dashboard.timeJustNow');
+
+        // 1–59 minutes
+        expect(
+            formatRecentActivityTimestamp(new Date(now - 12 * 60_000).toISOString(), translateMock, now),
+        ).toBe('dashboard.timeMinutesAgo:{"count":12}');
+
+        // Midnight crossing: 23:45 yesterday -> 00:15 today is 30 min ago, NOT "Yesterday"
+        const afterMidnight = new Date(2026, 11, 19, 0, 15, 0).getTime();
+        const beforeMidnight = new Date(2026, 11, 18, 23, 45, 0).toISOString();
+        expect(formatRecentActivityTimestamp(beforeMidnight, translateMock, afterMidnight)).toBe(
+            'dashboard.timeMinutesAgo:{"count":30}',
+        );
+
+        // Today >= 60 minutes
+        const todayMorning = new Date(2026, 11, 18, 9, 15, 0);
+        const todayTime = todayMorning.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+        expect(
+            formatRecentActivityTimestamp(todayMorning.toISOString(), translateMock, now),
+        ).toBe(`dashboard.timeTodayAt:${JSON.stringify({ time: todayTime })}`);
+
+        // Yesterday
+        const yesterdayEvening = new Date(2026, 11, 17, 18, 10, 0);
+        const yesterdayTime = yesterdayEvening.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+        expect(
+            formatRecentActivityTimestamp(yesterdayEvening.toISOString(), translateMock, now),
+        ).toBe(`dashboard.timeYesterdayAt:${JSON.stringify({ time: yesterdayTime })}`);
+
+        // Same year older
+        const sameYearDate = new Date(2026, 10, 5, 10, 0, 0);
+        expect(
+            formatRecentActivityTimestamp(sameYearDate.toISOString(), translateMock, now),
+        ).toBe(sameYearDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }));
+
+        // Previous year
+        const prevYearDate = new Date(2025, 11, 12, 10, 0, 0);
+        expect(
+            formatRecentActivityTimestamp(prevYearDate.toISOString(), translateMock, now),
+        ).toBe(prevYearDate.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }));
+
+        // Invalid date
+        expect(formatRecentActivityTimestamp('invalid', translateMock, now)).toBe('');
     });
 });

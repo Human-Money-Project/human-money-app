@@ -70,6 +70,34 @@ function NavigationConsumer() {
       <button onClick={() => navigate({ view: 'logged_in' })}>Nav Logged In</button>
       <button onClick={() => navigate({ view: 'needs_login' })}>Nav Needs Login</button>
       <button onClick={() => navigate({ view: 'restore_backup' })}>Nav Restore Backup</button>
+      <button onClick={() => navigate({ view: 'send_vouchers' })}>Nav Send Vouchers</button>
+      <button
+        onClick={() =>
+          navigate({
+            view: 'transfer_success',
+            bundleData: [1, 2],
+            recipientId: 'did:key:zBob',
+            summary: '10.00 Taler',
+          })
+        }
+      >
+        Nav Transfer Success
+      </button>
+      <button onClick={() => navigate({ view: 'receive_bundle' })}>Nav Receive Bundle</button>
+      <button
+        onClick={() =>
+          navigate({
+            view: 'receive_success',
+            payload: {
+              senderId: 'did:key:zAlice',
+              transferSummary: { summableAmounts: { Taler: '10' }, countableItems: {} },
+              involvedVouchers: [],
+            },
+          })
+        }
+      >
+        Nav Receive Success
+      </button>
       <button
         onClick={() =>
           navigate({
@@ -525,6 +553,46 @@ describe('NavigationContext', () => {
     });
     expect(screen.getByTestId('current-view')).toHaveTextContent('wallet');
 
+    await act(async () => {
+      screen.getByText('Go Back').click();
+    });
+    expect(screen.getByTestId('current-view')).toHaveTextContent('logged_in');
+  });
+
+  it('clears history on transfer_success and receive_success so goBack returns directly to logged_in', async () => {
+    render(
+      <NavigationProvider>
+        <NavigationConsumer />
+      </NavigationProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('current-view')).toHaveTextContent('logged_in');
+    });
+
+    // Send flow -> transfer_success -> goBack must jump straight to logged_in
+    await act(async () => {
+      screen.getByText('Nav Send Vouchers').click();
+    });
+    expect(screen.getByTestId('current-view')).toHaveTextContent('send_vouchers');
+    await act(async () => {
+      screen.getByText('Nav Transfer Success').click();
+    });
+    expect(screen.getByTestId('current-view')).toHaveTextContent('transfer_success');
+    await act(async () => {
+      screen.getByText('Go Back').click();
+    });
+    expect(screen.getByTestId('current-view')).toHaveTextContent('logged_in');
+
+    // Receive flow -> receive_success -> goBack must jump straight to logged_in
+    await act(async () => {
+      screen.getByText('Nav Receive Bundle').click();
+    });
+    expect(screen.getByTestId('current-view')).toHaveTextContent('receive_bundle');
+    await act(async () => {
+      screen.getByText('Nav Receive Success').click();
+    });
+    expect(screen.getByTestId('current-view')).toHaveTextContent('receive_success');
     await act(async () => {
       screen.getByText('Go Back').click();
     });

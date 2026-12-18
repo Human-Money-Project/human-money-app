@@ -18,7 +18,11 @@ import {
     notifySyncStatusUpdated,
 } from '../../../utils/syncEvents';
 import { deriveHasVoucher, hasRatedContacts } from '../../../utils/setupChecklist';
-import { isVoucherExpiringSoon } from '../../../utils/walletEvents';
+import {
+    buildRecentDashboardActivities,
+    isVoucherExpiringSoon,
+    type DashboardActivityItem,
+} from '../../../utils/walletEvents';
 import { useNavigation } from '../../../context/NavigationContext';
 import { useSession } from '../../../context/SessionContext';
 import { formatDelayedRejectFeedback } from '../../transfer/receive/receiveImportService';
@@ -30,7 +34,6 @@ import type {
     AppConfigDto,
     PublicProfile,
     VoucherSummary,
-    WalletEvent,
     FrontendPendingSignRequest,
     FrontendPendingNonContactPayment,
     FrontendPendingTolerancePayment,
@@ -56,7 +59,7 @@ export function useDashboardData() {
     const [userId, setUserId] = useState('');
     const [balances, setBalances] = useState<AggregatedBalance[]>([]);
     const [activeVouchers, setActiveVouchers] = useState<VoucherSummary[]>([]);
-    const [recentEvents, setRecentEvents] = useState<WalletEvent[]>([]);
+    const [recentActivities, setRecentActivities] = useState<DashboardActivityItem[]>([]);
     const [feedbackMsg, setFeedbackMsg] = useState('');
     const [activeVouchersCount, setActiveVouchersCount] = useState(0);
     const [incompleteCount, setIncompleteCount] = useState(0);
@@ -100,6 +103,7 @@ export function useDashboardData() {
                 balanceList,
                 voucherSummaries,
                 contacts,
+                txHistory,
                 eventHistory,
                 userSettings,
                 syncOverview,
@@ -112,7 +116,10 @@ export function useDashboardData() {
                 voucherService.getTotalBalanceByCurrency(),
                 voucherService.getSummaries().catch(() => []),
                 contactService.getContacts().catch(() => []),
-                transferService.getEventHistory(0, 5).catch(() => []),
+                typeof transferService?.getHistory === 'function'
+                    ? Promise.resolve(transferService.getHistory()).catch(() => [])
+                    : Promise.resolve([]),
+                transferService.getEventHistory(0, 25).catch(() => []),
                 settingsService.getConfig().catch(() => null),
                 marketService.getSyncOverviewStatus().catch(() => null),
                 recoveryService.getRecoveryProtectionStatus().catch(() => null),
@@ -129,11 +136,13 @@ export function useDashboardData() {
             if (!mountedRef.current || seq !== fetchSeqRef.current) return;
 
             const safeContacts = contacts || [];
+            const safeTxHistory = Array.isArray(txHistory) ? txHistory : [];
+            const safeEventHistory = Array.isArray(eventHistory) ? eventHistory : [];
             setUserId(id);
             setUserProfile(userProfileDto ?? null);
             setHasQuickPin(Boolean(pinStatus?.enabled));
             setBalances(balanceList || []);
-            setRecentEvents(eventHistory || []);
+            setRecentActivities(buildRecentDashboardActivities(safeTxHistory, safeEventHistory, 5));
             setContactsCount(safeContacts.length);
             setHasRatedContact(hasRatedContacts(safeContacts));
             setProtectionStatus(recoveryProtection);
@@ -202,8 +211,9 @@ export function useDashboardData() {
             setHasAnyVouchers(anyVouchers);
             setHasProtectionRisk(
                 anyVouchers ||
-                    (eventHistory || []).length > 0 ||
-                    (contacts || []).length > 0 ||
+                    safeTxHistory.length > 0 ||
+                    safeEventHistory.length > 0 ||
+                    safeContacts.length > 0 ||
                     hasActiveEndorsements,
             );
             const effectiveBackupAt =
@@ -595,7 +605,7 @@ export function useDashboardData() {
         userId,
         balances,
         activeVouchers,
-        recentEvents,
+        recentActivities,
         feedbackMsg,
         activeVouchersCount,
         incompleteCount,

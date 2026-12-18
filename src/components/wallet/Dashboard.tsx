@@ -112,7 +112,7 @@ export function Dashboard() {
                 )}
 
                 <RecentActivitySection
-                    recentEvents={data.recentEvents}
+                    recentActivities={data.recentActivities}
                     resolveIdentity={resolveIdentity}
                     onNavigate={data.navigate}
                 />

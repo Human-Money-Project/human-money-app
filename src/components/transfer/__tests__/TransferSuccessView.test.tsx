@@ -664,4 +664,42 @@ describe('TransferSuccessView Component (Dual-Delivery & SST-V4 Retry)', () => {
       }
     }
   });
+
+  it('dispatches humoco:open-local-peer with onHandoverDismiss calling onDone directly without unsaved-file warning', () => {
+    const onDone = vi.fn();
+    let capturedDetail: {
+      bundleId?: string;
+      onHandoverComplete?: () => void;
+      onHandoverDismiss?: () => void;
+    } | null = null;
+    const listener = (ev: Event) => {
+      capturedDetail = (ev as CustomEvent).detail;
+    };
+    window.addEventListener('humoco:open-local-peer', listener);
+    try {
+      render(
+        <UiModeProvider initialMode="simple">
+          <TransferSuccessView
+            bundleData={dummyBundleData}
+            recipientId={recipientId}
+            summary="10.00 Minuto"
+            bundleId={bundleId}
+            initialDepositedTo={0}
+            onDone={onDone}
+          />
+        </UiModeProvider>,
+      );
+      fireEvent.click(screen.getByTestId('transfer-local-peer-handover-btn'));
+      expect(capturedDetail).not.toBeNull();
+      expect(capturedDetail!.bundleId).toBe(bundleId);
+      expect(typeof capturedDetail!.onHandoverComplete).toBe('function');
+      expect(typeof capturedDetail!.onHandoverDismiss).toBe('function');
+
+      capturedDetail!.onHandoverDismiss!();
+      expect(onDone).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText(/Zahlungsdatei noch nicht gespeichert|not saved yet/i)).not.toBeInTheDocument();
+    } finally {
+      window.removeEventListener('humoco:open-local-peer', listener);
+    }
+  });
 });

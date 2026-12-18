@@ -116,6 +116,7 @@ function AppContent() {
         bundleId?: string;
         recipientName?: string;
         onHandoverComplete?: () => void;
+        onHandoverDismiss?: () => void;
     }>({
         isOpen: false,
         mode: 'host',
@@ -619,6 +620,7 @@ function AppContent() {
                       bundleId?: string;
                       recipientName?: string;
                       onHandoverComplete?: () => void;
+                      onHandoverDismiss?: () => void;
                   }
                 | undefined
             >;
@@ -632,6 +634,7 @@ function AppContent() {
                 bundleId: detail?.bundleId,
                 recipientName: detail?.recipientName,
                 onHandoverComplete: detail?.onHandoverComplete,
+                onHandoverDismiss: detail?.onHandoverDismiss,
             });
         };
         window.addEventListener('humoco:open-local-peer', onOpenLocalPeer);
@@ -848,6 +851,7 @@ function AppContent() {
                     bundleId={localPeerModal.bundleId}
                     recipientName={localPeerModal.recipientName}
                     onHandoverComplete={localPeerModal.onHandoverComplete}
+                    onHandoverDismiss={localPeerModal.onHandoverDismiss}
                     onOpenReceivedFile={(item) =>
                         navigate({
                             view: 'receive_bundle',

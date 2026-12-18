@@ -880,4 +880,105 @@ describe('Dashboard Component', () => {
         await screen.findByTestId('first-steps-checklist');
         expect(screen.queryByTestId('dashboard-sole-deprecating-sync-banner')).not.toBeInTheDocument();
     });
+
+    it('renders multi-voucher payments once with aggregated total, relative time, and deep-expands history on click', async () => {
+        const now = Date.now();
+        const sentIso = new Date(now - 5 * 60_000).toISOString();
+        const createdIso = new Date(now - 2 * 60 * 60_000).toISOString();
+        vi.mocked(transferService.getHistory).mockResolvedValueOnce([
+            {
+                id: 'tx-multi-80',
+                direction: 'sent',
+                recipientId: 'did:key:bob',
+                timestamp: sentIso,
+                summableAmounts: { Taler: '80' },
+                countableItems: {},
+                involvedVouchers: ['v-50', 'v-30'],
+                notes: 'Miete',
+            },
+        ]);
+        vi.mocked(transferService.getEventHistory).mockResolvedValueOnce([
+            {
+                eventId: 'ev-s50',
+                localInstanceId: 'v-50',
+                voucherId: 'v-50',
+                timestamp: sentIso,
+                eventType: 'transferSent',
+                bffData: { displayCurrency: 'Taler', amount: '50', isTestVoucher: false, counterpartyId: 'did:key:bob', counterpartyName: 'Bob' },
+            },
+            {
+                eventId: 'ev-s30',
+                localInstanceId: 'v-30',
+                voucherId: 'v-30',
+                timestamp: sentIso,
+                eventType: 'transferSent',
+                bffData: { displayCurrency: 'Taler', amount: '30', isTestVoucher: false, counterpartyId: 'did:key:bob', counterpartyName: 'Bob' },
+            },
+            {
+                eventId: 'ev-create-1',
+                localInstanceId: 'v-new',
+                voucherId: 'v-new',
+                timestamp: createdIso,
+                eventType: 'voucherCreated',
+                bffData: { displayCurrency: 'Taler', amount: '20', isTestVoucher: false },
+            },
+        ]);
+
+        render(<Dashboard />);
+
+        const txCard = await screen.findByTestId('recent-activity-tx-tx-multi-80');
+        expect(txCard).toHaveTextContent(/-80[.,]00 Taler/);
+        expect(txCard).toHaveTextContent('dashboard.timeMinutesAgo');
+        expect(txCard).toHaveTextContent('Miete');
+        expect(screen.queryByTestId('recent-activity-ev-ev-s50')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('recent-activity-ev-ev-s30')).not.toBeInTheDocument();
+
+        const createdCard = screen.getByTestId('recent-activity-ev-ev-create-1');
+        expect(createdCard).toHaveTextContent('dashboard.eventVoucherCreated');
+
+        fireEvent.click(txCard);
+        expect(mockNavigate).toHaveBeenCalledWith({
+            view: 'transaction_history',
+            initialExpandedId: 'tx-multi-80',
+        });
+
+        fireEvent.click(createdCard);
+        expect(mockNavigate).toHaveBeenCalledWith({
+            view: 'voucher_details',
+            voucherId: 'v-new',
+            previousView: { view: 'logged_in' },
+        });
+    });
+
+    it('refreshes relative timestamp clock when a live payment arrives while Dashboard stays mounted', async () => {
+        const baseNow = new Date(2026, 11, 18, 12, 0, 0).getTime();
+        const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow);
+        try {
+            vi.mocked(transferService.getHistory).mockResolvedValueOnce([]);
+            render(<Dashboard />);
+            await screen.findByTestId('first-steps-checklist');
+
+            // 10 minutes later, a live payment arrives via POST_INBOX_UPDATED
+            const liveNow = baseNow + 10 * 60_000;
+            dateNowSpy.mockReturnValue(liveNow);
+            vi.mocked(transferService.getHistory).mockResolvedValueOnce([
+                {
+                    id: 'tx-live-1',
+                    direction: 'received',
+                    senderId: 'did:key:alice',
+                    timestamp: new Date(liveNow - 5_000).toISOString(),
+                    summableAmounts: { Taler: '15' },
+                    countableItems: {},
+                    involvedVouchers: ['v-live-1'],
+                },
+            ]);
+            window.dispatchEvent(new Event('humoco:post-inbox-updated'));
+
+            const txCard = await screen.findByTestId('recent-activity-tx-tx-live-1');
+            expect(txCard).toHaveTextContent('dashboard.timeJustNow');
+            expect(txCard).not.toHaveTextContent('dashboard.timeTodayAt');
+        } finally {
+            dateNowSpy.mockRestore();
+        }
+    });
 });

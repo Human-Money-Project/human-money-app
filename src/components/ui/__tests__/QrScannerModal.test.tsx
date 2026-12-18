@@ -1,7 +1,7 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import jsQR from 'jsqr';
-import { QrScannerModal } from '../QrScannerModal';
+import { QrScannerModal, QrScannerView } from '../QrScannerModal';
 import { readFromClipboard } from '../../../utils/clipboard';
 import enJson from '../../../locales/en.json';
 
@@ -261,6 +261,96 @@ describe('QrScannerModal', () => {
             expect(stopTrack).toHaveBeenCalledTimes(1);
         } finally {
             HTMLMediaElement.prototype.play = origPlay;
+            if (origMediaDevices) {
+                Object.defineProperty(navigator, 'mediaDevices', origMediaDevices);
+            } else {
+                delete (navigator as unknown as { mediaDevices?: unknown }).mediaDevices;
+            }
+        }
+    });
+
+    it('keeps live camera running when stopOnScan is false, debounces identical codes, and stops on deactivate', async () => {
+        const stopTrack = vi.fn();
+        const stream = { getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream;
+        const getUserMedia = vi.fn().mockResolvedValue(stream);
+        const origMediaDevices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
+        const origPlay = HTMLMediaElement.prototype.play;
+        const origReadyState = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'readyState');
+        const winWithDetector = window as unknown as {
+            BarcodeDetector?: new (opts?: { formats?: string[] }) => {
+                detect: (img: unknown) => Promise<Array<{ rawValue?: string }>>;
+            };
+        };
+        const prevDetector = winWithDetector.BarcodeDetector;
+        const detectSpy = vi.fn().mockResolvedValue([{ rawValue: 'not-a-humoco-code' }]);
+        winWithDetector.BarcodeDetector = class MockBarcodeDetector {
+            detect(img: unknown) {
+                return detectSpy(img);
+            }
+        };
+        HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+        Object.defineProperty(HTMLMediaElement.prototype, 'readyState', {
+            configurable: true,
+            get: () => 2,
+        });
+        Object.defineProperty(navigator, 'mediaDevices', {
+            configurable: true,
+            value: { getUserMedia },
+        });
+        const inlineOnScan = vi.fn();
+        try {
+            vi.useFakeTimers({ shouldAdvanceTime: true });
+            const { rerender } = render(
+                <QrScannerView
+                    active={true}
+                    compact
+                    showFallbackButtons={false}
+                    stopOnScan={false}
+                    onScan={inlineOnScan}
+                />,
+            );
+            await waitFor(() => {
+                expect(getUserMedia).toHaveBeenCalledTimes(1);
+            });
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(400);
+            });
+            expect(inlineOnScan).toHaveBeenCalledTimes(1);
+            expect(inlineOnScan).toHaveBeenCalledWith('not-a-humoco-code');
+            expect(stopTrack).not.toHaveBeenCalled();
+
+            // Same code within 2.5s must be debounced while camera remains live
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(600);
+            });
+            expect(detectSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+            expect(inlineOnScan).toHaveBeenCalledTimes(1);
+            expect(stopTrack).not.toHaveBeenCalled();
+
+            // Deactivating stops camera tracks cleanly
+            rerender(
+                <QrScannerView
+                    active={false}
+                    compact
+                    showFallbackButtons={false}
+                    stopOnScan={false}
+                    onScan={inlineOnScan}
+                />,
+            );
+            expect(stopTrack).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+            HTMLMediaElement.prototype.play = origPlay;
+            if (origReadyState) {
+                Object.defineProperty(HTMLMediaElement.prototype, 'readyState', origReadyState);
+            } else {
+                delete (HTMLMediaElement.prototype as unknown as { readyState?: unknown }).readyState;
+            }
+            if (prevDetector === undefined) {
+                delete winWithDetector.BarcodeDetector;
+            } else {
+                winWithDetector.BarcodeDetector = prevDetector;
+            }
             if (origMediaDevices) {
                 Object.defineProperty(navigator, 'mediaDevices', origMediaDevices);
             } else {

@@ -776,4 +776,28 @@ describe('TransactionHistoryView', () => {
             postSummarySpy.mockRestore();
         }
     });
+
+    it('expands the matching transaction row immediately when initialExpandedId is provided', async () => {
+        vi.mocked(transferService.getHistory).mockResolvedValue([
+            {
+                id: 'tx-expand-1',
+                direction: 'received',
+                senderId: 'did:key:zAlice',
+                recipientId: 'did:key:zMe',
+                timestamp: '2026-12-18T10:00:00Z',
+                summableAmounts: { Taler: '80' },
+                countableItems: {},
+                involvedVouchers: ['v-50', 'v-30'],
+                bundleId: 'bundle-exp-1',
+            },
+        ]);
+
+        render(<TransactionHistoryView initialExpandedId="tx-expand-1" />);
+
+        await waitFor(() => {
+            expect(screen.getByText('history.txStatus')).toBeInTheDocument();
+        });
+        const rowButton = screen.getByRole('button', { expanded: true });
+        expect(rowButton).toHaveAttribute('aria-expanded', 'true');
+    });
 });

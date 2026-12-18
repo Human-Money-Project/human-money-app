@@ -1,12 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Loader2, AlertCircle, Globe, QrCode, ClipboardPaste, UploadCloud } from 'lucide-react';
+import { Loader2, AlertCircle, Globe, ClipboardPaste, UploadCloud } from 'lucide-react';
 import { UserAvatar } from '../ui/UserAvatar';
 import { ModalShell } from '../ui/ModalShell';
 import { Button } from '../ui/Button';
 import { CopyButton } from '../ui/CopyButton';
 import { QrCodeDisplay } from '../ui/QrCodeDisplay';
-import { QrScannerModal } from '../ui/QrScannerModal';
+import {
+    QrScannerView,
+    decodeQrFromBlob,
+    detectImageMimeFromBytes,
+} from '../ui/QrScannerModal';
+import { Disclosure } from '../ui/Disclosure';
 import { SegmentedTabs, SegmentedTabItem } from '../ui/SegmentedTabs';
 import { TechId } from '../ui/TechId';
 import { Textarea } from '../ui/Textarea';
@@ -62,7 +67,7 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
     const [pasteInput, setPasteInput] = useState('');
     const [pasteError, setPasteError] = useState<string | null>(null);
     const [isProcessingReceive, setIsProcessingReceive] = useState(false);
-    const [isScannerOpen, setIsScannerOpen] = useState(false);
+    const [isManualPasteOpen, setIsManualPasteOpen] = useState(false);
     const [allowOpenToken, setAllowOpenToken] = useState(false);
 
     useEffect(() => {
@@ -77,7 +82,7 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
         setPasteInput('');
         setPasteError(null);
         setIsProcessingReceive(false);
-        setIsScannerOpen(false);
+        setIsManualPasteOpen(false);
         setAllowOpenToken(false);
 
         const loadCard = typeof marketService?.getMyMarketProfile === 'function'
@@ -140,6 +145,7 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
         const raw = rawText.trim();
         if (!raw) {
             setPasteError(t('common.pasteEmptyInput', 'Bitte zuerst einen Link, Code oder Inhalt einfügen.'));
+            setIsManualPasteOpen(true);
             return;
         }
         setPasteError(null);
@@ -166,6 +172,7 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
                 }
                 if (res) {
                     setPasteError(formatCardImportStatusFeedback(res.status, t));
+                    setIsManualPasteOpen(true);
                     return;
                 }
                 return;
@@ -195,8 +202,10 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
                     'Kein gültiger Link (humoco://…), Kontakt-Code oder Zahlungs-Inhalt erkannt.'
                 )
             );
+            setIsManualPasteOpen(true);
         } catch (err) {
             setPasteError(translateError(err, t));
+            setIsManualPasteOpen(true);
         } finally {
             setIsProcessingReceive(false);
         }
@@ -207,12 +216,27 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
         setIsProcessingReceive(true);
         try {
             const picked = await openFileAsBytes({
-                filters: getReceiveFileDialogFilters(t),
+                filters: getReceiveFileDialogFilters(t, { includeQrImages: true }),
                 protectAction: session?.protectAction,
             });
             if (!picked) return;
             const fileName = picked.path.split(/[\\/]/).pop() || 'eingefuegt.humoco';
             const bytes = picked.bytes;
+
+            // Detect QR images by magic bytes so extensionless Android content:// screenshots work too.
+            const imageMime = detectImageMimeFromBytes(bytes);
+            if (imageMime) {
+                const blob = new Blob([new Uint8Array(bytes)], { type: imageMime });
+                const qrResult = await decodeQrFromBlob(blob).catch(() => ({ raw: null }));
+                if (qrResult.raw) {
+                    setPasteInput(qrResult.raw);
+                    await processIncomingText(qrResult.raw);
+                    return;
+                }
+                setPasteError(t('common.qrImageNoCodeFound'));
+                return;
+            }
+
             const classification = classifyHumocoFile({ fileName, bytes });
             if (classification.kind === 'deeplink' && classification.deepLink) {
                 onClose();
@@ -264,12 +288,19 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
 
     const handleReadClipboard = async () => {
         setPasteError(null);
-        const res = await readFromClipboard();
-        if (res.error || !res.text.trim()) {
-            setPasteError(t('common.pasteClipboardEmpty', 'Zwischenablage ist leer oder nicht lesbar.'));
-            return;
+        setIsProcessingReceive(true);
+        try {
+            const res = await readFromClipboard();
+            if (res.error || !res.text.trim()) {
+                setPasteError(t('common.pasteClipboardEmpty', 'Zwischenablage ist leer oder nicht lesbar.'));
+                setIsManualPasteOpen(true);
+                return;
+            }
+            setPasteInput(res.text);
+            await processIncomingText(res.text);
+        } finally {
+            setIsProcessingReceive(false);
         }
-        setPasteInput(res.text);
     };
 
     const modeTabs: SegmentedTabItem<ModalMode>[] = [
@@ -348,6 +379,9 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
                         onChange={(next) => {
                             setModalMode(next);
                             setPasteError(null);
+                            if (next !== 'receive') {
+                                setIsManualPasteOpen(false);
+                            }
                         }}
                         fullWidth
                     />
@@ -496,19 +530,36 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
                             </div>
                         ) : null
                     ) : (
-                        <div className="space-y-4" data-testid="quick-receive-panel">
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="space-y-3" data-testid="quick-receive-panel">
+                            <QrScannerView
+                                active={isOpen && modalMode === 'receive'}
+                                paused={isProcessingReceive}
+                                compact
+                                showFallbackButtons={false}
+                                stopOnScan={false}
+                                onCameraStateChange={({ unavailable }) => {
+                                    if (unavailable) {
+                                        setIsManualPasteOpen(true);
+                                    }
+                                }}
+                                onScan={(decodedText) => {
+                                    setPasteInput(decodedText);
+                                    void processIncomingText(decodedText);
+                                }}
+                            />
+
+                            <div className="grid grid-cols-2 gap-2.5">
                                 <Button
                                     type="button"
                                     variant="secondary"
                                     size="sm"
-                                    onClick={() => setIsScannerOpen(true)}
+                                    onClick={() => void handleReadClipboard()}
                                     disabled={isProcessingReceive}
-                                    data-testid="quick-modal-scan-qr-btn"
+                                    data-testid="header-paste-from-clipboard-btn"
                                     className="gap-1.5 justify-center"
                                 >
-                                    <QrCode size={15} />
-                                    <span>{t('common.scanQrCode', 'QR-Code scannen')}</span>
+                                    <ClipboardPaste size={15} />
+                                    <span>{t('common.clipboardShortBtn', 'Zwischenablage')}</span>
                                 </Button>
                                 <Button
                                     type="button"
@@ -520,28 +571,28 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
                                     className="gap-1.5 justify-center"
                                 >
                                     <UploadCloud size={15} />
-                                    <span>{t('transfer.importFile.selectFile', 'Datei auswählen')}</span>
+                                    <span>{t('common.openFileOrQrImage', 'Datei / QR-Bild')}</span>
                                 </Button>
                             </div>
 
-                            <div className="space-y-2.5">
-                                <div className="flex items-center justify-between gap-2">
+                            {pasteError && !isManualPasteOpen && (
+                                <AlertBanner variant="error">{pasteError}</AlertBanner>
+                            )}
+
+                            <Disclosure
+                                open={isManualPasteOpen}
+                                onOpenChange={setIsManualPasteOpen}
+                                toggleTestId="quick-modal-manual-paste-toggle"
+                                title={
                                     <span className="text-xs font-bold text-theme-secondary">
-                                        {t('common.pasteModalTitle', 'Link oder Code einfügen')}
+                                        {t('common.manualPasteToggle', 'Link oder Text manuell einfügen')}
                                     </span>
-                                    <Button
-                                        type="button"
-                                        variant="outline"
-                                        size="xs"
-                                        onClick={() => void handleReadClipboard()}
-                                        data-testid="header-paste-from-clipboard-btn"
-                                    >
-                                        <ClipboardPaste size={13} className="mr-1" />
-                                        {t('common.pasteFromClipboard', 'Aus Zwischenablage einfügen')}
-                                    </Button>
-                                </div>
+                                }
+                                className="bg-slate-50 border border-theme-subtle rounded-2xl"
+                                contentClassName="px-4 pb-3.5 space-y-2.5"
+                            >
                                 <Textarea
-                                    rows={4}
+                                    rows={3}
                                     value={pasteInput}
                                     onChange={(e) => {
                                         setPasteInput(e.target.value);
@@ -554,40 +605,21 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
                                     data-testid="header-paste-textarea"
                                 />
                                 {pasteError && <AlertBanner variant="error">{pasteError}</AlertBanner>}
-                            </div>
-
-                            <div className="flex justify-end gap-2 pt-1">
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={onClose}
-                                >
-                                    {t('common.cancel', 'Abbrechen')}
-                                </Button>
                                 <Button
                                     type="button"
                                     size="sm"
                                     onClick={() => void processIncomingText(pasteInput)}
                                     disabled={isProcessingReceive || !pasteInput.trim()}
                                     data-testid="header-paste-submit-btn"
+                                    className="w-full"
                                 >
                                     {t('common.pasteOpenBtn', 'Öffnen')}
                                 </Button>
-                            </div>
+                            </Disclosure>
                         </div>
                     )}
                 </div>
             </ModalShell>
-
-            <QrScannerModal
-                isOpen={isOpen && isScannerOpen}
-                onClose={() => setIsScannerOpen(false)}
-                onScan={(decodedText) => {
-                    setPasteInput(decodedText);
-                    void processIncomingText(decodedText);
-                }}
-            />
         </>
     );
 };

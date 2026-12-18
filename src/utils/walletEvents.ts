@@ -52,6 +52,20 @@ export interface TransactionHistorySummary {
     summaryUnits: string[];
 }
 
+export type DashboardActivityItem =
+    | {
+          kind: 'transaction';
+          id: string;
+          timestamp: string;
+          record: TransactionRecord;
+      }
+    | {
+          kind: 'event';
+          id: string;
+          timestamp: string;
+          event: WalletEvent;
+      };
+
 const EVENT_TYPE_TO_KIND: Record<string, WalletEventKind> = {
     voucherCreated: 'created',
     transferSent: 'sent',
@@ -230,6 +244,145 @@ export function groupWalletEventsByDate(events: WalletEvent[]): WalletEventDateG
         dateKey,
         events: groupEvents,
     }));
+}
+
+/**
+ * Merges aggregated `TransactionRecord` entries with voucher lifecycle `WalletEvent` entries
+ * for the Dashboard "Recent Activity" list.
+ *
+ * Strictly suppresses ONLY `transferSent` / `transferReceived` events that are already covered
+ * by a `TransactionRecord`; non-transfer lifecycle events (e.g. `voucherCreated`,
+ * `voucherActivated`, `voucherQuarantined`, `voucherExpired`, `voucherVoided`) are NEVER
+ * suppressed even if they happen on the same voucher within 60 seconds of a transfer.
+ */
+export function buildRecentDashboardActivities(
+    transactions: TransactionRecord[],
+    events: WalletEvent[],
+    limit: number = 5,
+): DashboardActivityItem[] {
+    if (limit <= 0) return [];
+
+    const txItems: DashboardActivityItem[] = transactions.map((record) => ({
+        kind: 'transaction',
+        id: `tx:${record.id}`,
+        timestamp: record.timestamp,
+        record,
+    }));
+
+    const transferEvents: WalletEvent[] = [];
+    const lifecycleEvents: WalletEvent[] = [];
+    for (const ev of events) {
+        if (isTransferWalletEvent(ev)) {
+            transferEvents.push(ev);
+        } else {
+            lifecycleEvents.push(ev);
+        }
+    }
+
+    const coveredTransferEventIds = new Set<string>();
+    for (const record of transactions) {
+        const matched = matchEventsForTransactionRecord(record, transferEvents);
+        for (const ev of matched) {
+            coveredTransferEventIds.add(ev.eventId);
+        }
+    }
+
+    const eventItems: DashboardActivityItem[] = [];
+    for (const ev of lifecycleEvents) {
+        eventItems.push({
+            kind: 'event',
+            id: `ev:${ev.eventId}`,
+            timestamp: ev.timestamp,
+            event: ev,
+        });
+    }
+    for (const ev of transferEvents) {
+        if (!coveredTransferEventIds.has(ev.eventId)) {
+            eventItems.push({
+                kind: 'event',
+                id: `ev:${ev.eventId}`,
+                timestamp: ev.timestamp,
+                event: ev,
+            });
+        }
+    }
+
+    const parseMs = (iso: string): number => {
+        const ms = new Date(iso).getTime();
+        return Number.isNaN(ms) ? 0 : ms;
+    };
+
+    const combined = [...txItems, ...eventItems];
+    combined.sort((a, b) => {
+        const diff = parseMs(b.timestamp) - parseMs(a.timestamp);
+        if (diff !== 0) return diff;
+        return b.id.localeCompare(a.id);
+    });
+    return combined.slice(0, limit);
+}
+
+function isSameLocalCalendarDay(a: Date, b: Date): boolean {
+    return (
+        a.getFullYear() === b.getFullYear() &&
+        a.getMonth() === b.getMonth() &&
+        a.getDate() === b.getDate()
+    );
+}
+
+/**
+ * Formats an activity timestamp into adaptive human-friendly local time buckets:
+ * 1. `< 1 min` -> "Just now"
+ * 2. `1–59 min` -> "X min ago" (also handles midnight crossing cleanly)
+ * 3. Same local day -> "Today, HH:MM"
+ * 4. Yesterday (local) -> "Yesterday, HH:MM"
+ * 5. Same local year -> short month & day (e.g. "Dec 12")
+ * 6. Different year -> short month, day & year (e.g. "Dec 12, 2025")
+ */
+export function formatRecentActivityTimestamp(
+    isoString: string,
+    translate: TranslateFn,
+    nowMs: number = Date.now(),
+): string {
+    const d = new Date(isoString);
+    if (Number.isNaN(d.getTime())) return '';
+
+    const diffMs = nowMs - d.getTime();
+    if (diffMs >= 0 && diffMs < 60_000) {
+        return translate('dashboard.timeJustNow');
+    }
+    if (diffMs >= 60_000 && diffMs < 60 * 60_000) {
+        return translate('dashboard.timeMinutesAgo', {
+            count: Math.floor(diffMs / 60_000),
+        });
+    }
+
+    const now = new Date(nowMs);
+    const time = d.toLocaleTimeString(undefined, {
+        hour: '2-digit',
+        minute: '2-digit',
+    });
+
+    if (isSameLocalCalendarDay(d, now)) {
+        return translate('dashboard.timeTodayAt', { time });
+    }
+
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (isSameLocalCalendarDay(d, yesterday)) {
+        return translate('dashboard.timeYesterdayAt', { time });
+    }
+
+    if (d.getFullYear() === now.getFullYear()) {
+        return d.toLocaleDateString(undefined, {
+            month: 'short',
+            day: 'numeric',
+        });
+    }
+
+    return d.toLocaleDateString(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+    });
 }
 
 /**

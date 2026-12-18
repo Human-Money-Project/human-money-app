@@ -324,6 +324,7 @@ export function TransferSuccessView({
                                             ),
                                         );
                                     },
+                                    onHandoverDismiss: onDone,
                                 },
                             }),
                         )
