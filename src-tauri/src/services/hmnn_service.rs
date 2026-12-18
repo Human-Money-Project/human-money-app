@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Datelike, Utc};
 use ed25519_dalek::SigningKey;
 use human_money_core::humoco_proto::hmnn::http_wire::{
     HmnnErrorBody, OnboardingResponse, RoamingMintRequest, RoamingMintResponse,
@@ -8,21 +8,23 @@ use human_money_core::humoco_proto::hmnn::http_wire::{
     StampQuotaRequest, StampQuotaResponse,
 };
 use human_money_core::humoco_proto::hmnn::{
-    epoch_month_of_utc_secs, LockBatchRequest, LockBatchResponse, StampAttachment, StampAuth,
-    StampPurpose, ROAMING_PURPOSE_BOTH,
+    epoch_month_of_utc_secs, LockBatchRequest, LockBatchResponse, RoamingDebitReceipt,
+    StampAttachment, StampAuth, StampPurpose, ROAMING_PURPOSE_BOTH, ROUTE_LOCK_QUORUM,
 };
 use human_money_core::services::hmnn_client::{
     build_stamp_challenge_request, finalize_blind_stamp_response, parse_cell_join_uri,
-    prepare_blind_stamp_issue_request, verify_onboarding_response, HmnnCellAccount,
-    HmnnDeviceState, HmnnIssuerEndpoint, OrderedIssuerCandidate, PendingStampRetry,
-    StoredRoamingPass,
+    prepare_blind_stamp_issue_request, verify_and_extract_roaming_passes,
+    verify_onboarding_response, HmnnCellAccount, HmnnDeviceState, HmnnIssuerEndpoint,
+    OrderedIssuerCandidate, PendingStampRetry, StoredRoamingPass,
 };
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::models::FrontendError;
-use crate::state::{load_store_or_default, save_store, AppState, RequiredAccess, STORE_HMNN_CELL_STATE};
+use crate::state::{
+    load_store_or_default, save_store, AppState, RequiredAccess, STORE_HMNN_CELL_STATE,
+};
 
 const ROUND1_CHALLENGE_TIMEOUT_MS: u64 = 500;
 const ROUND2_ISSUE_TIMEOUT_MS: u64 = 4_500;
@@ -153,11 +155,46 @@ fn summarize_cell(cell: &HmnnCellAccount) -> FrontendHmnnCellSummary {
 }
 
 fn decode_network_id_hex(raw: &str) -> Result<[u8; 32], FrontendError> {
-    let bytes = hex::decode(raw.trim()).map_err(|e| FrontendError::from(format!("Invalid network_id hex: {e}")))?;
-    let arr: [u8; 32] = bytes
-        .try_into()
-        .map_err(|_| FrontendError::from("network_id must be 32 bytes (64 hex chars)".to_string()))?;
+    let bytes = hex::decode(raw.trim())
+        .map_err(|e| FrontendError::from(format!("Invalid network_id hex: {e}")))?;
+    let arr: [u8; 32] = bytes.try_into().map_err(|_| {
+        FrontendError::from("network_id must be 32 bytes (64 hex chars)".to_string())
+    })?;
     Ok(arr)
+}
+
+struct ZeroizingHolderPairs(Vec<([u8; 32], [u8; 32])>);
+
+impl Drop for ZeroizingHolderPairs {
+    fn drop(&mut self) {
+        for (sk_bytes, _) in &mut self.0 {
+            sk_bytes.zeroize();
+        }
+    }
+}
+
+fn generate_holder_pairs(count: usize) -> (ZeroizingHolderPairs, Vec<[u8; 32]>) {
+    let mut pairs = Vec::with_capacity(count);
+    let mut pubs = Vec::with_capacity(count);
+    for _ in 0..count {
+        let (sk_bytes, pk_bytes) = random_holder_key();
+        pubs.push(pk_bytes);
+        pairs.push((sk_bytes, pk_bytes));
+    }
+    (ZeroizingHolderPairs(pairs), pubs)
+}
+
+fn utc_renew_month(now_utc_secs: u64) -> Result<u16, FrontendError> {
+    let cur_month = epoch_month_of_utc_secs(now_utc_secs)
+        .map_err(|e| FrontendError::from(format!("Invalid UTC epoch month: {e}")))?;
+    let day = DateTime::<Utc>::from_timestamp(now_utc_secs as i64, 0)
+        .map(|dt| dt.day())
+        .unwrap_or(1);
+    Ok(if day >= 25 {
+        cur_month.saturating_add(1)
+    } else {
+        cur_month
+    })
 }
 
 fn random_holder_key() -> ([u8; 32], [u8; 32]) {
@@ -235,26 +272,27 @@ pub(crate) async fn join_hmnn_cell_impl(
     let mut auth_token = String::new();
     let mut initial_units = 0u64;
     let mut total_available = 0u64;
+    let mut escrowed_units = 0u64;
     let mut roaming_passes: Vec<StoredRoamingPass> = Vec::new();
     let mut cert_valid_until_month = epoch_month_of_utc_secs(now_utc_secs).unwrap_or(0);
 
-    if let Some(claim_code) = parsed.claim_code.as_deref().filter(|s| !s.trim().is_empty()) {
+    if let Some(claim_code) = parsed
+        .claim_code
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
         let secondary_targets: Vec<u16> = issuers
             .iter()
             .filter(|ep| ep.server_id != primary_server_id)
             .take(2)
             .map(|ep| ep.server_id)
             .collect();
-        let mut holder_pairs: Vec<([u8; 32], [u8; 32])> =
-            Vec::with_capacity(secondary_targets.len());
-        let mut holder_pubs: Vec<[u8; 32]> = Vec::with_capacity(secondary_targets.len());
-        for _ in &secondary_targets {
-            let (sk_bytes, pk_bytes) = random_holder_key();
-            holder_pubs.push(pk_bytes);
-            holder_pairs.push((sk_bytes, pk_bytes));
-        }
+        let (holder_pairs, holder_pubs) = generate_holder_pairs(secondary_targets.len());
 
-        let claim_url = format!("{}/v1/stamp/claim", primary_issuer_url.trim_end_matches('/'));
+        let claim_url = format!(
+            "{}/v1/stamp/claim",
+            primary_issuer_url.trim_end_matches('/')
+        );
         let claim_resp = client
             .post(&claim_url)
             .json(&StampClaimRequest {
@@ -279,27 +317,23 @@ pub(crate) async fn join_hmnn_cell_impl(
         auth_token = claimed.auth_token;
         initial_units = claimed.initial_units;
         total_available = claimed.initial_units;
-        if let Some(origin_hex) = claimed.origin_roam_cert_hex {
-            for pass in claimed.roaming_passes {
-                if let Some((sk_bytes, _)) =
-                    holder_pairs.iter().find(|(_, pk)| *pk == pass.holder_pub)
-                {
-                    if pass.valid_until_month > cert_valid_until_month {
-                        cert_valid_until_month = pass.valid_until_month;
-                    }
-                    roaming_passes.push(StoredRoamingPass {
-                        origin_roam_cert_hex: origin_hex.clone(),
-                        pass,
-                        holder_sk_bytes: *sk_bytes,
-                        last_debit_seq: 0,
-                        last_cumulative_spent: 0,
-                        voided: false,
-                    });
-                }
+        escrowed_units = claimed.escrowed_units;
+        let extracted = verify_and_extract_roaming_passes(
+            claimed.origin_roam_cert_hex.as_deref(),
+            &claimed.roaming_passes,
+            &holder_pairs.0,
+            &verified.active_roster.root_stamp_pub,
+            verified.active_roster.prev_root_stamp_pub,
+            &verified.network_id,
+            primary_server_id,
+        )
+        .map_err(FrontendError::from)?;
+        drop(holder_pairs);
+        for rp in extracted {
+            if rp.pass.valid_until_month > cert_valid_until_month {
+                cert_valid_until_month = rp.pass.valid_until_month;
             }
-        }
-        for (sk_bytes, _) in &mut holder_pairs {
-            sk_bytes.zeroize();
+            roaming_passes.push(rp);
         }
     }
 
@@ -332,7 +366,7 @@ pub(crate) async fn join_hmnn_cell_impl(
         auth_token,
         initial_granted_units: initial_units,
         total_available_units: total_available,
-        escrowed_units: 0,
+        escrowed_units,
         overdraft_debt_units: 0,
         cert_valid_until_month,
         roaming_passes,
@@ -359,9 +393,23 @@ pub(crate) async fn refresh_hmnn_cell_impl(
     password: Option<String>,
     state: &AppState,
 ) -> Result<FrontendHmnnCellSummary, FrontendError> {
+    let now_utc_secs = Utc::now().timestamp().max(0) as u64;
+    refresh_hmnn_cell_at(network_id_hex, password, state, now_utc_secs).await
+}
+
+async fn refresh_hmnn_cell_at(
+    network_id_hex: String,
+    password: Option<String>,
+    state: &AppState,
+    now_utc_secs: u64,
+) -> Result<FrontendHmnnCellSummary, FrontendError> {
     let target_net = decode_network_id_hex(&network_id_hex)?;
+    let cur_month = epoch_month_of_utc_secs(now_utc_secs)
+        .map_err(|e| FrontendError::from(format!("Invalid UTC epoch month: {e}")))?;
+    let renew_month = utc_renew_month(now_utc_secs)?;
     let (primary_url, auth_token, secondary_targets) = {
-        let mut service = state.authorize_and_lock(RequiredAccess::Unlocked, password.as_deref())?;
+        let mut service =
+            state.authorize_and_lock(RequiredAccess::Unlocked, password.as_deref())?;
         let device_state = load_hmnn_state_with_service(&mut service, password.as_deref())?;
         let cell = device_state
             .cells
@@ -376,6 +424,15 @@ pub(crate) async fn refresh_hmnn_cell_impl(
             .issuers
             .iter()
             .filter(|e| e.server_id != cell.primary_server_id)
+            .filter(|e| {
+                !cell.roaming_passes.iter().any(|rp| {
+                    !rp.voided
+                        && rp.pass.target_server_id == e.server_id
+                        && rp.pass.valid_from_month <= renew_month
+                        && renew_month <= rp.pass.valid_until_month
+                        && rp.remaining_units() > 0
+                })
+            })
             .take(2)
             .map(|e| e.server_id)
             .collect();
@@ -383,7 +440,8 @@ pub(crate) async fn refresh_hmnn_cell_impl(
     };
 
     if auth_token.trim().is_empty() {
-        let mut service = state.authorize_and_lock(RequiredAccess::Unlocked, password.as_deref())?;
+        let mut service =
+            state.authorize_and_lock(RequiredAccess::Unlocked, password.as_deref())?;
         let device_state = load_hmnn_state_with_service(&mut service, password.as_deref())?;
         let cell = device_state
             .cells
@@ -393,13 +451,7 @@ pub(crate) async fn refresh_hmnn_cell_impl(
         return Ok(summarize_cell(cell));
     }
 
-    let mut holder_pairs: Vec<([u8; 32], [u8; 32])> = Vec::with_capacity(secondary_targets.len());
-    let mut holder_pubs: Vec<[u8; 32]> = Vec::with_capacity(secondary_targets.len());
-    for _ in &secondary_targets {
-        let (sk_bytes, pk_bytes) = random_holder_key();
-        holder_pubs.push(pk_bytes);
-        holder_pairs.push((sk_bytes, pk_bytes));
-    }
+    let (holder_pairs, holder_pubs) = generate_holder_pairs(secondary_targets.len());
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_millis(ONBOARDING_HTTP_TIMEOUT_MS))
@@ -427,7 +479,6 @@ pub(crate) async fn refresh_hmnn_cell_impl(
         .await
         .map_err(|e| FrontendError::from(format!("Invalid StampQuotaResponse JSON: {e}")))?;
 
-    let now_utc_secs = Utc::now().timestamp().max(0) as u64;
     let mut service = state.authorize_and_lock(RequiredAccess::Unlocked, password.as_deref())?;
     let mut device_state = load_hmnn_state_with_service(&mut service, password.as_deref())?;
     let cell = device_state
@@ -436,30 +487,33 @@ pub(crate) async fn refresh_hmnn_cell_impl(
         .find(|c| c.network_id == target_net)
         .ok_or_else(|| FrontendError::from("HMNN cell not found in wallet".to_string()))?;
 
+    let extracted = verify_and_extract_roaming_passes(
+        quota.origin_roam_cert_hex.as_deref(),
+        &quota.roaming_passes,
+        &holder_pairs.0,
+        &cell.root_stamp_pub,
+        cell.prev_root_stamp_pub,
+        &cell.network_id,
+        cell.primary_server_id,
+    )
+    .map_err(FrontendError::from)?;
+    drop(holder_pairs);
+
     cell.total_available_units = quota.total_available_units.max(0) as u64;
     cell.escrowed_units = quota.escrowed_units;
     cell.overdraft_debt_units = quota.overdraft_debt_units;
     cell.cert_valid_until_month = quota.cert_valid_until_month;
     cell.last_quota_refresh_utc = now_utc_secs;
-    if let Some(origin_hex) = quota.origin_roam_cert_hex {
-        for pass in quota.roaming_passes {
-            if cell.roaming_passes.iter().any(|p| p.pass.pass_id == pass.pass_id) {
-                continue;
-            }
-            if let Some((sk_bytes, _)) = holder_pairs.iter().find(|(_, pk)| *pk == pass.holder_pub) {
-                cell.roaming_passes.push(StoredRoamingPass {
-                    origin_roam_cert_hex: origin_hex.clone(),
-                    pass,
-                    holder_sk_bytes: *sk_bytes,
-                    last_debit_seq: 0,
-                    last_cumulative_spent: 0,
-                    voided: false,
-                });
-            }
+    cell.roaming_passes
+        .retain(|p| !p.voided && p.pass.valid_until_month >= cur_month);
+    for rp in extracted {
+        if !cell
+            .roaming_passes
+            .iter()
+            .any(|p| p.pass.pass_id == rp.pass.pass_id)
+        {
+            cell.roaming_passes.push(rp);
         }
-    }
-    for (sk_bytes, _) in &mut holder_pairs {
-        sk_bytes.zeroize();
     }
     let summary = summarize_cell(cell);
     save_hmnn_state_with_service(&mut service, &device_state, password.as_deref())?;
@@ -573,92 +627,94 @@ pub(crate) async fn acquire_hmnn_stamp_with_failover_http(
             } => (server_id, issuer_url, Some(pass_index), true),
         };
 
-        let mut attempt = 0u8;
-        while attempt < 2 {
-            attempt += 1;
-            let auth = match pass_idx_opt {
-                None => StampAuth::AccountToken {
-                    auth_token: cell.auth_token.clone(),
-                },
-                Some(idx) => {
-                    let sp = &cell.roaming_passes[idx];
-                    StampAuth::RoamingPass {
-                        origin_roam_cert_hex: sp.origin_roam_cert_hex.clone(),
-                        pass: Box::new(sp.pass.clone()),
-                        debit: None,
-                    }
-                }
-            };
-
-            let chal_req = build_stamp_challenge_request(auth, purpose, epoch_month, weight_class);
-            let chal_url = format!("{}/v1/stamp/challenge", base_url.trim_end_matches('/'));
-            let chal_res = match r1_client.post(&chal_url).json(&chal_req).send().await {
-                Ok(r) => r,
-                Err(e) => {
-                    last_reason = format!("issuer #{server_id} challenge unreachable: {e}");
-                    break;
-                }
-            };
-            if !chal_res.status().is_success() {
-                last_reason = format!("issuer #{server_id} challenge HTTP {}", chal_res.status());
-                break;
-            }
-            let chal: StampChallengeResponse = match chal_res.json().await {
-                Ok(c) => c,
-                Err(e) => {
-                    last_reason = format!("issuer #{server_id} malformed challenge JSON: {e}");
-                    break;
-                }
-            };
-
-            let (roam_next_seq, roam_next_cum) = if let Some(idx) = pass_idx_opt {
+        let auth = match pass_idx_opt {
+            None => StampAuth::AccountToken {
+                auth_token: cell.auth_token.clone(),
+            },
+            Some(idx) => {
                 let sp = &cell.roaming_passes[idx];
-                (
-                    sp.last_debit_seq.saturating_add(1),
-                    sp.last_cumulative_spent.saturating_add(u32::from(weight_class)),
-                )
-            } else {
-                (0, 0)
-            };
-
-            let roaming_ctx = pass_idx_opt.map(|idx| (&cell.roaming_passes[idx], roam_next_seq, roam_next_cum));
-            let auth_tok_opt = if pass_idx_opt.is_none() {
-                Some(cell.auth_token.as_str())
-            } else {
-                None
-            };
-            let (issue_req, unblind) = match prepare_blind_stamp_issue_request(
-                &chal,
-                &cell.root_stamp_pub,
-                cell.prev_root_stamp_pub,
-                target_cell_id,
-                bundle_root,
-                purpose,
-                epoch_month,
-                weight_class,
-                now_utc_secs,
-                roaming_ctx,
-                auth_tok_opt,
-            ) {
-                Ok(pair) => pair,
-                Err(e) => {
-                    last_reason = format!("issuer #{server_id} pre-Round-2 verification failed: {e}");
-                    break;
+                StampAuth::RoamingPass {
+                    origin_roam_cert_hex: sp.origin_roam_cert_hex.clone(),
+                    pass: Box::new(sp.pass.clone()),
+                    debit: None,
                 }
-            };
+            }
+        };
 
-            cell.pending_retry = Some(PendingStampRetry {
-                issuer_url: base_url.clone(),
-                session_id_hex: hex::encode(unblind.session_id),
-                pass_id_hex: pass_idx_opt.map(|idx| hex::encode(cell.roaming_passes[idx].pass.pass_id)),
-                debit_seq: pass_idx_opt.map(|_| roam_next_seq),
-                cumulative_spent: pass_idx_opt.map(|_| roam_next_cum),
-                weight_class,
-                created_at_utc: now_utc_secs,
-            });
+        let chal_req = build_stamp_challenge_request(auth, purpose, epoch_month, weight_class);
+        let chal_url = format!("{}/v1/stamp/challenge", base_url.trim_end_matches('/'));
+        let chal_res = match r1_client.post(&chal_url).json(&chal_req).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                last_reason = format!("issuer #{server_id} challenge unreachable: {e}");
+                continue;
+            }
+        };
+        if !chal_res.status().is_success() {
+            last_reason = format!("issuer #{server_id} challenge HTTP {}", chal_res.status());
+            continue;
+        }
+        let chal: StampChallengeResponse = match chal_res.json().await {
+            Ok(c) => c,
+            Err(e) => {
+                last_reason = format!("issuer #{server_id} malformed challenge JSON: {e}");
+                continue;
+            }
+        };
 
-            let issue_url = format!("{}/v1/stamp/issue", base_url.trim_end_matches('/'));
-            // Execute Round 2 + at most 1 idempotent session_id retry if transport drops mid-response.
+        let (mut roam_next_seq, mut roam_next_cum) = if let Some(idx) = pass_idx_opt {
+            let sp = &cell.roaming_passes[idx];
+            (
+                sp.last_debit_seq.saturating_add(1),
+                sp.last_cumulative_spent
+                    .saturating_add(u32::from(weight_class)),
+            )
+        } else {
+            (0, 0)
+        };
+
+        let roaming_ctx =
+            pass_idx_opt.map(|idx| (&cell.roaming_passes[idx], roam_next_seq, roam_next_cum));
+        let auth_tok_opt = if pass_idx_opt.is_none() {
+            Some(cell.auth_token.as_str())
+        } else {
+            None
+        };
+        let (mut issue_req, unblind) = match prepare_blind_stamp_issue_request(
+            &chal,
+            &cell.root_stamp_pub,
+            cell.prev_root_stamp_pub,
+            &cell.network_id,
+            target_cell_id,
+            bundle_root,
+            purpose,
+            epoch_month,
+            weight_class,
+            now_utc_secs,
+            roaming_ctx,
+            auth_tok_opt,
+        ) {
+            Ok(pair) => pair,
+            Err(e) => {
+                last_reason = format!("issuer #{server_id} pre-Round-2 verification failed: {e}");
+                continue;
+            }
+        };
+
+        cell.pending_retry = Some(PendingStampRetry {
+            issuer_url: base_url.clone(),
+            session_id_hex: hex::encode(unblind.session_id),
+            pass_id_hex: pass_idx_opt.map(|idx| hex::encode(cell.roaming_passes[idx].pass.pass_id)),
+            debit_seq: pass_idx_opt.map(|_| roam_next_seq),
+            cumulative_spent: pass_idx_opt.map(|_| roam_next_cum),
+            weight_class,
+            created_at_utc: now_utc_secs,
+        });
+
+        let issue_url = format!("{}/v1/stamp/issue", base_url.trim_end_matches('/'));
+        // Execute Round 2 + at most 1 verified 409 resync reusing the active Round-1 session_id.
+        let mut resynced = false;
+        let issue_res_opt = loop {
             let mut r2_resp_opt = None;
             for _r2_try in 0..2 {
                 match r2_client.post(&issue_url).json(&issue_req).send().await {
@@ -671,63 +727,104 @@ pub(crate) async fn acquire_hmnn_stamp_with_failover_http(
                     }
                 }
             }
-            let Some(issue_res) = r2_resp_opt else {
-                break;
+            let Some(resp) = r2_resp_opt else {
+                break None;
             };
-
-            if issue_res.status() == reqwest::StatusCode::CONFLICT {
-                if let (Some(idx), Ok(err_body)) = (pass_idx_opt, issue_res.json::<HmnnErrorBody>().await) {
+            if resp.status() == reqwest::StatusCode::CONFLICT && !resynced {
+                if let (Some(idx), Ok(err_body)) =
+                    (pass_idx_opt, resp.json::<HmnnErrorBody>().await)
+                {
                     if err_body.error == "roaming_seq_mismatch" {
                         let pass_id = cell.roaming_passes[idx].pass.pass_id;
-                        if let (Some(srv_seq), Some(srv_cum)) =
-                            (err_body.last_debit_seq, err_body.last_cumulative_spent)
-                        {
-                            cell.apply_roaming_seq_resync(&pass_id, srv_seq, srv_cum);
-                            last_reason = format!(
-                                "roaming pass resynced to server seq={srv_seq}, cumulative={srv_cum}"
-                            );
-                            continue;
+                        match cell.apply_roaming_seq_resync(&pass_id, &err_body, weight_class) {
+                            Ok(()) => {
+                                resynced = true;
+                                let sp = &cell.roaming_passes[idx];
+                                roam_next_seq = sp.last_debit_seq.saturating_add(1);
+                                roam_next_cum = sp
+                                    .last_cumulative_spent
+                                    .saturating_add(u32::from(weight_class));
+                                let holder_sk = SigningKey::from_bytes(&sp.holder_sk_bytes);
+                                let new_debit = RoamingDebitReceipt::create_signed(
+                                    sp.pass.pass_id,
+                                    sp.pass.target_server_id,
+                                    roam_next_seq,
+                                    roam_next_cum,
+                                    unblind.session_id,
+                                    &holder_sk,
+                                );
+                                issue_req.auth = StampAuth::RoamingPass {
+                                    origin_roam_cert_hex: sp.origin_roam_cert_hex.clone(),
+                                    pass: Box::new(sp.pass.clone()),
+                                    debit: Some(Box::new(new_debit)),
+                                };
+                                cell.pending_retry = Some(PendingStampRetry {
+                                    issuer_url: base_url.clone(),
+                                    session_id_hex: hex::encode(unblind.session_id),
+                                    pass_id_hex: Some(hex::encode(pass_id)),
+                                    debit_seq: Some(roam_next_seq),
+                                    cumulative_spent: Some(roam_next_cum),
+                                    weight_class,
+                                    created_at_utc: now_utc_secs,
+                                });
+                                last_reason = format!(
+                                    "roaming pass resynced to seq={}, cumulative={}",
+                                    sp.last_debit_seq, sp.last_cumulative_spent
+                                );
+                                continue;
+                            }
+                            Err(e) => {
+                                cell.pending_retry = None;
+                                last_reason =
+                                    format!("issuer #{server_id} rejected 409 resync: {e}");
+                                break None;
+                            }
                         }
-                    } else {
-                        last_reason = format!("issuer #{server_id} 409 conflict: {}", err_body.error);
                     }
+                    last_reason = format!("issuer #{server_id} 409 conflict: {}", err_body.error);
+                } else {
+                    last_reason = format!("issuer #{server_id} 409 conflict");
                 }
-                break;
+                break None;
             }
-            if !issue_res.status().is_success() {
-                last_reason = format!("issuer #{server_id} issue HTTP {}", issue_res.status());
-                break;
+            break Some(resp);
+        };
+        let Some(issue_res) = issue_res_opt else {
+            continue;
+        };
+        if !issue_res.status().is_success() {
+            last_reason = format!("issuer #{server_id} issue HTTP {}", issue_res.status());
+            continue;
+        }
+        let issue_parsed: StampIssueResponse = match issue_res.json().await {
+            Ok(ok) => ok,
+            Err(e) => {
+                last_reason = format!("issuer #{server_id} malformed issue JSON: {e}");
+                continue;
             }
-            let issue_parsed: StampIssueResponse = match issue_res.json().await {
-                Ok(ok) => ok,
-                Err(e) => {
-                    last_reason = format!("issuer #{server_id} malformed issue JSON: {e}");
-                    break;
+        };
+        match finalize_blind_stamp_response(&unblind, &issue_parsed) {
+            Ok(attachment) => {
+                if let Some(idx) = pass_idx_opt {
+                    let sp = &mut cell.roaming_passes[idx];
+                    sp.last_debit_seq = roam_next_seq;
+                    sp.last_cumulative_spent = roam_next_cum;
+                } else {
+                    cell.total_available_units = cell
+                        .total_available_units
+                        .saturating_sub(u64::from(weight_class));
                 }
-            };
-            match finalize_blind_stamp_response(&unblind, &issue_parsed) {
-                Ok(attachment) => {
-                    if let Some(idx) = pass_idx_opt {
-                        let sp = &mut cell.roaming_passes[idx];
-                        sp.last_debit_seq = roam_next_seq;
-                        sp.last_cumulative_spent = roam_next_cum;
-                    } else {
-                        cell.total_available_units = cell
-                            .total_available_units
-                            .saturating_sub(u64::from(weight_class));
-                    }
-                    cell.pending_retry = None;
-                    return HmnnStampFailoverOutcome::Acquired {
-                        attachment,
-                        used_server_id: server_id,
-                        via_roaming,
-                    };
-                }
-                Err(e) => {
-                    cell.pending_retry = None;
-                    last_reason = format!("issuer #{server_id} unblind failed: {e}");
-                    break;
-                }
+                cell.pending_retry = None;
+                return HmnnStampFailoverOutcome::Acquired {
+                    attachment,
+                    used_server_id: server_id,
+                    via_roaming,
+                };
+            }
+            Err(e) => {
+                cell.pending_retry = None;
+                last_reason = format!("issuer #{server_id} unblind failed: {e}");
+                continue;
             }
         }
     }
@@ -768,36 +865,43 @@ pub(crate) async fn submit_hmnn_lock_with_hedging_http(
         }
     };
 
-    let (tx, mut rx) =
-        tokio::sync::mpsc::channel::<(String, Result<LockBatchResponse, String>)>(notary_urls.len());
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<(String, Result<LockBatchResponse, String>)>(
+        notary_urls.len(),
+    );
     let mut next_idx = 0usize;
-    let spawn_one = |url: String,
-                     payload_ref: &[u8],
-                     c: reqwest::Client,
-                     sender: tokio::sync::mpsc::Sender<(String, Result<LockBatchResponse, String>)>| {
-        let body = payload_ref.to_vec();
-        tokio::spawn(async move {
-            let post_url = format!("{}/v1/lock/batch", url.trim_end_matches('/'));
-            let outcome = match c
-                .post(&post_url)
-                .header("content-type", "application/octet-stream")
-                .body(body)
-                .send()
-                .await
-            {
-                Ok(r) if r.status().is_success() => match r.bytes().await {
-                    Ok(bytes) => LockBatchResponse::from_bytes(&bytes)
-                        .map_err(|e| format!("invalid LockBatchResponse: {e}")),
-                    Err(e) => Err(format!("response read error: {e}")),
-                },
-                Ok(r) => Err(format!("HTTP {}", r.status())),
-                Err(e) => Err(format!("network error: {e}")),
-            };
-            let _ = sender.send((url, outcome)).await;
-        });
-    };
+    let spawn_one =
+        |url: String,
+         payload_ref: &[u8],
+         c: reqwest::Client,
+         sender: tokio::sync::mpsc::Sender<(String, Result<LockBatchResponse, String>)>| {
+            let body = payload_ref.to_vec();
+            tokio::spawn(async move {
+                let post_url = format!("{}{ROUTE_LOCK_QUORUM}", url.trim_end_matches('/'));
+                let outcome = match c
+                    .post(&post_url)
+                    .header("content-type", "application/octet-stream")
+                    .body(body)
+                    .send()
+                    .await
+                {
+                    Ok(r) if r.status().is_success() => match r.bytes().await {
+                        Ok(bytes) => LockBatchResponse::from_bytes(&bytes)
+                            .map_err(|e| format!("invalid LockBatchResponse: {e}")),
+                        Err(e) => Err(format!("response read error: {e}")),
+                    },
+                    Ok(r) => Err(format!("HTTP {}", r.status())),
+                    Err(e) => Err(format!("network error: {e}")),
+                };
+                let _ = sender.send((url, outcome)).await;
+            });
+        };
 
-    spawn_one(notary_urls[next_idx].clone(), &payload, client.clone(), tx.clone());
+    spawn_one(
+        notary_urls[next_idx].clone(),
+        &payload,
+        client.clone(),
+        tx.clone(),
+    );
     next_idx += 1;
     let mut in_flight = 1usize;
     let mut last_err = String::from("notary lock failed");
@@ -842,7 +946,9 @@ pub(crate) async fn submit_hmnn_lock_with_hedging_http(
         }
     }
 
-    HmnnLockHedgeOutcome::OfflineYellow { reason: last_reason_or(last_err) }
+    HmnnLockHedgeOutcome::OfflineYellow {
+        reason: last_reason_or(last_err),
+    }
 }
 
 fn last_reason_or(s: String) -> String {
@@ -918,20 +1024,23 @@ fn _assert_roaming_mint_response_used(_r: RoamingMintResponse) {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex as StdMutex};
     use curve25519_dalek::{constants::RISTRETTO_BASEPOINT_POINT, scalar::Scalar};
     use ed25519_dalek::SigningKey;
+    use human_money_core::humoco_proto::causal::{LockEntry, HOP_ENCRYPTED_PAYLOAD_LEN};
     use human_money_core::humoco_proto::hmnn::http_wire::{
         StampChallengeRequest, StampIssueRequest,
     };
     use human_money_core::humoco_proto::hmnn::{
         compute_stamp_message, derive_tweaked_pubkey, derive_tweaked_secret,
         issuer_sign_blinded_clause, issuer_start_blind_session, verify_cell_stamp,
-        BlindedClauseRequest, CellGenesis, CellMode, DelegationCert, IssuerSessionNonces,
-        OnboardingIssuerEntry, OnboardingManifest, OperatorEntry, QuorumSigBundle,
-        RoamingIssuerCert, RoamingPass, RosterCheckpoint, StampPurpose, ROAMING_PURPOSE_BOTH,
+        BatchLockOutcome, BlindedClauseRequest, CellGenesis, CellMode, CommitQc, DelegationCert,
+        HmnnAnchorParams, IssuerSessionNonces, OnboardingIssuerEntry, OnboardingManifest,
+        OperatorEntry, QuorumSigBundle, RoamingDebitReceipt, RoamingIssuerCert, RoamingPass,
+        RosterCheckpoint, StampPurpose, ROAMING_PURPOSE_BOTH,
     };
     use human_money_core::services::hmnn_client::StoredRoamingPass;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex as StdMutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -1066,6 +1175,7 @@ mod tests {
             OnboardingResponse {
                 genesis,
                 active_roster,
+                roster_chain: Vec::new(),
                 latest_heartbeat: None,
                 manifest: Some(manifest),
             },
@@ -1116,7 +1226,15 @@ mod tests {
 
     async fn build_roaming_failover_fixture(
         now: u64,
-    ) -> ([u8; 32], u16, [u8; 32], HmnnCellAccount, tokio::task::JoinHandle<()>) {
+        sign_409_receipt: bool,
+    ) -> (
+        [u8; 32],
+        u16,
+        [u8; 32],
+        HmnnCellAccount,
+        Arc<AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
         let month = epoch_month_of_utc_secs(now).unwrap();
         let root_sk = SigningKey::from_bytes(&[20; 32]);
         let root_pub = root_sk.verifying_key().to_bytes();
@@ -1167,15 +1285,23 @@ mod tests {
         .unwrap();
 
         let seq_state = Arc::new(StdMutex::new(0u32));
-        let sessions =
-            Arc::new(StdMutex::new(std::collections::HashMap::<[u8; 16], IssuerSessionNonces>::new()));
+        let challenge_calls = Arc::new(AtomicUsize::new(0));
+        let challenge_calls_srv = Arc::clone(&challenge_calls);
+        let sessions = Arc::new(StdMutex::new(std::collections::HashMap::<
+            [u8; 16],
+            IssuerSessionNonces,
+        >::new()));
         let cert_for_srv = cert2_hex.clone();
+        let pass_for_srv = pass.clone();
+        let holder_sk_for_srv = holder_sk.clone();
         let (s2_url, srv2) = spawn_one_shot_http_server(move |path, body| {
             if path == "/v1/stamp/challenge" {
+                challenge_calls_srv.fetch_add(1, Ordering::SeqCst);
                 let req: StampChallengeRequest = serde_json::from_slice(&body).unwrap();
                 let p = StampPurpose::from_u8(req.purpose).unwrap();
                 let mut rng = rand::thread_rng();
-                let (cset, nonces) = issuer_start_blind_session(&mut rng, p, req.epoch_month, req.weight_class);
+                let (cset, nonces) =
+                    issuer_start_blind_session(&mut rng, p, req.epoch_month, req.weight_class);
                 sessions.lock().unwrap().insert(cset.session_id, nonces);
                 let chal = StampChallengeResponse {
                     session_id: hex::encode(cset.session_id),
@@ -1188,6 +1314,18 @@ mod tests {
             let mut cur_seq = seq_state.lock().unwrap();
             if *cur_seq == 0 {
                 *cur_seq = 1;
+                let last_debit_receipt = if sign_409_receipt {
+                    Some(RoamingDebitReceipt::create_signed(
+                        pass_for_srv.pass_id,
+                        2,
+                        1,
+                        16,
+                        [0x99; 16],
+                        &holder_sk_for_srv,
+                    ))
+                } else {
+                    None
+                };
                 let err_b = HmnnErrorBody {
                     error: "roaming_seq_mismatch".to_string(),
                     message: "seq ahead".to_string(),
@@ -1197,16 +1335,23 @@ mod tests {
                     last_debit_seq: Some(1),
                     last_cumulative_spent: Some(16),
                     remaining_units: Some(496),
+                    last_debit_receipt,
                 };
                 return (409, "application/json", serde_json::to_vec(&err_b).unwrap());
             }
             let b_bytes = hex::decode(&ireq.blinded_msg).unwrap();
             let blinded = BlindedClauseRequest::from_bytes(&b_bytes).unwrap();
-            let issuer_nonces = sessions.lock().unwrap().remove(&blinded.session_id).unwrap();
+            let issuer_nonces = sessions
+                .lock()
+                .unwrap()
+                .remove(&blinded.session_id)
+                .unwrap();
             let purpose = StampPurpose::from_u8(ireq.purpose).unwrap();
-            let x_attr = derive_tweaked_secret(&base_sk, purpose, ireq.epoch_month, ireq.weight_class);
+            let x_attr =
+                derive_tweaked_secret(&base_sk, purpose, ireq.epoch_month, ireq.weight_class);
             let mut rng = rand::thread_rng();
-            let sig = issuer_sign_blinded_clause(&mut rng, issuer_nonces, &x_attr, &blinded).unwrap();
+            let sig =
+                issuer_sign_blinded_clause(&mut rng, issuer_nonces, &x_attr, &blinded).unwrap();
             let resp = StampIssueResponse {
                 delegation_cert: cert_for_srv.clone(),
                 blind_sig: hex::encode(sig.to_bytes()),
@@ -1256,13 +1401,14 @@ mod tests {
             joined_at_utc: now,
             last_quota_refresh_utc: now,
         };
-        (net_id, month, base_pub, cell, srv2)
+        (net_id, month, base_pub, cell, challenge_calls, srv2)
     }
 
     #[tokio::test]
     async fn wp42_roaming_failover_and_409_seq_resync_succeeds() {
         let now = now_oct_2026();
-        let (net_id, month, base_pub, mut cell, srv2) = build_roaming_failover_fixture(now).await;
+        let (net_id, month, base_pub, mut cell, challenge_calls, srv2) =
+            build_roaming_failover_fixture(now, true).await;
         let out = acquire_hmnn_stamp_with_failover_http(
             &mut cell,
             &net_id,
@@ -1282,10 +1428,13 @@ mod tests {
             } => {
                 assert_eq!(used_server_id, 2);
                 assert!(via_roaming);
+                assert_eq!(challenge_calls.load(Ordering::SeqCst), 1);
                 assert_eq!(cell.roaming_passes[0].last_debit_seq, 2);
                 assert_eq!(cell.roaming_passes[0].last_cumulative_spent, 32);
-                let p_attr = derive_tweaked_pubkey(&base_pub, StampPurpose::Postage, month, 16).unwrap();
-                let msg_h = compute_stamp_message(&net_id, &[0x55; 32], StampPurpose::Postage, month, 16);
+                let p_attr =
+                    derive_tweaked_pubkey(&base_pub, StampPurpose::Postage, month, 16).unwrap();
+                let msg_h =
+                    compute_stamp_message(&net_id, &[0x55; 32], StampPurpose::Postage, month, 16);
                 assert!(verify_cell_stamp(p_attr, &msg_h, &attachment.cell_stamp).is_ok());
             }
             HmnnStampFailoverOutcome::OfflineYellow { reason } => {
@@ -1296,9 +1445,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn wp42_roaming_unsigned_409_rejected_without_advancing_counters() {
+        let now = now_oct_2026();
+        let (net_id, _month, _base_pub, mut cell, challenge_calls, srv2) =
+            build_roaming_failover_fixture(now, false).await;
+        let out = acquire_hmnn_stamp_with_failover_http(
+            &mut cell,
+            &net_id,
+            &[0x55; 32],
+            StampPurpose::Postage,
+            16,
+            now,
+            Duration::from_millis(450),
+            Duration::from_millis(2_000),
+        )
+        .await;
+        assert!(matches!(
+            out,
+            HmnnStampFailoverOutcome::OfflineYellow { .. }
+        ));
+        assert_eq!(challenge_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(cell.roaming_passes[0].last_debit_seq, 0);
+        assert_eq!(cell.roaming_passes[0].last_cumulative_spent, 0);
+        srv2.abort();
+    }
+
+    #[tokio::test]
     async fn wp42_offline_yellow_when_all_issuers_unreachable() {
         let now = now_oct_2026();
-        let (net_id, _month, _base_pub, mut cell, srv2) = build_roaming_failover_fixture(now).await;
+        let (net_id, _month, _base_pub, mut cell, _calls, srv2) =
+            build_roaming_failover_fixture(now, true).await;
         srv2.abort();
         let off = acquire_hmnn_stamp_with_failover_http(
             &mut cell,
@@ -1311,7 +1487,465 @@ mod tests {
             Duration::from_millis(500),
         )
         .await;
-        assert!(matches!(off, HmnnStampFailoverOutcome::OfflineYellow { .. }));
+        assert!(matches!(
+            off,
+            HmnnStampFailoverOutcome::OfflineYellow { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn wp42_notary_lock_hedging_submits_to_lock_quorum_with_item() {
+        let net_id = [0x41u8; 32];
+        let slot = [0x11u8; 32];
+        let item =
+            human_money_core::humoco_proto::hmnn::http_wire::LockBatchItem {
+                anchor_params: HmnnAnchorParams {
+                    network_id: net_id,
+                    creator_root_pub: [0x22; 32],
+                    retain_until_quarter:
+                        human_money_core::humoco_proto::retention::encode_quarter(2028, 4).unwrap(),
+                },
+                lock_entry: LockEntry {
+                    slot,
+                    parent_slot: [0u8; 32],
+                    output_branch: 0,
+                    depth: 0,
+                    child_lock: [0x33; 32],
+                    sender_pubkey: [0x44; 32],
+                    receiver_pubkey_hash: [0x55; 32],
+                    change_pubkey_hash: None,
+                    causal_sig: [0x66; 64],
+                    root_mig_sig: Some([0x77; 64]),
+                    encrypted_payload: [0x88; HOP_ENCRYPTED_PAYLOAD_LEN],
+                    pow_nonce: 0,
+                },
+                initial_allowance: 127,
+                qc_hint: None,
+            };
+        let req = LockBatchRequest {
+            version: 1,
+            items: vec![item.clone()],
+            stamp_attachment: None,
+        };
+        let seen_paths = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let seen_paths_srv = Arc::clone(&seen_paths);
+        let entry_hash = item.lock_entry.entry_hash().unwrap();
+        let mock_resp = LockBatchResponse {
+            version: 1,
+            epoch_id: 2,
+            results: vec![BatchLockOutcome::CommitQc(CommitQc {
+                network_id: net_id,
+                epoch_id: 2,
+                slot,
+                entry_hash,
+                quorum_sigs: QuorumSigBundle {
+                    signer_bitmap: 1,
+                    sigs: vec![[0xAA; 64]],
+                },
+            })],
+        };
+        let mock_bytes = mock_resp.to_bytes().unwrap();
+        let (url, srv) = spawn_one_shot_http_server(move |path, body| {
+            seen_paths_srv.lock().unwrap().push(path.clone());
+            assert_eq!(path, ROUTE_LOCK_QUORUM);
+            let parsed = LockBatchRequest::from_bytes(&body).unwrap();
+            assert_eq!(parsed.items.len(), 1);
+            (200, "application/octet-stream", mock_bytes.clone())
+        })
+        .await;
+
+        let out = submit_hmnn_lock_with_hedging_http(
+            &[url.clone()],
+            &req,
+            Duration::from_millis(50),
+            Duration::from_millis(1_000),
+        )
+        .await;
+        match out {
+            HmnnLockHedgeOutcome::Committed {
+                response,
+                notary_url,
+            } => {
+                assert_eq!(notary_url, url);
+                assert_eq!(response, mock_resp);
+            }
+            HmnnLockHedgeOutcome::OfflineYellow { reason } => {
+                panic!("expected Committed on {ROUTE_LOCK_QUORUM}, got OfflineYellow: {reason}");
+            }
+        }
+        assert_eq!(seen_paths.lock().unwrap().as_slice(), &[ROUTE_LOCK_QUORUM]);
+        srv.abort();
+    }
+
+    fn build_two_issuer_manifest(
+        net_id: [u8; 32],
+        now: u64,
+        primary_url: String,
+        root_sk: &SigningKey,
+    ) -> OnboardingManifest {
+        OnboardingManifest::create_signed(
+            net_id,
+            2,
+            now,
+            0,
+            "Test-Zelle".to_string(),
+            vec![
+                OnboardingIssuerEntry {
+                    server_id: 1,
+                    issuer_url: primary_url,
+                    topup_url: None,
+                    register_url: None,
+                },
+                OnboardingIssuerEntry {
+                    server_id: 2,
+                    issuer_url: "http://127.0.0.1:2".to_string(),
+                    topup_url: None,
+                    register_url: None,
+                },
+            ],
+            root_sk,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn wp42_claim_verifies_passes_sets_escrow_and_rejects_forged_sig() {
+        let dir = TempDirGuard(crate::test_support::temp_test_dir("wp42_claim_verify"));
+        let pw = "pw-claim-verify";
+        let mut svc = crate::test_support::setup_test_app(
+            &dir.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        svc.unlock_session(pw, 600).unwrap();
+        let state = crate::test_support::create_test_state(svc);
+        let now = Utc::now().timestamp().max(0) as u64;
+        let month = epoch_month_of_utc_secs(now).unwrap();
+        let (net_id, root_sk, mut onb) = make_signed_onboarding(now);
+        let roam_sk = SigningKey::from_bytes(&[31; 32]);
+        let origin_roam = RoamingIssuerCert::create_signed(
+            net_id,
+            1,
+            1,
+            month,
+            month + 2,
+            50_000,
+            roam_sk.verifying_key().to_bytes(),
+            &root_sk,
+        )
+        .unwrap();
+        let origin_hex = hex::encode(origin_roam.to_bytes().unwrap());
+
+        let origin_bad = origin_hex.clone();
+        let (bad_claim_url, bad_claim_srv) = spawn_one_shot_http_server(move |path, body| {
+            assert_eq!(path, "/v1/stamp/claim");
+            let req: StampClaimRequest = serde_json::from_slice(&body).unwrap();
+            let bad_sk = SigningKey::from_bytes(&[99; 32]);
+            let bad_pass = RoamingPass::create_signed(
+                net_id,
+                1,
+                req.roaming_targets[0],
+                1,
+                [0x55; 16],
+                100,
+                ROAMING_PURPOSE_BOTH,
+                month,
+                month + 1,
+                req.holder_pubs[0],
+                &bad_sk,
+            )
+            .unwrap();
+            let resp = StampClaimResponse {
+                auth_token: "tok".to_string(),
+                initial_units: 500,
+                escrowed_units: 100,
+                topup_url: None,
+                origin_roam_cert_hex: Some(origin_bad.clone()),
+                roaming_passes: vec![bad_pass],
+            };
+            (200, "application/json", serde_json::to_vec(&resp).unwrap())
+        })
+        .await;
+        onb.manifest = Some(build_two_issuer_manifest(
+            net_id,
+            now,
+            bad_claim_url,
+            &root_sk,
+        ));
+        let onb_bad = onb.clone();
+        let (bad_onb_url, bad_onb_srv) = spawn_one_shot_http_server(move |path, _| {
+            assert_eq!(path, "/v1/onboarding");
+            (
+                200,
+                "application/json",
+                serde_json::to_vec(&onb_bad).unwrap(),
+            )
+        })
+        .await;
+        let bad_uri = format!(
+            "humoco://cell?net={}&url={bad_onb_url}&claim=BAD",
+            hex::encode(net_id)
+        );
+        let forged_err = join_hmnn_cell_impl(bad_uri, Some(pw.to_string()), &state)
+            .await
+            .unwrap_err();
+        assert!(
+            forged_err.message.contains("Invalid") || forged_err.message.contains("signature"),
+            "expected forged roaming pass rejection, got {forged_err:?}"
+        );
+        bad_onb_srv.abort();
+        bad_claim_srv.abort();
+
+        let roam_sk_srv = roam_sk.clone();
+        let origin_good = origin_hex.clone();
+        let (good_claim_url, good_claim_srv) = spawn_one_shot_http_server(move |path, body| {
+            assert_eq!(path, "/v1/stamp/claim");
+            let req: StampClaimRequest = serde_json::from_slice(&body).unwrap();
+            let pass = RoamingPass::create_signed(
+                net_id,
+                1,
+                req.roaming_targets[0],
+                1,
+                [0x66; 16],
+                240,
+                ROAMING_PURPOSE_BOTH,
+                month,
+                month + 2,
+                req.holder_pubs[0],
+                &roam_sk_srv,
+            )
+            .unwrap();
+            let resp = StampClaimResponse {
+                auth_token: "claim-tok".to_string(),
+                initial_units: 1_000,
+                escrowed_units: 240,
+                topup_url: None,
+                origin_roam_cert_hex: Some(origin_good.clone()),
+                roaming_passes: vec![pass],
+            };
+            (200, "application/json", serde_json::to_vec(&resp).unwrap())
+        })
+        .await;
+        onb.manifest = Some(build_two_issuer_manifest(
+            net_id,
+            now,
+            good_claim_url,
+            &root_sk,
+        ));
+        let onb_good = onb;
+        let (onb_url, onb_srv) = spawn_one_shot_http_server(move |path, _| {
+            assert_eq!(path, "/v1/onboarding");
+            (
+                200,
+                "application/json",
+                serde_json::to_vec(&onb_good).unwrap(),
+            )
+        })
+        .await;
+        let good_uri = format!(
+            "humoco://cell?net={}&url={onb_url}&claim=INV1",
+            hex::encode(net_id)
+        );
+        let summary = join_hmnn_cell_impl(good_uri, Some(pw.to_string()), &state)
+            .await
+            .unwrap();
+        assert_eq!(summary.escrowed_units, 240);
+        assert_eq!(summary.active_roaming_pass_count, 1);
+        onb_srv.abort();
+        good_claim_srv.abort();
+    }
+
+    fn seed_cell_with_roaming_passes(
+        state: &AppState,
+        pw: &str,
+        net_id: [u8; 32],
+        root_pub: [u8; 32],
+        p1_url: String,
+        month: u16,
+        now: u64,
+        passes: Vec<StoredRoamingPass>,
+    ) {
+        let mut s = state
+            .authorize_and_lock(RequiredAccess::Unlocked, Some(pw))
+            .unwrap();
+        let mut dev = load_hmnn_state_with_service(&mut s, Some(pw)).unwrap();
+        dev.cells.push(HmnnCellAccount {
+            network_id: net_id,
+            cell_name: "SelectiveQuota".to_string(),
+            cell_tier: 1,
+            root_stamp_pub: root_pub,
+            prev_root_stamp_pub: None,
+            notary_urls: Vec::new(),
+            primary_server_id: 1,
+            issuers: vec![
+                HmnnIssuerEndpoint {
+                    server_id: 1,
+                    issuer_url: p1_url,
+                    topup_url: None,
+                    register_url: None,
+                },
+                HmnnIssuerEndpoint {
+                    server_id: 2,
+                    issuer_url: "http://127.0.0.1:2".to_string(),
+                    topup_url: None,
+                    register_url: None,
+                },
+                HmnnIssuerEndpoint {
+                    server_id: 3,
+                    issuer_url: "http://127.0.0.1:3".to_string(),
+                    topup_url: None,
+                    register_url: None,
+                },
+            ],
+            auth_token: "tok".to_string(),
+            initial_granted_units: 1_000,
+            total_available_units: 1_000,
+            escrowed_units: 120,
+            overdraft_debt_units: 0,
+            cert_valid_until_month: month + 2,
+            roaming_passes: passes,
+            pending_retry: None,
+            active_roster: None,
+            joined_at_utc: now,
+            last_quota_refresh_utc: now,
+        });
+        save_hmnn_state_with_service(&mut s, &dev, Some(pw)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn wp42_quota_skips_covered_targets_and_prunes_expired_passes() {
+        let dir = TempDirGuard(crate::test_support::temp_test_dir("wp42_quota_prune"));
+        let pw = "pw-quota-prune";
+        let mut svc = crate::test_support::setup_test_app(
+            &dir.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        svc.unlock_session(pw, 600).unwrap();
+        let state = crate::test_support::create_test_state(svc);
+        let now = now_oct_2026();
+        let month = epoch_month_of_utc_secs(now).unwrap();
+        let (net_id, root_sk, _onb) = make_signed_onboarding(now);
+        let roam_sk = SigningKey::from_bytes(&[32; 32]);
+        let origin_roam = RoamingIssuerCert::create_signed(
+            net_id,
+            1,
+            1,
+            month,
+            month + 2,
+            50_000,
+            roam_sk.verifying_key().to_bytes(),
+            &root_sk,
+        )
+        .unwrap();
+        let origin_hex = hex::encode(origin_roam.to_bytes().unwrap());
+        let h2_sk = SigningKey::from_bytes(&[33; 32]);
+        let h3_sk = SigningKey::from_bytes(&[34; 32]);
+        let covered_p2 = RoamingPass::create_signed(
+            net_id,
+            1,
+            2,
+            1,
+            [0x22; 16],
+            120,
+            ROAMING_PURPOSE_BOTH,
+            month,
+            month + 2,
+            h2_sk.verifying_key().to_bytes(),
+            &roam_sk,
+        )
+        .unwrap();
+        let expired_p3 = RoamingPass::create_signed(
+            net_id,
+            1,
+            3,
+            1,
+            [0x33; 16],
+            120,
+            ROAMING_PURPOSE_BOTH,
+            month - 2,
+            month - 1,
+            h3_sk.verifying_key().to_bytes(),
+            &roam_sk,
+        )
+        .unwrap();
+
+        let quota_targets = Arc::new(StdMutex::new(Vec::<Vec<u16>>::new()));
+        let quota_targets_srv = Arc::clone(&quota_targets);
+        let roam_sk_srv = roam_sk.clone();
+        let origin_srv = origin_hex.clone();
+        let (p1_url, p1_srv) = spawn_one_shot_http_server(move |path, body| {
+            assert_eq!(path, "/v1/stamp/quota");
+            let req: StampQuotaRequest = serde_json::from_slice(&body).unwrap();
+            quota_targets_srv
+                .lock()
+                .unwrap()
+                .push(req.roaming_targets.clone());
+            let new_p3 = RoamingPass::create_signed(
+                net_id,
+                1,
+                req.roaming_targets[0],
+                1,
+                [0x44; 16],
+                120,
+                ROAMING_PURPOSE_BOTH,
+                month,
+                month + 2,
+                req.holder_pubs[0],
+                &roam_sk_srv,
+            )
+            .unwrap();
+            let resp = StampQuotaResponse {
+                total_available_units: 760,
+                escrowed_units: 240,
+                overdraft_debt_units: 0,
+                cert_valid_until_month: month + 2,
+                next_cert_valid_until_month: None,
+                topup_url: None,
+                origin_roam_cert_hex: Some(origin_srv.clone()),
+                roaming_passes: vec![new_p3],
+            };
+            (200, "application/json", serde_json::to_vec(&resp).unwrap())
+        })
+        .await;
+
+        seed_cell_with_roaming_passes(
+            &state,
+            pw,
+            net_id,
+            root_sk.verifying_key().to_bytes(),
+            p1_url,
+            month,
+            now,
+            vec![
+                StoredRoamingPass {
+                    origin_roam_cert_hex: origin_hex.clone(),
+                    pass: covered_p2,
+                    holder_sk_bytes: h2_sk.to_bytes(),
+                    last_debit_seq: 0,
+                    last_cumulative_spent: 0,
+                    voided: false,
+                },
+                StoredRoamingPass {
+                    origin_roam_cert_hex: origin_hex,
+                    pass: expired_p3,
+                    holder_sk_bytes: h3_sk.to_bytes(),
+                    last_debit_seq: 0,
+                    last_cumulative_spent: 0,
+                    voided: false,
+                },
+            ],
+        );
+
+        let summary = refresh_hmnn_cell_at(hex::encode(net_id), Some(pw.to_string()), &state, now)
+            .await
+            .unwrap();
+        assert_eq!(quota_targets.lock().unwrap().as_slice(), &[vec![3]]);
+        assert_eq!(summary.escrowed_units, 240);
+        assert_eq!(summary.active_roaming_pass_count, 2);
+        p1_srv.abort();
     }
 
     #[tokio::test]
@@ -1322,7 +1956,10 @@ mod tests {
             stamp_attachment: None,
         };
         let out = submit_hmnn_lock_with_hedging_http(
-            &["http://127.0.0.1:1".to_string(), "http://127.0.0.1:2".to_string()],
+            &[
+                "http://127.0.0.1:1".to_string(),
+                "http://127.0.0.1:2".to_string(),
+            ],
             &req,
             Duration::from_millis(50),
             Duration::from_millis(150),
