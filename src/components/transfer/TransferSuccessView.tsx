@@ -9,7 +9,7 @@ import { Advanced } from '../ui/Advanced';
 import { AdvancedDisclosure } from '../ui/AdvancedDisclosure';
 import { TechId, formatShortFingerprint } from '../ui/TechId';
 import { AppConfigDto, IntentDispatchObservation } from '../../types';
-import { canRevealInDir, saveBytesToFile } from '../../utils/fileIo';
+import { canNativeShareFile, canRevealInDir, saveBytesToFile, shareOrSaveBytes } from '../../utils/fileIo';
 import { useSession } from '../../context/SessionContext';
 import { settingsService } from '../../services/settingsService';
 import { postService } from '../../services/postService';
@@ -25,7 +25,8 @@ import {
     CheckCircle2,
     AlertTriangle,
     RefreshCw,
-    UploadCloud
+    UploadCloud,
+    Wifi
 } from 'lucide-react';
 import { buildTransferFilename, findContactByDid } from '../../utils/userIdHelper';
 import { hasTransferSyncCapability } from '../../utils/syncCapability';
@@ -39,6 +40,7 @@ interface TransferSuccessViewProps {
     bundleId?: string;
     initialDepositedTo?: number;
     initialRecipientDepositedTo?: number;
+    initialDeliveryStatus?: string;
     depositError?: string;
     onDone: () => void;
 }
@@ -51,6 +53,7 @@ export function TransferSuccessView({
     bundleId,
     initialDepositedTo = 0,
     initialRecipientDepositedTo,
+    initialDeliveryStatus,
     depositError,
     onDone
 }: TransferSuccessViewProps) {
@@ -65,10 +68,13 @@ export function TransferSuccessView({
     const [hasOwnSync, setHasOwnSync] = useState(false);
 
     // Dual-Delivery post state (§6.3): only recipientDepositedTo > 0 means recipient inbox actually received it
-    const [depositedTo, setDepositedTo] = useState<number>(initialDepositedTo);
-    const [recipientDeliveredTo, setRecipientDeliveredTo] = useState<number>(
-        initialRecipientDepositedTo !== undefined ? initialRecipientDepositedTo : initialDepositedTo
-    );
+    const [retriedDepositedTo, setRetriedDepositedTo] = useState<number | undefined>(undefined);
+    const [retriedRecipientDeliveredTo, setRetriedRecipientDeliveredTo] = useState<number | undefined>(undefined);
+    const [retriedDeliveryStatus, setRetriedDeliveryStatus] = useState<string | undefined>(undefined);
+    const depositedTo = retriedDepositedTo ?? initialDepositedTo;
+    const recipientDeliveredTo =
+        retriedRecipientDeliveredTo ??
+        (initialRecipientDepositedTo !== undefined ? initialRecipientDepositedTo : depositedTo);
     const [isRedepositing, setIsRedepositing] = useState(false);
     const [redepositError, setRedepositError] = useState<string | null>(depositError || null);
 
@@ -84,18 +90,26 @@ export function TransferSuccessView({
 
     const recipientContact = findContactByDid(contacts, recipientId);
     const canUseSync = hasTransferSyncCapability(config, recipientContact, hasOwnSync);
+    const effectiveDeliveryStatus =
+        retriedDeliveryStatus ??
+        initialDeliveryStatus ??
+        (recipientDeliveredTo > 0 ? 'deposited_direct_contact' : 'not_deposited_or_retrying');
+    const isMayNeedReview = effectiveDeliveryStatus === 'deposited_may_need_review';
+    const isSyncedToRecipient = recipientDeliveredTo > 0 && !isMayNeedReview;
+    const isOwnCopyOnly =
+        recipientDeliveredTo === 0 && depositedTo > 0 && !redepositError && !isMayNeedReview;
+    const isNotDepositedProminent = !isSyncedToRecipient && !isMayNeedReview;
     const showPendingSyncCard = Boolean(
         bundleId && (canUseSync || Boolean(redepositError) || depositedTo > 0),
     );
 
-    const isSyncedToRecipient = recipientDeliveredTo > 0;
-    const isOwnCopyOnly = recipientDeliveredTo === 0 && depositedTo > 0 && !redepositError;
-
     const heroDescription = isSyncedToRecipient
         ? t('transfer.success.descriptionDelivered')
-        : isOwnCopyOnly
-          ? t('transfer.success.descriptionOwnCopyOnly')
-          : t('transfer.success.description');
+        : isMayNeedReview
+          ? t('transfer.depositedMayNeedReviewDesc', 'Im Briefkasten abgelegt – je nach Empfangsregeln oder Offline-Status muss die Person die Zahlung ggf. kurz bestätigen.')
+          : isOwnCopyOnly
+            ? t('transfer.success.descriptionOwnCopyOnly')
+            : t('transfer.success.description');
 
     useEffect(() => {
         let active = true;
@@ -128,10 +142,13 @@ export function TransferSuccessView({
                 return await postService.depositTransferToPost(bundleId, password || undefined);
             });
             if (res) {
-                setDepositedTo(res.depositedTo);
+                setRetriedDepositedTo(res.depositedTo);
                 const nextRecipientDelivered =
                     res.recipientDepositedTo !== undefined ? res.recipientDepositedTo : res.depositedTo;
-                setRecipientDeliveredTo(nextRecipientDelivered);
+                setRetriedRecipientDeliveredTo(nextRecipientDelivered);
+                if (res.deliveryStatus) {
+                    setRetriedDeliveryStatus(res.deliveryStatus);
+                }
                 if (nextRecipientDelivered > 0) {
                     setFeedback(t('transfer.depositedInPostSuccess'));
                 } else if (res.depositedTo > 0) {
@@ -152,6 +169,47 @@ export function TransferSuccessView({
             setIsRedepositing(false);
         }
     };
+
+    const [isSharing, setIsSharing] = useState(false);
+    const nativeShareAvailable = canNativeShareFile();
+
+    async function handleShareFile() {
+        setIsSharing(true);
+        setFeedback('');
+
+        try {
+            const suggestedFilename = buildTransferFilename(recipientId, new Date(), bundleId);
+            const result = await shareOrSaveBytes(bundleData, {
+                defaultFilename: suggestedFilename,
+                filters: [{
+                    name: t('transfer.success.fileFilter'),
+                    extensions: ['transfer']
+                }],
+                uiPreferences: config?.uiPreferences,
+                protectAction,
+                preferShare: true,
+                shareTitle: t('transfer.success.shareTitle'),
+            });
+
+            if (result) {
+                setHasExportedFile(true);
+                if (result.path) {
+                    setSavedFilePath(result.path);
+                    logger.info("Successfully saved transfer bundle.");
+                    if (config) {
+                        settingsService.getConfig().then(setConfig).catch(() => {});
+                    }
+                    setFeedback(t('transfer.success.synced'));
+                } else {
+                    setFeedback(t('transfer.success.shared'));
+                }
+            }
+        } catch (e) {
+            setFeedback(translateError(e, t));
+        } finally {
+            setIsSharing(false);
+        }
+    }
 
     async function handleSaveFile() {
         setIsSaving(true);
@@ -208,16 +266,75 @@ export function TransferSuccessView({
                 </div>
             </div>
 
-            <Button
-                size="lg"
-                onClick={handleSaveFile}
-                disabled={isSaving}
-                data-testid="save-transfer-file-button"
-                className="w-full max-w-sm py-4 rounded-3xl shadow-premium-lg text-base font-bold gap-2"
-            >
-                {isSaving ? <Download className="animate-bounce" size={20} /> : <Download size={20} />}
-                {isSaving ? t('transfer.success.savingFile') : t('transfer.success.saveFile')}
-            </Button>
+            {nativeShareAvailable ? (
+                <>
+                    <Button
+                        size="lg"
+                        onClick={handleShareFile}
+                        disabled={isSharing || isSaving}
+                        data-testid="share-transfer-file-button"
+                        className="w-full max-w-sm py-4 rounded-3xl shadow-premium-lg text-base font-bold gap-2"
+                    >
+                        <Share2 size={20} />
+                        {isSharing ? t('transfer.success.sharingFile') : t('transfer.success.shareFile')}
+                    </Button>
+
+                    <Button
+                        variant="outline"
+                        size="lg"
+                        onClick={handleSaveFile}
+                        disabled={isSaving || isSharing}
+                        data-testid="save-transfer-file-button"
+                        className="w-full max-w-sm py-3 rounded-2xl text-sm font-bold gap-2"
+                    >
+                        {isSaving ? <Download className="animate-bounce" size={18} /> : <Download size={18} />}
+                        {isSaving ? t('transfer.success.savingFile') : t('transfer.success.saveFileFallback')}
+                    </Button>
+                </>
+            ) : (
+                <Button
+                    size="lg"
+                    onClick={handleSaveFile}
+                    disabled={isSaving}
+                    data-testid="save-transfer-file-button"
+                    className="w-full max-w-sm py-4 rounded-3xl shadow-premium-lg text-base font-bold gap-2"
+                >
+                    {isSaving ? <Download className="animate-bounce" size={20} /> : <Download size={20} />}
+                    {isSaving ? t('transfer.success.savingFile') : t('transfer.success.saveFile')}
+                </Button>
+            )}
+
+            {bundleId && (
+                <Button
+                    variant="outline"
+                    size="lg"
+                    onClick={() =>
+                        window.dispatchEvent(
+                            new CustomEvent('humoco:open-local-peer', {
+                                detail: {
+                                    mode: 'host',
+                                    bundleId,
+                                    recipientName: safeRecipientDisplayName,
+                                    onHandoverComplete: () => {
+                                        setHasExportedFile(true);
+                                        setFeedback(
+                                            t(
+                                                'transfer.localPeer.handoverDoneFeedback',
+                                                'Zahlung direkt im WLAN übergeben.',
+                                            ),
+                                        );
+                                    },
+                                },
+                            }),
+                        )
+                    }
+                    data-testid="transfer-local-peer-handover-btn"
+                    className="w-full max-w-sm py-3 rounded-2xl text-sm font-bold gap-2"
+                >
+                    <Wifi size={18} />
+                    {t('transfer.localPeer.handoverCtaBtn', 'Direkt im WLAN übergeben')}
+                </Button>
+            )}
 
             {canRevealInDir(savedFilePath) && (
                 <Button
@@ -261,6 +378,13 @@ export function TransferSuccessView({
                     </div>
                 </div>
 
+                {/* Prominent primary share CTA at top whenever deposit did not directly reach recipient inbox (§6.3) */}
+                {isNotDepositedProminent && (
+                    <div data-testid="not-deposited-prominent-share" className="w-full">
+                        {handoverContent}
+                    </div>
+                )}
+
                 {/* Transfer Info Card */}
                 <div className="bg-white border border-theme-subtle rounded-[40px] p-8 shadow-premium space-y-8">
                     {/* Amount Hero */}
@@ -295,6 +419,21 @@ export function TransferSuccessView({
                                 </div>
                                 <p className="text-xs text-emerald-700 font-medium leading-relaxed">
                                     {t('transfer.depositedInPostDesc', { count: recipientDeliveredTo })}
+                                </p>
+                                {redepositError && (
+                                    <p className="text-xs text-amber-800 font-medium leading-relaxed">
+                                        {t('transfer.depositedPartialWarning', { details: redepositError })}
+                                    </p>
+                                )}
+                            </div>
+                        ) : isMayNeedReview ? (
+                            <div data-testid="post-deposit-may-need-review-card" className="p-5 bg-blue-50/80 border border-blue-200 rounded-3xl space-y-2">
+                                <div className="flex items-center gap-2 text-blue-900 font-bold text-sm">
+                                    <CheckCircle2 size={18} className="text-blue-600 shrink-0" />
+                                    <span>{t('transfer.depositedMayNeedReviewTitle', 'Im Briefkasten abgelegt')}</span>
+                                </div>
+                                <p className="text-xs text-blue-800/90 font-medium leading-relaxed">
+                                    {t('transfer.depositedMayNeedReviewDesc', 'Im Briefkasten abgelegt – je nach Empfangsregeln oder Offline-Status muss die Person die Zahlung ggf. kurz bestätigen.')}
                                 </p>
                                 {redepositError && (
                                     <p className="text-xs text-amber-800 font-medium leading-relaxed">
@@ -405,7 +544,7 @@ export function TransferSuccessView({
 
                 {/* 100% Offline & Direct Sharing Action Controls */}
                 <div className="flex flex-col items-center gap-3">
-                    {recipientDeliveredTo > 0 ? (
+                    {!isNotDepositedProminent && (
                         <div className="w-full">
                             <AdvancedDisclosure
                                 title={t('transfer.directHandoverTitle')}
@@ -414,8 +553,6 @@ export function TransferSuccessView({
                                 {handoverContent}
                             </AdvancedDisclosure>
                         </div>
-                    ) : (
-                        handoverContent
                     )}
 
                     <Button

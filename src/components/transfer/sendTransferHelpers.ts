@@ -8,6 +8,7 @@ import { logger } from '../../utils/log';
 import { stringifyError, translateError } from '../../utils/errorHelper';
 import type { ProtectActionFn } from '../../utils/fileIo';
 import type {
+    FrontendSyncDescriptor,
     SourceTransfer,
     VoucherStandardInfo,
 } from '../../types';
@@ -131,6 +132,8 @@ export interface PaymentRequestResolution {
     isTest?: boolean;
     amount?: string;
     geo?: string[];
+    postSlotIdB64?: string;
+    postOpenTokenB64?: string;
     missingStandardName?: string;
 }
 
@@ -196,6 +199,8 @@ export function resolvePaymentRequestInput(
         to: parsed.to,
         note: parsed.note,
         geo: parsed.geo,
+        postSlotIdB64: parsed.postSlotIdB64,
+        postOpenTokenB64: parsed.postOpenTokenB64,
         standardId: matchedStandardId ?? currentSelectedStandardId,
         isTest: matchedStandardId ? (parsed.isTest ?? false) : parsed.isTest,
         // Ignore unitless amounts when no currency/standard was specified in the payment request
@@ -250,6 +255,8 @@ export interface ConfirmedTransferSnapshot {
     customSenderName: string;
     privacyMode: 'public' | 'stealth' | null;
     sendCardOverride: boolean | null;
+    recipientOpenTokenB64?: string | null;
+    recipientSyncs?: FrontendSyncDescriptor[] | null;
     roundUpSummary: RoundUpSummary | null;
 }
 
@@ -273,6 +280,7 @@ export async function commitAndDepositTransfer({
     bundleResult: CreateBundleResult;
     depositedTo: number;
     recipientDepositedTo: number;
+    deliveryStatus?: string;
     depositError?: string;
 } | null> {
     const trimmedName = snapshot.customSenderName.trim();
@@ -297,16 +305,23 @@ export async function commitAndDepositTransfer({
             usePrivacyMode: snapshot.privacyMode === 'stealth',
             sendCardOverride: snapshot.sendCardOverride ?? undefined,
             depositToPost: true,
+            recipientOpenTokenB64: snapshot.recipientOpenTokenB64 ?? undefined,
+            recipientSyncs:
+                snapshot.recipientSyncs && snapshot.recipientSyncs.length > 0
+                    ? snapshot.recipientSyncs
+                    : undefined,
             password,
         });
 
         let depositedTo = 0;
         let recipientDepositedTo = 0;
+        let deliveryStatus: string | undefined;
         let depositError: string | undefined;
         if (bundleResult.postDeposit) {
             const depositRes = bundleResult.postDeposit;
             depositedTo = depositRes.depositedTo;
             recipientDepositedTo = depositRes.recipientDepositedTo;
+            deliveryStatus = depositRes.deliveryStatus;
             if (depositRes.errors?.length) {
                 depositError = depositRes.errors.map((e) => translateError(e, translate)).join('; ');
                 logger.warn(`Post deposit completed with ${depositRes.errors.length} error(s)`);
@@ -320,7 +335,7 @@ export async function commitAndDepositTransfer({
             );
         }
 
-        return { bundleResult, depositedTo, recipientDepositedTo, depositError };
+        return { bundleResult, depositedTo, recipientDepositedTo, deliveryStatus, depositError };
     });
 
     return outcome ?? null;

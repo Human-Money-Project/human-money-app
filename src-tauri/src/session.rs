@@ -3,6 +3,45 @@ use crate::models::{
     TransactionRecord,
 };
 use crate::settings::{InternalLifecycleState, SecurityPolicy, UiPreferences};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub(crate) fn current_wall_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+/// Dual-clock inactivity tracker combining monotonic elapsed time and wall-clock time.
+///
+/// Checking both prevents phone/laptop suspend from pausing the timer (`wall_ms`) while
+/// also defending against backward system clock jumps (`mono`).
+#[derive(Clone, Copy, Debug)]
+pub struct SessionActivity {
+    pub last_activity_mono: Instant,
+    pub last_activity_wall_ms: u64,
+}
+
+impl SessionActivity {
+    pub fn now() -> Self {
+        Self {
+            last_activity_mono: Instant::now(),
+            last_activity_wall_ms: current_wall_ms(),
+        }
+    }
+
+    pub fn is_expired_at(&self, timeout_secs: u64, now_mono: Instant, now_wall_ms: u64) -> bool {
+        if timeout_secs == 0 {
+            return false;
+        }
+        let timeout_dur = Duration::from_secs(timeout_secs);
+        let timeout_ms = timeout_secs.saturating_mul(1000);
+        let mono_expired =
+            now_mono.saturating_duration_since(self.last_activity_mono) >= timeout_dur;
+        let wall_expired = now_wall_ms.saturating_sub(self.last_activity_wall_ms) >= timeout_ms;
+        mono_expired || wall_expired
+    }
+}
 
 /// Generation-pinned identity token captured at the start of an async operation.
 ///
@@ -71,6 +110,7 @@ pub struct ActiveProfileCaches {
     pub app_notices: Option<StoredAppNotices>,
     pub server_offenders: Option<humoco_wot::ServerOffenderList>,
     pub own_sync_descriptor: Option<Option<humoco_market::DropDescriptor>>,
+    pub own_sync_sunset_at: Option<Option<u64>>,
     /// Normalized write_url of own sync endpoint if last probe failed (session-scoped).
     pub own_sync_unreachable_url: Option<String>,
     /// Canonical write_url keys of public sync endpoints whose last probe/sync failed (session-scoped).
@@ -79,10 +119,16 @@ pub struct ActiveProfileCaches {
     pub quota_exceeded_sync_urls: std::collections::HashSet<(String, String)>,
     pub post_state: Option<crate::state::StoredPostState>,
     pub post_poll_cache: Option<crate::state::StoredPostPollCache>,
+    pub pending_non_contact_payments: Option<Vec<crate::state::StoredPendingNonContactPayment>>,
     pub card_store: Option<humoco_market::CardStore>,
     pub sync_state: Option<crate::state::StoredSyncState>,
+    /// True when the latest backup sync probe checked >= 1 active sync target and all
+    /// explicitly reported `authorized == false` for `"backup"` with no transport/probe errors.
+    pub sync_backup_all_targets_unauthorized: bool,
     /// Keyed by `(blob_id, normalized_read_url)` storing unix expiration timestamp (`expires_at_secs`).
     pub media_negative_cache: std::collections::HashMap<(String, String), u64>,
+    /// Dual-clock timestamp of the last recorded user activity in this session.
+    pub activity: Option<SessionActivity>,
 }
 
 impl ActiveProfileCaches {
@@ -90,6 +136,7 @@ impl ActiveProfileCaches {
         Self {
             generation,
             owner_did,
+            activity: Some(SessionActivity::now()),
             ..Default::default()
         }
     }

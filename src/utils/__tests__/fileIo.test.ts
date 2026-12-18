@@ -1,21 +1,37 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
-import { readFile, writeFile } from '@tauri-apps/plugin-fs';
+import { readFile, stat, writeFile } from '@tauri-apps/plugin-fs';
 
 vi.unmock('../settingsUtils');
 
 import {
+    FileTooLargeError,
+    MAX_IMPORT_FILE_BYTES,
+    canNativeShareFile,
     canRevealInDir,
     mapFileIoError,
     openFileAsBytes,
     pickDirectoryPath,
     pickFileOrDirectoryPath,
+    readBrowserFileBounded,
+    readTauriFileBounded,
     saveBytesToFile,
+    shareOrSaveBytes,
 } from '../fileIo';
+import {
+    clearPendingHideSuppression,
+    consumeHideSuppression,
+    resetBackgroundLogoutGuardForTest,
+} from '../backgroundLogoutGuard';
 import { copyToClipboard, readFromClipboard } from '../clipboard';
 import { getDirectoryFromPath, isContentUri, updateLastUsedDirectory } from '../settingsUtils';
 import { authService } from '../../services/authService';
 import { settingsService } from '../../services/settingsService';
+
+vi.mock('@tauri-apps/api/core', () => ({
+    invoke: vi.fn(),
+}));
 
 vi.mock('@tauri-apps/plugin-dialog', () => ({
     open: vi.fn(),
@@ -24,6 +40,7 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
 
 vi.mock('@tauri-apps/plugin-fs', () => ({
     readFile: vi.fn(),
+    stat: vi.fn(),
     writeFile: vi.fn(),
 }));
 
@@ -379,6 +396,141 @@ describe('fileIo & settingsUtils Android content:// safety', () => {
                 Object.defineProperty(window.navigator, 'userAgent', originalUserAgentDescriptor);
             } else {
                 Reflect.deleteProperty(window.navigator, 'userAgent');
+            }
+        }
+    });
+
+    it('rejects oversized browser files via readBrowserFileBounded before calling arrayBuffer()', async () => {
+        const arrayBufferSpy = vi.fn(async () => new Uint8Array([1, 2, 3]).buffer);
+        const oversizedMockFile = {
+            size: MAX_IMPORT_FILE_BYTES + 1,
+            arrayBuffer: arrayBufferSpy,
+        } as unknown as File;
+
+        await expect(readBrowserFileBounded(oversizedMockFile)).rejects.toThrowError(FileTooLargeError);
+        expect(arrayBufferSpy).not.toHaveBeenCalled();
+
+        // Positive baseline: valid file within bound reads cleanly
+        const okFile = {
+            size: 3,
+            arrayBuffer: arrayBufferSpy,
+        } as unknown as File;
+        await expect(readBrowserFileBounded(okFile)).resolves.toEqual([1, 2, 3]);
+        expect(arrayBufferSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects oversized Tauri files via stat() before readFile() and enforces Android content:// post-read cap before Array.from', async () => {
+        vi.mocked(stat).mockResolvedValueOnce({ size: MAX_IMPORT_FILE_BYTES + 1 } as Awaited<
+            ReturnType<typeof stat>
+        >);
+        await expect(readTauriFileBounded('/home/alice/huge.hmcbackup')).rejects.toThrowError(
+            FileTooLargeError,
+        );
+        expect(readFile).not.toHaveBeenCalled();
+
+        // Android content:// fallback: stat() throws, readFile() returns oversized buffer -> rejected before Array.from
+        vi.mocked(stat).mockRejectedValueOnce(new Error('stat unsupported on content://'));
+        vi.mocked(readFile).mockResolvedValueOnce(new Uint8Array(10));
+        await expect(
+            readTauriFileBounded('content://com.android.externalstorage/document/big', 9),
+        ).rejects.toThrowError(FileTooLargeError);
+
+        // Positive baseline at exact limit
+        vi.mocked(stat).mockResolvedValueOnce({ size: 9 } as Awaited<ReturnType<typeof stat>>);
+        vi.mocked(readFile).mockResolvedValueOnce(new Uint8Array([4, 5, 6]));
+        await expect(readTauriFileBounded('/home/alice/ok.hmcbackup', 9)).resolves.toEqual([4, 5, 6]);
+    });
+
+    it('shares via HumocoAndroidBridge on Android, suppresses background hide-logout, and falls back to save on failure', async () => {
+        const originalUserAgentDescriptor = Object.getOwnPropertyDescriptor(
+            window.navigator,
+            'userAgent',
+        );
+        const originalBridge = window.HumocoAndroidBridge;
+        const setUserAgent = (ua: string) => {
+            Object.defineProperty(window.navigator, 'userAgent', {
+                value: ua,
+                configurable: true,
+            });
+        };
+
+        try {
+            resetBackgroundLogoutGuardForTest();
+
+            // 1. Desktop does not expose native Android share even if bridge is undefined
+            setUserAgent('Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0.0.0 Safari/537.36');
+            window.HumocoAndroidBridge = undefined;
+            expect(canNativeShareFile()).toBe(false);
+
+            vi.mocked(save).mockResolvedValueOnce('/tmp/desktop.transfer');
+            vi.mocked(writeFile).mockResolvedValueOnce(undefined);
+            const desktopRes = await shareOrSaveBytes([10, 20], {
+                defaultFilename: 'desktop.transfer',
+                preferShare: true,
+            });
+            expect(desktopRes).toEqual({ path: '/tmp/desktop.transfer', downloaded: false, shared: false });
+            expect(invoke).not.toHaveBeenCalled();
+
+            // 2. Android happy path: stages file, arms hide-suppression, and invokes bridge
+            setUserAgent('Mozilla/5.0 (Linux; Android 10; BKL-L09) AppleWebKit/537.36 Mobile Safari/537.36');
+            const shareStagedFile = vi.fn().mockReturnValue(true);
+            window.HumocoAndroidBridge = {
+                isAvailable: () => true,
+                shareStagedFile,
+            };
+            expect(canNativeShareFile()).toBe(true);
+
+            vi.mocked(invoke).mockResolvedValueOnce('10000-uuid/pay.transfer');
+            const shareRes = await shareOrSaveBytes([1, 2, 3], {
+                defaultFilename: 'pay.transfer',
+                preferShare: true,
+                shareTitle: 'Share Payment',
+            });
+            expect(shareRes).toEqual({ path: null, downloaded: false, shared: true });
+            expect(invoke).toHaveBeenCalledWith('prepare_android_share_file', {
+                bytes: [1, 2, 3],
+                filename: 'pay.transfer',
+            });
+            expect(shareStagedFile).toHaveBeenCalledWith('10000-uuid/pay.transfer', 'Share Payment');
+            expect(consumeHideSuppression()).toBe(true);
+            clearPendingHideSuppression();
+
+            // 3. Bridge returning false or invoke throwing falls back cleanly to saveBytesToFile
+            shareStagedFile.mockReturnValueOnce(false);
+            vi.mocked(invoke).mockResolvedValueOnce('10001-uuid/pay.transfer');
+            vi.mocked(save).mockResolvedValueOnce('/sdcard/Download/pay.transfer');
+            vi.mocked(writeFile).mockResolvedValueOnce(undefined);
+            const fallbackRes = await shareOrSaveBytes([4, 5], {
+                defaultFilename: 'pay.transfer',
+                preferShare: true,
+            });
+            expect(fallbackRes).toEqual({
+                path: '/sdcard/Download/pay.transfer',
+                downloaded: false,
+                shared: false,
+            });
+            expect(writeFile).toHaveBeenCalledWith(
+                '/sdcard/Download/pay.transfer',
+                new Uint8Array([4, 5]),
+            );
+
+            vi.mocked(invoke).mockRejectedValueOnce(new Error('staging failed'));
+            vi.mocked(save).mockResolvedValueOnce('/sdcard/Download/retry.transfer');
+            vi.mocked(writeFile).mockResolvedValueOnce(undefined);
+            const errFallbackRes = await shareOrSaveBytes([6, 7], {
+                defaultFilename: 'retry.transfer',
+                preferShare: true,
+            });
+            expect(errFallbackRes).toEqual({
+                path: '/sdcard/Download/retry.transfer',
+                downloaded: false,
+                shared: false,
+            });
+        } finally {
+            resetBackgroundLogoutGuardForTest();
+            window.HumocoAndroidBridge = originalBridge;
+            if (originalUserAgentDescriptor) {
+                Object.defineProperty(window.navigator, 'userAgent', originalUserAgentDescriptor);
             }
         }
     });

@@ -1,5 +1,6 @@
 import { TFunction } from "i18next";
 import { PublicProfile, Voucher, VoucherStandardDefinition } from "../types";
+import { isBinaryIsoGender } from "./gender";
 
 /**
  * Mapping of CEL field references to human-readable display names
@@ -8,7 +9,7 @@ import { PublicProfile, Voucher, VoucherStandardDefinition } from "../types";
 export const PROFILE_FIELD_MAPPINGS: Record<string, { label: string; checkFn: (profile: PublicProfile) => boolean }> = {
     'gender': {
         label: 'Gender',
-        checkFn: (profile) => !!profile.gender && profile.gender.trim() !== ''
+        checkFn: (profile) => isBinaryIsoGender(profile.gender)
     },
     'address': {
         label: 'Address',

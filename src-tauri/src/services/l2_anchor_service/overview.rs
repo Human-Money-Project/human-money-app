@@ -1,4 +1,4 @@
-use super::committee::*;
+use super::anchor::*;
 use super::sources::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
@@ -8,7 +8,9 @@ use human_money_core::humoco_proto::decode_hex_fixed;
 use crate::{
     models::{FrontendError, FrontendLockProtectionOverviewDto, FrontendLockServerItemDto},
     services::common::{normalize_sync_url, upsert_verified_lock_probe},
-    settings::{is_lock_admin_trusted, InternalLifecycleState, SecurityPolicy},
+    settings::{
+        lock_admin_trust_override, InternalLifecycleState, LockAdminTrustOverride, SecurityPolicy,
+    },
     sync_client::{self, FrontendLockServerProbeResult},
     AppState,
 };
@@ -60,6 +62,8 @@ fn collect_overview_servers(
     lifecycle: &InternalLifecycleState,
     policy: &SecurityPolicy,
     offenders: &humoco_wot::ServerOffenderList,
+    own_desc_opt: Option<&humoco_market::DropDescriptor>,
+    own_sunset_opt: Option<u64>,
 ) -> (Vec<FrontendLockServerItemDto>, usize) {
     let mut probe_by_write_norm: BTreeMap<String, &FrontendLockServerProbeResult> = BTreeMap::new();
     let mut probe_by_admin: BTreeMap<String, &FrontendLockServerProbeResult> = BTreeMap::new();
@@ -107,10 +111,33 @@ fn collect_overview_servers(
         seen_admin_or_url.insert(norm_w);
 
         let revoked = is_offender_hex(offenders, &lock_pub, &admin_pub);
+        if probe_opt
+            .is_some_and(|p| is_probe_draining_or_revoked(p, policy, own_desc_opt, own_sunset_opt))
+        {
+            continue;
+        }
+        let effective_write_url = probe_opt
+            .map(|p| p.write_url.clone())
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| src.write_url.clone());
+        let effective_read_url = probe_opt
+            .map(|p| p.read_url.clone())
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| src.read_url.clone());
+        let effective_is_starter =
+            src.is_starter_sync || is_policy_starter_sync(policy, &admin_pub, &effective_write_url);
+        if let Some(existing) = servers.iter_mut().find(|item| {
+            (!lock_pub.is_empty() && item.lock_pub == lock_pub)
+                || (!admin_pub.is_empty() && item.admin_pub == admin_pub)
+        }) {
+            existing.is_starter_sync |= effective_is_starter;
+            continue;
+        }
         let trusted = if admin_pub.is_empty() {
             true
         } else {
-            is_lock_admin_trusted(policy, &admin_pub)
+            lock_admin_trust_override(policy, &admin_pub)
+                != LockAdminTrustOverride::ExplicitlyDistrusted
         };
         let status = match probe_opt {
             Some(p) => item_status_from_probe(p, revoked),
@@ -121,14 +148,8 @@ fn collect_overview_servers(
         }
         let error = revoked_server_error(revoked, probe_opt.and_then(|p| p.error.as_ref()));
         servers.push(FrontendLockServerItemDto {
-            write_url: probe_opt
-                .map(|p| p.write_url.clone())
-                .filter(|u| !u.is_empty())
-                .unwrap_or_else(|| src.write_url.clone()),
-            read_url: probe_opt
-                .map(|p| p.read_url.clone())
-                .filter(|u| !u.is_empty())
-                .unwrap_or_else(|| src.read_url.clone()),
+            write_url: effective_write_url,
+            read_url: effective_read_url,
             admin_pub,
             lock_pub,
             source: src.source.to_string(),
@@ -138,6 +159,7 @@ fn collect_overview_servers(
             max_retention_quarter: probe_opt.map(|p| p.max_retention_quarter).unwrap_or(0),
             probed_at_secs: probe_opt.map(|p| p.probed_at_secs).unwrap_or(0),
             error,
+            is_starter_sync: effective_is_starter,
         });
     }
 
@@ -148,20 +170,19 @@ fn collect_overview_servers(
         if seen_admin_or_url.contains(&lp)
             || (!ap.is_empty() && seen_admin_or_url.contains(&ap))
             || (!wn.is_empty() && seen_admin_or_url.contains(&wn))
+            || is_probe_draining_or_revoked(probe, policy, own_desc_opt, own_sunset_opt)
         {
             continue;
         }
         let revoked = is_offender_hex(offenders, &lp, &ap);
-        let trusted = if ap.is_empty() {
-            true
-        } else {
-            is_lock_admin_trusted(policy, &ap)
-        };
+        let trusted = !ap.is_empty()
+            && lock_admin_trust_override(policy, &ap) == LockAdminTrustOverride::ExplicitlyTrusted;
         let status = item_status_from_probe(probe, revoked);
         if status == "ok" && trusted && !revoked {
             ready_trusted_count += 1;
         }
         let error = revoked_server_error(revoked, probe.error.as_ref());
+        let is_starter_sync = is_policy_starter_sync(policy, &ap, &probe.write_url);
         servers.push(FrontendLockServerItemDto {
             write_url: probe.write_url.clone(),
             read_url: probe.read_url.clone(),
@@ -174,6 +195,7 @@ fn collect_overview_servers(
             max_retention_quarter: probe.max_retention_quarter,
             probed_at_secs: probe.probed_at_secs,
             error,
+            is_starter_sync,
         });
     }
 
@@ -181,7 +203,7 @@ fn collect_overview_servers(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn resolve_expected_committee_preview(
+fn resolve_expected_anchor_preview(
     state: &AppState,
     service: &mut human_money_core::app_service::AppService,
     policy: &SecurityPolicy,
@@ -191,11 +213,18 @@ fn resolve_expected_committee_preview(
     standard_toml: Option<&str>,
     validity_duration: Option<&str>,
     password: Option<&str>,
-) -> Result<(Vec<String>, u8, String, bool), FrontendError> {
+) -> Result<(Option<String>, String, bool), FrontendError> {
     let now_secs = sync_client::current_unix_timestamp();
     let preview_deletable_ms = estimate_deletable_ms(now_secs, standard_toml, validity_duration);
-    let reusable_offline =
-        find_reusable_offline_anchor(service, policy, offenders, preview_deletable_ms, password);
+    let reusable_offline = find_reusable_offline_anchor(
+        service,
+        policy,
+        lifecycle,
+        offenders,
+        preview_deletable_ms,
+        None,
+        password,
+    );
     let has_offline_cached_anchor = reusable_offline.is_some();
     let preview_quarter = required_retention_quarter(preview_deletable_ms).ok();
     let live_expected = if let Some(req_q) = preview_quarter {
@@ -205,46 +234,32 @@ fn resolve_expected_committee_preview(
     } else {
         Vec::new()
     };
-    let (expected_lock_pubs, expected_threshold, expected_source) = if !live_expected.is_empty() {
-        let min_active = tiered_committee_size_and_threshold(live_expected.len())
-            .map(|(n, _)| n)
-            .unwrap_or(0);
-        if let Some((_, m)) = find_reusable_online_series_anchor(
+    let (expected_lock_pub, expected_source) = if let Some((best_srv, _)) = live_expected.first() {
+        let best_lp = best_srv.lock_pub;
+        let pk_hex = if let Some((_, m)) = find_reusable_online_series_anchor(
             service,
             policy,
             lifecycle,
             offenders,
             preview_deletable_ms,
-            min_active,
+            Some(best_lp),
             password,
         ) {
-            let mut pks: Vec<String> = m.servers.iter().map(|s| hex::encode(s.lock_pub)).collect();
-            pks.sort();
-            (pks, m.threshold, "live".to_string())
-        } else if let Some((active, thr)) = select_active_committee(live_expected) {
-            let mut pks: Vec<String> = active
-                .iter()
-                .map(|(s, _)| hex::encode(s.lock_pub))
-                .collect();
-            pks.sort();
-            (pks, thr, "live".to_string())
+            hex::encode(m.server.lock_pub)
         } else {
-            (Vec::new(), 0, "none".to_string())
-        }
+            hex::encode(best_lp)
+        };
+        (Some(pk_hex), "live".to_string())
     } else if let Some((_, manifest)) = reusable_offline {
-        let mut pks: Vec<String> = manifest
-            .servers
-            .iter()
-            .map(|s| hex::encode(s.lock_pub))
-            .collect();
-        pks.sort();
-        (pks, manifest.threshold, "cached".to_string())
+        (
+            Some(hex::encode(manifest.server.lock_pub)),
+            "cached".to_string(),
+        )
     } else {
-        (Vec::new(), 0, "none".to_string())
+        (None, "none".to_string())
     };
     Ok((
-        expected_lock_pubs,
-        expected_threshold,
+        expected_lock_pub,
         expected_source,
         has_offline_cached_anchor,
     ))
@@ -260,11 +275,22 @@ pub(crate) fn build_lock_protection_overview_from_service(
     password: Option<&str>,
 ) -> Result<FrontendLockProtectionOverviewDto, FrontendError> {
     let offenders = state.get_or_load_server_offender_list(service, password)?;
+    let own_desc_opt = state.get_or_load_own_sync_descriptor(service, password)?;
+    let own_sunset_opt = state
+        .get_or_load_own_sync_sunset_at(service, password)
+        .ok()
+        .flatten();
     let sources = collect_known_sync_sources(state, service, policy, password);
-    let (servers, ready_trusted_count) =
-        collect_overview_servers(&sources, lifecycle, policy, &offenders);
-    let (expected_lock_pubs, expected_threshold, expected_source, has_offline_cached_anchor) =
-        resolve_expected_committee_preview(
+    let (servers, ready_trusted_count) = collect_overview_servers(
+        &sources,
+        lifecycle,
+        policy,
+        &offenders,
+        own_desc_opt.as_ref(),
+        own_sunset_opt,
+    );
+    let (expected_lock_pub, expected_source, has_offline_cached_anchor) =
+        resolve_expected_anchor_preview(
             state,
             service,
             policy,
@@ -298,8 +324,7 @@ pub(crate) fn build_lock_protection_overview_from_service(
         has_offline_cached_anchor,
         unresolved_intents_count,
         pending_restore_reconciliation: lifecycle.pending_restore_l2_reconciliation,
-        expected_lock_pubs,
-        expected_threshold,
+        expected_lock_pub,
         expected_source,
     })
 }
@@ -344,11 +369,7 @@ pub(crate) fn set_lock_server_trust_impl(
         state.authorize_and_lock(crate::state::RequiredAccess::Full, password.as_deref())?;
     let policy = state
         .mutate_security_policy(&mut service, password.as_deref(), |policy| {
-            if trusted {
-                policy.lock_trust_by_admin_pub.remove(&admin_lower);
-            } else {
-                policy.lock_trust_by_admin_pub.insert(admin_lower, false);
-            }
+            policy.lock_trust_by_admin_pub.insert(admin_lower, trusted);
         })
         .map_err(FrontendError::from)?;
     let lifecycle = state
@@ -417,55 +438,79 @@ pub(super) async fn probe_known_sync_sources_into_cache(
 
     if !probes.is_empty() {
         let _ = state.mutate_internal_lifecycle_for_session(session, password, |lc| {
-            let mut changed = false;
-            for mut probe in probes {
-                let norm_w = normalize_sync_url(&probe.write_url);
-                let hint_admin = (!probe.admin_pub.trim().is_empty())
-                    .then(|| probe.admin_pub.trim().to_ascii_lowercase())
-                    .or_else(|| src_admin_by_write_norm.get(&norm_w).cloned());
-                if probe.lock_pub.trim().is_empty() {
-                    let matched = lc
-                        .l2_probe_cache
-                        .values()
-                        .find(|e| !norm_w.is_empty() && normalize_sync_url(&e.write_url) == norm_w)
-                        .or_else(|| {
-                            let admin_hint = hint_admin.as_ref()?;
-                            let mut admin_matches = lc.l2_probe_cache.values().filter(|e| {
-                                !e.admin_pub.trim().is_empty()
-                                    && e.admin_pub.trim().eq_ignore_ascii_case(admin_hint)
-                            });
-                            let first = admin_matches.next()?;
-                            admin_matches.next().is_none().then_some(first)
-                        });
-                    if let Some(existing) = matched {
-                        probe.lock_pub = existing.lock_pub.clone();
-                        if probe.admin_pub.trim().is_empty() {
-                            probe.admin_pub = existing.admin_pub.clone();
-                        }
-                    }
-                }
-                if let Ok(lock_pk) = decode_hex_fixed::<32>(&probe.lock_pub) {
-                    let admin_pk = decode_hex_fixed::<32>(&probe.admin_pub).ok();
-                    if crate::l2_lifecycle::is_server_key_revoked(
-                        &offenders,
-                        &lock_pk,
-                        admin_pk.as_ref(),
-                    ) {
-                        probe.passed = false;
-                        probe.error = Some(
-                            "Server key or operator key is permanently revoked on ServerOffenderList"
-                                .to_string(),
-                        );
-                    }
-                }
-                if upsert_verified_lock_probe(&mut lc.l2_probe_cache, probe) {
-                    changed = true;
-                }
-            }
-            changed
+            merge_probed_lock_results_into_cache(
+                &mut lc.l2_probe_cache,
+                probes,
+                &src_admin_by_write_norm,
+                &offenders,
+            )
         });
     }
     Ok(())
+}
+
+pub(super) fn merge_probed_lock_results_into_cache(
+    cache: &mut BTreeMap<String, FrontendLockServerProbeResult>,
+    probes: Vec<FrontendLockServerProbeResult>,
+    src_admin_by_write_norm: &HashMap<String, String>,
+    offenders: &humoco_wot::ServerOffenderList,
+) -> bool {
+    let healthy_admins: HashSet<String> = probes
+        .iter()
+        .filter(|p| p.passed && p.delegation_valid && !p.admin_pub.trim().is_empty())
+        .map(|p| p.admin_pub.trim().to_ascii_lowercase())
+        .collect();
+    let mut changed = false;
+    for mut probe in probes {
+        let norm_w = normalize_sync_url(&probe.write_url);
+        let hint_admin = (!probe.admin_pub.trim().is_empty())
+            .then(|| probe.admin_pub.trim().to_ascii_lowercase())
+            .or_else(|| src_admin_by_write_norm.get(&norm_w).cloned());
+        if !probe.passed
+            && hint_admin
+                .as_ref()
+                .is_some_and(|a| healthy_admins.contains(a))
+        {
+            continue;
+        }
+        if probe.lock_pub.trim().is_empty() {
+            let matched = cache
+                .values()
+                .find(|e| !norm_w.is_empty() && normalize_sync_url(&e.write_url) == norm_w)
+                .or_else(|| {
+                    let admin_hint = hint_admin.as_ref()?;
+                    let mut admin_matches = cache.values().filter(|e| {
+                        !e.admin_pub.trim().is_empty()
+                            && e.admin_pub.trim().eq_ignore_ascii_case(admin_hint)
+                            && (e.write_url.trim().is_empty()
+                                || normalize_sync_url(&e.write_url) == norm_w
+                                || !e.passed)
+                    });
+                    let first = admin_matches.next()?;
+                    admin_matches.next().is_none().then_some(first)
+                });
+            if let Some(existing) = matched {
+                probe.lock_pub = existing.lock_pub.clone();
+                if probe.admin_pub.trim().is_empty() {
+                    probe.admin_pub = existing.admin_pub.clone();
+                }
+            }
+        }
+        if let Ok(lock_pk) = decode_hex_fixed::<32>(&probe.lock_pub) {
+            let admin_pk = decode_hex_fixed::<32>(&probe.admin_pub).ok();
+            if crate::l2_lifecycle::is_server_key_revoked(offenders, &lock_pk, admin_pk.as_ref()) {
+                probe.passed = false;
+                probe.error = Some(
+                    "Server key or operator key is permanently revoked on ServerOffenderList"
+                        .to_string(),
+                );
+            }
+        }
+        if upsert_verified_lock_probe(cache, probe) {
+            changed = true;
+        }
+    }
+    changed
 }
 
 pub(crate) async fn refresh_lock_servers_with_session(

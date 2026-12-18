@@ -127,7 +127,6 @@ pub(crate) fn sign_unpublish_tombstone_card(
         ad_count: 0,
         allow_inquiries: false,
         drops: Vec::new(),
-        cosigner_veto_pub: None,
     };
     let tombstone = humoco_market::sign_sd_card(payload_input, Vec::new(), &my_signing_key)
         .map_err(|e| FrontendError::from(format!("Failed to sign tombstone SD card: {}", e)))?;
@@ -413,9 +412,15 @@ fn collect_profile_card_items_with_coords(
         max_hops,
         humoco_market::CardItem::Picture,
     );
+    let card_gender = profile
+        .gender
+        .as_deref()
+        .map(str::trim)
+        .filter(|g| matches!(*g, "1" | "2" | "9"))
+        .map(str::to_string);
     push_optional_trimmed_card_item(
         &mut items,
-        profile.gender.as_ref(),
+        card_gender.as_ref(),
         stored.visibility.gender,
         max_hops,
         humoco_market::CardItem::Gender,
@@ -451,7 +456,7 @@ pub(crate) fn rebuild_and_sign_own_card_with_drops_and_profile_and_coords(
     override_drops: Option<Vec<humoco_market::DropDescriptor>>,
     draft_profile: Option<&human_money_core::models::profile::PublicProfile>,
     draft_coordinates: Option<Option<&str>>,
-    password: Option<&str>,
+    _password: Option<&str>,
 ) -> Result<(), FrontendError> {
     let (my_identity, my_signing_key) = service
         .with_wallet_and_identity(|_w, id| (id.clone(), id.signing_key.clone()))
@@ -492,69 +497,45 @@ pub(crate) fn rebuild_and_sign_own_card_with_drops_and_profile_and_coords(
         }
     }
 
+    // Embed current 16-byte Post open_token (22-char base64url) so asymmetric network peers
+    // and inquiry senders can deposit into the publisher's inbox without a prior DH ACK.
+    if let Ok(mut post_state) =
+        crate::services::post_service::load_post_state_with_service(service, _password)
+    {
+        if crate::services::post_service::ensure_post_inbox_keys(&mut post_state) {
+            let _ = crate::state::save_store(
+                service,
+                crate::state::STORE_POST_STATE,
+                &post_state,
+                _password,
+            );
+        }
+        if let Some(tok) = post_state.post_open_tokens.last() {
+            items.push((
+                humoco_market::CardItem::PostOpenToken(humoco_market::encode_open_token_b64(tok)),
+                max_hops,
+            ));
+        }
+    }
+
     let last_v = stored.last_card.as_ref().map(|c| c.payload.v);
     let v = humoco_market::next_card_version(last_v, now);
     let validity_years = stored.validity_years.clamp(1, 3) as u64;
     let valid_until = now.saturating_add(validity_years * 365 * 86_400);
 
-    let drops = override_drops.unwrap_or_else(|| {
+    let mut drops = override_drops.unwrap_or_else(|| {
         stored
             .last_card
             .as_ref()
             .map(|c| c.payload.drops.clone())
             .unwrap_or_default()
     });
-
-    let cosigner_veto_pub = match crate::l2_lifecycle::load_lifecycle_state(service, password) {
-        Ok(mut lc_state) => {
-            let (_veto_sk, veto_pub_hex, veto_created) =
-                crate::l2_lifecycle::ensure_active_cosigner_veto_keypair(
-                    &mut lc_state,
-                    &my_identity,
-                )?;
-            if veto_created {
-                match crate::l2_lifecycle::save_lifecycle_state(service, &lc_state, password) {
-                    Ok(()) => Some(veto_pub_hex),
-                    Err(err)
-                        if password.is_none()
-                            && matches!(
-                                err.code.as_str(),
-                                "error.auth.sessionNotActive"
-                                    | "error.auth.sessionTimeout"
-                                    | "error.auth.accessDenied"
-                            ) =>
-                    {
-                        log::debug!(
-                            "Skipping unpersisted cosigner veto key while session cannot seal: {}",
-                            err.message
-                        );
-                        stored
-                            .last_card
-                            .as_ref()
-                            .and_then(|c| c.payload.cosigner_veto_pub.clone())
-                    }
-                    Err(err) => return Err(err),
-                }
-            } else {
-                Some(veto_pub_hex)
-            }
-        }
-        Err(err)
-            if password.is_none()
-                && matches!(
-                    err.code.as_str(),
-                    "error.auth.sessionNotActive"
-                        | "error.auth.sessionTimeout"
-                        | "error.auth.accessDenied"
-                ) =>
-        {
-            stored
-                .last_card
-                .as_ref()
-                .and_then(|c| c.payload.cosigner_veto_pub.clone())
-        }
-        Err(err) => return Err(err),
+    let sync_ctx = crate::services::common::SyncIdentityContext {
+        my_did: my_identity.user_id.clone(),
+        my_ed_sk: my_signing_key.clone(),
+        master_seed: zeroize::Zeroizing::new(my_signing_key.to_bytes()),
     };
+    crate::services::post_service::attach_own_slot_ids_drop(&sync_ctx, &mut drops);
 
     let payload_input = humoco_market::CardPayloadInput {
         did: my_account_id,
@@ -564,7 +545,6 @@ pub(crate) fn rebuild_and_sign_own_card_with_drops_and_profile_and_coords(
         ad_count: active_ad_count,
         allow_inquiries: stored.allow_inquiries,
         drops,
-        cosigner_veto_pub,
     };
 
     let signed_card = humoco_market::sign_sd_card(payload_input, items, &my_signing_key)

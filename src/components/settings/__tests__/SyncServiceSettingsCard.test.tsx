@@ -728,11 +728,19 @@ describe('SyncServiceSettingsCard Component', () => {
         const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
         fireEvent.click(hostTabBtn);
 
-        const copyTomlBtn = await screen.findByRole('button', { name: /Copy Rust config\.toml/i });
+        const urlInput = await screen.findByPlaceholderText(/https:\/\/your-domain\.com\/sync|https:\/\/dein-webspace\.de\/sync/i);
+        fireEvent.change(urlInput, { target: { value: 'https://toml.humoco.test' } });
+
+        const copyTomlBtn = screen.getByRole('button', { name: /Copy Rust config\.toml/i });
         fireEvent.click(copyTomlBtn);
 
         await waitFor(() => {
-            expect(marketService.prepareSyncSetup).toHaveBeenCalled();
+            expect(marketService.prepareSyncSetup).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    publicBaseUrl: 'https://toml.humoco.test/sync.php',
+                }),
+                'mock-wallet-pw'
+            );
             expect(copyToClipboard).toHaveBeenCalledWith(sampleToml);
         });
     });
@@ -752,7 +760,7 @@ describe('SyncServiceSettingsCard Component', () => {
 
         expect(await screen.findByText(/Next steps before entering the URL below:/i)).toBeInTheDocument();
         expect(screen.getByText(/PHP webspace \(humoco-sync-setup\.zip\)/i)).toBeInTheDocument();
-        expect(screen.getByText(/Rust server \(config\.toml\)/i)).toBeInTheDocument();
+        expect(screen.getByText(/Rust server \(humoco-sync-rust-setup\.zip\).*config\.toml/i)).toBeInTheDocument();
     });
 
     it('H13: keeps delete confirmation dialog open and renders remote error when remote delete fails', async () => {
@@ -866,7 +874,9 @@ describe('SyncServiceSettingsCard Component', () => {
         fireEvent.click(hostTabBtn);
 
         expect(await screen.findByText('Server migration to new host')).toBeInTheDocument();
-        expect(screen.getByText(/→ https:\/\/replacement\.example\/sync\.php/)).toBeInTheDocument();
+        expect(screen.getByTestId('sync-host-relocate-target-input')).toHaveValue(
+            'https://replacement.example/sync.php',
+        );
     });
 
     it('probes contact syncs at most once on mount even when discovered drops are unverified', async () => {
@@ -1210,7 +1220,7 @@ describe('SyncServiceSettingsCard Component', () => {
             distChannel: 'appimage',
             canDownloadInstaller: true,
             syncLatestVersion: '0.1.6',
-            syncReleaseUrl: 'https://github.com/minutogit/humoco-sync/releases/tag/v0.1.6',
+            syncReleaseUrl: 'https://github.com/Human-Money-Project/humoco-sync/releases/tag/v0.1.6',
         });
         vi.mocked(save).mockResolvedValueOnce('/tmp/humoco-sync-update.zip');
 
@@ -1272,7 +1282,7 @@ describe('SyncServiceSettingsCard Component', () => {
             distChannel: 'appimage',
             canDownloadInstaller: true,
             syncLatestVersion: '0.1.6',
-            syncReleaseUrl: 'https://github.com/minutogit/humoco-sync/releases/tag/v0.1.6',
+            syncReleaseUrl: 'https://github.com/Human-Money-Project/humoco-sync/releases/tag/v0.1.6',
         });
 
         render(
@@ -1911,5 +1921,159 @@ describe('SyncServiceSettingsCard Component', () => {
         } finally {
             rateLimitManager.clearCooldown();
         }
+    });
+
+    it('renders Copy Key action with hint for active public sync with accessPubkey and hides it for stealth sync without accessPubkey', async () => {
+        const publicAccessKey = '0123456789abcdef'.repeat(4);
+        const cfg = createDefaultConfig();
+        cfg.securityPolicy.publicSyncs = [
+            {
+                writeUrl: 'https://pub.example.org/sync.php',
+                readUrl: 'https://pub.example.org/d',
+                dropPub: 'b'.repeat(64),
+                registerUrl: 'https://pub.example.org/register',
+                accessPubkey: publicAccessKey,
+                enabled: true,
+                authorizedChannels: ['card', 'wot', 'backup'],
+                status: 'active',
+            },
+            {
+                writeUrl: 'https://stealth.example.org/sync.php',
+                readUrl: 'https://stealth.example.org/s',
+                dropPub: 'c'.repeat(64),
+                registerUrl: null,
+                accessPubkey: '',
+                enabled: true,
+                authorizedChannels: ['card'],
+                status: 'active',
+            },
+        ];
+        vi.mocked(settingsService.getConfig).mockResolvedValue(cfg);
+        vi.mocked(marketService.discoverAvailableSyncs).mockResolvedValue([
+            {
+                descriptor: {
+                    writeUrl: 'https://pub.example.org/sync.php',
+                    readUrl: 'https://pub.example.org/d',
+                    dropPub: 'b'.repeat(64),
+                    status: 'active',
+                },
+                kind: 'public',
+                sourceLabel: 'Community Public',
+                trustLevel: null,
+                activeRank: 1,
+                isPaused: false,
+                isAuthorized: true,
+                status: 'active',
+                isSelected: true,
+            },
+            {
+                descriptor: {
+                    writeUrl: 'https://stealth.example.org/sync.php',
+                    readUrl: 'https://stealth.example.org/s',
+                    dropPub: 'c'.repeat(64),
+                    status: 'active',
+                },
+                kind: 'public',
+                sourceLabel: 'Private Stealth',
+                trustLevel: null,
+                activeRank: 2,
+                isPaused: false,
+                isAuthorized: true,
+                status: 'active',
+                isSelected: true,
+            },
+        ]);
+
+        render(
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard config={cfg} />
+            </UiModeProvider>
+        );
+
+        const activePublicRow = await screen.findByTestId('unified-sync-row-0');
+        expect(within(activePublicRow).getByTestId('public-sync-access-key-preview-0')).toHaveTextContent(
+            '0123456789…abcdef'
+        );
+        expect(
+            within(activePublicRow).getByText(
+                /Share this access key with the server operator for upgrades or manual activation\./i
+            )
+        ).toBeInTheDocument();
+
+        const copyBtn = within(activePublicRow).getByTestId('public-sync-copy-key-active-0');
+        fireEvent.click(copyBtn);
+        await waitFor(() => {
+            expect(copyToClipboard).toHaveBeenCalledWith(publicAccessKey);
+        });
+
+        const stealthRow = await screen.findByTestId('unified-sync-row-1');
+        expect(within(stealthRow).queryByTestId('public-sync-copy-key-active-1')).not.toBeInTheDocument();
+        expect(within(stealthRow).queryByTestId('public-sync-access-key-preview-1')).not.toBeInTheDocument();
+    });
+
+    it('generates and saves humoco-sync-rust-setup.zip with optional publicBaseUrl in host wizard', async () => {
+        vi.mocked(save).mockResolvedValue('/tmp/humoco-sync-rust-setup.zip');
+        vi.mocked(writeFile).mockResolvedValue(undefined);
+        vi.mocked(marketService.prepareSyncSetup).mockResolvedValue({
+            descriptor: {
+                writeUrl: '',
+                readUrl: '',
+                dropPub: 'abcd',
+            },
+            syncIndex: 0,
+            dataDir: 'd-1234',
+            adminPubkey: 'abcd',
+            maxMembers: 300,
+            maxTotalStorageMb: 2048,
+            maxUserStorageMb: 25,
+            policy: {
+                directMin: 2,
+                hop2Enabled: true,
+                bridgeMin: 2,
+                hop2Min: 2,
+            },
+            zipBase64: globalThis.btoa('PK-php'),
+            rustZipBase64: globalThis.btoa('PK-rust-starter'),
+            rustConfigToml: 'enable_admin_ui = true',
+        });
+
+        render(
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard
+                    config={createDefaultConfig()}
+                    onConfigUpdated={vi.fn()}
+                />
+            </UiModeProvider>
+        );
+
+        const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
+        fireEvent.click(hostTabBtn);
+
+        const urlInput = await screen.findByPlaceholderText(/https:\/\/your-domain\.com\/sync|https:\/\/dein-webspace\.de\/sync/i);
+        fireEvent.change(urlInput, { target: { value: 'https://sync.humoco.test' } });
+
+        const rustZipBtn = screen.getByTestId('host-download-rust-zip-btn');
+        fireEvent.click(rustZipBtn);
+
+        await waitFor(() => {
+            expect(marketService.prepareSyncSetup).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    publicBaseUrl: 'https://sync.humoco.test/sync.php',
+                    maxMembers: 300,
+                    maxTotalStorageMb: 2048,
+                    maxUserStorageMb: 25,
+                }),
+                'mock-wallet-pw'
+            );
+            expect(save).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    defaultPath: expect.stringMatching(/humoco-sync-rust-setup\.zip$/),
+                })
+            );
+            expect(writeFile).toHaveBeenCalledWith(
+                '/tmp/humoco-sync-rust-setup.zip',
+                Uint8Array.from('PK-rust-starter', (c) => c.charCodeAt(0))
+            );
+        });
     });
 });

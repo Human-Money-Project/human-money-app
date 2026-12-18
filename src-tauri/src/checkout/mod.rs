@@ -23,7 +23,10 @@ mod tests;
 pub(crate) use dispatch::resolve_manifest_upgrade_after_dispatch;
 pub(crate) use execute::checkout_bundle;
 pub use precommit::OwnedGreenCheckout;
-pub(crate) use precommit::{verify_bundle_l2_precommit, PrecommitL2Verification};
+pub(crate) use precommit::{
+    resolve_stored_green_checkouts_live, verify_bundle_l2_precommit, PrecommitL2Verification,
+    ResolvedGreenCheckout,
+};
 pub(crate) use trusted_keys::summarize_bundle_redeem_and_retention;
 
 const CHECKOUT_BATCH_TIMEOUT: Duration = Duration::from_secs(4);
@@ -44,18 +47,29 @@ pub(crate) fn random_non_zero_nonce() -> [u8; 32] {
     }
 }
 
-type ReceiptDedupKey = (LockPubKey, [u8; 32], [u8; 32], [u8; 32]);
+type ReceiptDedupKey = (LockPubKey, [u8; 32], [u8; 32], [u8; 32], [u8; 32], bool);
+
+fn receipt_dedup_key(r: &human_money_core::humoco_proto::types::LockReceipt) -> ReceiptDedupKey {
+    (
+        r.lock_pub,
+        r.slot,
+        r.child_lock,
+        r.entry_hash,
+        r.recipient_nonce,
+        matches!(
+            r.kind,
+            human_money_core::humoco_proto::types::LockReceiptKind::FirstWrite
+        ),
+    )
+}
 
 pub(crate) fn merge_receipts_dedup(
     base: &mut Vec<human_money_core::humoco_proto::types::LockReceipt>,
     extra: impl IntoIterator<Item = human_money_core::humoco_proto::types::LockReceipt>,
 ) {
-    let mut seen: HashSet<ReceiptDedupKey> = base
-        .iter()
-        .map(|r| (r.lock_pub, r.slot, r.child_lock, r.entry_hash))
-        .collect();
+    let mut seen: HashSet<ReceiptDedupKey> = base.iter().map(receipt_dedup_key).collect();
     for r in extra {
-        if seen.insert((r.lock_pub, r.slot, r.child_lock, r.entry_hash)) {
+        if seen.insert(receipt_dedup_key(&r)) {
             base.push(r);
         }
     }

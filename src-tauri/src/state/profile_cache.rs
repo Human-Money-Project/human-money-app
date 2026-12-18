@@ -3,27 +3,43 @@ use super::contacts_repo::{enrich_contact_with_card, enrich_contact_with_wot};
 use super::store_registry::{
     serialize_store, StorageTier, StoreSpec, OWN_MEDIA_PREFIX, STORE_ADDRESS_BOOK,
     STORE_APP_NOTICES, STORE_BACKUP_SYNC_STATE, STORE_GUARDIAN_VAULT, STORE_INTERNAL_LIFECYCLE,
-    STORE_KEY_SUCCESSORS, STORE_KNOWN_LOCK_HEADS, STORE_L2_LIFECYCLE, STORE_MARKET_CARDS,
-    STORE_MARKET_SYNC, STORE_OUTGOING_BUNDLES, STORE_OWN_MARKET_PROFILE, STORE_POST_POLL_CACHE,
-    STORE_POST_STATE, STORE_RECOVERY_OWNER, STORE_SECURITY_POLICY, STORE_SERVER_OFFENDERS,
-    STORE_SYNC_ADMIN, STORE_TRANSACTION_HISTORY, STORE_UI_PREFERENCES, STORE_WOT_REGISTER,
+    STORE_KNOWN_LOCK_HEADS, STORE_L2_LIFECYCLE, STORE_MARKET_CARDS, STORE_MARKET_SYNC,
+    STORE_OUTGOING_BUNDLES, STORE_OWN_MARKET_PROFILE, STORE_PENDING_NON_CONTACT_PAYMENTS,
+    STORE_POST_POLL_CACHE, STORE_POST_STATE, STORE_RECOVERY_OWNER, STORE_SECURITY_POLICY,
+    STORE_SERVER_OFFENDERS, STORE_SYNC_ADMIN, STORE_TRANSACTION_HISTORY, STORE_UI_PREFERENCES,
+    STORE_WOT_REGISTER,
 };
 use super::{
-    app_state_err, AppState, KnownLockHeadsState, StoredBackupSyncState, StoredPostPollCache,
-    StoredPostState, StoredSyncAdmin, StoredSyncState,
+    app_state_err, AppState, KnownLockHeadsState, StoredBackupSyncState,
+    StoredPendingNonContactPayment, StoredPostPollCache, StoredPostState, StoredSyncAdmin,
+    StoredSyncState,
 };
 use crate::models::{FrontendAddressBook, FrontendContact, TransactionRecord};
 use crate::session::{ActiveProfileCaches, SessionToken};
 use crate::settings::{AppConfigDto, InternalLifecycleState, SecurityPolicy, UiPreferences};
 use human_money_core::app_service::{AppFacadeError, AppService};
 
-/// Returns the active own-sync `DropDescriptor` when configured and not revoked.
+/// Returns the active or future-sunset own-sync `DropDescriptor` when configured and not effectively revoked.
 pub(crate) fn active_own_sync_descriptor(
     admin: Option<&StoredSyncAdmin>,
 ) -> Option<humoco_market::DropDescriptor> {
+    let now_secs = crate::sync_client::current_unix_timestamp();
     admin
-        .filter(|a| a.revocation.is_none())
+        .filter(|a| {
+            a.revocation
+                .as_ref()
+                .is_none_or(|r| r.effective_at > now_secs)
+        })
         .map(|a| a.descriptor.clone())
+}
+
+/// Returns the future sunset timestamp when the own sync server is in orderly draining mode (`effective_at > now`).
+pub(crate) fn active_own_sync_sunset_at(admin: Option<&StoredSyncAdmin>) -> Option<u64> {
+    let now_secs = crate::sync_client::current_unix_timestamp();
+    admin
+        .and_then(|a| a.revocation.as_ref())
+        .map(|r| r.effective_at)
+        .filter(|&eff| eff > now_secs)
 }
 
 /// Typed tier-aware batch persistence builder replacing `EncryptedBatchCommit`.
@@ -54,7 +70,6 @@ pub(crate) struct ProfileBatchCommit {
     pub guardian_vault: Option<humoco_market::GuardianVaultStore>,
     pub server_offenders: Option<humoco_wot::ServerOffenderList>,
     pub l2_lifecycle: Option<crate::l2_lifecycle::StoredL2LifecycleState>,
-    pub key_successors: Option<Vec<humoco_wot::KeySuccessorAttestation>>,
     pub own_media_blobs: Vec<(String, Vec<u8>)>,
     pub sealed_deletes: Vec<String>,
     // DeviceState stores
@@ -65,6 +80,7 @@ pub(crate) struct ProfileBatchCommit {
     pub card_store: Option<humoco_market::CardStore>,
     pub sync_state: Option<StoredSyncState>,
     pub post_poll_cache: Option<StoredPostPollCache>,
+    pub pending_non_contact_payments: Option<Vec<StoredPendingNonContactPayment>>,
     pub app_notices: Option<crate::models::StoredAppNotices>,
 }
 
@@ -87,7 +103,6 @@ impl ProfileBatchCommit {
             && self.guardian_vault.is_none()
             && self.server_offenders.is_none()
             && self.l2_lifecycle.is_none()
-            && self.key_successors.is_none()
             && self.own_media_blobs.is_empty()
             && self.sealed_deletes.is_empty()
             && self.internal_lifecycle.is_none()
@@ -96,6 +111,7 @@ impl ProfileBatchCommit {
             && self.card_store.is_none()
             && self.sync_state.is_none()
             && self.post_poll_cache.is_none()
+            && self.pending_non_contact_payments.is_none()
             && self.app_notices.is_none()
     }
 
@@ -157,6 +173,14 @@ impl ProfileBatchCommit {
         self
     }
 
+    pub fn pending_non_contact_payments(
+        &mut self,
+        value: Vec<StoredPendingNonContactPayment>,
+    ) -> &mut Self {
+        self.pending_non_contact_payments = Some(value);
+        self
+    }
+
     pub fn app_notices(&mut self, value: crate::models::StoredAppNotices) -> &mut Self {
         self.app_notices = Some(value);
         self
@@ -198,12 +222,6 @@ impl ProfileBatchCommit {
         value: crate::l2_lifecycle::StoredL2LifecycleState,
     ) -> &mut Self {
         self.l2_lifecycle = Some(value);
-        self
-    }
-
-    #[allow(dead_code)]
-    pub fn key_successors(&mut self, value: Vec<humoco_wot::KeySuccessorAttestation>) -> &mut Self {
-        self.key_successors = Some(value);
         self
     }
 
@@ -265,7 +283,7 @@ impl ProfileBatchCommit {
         let mut sealed_writes: Vec<(Cow<'static, str>, Vec<u8>)> =
             Vec::with_capacity(14 + self.own_media_blobs.len());
         let mut device_writes: Vec<(Cow<'static, str>, Vec<u8>)> = Vec::with_capacity(3);
-        let mut cache_writes: Vec<(Cow<'static, str>, Vec<u8>)> = Vec::with_capacity(4);
+        let mut cache_writes: Vec<(Cow<'static, str>, Vec<u8>)> = Vec::with_capacity(5);
 
         if let Some(ref val) = self.security_policy {
             push_spec(
@@ -384,15 +402,6 @@ impl ProfileBatchCommit {
                 &mut cache_writes,
             )?;
         }
-        if let Some(ref val) = self.key_successors {
-            push_spec(
-                STORE_KEY_SUCCESSORS,
-                val,
-                &mut sealed_writes,
-                &mut device_writes,
-                &mut cache_writes,
-            )?;
-        }
         for (key, bytes) in std::mem::take(&mut self.own_media_blobs) {
             debug_assert!(
                 key.starts_with(OWN_MEDIA_PREFIX),
@@ -456,6 +465,15 @@ impl ProfileBatchCommit {
                 &mut cache_writes,
             )?;
         }
+        if let Some(ref val) = self.pending_non_contact_payments {
+            push_spec(
+                STORE_PENDING_NON_CONTACT_PAYMENTS,
+                val,
+                &mut sealed_writes,
+                &mut device_writes,
+                &mut cache_writes,
+            )?;
+        }
         if let Some(ref val) = self.app_notices {
             push_spec(
                 STORE_APP_NOTICES,
@@ -494,6 +512,7 @@ impl ProfileBatchCommit {
                     let invalidate_card = self.card_store.is_some();
                     let invalidate_sync = self.sync_state.is_some();
                     let invalidate_poll = self.post_poll_cache.is_some();
+                    let invalidate_non_contact = self.pending_non_contact_payments.is_some();
                     let invalidate_notices = self.app_notices.is_some();
                     self.apply_sealed_ram(state, service);
                     state.write_caches_for_service(service, |caches| {
@@ -508,6 +527,9 @@ impl ProfileBatchCommit {
                         }
                         if invalidate_poll {
                             caches.post_poll_cache = None;
+                        }
+                        if invalidate_non_contact {
+                            caches.pending_non_contact_payments = None;
                         }
                         if invalidate_notices {
                             caches.app_notices = None;
@@ -530,6 +552,7 @@ impl ProfileBatchCommit {
                     let invalidate_card = self.card_store.is_some();
                     let invalidate_sync = self.sync_state.is_some();
                     let invalidate_poll = self.post_poll_cache.is_some();
+                    let invalidate_non_contact = self.pending_non_contact_payments.is_some();
                     let invalidate_notices = self.app_notices.is_some();
                     let internal_lifecycle = if device_committed {
                         self.internal_lifecycle.clone()
@@ -551,6 +574,9 @@ impl ProfileBatchCommit {
                         }
                         if invalidate_poll {
                             caches.post_poll_cache = None;
+                        }
+                        if invalidate_non_contact {
+                            caches.pending_non_contact_payments = None;
                         }
                         if invalidate_notices {
                             caches.app_notices = None;
@@ -588,6 +614,9 @@ impl ProfileBatchCommit {
             }
             if let Some(val) = self.post_poll_cache {
                 caches.post_poll_cache = Some(val);
+            }
+            if let Some(val) = self.pending_non_contact_payments {
+                caches.pending_non_contact_payments = Some(val);
             }
             if let Some(val) = self.app_notices {
                 caches.app_notices = Some(val);
@@ -635,6 +664,7 @@ fn apply_sealed_fields(
 ) {
     if let Some(val) = security_policy {
         caches.security_policy = Some(val);
+        caches.sync_backup_all_targets_unauthorized = false;
     }
     if let Some(val) = ui_preferences {
         caches.ui_preferences = Some(val);
@@ -644,7 +674,9 @@ fn apply_sealed_fields(
     }
     if let Some(val) = sync_admin {
         caches.own_sync_descriptor = Some(active_own_sync_descriptor(val.as_ref()));
+        caches.own_sync_sunset_at = Some(active_own_sync_sunset_at(val.as_ref()));
         caches.own_sync_unreachable_url = None;
+        caches.sync_backup_all_targets_unauthorized = false;
     }
     if let Some(val) = wot {
         caches.wot = Some(val);
@@ -941,6 +973,25 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    pub fn is_sync_channel_quota_exceeded(&self, write_url: &str, channels: &[&str]) -> bool {
+        let key = crate::services::sync_engine::card_sync::canonical_own_sync_probe_key(write_url);
+        if key.is_empty() || channels.is_empty() {
+            return false;
+        }
+        let guard = self
+            .profile_caches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().is_some_and(|c| {
+            channels.iter().any(|ch| {
+                let clean_ch = ch.trim().to_ascii_lowercase();
+                !clean_ch.is_empty()
+                    && c.quota_exceeded_sync_urls
+                        .contains(&(key.clone(), clean_ch))
+            })
+        })
+    }
+
     pub(crate) fn write_cache_slot_for_service<T>(
         &self,
         service: &AppService,
@@ -970,19 +1021,47 @@ impl AppState {
         service: &mut AppService,
         password: Option<&str>,
     ) -> Result<Option<humoco_market::DropDescriptor>, crate::models::FrontendError> {
+        let now_secs = crate::sync_client::current_unix_timestamp();
         if let Some(cached) = self.read_cache_slot_for_service(service, |c| &c.own_sync_descriptor)
         {
+            if let Some(Some(sunset)) =
+                self.read_cache_slot_for_service(service, |c| &c.own_sync_sunset_at)
+            {
+                if sunset <= now_secs {
+                    return Ok(None);
+                }
+            }
             return Ok(cached);
         }
         let admin =
             crate::services::sync_engine::admin::load_stored_sync_admin_opt(service, password)?;
         let desc = active_own_sync_descriptor(admin.as_ref());
+        let sunset = active_own_sync_sunset_at(admin.as_ref());
         self.write_cache_slot_for_service(
             service,
             |c| &mut c.own_sync_descriptor,
             Some(desc.clone()),
         );
+        self.write_cache_slot_for_service(service, |c| &mut c.own_sync_sunset_at, Some(sunset));
         Ok(desc)
+    }
+
+    pub fn get_or_load_own_sync_sunset_at(
+        &self,
+        service: &mut AppService,
+        password: Option<&str>,
+    ) -> Result<Option<u64>, crate::models::FrontendError> {
+        let now_secs = crate::sync_client::current_unix_timestamp();
+        if let Some(cached) = self.read_cache_slot_for_service(service, |c| &c.own_sync_sunset_at) {
+            return Ok(cached.filter(|&ts| ts > now_secs));
+        }
+        let admin =
+            crate::services::sync_engine::admin::load_stored_sync_admin_opt(service, password)?;
+        let desc = active_own_sync_descriptor(admin.as_ref());
+        let sunset = active_own_sync_sunset_at(admin.as_ref());
+        self.write_cache_slot_for_service(service, |c| &mut c.own_sync_descriptor, Some(desc));
+        self.write_cache_slot_for_service(service, |c| &mut c.own_sync_sunset_at, Some(sunset));
+        Ok(sunset)
     }
 
     pub fn cache_contacts(&self) -> Option<FrontendAddressBook> {
@@ -1053,6 +1132,31 @@ impl AppState {
         value: Option<humoco_wot::TrustRegister>,
     ) {
         self.write_cache_slot_for_service(service, |c| &mut c.wot, value);
+    }
+
+    pub fn is_sync_backup_all_targets_unauthorized(&self) -> bool {
+        let current_gen = self.current_session_generation();
+        let guard = self
+            .profile_caches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_ref()
+            .filter(|c| c.generation == current_gen)
+            .is_some_and(|c| c.sync_backup_all_targets_unauthorized)
+    }
+
+    pub fn set_sync_backup_all_targets_unauthorized(&self, unauthorized: bool) {
+        let current_gen = self.current_session_generation();
+        let mut guard = self
+            .profile_caches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(ref mut caches) = *guard {
+            if caches.generation == current_gen {
+                caches.sync_backup_all_targets_unauthorized = unauthorized;
+            }
+        }
     }
 
     pub fn cache_security_policy(&self) -> Option<SecurityPolicy> {

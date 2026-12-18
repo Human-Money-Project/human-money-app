@@ -21,7 +21,6 @@ use crate::commands::vouchers::{
     create_signing_request_bundle_impl, open_voucher_signing_request_impl,
 };
 use crate::intent_reconciliation::reconcile_due_intents_with_password;
-use crate::l2_lifecycle::run_lifecycle_tick_with_now;
 use crate::models::{
     BackupProtectionMode, CardFieldVisibility, FieldAudience, FrontendCollateralData,
     FrontendContact, FrontendCreatorData, FrontendMemberPolicyDto, FrontendNewVoucherData,
@@ -236,7 +235,6 @@ fn make_contact(
         has_peer_list: false,
         peer_list_updated_at: None,
         syncs,
-        cosigner_veto_pub: None,
     }
 }
 
@@ -300,9 +298,9 @@ struct NewVoucherSpec<'a> {
     unit: &'a str,
     validity: &'a str,
     is_test: bool,
-    cosigner_dids: Vec<String>,
     required_signatures: BTreeMap<String, u32>,
     explicit_offline_only: bool,
+    selected_lock_pub: Option<String>,
 }
 
 struct CosignedVoucherSpec {
@@ -706,9 +704,9 @@ impl ChaosUniverse {
             unit,
             validity,
             is_test,
-            cosigner_dids,
             required_signatures,
             explicit_offline_only,
+            selected_lock_pub,
         } = spec;
         let w = &self.wallets[creator_idx];
         FrontendNewVoucherData {
@@ -739,11 +737,10 @@ impl ChaosUniverse {
             },
             layer2_anchor: None,
             allow_offline_only: true,
-            expected_committee: None,
             force_reprobe: false,
             explicit_offline_only,
             required_signatures,
-            cosigner_dids,
+            selected_lock_pub,
         }
     }
 
@@ -774,37 +771,55 @@ impl ChaosUniverse {
                 manifest_opt,
             ) {
                 let root_slot = human_money_core::humoco_proto::derive_slot(&aid, &ds);
-                for srv in &manifest.servers {
-                    if let Some(s_idx) = self
-                        .servers
-                        .iter()
-                        .position(|s| s.write_url == srv.write_url)
-                    {
-                        self.bound_root_slots_seen.push((
-                            s_idx,
-                            aid,
-                            manifest.retain_until_quarter,
-                            root_slot,
-                        ));
-                    }
+                let srv = &manifest.server;
+                if let Some(s_idx) = self
+                    .servers
+                    .iter()
+                    .position(|s| s.write_url == srv.write_url)
+                {
+                    self.bound_root_slots_seen.push((
+                        s_idx,
+                        aid,
+                        manifest.retain_until_quarter,
+                        root_slot,
+                    ));
                 }
             }
         }
+    }
+
+    fn select_n1_lock_pub(&mut self, creator_idx: usize) -> Option<String> {
+        for idx in [creator_idx, 4] {
+            if idx < self.servers.len()
+                && self.servers[idx].is_running()
+                && !self.servers[idx].lock_pubkey.is_empty()
+            {
+                return Some(self.servers[idx].lock_pubkey.clone());
+            }
+        }
+        None
     }
 
     async fn action_create_unbound(&mut self, round: usize) {
         let creator_idx = self.rng.gen_range(5);
         let amount = ["20.00", "50.00", "100.00"][self.rng.gen_range(3)];
         let offline_only = self.rng.gen_bool(1, 6);
+        let use_n1 = !offline_only && self.rng.gen_bool(3, 10);
+        let selected_lock_pub = if use_n1 {
+            self.select_n1_lock_pub(creator_idx)
+        } else {
+            None
+        };
+        let n1_mode = selected_lock_pub.is_some();
         let data = self.make_new_voucher_data(NewVoucherSpec {
             creator_idx,
             amount,
             unit: "Taler",
             validity: "P1Y",
             is_test: false,
-            cosigner_dids: Vec::new(),
             required_signatures: BTreeMap::new(),
             explicit_offline_only: offline_only,
+            selected_lock_pub,
         });
         let res = create_new_voucher_impl(
             self.regio_toml.clone(),
@@ -819,10 +834,11 @@ impl ChaosUniverse {
                     round,
                     "create_unbound",
                     format!(
-                        "{} minted {} Taler (anchored={})",
+                        "{} minted {} Taler (anchored={}, n1={})",
                         self.wallets[creator_idx].name,
                         amount,
-                        det.voucher.layer2_anchor.is_some()
+                        det.voucher.layer2_anchor.is_some(),
+                        n1_mode
                     ),
                 );
             }
@@ -906,19 +922,22 @@ impl ChaosUniverse {
             }
         };
 
-        let cosigner_dids: Vec<String> = cosigners
-            .iter()
-            .map(|(idx, _)| self.wallets[*idx].did.clone())
-            .collect();
+        let use_n1 = !is_test && self.rng.gen_bool(3, 10);
+        let selected_lock_pub = if use_n1 {
+            self.select_n1_lock_pub(creator_idx)
+        } else {
+            None
+        };
+        let n1_mode = selected_lock_pub.is_some();
         let data = self.make_new_voucher_data(NewVoucherSpec {
             creator_idx,
             amount,
             unit,
             validity,
             is_test,
-            cosigner_dids,
             required_signatures: roles,
             explicit_offline_only: false,
+            selected_lock_pub,
         });
 
         let Ok(mut det) = create_new_voucher_impl(
@@ -1038,11 +1057,12 @@ impl ChaosUniverse {
             round,
             "create_cosigned",
             format!(
-                "{} created cosigned {} status={} sigs={}",
+                "{} created cosigned {} status={} sigs={} n1={}",
                 self.wallets[creator_idx].name,
                 unit,
                 det.status,
-                det.voucher.signatures.len()
+                det.voucher.signatures.len(),
+                n1_mode
             ),
         );
     }
@@ -1525,9 +1545,9 @@ impl ChaosUniverse {
                         unit: "Taler",
                         validity: "P1Y",
                         is_test: false,
-                        cosigner_dids: Vec::new(),
                         required_signatures: BTreeMap::new(),
                         explicit_offline_only: true, // historical offline voucher avoids wall-clock L2 timestamp skew
+                        selected_lock_pub: None,
                     });
                     let det = create_new_voucher_impl(
                         self.regio_toml.clone(),
@@ -1707,9 +1727,9 @@ impl ChaosUniverse {
                         unit: "Taler",
                         validity: "P1Y",
                         is_test: false,
-                        cosigner_dids: Vec::new(),
                         required_signatures: BTreeMap::new(),
                         explicit_offline_only: true, // offline-only historical voucher
+                        selected_lock_pub: None,
                     });
                     let det = create_new_voucher_impl(
                         self.regio_toml.clone(),
@@ -1928,7 +1948,10 @@ impl ChaosUniverse {
             )
             .await
             {
-                let dispatch_confirmed = bundle.l2_dispatch.iter().any(|d| d.status == "confirmed");
+                let dispatch_confirmed = bundle
+                    .l2_dispatch
+                    .iter()
+                    .any(|d| d.status == crate::gateway_resolver::IntentDispatchStatus::Confirmed);
                 let recv = Self::receive_bundle_with_offline_confirm(
                     bundle.bundle_data,
                     &self.standards,
@@ -2149,11 +2172,10 @@ impl ChaosUniverse {
             },
             layer2_anchor: None,
             allow_offline_only: true,
-            expected_committee: None,
             force_reprobe: false,
             explicit_offline_only: offline_only,
             required_signatures: BTreeMap::new(),
-            cosigner_dids: Vec::new(),
+            selected_lock_pub: None,
         };
 
         let Ok(det) =
@@ -2598,7 +2620,7 @@ impl ChaosUniverse {
                     res,
                 );
             }
-            // 3: Unauthorized ?lock_freeze propose with fake/unauthenticated signature on closed server
+            // 3: Unauthorized lock batch submission with bogus entry on closed server
             _ => {
                 let s_idx = 1usize; // Bernd S2
                 if !self.servers[s_idx].is_running() {
@@ -2606,35 +2628,43 @@ impl ChaosUniverse {
                 }
                 let srv_name = self.servers[s_idx].name.clone();
                 let write_url = self.servers[s_idx].write_url.clone();
-                let body = serde_json::json!({
-                    "action": "propose",
-                    "anchor_id": hex::encode([0x11u8; 32]),
-                    "proposal": {
-                        "anchor_id": hex::encode([0x11u8; 32]),
-                        "from_revision": 1,
-                        "to_revision": 2,
-                        "threshold": 1,
-                        "servers": [],
-                        "retain_until_quarter": 8159,
-                        "issued_at": 1_700_000_000u64,
-                        "authority": {
-                            "creator_mig_pub": hex::encode([0x22u8; 32]),
-                            "cosigner_mig_pubs": []
-                        },
-                        "sigs": []
+                let bogus_req = human_money_core::models::layer2_api::SyncLockBatchRequest {
+                    anchor_id: [0x11u8; 32],
+                    bucket: [0x22u8; 32],
+                    recipient_nonce: [0x33u8; 32],
+                    entries: vec![
+                        "00".repeat(human_money_core::humoco_proto::causal::LOCK_ENTRY_WIRE_LEN)
+                    ],
+                    manifest: None,
+                    genesis_ticket: None,
+                    known_head_receipt: None,
+                };
+                let res = sync_client::post_lock_batch(&client, &write_url, &bogus_req).await;
+                let rejected_status = match res {
+                    Ok(sync_client::SyncLockBatchOutcome::Rejected { status_code, .. }) => {
+                        Some(status_code)
                     }
-                });
-                let res = sync_client::post_lock_freeze_action(&client, &write_url, &body).await;
-                self.record_unauthorized_http_rejection(
-                    UnauthProbeMeta {
+                    Err(e) => e.http_status(),
+                    Ok(other) => {
+                        panic!(
+                            "LAW 4 (SEED={}): unauthorized bogus lock batch on {srv_name} was NOT rejected: {:?}",
+                            self.seed, other
+                        );
+                    }
+                };
+                self.tracker.unauthorized_probes.push(
+                    crate::chaos_e2e::invariants::UnauthorizedProbeRecord {
                         round,
-                        actor: "Eve",
-                        server: &srv_name,
-                        kind: "lock_freeze_unauthorized",
-                        action_key: "unauth_freeze_rejected",
-                        allow_bad_request_or_conflict: true,
+                        actor: "Eve".to_string(),
+                        server: srv_name.clone(),
+                        kind: "unauth_lock_batch",
+                        rejected_status,
                     },
-                    res,
+                );
+                self.tracker.record_action(
+                    round,
+                    "unauth_lock_batch_rejected",
+                    format!("Eve -> {srv_name} rejected bogus lock batch ({rejected_status:?})"),
                 );
             }
         }
@@ -2645,11 +2675,12 @@ impl ChaosUniverse {
     ) -> Result<(), crate::models::FrontendError> {
         let (session, _) =
             state.authorize_and_begin_session_secret(RequiredAccess::Unlocked, Some(CHAOS_PW))?;
-        let client = sync_client::create_sync_probe_client();
-        let now_secs = sync_client::current_unix_timestamp();
-        let _ =
-            run_lifecycle_tick_with_now(state, &session, &client, now_secs, true, Some(CHAOS_PW))
-                .await?;
+        let _ = crate::services::l2_anchor_service::refresh_lock_servers_impl(
+            Some(CHAOS_PW.to_string()),
+            state,
+        )
+        .await;
+        let _ = session;
         Ok(())
     }
 
@@ -2907,9 +2938,9 @@ impl ChaosUniverse {
                 unit: "Taler",
                 validity: "P1Y",
                 is_test: false,
-                cosigner_dids: Vec::new(),
                 required_signatures: BTreeMap::new(),
                 explicit_offline_only: false,
+                selected_lock_pub: None,
             });
             let det = create_new_voucher_impl(
                 self.regio_toml.clone(),
@@ -2966,7 +2997,135 @@ impl ChaosUniverse {
             });
         }
 
+        self.verify_domain_relocation_revoke_410(rounds).await;
+
         self.tracker.summary(self.seed, self.swapped, rounds)
+    }
+
+    async fn verify_domain_relocation_revoke_410(&mut self, round: usize) {
+        use crate::services::sync_engine::admin::revoke_own_sync_server_impl;
+        use human_money_core::models::layer2_api::SyncLockBatchRequest;
+
+        let client = sync_client::create_sync_http_client();
+        let now = sync_client::current_unix_timestamp().max(10);
+        let replacement_url = self.servers[3].write_url.clone();
+        let notice_opt = revoke_own_sync_server_impl(
+            Some(now.saturating_sub(5)),
+            Some("Chaos domain relocation".to_string()),
+            Some(replacement_url.clone()),
+            Some(CHAOS_PW.to_string()),
+            &self.wallets[4].state,
+        )
+        .await
+        .unwrap_or_else(|e| {
+            panic!(
+                "SEED={}: revoke_own_sync_server_impl failed on {}: {}",
+                self.seed, self.servers[4].name, e.message
+            )
+        });
+        assert!(
+            notice_opt.is_some(),
+            "SEED={}: expected updated admin status after revocation",
+            self.seed
+        );
+
+        let fetched = sync_client::fetch_revocation_notice(
+            &client,
+            &self.servers[4].read_url,
+            &self.servers[4].admin_pubkey,
+            &self.servers[4].write_url,
+        )
+        .await
+        .unwrap_or_else(|e| {
+            panic!(
+                "SEED={}: fetch_revocation_notice failed on {}: {}",
+                self.seed, self.servers[4].name, e
+            )
+        })
+        .expect("revocation.json must exist after PUT ?revoke");
+        assert_eq!(
+            fetched.replacement.as_ref().map(|r| r.write_url.as_str()),
+            Some(replacement_url.as_str()),
+            "SEED={}: revocation replacement write_url mismatch",
+            self.seed
+        );
+
+        let req = SyncLockBatchRequest {
+            anchor_id: [0u8; 32],
+            bucket: [0u8; 32],
+            recipient_nonce: [0u8; 32],
+            entries: Vec::new(),
+            manifest: None,
+            genesis_ticket: None,
+            known_head_receipt: None,
+        };
+        let batch_res = sync_client::post_lock_batch(&client, &self.servers[4].write_url, &req)
+            .await
+            .unwrap_or_else(|e| {
+                panic!(
+                    "SEED={}: post_lock_batch on revoked server failed unexpectedly: {}",
+                    self.seed, e
+                )
+            });
+        match batch_res {
+            sync_client::SyncLockBatchOutcome::Revoked {
+                status_code: 410,
+                notice: Some(n),
+            } => {
+                assert_eq!(
+                    n.replacement.as_ref().map(|r| r.write_url.as_str()),
+                    Some(replacement_url.as_str()),
+                    "SEED={}: 410 revocation notice replacement mismatch",
+                    self.seed
+                );
+            }
+            other => panic!(
+                "SEED={}: expected 410 Revoked with notice on {}, got {:?}",
+                self.seed, self.servers[4].name, other
+            ),
+        }
+
+        revoke_own_sync_server_impl(
+            None,
+            None,
+            None,
+            Some(CHAOS_PW.to_string()),
+            &self.wallets[4].state,
+        )
+        .await
+        .unwrap_or_else(|e| {
+            panic!(
+                "SEED={}: clearing revocation failed on {}: {}",
+                self.seed, self.servers[4].name, e.message
+            )
+        });
+        let cleared = sync_client::fetch_revocation_notice(
+            &client,
+            &self.servers[4].read_url,
+            &self.servers[4].admin_pubkey,
+            &self.servers[4].write_url,
+        )
+        .await
+        .unwrap_or_else(|e| {
+            panic!(
+                "SEED={}: post-clear fetch_revocation_notice failed: {}",
+                self.seed, e
+            )
+        });
+        assert!(
+            cleared.is_none(),
+            "SEED={}: expected revocation.json 404 after clearing revocation",
+            self.seed
+        );
+
+        self.tracker.record_action(
+            round,
+            "domain_relocation_revoke_410",
+            format!(
+                "verified PUT ?revoke + HTTP 410 relocation {} -> {}",
+                self.servers[4].name, self.servers[3].name
+            ),
+        );
     }
 
     fn cleanup_device_b_dirs(&mut self) {
@@ -2981,6 +3140,8 @@ impl ChaosUniverse {
 }
 
 async fn execute_chaos_seed(seed: u64, rounds: usize, swapped: bool) -> ChaosRunSummary {
+    let started = std::time::Instant::now();
+    eprintln!("[CHAOS] starting seed={seed} swapped={swapped} rounds={rounds}");
     let mut universe = ChaosUniverse::bootstrap(seed, swapped)
         .await
         .unwrap_or_else(|e| panic!("SEED={seed} (swapped={swapped}) bootstrap failed: {e}"));
@@ -2990,6 +3151,14 @@ async fn execute_chaos_seed(seed: u64, rounds: usize, swapped: bool) -> ChaosRun
     if std::env::var("HUMOCO_CHAOS_TRACE").ok().as_deref() == Some("1") {
         println!("[CHAOS TRACE]\n{}", universe.tracker.format_trace_tail(35));
     }
+    eprintln!(
+        "[CHAOS] finished seed={seed} swapped={swapped} elapsed={:.1}s real_ds={}/{} test_ds={} unauth={}",
+        started.elapsed().as_secs_f64(),
+        summary.real_double_spends_caught,
+        summary.real_double_spends_tracked,
+        summary.test_double_spends_tracked,
+        summary.unauthorized_rejected,
+    );
     println!(
         "[CHAOS SUMMARY] seed={} swapped={} rounds={} unauth_rejected={} real_ds={}/{} test_ds={} actions={:?}",
         summary.seed,
@@ -3045,8 +3214,17 @@ async fn chaos_e2e_multi_seed() {
     let mut total_real_ds = 0usize;
     let mut total_test_ds = 0usize;
     let mut total_unauth = 0usize;
-    for seed in seeds {
+    let total_seeds = seeds.len();
+    for (idx, seed) in seeds.into_iter().enumerate() {
         let swapped = seed % 2 == 0;
+        eprintln!(
+            "[CHAOS MULTI-SEED] seed {}/{} (seed={}, swapped={}, rounds={})",
+            idx + 1,
+            total_seeds,
+            seed,
+            swapped,
+            rounds
+        );
         let summary = execute_chaos_seed(seed, rounds, swapped).await;
         assert_eq!(summary.rounds_completed, rounds);
         assert_eq!(

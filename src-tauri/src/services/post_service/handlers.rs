@@ -24,13 +24,22 @@ use crate::services::recovery_service::{load_guardian_vault, save_guardian_vault
 use crate::state::{AppState, StoredPostState};
 
 use super::{
-    check_message_thread_context, queue_receipt, queue_sealed_reply,
-    resolve_counterparty_info_for_session,
+    check_message_thread_context, queue_sealed_reply, resolve_counterparty_info_for_session,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SenderTrustClass {
+    FullContact,
+    NetworkPeer,
+    UnknownStranger,
+    MutedOrOffender,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PostDispatchOutcome {
     Handled,
+    DiscardedAndAck,
+    ParkedInCache,
     RetryLater,
     UnsupportedPayload { payload_type: String },
 }
@@ -48,6 +57,7 @@ pub(crate) struct PostDispatchStats {
     pub imported_payments: usize,
     pub imported_receipts: usize,
     pub imported_signatures: usize,
+    pub imported_resolutions: usize,
     pub new_sign_requests: usize,
     pub new_wot_handshakes: usize,
     pub new_payment_requests: usize,
@@ -84,16 +94,47 @@ fn payload_type_label(payload_type: &PayloadType) -> String {
     }
 }
 
-/// Dispatches a verified and decrypted Post container payload to its domain handler.
-/// Returns `Handled` when `msg_id` may be marked processed, `RetryLater` when a transient/locked-state
-/// error occurred so the message stays eligible for retry, or `UnsupportedPayload` when the payload
-/// type is not recognized by this client version.
+/// Dispatches a verified and decrypted Post container payload to its domain handler
+/// (defaulting to `SenderTrustClass::FullContact` for existing unit tests).
+#[cfg(test)]
 pub(crate) async fn dispatch_post_payload(
     ctx: &PostEnvelopeContext<'_>,
     payload_type: &PayloadType,
     post_state: &mut StoredPostState,
     baseline_post_state: &mut StoredPostState,
     stats: &mut PostDispatchStats,
+) -> PostDispatchOutcome {
+    let mut discard_cache = Vec::new();
+    let mut discard_dirty = false;
+    dispatch_post_payload_with_routing(
+        ctx,
+        payload_type,
+        SenderTrustClass::FullContact,
+        "",
+        true,
+        post_state,
+        baseline_post_state,
+        stats,
+        &mut discard_cache,
+        &mut discard_dirty,
+    )
+    .await
+}
+
+/// Dispatches an incoming Post payload enforcing §5.1 sender trust classification,
+/// §5.2 payload-type matrix, and §5.3 Online-Green vs Offline-Yellow cache buffering.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn dispatch_post_payload_with_routing(
+    ctx: &PostEnvelopeContext<'_>,
+    payload_type: &PayloadType,
+    sender_class: SenderTrustClass,
+    origin_write_url: &str,
+    policy_is_standard: bool,
+    post_state: &mut StoredPostState,
+    baseline_post_state: &mut StoredPostState,
+    stats: &mut PostDispatchStats,
+    pending_non_contact: &mut Vec<crate::state::StoredPendingNonContactPayment>,
+    cache_dirty: &mut bool,
 ) -> PostDispatchOutcome {
     let as_outcome = |ok: bool| {
         if ok {
@@ -102,9 +143,82 @@ pub(crate) async fn dispatch_post_payload(
             PostDispatchOutcome::RetryLater
         }
     };
+
+    // §5.1 #4: Muted or known-offender senders are rejected immediately + ACKed,
+    // salvaging any conflict/fraud proof if the payload is a TransactionBundle.
+    if sender_class == SenderTrustClass::MutedOrOffender {
+        if matches!(payload_type, PayloadType::TransactionBundle) {
+            return handle_muted_or_offender_bundle(ctx, post_state, baseline_post_state, stats)
+                .await;
+        }
+        return PostDispatchOutcome::DiscardedAndAck;
+    }
+
+    // §5.2 strict PayloadType Matrix across trust tiers.
+    if sender_class != SenderTrustClass::FullContact {
+        let allowed = match payload_type {
+            PayloadType::TransactionBundle => true,
+            PayloadType::VoucherForSigning | PayloadType::DetachedSignature => {
+                sender_class == SenderTrustClass::NetworkPeer
+            }
+            PayloadType::Generic(ref s)
+                if s == humoco_market::PAYLOAD_RESOLUTION_ENDORSEMENT_V1 =>
+            {
+                true
+            }
+            PayloadType::Generic(ref s)
+                if s == PAYLOAD_MESSAGE_THREAD_START_V1 || s == PAYLOAD_MESSAGE_THREAD_REPLY_V1 =>
+            {
+                true
+            }
+            PayloadType::Generic(ref s) if s == PAYLOAD_POST_RECEIPT_V1 => {
+                serde_json::from_slice::<PostDeliveryReceipt>(ctx.decrypted_bytes)
+                    .ok()
+                    .filter(|r| validate_post_delivery_receipt(r).is_ok())
+                    .is_some_and(|r| {
+                        post_state.outbox_entries.iter().any(|e| {
+                            are_dids_equal(&e.recipient_did, ctx.sender_did)
+                                && (e.msg_id == r.acknowledged_msg_id
+                                    || e.tag16_hex == r.acknowledged_tag16_hex)
+                        })
+                    })
+            }
+            // PaymentRequest, TrustAssertion, Guardian* only allowed from FullContact.
+            PayloadType::TrustAssertion => false,
+            PayloadType::Generic(ref s)
+                if s == PAYLOAD_PAYMENT_REQUEST_V1
+                    || s == humoco_market::PAYLOAD_GUARDIAN_ASSIGN_V1
+                    || s == humoco_market::PAYLOAD_GUARDIAN_ACK_V1
+                    || s == humoco_market::PAYLOAD_GUARDIAN_LOCATOR_V1
+                    || s == humoco_market::PAYLOAD_GUARDIAN_REVOKE_V1 =>
+            {
+                false
+            }
+            _ => true,
+        };
+        if !allowed {
+            return PostDispatchOutcome::DiscardedAndAck;
+        }
+    }
+
     match payload_type {
         PayloadType::TransactionBundle => {
-            handle_transaction_bundle(ctx, post_state, baseline_post_state, stats).await
+            if sender_class == SenderTrustClass::FullContact {
+                handle_transaction_bundle(ctx, post_state, baseline_post_state, stats).await
+            } else {
+                handle_non_contact_transaction_bundle(
+                    ctx,
+                    sender_class,
+                    origin_write_url,
+                    policy_is_standard,
+                    post_state,
+                    baseline_post_state,
+                    stats,
+                    pending_non_contact,
+                    cache_dirty,
+                )
+                .await
+            }
         }
         PayloadType::VoucherForSigning => handle_voucher_for_signing(ctx, post_state, stats),
         PayloadType::DetachedSignature => as_outcome(handle_detached_signature(
@@ -139,6 +253,9 @@ pub(crate) async fn dispatch_post_payload(
         PayloadType::Generic(ref s) if s == humoco_market::PAYLOAD_GUARDIAN_REVOKE_V1 => {
             as_outcome(handle_guardian_revoke(ctx, post_state, stats))
         }
+        PayloadType::Generic(ref s) if s == humoco_market::PAYLOAD_RESOLUTION_ENDORSEMENT_V1 => {
+            handle_resolution_endorsement(ctx, post_state, stats)
+        }
         _ => PostDispatchOutcome::UnsupportedPayload {
             payload_type: payload_type_label(payload_type),
         },
@@ -150,7 +267,11 @@ fn queue_ack_receipt(
     post_state: &mut StoredPostState,
     bundle_id: Option<&str>,
 ) {
-    queue_receipt(
+    let target_syncs = crate::services::sync_endpoints::sanitize_untrusted_sync_descriptors(
+        &ctx.envelope.reply_drops,
+        humoco_market::MAX_CARD_DROPS,
+    );
+    super::queue_receipt_with_target(
         post_state,
         ctx.my_identity,
         ctx.my_ed_sk,
@@ -160,6 +281,8 @@ fn queue_ack_receipt(
         bundle_id,
         ctx.own_reply_syncs,
         ctx.now_secs,
+        ctx.envelope.reply_open_token_b64.clone(),
+        target_syncs,
     );
 }
 
@@ -197,6 +320,23 @@ pub(crate) enum PostBundleCommitResult {
 
 /// Commits an incoming PoST transaction bundle together with its history and `market_post_state`
 /// companions and stored/precommit L2 evidence on an already-locked `AppService`.
+pub(super) fn tolerance_zone_for_core_error(e: &human_money_core::Error) -> Option<&'static str> {
+    match e {
+        human_money_core::Error::BundleInRecoveryToleranceZone => Some("soft"),
+        human_money_core::Error::BundleInExtendedRecoveryToleranceZone => Some("critical"),
+        human_money_core::Error::Validation(
+            human_money_core::error::ValidationError::IssuanceMinimumValidityViolated { .. },
+        ) => Some("delayed_validity"),
+        human_money_core::Error::Validation(
+            human_money_core::error::ValidationError::RedeemRequiredForExpiredIssuance { .. },
+        ) => Some("delayed_creator_redeem"),
+        human_money_core::Error::Validation(
+            human_money_core::error::ValidationError::DelayedGuarantorClaimPastExpiry { .. },
+        ) => Some("delayed_guarantor_claim"),
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn park_pending_manual_review_payment(
     ctx: &PostEnvelopeContext<'_>,
@@ -250,6 +390,578 @@ fn park_pending_manual_review_payment(
     PostDispatchOutcome::Handled
 }
 
+const MAX_PENDING_NON_CONTACT_PAYMENTS: usize = 12;
+const MAX_PENDING_NON_CONTACT_PER_SENDER: usize = 2;
+const MAX_PENDING_NON_CONTACT_BYTES: usize = 2 * 1024 * 1024;
+
+async fn handle_muted_or_offender_bundle(
+    ctx: &PostEnvelopeContext<'_>,
+    post_state: &mut StoredPostState,
+    baseline_post_state: &mut StoredPostState,
+    stats: &mut PostDispatchStats,
+) -> PostDispatchOutcome {
+    // Only probe if L2 reports an active conflict so SST / conflict proof can be quarantined
+    // (Law 1). Never auto-accept spendable value or emit inbox banners for muted/offender senders.
+    if let Ok(crate::checkout::PrecommitL2Verification::ConflictDetected {
+        lock_receipts,
+        competing_entries,
+    }) = crate::checkout::verify_bundle_l2_precommit(
+        ctx.state,
+        ctx.session,
+        &ctx.envelope.container_bytes,
+        ctx.password,
+    )
+    .await
+    {
+        let all_standards = load_all_standard_tomls(ctx.app, ctx.extra_standards);
+        let ev = crate::state::StoredPrecommitL2Evidence {
+            lock_receipts,
+            competing_entries,
+            is_conflict: true,
+            green_checkouts: Vec::new(),
+        };
+        let _ = ctx.state.with_session(ctx.session, |service| {
+            if let Ok(PostBundleCommitResult::Committed {
+                post_state: committed_post_state,
+                ..
+            }) = commit_post_transaction_bundle(
+                service,
+                ctx.state,
+                ctx.app,
+                &ctx.envelope.container_bytes,
+                &all_standards,
+                Some(&ev),
+                &[],
+                &[],
+                false,
+                ctx.password,
+                baseline_post_state,
+                post_state,
+                |_ps, _res| {},
+            ) {
+                *post_state = *committed_post_state;
+                *baseline_post_state = post_state.clone();
+                if let Some(app_handle) = ctx.app {
+                    use tauri::Emitter;
+                    let _ = app_handle.emit("humoco://conflicts-updated", ());
+                }
+            }
+            Ok(())
+        });
+    }
+    let _ = stats;
+    PostDispatchOutcome::DiscardedAndAck
+}
+
+struct NonContactInspection {
+    sender_relation: String,
+    sender_name: Option<String>,
+    amount_display: String,
+    currency_label: String,
+    standard_name: Option<String>,
+    creator_name: Option<String>,
+    creator_did: String,
+    is_to_creator: bool,
+    all_positive_wot_trust: bool,
+    trust_score_pct: u8,
+    can_return: bool,
+    reply_syncs: Vec<FrontendSyncDescriptor>,
+}
+
+fn park_non_contact_in_cache(
+    ctx: &PostEnvelopeContext<'_>,
+    inspected: NonContactInspection,
+    origin_write_url: &str,
+    l2_status: &str,
+    pending_non_contact: &mut Vec<crate::state::StoredPendingNonContactPayment>,
+    cache_dirty: &mut bool,
+) -> PostDispatchOutcome {
+    if pending_non_contact
+        .iter()
+        .any(|p| p.msg_id == ctx.envelope.msg_id && are_dids_equal(&p.sender_did, ctx.sender_did))
+    {
+        return PostDispatchOutcome::ParkedInCache;
+    }
+
+    let can_sender = crate::state::canonicalize_did(ctx.sender_did)
+        .unwrap_or_else(|_| ctx.sender_did.trim().to_string());
+    let sender_count = pending_non_contact
+        .iter()
+        .filter(|p| {
+            crate::state::canonicalize_did(&p.sender_did)
+                .unwrap_or_else(|_| p.sender_did.trim().to_string())
+                == can_sender
+        })
+        .count();
+
+    use base64::Engine as _;
+    let total_decoded_bytes: usize = pending_non_contact
+        .iter()
+        .map(|p| (p.container_b64.len() * 3) / 4)
+        .sum();
+    let incoming_bytes = ctx.envelope.container_bytes.len();
+
+    // Hard bounds & ZERO FIFO eviction: leave incoming on server un-acked when buffer is full.
+    if pending_non_contact.len() >= MAX_PENDING_NON_CONTACT_PAYMENTS
+        || sender_count >= MAX_PENDING_NON_CONTACT_PER_SENDER
+        || total_decoded_bytes.saturating_add(incoming_bytes) > MAX_PENDING_NON_CONTACT_BYTES
+    {
+        return PostDispatchOutcome::ParkedInCache;
+    }
+
+    let container_b64 =
+        base64::engine::general_purpose::STANDARD.encode(&ctx.envelope.container_bytes);
+    pending_non_contact.push(crate::state::StoredPendingNonContactPayment {
+        msg_id: ctx.envelope.msg_id.clone(),
+        sender_did: ctx.sender_did.to_string(),
+        sender_name: inspected.sender_name,
+        sender_relation: inspected.sender_relation,
+        created_at: super::clamp_post_ts(ctx.envelope.created_at, ctx.now_secs),
+        received_at: ctx.now_secs,
+        tag16_hex: hex::encode(ctx.tag16),
+        source_write_url: (!origin_write_url.trim().is_empty())
+            .then(|| origin_write_url.to_string()),
+        container_b64,
+        reply_syncs: inspected.reply_syncs,
+        reply_open_token_b64: ctx.envelope.reply_open_token_b64.clone(),
+        amount_display: inspected.amount_display,
+        currency_label: inspected.currency_label,
+        standard_name: inspected.standard_name,
+        creator_name: inspected.creator_name,
+        creator_did: inspected.creator_did,
+        is_to_creator: inspected.is_to_creator,
+        trust_score_pct: inspected.trust_score_pct,
+        is_online_green_cached: l2_status == "online_green",
+        l2_status: l2_status.to_string(),
+        can_return: inspected.can_return,
+    });
+    *cache_dirty = true;
+    PostDispatchOutcome::ParkedInCache
+}
+
+pub(super) fn format_non_contact_currency_label(raw_unit: &str, has_test_voucher: bool) -> String {
+    if has_test_voucher
+        && !raw_unit.trim().is_empty()
+        && !raw_unit
+            .trim_start()
+            .to_ascii_uppercase()
+            .starts_with("TEST")
+    {
+        format!("TEST-{}", raw_unit)
+    } else {
+        raw_unit.to_string()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_non_contact_transaction_bundle(
+    ctx: &PostEnvelopeContext<'_>,
+    sender_class: SenderTrustClass,
+    origin_write_url: &str,
+    policy_is_standard: bool,
+    post_state: &mut StoredPostState,
+    baseline_post_state: &mut StoredPostState,
+    stats: &mut PostDispatchStats,
+    pending_non_contact: &mut Vec<crate::state::StoredPendingNonContactPayment>,
+    cache_dirty: &mut bool,
+) -> PostDispatchOutcome {
+    if pending_non_contact
+        .iter()
+        .any(|p| p.msg_id == ctx.envelope.msg_id && are_dids_equal(&p.sender_did, ctx.sender_did))
+    {
+        return PostDispatchOutcome::ParkedInCache;
+    }
+    if post_state
+        .pending_tolerance_payments
+        .iter()
+        .any(|p| p.msg_id == ctx.envelope.msg_id && are_dids_equal(&p.sender_did, ctx.sender_did))
+    {
+        return PostDispatchOutcome::Handled;
+    }
+
+    enum PrecheckDecision {
+        Inspect(NonContactInspection),
+        DiscardAndAck,
+        Unsupported(String),
+    }
+
+    let reply_syncs = crate::services::sync_endpoints::sanitize_untrusted_sync_descriptors(
+        &ctx.envelope.reply_drops,
+        humoco_market::MAX_CARD_DROPS,
+    );
+    let now_rfc3339 = human_money_core::services::utils::get_current_timestamp();
+    let (resolved_sender_name, _, _) =
+        resolve_counterparty_info_for_session(ctx.state, ctx.session, ctx.sender_did, ctx.password);
+    let has_known_return_sync = !reply_syncs.is_empty()
+        || !super::lookup_counterparty_syncs(ctx.state, ctx.session, ctx.sender_did, ctx.password)
+            .is_empty();
+
+    let precheck = ctx.state.with_session(ctx.session, |service| {
+        let opened = match service.with_wallet_and_identity(|_, id| {
+            human_money_core::services::bundle_processor::open_and_verify_bundle(
+                id,
+                &ctx.envelope.container_bytes,
+            )
+        }) {
+            Ok(Ok(b)) => b,
+            Ok(Err(human_money_core::VoucherCoreError::UnsupportedFutureFormat {
+                component,
+                found,
+                ..
+            })) if is_wire_payload_future_component(&component) => {
+                return Ok(PrecheckDecision::Unsupported(format!(
+                    "{component}_v{found}"
+                )));
+            }
+            Ok(Err(_)) | Err(_) => return Ok(PrecheckDecision::DiscardAndAck),
+        };
+
+        if opened.vouchers.is_empty()
+            || matches!(
+                service.check_reputation(&opened.sender_id),
+                Ok(human_money_core::models::conflict::TrustStatus::KnownOffender(_))
+            )
+            || opened
+                .vouchers
+                .iter()
+                .any(|v| v.is_expired(Some(&now_rfc3339)))
+        {
+            return Ok(PrecheckDecision::DiscardAndAck);
+        }
+
+        let (own_user_id, amount_display, currency_label) = service
+            .with_wallet_and_identity(|w, id| {
+                let mut total: f64 = 0.0;
+                let mut unit = String::new();
+                let mut has_test_voucher = false;
+                for v in &opened.vouchers {
+                    if v.non_redeemable_test_voucher {
+                        has_test_voucher = true;
+                    }
+                    if unit.is_empty() {
+                        unit = v.nominal_value.unit.clone();
+                    }
+                    let amt_str = w
+                        .resolve_last_tx_spendable_amount(id, v)
+                        .or_else(|| v.transactions.last().map(|t| t.amount.clone()))
+                        .unwrap_or_else(|| v.nominal_value.amount.clone());
+                    if let Ok(parsed) = amt_str.trim().parse::<f64>() {
+                        total += parsed;
+                    }
+                }
+                unit = format_non_contact_currency_label(&unit, has_test_voucher);
+                let formatted = if (total.fract()).abs() < 1e-6 {
+                    format!("{:.0}", total)
+                } else {
+                    format!("{:.2}", total)
+                };
+                (w.get_user_id().to_string(), formatted, unit)
+            })
+            .map_err(crate::models::FrontendError::from)?;
+
+        let all_to_creator = opened
+            .vouchers
+            .iter()
+            .all(|v| v.is_to_creator(&own_user_id));
+        let standard_name = Some(opened.vouchers[0].voucher_standard.name.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let first_creator = &opened.vouchers[0].creator_profile;
+        let creator_did = first_creator.id.clone().unwrap_or_default();
+        let creator_name = {
+            let full = format!(
+                "{} {}",
+                first_creator.first_name.as_deref().unwrap_or("").trim(),
+                first_creator.last_name.as_deref().unwrap_or("").trim()
+            )
+            .trim()
+            .to_string();
+            if !full.is_empty() {
+                Some(full)
+            } else {
+                first_creator
+                    .organization
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            }
+        };
+
+        let reg = ctx
+            .state
+            .get_or_load_wot_register(service, ctx.password)
+            .map_err(crate::models::FrontendError::from)?;
+
+        let mut all_positive_wot_trust = true;
+        let mut min_score: f64 = 1.0;
+        let mut blocked_offender = false;
+        for v in &opened.vouchers {
+            let cid = v.creator_profile.id.as_deref().unwrap_or("");
+            let c_can = crate::state::canonicalize_did(cid).unwrap_or_else(|_| cid.to_string());
+            let guarantors: Vec<String> = v
+                .signatures
+                .iter()
+                .filter(|s| s.role.eq_ignore_ascii_case("guarantor"))
+                .map(|s| {
+                    crate::state::canonicalize_did(&s.signer_id)
+                        .unwrap_or_else(|_| s.signer_id.clone())
+                })
+                .collect();
+            let g_refs: Vec<&str> = guarantors.iter().map(String::as_str).collect();
+            match reg.evaluate_voucher(&c_can, &g_refs, false, Some(ctx.now_secs)) {
+                Ok(eval) => {
+                    if eval.blocked_by_offender {
+                        blocked_offender = true;
+                        break;
+                    }
+                    if eval.score <= 0.0 {
+                        all_positive_wot_trust = false;
+                    }
+                    min_score = min_score.min(eval.score);
+                }
+                Err(_) => {
+                    all_positive_wot_trust = false;
+                    min_score = 0.0;
+                }
+            }
+        }
+        if blocked_offender {
+            return Ok(PrecheckDecision::DiscardAndAck);
+        }
+        let trust_score_pct = if all_positive_wot_trust {
+            (min_score * 100.0).round().clamp(1.0, 100.0) as u8
+        } else {
+            0u8
+        };
+
+        let sender_relation = if sender_class == SenderTrustClass::NetworkPeer {
+            "network_peer".to_string()
+        } else {
+            "unknown_stranger".to_string()
+        };
+        let can_return = !all_to_creator && all_positive_wot_trust && has_known_return_sync;
+
+        Ok(PrecheckDecision::Inspect(NonContactInspection {
+            sender_relation,
+            sender_name: resolved_sender_name.clone(),
+            amount_display,
+            currency_label,
+            standard_name,
+            creator_name,
+            creator_did,
+            is_to_creator: all_to_creator,
+            all_positive_wot_trust,
+            trust_score_pct,
+            can_return,
+            reply_syncs: reply_syncs.clone(),
+        }))
+    });
+
+    let inspected = match precheck {
+        Ok(Some(PrecheckDecision::Inspect(i))) => i,
+        Ok(Some(PrecheckDecision::DiscardAndAck)) => return PostDispatchOutcome::DiscardedAndAck,
+        Ok(Some(PrecheckDecision::Unsupported(pt))) => {
+            return PostDispatchOutcome::UnsupportedPayload { payload_type: pt }
+        }
+        Ok(None) | Err(_) => return PostDispatchOutcome::RetryLater,
+    };
+
+    let can_sender = crate::state::canonicalize_did(ctx.sender_did)
+        .unwrap_or_else(|_| ctx.sender_did.trim().to_string());
+    let cutoff = ctx
+        .now_secs
+        .saturating_sub(super::NON_CONTACT_ANTI_DUST_WINDOW_SECS);
+    let recent_accepts = post_state
+        .non_contact_auto_accept_log
+        .get(&can_sender)
+        .map(|vec| vec.iter().filter(|ts| **ts > cutoff).count())
+        .unwrap_or(0);
+    let within_anti_dust_budget = recent_accepts < super::NON_CONTACT_ANTI_DUST_LIMIT;
+
+    let eligible_for_auto_accept = inspected.is_to_creator
+        || (sender_class == SenderTrustClass::NetworkPeer
+            && policy_is_standard
+            && inspected.all_positive_wot_trust
+            && within_anti_dust_budget);
+
+    // Zero live L2 network calls for parked non-contact spam/unknown/strict/dust bursts.
+    if !eligible_for_auto_accept {
+        return park_non_contact_in_cache(
+            ctx,
+            inspected,
+            origin_write_url,
+            "unverified",
+            pending_non_contact,
+            cache_dirty,
+        );
+    }
+
+    // Eligible: run live L2 pre-commit verification. Offline-Yellow MUST NOT auto-accept!
+    let all_standards = load_all_standard_tomls(ctx.app, ctx.extra_standards);
+    let verification = match crate::checkout::verify_bundle_l2_precommit(
+        ctx.state,
+        ctx.session,
+        &ctx.envelope.container_bytes,
+        ctx.password,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(err) if err.code == "error.validation.voucherExpired" => {
+            return PostDispatchOutcome::DiscardedAndAck;
+        }
+        Err(_) => return PostDispatchOutcome::RetryLater,
+    };
+
+    let (l2_evidence_owned, resolved_green_checkouts) = match verification {
+        crate::checkout::PrecommitL2Verification::CleanQuorum {
+            lock_receipts,
+            green_checkouts,
+        } => (
+            Some(crate::state::StoredPrecommitL2Evidence {
+                lock_receipts,
+                competing_entries: Vec::new(),
+                is_conflict: false,
+                green_checkouts: green_checkouts.iter().map(|g| g.stored.clone()).collect(),
+            }),
+            green_checkouts,
+        ),
+        crate::checkout::PrecommitL2Verification::OfflineOnly
+        | crate::checkout::PrecommitL2Verification::PastRetentionNeedsManualReview { .. } => {
+            // MANDATORY Offline-Yellow safety barrier: non-contacts NEVER bypass L2 online check!
+            return park_non_contact_in_cache(
+                ctx,
+                inspected,
+                origin_write_url,
+                "offline_yellow",
+                pending_non_contact,
+                cache_dirty,
+            );
+        }
+        crate::checkout::PrecommitL2Verification::ConflictDetected {
+            lock_receipts,
+            competing_entries,
+        } => {
+            let ev = crate::state::StoredPrecommitL2Evidence {
+                lock_receipts,
+                competing_entries,
+                is_conflict: true,
+                green_checkouts: Vec::new(),
+            };
+            let _ = ctx.state.with_session(ctx.session, |service| {
+                if let Ok(PostBundleCommitResult::Committed {
+                    post_state: committed_ps,
+                    ..
+                }) = commit_post_transaction_bundle(
+                    service,
+                    ctx.state,
+                    ctx.app,
+                    &ctx.envelope.container_bytes,
+                    &all_standards,
+                    Some(&ev),
+                    &[],
+                    &[],
+                    false,
+                    ctx.password,
+                    baseline_post_state,
+                    post_state,
+                    |_ps, _res| {},
+                ) {
+                    *post_state = *committed_ps;
+                    *baseline_post_state = post_state.clone();
+                }
+                Ok(())
+            });
+            return PostDispatchOutcome::DiscardedAndAck;
+        }
+        crate::checkout::PrecommitL2Verification::RetryLater { .. } => {
+            return PostDispatchOutcome::RetryLater;
+        }
+    };
+
+    enum AutoCommitOutcome {
+        Committed(Box<StoredPostState>),
+        CoreError(human_money_core::Error),
+    }
+
+    let is_to_creator = inspected.is_to_creator;
+    let commit_res =
+        ctx.state
+            .with_session(ctx.session, |service| match commit_post_transaction_bundle(
+                service,
+                ctx.state,
+                ctx.app,
+                &ctx.envelope.container_bytes,
+                &all_standards,
+                l2_evidence_owned.as_ref(),
+                &resolved_green_checkouts,
+                &[],
+                false,
+                ctx.password,
+                baseline_post_state,
+                post_state,
+                |ps, result| {
+                    ps.processed_msg_ids.insert(
+                        super::scoped_processed_msg_key(ctx.sender_did, &ctx.envelope.msg_id),
+                        ctx.now_secs,
+                    );
+                    if !is_to_creator {
+                        let log_vec = ps
+                            .non_contact_auto_accept_log
+                            .entry(can_sender.clone())
+                            .or_default();
+                        log_vec.retain(|ts| *ts > cutoff);
+                        log_vec.push(ctx.now_secs);
+                    }
+                    queue_ack_receipt(ctx, ps, Some(&result.header.bundle_id));
+                },
+            )? {
+                PostBundleCommitResult::Committed {
+                    result,
+                    post_state: committed_post_state,
+                } => {
+                    crate::services::transfer_service::apply_receive_companion_side_effects(
+                        service,
+                        ctx.state,
+                        &result,
+                        ctx.password,
+                    );
+                    Ok(AutoCommitOutcome::Committed(committed_post_state))
+                }
+                PostBundleCommitResult::CoreError(e) => Ok(AutoCommitOutcome::CoreError(e)),
+            });
+
+    match commit_res {
+        Ok(Some(AutoCommitOutcome::Committed(committed_post_state))) => {
+            *post_state = *committed_post_state;
+            *baseline_post_state = post_state.clone();
+            stats.imported_payments += 1;
+            PostDispatchOutcome::Handled
+        }
+        Ok(Some(AutoCommitOutcome::CoreError(e))) => {
+            if let Some(zone) = tolerance_zone_for_core_error(&e) {
+                return park_pending_manual_review_payment(
+                    ctx,
+                    post_state,
+                    stats,
+                    zone,
+                    e.to_string(),
+                    l2_evidence_owned,
+                );
+            }
+            if matches!(e, human_money_core::Error::BundleAlreadyProcessed { .. }) {
+                queue_ack_receipt(ctx, post_state, None);
+                PostDispatchOutcome::Handled
+            } else if is_retryable_bundle_error(&e) {
+                PostDispatchOutcome::RetryLater
+            } else {
+                PostDispatchOutcome::DiscardedAndAck
+            }
+        }
+        Ok(None) | Err(_) => PostDispatchOutcome::RetryLater,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn commit_post_transaction_bundle(
     service: &mut human_money_core::app_service::AppService,
@@ -258,6 +970,7 @@ pub(crate) fn commit_post_transaction_bundle(
     container_bytes: &[u8],
     all_standards: &HashMap<String, String>,
     l2_evidence: Option<&crate::state::StoredPrecommitL2Evidence>,
+    resolved_green_checkouts: &[crate::checkout::ResolvedGreenCheckout],
     outgoing_slot_states: &[(String, human_money_core::ObservedSlotState<'_>)],
     force_accept_tolerance_bundle: bool,
     password: Option<&str>,
@@ -279,21 +992,22 @@ pub(crate) fn commit_post_transaction_bundle(
         &mut candidate_post_state,
         password,
     )?;
-    let borrowed_green: Vec<human_money_core::ReceiveGreenCheckout<'_>> = l2_evidence
-        .map(|ev| ev.green_checkouts.iter().map(|g| g.as_borrowed()).collect())
-        .unwrap_or_default();
-    let core_l2_evidence = (l2_evidence.is_some() || !outgoing_slot_states.is_empty()).then(|| {
-        human_money_core::ReceiveL2Evidence {
-            quorum_certificates: l2_evidence
-                .map(|ev| ev.quorum_certificates.as_slice())
-                .unwrap_or(&[]),
-            competing_entries: l2_evidence
-                .map(|ev| ev.competing_entries.as_slice())
-                .unwrap_or(&[]),
-            outgoing_slot_states,
-            green_checkouts: &borrowed_green,
-        }
-    });
+    let borrowed_green: Vec<human_money_core::ReceiveGreenCheckout<'_>> = resolved_green_checkouts
+        .iter()
+        .map(|g| g.as_borrowed())
+        .collect();
+    let core_l2_evidence =
+        (l2_evidence.is_some() || !outgoing_slot_states.is_empty() || !borrowed_green.is_empty())
+            .then(|| human_money_core::ReceiveL2Evidence {
+                lock_receipts: l2_evidence
+                    .map(|ev| ev.lock_receipts.as_slice())
+                    .unwrap_or(&[]),
+                competing_entries: l2_evidence
+                    .map(|ev| ev.competing_entries.as_slice())
+                    .unwrap_or(&[]),
+                outgoing_slot_states,
+                green_checkouts: &borrowed_green,
+            });
     let next_history_cell = std::cell::RefCell::new(None::<Vec<TransactionRecord>>);
     let post_state_cell = std::cell::RefCell::new(Some(candidate_post_state));
     let update_cell = std::cell::RefCell::new(Some(update_post_state));
@@ -450,29 +1164,31 @@ async fn handle_transaction_bundle(
         }
     };
 
-    let l2_evidence_owned = match verification {
-        crate::checkout::PrecommitL2Verification::OfflineOnly => None,
+    let (l2_evidence_owned, resolved_green_checkouts) = match verification {
+        crate::checkout::PrecommitL2Verification::OfflineOnly => (None, Vec::new()),
         crate::checkout::PrecommitL2Verification::CleanQuorum {
-            quorum_certificates,
+            lock_receipts,
             green_checkouts,
-        } => Some(crate::state::StoredPrecommitL2Evidence {
-            quorum_certificates,
-            competing_entries: Vec::new(),
-            is_conflict: false,
+        } => (
+            Some(crate::state::StoredPrecommitL2Evidence {
+                lock_receipts,
+                competing_entries: Vec::new(),
+                is_conflict: false,
+                green_checkouts: green_checkouts.iter().map(|g| g.stored.clone()).collect(),
+            }),
             green_checkouts,
-        }),
+        ),
         crate::checkout::PrecommitL2Verification::PastRetentionNeedsManualReview {
-            quorum_certificates,
+            lock_receipts,
             reason,
         } => {
-            let ev = (!quorum_certificates.is_empty()).then_some(
-                crate::state::StoredPrecommitL2Evidence {
-                    quorum_certificates,
+            let ev =
+                (!lock_receipts.is_empty()).then_some(crate::state::StoredPrecommitL2Evidence {
+                    lock_receipts,
                     competing_entries: Vec::new(),
                     is_conflict: false,
                     green_checkouts: Vec::new(),
-                },
-            );
+                });
             return park_pending_manual_review_payment(
                 ctx,
                 post_state,
@@ -483,14 +1199,17 @@ async fn handle_transaction_bundle(
             );
         }
         crate::checkout::PrecommitL2Verification::ConflictDetected {
-            quorum_certificates,
+            lock_receipts,
             competing_entries,
-        } => Some(crate::state::StoredPrecommitL2Evidence {
-            quorum_certificates,
-            competing_entries,
-            is_conflict: true,
-            green_checkouts: Vec::new(),
-        }),
+        } => (
+            Some(crate::state::StoredPrecommitL2Evidence {
+                lock_receipts,
+                competing_entries,
+                is_conflict: true,
+                green_checkouts: Vec::new(),
+            }),
+            Vec::new(),
+        ),
         crate::checkout::PrecommitL2Verification::RetryLater { .. } => unreachable!(),
     };
     let is_conflict = l2_evidence_owned.as_ref().is_some_and(|e| e.is_conflict);
@@ -509,6 +1228,7 @@ async fn handle_transaction_bundle(
                 &ctx.envelope.container_bytes,
                 &all_standards,
                 l2_evidence_owned.as_ref(),
+                &resolved_green_checkouts,
                 &[],
                 false,
                 ctx.password,
@@ -567,27 +1287,7 @@ async fn handle_transaction_bundle(
             PostDispatchOutcome::Handled
         }
         HandleCommitOutcome::CoreError(e) => {
-            let tolerance_zone = match &e {
-                human_money_core::Error::BundleInRecoveryToleranceZone => Some("soft"),
-                human_money_core::Error::BundleInExtendedRecoveryToleranceZone => Some("critical"),
-                human_money_core::Error::Validation(
-                    human_money_core::error::ValidationError::IssuanceMinimumValidityViolated {
-                        ..
-                    },
-                ) => Some("delayed_validity"),
-                human_money_core::Error::Validation(
-                    human_money_core::error::ValidationError::RedeemRequiredForExpiredIssuance {
-                        ..
-                    },
-                ) => Some("delayed_creator_redeem"),
-                human_money_core::Error::Validation(
-                    human_money_core::error::ValidationError::DelayedGuarantorClaimPastExpiry {
-                        ..
-                    },
-                ) => Some("delayed_guarantor_claim"),
-                _ => None,
-            };
-            if let Some(zone) = tolerance_zone {
+            if let Some(zone) = tolerance_zone_for_core_error(&e) {
                 return park_pending_manual_review_payment(
                     ctx,
                     post_state,
@@ -653,14 +1353,34 @@ fn handle_voucher_for_signing(
     }
     let check = match ctx.state.with_session(ctx.session, |service| {
         match service.open_voucher_signing_request(&ctx.envelope.container_bytes, ctx.password) {
-            Ok(bundle) => Ok(SignRequestCheck::Valid(
-                bundle
+            Ok(bundle) => {
+                let mut valid = bundle
                     .voucher
                     .creator_profile
                     .id
                     .as_deref()
-                    .is_some_and(|cid| are_dids_equal(cid, ctx.sender_did)),
-            )),
+                    .is_some_and(|cid| are_dids_equal(cid, ctx.sender_did));
+                if valid {
+                    let all_standards = load_all_standard_tomls(ctx.app, ctx.extra_standards);
+                    if let Some(std_toml) =
+                        all_standards.get(&bundle.voucher.voucher_standard.uuid)
+                    {
+                        if let Ok((std_def, _)) =
+                            human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(std_toml)
+                        {
+                            if let Err(err) = human_money_core::services::voucher_validation::validate_voucher_draft_against_standard(&bundle.voucher, &std_def) {
+                                log::warn!(
+                                    "Rejected invalid voucher draft signing request from {}: {}",
+                                    ctx.sender_did,
+                                    err
+                                );
+                                valid = false;
+                            }
+                        }
+                    }
+                }
+                Ok(SignRequestCheck::Valid(valid))
+            }
             Err(human_money_core::Error::UnsupportedFutureFormat {
                 component, found, ..
             }) if is_wire_payload_future_component(&component) => {
@@ -960,6 +1680,15 @@ fn handle_trust_assertion(
                     ctx.state
                         .save_wot_register(service, &reg, ctx.password)
                         .map_err(crate::models::FrontendError::from)?;
+                    if !pkg.server_equivocations.is_empty() {
+                        crate::l2_lifecycle::merge_pkg_server_equivocations_for_service(
+                            ctx.state,
+                            service,
+                            &pkg.server_equivocations,
+                            ctx.now_secs,
+                            ctx.password,
+                        )?;
+                    }
                     Ok(None)
                 }) {
                     Ok(Some(None)) => {
@@ -1804,6 +2533,67 @@ fn handle_guardian_revoke(
     }
 }
 
+fn handle_resolution_endorsement(
+    ctx: &PostEnvelopeContext<'_>,
+    post_state: &mut StoredPostState,
+    stats: &mut PostDispatchStats,
+) -> PostDispatchOutcome {
+    if ctx.decrypted_bytes.len() > humoco_market::MAX_RESOLUTION_ENDORSEMENT_JSON_BYTES {
+        stats.errors.push(format!(
+            "Dropped oversized resolution endorsement from {} ({} bytes)",
+            ctx.sender_did,
+            ctx.decrypted_bytes.len()
+        ));
+        return PostDispatchOutcome::DiscardedAndAck;
+    }
+
+    let endorsement = match serde_json::from_slice::<
+        human_money_core::models::conflict::ResolutionEndorsement,
+    >(ctx.decrypted_bytes)
+    {
+        Ok(e) => e,
+        Err(e) => {
+            stats
+                .errors
+                .push(format!("Failed to parse ResolutionEndorsement: {}", e));
+            return PostDispatchOutcome::DiscardedAndAck;
+        }
+    };
+
+    if !are_dids_equal(ctx.sender_did, &endorsement.endorser_id) {
+        stats.errors.push(format!(
+            "ResolutionEndorsement sender mismatch: {} != {}",
+            ctx.sender_did, endorsement.endorser_id
+        ));
+        return PostDispatchOutcome::DiscardedAndAck;
+    }
+
+    match ctx.state.with_session(ctx.session, |service| {
+        Ok(service.import_resolution_endorsement(endorsement, ctx.password))
+    }) {
+        Ok(Some(Ok(()))) => {
+            stats.imported_resolutions += 1;
+            queue_ack_receipt(ctx, post_state, None);
+            PostDispatchOutcome::Handled
+        }
+        Ok(Some(Err(human_money_core::Error::Wallet(
+            human_money_core::error::WalletError::ProofNotFound { .. },
+        )))) => PostDispatchOutcome::DiscardedAndAck,
+        Ok(Some(Err(e))) => {
+            stats.errors.push(format!(
+                "Rejected ResolutionEndorsement from {}: {}",
+                ctx.sender_did, e
+            ));
+            PostDispatchOutcome::DiscardedAndAck
+        }
+        Ok(None) => PostDispatchOutcome::RetryLater,
+        Err(e) => {
+            stats.errors.push(e.message);
+            PostDispatchOutcome::RetryLater
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1845,13 +2635,16 @@ mod tests {
             updated_at: 1_750_000_000,
         };
         let payload_bytes = serde_json::to_vec(&update).unwrap();
-        let envelope = humoco_market::PostEnvelope::new(
-            "msg-corrupt-vault-1",
-            sender_did.clone(),
-            1_750_000_000,
-            Vec::new(),
-            Vec::new(),
-        );
+        let envelope = humoco_market::PostEnvelope {
+            msg_id: "msg-corrupt-vault-1".to_string(),
+            sender_did: sender_did.clone(),
+            recipient_did: sender_did.clone(),
+            created_at: 1_750_000_000,
+            reply_drops: Vec::new(),
+            reply_open_token_b64: None,
+            container_bytes: Vec::new(),
+            sender_sig_b64: String::new(),
+        };
         let tag16 = [7u8; 16];
         let my_ed_sk = my_identity.signing_key.clone();
         let ctx = PostEnvelopeContext {
@@ -1919,13 +2712,16 @@ mod tests {
             (session, id, did)
         };
 
-        let envelope = humoco_market::PostEnvelope::new(
-            "msg-unsupported-v99",
-            sender_did.clone(),
-            1_750_000_001,
-            Vec::new(),
-            Vec::new(),
-        );
+        let envelope = humoco_market::PostEnvelope {
+            msg_id: "msg-unsupported-v99".to_string(),
+            sender_did: sender_did.clone(),
+            recipient_did: sender_did.clone(),
+            created_at: 1_750_000_001,
+            reply_drops: Vec::new(),
+            reply_open_token_b64: None,
+            container_bytes: Vec::new(),
+            sender_sig_b64: String::new(),
+        };
         let tag16 = [3u8; 16];
         let my_ed_sk = my_identity.signing_key.clone();
         let ctx = PostEnvelopeContext {
@@ -2053,13 +2849,16 @@ mod tests {
         let tag16 = [9u8; 16];
 
         // Subcase A: sender DID mismatch must be rejected without revoking Bob's ward
-        let env_spoof = humoco_market::PostEnvelope::new(
-            "msg-revoke-spoof",
-            alice_did.clone(),
-            1_750_000_010,
-            Vec::new(),
-            Vec::new(),
-        );
+        let env_spoof = humoco_market::PostEnvelope {
+            msg_id: "msg-revoke-spoof".to_string(),
+            sender_did: alice_did.clone(),
+            recipient_did: alice_did.clone(),
+            created_at: 1_750_000_010,
+            reply_drops: Vec::new(),
+            reply_open_token_b64: None,
+            container_bytes: Vec::new(),
+            sender_sig_b64: String::new(),
+        };
         let ctx_spoof = PostEnvelopeContext {
             state: &state,
             session: &session,
@@ -2104,13 +2903,16 @@ mod tests {
 
         // Subcase B: matching owner sender revokes ward, records epoch 1, and queues ACK receipt
         let errors_before = stats.errors.len();
-        let env_valid = humoco_market::PostEnvelope::new(
-            "msg-revoke-valid",
-            bob_did.clone(),
-            1_750_000_020,
-            Vec::new(),
-            Vec::new(),
-        );
+        let env_valid = humoco_market::PostEnvelope {
+            msg_id: "msg-revoke-valid".to_string(),
+            sender_did: bob_did.clone(),
+            recipient_did: alice_did.clone(),
+            created_at: 1_750_000_020,
+            reply_drops: Vec::new(),
+            reply_open_token_b64: None,
+            container_bytes: Vec::new(),
+            sender_sig_b64: String::new(),
+        };
         let ctx_valid = PostEnvelopeContext {
             state: &state,
             session: &session,
@@ -2179,14 +2981,16 @@ mod tests {
         .unwrap();
         let container_bytes = serde_json::to_vec(&container).unwrap();
 
-        let mut envelope = humoco_market::PostEnvelope::new(
-            "msg-future-bundle-v2",
-            alice_did.clone(),
-            1_750_000_050,
-            Vec::new(),
-            Vec::new(),
-        );
-        envelope.container_bytes = container_bytes;
+        let envelope = humoco_market::PostEnvelope {
+            msg_id: "msg-future-bundle-v2".to_string(),
+            sender_did: alice_did.clone(),
+            recipient_did: alice_did.clone(),
+            created_at: 1_750_000_050,
+            reply_drops: Vec::new(),
+            reply_open_token_b64: None,
+            container_bytes,
+            sender_sig_b64: String::new(),
+        };
 
         let tag16 = [9u8; 16];
         let my_ed_sk = my_identity.signing_key.clone();
@@ -2225,14 +3029,16 @@ mod tests {
         );
 
         // Positive baseline: invalid/unreadable non-v2 container still yields RetryLater.
-        let mut bad_envelope = humoco_market::PostEnvelope::new(
-            "msg-corrupt-bundle",
-            alice_did.as_str(),
-            1_750_000_050,
-            Vec::new(),
-            Vec::new(),
-        );
-        bad_envelope.container_bytes = b"not-a-container".to_vec();
+        let bad_envelope = humoco_market::PostEnvelope {
+            msg_id: "msg-corrupt-bundle".to_string(),
+            sender_did: alice_did.clone(),
+            recipient_did: alice_did.clone(),
+            created_at: 1_750_000_050,
+            reply_drops: Vec::new(),
+            reply_open_token_b64: None,
+            container_bytes: b"not-a-container".to_vec(),
+            sender_sig_b64: String::new(),
+        };
         let bad_ctx = PostEnvelopeContext {
             envelope: &bad_envelope,
             ..ctx
@@ -2281,14 +3087,16 @@ mod tests {
         .unwrap();
         let container_bytes = serde_json::to_vec(&container).unwrap();
 
-        let mut envelope = humoco_market::PostEnvelope::new(
-            "msg-future-sign-req-v2",
-            alice_did.as_str(),
-            1_750_000_060,
-            Vec::new(),
-            Vec::new(),
-        );
-        envelope.container_bytes = container_bytes;
+        let envelope = humoco_market::PostEnvelope {
+            msg_id: "msg-future-sign-req-v2".to_string(),
+            sender_did: alice_did.clone(),
+            recipient_did: alice_did.clone(),
+            created_at: 1_750_000_060,
+            reply_drops: Vec::new(),
+            reply_open_token_b64: None,
+            container_bytes,
+            sender_sig_b64: String::new(),
+        };
 
         let tag16 = [10u8; 16];
         let ctx = PostEnvelopeContext {
@@ -2326,14 +3134,16 @@ mod tests {
         );
 
         // Positive baseline: malformed non-future VoucherForSigning still drops as Handled.
-        let mut bad_envelope = humoco_market::PostEnvelope::new(
-            "msg-corrupt-sign-req",
-            alice_did.as_str(),
-            1_750_000_060,
-            Vec::new(),
-            Vec::new(),
-        );
-        bad_envelope.container_bytes = b"not-a-container".to_vec();
+        let bad_envelope = humoco_market::PostEnvelope {
+            msg_id: "msg-corrupt-sign-req".to_string(),
+            sender_did: alice_did.clone(),
+            recipient_did: alice_did.clone(),
+            created_at: 1_750_000_060,
+            reply_drops: Vec::new(),
+            reply_open_token_b64: None,
+            container_bytes: b"not-a-container".to_vec(),
+            sender_sig_b64: String::new(),
+        };
         let bad_ctx = PostEnvelopeContext {
             envelope: &bad_envelope,
             ..ctx
@@ -2347,5 +3157,309 @@ mod tests {
         )
         .await;
         assert_eq!(bad_outcome, PostDispatchOutcome::Handled);
+    }
+
+    #[tokio::test]
+    async fn f03_handle_voucher_for_signing_rejects_invalid_draft_against_standard() {
+        let base_dir_guard = TempDirGuard(temp_test_dir("handlers_f03_invalid_draft"));
+        let password = "TestPassword123!";
+        let mut service = setup_test_app(&base_dir_guard.0, "Alice", ALICE_PHRASE, password);
+        service.unlock_session(password, 600).unwrap();
+
+        let creator_id = service
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let mut v_data = human_money_core::test_utils::create_minuto_voucher_data(
+            human_money_core::models::profile::PublicProfile {
+                id: Some(creator_id.clone()),
+                ..Default::default()
+            },
+        );
+        v_data.validity_duration = Some("P3Y".to_string());
+        let mut voucher = service
+            .create_new_voucher(
+                human_money_core::BUILTIN_MINUTO_V1_TOML,
+                v_data,
+                Some(password),
+            )
+            .unwrap();
+        // Tamper draft amount to 0 so standard validation rejects it
+        voucher.nominal_value.amount = "0".to_string();
+
+        let state = create_test_state(service);
+        let (session, my_identity, bytes) = {
+            let s = state.service.lock().unwrap();
+            let session = state.session_token_for_service(&s).unwrap();
+            let id = s.with_wallet_and_identity(|_, id| id.clone()).unwrap();
+            let bundle = human_money_core::models::signature::SigningRequestBundle {
+                schema_version: 1,
+                voucher,
+                anchor_manifest: None,
+                anchor_delegations_json: None,
+            };
+            let payload_bytes = serde_json::to_vec(&bundle).unwrap();
+            let container = human_money_core::models::secure_container::SecureContainer::seal(
+                &id,
+                &human_money_core::models::secure_container::ContainerConfig::TargetDid(
+                    creator_id.clone(),
+                    human_money_core::models::secure_container::PrivacyMode::TrialDecryption,
+                ),
+                &payload_bytes,
+                PayloadType::VoucherForSigning,
+            )
+            .unwrap();
+            (session, id, serde_json::to_vec(&container).unwrap())
+        };
+
+        let envelope = humoco_market::PostEnvelope {
+            msg_id: "msg-f03-invalid-draft".to_string(),
+            sender_did: creator_id.clone(),
+            recipient_did: creator_id.clone(),
+            created_at: 1_750_000_060,
+            reply_drops: Vec::new(),
+            reply_open_token_b64: None,
+            container_bytes: bytes,
+            sender_sig_b64: String::new(),
+        };
+        let tag16 = [11u8; 16];
+        let ctx = PostEnvelopeContext {
+            state: &state,
+            session: &session,
+            app: None,
+            extra_standards: None,
+            password: Some(password),
+            my_identity: &my_identity,
+            my_ed_sk: &my_identity.signing_key,
+            own_reply_syncs: &[],
+            sender_did: &creator_id,
+            envelope: &envelope,
+            tag16: &tag16,
+            decrypted_bytes: &[],
+            now_secs: 1_750_000_060,
+        };
+
+        let mut post_state = StoredPostState::default();
+        let mut baseline_post_state = StoredPostState::default();
+        let mut stats = PostDispatchStats::default();
+        let outcome = dispatch_post_payload(
+            &ctx,
+            &PayloadType::VoucherForSigning,
+            &mut post_state,
+            &mut baseline_post_state,
+            &mut stats,
+        )
+        .await;
+        assert_eq!(outcome, PostDispatchOutcome::Handled);
+        assert!(
+            post_state.pending_sign_requests.is_empty(),
+            "F03: invalid voucher draft must NOT enter pending_sign_requests"
+        );
+        assert!(
+            stats.errors.iter().any(|e| e.contains("Dropped invalid")),
+            "expected invalid-draft drop log, got {:?}",
+            stats.errors
+        );
+    }
+
+    async fn dispatch_b2_resolution_case(
+        state: &AppState,
+        session: &crate::session::SessionToken,
+        password: &str,
+        alice_id: &human_money_core::models::profile::UserIdentity,
+        bob_uid: &str,
+        bytes: Vec<u8>,
+        msg_id: &str,
+    ) -> (PostDispatchOutcome, StoredPostState, PostDispatchStats) {
+        let envelope = humoco_market::PostEnvelope {
+            msg_id: msg_id.to_string(),
+            sender_did: bob_uid.to_string(),
+            recipient_did: alice_id.user_id.clone(),
+            created_at: 1_750_000_100,
+            reply_drops: Vec::new(),
+            reply_open_token_b64: None,
+            container_bytes: Vec::new(),
+            sender_sig_b64: String::new(),
+        };
+        let tag16 = [21u8; 16];
+        let ctx = PostEnvelopeContext {
+            state,
+            session,
+            app: None,
+            extra_standards: None,
+            password: Some(password),
+            my_identity: alice_id,
+            my_ed_sk: &alice_id.signing_key,
+            own_reply_syncs: &[],
+            sender_did: bob_uid,
+            envelope: &envelope,
+            tag16: &tag16,
+            decrypted_bytes: &bytes,
+            now_secs: 1_750_000_100,
+        };
+        let mut post_state = StoredPostState::default();
+        let mut baseline = StoredPostState::default();
+        let mut stats = PostDispatchStats::default();
+        let outcome = dispatch_post_payload(
+            &ctx,
+            &PayloadType::Generic(humoco_market::PAYLOAD_RESOLUTION_ENDORSEMENT_V1.to_string()),
+            &mut post_state,
+            &mut baseline,
+            &mut stats,
+        )
+        .await;
+        (outcome, post_state, stats)
+    }
+
+    #[tokio::test]
+    async fn b2_resolution_endorsement_post_imports_valid_and_discards_missing_or_forged() {
+        let base_dir_guard = TempDirGuard(temp_test_dir("b2_resolution_post"));
+        let bob_dir_guard = TempDirGuard(temp_test_dir("b2_resolution_post_bob"));
+        let charlie_dir_guard = TempDirGuard(temp_test_dir("b2_resolution_post_charlie"));
+        let password = "TestPassword123!";
+        let mut service = setup_test_app(&base_dir_guard.0, "Alice", ALICE_PHRASE, password);
+        let mut bob_service = setup_test_app(
+            &bob_dir_guard.0,
+            "Bob",
+            crate::test_support::BOB_PHRASE,
+            password,
+        );
+        let charlie_service = setup_test_app(
+            &charlie_dir_guard.0,
+            "Charlie",
+            crate::test_support::CHARLIE_PHRASE,
+            password,
+        );
+
+        let bob_uid = bob_service
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let proof = crate::commands::integrity::tests::build_attributed_proof_from_service(
+            &charlie_service,
+            &bob_service,
+            77,
+        );
+        let proof_id = proof.proof_id.clone();
+        service.import_proof(proof.clone(), Some(password)).unwrap();
+        bob_service.import_proof(proof, Some(password)).unwrap();
+
+        let signed_endorsement = bob_service
+            .create_resolution_endorsement(
+                &proof_id,
+                Some("Settled in person".to_string()),
+                Some(password),
+            )
+            .unwrap();
+        let mut missing_proof_endorsement = signed_endorsement.clone();
+        missing_proof_endorsement.proof_id = "proof-does-not-exist".to_string();
+
+        let alice_id = service
+            .with_wallet_and_identity(|_, id| id.clone())
+            .unwrap();
+        let state = create_test_state(service);
+        let session = {
+            let s = state.service.lock().unwrap();
+            state.session_token_for_service(&s).unwrap()
+        };
+
+        // 1. Valid signed endorsement attaches to proof and queues ack
+        let (outcome_ok, post_ok, stats_ok) = dispatch_b2_resolution_case(
+            &state,
+            &session,
+            password,
+            &alice_id,
+            &bob_uid,
+            serde_json::to_vec(&signed_endorsement).unwrap(),
+            "msg-b2-ok",
+        )
+        .await;
+        assert_eq!(
+            outcome_ok,
+            PostDispatchOutcome::Handled,
+            "expected Handled, errors={:?}",
+            stats_ok.errors
+        );
+        assert_eq!(stats_ok.imported_resolutions, 1);
+        assert_eq!(post_ok.outbox_entries.len(), 1);
+        let stored = state
+            .service
+            .lock()
+            .unwrap()
+            .get_proof_of_double_spend(&proof_id)
+            .unwrap();
+        assert_eq!(
+            stored.resolutions.unwrap()[0].notes.as_deref(),
+            Some("Settled in person")
+        );
+
+        // 2. Spoofed sender & tampered signature discard cleanly without failing poll
+        let mut spoofed = signed_endorsement.clone();
+        spoofed.endorser_id = alice_id.user_id.clone();
+        let (outcome_spoofed, post_spoofed, stats_spoofed) = dispatch_b2_resolution_case(
+            &state,
+            &session,
+            password,
+            &alice_id,
+            &bob_uid,
+            serde_json::to_vec(&spoofed).unwrap(),
+            "msg-b2-spoofed",
+        )
+        .await;
+        assert_eq!(outcome_spoofed, PostDispatchOutcome::DiscardedAndAck);
+        assert_eq!(stats_spoofed.imported_resolutions, 0);
+        assert!(post_spoofed.outbox_entries.is_empty());
+
+        let mut forged_sig = signed_endorsement;
+        let ch = forged_sig
+            .endorser_signature
+            .pop()
+            .expect("non-empty signature");
+        forged_sig
+            .endorser_signature
+            .push(if ch == 'A' { 'B' } else { 'A' });
+        let (outcome_forged, post_forged, stats_forged) = dispatch_b2_resolution_case(
+            &state,
+            &session,
+            password,
+            &alice_id,
+            &bob_uid,
+            serde_json::to_vec(&forged_sig).unwrap(),
+            "msg-b2-forged-sig",
+        )
+        .await;
+        assert_eq!(outcome_forged, PostDispatchOutcome::DiscardedAndAck);
+        assert_eq!(stats_forged.imported_resolutions, 0);
+        assert!(post_forged.outbox_entries.is_empty());
+
+        // 3. Missing local proof discards and acks cleanly
+        let (outcome_missing, post_missing, stats_missing) = dispatch_b2_resolution_case(
+            &state,
+            &session,
+            password,
+            &alice_id,
+            &bob_uid,
+            serde_json::to_vec(&missing_proof_endorsement).unwrap(),
+            "msg-b2-missing",
+        )
+        .await;
+        assert_eq!(outcome_missing, PostDispatchOutcome::DiscardedAndAck);
+        assert_eq!(stats_missing.imported_resolutions, 0);
+        assert!(post_missing.outbox_entries.is_empty());
+    }
+
+    #[test]
+    fn format_non_contact_currency_label_prefixes_test_vouchers_once() {
+        assert_eq!(
+            super::format_non_contact_currency_label("Minuto", false),
+            "Minuto"
+        );
+        assert_eq!(
+            super::format_non_contact_currency_label("Minuto", true),
+            "TEST-Minuto"
+        );
+        assert_eq!(
+            super::format_non_contact_currency_label("TEST-Minuto", true),
+            "TEST-Minuto"
+        );
+        assert_eq!(super::format_non_contact_currency_label("", true), "");
     }
 }

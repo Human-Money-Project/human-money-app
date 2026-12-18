@@ -18,10 +18,7 @@ use crate::services::{
         finalize_restored_wallet_and_reconcile_l2, find_local_profile_collision_impl,
         user_ids_from_metadata_dir,
     },
-    fs_helpers::{
-        is_canonical_child_of, is_safe_filename_component, record_profile_metadata_in_dir,
-        write_file_atomic,
-    },
+    fs_helpers::{is_canonical_child_of, record_profile_metadata_in_dir},
     sync_engine::save_public_sync_impl,
 };
 use crate::state::AppState;
@@ -617,29 +614,6 @@ async fn resolve_new_device_sync_phase(
     Ok(SyncRestoreOutcome::ProceedSeedOnly { resolved_targets })
 }
 
-fn rollback_created_profile_on_disk(wallet_data_dir: &Path, folder: &str) {
-    if !is_safe_filename_component(folder) {
-        return;
-    }
-    let _ = std::fs::remove_dir_all(wallet_data_dir.join(folder));
-    let _ =
-        crate::services::fs_helpers::remove_profile_metadata_entry_in_dir(wallet_data_dir, folder);
-    let profiles_path = wallet_data_dir.join("profiles.json");
-    if let Ok(bytes) = std::fs::read(&profiles_path) {
-        if let Ok(mut profiles) =
-            serde_json::from_slice::<Vec<human_money_core::app_service::ProfileInfo>>(&bytes)
-        {
-            let before_len = profiles.len();
-            profiles.retain(|p| p.folder_name != *folder);
-            if profiles.len() != before_len {
-                if let Ok(updated) = serde_json::to_vec_pretty(&profiles) {
-                    let _ = write_file_atomic(&profiles_path, &updated);
-                }
-            }
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn create_seed_only_recovered_profile(
     profile_name: Option<String>,
@@ -736,7 +710,11 @@ async fn create_seed_only_recovered_profile(
                 state.rollback_failed_session(&mut service);
                 if let Some(ref folder) = created_folder_opt {
                     if !existing_folders.contains(folder) {
-                        rollback_created_profile_on_disk(wallet_data_dir, folder);
+                        let _ = service.delete_profile(folder, &new_password);
+                        let _ = crate::services::fs_helpers::remove_profile_metadata_entry_in_dir(
+                            wallet_data_dir,
+                            folder,
+                        );
                     }
                 }
                 return Err(err);

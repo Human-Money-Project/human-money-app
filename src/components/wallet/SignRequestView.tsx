@@ -11,6 +11,7 @@ import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { logger } from '../../utils/log';
 import { translateError, stringifyError } from '../../utils/errorHelper';
 import { translateRuleMessage, translateGentleHint, getRequiredSignatureProgress, getRoleMeta } from '../../utils/signatureHints';
+import { isBinaryIsoGender } from '../../utils/gender';
 import { isExactSameUserId } from '../../utils/userIdHelper';
 import {
     clearSignerFields,
@@ -23,7 +24,7 @@ import {
     summarizeDisclosedFields,
 } from '../../utils/profileDisclosure';
 import { VoucherDetails, VoucherStandardInfo, AppConfigDto, SignatureImpact, VoucherTrustDto, PublicProfile, CreatorData, VoucherStandardDefinition, GuarantorAnchorCheckDto } from '../../types';
-import { canRevealInDir, saveBytesToFile } from '../../utils/fileIo';
+import { canNativeShareFile, canRevealInDir, shareOrSaveBytes } from '../../utils/fileIo';
 import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { Input } from '../ui/Input';
@@ -87,6 +88,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
     const [parsedStandard, setParsedStandard] = useState<VoucherStandardDefinition | null>(null);
     const [userProfile, setUserProfile] = useState<PublicProfile | null>(null);
     const [impact, setImpact] = useState<SignatureImpact | null>(null);
+    const [impactError, setImpactError] = useState<string | null>(null);
     const [isImpactLoading, setIsImpactLoading] = useState(false);
     const [previewTrust, setPreviewTrust] = useState<VoucherTrustDto | null>(null);
     const [savedSigFilePath, setSavedSigFilePath] = useState<string | null>(null);
@@ -98,12 +100,11 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
     const [isGuarantorCheckLoading, setIsGuarantorCheckLoading] = useState(false);
     const [guarantorCheckError, setGuarantorCheckError] = useState<string | null>(null);
     const [isTrustingServers, setIsTrustingServers] = useState(false);
-    const [discoveredManifestJson, setDiscoveredManifestJson] = useState<string | null>(null);
     const [signConfirmSnapshot, setSignConfirmSnapshot] = useState<SignConfirmSnapshot | null>(null);
     const signInFlightRef = useRef(false);
 
     const effectiveManifestJson =
-        anchorManifestJson ?? voucherData.anchorManifestJson ?? discoveredManifestJson;
+        anchorManifestJson ?? voucherData.anchorManifestJson ?? null;
     const effectiveDelegationsJson =
         anchorDelegationsJson ?? voucherData.anchorDelegationsJson ?? null;
 
@@ -235,8 +236,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
         () => listExtendedFieldLabels(signerIdentity, t),
         [signerIdentity, t],
     );
-    const hasValidSignerGender =
-        signerIdentity.gender === '1' || signerIdentity.gender === '2';
+    const hasValidSignerGender = isBinaryIsoGender(signerIdentity.gender);
     const canClearSignerFields = useMemo(
         () => hasClearableSignerFields(signerIdentity),
         [signerIdentity],
@@ -286,11 +286,13 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
         let active = true;
         if (!selectedRole || !standardContent) {
             setImpact(null);
+            setImpactError(null);
             return;
         }
 
         async function fetchImpact() {
             setIsImpactLoading(true);
+            setImpactError(null);
             try {
                 const impactResult = await standardsService.evaluateSignatureSuitability({
                     voucher: voucherData.voucher,
@@ -304,6 +306,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                 if (!active) return;
                 logger.error(`Failed to evaluate impact: ${stringifyError(e)}`);
                 setImpact(null);
+                setImpactError(translateError(e, t) || t('voucher.signRequest.impactUnavailable'));
             } finally {
                 if (active) setIsImpactLoading(false);
             }
@@ -311,7 +314,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
 
         fetchImpact();
         return () => { active = false; };
-    }, [selectedRole, standardContent, voucherData, signerDetailsKey, sanitizedSignerDetails]);
+    }, [selectedRole, standardContent, voucherData, signerDetailsKey, sanitizedSignerDetails, t]);
 
     useEffect(() => {
         let active = true;
@@ -328,24 +331,10 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
             setGuarantorCheckError(null);
             setIsGuarantorCheckLoading(true);
             const runAnchorCheck = async () => {
-                let manifestToUse = effectiveManifestJson ?? null;
-                if (!manifestToUse && voucherData.voucher.layer2Anchor && typeof settingsService?.discoverAnchorManifest === 'function') {
-                    const discovered = await settingsService
-                        .discoverAnchorManifest({
-                            anchorIdHex: voucherData.voucher.layer2Anchor,
-                            creatorDid: voucherData.voucher?.creator?.id ?? null,
-                            guarantorDids: [],
-                        })
-                        .catch(() => null);
-                    if (active && discovered?.manifestJson) {
-                        manifestToUse = discovered.manifestJson;
-                        setDiscoveredManifestJson(discovered.manifestJson);
-                    }
-                }
                 const res = await voucherService.evaluateGuarantorAnchorCheck({
                     voucher: voucherData.voucher,
                     standardTomlContent: standardContent!,
-                    manifestJson: manifestToUse,
+                    manifestJson: effectiveManifestJson,
                     anchorDelegationsJson: effectiveDelegationsJson,
                 });
                 if (!active) return;
@@ -386,6 +375,26 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
             (Boolean(standardContent) && !guarantorCheck) ||
             (!standardContent && Boolean(voucherData.voucher.layer2Anchor)) ||
             Boolean(guarantorCheck?.required && !guarantorCheck.passed));
+    const isImpactBlocked =
+        isImpactLoading ||
+        Boolean(impactError) ||
+        (Boolean(standardContent) && !impact) ||
+        (impact !== null &&
+            (!impact.isAllowedRole ||
+                Boolean(impact.alreadySigned) ||
+                Boolean(impact.maxSignaturesReached) ||
+                impact.fatalConflicts.length > 0));
+    const hasOnlyTrustIssue =
+        Boolean(guarantorCheck?.issues.length) &&
+        guarantorCheck!.issues.every((i) => i === 'insufficient_trusted_servers');
+    const guarantorServer = guarantorCheck?.server ?? null;
+    const canTrustAndSign = Boolean(
+        guarantorCheck &&
+            guarantorServer &&
+            !guarantorServer.trusted &&
+            !guarantorServer.isBanned &&
+            (guarantorCheck.passed || hasOnlyTrustIssue)
+    );
 
     async function handleSign(
         serversToTrustBeforeSign?: Array<{ adminPub: string }>,
@@ -484,7 +493,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
             // Asymmetry Rule (§6.2): If not deposited to any sync endpoint (Bob has NO writable sync endpoint or network error)
             // OR pure offline file flow, immediately offer the 1-click .sig file save dialog:
             if (!postDeposited) {
-                const saveResult = await saveBytesToFile(bundleBytes, {
+                const saveResult = await shareOrSaveBytes(bundleBytes, {
                     defaultFilename: `signature-${voucherData.voucher.voucherId.slice(0, 8)}.sig`,
                     filters: [
                         { name: t('voucher.signRequest.signatureResponseFilter'), extensions: ['sig'] },
@@ -492,6 +501,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                     ],
                     uiPreferences: config?.uiPreferences,
                     protectAction,
+                    preferShare: canNativeShareFile(),
                 });
 
                 if (saveResult) {
@@ -500,6 +510,9 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                             settingsService.getConfig().then(setConfig).catch(() => {});
                         }
                         setSavedSigFilePath(saveResult.path);
+                    } else if (saveResult.shared) {
+                        setFeedbackMsg(t('voucher.signRequest.signatureSharedTitle'));
+                        setFeedbackType('success');
                     } else if (saveResult.downloaded) {
                         setFeedbackMsg(t('voucher.signRequest.signatureSavedTitle'));
                         setFeedbackType('success');
@@ -540,8 +553,8 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
             return;
         }
         const untrustedCount =
-            mode === 'trustAndSign'
-                ? (guarantorCheck?.servers.filter((s) => !s.trusted).length ?? 0)
+            mode === 'trustAndSign' && guarantorCheck?.server && !guarantorCheck.server.trusted
+                ? 1
                 : 0;
         if (mode === 'trustAndSign' && untrustedCount === 0) {
             return;
@@ -592,7 +605,10 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
 
         try {
             if (snapshot.mode === 'trustAndSign') {
-                const untrusted = guarantorCheck?.servers.filter((s) => !s.trusted) ?? [];
+                const untrusted =
+                    guarantorCheck?.server && !guarantorCheck.server.trusted
+                        ? [guarantorCheck.server]
+                        : [];
                 if (untrusted.length === 0) return;
                 setIsTrustingServers(true);
                 const succeededAdminPubs = new Set<string>();
@@ -603,17 +619,10 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                 } finally {
                     if (succeededAdminPubs.size > 0) {
                         setGuarantorCheck((prev) => {
-                            if (!prev) return prev;
-                            const updatedServers = prev.servers.map((s) =>
-                                succeededAdminPubs.has(s.adminPub)
-                                    ? { ...s, trusted: true }
-                                    : s
-                            );
-                            return {
-                                ...prev,
-                                untrustedServersCount: updatedServers.filter((s) => !s.trusted).length,
-                                servers: updatedServers,
-                            };
+                            if (!prev || !prev.server) return prev;
+                            return succeededAdminPubs.has(prev.server.adminPub)
+                                ? { ...prev, server: { ...prev.server, trusted: true } }
+                                : prev;
                         });
                     }
                     setIsTrustingServers(false);
@@ -1198,8 +1207,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                                     id="signer-editor-gender"
                                                     data-testid="signer-editor-gender-select"
                                                     value={
-                                                        signerIdentity.gender === '1' ||
-                                                        signerIdentity.gender === '2'
+                                                        isBinaryIsoGender(signerIdentity.gender)
                                                             ? signerIdentity.gender
                                                             : ''
                                                     }
@@ -1217,12 +1225,12 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                                         })}
                                                     </option>
                                                     <option value="1">
-                                                        {t('profile.genderMale', {
+                                                        {t('gender.male', {
                                                             defaultValue: 'Männlich',
                                                         })}
                                                     </option>
                                                     <option value="2">
-                                                        {t('profile.genderFemale', {
+                                                        {t('gender.female', {
                                                             defaultValue: 'Weiblich',
                                                         })}
                                                     </option>
@@ -1328,13 +1336,13 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                     <div className="flex items-center gap-3 pt-1">
                                         <select
                                             data-testid="signer-gender-select"
-                                            value={signerIdentity.gender === '1' || signerIdentity.gender === '2' ? signerIdentity.gender : ''}
+                                            value={isBinaryIsoGender(signerIdentity.gender) ? signerIdentity.gender : ''}
                                             onChange={(e) => handleSignerFieldChange('gender', e.target.value || '0')}
                                             className="flex-1 bg-white border border-amber-300 rounded-xl px-3 py-2 text-xs font-bold text-theme-secondary focus:ring-2 focus:ring-amber-400 outline-none"
                                         >
                                             <option value="">{t('profile.genderSelectPlaceholder', { defaultValue: 'Bitte Geschlecht wählen...' })}</option>
-                                            <option value="1">{t('profile.genderMale', { defaultValue: 'Männlich' })}</option>
-                                            <option value="2">{t('profile.genderFemale', { defaultValue: 'Weiblich' })}</option>
+                                            <option value="1">{t('gender.male', { defaultValue: 'Männlich' })}</option>
+                                            <option value="2">{t('gender.female', { defaultValue: 'Weiblich' })}</option>
                                         </select>
                                         <Button
                                             size="sm"
@@ -1437,11 +1445,32 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                                 {t('voucher.signRequest.guarantorAnchorTitle')}
                                             </Advanced>
                                         </span>
-                                        <Advanced>
-                                            <span className="text-[11px] font-mono font-bold">
-                                                Sybil: {guarantorCheck.sybilIndependentCount}/{guarantorCheck.threshold}
+                                        {guarantorCheck.server && (
+                                            <span
+                                                data-testid="guarantor-anchor-status-line"
+                                                className="text-[11px] font-bold"
+                                            >
+                                                {guarantorCheck.server.isBanned
+                                                    ? t(
+                                                          'voucher.signRequest.anchorStatusBanned',
+                                                          'Blocked / compromised'
+                                                      )
+                                                    : guarantorCheck.server.isCreatorOwnServer
+                                                      ? t(
+                                                            'voucher.signRequest.anchorStatusCreatorOwn',
+                                                            'Creator-only service (not trusted)'
+                                                        )
+                                                      : guarantorCheck.server.trusted
+                                                        ? t('voucher.signRequest.anchorStatusTrusted', {
+                                                              service: guarantorCheck.server.writeUrl,
+                                                              defaultValue: 'Trusted: {{service}}',
+                                                          })
+                                                        : t('voucher.signRequest.anchorStatusUnknown', {
+                                                              service: guarantorCheck.server.writeUrl,
+                                                              defaultValue: 'Not yet trusted: {{service}}',
+                                                          })}
                                             </span>
-                                        </Advanced>
+                                        )}
                                     </div>
                                     <Advanced
                                         fallback={
@@ -1463,55 +1492,45 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                             {guarantorCheck.retentionOk !== null && guarantorCheck.retentionOk !== undefined && (
                                                 <span>Retention: {guarantorCheck.retentionOk ? '✓' : '✕'}</span>
                                             )}
-                                            <span>
-                                                {t('voucher.signRequest.serversCount', '{{count}} Services', {
-                                                    count: guarantorCheck.serverCount,
-                                                })}
-                                            </span>
+                                            {guarantorCheck.server && (
+                                                <span className="font-mono truncate max-w-full">
+                                                    {guarantorCheck.server.writeUrl}
+                                                </span>
+                                            )}
                                         </div>
                                     </Advanced>
-                                    {guarantorCheck.passed && guarantorCheck.untrustedServersCount > 0 && (
+                                    {canTrustAndSign && guarantorCheck.server && (
                                         <div className="mt-2 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-2">
                                             <p className="text-[11px] font-semibold">
                                                 {t(
                                                     'voucher.signRequest.untrustedServersHint',
-                                                    '{{count}} protection services in this voucher are not yet marked as trusted for Sync-Locks.',
-                                                    { count: guarantorCheck.untrustedServersCount }
+                                                    'The protection service in this voucher is not yet marked as trusted.',
                                                 )}
                                             </p>
                                             <Advanced>
-                                                <ul className="text-[10px] font-mono space-y-0.5 text-amber-800">
-                                                    {guarantorCheck.servers
-                                                        .filter((s) => !s.trusted)
-                                                        .map((s) => (
-                                                            <li key={s.lockPub} className="truncate">
-                                                                • {s.writeUrl}
-                                                            </li>
-                                                        ))}
-                                                </ul>
+                                                <p className="text-[10px] font-mono text-amber-800 truncate">
+                                                    • {guarantorCheck.server.writeUrl}
+                                                </p>
                                             </Advanced>
                                             <Button
                                                 type="button"
                                                 size="xs"
                                                 variant="primary"
                                                 disabled={
+                                                    !canTrustAndSign ||
                                                     isTrustingServers ||
                                                     isSigning ||
                                                     alreadySignedBySelf ||
                                                     !selectedRole ||
-                                                    isGuarantorAnchorBlocked ||
-                                                    isImpactLoading ||
-                                                    (impact !== null &&
-                                                        (!impact.isAllowedRole ||
-                                                            Boolean(impact.alreadySigned) ||
-                                                            Boolean(impact.maxSignaturesReached) ||
-                                                            impact.fatalConflicts.length > 0))
+                                                    isGuarantorCheckLoading ||
+                                                    Boolean(guarantorCheckError) ||
+                                                    isImpactBlocked
                                                 }
                                                 onClick={() => openSignConfirm('trustAndSign')}
                                             >
                                                 {t(
                                                     'voucher.signRequest.trustAndSignBtn',
-                                                    'Trust these services & sign'
+                                                    'Trust this service & sign'
                                                 )}
                                             </Button>
                                         </div>
@@ -1605,6 +1624,14 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                     </div>
                                 )}
                             </div>
+                        ) : impactError ? (
+                            <div
+                                data-testid="impact-error-banner"
+                                className="p-4 bg-rose-50 border border-rose-200 rounded-2xl flex items-start gap-3"
+                            >
+                                <XCircle size={20} className="text-rose-500 shrink-0" />
+                                <p className="text-sm font-bold text-rose-800">{impactError}</p>
+                            </div>
                         ) : selectedRole ? (
                             <div className="text-center py-4">
                                 <p className="text-sm font-bold text-theme-light italic">{t('voucher.signRequest.impactUnavailable')}</p>
@@ -1627,11 +1654,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                             isTrustingServers ||
                             alreadySignedBySelf ||
                             isGuarantorAnchorBlocked ||
-                            (impact !== null &&
-                                (!impact.isAllowedRole ||
-                                    Boolean(impact.alreadySigned) ||
-                                    Boolean(impact.maxSignaturesReached) ||
-                                    impact.fatalConflicts.length > 0))
+                            isImpactBlocked
                         }
                         className="w-full py-5 rounded-3xl shadow-premium-lg text-lg gap-3 disabled:opacity-30 disabled:grayscale transition-all"
                     >

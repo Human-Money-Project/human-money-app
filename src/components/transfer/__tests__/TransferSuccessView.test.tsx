@@ -532,4 +532,136 @@ describe('TransferSuccessView Component (Dual-Delivery & SST-V4 Retry)', () => {
       );
     });
   });
+
+  it('PLAN-07 §6.3: renders all three honest delivery states with top primary share CTA when not deposited', () => {
+    const { rerender } = render(
+      <UiModeProvider initialMode="simple">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="10.00 Taler"
+          bundleId={bundleId}
+          initialDepositedTo={1}
+          initialRecipientDepositedTo={1}
+          initialDeliveryStatus="deposited_direct_contact"
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.getByTestId('post-deposit-success-card')).toBeInTheDocument();
+    expect(screen.queryByTestId('not-deposited-prominent-share')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('save-transfer-file-button')).not.toBeInTheDocument();
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="10.00 Taler"
+          bundleId={bundleId}
+          initialDepositedTo={1}
+          initialRecipientDepositedTo={1}
+          initialDeliveryStatus="deposited_may_need_review"
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.getByTestId('post-deposit-may-need-review-card')).toBeInTheDocument();
+    expect(screen.getByTestId('direct-handover-toggle')).toBeInTheDocument();
+    expect(screen.queryByTestId('not-deposited-prominent-share')).not.toBeInTheDocument();
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="10.00 Taler"
+          bundleId={bundleId}
+          initialDepositedTo={1}
+          initialRecipientDepositedTo={0}
+          initialDeliveryStatus="not_deposited_or_retrying"
+          depositError="403"
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    const prominentShare = screen.getByTestId('not-deposited-prominent-share');
+    expect(prominentShare).toBeInTheDocument();
+    expect(prominentShare).toContainElement(screen.getByTestId('save-transfer-file-button'));
+    expect(screen.getByTestId('post-deposit-retry-card')).toBeInTheDocument();
+  });
+
+  it('shows primary Android share CTA + secondary save fallback and shares exact bundleData without creating a new bundle', async () => {
+    const originalUserAgentDescriptor = Object.getOwnPropertyDescriptor(
+      window.navigator,
+      'userAgent',
+    );
+    const originalBridge = window.HumocoAndroidBridge;
+    const onDone = vi.fn();
+
+    try {
+      Object.defineProperty(window.navigator, 'userAgent', {
+        value: 'Mozilla/5.0 (Linux; Android 10; BKL-L09) AppleWebKit/537.36 Mobile Safari/537.36',
+        configurable: true,
+      });
+      const shareStagedFile = vi.fn().mockReturnValue(true);
+      window.HumocoAndroidBridge = {
+        isAvailable: () => true,
+        shareStagedFile,
+      };
+      vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+        if (cmd === 'get_contacts') return [];
+        if (cmd === 'prepare_android_share_file') return '10000-slot/transfer.transfer';
+        return undefined;
+      });
+
+      render(
+        <UiModeProvider initialMode="expert">
+          <TransferSuccessView
+            bundleData={dummyBundleData}
+            recipientId={recipientId}
+            summary="10.00 Minuto"
+            bundleId={bundleId}
+            initialDepositedTo={0}
+            onDone={onDone}
+          />
+        </UiModeProvider>,
+      );
+
+      const shareBtn = screen.getByTestId('share-transfer-file-button');
+      const saveBtn = screen.getByTestId('save-transfer-file-button');
+      expect(shareBtn).toBeInTheDocument();
+      expect(saveBtn).toBeInTheDocument();
+
+      fireEvent.click(shareBtn);
+
+      await waitFor(() => {
+        expect(shareStagedFile).toHaveBeenCalledWith(
+          '10000-slot/transfer.transfer',
+          expect.any(String),
+        );
+      });
+
+      const prepareCall = vi
+        .mocked(invoke)
+        .mock.calls.find(([cmd]) => cmd === 'prepare_android_share_file');
+      expect(prepareCall?.[1]).toMatchObject({ bytes: dummyBundleData });
+      expect(
+        vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'create_transfer_bundle'),
+      ).toHaveLength(0);
+
+      // Sharing satisfies export check so Finish closes directly without unsaved-file warning
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: /Finish & Back to Overview|Abschließen & zurück zur Übersicht/i,
+        }),
+      );
+      expect(onDone).toHaveBeenCalledTimes(1);
+    } finally {
+      window.HumocoAndroidBridge = originalBridge;
+      if (originalUserAgentDescriptor) {
+        Object.defineProperty(window.navigator, 'userAgent', originalUserAgentDescriptor);
+      }
+    }
+  });
 });

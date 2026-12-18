@@ -4,10 +4,8 @@ use super::*;
 use human_money_core::ValidatedUserId;
 use humoco_market::{
     canonicalize_owner_account_id, create_social_recovery_vault_bundle, DropDescriptor,
-    GuardianVaultEntry, RecoveryKdfParams, RecoveryMasterPayload, MAX_RECOVERY_SYNC_DESCRIPTORS,
-    PAYLOAD_GUARDIAN_ASSIGN_V1,
+    GuardianVaultEntry, RecoveryKdfParams, RecoveryMasterPayload, PAYLOAD_GUARDIAN_ASSIGN_V1,
 };
-use tauri::Manager;
 
 use crate::models::{
     FrontendContact, FrontendError, GuardianAssignmentRecord, GuardianAssignmentStatus,
@@ -77,29 +75,19 @@ fn validate_and_normalize_guardian_dids(
 
 fn resolve_setup_profile_identity(
     service: &human_money_core::app_service::AppService,
-    app: Option<&tauri::AppHandle>,
+    _app: Option<&tauri::AppHandle>,
 ) -> Result<(human_money_core::UserIdentity, String), FrontendError> {
     let local_fallback_name = {
         let profiles = service.list_profiles().unwrap_or_default();
-        if let Some(app_handle) = app {
-            if let Ok(app_dir) = app_handle.path().app_data_dir() {
-                let wallet_dir = app_dir.join("wallet_data");
-                crate::commands::auth::resolve_active_profile_folder(service, None, &wallet_dir)
-                    .ok()
-                    .and_then(|folder| {
-                        profiles
-                            .into_iter()
-                            .find(|p| p.folder_name == folder)
-                            .map(|p| p.profile_name)
-                    })
-            } else {
-                None
-            }
-        } else if profiles.len() == 1 {
-            Some(profiles[0].profile_name.clone())
-        } else {
-            None
-        }
+        service
+            .active_profile_folder_name()
+            .ok()
+            .and_then(|folder| {
+                profiles
+                    .into_iter()
+                    .find(|p| p.folder_name == folder)
+                    .map(|p| p.profile_name)
+            })
     }
     .map(|s| s.trim().to_string())
     .filter(|s| !s.is_empty());
@@ -246,7 +234,7 @@ fn build_prepared_recovery_setup(
                 state,
                 service,
                 Some(password),
-                Some(MAX_RECOVERY_SYNC_DESCRIPTORS),
+                Some(humoco_market::MAX_CARD_DROPS),
             )?;
             Ok((sp, own, bd))
         },

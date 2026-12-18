@@ -118,7 +118,7 @@ export const BugReportView: React.FC<BugReportViewProps> = ({ onBack }) => {
     const handleOpenGithub = async () => {
         setActionError('');
         try {
-            await openUrl('https://github.com/minutogit/human-money-app/issues/new');
+            await openUrl('https://github.com/Human-Money-Project/human-money-app/issues/new');
         } catch (err) {
             logger.error('Failed to open GitHub issues link', err);
             setActionError(translateError(err, t));

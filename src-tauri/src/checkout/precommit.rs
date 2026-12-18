@@ -1,6 +1,6 @@
 use super::dispatch::resolve_manifest_upgrade_after_dispatch;
 use super::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use human_money_core::humoco_proto::{
     crypto::DEFAULT_LOCK_POW_BASE_BITS, manifest::AnchorManifest, types::LockPubKey,
@@ -18,21 +18,27 @@ pub struct OwnedGreenCheckout {
     pub manifest: AnchorManifest,
     pub expected_recipient_nonce: [u8; 32],
     pub receipts: Vec<human_money_core::humoco_proto::types::LockReceipt>,
+}
+
+/// Live-resolved trust & exclusion state computed in RAM from `OwnedGreenCheckout` right before
+/// committing into `VoucherStore` (F10: non-serializable so stale trust snapshots cannot persist).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedGreenCheckout {
+    pub stored: OwnedGreenCheckout,
     pub base_trusted_servers: Vec<LockPubKey>,
     pub independently_pinned_creator_keys: Vec<LockPubKey>,
     pub trusted_guarantor_ids: Vec<String>,
-    #[serde(default)]
     pub extra_excluded_pubs: Vec<LockPubKey>,
 }
 
-impl OwnedGreenCheckout {
+impl ResolvedGreenCheckout {
     pub(crate) fn as_borrowed(&self) -> human_money_core::ReceiveGreenCheckout<'_> {
         human_money_core::ReceiveGreenCheckout {
-            voucher_init_t_id: &self.voucher_init_t_id,
-            voucher_tip_t_id: &self.voucher_tip_t_id,
-            manifest: &self.manifest,
-            expected_recipient_nonce: &self.expected_recipient_nonce,
-            receipts: &self.receipts,
+            voucher_init_t_id: &self.stored.voucher_init_t_id,
+            voucher_tip_t_id: &self.stored.voucher_tip_t_id,
+            manifest: &self.stored.manifest,
+            expected_recipient_nonce: &self.stored.expected_recipient_nonce,
+            receipts: &self.stored.receipts,
             base_trusted_servers: &self.base_trusted_servers,
             independently_pinned_creator_keys: &self.independently_pinned_creator_keys,
             trusted_guarantor_ids: &self.trusted_guarantor_ids,
@@ -41,28 +47,141 @@ impl OwnedGreenCheckout {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[allow(clippy::too_many_arguments)]
+async fn resolve_green_checkout_live_for_voucher(
+    state: &AppState,
+    session: &crate::session::SessionToken,
+    client: &reqwest::Client,
+    security_policy: &crate::settings::SecurityPolicy,
+    active_lifecycle: &crate::settings::InternalLifecycleState,
+    offenders: &humoco_wot::ServerOffenderList,
+    extra_equiv_locks: &HashSet<LockPubKey>,
+    voucher_opt: Option<&Voucher>,
+    stored: OwnedGreenCheckout,
+    password: Option<&str>,
+) -> Result<ResolvedGreenCheckout, FrontendError> {
+    let trusted_guarantor_ids = match voucher_opt {
+        Some(v) => super::trusted_keys::resolve_trusted_guarantor_ids(state, session, v)?,
+        None => Vec::new(),
+    };
+    let creator_id = voucher_opt.and_then(|v| v.creator_profile.id.as_deref());
+    let (mut base_trusted, mut pinned_creator) = super::trusted_keys::resolve_trusted_lock_keys(
+        state,
+        session,
+        security_policy,
+        active_lifecycle,
+        client,
+        creator_id,
+        Some(&stored.manifest),
+        password,
+    )
+    .await?;
+    crate::l2_lifecycle::strip_revoked_for_manifest(
+        offenders,
+        extra_equiv_locks,
+        &stored.manifest,
+        &mut base_trusted,
+        &mut pinned_creator,
+    );
+    let mut extra_excluded_pubs: Vec<LockPubKey> = extra_equiv_locks.iter().copied().collect();
+    let admin_pub = stored.manifest.server.admin_pub;
+    let lock_pub = stored.manifest.server.lock_pub;
+    if crate::l2_lifecycle::is_server_key_revoked(offenders, &lock_pub, Some(&admin_pub))
+        && !extra_excluded_pubs.contains(&lock_pub)
+    {
+        extra_excluded_pubs.push(lock_pub);
+    }
+    Ok(ResolvedGreenCheckout {
+        stored,
+        base_trusted_servers: base_trusted,
+        independently_pinned_creator_keys: pinned_creator,
+        trusted_guarantor_ids,
+        extra_excluded_pubs,
+    })
+}
+
+/// Re-resolves parked `OwnedGreenCheckout` trust & `ServerOffenderList` state against current
+/// session policy right before tolerance acceptance commits into `VoucherStore`.
+pub(crate) async fn resolve_stored_green_checkouts_live(
+    state: &AppState,
+    session: &crate::session::SessionToken,
+    container_bytes: &[u8],
+    stored_green: &[OwnedGreenCheckout],
+    password: Option<&str>,
+) -> Result<Vec<ResolvedGreenCheckout>, FrontendError> {
+    if stored_green.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (opened_bundle, security_policy, active_lifecycle, offenders) = state
+        .with_session_required(
+            session,
+            "Wallet session changed before resolving stored L2 green checkouts",
+            |service| {
+                let bundle = service
+                    .with_wallet_and_identity(|_, identity| {
+                        bundle_processor::open_and_verify_bundle(identity, container_bytes)
+                    })
+                    .map_err(FrontendError::from)?
+                    .map_err(FrontendError::from)?;
+                let sp = state
+                    .get_or_load_security_policy(service, password)
+                    .map_err(FrontendError::from)?;
+                let lc = state
+                    .get_or_load_internal_lifecycle(service, password)
+                    .map_err(FrontendError::from)?;
+                let off = state.get_or_load_server_offender_list(service, password)?;
+                Ok((bundle, sp, lc, off))
+            },
+        )?;
+    let client = sync_client::create_sync_http_client();
+    let empty_equiv = HashSet::new();
+    let mut resolved = Vec::with_capacity(stored_green.len());
+    for stored in stored_green {
+        let voucher_opt = opened_bundle.vouchers.iter().find(|v| {
+            v.transactions
+                .first()
+                .is_some_and(|t| t.t_id == stored.voucher_init_t_id)
+        });
+        resolved.push(
+            resolve_green_checkout_live_for_voucher(
+                state,
+                session,
+                &client,
+                &security_policy,
+                &active_lifecycle,
+                &offenders,
+                &empty_equiv,
+                voucher_opt,
+                stored.clone(),
+                password,
+            )
+            .await?,
+        );
+    }
+    Ok(resolved)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PrecommitL2Verification {
     OfflineOnly,
     CleanQuorum {
-        quorum_certificates: Vec<(
+        lock_receipts: Vec<(
             String,
-            Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+            Vec<human_money_core::humoco_proto::types::LockReceipt>,
         )>,
-        #[serde(default)]
-        green_checkouts: Vec<OwnedGreenCheckout>,
+        green_checkouts: Vec<ResolvedGreenCheckout>,
     },
     PastRetentionNeedsManualReview {
-        quorum_certificates: Vec<(
+        lock_receipts: Vec<(
             String,
-            Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+            Vec<human_money_core::humoco_proto::types::LockReceipt>,
         )>,
         reason: String,
     },
     ConflictDetected {
-        quorum_certificates: Vec<(
+        lock_receipts: Vec<(
             String,
-            Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+            Vec<human_money_core::humoco_proto::types::LockReceipt>,
         )>,
         competing_entries: Vec<(LockEntry, u32)>,
     },
@@ -79,20 +198,21 @@ enum VoucherPrecommitState {
     Unsettled(String),
 }
 
-type PrecommitRequestChunk = Vec<(
+type PrecommitRequestChunk = (
     human_money_core::humoco_proto::manifest::ServerEntry,
     human_money_core::models::layer2_api::SyncLockBatchRequest,
-)>;
+);
 
 type PrecommitBatchPayload = (
-    Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+    Vec<human_money_core::humoco_proto::types::LockReceipt>,
+    Vec<human_money_core::humoco_proto::types::LockReceipt>,
     Vec<LockEntry>,
     Vec<PrecommitRequestChunk>,
     [u8; 32],
 );
 
 #[allow(clippy::too_many_arguments)]
-fn collect_prefix_qcs_and_build_precommit_batch(
+fn collect_prefix_receipts_and_build_precommit_batch(
     state: &AppState,
     session: &crate::session::SessionToken,
     opened_bundle: &human_money_core::models::profile::TransactionBundle,
@@ -102,7 +222,7 @@ fn collect_prefix_qcs_and_build_precommit_batch(
     pow_base_bits: u32,
     password: Option<&str>,
 ) -> Result<PrecommitBatchPayload, FrontendError> {
-    let (voucher_qcs, sidecars, known_heads) = state.with_session_required(
+    let (voucher_receipts, sidecars, known_heads) = state.with_session_required(
         session,
         "Wallet session changed during pre-commit L2 verification",
         |service| {
@@ -120,18 +240,19 @@ fn collect_prefix_qcs_and_build_precommit_batch(
                 })
                 .map_err(FrontendError::from)?;
 
-            let voucher_qcs: Vec<_> = sidecars
-                .quorum_certificates
-                .iter()
-                .filter(|qc| qc.manifest_revision().ok() == Some(manifest.revision))
-                .cloned()
-                .collect();
-            Ok((voucher_qcs, sidecars, known_heads))
+            let voucher_receipts = sidecars.lock_receipts.clone();
+            Ok((voucher_receipts, sidecars, known_heads))
         },
     )?;
 
     if voucher.transactions.is_empty() {
-        return Ok((voucher_qcs, Vec::new(), Vec::new(), [0u8; 32]));
+        return Ok((
+            voucher_receipts,
+            sidecars.all_slot_receipts,
+            Vec::new(),
+            Vec::new(),
+            [0u8; 32],
+        ));
     }
 
     // Law 2 / B2: always build full chain 0..=k and chunk sequentially (<= 64 per request).
@@ -144,21 +265,28 @@ fn collect_prefix_qcs_and_build_precommit_batch(
     )
     .map_err(FrontendError::from)?;
     let nonce = random_non_zero_nonce();
-    let request_chunks = l2_gateway::build_per_server_chunked_batch_requests(
+    let known_head = known_heads.get(&manifest.server.lock_pub);
+    let request_chunks = l2_gateway::build_chunked_batch_requests(
         anchor_id,
         manifest,
         &sidecars.genesis_tickets,
         &entries,
         &nonce,
-        &known_heads,
-        &sidecars.quorum_certificates,
+        known_head,
+        &sidecars.lock_receipts,
         &[],
         false,
         0,
     )
     .map_err(FrontendError::from)?;
 
-    Ok((voucher_qcs, entries, request_chunks, nonce))
+    Ok((
+        voucher_receipts,
+        sidecars.all_slot_receipts,
+        entries,
+        request_chunks,
+        nonce,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -170,7 +298,7 @@ async fn resolve_voucher_precommit_manifest(
     voucher: &human_money_core::Voucher,
     anchor_id: &[u8; 32],
     guarantor_dids: &[String],
-    password: Option<&str>,
+    _password: Option<&str>,
 ) -> Result<Option<AnchorManifest>, FrontendError> {
     let anchor_hex = hex::encode(anchor_id);
     let local_manifest = state.with_session_required(
@@ -181,7 +309,7 @@ async fn resolve_voucher_precommit_manifest(
             let stored = service
                 .with_wallet(|w| w.profile.l2_anchor_manifests.get(&anchor_hex).cloned())
                 .map_err(FrontendError::from)?;
-            AnchorManifest::merge_verified_pair(anchor_id, bundled.as_ref(), stored.as_ref())
+            AnchorManifest::merge_verified_locators(anchor_id, bundled.as_ref(), stored.as_ref())
                 .map_err(|e| FrontendError::from(e.to_string()))
         },
     )?;
@@ -189,16 +317,8 @@ async fn resolve_voucher_precommit_manifest(
     match local_manifest {
         Some(m) => Ok(Some(m)),
         None => {
-            crate::l2_lifecycle::discover_anchor_manifest(
-                state,
-                session,
-                client,
-                anchor_id,
-                voucher.creator_profile.id.as_deref(),
-                guarantor_dids,
-                password,
-            )
-            .await
+            let _ = (client, voucher, guarantor_dids);
+            Ok(None)
         }
     }
 }
@@ -222,7 +342,8 @@ async fn dispatch_voucher_precommit_with_retry(
     active_lifecycle: &mut crate::settings::InternalLifecycleState,
     manifest: &mut AnchorManifest,
     pow_base_bits: &mut u32,
-    voucher_qcs: &mut Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+    voucher_receipts: &mut Vec<human_money_core::humoco_proto::types::LockReceipt>,
+    all_slot_receipts: &[human_money_core::humoco_proto::types::LockReceipt],
     entries: &mut Vec<LockEntry>,
     expected_nonce: &mut [u8; 32],
     mut request_chunks: Vec<PrecommitRequestChunk>,
@@ -257,11 +378,18 @@ async fn dispatch_voucher_precommit_with_retry(
     .await;
     let mut evidence =
         crate::gateway_resolver::WaveDispatchEvidence::from_initial(initial_dispatch);
-    for qc in &opened_bundle.quorum_certificates {
-        evidence
-            .all_receipts_for_equiv
-            .extend(qc.receipts.iter().cloned());
-    }
+    // Equivocation Gap A: include raw profile + bundle slot receipts (`all_slot_receipts` and
+    // `opened_bundle.lock_receipts`) so conflicting live/bundle receipts against locally stored
+    // receipts are never hidden by pre-merge deduplication.
+    evidence
+        .all_receipts_for_equiv
+        .extend(opened_bundle.lock_receipts.iter().cloned());
+    evidence
+        .all_receipts_for_equiv
+        .extend(all_slot_receipts.iter().cloned());
+    evidence
+        .all_receipts_for_equiv
+        .extend(voucher_receipts.iter().cloned());
 
     // H7/H10: Bounded single retry after `409 epoch_frozen` / `410 revoked` relocation / unreachable manifest upgrade
     let upgrade = resolve_manifest_upgrade_after_dispatch(
@@ -279,27 +407,22 @@ async fn dispatch_voucher_precommit_with_retry(
     .await?;
     if upgrade.upgraded_manifest.is_some() || upgrade.relocated {
         let upgraded = upgrade.upgraded_manifest.is_some();
-        let (fresh_lifecycle, latest_offenders) = state.with_session_required(
-            session,
-            "Wallet session changed during pre-commit manifest upgrade",
-            |service| {
-                if let Some((newer_manifest, upgraded_pow_bits)) = upgrade.upgraded_manifest {
+        let (fresh_lifecycle, latest_offenders, _) =
+            super::dispatch::apply_manifest_upgrade_in_session(
+                state,
+                session,
+                password,
+                "Wallet session changed during pre-commit manifest upgrade",
+                upgrade.upgraded_manifest.as_ref(),
+                |_service, _off, newer_manifest, upgraded_pow_bits| {
                     *manifest = newer_manifest.clone();
                     *pow_base_bits = (*pow_base_bits).max(upgraded_pow_bits);
-                    service
-                        .update_l2_anchor_manifest(newer_manifest, password)
-                        .map_err(FrontendError::from)?;
-                }
-                let lc = state
-                    .get_or_load_internal_lifecycle(service, password)
-                    .map_err(FrontendError::from)?;
-                let off = state.get_or_load_server_offender_list(service, password)?;
-                Ok((lc, off))
-            },
-        )?;
+                    Ok(())
+                },
+            )?;
         *active_lifecycle = fresh_lifecycle;
         if upgraded {
-            let rebuilt = collect_prefix_qcs_and_build_precommit_batch(
+            let rebuilt = collect_prefix_receipts_and_build_precommit_batch(
                 state,
                 session,
                 opened_bundle,
@@ -309,57 +432,39 @@ async fn dispatch_voucher_precommit_with_retry(
                 *pow_base_bits,
                 password,
             )?;
-            *voucher_qcs = rebuilt.0;
-            *entries = rebuilt.1;
-            request_chunks = rebuilt.2;
-            *expected_nonce = rebuilt.3;
+            *voucher_receipts = rebuilt.0;
+            evidence
+                .all_receipts_for_equiv
+                .extend(rebuilt.1.iter().cloned());
+            *entries = rebuilt.2;
+            request_chunks = rebuilt.3;
+            *expected_nonce = rebuilt.4;
             crate::intent_reconciliation::filter_offender_servers_from_chunks(
                 &mut request_chunks,
                 &latest_offenders,
             );
-            let dispatch2 = crate::gateway_resolver::dispatch_wave_chunks_with_hop0_catchup(
-                client,
-                &request_chunks,
-                CHECKOUT_BATCH_TIMEOUT,
-                &active_lifecycle.l2_probe_cache,
-                || {
-                    super::dispatch::build_checkout_hop0_catchup(
-                        state,
-                        session,
-                        voucher,
-                        opened_bundle,
-                        anchor_id,
-                        manifest,
-                        *pow_base_bits,
-                    )
-                },
-            )
-            .await;
-            evidence.record_from_result(&dispatch2);
-            evidence.dispatch = dispatch2;
-        } else {
-            crate::gateway_resolver::retry_relocated_and_pending_chunks(
-                client,
-                CHECKOUT_BATCH_TIMEOUT,
-                &active_lifecycle.l2_probe_cache,
-                &request_chunks,
-                &upgrade.relocated_lock_pubs,
-                &latest_offenders,
-                &mut evidence,
-                || {
-                    super::dispatch::build_checkout_hop0_catchup(
-                        state,
-                        session,
-                        voucher,
-                        opened_bundle,
-                        anchor_id,
-                        manifest,
-                        *pow_base_bits,
-                    )
-                },
-            )
-            .await;
         }
+        super::dispatch::execute_upgrade_followup_wave(
+            client,
+            active_lifecycle,
+            &request_chunks,
+            upgraded,
+            &upgrade.relocated_lock_pubs,
+            &latest_offenders,
+            &mut evidence,
+            || {
+                super::dispatch::build_checkout_hop0_catchup(
+                    state,
+                    session,
+                    voucher,
+                    opened_bundle,
+                    anchor_id,
+                    manifest,
+                    *pow_base_bits,
+                )
+            },
+        )
+        .await;
     }
 
     Ok(PrecommitDispatchEvidence {
@@ -398,7 +503,7 @@ fn collect_verified_precommit_conflicts(
                 ce,
                 voucher,
                 expected_local_eh.as_ref(),
-                Some(&manifest.authority.creator_mig_pub),
+                Some(&manifest.creator_root_pub),
                 DEFAULT_LOCK_POW_BASE_BITS,
             )
             .is_ok()
@@ -423,7 +528,7 @@ fn verify_precommit_quorum_receipts(
     entries: &[LockEntry],
     expected_nonce: &[u8; 32],
     receipts: &[human_money_core::humoco_proto::types::LockReceipt],
-    voucher_qcs: &mut Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+    voucher_receipts: &mut Vec<human_money_core::humoco_proto::types::LockReceipt>,
 ) -> VoucherPrecommitState {
     let init_deletable_at_checked = match voucher
         .transactions
@@ -435,7 +540,7 @@ fn verify_precommit_quorum_receipts(
             .map(Some),
         None => Some(None),
     };
-    match (init_deletable_at_checked, manifest.committee()) {
+    match (init_deletable_at_checked, manifest.validate()) {
         (None, _) => VoucherPrecommitState::Unsettled(format!(
             "PoST L2 voucher {} has invalid init.deletable_at timestamp",
             voucher.voucher_id
@@ -452,35 +557,36 @@ fn verify_precommit_quorum_receipts(
             ))
         }
         (_, Err(e)) => VoucherPrecommitState::Unsettled(format!(
-            "PoST L2 committee manifest invalid for voucher {}: {}",
+            "PoST L2 manifest invalid for voucher {}: {}",
             voucher.voucher_id, e
         )),
-        (Some(init_deletable_at_ms), Ok(committee)) => {
+        (Some(init_deletable_at_ms), Ok(())) => {
             if entries.is_empty() {
                 return VoucherPrecommitState::Unsettled(format!(
                     "PoST L2 verification missing target LockEntry for voucher {}",
                     voucher.voucher_id
                 ));
             }
-            let admin_by_lock: HashMap<LockPubKey, [u8; 32]> = manifest
-                .servers
-                .iter()
-                .map(|s| (s.lock_pub, s.admin_pub))
-                .collect();
+            let pinned = &manifest.server;
+            if crate::l2_lifecycle::is_server_key_revoked(
+                offenders,
+                &pinned.lock_pub,
+                Some(&pinned.admin_pub),
+            ) {
+                return VoucherPrecommitState::Unsettled(format!(
+                    "PoST L2 pinned server is banned/revoked for voucher {}",
+                    voucher.voucher_id
+                ));
+            }
+            let expected_bucket =
+                human_money_core::humoco_proto::derive_bucket(anchor_id, &pinned.lock_pub);
             let entry_slots: HashSet<[u8; 32]> = entries.iter().map(|e| e.slot).collect();
             let is_valid_active_receipt =
                 |r: &human_money_core::humoco_proto::types::LockReceipt| {
-                    committee.contains(&r.lock_pub)
-                        && !crate::l2_lifecycle::is_server_key_revoked(
-                            offenders,
-                            &r.lock_pub,
-                            admin_by_lock.get(&r.lock_pub),
-                        )
-                        && r.bucket
-                            == human_money_core::humoco_proto::derive_bucket(anchor_id, &r.lock_pub)
+                    r.lock_pub == pinned.lock_pub
+                        && r.bucket == expected_bucket
                         && &r.recipient_nonce == expected_nonce
                         && r.retain_until_quarter == manifest.retain_until_quarter
-                        && r.manifest_revision == manifest.revision
                         && init_deletable_at_ms.is_none_or(|del_ms| {
                             human_money_core::humoco_proto::retention_covers(
                                 del_ms,
@@ -490,8 +596,7 @@ fn verify_precommit_quorum_receipts(
                         && r.verify_signature()
                 };
 
-            // Fail closed if any active non-revoked committee server reported a valid ConflictSeen
-            // on either the target entry or any unconfirmed ancestor entry in the batch.
+            // Fail closed if the pinned server reported an unverified ConflictSeen on any entry in the batch.
             if receipts.iter().any(|r| {
                 matches!(
                     r.kind,
@@ -500,18 +605,15 @@ fn verify_precommit_quorum_receipts(
                     && is_valid_active_receipt(r)
             }) {
                 return VoucherPrecommitState::Unsettled(format!(
-                    "PoST L2 committee reported unverified ConflictSeen for voucher {}",
+                    "PoST L2 server reported unverified ConflictSeen for voucher {}",
                     voucher.voucher_id
                 ));
             }
 
-            // Law 2: verify active-revision quorum with exact entry_hash on EVERY hop 0..=k
-            // (using fresh receipts or already-cached active-revision QCs for ancestors, and
-            // fresh nonce-bound receipts for the terminal target hop).
+            // Law 2: verify exact entry_hash receipt from `manifest.server.lock_pub` on EVERY hop 0..=k.
             let target_idx = entries.len() - 1;
-            let mut verified_hop_qcs: Vec<
-                human_money_core::humoco_proto::types::QuorumCertificate,
-            > = Vec::with_capacity(entries.len());
+            let mut verified_hop_receipts: Vec<human_money_core::humoco_proto::types::LockReceipt> =
+                Vec::with_capacity(entries.len());
             for (idx, hop_entry) in entries.iter().enumerate() {
                 let is_target = idx == target_idx;
                 let Ok(hop_entry_hash) = hop_entry.entry_hash() else {
@@ -520,109 +622,75 @@ fn verify_precommit_quorum_receipts(
                         idx, voucher.voucher_id
                     ));
                 };
-                let mut valid_hop_receipts = Vec::new();
-                let mut seen_pubs = HashSet::new();
-                for r in receipts {
-                    if matches!(
+                let found_live = receipts.iter().find(|r| {
+                    matches!(
                         r.kind,
                         human_money_core::humoco_proto::types::LockReceiptKind::FirstWrite
                     ) && r.slot == hop_entry.slot
                         && r.child_lock == hop_entry.child_lock
                         && r.entry_hash == hop_entry_hash
                         && is_valid_active_receipt(r)
-                        && seen_pubs.insert(r.lock_pub)
-                    {
-                        valid_hop_receipts.push(r.clone());
+                });
+                let chosen = found_live.cloned().or_else(|| {
+                    if is_target {
+                        return None;
                     }
-                }
-                if !is_target {
-                    for qc in voucher_qcs.iter() {
-                        if qc.slot == hop_entry.slot
-                            && qc.child_lock == hop_entry.child_lock
-                            && qc.manifest_revision().ok() == Some(manifest.revision)
-                        {
-                            for r in &qc.receipts {
-                                if matches!(
-                                    r.kind,
-                                    human_money_core::humoco_proto::types::LockReceiptKind::FirstWrite
-                                ) && r.slot == hop_entry.slot
-                                    && r.child_lock == hop_entry.child_lock
-                                    && r.entry_hash == hop_entry_hash
-                                    && committee.contains(&r.lock_pub)
-                                    && !crate::l2_lifecycle::is_server_key_revoked(
-                                        offenders,
-                                        &r.lock_pub,
-                                        admin_by_lock.get(&r.lock_pub),
+                    voucher_receipts
+                        .iter()
+                        .find(|r| {
+                            matches!(
+                                r.kind,
+                                human_money_core::humoco_proto::types::LockReceiptKind::FirstWrite
+                            ) && r.lock_pub == pinned.lock_pub
+                                && r.slot == hop_entry.slot
+                                && r.child_lock == hop_entry.child_lock
+                                && r.entry_hash == hop_entry_hash
+                                && r.bucket == expected_bucket
+                                && r.recipient_nonce != [0u8; 32]
+                                && r.retain_until_quarter == manifest.retain_until_quarter
+                                && init_deletable_at_ms.is_none_or(|del_ms| {
+                                    human_money_core::humoco_proto::retention_covers(
+                                        del_ms,
+                                        r.retain_until_quarter,
                                     )
-                                    && r.bucket
-                                        == human_money_core::humoco_proto::derive_bucket(
-                                            anchor_id,
-                                            &r.lock_pub,
-                                        )
-                                    && r.recipient_nonce != [0u8; 32]
-                                    && r.retain_until_quarter == manifest.retain_until_quarter
-                                    && r.manifest_revision == manifest.revision
-                                    && init_deletable_at_ms.is_none_or(|del_ms| {
-                                        human_money_core::humoco_proto::retention_covers(
-                                            del_ms,
-                                            r.retain_until_quarter,
-                                        )
-                                    })
-                                    && r.verify_signature()
-                                    && seen_pubs.insert(r.lock_pub)
-                                {
-                                    valid_hop_receipts.push(r.clone());
-                                }
-                            }
-                        }
-                    }
-                }
-                let hop_qc = human_money_core::humoco_proto::types::QuorumCertificate {
-                    slot: hop_entry.slot,
-                    child_lock: hop_entry.child_lock,
-                    receipts: valid_hop_receipts,
-                };
-                if hop_qc
-                    .verify_with_anchor_and_revision(
-                        &committee,
-                        anchor_id,
-                        manifest.retain_until_quarter,
-                        manifest.revision,
-                    )
-                    .is_err()
-                {
+                                })
+                                && r.verify_signature()
+                        })
+                        .cloned()
+                });
+                let Some(receipt) = chosen else {
                     return VoucherPrecommitState::Unsettled(format!(
-                        "PoST L2 committee verification incomplete on hop {} for voucher {} (threshold Q={})",
-                        idx, voucher.voucher_id, manifest.threshold
+                        "PoST L2 verification incomplete on hop {} for voucher {}",
+                        idx, voucher.voucher_id
                     ));
-                }
-                verified_hop_qcs.push(hop_qc);
+                };
+                verified_hop_receipts.push(receipt);
             }
 
-            // Merge terminal hop QC FIRST so prefix enrichment can never evict it at the 257-QC cap.
-            if let Some(target_qc) = verified_hop_qcs.last() {
-                if let Err(e) = l2_gateway::merge_quorum_certificates(
-                    voucher_qcs,
-                    &target_qc.receipts,
+            // Merge terminal hop receipt FIRST so prefix enrichment can never evict it.
+            if let Some(target_receipt) = verified_hop_receipts.last() {
+                if let Err(e) = l2_gateway::merge_lock_receipts(
+                    voucher_receipts,
+                    std::slice::from_ref(target_receipt),
                     manifest,
                     anchor_id,
                     Some(&entry_slots),
-                    human_money_core::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER,
+                    human_money_core::services::bundle_processor::MAX_LOCK_RECEIPTS_PER_VOUCHER,
                 ) {
                     return VoucherPrecommitState::Unsettled(format!(
-                        "Failed to merge target L2 QC for voucher {}: {}",
+                        "Failed to merge target L2 receipt for voucher {}: {}",
                         voucher.voucher_id, e
                     ));
                 }
             }
-            for anc_qc in &verified_hop_qcs[..verified_hop_qcs.len() - 1] {
-                let _ = l2_gateway::merge_quorum_certificates(
-                    voucher_qcs,
-                    &anc_qc.receipts,
+            if verified_hop_receipts.len() > 1 {
+                let _ = l2_gateway::merge_lock_receipts(
+                    voucher_receipts,
+                    &verified_hop_receipts[..verified_hop_receipts.len() - 1],
                     manifest,
                     anchor_id,
                     Some(&entry_slots),
-                    human_money_core::services::bundle_processor::MAX_QUORUM_CERTIFICATES_PER_VOUCHER,
+                    human_money_core::services::bundle_processor::MAX_LOCK_RECEIPTS_PER_VOUCHER,
                 );
             }
 
@@ -631,7 +699,7 @@ fn verify_precommit_quorum_receipts(
     }
 }
 
-/// Verifies an incoming `TransactionBundle` against its Layer-2 Sync-Lock committee(s) BEFORE
+/// Verifies an incoming `TransactionBundle` against its Layer-2 Sync-Lock server BEFORE
 /// committing any voucher into `VoucherStore` (K1 fail-closed per-voucher pre-commit contract).
 pub(crate) async fn verify_bundle_l2_precommit(
     state: &AppState,
@@ -678,11 +746,11 @@ pub(crate) async fn verify_bundle_l2_precommit(
     )?;
     let client = sync_client::create_sync_http_client();
 
-    let mut quorum_certificates: Vec<(
+    let mut lock_receipts: Vec<(
         String,
-        Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+        Vec<human_money_core::humoco_proto::types::LockReceipt>,
     )> = Vec::new();
-    let mut green_checkouts: Vec<OwnedGreenCheckout> = Vec::new();
+    let mut green_checkouts: Vec<ResolvedGreenCheckout> = Vec::new();
     let mut competing_entries: Vec<(LockEntry, u32)> = Vec::new();
     let mut retry_reason: Option<String> = None;
     let mut past_retention_reason: Option<String> = None;
@@ -754,22 +822,27 @@ pub(crate) async fn verify_bundle_l2_precommit(
 
         let mut pow_base_bits = crate::services::common::max_pow_base_bits_for_servers(
             &active_lifecycle,
-            manifest.servers.iter().map(|s| s.lock_pub),
+            std::iter::once(manifest.server.lock_pub),
         );
 
-        let (mut voucher_qcs, mut entries, request_chunks, mut expected_nonce) =
-            collect_prefix_qcs_and_build_precommit_batch(
-                state,
-                session,
-                &opened_bundle,
-                voucher,
-                &anchor_id,
-                &manifest,
-                pow_base_bits,
-                password,
-            )?;
+        let (
+            mut voucher_receipts,
+            all_slot_receipts,
+            mut entries,
+            request_chunks,
+            mut expected_nonce,
+        ) = collect_prefix_receipts_and_build_precommit_batch(
+            state,
+            session,
+            &opened_bundle,
+            voucher,
+            &anchor_id,
+            &manifest,
+            pow_base_bits,
+            password,
+        )?;
 
-        let (voucher_state, voucher_receipts, voucher_offenders, voucher_equiv_locks) = if entries
+        let (voucher_state, live_receipts, voucher_offenders, voucher_equiv_locks) = if entries
             .is_empty()
         {
             (
@@ -790,7 +863,8 @@ pub(crate) async fn verify_bundle_l2_precommit(
                 &mut active_lifecycle,
                 &mut manifest,
                 &mut pow_base_bits,
-                &mut voucher_qcs,
+                &mut voucher_receipts,
+                &all_slot_receipts,
                 &mut entries,
                 &mut expected_nonce,
                 request_chunks,
@@ -816,6 +890,7 @@ pub(crate) async fn verify_bundle_l2_precommit(
                                 state,
                                 service,
                                 &active_lifecycle.l2_probe_cache,
+                                &[&manifest],
                                 &evidence.all_equiv_proofs,
                                 &evidence.all_receipts_for_equiv,
                                 now_secs,
@@ -859,9 +934,9 @@ pub(crate) async fn verify_bundle_l2_precommit(
                     is_post_expiry_settlement,
                     evidence.dispatch.had_retention_expired,
                     &evidence.dispatch.receipts,
-                    &mut voucher_qcs,
+                    &mut voucher_receipts,
                 );
-                // Keep raw receipts intact so Core green-checkout can inspect cross-revision QCs (#2).
+                // Keep raw receipts intact so Core green-checkout can inspect cross-revision receipts.
                 (st, raw_receipts, offenders, equivocating_pubs)
             }
         };
@@ -874,48 +949,34 @@ pub(crate) async fn verify_bundle_l2_precommit(
         match voucher_state {
             VoucherPrecommitState::CleanQuorum => {
                 if !init_t_id.is_empty() && !tip_t_id.is_empty() && !entries.is_empty() {
-                    let mut receipts_for_green = voucher_receipts;
+                    let mut receipts_for_green = live_receipts;
                     let tip_slot = entries.last().map(|e| e.slot);
-                    for qc in &voucher_qcs {
-                        if Some(qc.slot) != tip_slot {
-                            receipts_for_green.extend(qc.receipts.iter().cloned());
+                    for r in &voucher_receipts {
+                        if Some(r.slot) != tip_slot {
+                            receipts_for_green.push(r.clone());
                         }
                     }
-                    let trusted_guarantor_ids = super::trusted_keys::resolve_trusted_guarantor_ids(
-                        state, session, voucher,
-                    )?;
-                    let (mut base_trusted, mut pinned_creator) =
-                        super::trusted_keys::resolve_trusted_lock_keys(
+                    green_checkouts.push(
+                        resolve_green_checkout_live_for_voucher(
                             state,
                             session,
+                            &client,
                             &security_policy,
                             &active_lifecycle,
-                            &client,
-                            voucher.creator_profile.id.as_deref(),
-                            Some(&manifest),
+                            &voucher_offenders,
+                            &voucher_equiv_locks,
+                            Some(voucher),
+                            OwnedGreenCheckout {
+                                voucher_init_t_id: init_t_id.clone(),
+                                voucher_tip_t_id: tip_t_id,
+                                manifest,
+                                expected_recipient_nonce: expected_nonce,
+                                receipts: receipts_for_green,
+                            },
                             password,
                         )
-                        .await?;
-                    crate::l2_lifecycle::strip_revoked_for_manifest(
-                        &voucher_offenders,
-                        &voucher_equiv_locks,
-                        &manifest,
-                        &mut base_trusted,
-                        &mut pinned_creator,
+                        .await?,
                     );
-                    let extra_excluded_pubs: Vec<LockPubKey> =
-                        voucher_equiv_locks.into_iter().collect();
-                    green_checkouts.push(OwnedGreenCheckout {
-                        voucher_init_t_id: init_t_id.clone(),
-                        voucher_tip_t_id: tip_t_id,
-                        manifest,
-                        expected_recipient_nonce: expected_nonce,
-                        receipts: receipts_for_green,
-                        base_trusted_servers: base_trusted,
-                        independently_pinned_creator_keys: pinned_creator,
-                        trusted_guarantor_ids,
-                        extra_excluded_pubs,
-                    });
                 }
             }
             VoucherPrecommitState::PastRetentionNeedsManualReview(reason) => {
@@ -940,8 +1001,8 @@ pub(crate) async fn verify_bundle_l2_precommit(
             }
         }
 
-        if !init_t_id.is_empty() && !voucher_qcs.is_empty() {
-            quorum_certificates.push((init_t_id, voucher_qcs));
+        if !init_t_id.is_empty() && !voucher_receipts.is_empty() {
+            lock_receipts.push((init_t_id, voucher_receipts));
         }
     }
 
@@ -952,18 +1013,18 @@ pub(crate) async fn verify_bundle_l2_precommit(
     }
     if !competing_entries.is_empty() {
         return Ok(PrecommitL2Verification::ConflictDetected {
-            quorum_certificates,
+            lock_receipts,
             competing_entries,
         });
     }
     if let Some(reason) = past_retention_reason {
         return Ok(PrecommitL2Verification::PastRetentionNeedsManualReview {
-            quorum_certificates,
+            lock_receipts,
             reason,
         });
     }
     Ok(PrecommitL2Verification::CleanQuorum {
-        quorum_certificates,
+        lock_receipts,
         green_checkouts,
     })
 }
@@ -981,7 +1042,7 @@ fn classify_precommit_voucher_state(
     is_post_expiry_settlement: bool,
     had_retention_expired: bool,
     receipts: &[human_money_core::humoco_proto::types::LockReceipt],
-    voucher_qcs: &mut Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+    voucher_receipts: &mut Vec<human_money_core::humoco_proto::types::LockReceipt>,
 ) -> VoucherPrecommitState {
     if !verified_conflicts.is_empty() {
         return VoucherPrecommitState::VerifiedConflict(verified_conflicts);
@@ -994,7 +1055,7 @@ fn classify_precommit_voucher_state(
         entries,
         expected_nonce,
         receipts,
-        voucher_qcs,
+        voucher_receipts,
     );
     if matches!(quorum_state, VoucherPrecommitState::Unsettled(_)) {
         if has_equivocation {
@@ -1020,34 +1081,24 @@ fn classify_precommit_voucher_state(
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use human_money_core::humoco_proto::{
-        encode_quarter,
-        manifest::{AnchorAuthority, NominatedBy},
-    };
+    use human_money_core::humoco_proto::encode_quarter;
 
     #[test]
     fn equivocation_takes_precedence_over_410_retention_expired_for_creator_redeem() {
         let sk = SigningKey::from_bytes(&[71u8; 32]);
         let retain_q = encode_quarter(2035, 4).unwrap();
         let manifest = AnchorManifest {
-            revision: 1,
-            threshold: 1,
-            servers: vec![crate::sync_client::signed_server_entry_for_test(
+            server: crate::sync_client::signed_server_entry_for_test(
                 "https://s1.example/sync.php",
                 "https://s1.example/d",
                 &sk,
                 sk.verifying_key().to_bytes(),
-                NominatedBy::Creator,
-            )],
-            authority: AnchorAuthority {
-                creator_mig_pub: [1u8; 32],
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            ),
+            creator_root_pub: [1u8; 32],
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
-        let anchor_id = manifest.rev1_anchor_id().unwrap();
+        let anchor_id = manifest.anchor_id().unwrap();
         let voucher = Voucher::default();
         let mut qcs = Vec::new();
         let state = classify_precommit_voucher_state(
@@ -1077,53 +1128,26 @@ mod tests {
         entries: Vec<LockEntry>,
         nonce: [u8; 32],
         r_anc_s1: human_money_core::humoco_proto::types::LockReceipt,
-        r_anc_s2: human_money_core::humoco_proto::types::LockReceipt,
         r_ok_s1: human_money_core::humoco_proto::types::LockReceipt,
-        r_ok_s2: human_money_core::humoco_proto::types::LockReceipt,
-        r_conflict_s3: human_money_core::humoco_proto::types::LockReceipt,
+        r_conflict_s1: human_money_core::humoco_proto::types::LockReceipt,
     }
 
     fn make_precommit_conflict_fixture() -> PrecommitConflictFixture {
         use ed25519_dalek::Signer;
         let s1_sk = SigningKey::from_bytes(&[81u8; 32]);
-        let s2_sk = SigningKey::from_bytes(&[82u8; 32]);
-        let s3_sk = SigningKey::from_bytes(&[83u8; 32]);
         let retain_q = encode_quarter(2035, 4).unwrap();
         let manifest = AnchorManifest {
-            revision: 1,
-            threshold: 2,
-            servers: vec![
-                crate::sync_client::signed_server_entry_for_test(
-                    "https://s1.example/sync.php",
-                    "https://s1.example/d",
-                    &s1_sk,
-                    s1_sk.verifying_key().to_bytes(),
-                    NominatedBy::Creator,
-                ),
-                crate::sync_client::signed_server_entry_for_test(
-                    "https://s2.example/sync.php",
-                    "https://s2.example/d",
-                    &s2_sk,
-                    s2_sk.verifying_key().to_bytes(),
-                    NominatedBy::Creator,
-                ),
-                crate::sync_client::signed_server_entry_for_test(
-                    "https://s3.example/sync.php",
-                    "https://s3.example/d",
-                    &s3_sk,
-                    s3_sk.verifying_key().to_bytes(),
-                    NominatedBy::Creator,
-                ),
-            ],
-            authority: AnchorAuthority {
-                creator_mig_pub: [1u8; 32],
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            server: crate::sync_client::signed_server_entry_for_test(
+                "https://s1.example/sync.php",
+                "https://s1.example/d",
+                &s1_sk,
+                s1_sk.verifying_key().to_bytes(),
+            ),
+            creator_root_pub: [1u8; 32],
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
-        let anchor_id = manifest.rev1_anchor_id().unwrap();
+        let anchor_id = manifest.anchor_id().unwrap();
         let nonce = [0x44; 32];
         let entry_anc = LockEntry {
             slot: [0x10; 32],
@@ -1163,7 +1187,6 @@ mod tests {
                 child_lock: entry.child_lock,
                 entry_hash: entry.entry_hash().unwrap(),
                 retain_until_quarter: retain_q,
-                manifest_revision: 1,
                 write_seq: 1,
                 bucket_head: [0x55; 32],
                 recipient_nonce: nonce,
@@ -1173,45 +1196,40 @@ mod tests {
             r
         };
         let r_anc_s1 = mk_first(&s1_sk, &entry_anc);
-        let r_anc_s2 = mk_first(&s2_sk, &entry_anc);
         let r_ok_s1 = mk_first(&s1_sk, &entry_target);
-        let r_ok_s2 = mk_first(&s2_sk, &entry_target);
-        let s3_pub = s3_sk.verifying_key().to_bytes();
-        let mut r_conflict_s3 = human_money_core::humoco_proto::types::LockReceipt {
+        let s1_pub = s1_sk.verifying_key().to_bytes();
+        let mut r_conflict_s1 = human_money_core::humoco_proto::types::LockReceipt {
             kind: human_money_core::humoco_proto::types::LockReceiptKind::ConflictSeen,
-            lock_pub: s3_pub,
-            bucket: human_money_core::humoco_proto::derive_bucket(&anchor_id, &s3_pub),
+            lock_pub: s1_pub,
+            bucket: human_money_core::humoco_proto::derive_bucket(&anchor_id, &s1_pub),
             slot: entry_anc.slot,
             child_lock: [0x99; 32],
             entry_hash: [0x98; 32],
             retain_until_quarter: retain_q,
-            manifest_revision: 1,
-            write_seq: 1,
+            write_seq: 2,
             bucket_head: [0x66; 32],
             recipient_nonce: nonce,
             sig: [0; 64],
         };
-        r_conflict_s3.sig = s3_sk.sign(&r_conflict_s3.digest()).to_bytes();
+        r_conflict_s1.sig = s1_sk.sign(&r_conflict_s1.digest()).to_bytes();
         PrecommitConflictFixture {
             anchor_id,
             manifest,
             entries: vec![entry_anc, entry_target],
             nonce,
             r_anc_s1,
-            r_anc_s2,
             r_ok_s1,
-            r_ok_s2,
-            r_conflict_s3,
+            r_conflict_s1,
         }
     }
 
     #[test]
-    fn verify_precommit_quorum_receipts_rejects_unverified_conflict_seen_despite_target_quorum() {
+    fn verify_precommit_quorum_receipts_rejects_unverified_conflict_seen_despite_target_receipt() {
         let f = make_precommit_conflict_fixture();
         let voucher = Voucher::default();
         let offenders = humoco_wot::ServerOffenderList::default();
 
-        // 0. Law 2 (#1): missing ancestor quorum must NOT reach CleanQuorum even when target reaches 2/3.
+        // 0. Law 2 (#1): missing ancestor receipt must NOT reach CleanQuorum.
         let mut qcs_missing_anc = Vec::new();
         let res_missing_anc = verify_precommit_quorum_receipts(
             &voucher,
@@ -1220,7 +1238,7 @@ mod tests {
             &offenders,
             &f.entries,
             &f.nonce,
-            &[f.r_ok_s1.clone(), f.r_ok_s2.clone()],
+            std::slice::from_ref(&f.r_ok_s1),
             &mut qcs_missing_anc,
         );
         assert!(matches!(
@@ -1228,7 +1246,7 @@ mod tests {
             VoucherPrecommitState::Unsettled(_)
         ));
 
-        // 1. Positive control: full-chain FirstWrite quorum (2/3 on hop 0 and hop 1) without ConflictSeen succeeds.
+        // 1. Positive control: full-chain FirstWrite receipts (hop 0 and hop 1) without ConflictSeen succeed.
         let mut qcs_ok = Vec::new();
         let res_ok = verify_precommit_quorum_receipts(
             &voucher,
@@ -1237,17 +1255,12 @@ mod tests {
             &offenders,
             &f.entries,
             &f.nonce,
-            &[
-                f.r_anc_s1.clone(),
-                f.r_anc_s2.clone(),
-                f.r_ok_s1.clone(),
-                f.r_ok_s2.clone(),
-            ],
+            &[f.r_anc_s1.clone(), f.r_ok_s1.clone()],
             &mut qcs_ok,
         );
         assert!(matches!(res_ok, VoucherPrecommitState::CleanQuorum));
 
-        // 2. Signed active-committee ConflictSeen from S3 on ancestor slot aborts fail-closed Unsettled even with full quorum!
+        // 2. Signed ConflictSeen from S1 on ancestor slot aborts fail-closed Unsettled even with target FirstWrite!
         let mut qcs_conflict = Vec::new();
         let res_conflict = verify_precommit_quorum_receipts(
             &voucher,
@@ -1258,21 +1271,19 @@ mod tests {
             &f.nonce,
             &[
                 f.r_anc_s1.clone(),
-                f.r_anc_s2.clone(),
                 f.r_ok_s1.clone(),
-                f.r_ok_s2.clone(),
-                f.r_conflict_s3.clone(),
+                f.r_conflict_s1.clone(),
             ],
             &mut qcs_conflict,
         );
         assert!(
             matches!(res_conflict, VoucherPrecommitState::Unsettled(_)),
-            "signed ConflictSeen on ancestor must abort Unsettled even when target reaches quorum, got {:?}",
+            "signed ConflictSeen on ancestor must abort Unsettled, got {:?}",
             res_conflict
         );
 
         // 3. Forged-signature ConflictSeen must NOT block CleanQuorum.
-        let mut forged = f.r_conflict_s3;
+        let mut forged = f.r_conflict_s1;
         forged.sig = [0xAA; 64];
         let mut qcs_forged = Vec::new();
         let res_forged = verify_precommit_quorum_receipts(
@@ -1282,7 +1293,7 @@ mod tests {
             &offenders,
             &f.entries,
             &f.nonce,
-            &[f.r_anc_s1, f.r_anc_s2, f.r_ok_s1, f.r_ok_s2, forged],
+            &[f.r_anc_s1, f.r_ok_s1, forged],
             &mut qcs_forged,
         );
         assert!(matches!(res_forged, VoucherPrecommitState::CleanQuorum));
@@ -1310,77 +1321,6 @@ mod tests {
         entry
     }
 
-    fn build_rev2_from_base(
-        base: &AnchorManifest,
-        anchor_id: [u8; 32],
-        creator_mig_sk: &SigningKey,
-        sk1: &SigningKey,
-        sk2: &SigningKey,
-        proposed_at: u64,
-    ) -> AnchorManifest {
-        use ed25519_dalek::Signer;
-        let retain_q = base.retain_until_quarter;
-        let mut proposal = human_money_core::humoco_proto::MigrationProposal {
-            anchor_id,
-            from_rev: 1,
-            to_rev: 2,
-            new_threshold: 2,
-            new_servers: base.servers.clone(),
-            retain_until_quarter: retain_q,
-            proposed_at,
-            initiator: human_money_core::humoco_proto::ProposalInitiator::Creator,
-            proposer_sig: [0u8; 64],
-            cosigner_cosigs: vec![],
-        };
-        proposal.proposer_sig = creator_mig_sk
-            .sign(&proposal.core_digest().unwrap())
-            .to_bytes();
-        let imported_state_hash = [0x33u8; 32];
-        let prop_hash = proposal.core_digest().unwrap();
-        let import_acks: Vec<_> = [sk1, sk2]
-            .into_iter()
-            .map(|sk| {
-                let mut ack = human_money_core::humoco_proto::ImportAck {
-                    anchor_id,
-                    proposal_hash: prop_hash,
-                    to_rev: 2,
-                    imported_state_hash,
-                    retain_until_quarter: retain_q,
-                    lock_pub: sk.verifying_key().to_bytes(),
-                    acked_at: proposed_at + 10,
-                    sig: [0u8; 64],
-                };
-                ack.sig = sk.sign(&ack.digest()).to_bytes();
-                ack
-            })
-            .collect();
-        let c_digest = human_money_core::humoco_proto::MigrationCert::commit_digest(
-            &anchor_id,
-            &prop_hash,
-            2,
-            &imported_state_hash,
-        );
-        let commit_sigs: Vec<_> = [sk1, sk2]
-            .into_iter()
-            .map(|sk| human_money_core::humoco_proto::CommitteeSignature {
-                lock_pub: sk.verifying_key().to_bytes(),
-                committed_at: proposed_at + 20,
-                sig: sk.sign(&c_digest).to_bytes(),
-            })
-            .collect();
-        human_money_core::humoco_proto::MigrationCert {
-            anchor_id,
-            genesis_manifest: Some(Box::new(base.clone())),
-            proposal,
-            imported_state_hash,
-            import_acks,
-            commit_sigs,
-        }
-        .verify_step(&anchor_id, base)
-        .unwrap()
-        .0
-    }
-
     #[tokio::test]
     async fn resolve_voucher_precommit_manifest_merges_parallel_locators_and_rejects_conflict() {
         let dir = crate::services::fs_helpers::TempDirGuard(crate::test_support::temp_test_dir(
@@ -1396,51 +1336,34 @@ mod tests {
         svc.unlock_session(pw, 300).unwrap();
 
         let sk1 = SigningKey::from_bytes(&[72u8; 32]);
-        let sk2 = SigningKey::from_bytes(&[73u8; 32]);
         let creator_mig_sk = SigningKey::from_bytes(&[74u8; 32]);
         let retain_q = encode_quarter(2035, 4).unwrap();
         let base = AnchorManifest {
-            revision: 1,
-            threshold: 2,
-            servers: vec![
-                crate::sync_client::signed_server_entry_for_test(
-                    "https://s1-old.example/sync.php",
-                    "https://s1-old.example/d",
-                    &sk1,
-                    sk1.verifying_key().to_bytes(),
-                    NominatedBy::Creator,
-                ),
-                crate::sync_client::signed_server_entry_for_test(
-                    "https://s2-old.example/sync.php",
-                    "https://s2-old.example/d",
-                    &sk2,
-                    sk2.verifying_key().to_bytes(),
-                    NominatedBy::Creator,
-                ),
-            ],
-            authority: AnchorAuthority {
-                creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            server: crate::sync_client::signed_server_entry_for_test(
+                "https://s1-old.example/sync.php",
+                "https://s1-old.example/d",
+                &sk1,
+                sk1.verifying_key().to_bytes(),
+            ),
+            creator_root_pub: creator_mig_sk.verifying_key().to_bytes(),
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
-        let anchor_id = base.rev1_anchor_id().unwrap();
+        let anchor_id = base.anchor_id().unwrap();
         let mut stored = base.clone();
-        stored.servers[0] = resign_locator(
-            stored.servers[0].clone(),
+        stored.server = resign_locator(
+            stored.server.clone(),
             &sk1,
             "https://s1-new.example/sync.php",
             "https://s1-new.example/d",
             1_760_000_500,
         );
         let mut bundled = base.clone();
-        bundled.servers[1] = resign_locator(
-            bundled.servers[1].clone(),
-            &sk2,
-            "https://s2-new.example/sync.php",
-            "https://s2-new.example/d",
+        bundled.server = resign_locator(
+            bundled.server.clone(),
+            &sk1,
+            "https://s1-newer.example/sync.php",
+            "https://s1-newer.example/d",
             1_760_000_600,
         );
         svc.update_l2_anchor_manifest(stored, Some(pw)).unwrap();
@@ -1466,7 +1389,7 @@ mod tests {
             anchor_manifests: std::collections::BTreeMap::from([(hex::encode(anchor_id), bundled)]),
             genesis_tickets: Default::default(),
             root_mig_sigs: Default::default(),
-            quorum_certificates: Default::default(),
+            lock_receipts: Default::default(),
         };
         let merged = resolve_voucher_precommit_manifest(
             &state,
@@ -1481,29 +1404,20 @@ mod tests {
         .await
         .unwrap()
         .expect("merged manifest");
-        assert_eq!(
-            merged.servers[0].write_url,
-            "https://s1-new.example/sync.php"
-        );
-        assert_eq!(
-            merged.servers[1].write_url,
-            "https://s2-new.example/sync.php"
-        );
+        assert_eq!(merged.server.write_url, "https://s1-newer.example/sync.php");
 
-        // Conflicting same-revision (rev-2) manifests sharing rev-1 genesis must error fail-closed
-        let rev2_local =
-            build_rev2_from_base(&base, anchor_id, &creator_mig_sk, &sk1, &sk2, 1_760_050_000);
-        let rev2_bundled =
-            build_rev2_from_base(&base, anchor_id, &creator_mig_sk, &sk1, &sk2, 1_760_060_000);
-        state
-            .lock_service()
-            .unwrap()
-            .update_l2_anchor_manifest(rev2_local, Some(pw))
-            .unwrap();
+        // Tampered bundled manifest (changed issued_at_ms -> valid structure, mismatched anchor_id)
+        // must NEVER overwrite verified local manifest and must fail direct merge verification.
+        let mut tampered = base.clone();
+        tampered.issued_at_ms += 1;
+        assert_eq!(
+            AnchorManifest::merge_verified_locators(&anchor_id, Some(&tampered), Some(&base)),
+            Err("manifest anchor_id mismatch")
+        );
         opened
             .anchor_manifests
-            .insert(hex::encode(anchor_id), rev2_bundled);
-        let err = resolve_voucher_precommit_manifest(
+            .insert(hex::encode(anchor_id), tampered);
+        let kept = resolve_voucher_precommit_manifest(
             &state,
             &session,
             &client,
@@ -1514,24 +1428,15 @@ mod tests {
             Some(pw),
         )
         .await
-        .expect_err("conflicting same-revision manifest must fail");
-        assert!(
-            err.message.contains("migration_chain fork"),
-            "unexpected conflict error: {}",
-            err.message
-        );
+        .unwrap()
+        .expect("verified local manifest must survive tampered bundle entry");
+        assert_eq!(kept.server.write_url, "https://s1-new.example/sync.php");
     }
 
     #[test]
-    fn equivocating_server_excluded_while_remaining_honest_quorum_reaches_clean_quorum() {
+    fn equivocating_server_blocks_precommit_unsettled() {
         use ed25519_dalek::Signer;
         let f = make_precommit_conflict_fixture();
-        let voucher = f.manifest.servers[0].lock_pub;
-        let s3_pub = f.manifest.servers[2].lock_pub;
-        let _ = voucher;
-        let s3_sk = SigningKey::from_bytes(&[83u8; 32]);
-        assert_eq!(s3_sk.verifying_key().to_bytes(), s3_pub);
-
         let mut eq_r1 = f.r_ok_s1.clone();
         eq_r1.child_lock = [0xAB; 32];
         eq_r1.entry_hash = [0xCD; 32];
@@ -1548,58 +1453,7 @@ mod tests {
             1_760_000_000,
         );
 
-        let mk_s3 = |entry: &LockEntry| {
-            let mut r = human_money_core::humoco_proto::types::LockReceipt {
-                kind: human_money_core::humoco_proto::types::LockReceiptKind::FirstWrite,
-                lock_pub: s3_pub,
-                bucket: human_money_core::humoco_proto::derive_bucket(&f.anchor_id, &s3_pub),
-                slot: entry.slot,
-                child_lock: entry.child_lock,
-                entry_hash: entry.entry_hash().unwrap(),
-                retain_until_quarter: f.manifest.retain_until_quarter,
-                manifest_revision: 1,
-                write_seq: 1,
-                bucket_head: [0x11; 32],
-                recipient_nonce: f.nonce,
-                sig: [0; 64],
-            };
-            r.sig = s3_sk.sign(&r.digest()).to_bytes();
-            r
-        };
-        let r_anc_s3 = mk_s3(&f.entries[0]);
-        let r_ok_s3 = mk_s3(&f.entries[1]);
         let v = Voucher::default();
-
-        // 1 equivocating (s1) + 2 honest (s2, s3) in 2-of-3 committee -> CleanQuorum despite has_equivocation = true.
-        let mut qcs_pass = Vec::new();
-        let pass = classify_precommit_voucher_state(
-            &v,
-            &f.anchor_id,
-            &f.manifest,
-            &offenders,
-            &f.entries,
-            &f.nonce,
-            Vec::new(),
-            true,
-            false,
-            false,
-            &[
-                f.r_anc_s1.clone(),
-                f.r_anc_s2.clone(),
-                r_anc_s3,
-                f.r_ok_s1,
-                f.r_ok_s2.clone(),
-                r_ok_s3,
-            ],
-            &mut qcs_pass,
-        );
-        assert!(
-            matches!(pass, VoucherPrecommitState::CleanQuorum),
-            "remaining 2 honest servers [s2, s3] must still reach CleanQuorum, got {:?}",
-            pass
-        );
-
-        // 1 equivocating (s1) + 1 honest (s2 only, < threshold 2) -> Unsettled citing equivocation.
         let mut qcs_fail = Vec::new();
         let fail = classify_precommit_voucher_state(
             &v,
@@ -1612,12 +1466,12 @@ mod tests {
             true,
             false,
             false,
-            &[f.r_anc_s1, f.r_anc_s2, f.r_ok_s2],
+            &[f.r_anc_s1, f.r_ok_s1],
             &mut qcs_fail,
         );
         assert!(
             matches!(fail, VoucherPrecommitState::Unsettled(ref m) if m.contains("equivocation")),
-            "equivocator + single honest (< threshold) must stay Unsettled(equivocation), got {:?}",
+            "equivocating single protection server must stay Unsettled(equivocation), got {:?}",
             fail
         );
     }

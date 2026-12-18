@@ -229,6 +229,7 @@ pub fn calculate_aggregated_balances_with_rules(
     let mut seen_redeemed_tx: HashMap<(String, String, bool), HashSet<(String, String)>> =
         HashMap::new();
 
+    let now_rfc3339 = human_money_core::services::utils::now_utc().to_rfc3339();
     for instance in w.voucher_store.vouchers.values() {
         let is_own = instance.voucher.creator_profile.id.as_deref() == Some(&id.user_id);
         if !is_own {
@@ -247,7 +248,7 @@ pub fn calculate_aggregated_balances_with_rules(
         ) {
             continue;
         }
-        if instance.voucher.is_expired(None) {
+        if instance.voucher.is_expired(Some(&now_rfc3339)) {
             continue;
         }
 
@@ -448,33 +449,17 @@ pub(crate) fn build_enriched_voucher_details(
         .id
         .as_deref()
         .unwrap_or("");
-    let now_utc = chrono::DateTime::parse_from_rfc3339(
-        &human_money_core::services::utils::get_current_timestamp(),
-    )
-    .map(|dt| dt.with_timezone(&chrono::Utc))
-    .unwrap_or_else(|_| chrono::Utc::now());
+    let now_utc = human_money_core::services::utils::now_utc();
     let now_rfc3339 = now_utc.to_rfc3339();
     let is_expired = matches!(
         raw_details.status,
         human_money_core::wallet::instance::VoucherStatus::Expired
     ) || raw_details.voucher.is_expired(Some(&now_rfc3339));
-    let has_terminal_tx = raw_details
-        .voucher
-        .transactions
-        .iter()
-        .any(|tx| tx.t_type == "redeem" || tx.t_type == "claim");
-    let can_courtesy_redeem = is_expired
-        && matches!(
-            raw_details.status,
-            human_money_core::wallet::instance::VoucherStatus::Active
-                | human_money_core::wallet::instance::VoucherStatus::Expired
-        )
-        && !raw_details.voucher.is_to_creator(&id.user_id)
-        && !has_terminal_tx
-        && parse_fixed_point(&frontend_details.current_amount).is_some_and(|v| v > 0)
-        && !raw_details
-            .voucher
-            .is_past_courtesy_redeem_grace(Some(&now_rfc3339));
+    let can_courtesy_redeem = w
+        .voucher_store
+        .vouchers
+        .get(local_id)
+        .is_some_and(|inst| w.can_courtesy_redeem_voucher(local_id, inst, id, now_utc));
     let expired_days = if is_expired {
         chrono::DateTime::parse_from_rfc3339(&raw_details.voucher.valid_until)
             .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_days().max(0) as u64)
@@ -500,11 +485,7 @@ pub(crate) fn build_enriched_voucher_details(
     frontend_details.can_courtesy_redeem = can_courtesy_redeem;
     frontend_details.trust =
         state.evaluate_voucher_trust(w, creator_id, &raw_details.voucher.signatures);
-    if let Some(manifest) = manifest_opt {
-        frontend_details.reduced_guarantor_protection =
-            manifest.has_reduced_cosigner_protection().unwrap_or(false);
-        frontend_details.manifest_revision = Some(manifest.revision);
-    }
+    let _ = manifest_opt;
     frontend_details.blocking_parent_intent_local_id = w
         .profile
         .l2_send_intents
@@ -512,7 +493,6 @@ pub(crate) fn build_enriched_voucher_details(
         .find(|intent| {
             intent.created_change_local_id.as_deref() == Some(local_id)
                 && intent.terminal_resolution.is_none()
-                && !intent.has_target_slot_quorum()
         })
         .map(|intent| intent.local_instance_id.clone());
     Ok(frontend_details)
@@ -537,6 +517,7 @@ pub fn compute_creator_balances(
         expired_count: usize,
     }
 
+    let now_rfc3339 = human_money_core::services::utils::now_utc().to_rfc3339();
     let mut by_creator: BTreeMap<String, BTreeMap<(String, String, bool), Bucket>> =
         BTreeMap::new();
 
@@ -564,8 +545,8 @@ pub fn compute_creator_balances(
             continue;
         }
 
-        let is_expired =
-            matches!(inst.status, VoucherStatus::Expired) || inst.voucher.is_expired(None);
+        let is_expired = matches!(inst.status, VoucherStatus::Expired)
+            || inst.voucher.is_expired(Some(&now_rfc3339));
 
         let val = w
             .resolve_last_tx_spendable_amount(id, &inst.voucher)
@@ -640,15 +621,111 @@ pub fn get_creator_balances_impl(
     Ok(list)
 }
 
+pub(crate) fn compute_online_protection_sunset_at(
+    valid_until: &str,
+    manifest_opt: Option<&human_money_core::humoco_proto::manifest::AnchorManifest>,
+    lifecycle_opt: Option<&crate::settings::InternalLifecycleState>,
+    policy_opt: Option<&crate::settings::SecurityPolicy>,
+    own_desc_opt: Option<&humoco_market::DropDescriptor>,
+    own_sunset_opt: Option<u64>,
+) -> Option<u64> {
+    let manifest = manifest_opt?;
+    let valid_until_dt = chrono::DateTime::parse_from_rfc3339(valid_until).ok()?;
+    let valid_until_secs: u64 = valid_until_dt.timestamp().try_into().ok()?;
+
+    let srv = &manifest.server;
+    let lock_hex = hex::encode(srv.lock_pub);
+    let admin_hex = hex::encode(srv.admin_pub);
+    let norm_srv_w = crate::services::common::normalize_sync_url(&srv.write_url);
+
+    let matches_srv = |drop_or_admin: &str, write_url: &str| {
+        crate::services::sync_endpoints::drop_pub_matches(drop_or_admin, &admin_hex)
+            || (!norm_srv_w.is_empty()
+                && crate::services::common::normalize_sync_url(write_url) == norm_srv_w)
+    };
+
+    let sunset = lifecycle_opt
+        .and_then(|lc| {
+            lc.l2_probe_cache
+                .get(&lock_hex)
+                .and_then(|p| p.sunset_at)
+                .or_else(|| {
+                    lc.l2_probe_cache
+                        .values()
+                        .find(|p| matches_srv(&p.admin_pub, &p.write_url))
+                        .and_then(|p| p.sunset_at)
+                })
+        })
+        .or_else(|| {
+            policy_opt.and_then(|pol| {
+                pol.market_selected_syncs
+                    .iter()
+                    .find(|d| {
+                        crate::services::sync_endpoints::is_endpoint_deprecating(&d.status)
+                            && matches_srv(&d.drop_pub, &d.write_url)
+                    })
+                    .and_then(|d| d.sunset_at)
+                    .or_else(|| {
+                        pol.public_syncs
+                            .iter()
+                            .find(|ps| {
+                                crate::services::sync_endpoints::is_endpoint_deprecating(&ps.status)
+                                    && matches_srv(&ps.drop_pub, &ps.write_url)
+                            })
+                            .and_then(|ps| ps.sunset_at)
+                    })
+            })
+        })
+        .or_else(|| {
+            own_sunset_opt
+                .filter(|_| own_desc_opt.is_some_and(|d| matches_srv(&d.drop_pub, &d.write_url)))
+        })?;
+
+    let now_secs: u64 = human_money_core::services::utils::now_utc()
+        .timestamp()
+        .try_into()
+        .unwrap_or(0);
+    (sunset > now_secs && sunset < valid_until_secs).then_some(sunset)
+}
+
 pub fn get_voucher_details_impl(
     local_id: String,
     state: &AppState,
 ) -> Result<crate::models::FrontendVoucherDetails, FrontendError> {
-    let service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
-    let details = service
-        .with_wallet_and_identity(|w, id| build_enriched_voucher_details(state, w, id, &local_id))
+    let mut service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
+    let lifecycle = state
+        .get_or_load_internal_lifecycle(&mut service, None)
+        .ok();
+    let policy = state.get_or_load_security_policy(&mut service, None).ok();
+    let own_desc = state
+        .get_or_load_own_sync_descriptor(&mut service, None)
+        .ok()
+        .flatten();
+    let own_sunset = state
+        .get_or_load_own_sync_sunset_at(&mut service, None)
+        .ok()
+        .flatten();
+    let (mut details, valid_until, manifest_opt) = service
+        .with_wallet_and_identity(|w, id| {
+            let det = build_enriched_voucher_details(state, w, id, &local_id)?;
+            let raw = w.get_voucher_details(&local_id)?;
+            let manifest = raw
+                .voucher
+                .layer2_anchor
+                .and_then(|aid| w.profile.l2_anchor_manifests.get(&hex::encode(aid)))
+                .cloned();
+            Ok::<_, human_money_core::Error>((det, raw.voucher.valid_until, manifest))
+        })
         .map_err(FrontendError::from)?
         .map_err(FrontendError::from)?;
+    details.online_protection_sunset_at = compute_online_protection_sunset_at(
+        &valid_until,
+        manifest_opt.as_ref(),
+        lifecycle.as_ref(),
+        policy.as_ref(),
+        own_desc.as_ref(),
+        own_sunset,
+    );
     Ok(details)
 }
 
@@ -955,7 +1032,8 @@ mod tests {
         bob_svc
             .create_detached_signature_response_bundle(
                 &draft,
-                "witness",
+                "guarantor",
+                &minuto_toml,
                 Some("Seen at city hall"),
                 None,
                 human_money_core::ContainerConfig::TargetDid(
@@ -985,7 +1063,6 @@ mod tests {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![],
-            cosigner_veto_pub: None,
         };
         {
             let mut s = bob_state.service.lock().unwrap();
@@ -996,8 +1073,8 @@ mod tests {
             .expect("Unlocked wallet should return overview");
         assert_eq!(overview.groups.len(), 1);
         let g = &overview.groups[0];
-        assert_eq!(g.role, "witness");
-        assert!(!g.carries_liability);
+        assert_eq!(g.role, "guarantor");
+        assert!(g.carries_liability);
         assert_eq!(g.counterparties.len(), 1);
         assert_eq!(
             g.counterparties[0].counterparty_name.as_deref(),
@@ -1153,6 +1230,7 @@ mod tests {
                     use_privacy_mode: Some(false),
                     wot_sync_json: None,
                     contact_card_json: None,
+                    allow_known_offender_recipient: false,
                 },
                 standards,
                 None,
@@ -1571,7 +1649,7 @@ mod tests {
         use ed25519_dalek::{Signer, SigningKey};
         use human_money_core::humoco_proto::{
             encode_quarter,
-            manifest::{AnchorAuthority, AnchorManifest, GenesisTicket, NominatedBy},
+            manifest::{AnchorManifest, GenesisTicket},
         };
         use human_money_core::models::profile::PublicProfile;
         use human_money_core::models::voucher::ValueDefinition;
@@ -1594,7 +1672,7 @@ mod tests {
                 let nonce = [seed; 32];
                 let creator_mig_pub = service
                     .with_wallet_and_identity(|_, id| {
-                        human_money_core::services::l2_gateway::derive_anchor_mig_signing_key(
+                        human_money_core::services::l2_gateway::derive_anchor_root_signing_key(
                             id, &nonce,
                         )
                         .map(|k| k.verifying_key().to_bytes())
@@ -1603,24 +1681,17 @@ mod tests {
                     .unwrap();
                 let retain_q = encode_quarter(year, 1).unwrap();
                 let manifest = AnchorManifest {
-                    revision: 1,
-                    threshold: 1,
-                    servers: vec![crate::sync_client::signed_server_entry_for_test(
+                    server: crate::sync_client::signed_server_entry_for_test(
                         "https://s1.example/sync.php",
                         "https://s1.example/d",
                         &sk,
                         sk.verifying_key().to_bytes(),
-                        NominatedBy::Creator,
-                    )],
-                    authority: AnchorAuthority {
-                        creator_mig_pub,
-                        cosigner_mig_pubs: vec![],
-                    },
-                    migration_chain: vec![],
+                    ),
+                    creator_root_pub: creator_mig_pub,
                     issued_at_ms: 1_760_000_000_000,
                     retain_until_quarter: retain_q,
                 };
-                let anchor_id = manifest.rev1_anchor_id().unwrap();
+                let anchor_id = manifest.anchor_id().unwrap();
                 let mut ticket = GenesisTicket {
                     anchor_id,
                     retain_until_quarter: retain_q,
@@ -2037,14 +2108,12 @@ mod tests {
         pw: &str,
     ) -> [u8; 32] {
         use ed25519_dalek::{Signer, SigningKey};
-        use human_money_core::humoco_proto::{
-            encode_quarter, AnchorAuthority, AnchorManifest, GenesisTicket, NominatedBy,
-        };
+        use human_money_core::humoco_proto::{encode_quarter, AnchorManifest, GenesisTicket};
         let srv_sk = SigningKey::from_bytes(&[0x77u8; 32]);
         let anchor_nonce = [0x77u8; 32];
         let creator_mig_pub = alice
             .with_wallet_and_identity(|_, id| {
-                human_money_core::services::l2_gateway::derive_anchor_mig_signing_key(
+                human_money_core::services::l2_gateway::derive_anchor_root_signing_key(
                     id,
                     &anchor_nonce,
                 )
@@ -2054,24 +2123,17 @@ mod tests {
             })
             .unwrap();
         let manifest = AnchorManifest {
-            revision: 1,
-            threshold: 1,
-            servers: vec![test_utils::signed_server_entry(
+            server: test_utils::signed_server_entry(
                 "https://m7b-app.example/sync.php",
                 "https://m7b-app.example/read",
                 &srv_sk,
                 srv_sk.verifying_key().to_bytes(),
-                NominatedBy::Creator,
-            )],
-            authority: AnchorAuthority {
-                creator_mig_pub,
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            ),
+            creator_root_pub: creator_mig_pub,
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: encode_quarter(2035, 4).unwrap(),
         };
-        let aid = manifest.rev1_anchor_id().unwrap();
+        let aid = manifest.anchor_id().unwrap();
         let mut ticket = GenesisTicket {
             anchor_id: aid,
             retain_until_quarter: manifest.retain_until_quarter,
@@ -2188,7 +2250,8 @@ mod tests {
             1
         );
 
-        // App aggregated balance must match Core spendable balance (50.00, excluding intent-blocked 20.00).
+        // B4: While parent intent is unresolved without conflict, 20.00 split change stays spendable (70.00 total)
+        // with `parent_l2_intent_pending == true`, matching Core and App parity.
         let (app_after, core_after) = alice
             .with_wallet_and_identity(|w, id| {
                 (
@@ -2200,26 +2263,55 @@ mod tests {
         assert_eq!(core_after.len(), 1);
         assert_eq!(
             parse_fixed_point(&core_after[0].total_amount),
-            parse_fixed_point("50")
+            parse_fixed_point("70")
         );
         assert_eq!(app_after.len(), 1);
         assert_eq!(
             parse_fixed_point(&app_after[0].total_amount),
-            parse_fixed_point("50"),
-            "M7b: calculate_aggregated_balances must exclude Active vouchers blocked by unresolved L2 send intents"
+            parse_fixed_point("70"),
+            "B4: unconflicted split change remains available before L2 confirmation"
+        );
+
+        // Once the parent intent encounters a conflict/suspicion, both Core and App exclude the blocked 20.00 change.
+        {
+            let (w, _) = alice.get_unlocked_mut_for_test();
+            let intent = w.profile.l2_send_intents.values_mut().next().unwrap();
+            intent.terminal_resolution = Some(
+                human_money_core::models::l2_intent::IntentTerminalResolution::Conflicted {
+                    resolved_at_ms: 1_760_000_000_000,
+                    observed_child: "competing-child".into(),
+                },
+            );
+        }
+        let (app_blocked, core_blocked) = alice
+            .with_wallet_and_identity(|w, id| {
+                (
+                    calculate_aggregated_balances(w, id),
+                    w.get_total_balance_by_currency(id),
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            parse_fixed_point(&core_blocked[0].total_amount),
+            parse_fixed_point("50")
         );
         assert_eq!(
-            parse_fixed_point(&app_after[0].own_available_amount),
+            parse_fixed_point(&app_blocked[0].total_amount),
+            parse_fixed_point("50"),
+            "M7b: calculate_aggregated_balances must exclude Active vouchers blocked by conflicted L2 send intents"
+        );
+        assert_eq!(
+            parse_fixed_point(&app_blocked[0].own_available_amount),
             parse_fixed_point("50")
         );
         // R3-1: The blocked 20.00 own Active change voucher is NOT circulating debt (only 10.00 sent to Bob is).
         assert_eq!(
-            parse_fixed_point(&app_after[0].own_circulating_amount),
+            parse_fixed_point(&app_blocked[0].own_circulating_amount),
             parse_fixed_point("10"),
             "R3-1: intent-blocked own Active voucher must not inflate own_circulating_amount"
         );
         assert_eq!(
-            parse_fixed_point(&app_after[0].net_balance),
+            parse_fixed_point(&app_blocked[0].net_balance),
             parse_fixed_point("-10"),
             "R3-1: net_balance must reflect 10.00 actually circulating, not 30.00"
         );
@@ -2480,6 +2572,119 @@ mod tests {
             parse_fixed_point(&bal[0].own_circulating_amount),
             parse_fixed_point("13"),
             "#17a.3: guarantor claim reduces circulating amount once (deduped), while Quarantined redemptions are ignored"
+        );
+    }
+
+    #[test]
+    fn test_compute_online_protection_sunset_at_requires_strictly_before_valid_until() {
+        use ed25519_dalek::{Signer, SigningKey};
+        use human_money_core::humoco_proto::manifest::{AnchorManifest, ServerEntry};
+
+        let admin_sk = SigningKey::from_bytes(&[0x41u8; 32]);
+        let admin_pub = admin_sk.verifying_key().to_bytes();
+        let lock_pub = [0x42u8; 32];
+        let wu = "https://sunset.example/sync.php".to_string();
+        let ru = "https://sunset.example/d".to_string();
+        let admin_hex = hex::encode(admin_pub);
+        let lock_hex = hex::encode(lock_pub);
+        let del_msg = human_money_core::humoco_proto::format_lock_delegate_hex_message(
+            &admin_hex,
+            &lock_hex,
+            &wu,
+            &ru,
+            1_760_000_000,
+        );
+        let manifest = AnchorManifest {
+            server: ServerEntry {
+                write_url: wu.clone(),
+                read_url: ru.clone(),
+                admin_pub,
+                lock_pub,
+                locator_issued_at: 1_760_000_000,
+                locator_sig: admin_sk.sign(del_msg.as_bytes()).to_bytes(),
+            },
+            creator_root_pub: [0x43u8; 32],
+            issued_at_ms: 1_760_000_000_000,
+            retain_until_quarter: 8200,
+        };
+
+        let valid_until_secs = 1_800_000_000i64;
+        let valid_until_str = chrono::DateTime::<chrono::Utc>::from_timestamp(valid_until_secs, 0)
+            .unwrap()
+            .to_rfc3339();
+
+        // No manifest -> None
+        assert_eq!(
+            compute_online_protection_sunset_at(&valid_until_str, None, None, None, None, None),
+            None
+        );
+
+        let policy_with_sunset = |ts: u64| crate::settings::SecurityPolicy {
+            market_selected_syncs: vec![crate::models::FrontendSyncDescriptor {
+                write_url: wu.clone(),
+                read_url: ru.clone(),
+                drop_pub: admin_hex.clone(),
+                status: "deprecating".into(),
+                sunset_at: Some(ts),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let before = (valid_until_secs as u64) - 86_400;
+        assert_eq!(
+            compute_online_protection_sunset_at(
+                &valid_until_str,
+                Some(&manifest),
+                None,
+                Some(&policy_with_sunset(before)),
+                None,
+                None,
+            ),
+            Some(before),
+            "sunset strictly before valid_until must be surfaced"
+        );
+
+        let exact = valid_until_secs as u64;
+        assert_eq!(
+            compute_online_protection_sunset_at(
+                &valid_until_str,
+                Some(&manifest),
+                None,
+                Some(&policy_with_sunset(exact)),
+                None,
+                None,
+            ),
+            None,
+            "sunset equal to valid_until must not trigger calm sunset notice"
+        );
+
+        let after = (valid_until_secs as u64) + 86_400;
+        assert_eq!(
+            compute_online_protection_sunset_at(
+                &valid_until_str,
+                Some(&manifest),
+                None,
+                Some(&policy_with_sunset(after)),
+                None,
+                None,
+            ),
+            None,
+            "sunset after valid_until must not trigger calm sunset notice"
+        );
+
+        let past = 1_500_000_000u64;
+        assert_eq!(
+            compute_online_protection_sunset_at(
+                &valid_until_str,
+                Some(&manifest),
+                None,
+                Some(&policy_with_sunset(past)),
+                None,
+                None,
+            ),
+            None,
+            "already-elapsed sunset must not show present-tense active-until notice"
         );
     }
 }

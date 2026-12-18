@@ -409,7 +409,6 @@ fn save_unrated_contact(
                 has_peer_list: false,
                 peer_list_updated_at: None,
                 syncs,
-                cosigner_veto_pub: None,
             },
             Some(TEST_PW),
         )
@@ -471,6 +470,22 @@ async fn setup_alice_and_bob_post_pay_fixture(
         .unwrap()
         .push(bob_probe_a.access_pubkey);
 
+    let bob_acl_res = sync_post_channels_with_options_impl(
+        None,
+        None,
+        None,
+        false,
+        Some(TEST_PW.into()),
+        &bob_state,
+    )
+    .await
+    .unwrap();
+    assert!(
+        bob_acl_res.errors.is_empty(),
+        "Bob initial post_acl upload failed: {:?}",
+        bob_acl_res.errors
+    );
+
     (
         alice_state,
         alice_did,
@@ -500,6 +515,7 @@ async fn send_payment_request_via_post_enforces_own_list_only_and_hard_geo_lock(
         let pkg_charlie = humoco_wot::WotSyncPackage {
             format_version: 1,
             lists: vec![charlie_jwt],
+            server_equivocations: Vec::new(),
         };
         let can_ch = crate::state::canonicalize_did(&charlie_real_did).unwrap();
         reg.set_contact_trust(&can_ch, 2, 2, now).unwrap();
@@ -652,24 +668,26 @@ async fn incoming_payment_request_rejects_spoofed_to_did_mismatch() {
         PayloadType::Generic(humoco_market::PAYLOAD_PAYMENT_REQUEST_V1.into()),
     )
     .unwrap();
-    let env = humoco_market::PostEnvelope::new(
-        "msg-spoof-1",
+    let bob_pk = human_money_core::crypto::get_pubkey_from_user_id(&bob_did).unwrap();
+    let env = humoco_market::PostEnvelope::new_signed(
+        &eve_sk,
         &eve_did,
+        &bob_pk,
+        "msg-spoof-1",
         crate::sync_client::current_unix_timestamp(),
         vec![],
+        None,
         serde_json::to_vec(&container).unwrap(),
-    );
-    let bob_pk = human_money_core::crypto::get_pubkey_from_user_id(&bob_did).unwrap();
+    )
+    .unwrap();
     let box_entry = humoco_market::seal_post_box(&eve_sk, &bob_pk, &env).unwrap();
-    let slot_blob =
-        humoco_market::pack_post_slot(&[9u8; 32], &[box_entry], humoco_market::DROP_POST_MAX_BYTES)
-            .unwrap()
-            .blob;
     server_b
-        .slots
+        .post_boxes
         .lock()
         .unwrap()
-        .insert(format!("{}.post", bob_access_pk), slot_blob);
+        .entry(bob_access_pk)
+        .or_default()
+        .push(box_entry);
 
     let spoof_res = sync_post_channels_with_options_impl(
         None,

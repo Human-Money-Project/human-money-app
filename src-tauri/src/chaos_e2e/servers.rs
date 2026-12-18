@@ -137,7 +137,6 @@ return [
         'pow_base_bits'                => 0,
         'allow_pow_tickets'            => {allow_pow},
         'ticket_pow_bits'              => 8,
-        'proposal_timelock_secs'       => 1,
     ],
 ];
 "#
@@ -189,7 +188,7 @@ register_path = "/register"
 max_total_storage_mb = 64
 max_free_pool_mb = 32
 max_free_users = 1000
-inactive_free_account_days = 120
+inactive_free_account_days = 90
 downgrade_grace_days = 7
 
 [media]
@@ -209,9 +208,6 @@ max_inodes = 50000
 max_buckets = 50000
 max_entries_per_bucket = 1024
 max_entries_per_bound_bucket = 512
-pre_freeze_ttl_secs = 1800
-proposal_timelock_secs = 1
-creator_inactivity_secs = 2592000
 
 [security]
 admin_token_hash = ""
@@ -263,13 +259,7 @@ impl LiveSyncServer {
             let config_path = match flavor {
                 ServerFlavor::Php => {
                     let php_src = repo_root_dir().join("humoco-sync").join("php");
-                    for fname in [
-                        "sync.php",
-                        "lock_handler.php",
-                        "lock_rotation.php",
-                        "index.html",
-                        "robots.txt",
-                    ] {
+                    for fname in ["sync.php", "lock_handler.php", "index.html", "robots.txt"] {
                         fs::copy(php_src.join(fname), server_dir.join(fname))
                             .map_err(|e| format!("Failed to copy PHP file {fname}: {e}"))?;
                     }

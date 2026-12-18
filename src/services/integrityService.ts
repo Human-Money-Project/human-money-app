@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { FullProofDetails, ProofOfDoubleSpendSummary, ProofImportResult, IntegrityReport } from "../types";
+import { FullProofDetails, ProofOfDoubleSpendSummary, ProofImportResult, IntegrityReport, FrontendPostDepositResult } from "../types";
 import { APP_EVENTS, emitAppEvent } from "../utils/appEvents";
 
 export interface ConflictOverrideArgs {
@@ -41,6 +41,14 @@ export const integrityService = {
         });
         emitAppEvent(APP_EVENTS.CONFLICTS_UPDATED);
         return res;
+    },
+
+    sendResolutionEndorsementViaPost: async (args: { proofId: string; recipientDid: string; password?: string }) => {
+        return await invoke<FrontendPostDepositResult>("send_resolution_endorsement_via_post", {
+            proofId: args.proofId,
+            recipientDid: args.recipientDid,
+            password: args.password
+        });
     },
 
     checkIntegrity: async () => {

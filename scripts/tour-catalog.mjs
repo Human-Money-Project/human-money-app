@@ -1024,8 +1024,7 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
             hasOfflineCachedAnchor: true,
             unresolvedIntentsCount: 0,
             pendingRestoreReconciliation: false,
-            expectedLockPubs: ["22".repeat(32)],
-            expectedThreshold: 1,
+            expectedLockPub: "22".repeat(32),
             expectedSource: "live"
         }),
         "check_voucher_l2_status": () => ({ status: "unspent", archived: false }),
@@ -1102,13 +1101,8 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
             passed: true,
             hasLayer2Anchor: false,
             retentionOk: true,
-            sybilIndependentCount: 0,
-            threshold: 0,
-            serverCount: 0,
-            untrustedServersCount: 0,
-            unverifiedDelegationsCount: 0,
             offenderCheckUnverified: false,
-            servers: [],
+            server: null,
             issues: []
         }),
         "export_voucher_standard": () => [1, 2, 3, 4],
@@ -1452,6 +1446,40 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
             localCollision: null
         }),
         "stage_dropped_backup_bytes": () => "/tmp/staged_dropped.hmcbackup",
+        "prepare_android_share_file": () => "10000-mock/sample.transfer",
+        "start_local_peer_session": () => ({
+            active: true,
+            sessionId: "mock-peer-01",
+            connectUri: "humoco://peer?v=1&addrs=192.168.1.20:47800&epk=00&tok=00&label=Mock",
+            localIps: ["192.168.1.20"],
+            port: 47800,
+            expiresAtUnix: 1800000000,
+            receivedExchanges: []
+        }),
+        "stop_local_peer_session": () => null,
+        "get_local_peer_session_status": () => null,
+        "sync_with_local_peer": () => ({
+            exchange: {
+                peerDid: MOCK_USER_DID,
+                peerLabel: "Mock Peer",
+                sasCode: "123456",
+                remoteAddr: "192.168.1.20:47800",
+                rttMs: 14,
+                sentCount: 2,
+                receivedItems: []
+            },
+            syncSummary: {
+                peerDid: MOCK_USER_DID,
+                peerTrustLevel: 2,
+                sentOwnCard: true,
+                sentCardsCount: 2,
+                sentWotEntries: 3,
+                cardsImported: 2,
+                wotListsImported: 1,
+                wotEntriesUpdated: 2,
+                warnings: []
+            }
+        }),
         "sync_backup": () => ({ uploadedTo: 1, authorizedTargets: 1, paddedBytes: 4096, errors: [] }),
         "probe_sync_backup": () => ({
             status: "found",

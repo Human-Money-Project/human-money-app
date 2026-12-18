@@ -60,7 +60,47 @@ struct CardUploadContext {
 
 type ProbeCacheEntry = (String, String, String, bool, Option<SyncRevocationNotice>);
 
-fn is_known_offender(service: &AppService, did: &str) -> bool {
+/// Collects non-expired, non-self, non-muted, non-offender forwardable cards from `store`
+/// for both online slot uploads and direct LAN peer sync.
+pub(crate) fn collect_forwardable_cards<'a>(
+    store: &'a humoco_market::CardStore,
+    now_secs: u64,
+    my_can_did: Option<&str>,
+    exclude_peer_can_did: Option<&str>,
+    sole_reader_pk: Option<[u8; 32]>,
+    muted_dids: &HashSet<String>,
+    is_offender: &dyn Fn(&str) -> bool,
+) -> Vec<(&'a humoco_market::StoredCard, humoco_market::CardEnvelope)> {
+    let mut out = Vec::new();
+    for sc in store.cards.values() {
+        if sc.card.payload.valid_until <= now_secs {
+            continue;
+        }
+        let can =
+            canonicalize_did(&sc.card.payload.did).unwrap_or_else(|_| sc.card.payload.did.clone());
+        if my_can_did == Some(can.as_str())
+            || exclude_peer_can_did == Some(can.as_str())
+            || muted_dids.contains(&can)
+            || is_offender(&sc.card.payload.did)
+        {
+            continue;
+        }
+        if let Some(sole_pk) = sole_reader_pk {
+            if human_money_core::crypto::get_pubkey_from_user_id(&sc.card.payload.did)
+                .ok()
+                .is_some_and(|pk| *pk.as_bytes() == sole_pk)
+            {
+                continue;
+            }
+        }
+        if let Some(env) = humoco_market::forward_envelope(sc) {
+            out.push((sc, env));
+        }
+    }
+    out
+}
+
+pub(crate) fn is_known_offender(service: &AppService, did: &str) -> bool {
     service
         .with_wallet(|wallet| matches!(wallet.check_reputation(did), TrustStatus::KnownOffender(_)))
         .unwrap_or(false)
@@ -1432,6 +1472,7 @@ pub(crate) async fn probe_contact_syncs_with_session(
                     market: unlocked_first_sync,
                     post: unlocked_first_sync,
                     sync_backup: true,
+                    sync_backup_force: true,
                     ..Default::default()
                 });
             }
@@ -1852,82 +1893,35 @@ pub(crate) fn import_decrypted_card_bundle(
     }
 
     for env in &bundle.envelopes {
-        if let Some(my_pk) = own_pk_bytes {
-            if let Ok(card) = humoco_market::verify_sd_card(&env.card_wire) {
-                if human_money_core::crypto::get_pubkey_from_user_id(&card.payload.did)
-                    .ok()
-                    .map(|pk| *pk.as_bytes())
-                    == Some(my_pk)
-                {
-                    continue;
-                }
-            }
+        let Ok(ingest) = crate::state::ingest_card_envelope_in_memory(
+            env,
+            Some(bundle.writer_did.as_str()),
+            now_secs,
+            max_stored_cards,
+            service,
+            own_pk_bytes,
+            store,
+            address_book,
+        ) else {
+            continue;
+        };
+        if ingest.address_book_changed {
+            *contacts_changed = true;
         }
-        let outcome = service.with_wallet(|wallet| {
-            let is_offender =
-                |did: &str| matches!(wallet.check_reputation(did), TrustStatus::KnownOffender(_));
-            let own_coords = wallet
-                .profile
-                .coordinates
-                .as_deref()
-                .and_then(humoco_market::parse_coordinates_pair);
-            humoco_market::accept_envelope_with_writer(
-                store,
-                env,
-                Some(bundle.writer_did.as_str()),
-                now_secs,
-                max_stored_cards,
-                own_coords,
-                &is_offender,
-            )
-        });
-
-        if let Ok(humoco_market::AcceptOutcome::Accepted { did, .. }) = outcome {
-            if let Some(stored) = store.cards.get(&did) {
-                if stored.card.disclosures.is_empty() {
-                    applied_tombstones += 1;
-                    if crate::state::clear_contact_picture_on_card_tombstone(address_book, &did) {
-                        *contacts_changed = true;
-                    }
-                } else {
-                    count += 1;
-                    sync_state
-                        .sync_sources_by_did
-                        .insert(did.clone(), read_url.to_string());
-
-                    let prev_ids = before_ads_by_did.entry(did.clone()).or_default();
+        if let humoco_market::AcceptOutcome::Accepted { did, .. } = ingest.accept_outcome {
+            if ingest.is_tombstone {
+                applied_tombstones += 1;
+            } else {
+                count += 1;
+                sync_state
+                    .sync_sources_by_did
+                    .insert(did.clone(), read_url.to_string());
+                if let Some(stored) = store.cards.get(&did) {
+                    let prev_ids = before_ads_by_did.entry(did).or_default();
                     for ad in humoco_market::sd_card::active_ads(&stored.card, now_secs) {
                         if prev_ids.insert(ad.id) {
                             new_ads += 1;
                         }
-                    }
-                    let card_syncs = sanitize_untrusted_sync_descriptors(
-                        &stored.card.payload.drops,
-                        humoco_market::MAX_CARD_DROPS,
-                    );
-                    let card_profile = humoco_market::extract_public_profile(&stored.card);
-                    let card_coords = humoco_market::extract_card_coordinates(&stored.card);
-                    if crate::state::apply_contact_update_from_card(
-                        address_book,
-                        &did,
-                        &card_syncs,
-                        Some(&card_profile),
-                    ) {
-                        *contacts_changed = true;
-                    }
-                    if crate::state::apply_card_coordinates_to_contact(
-                        address_book,
-                        &did,
-                        card_coords.as_deref(),
-                    ) {
-                        *contacts_changed = true;
-                    }
-                    if crate::state::apply_card_cosigner_veto_pub_to_contact(
-                        address_book,
-                        &did,
-                        stored.card.payload.cosigner_veto_pub.as_deref(),
-                    ) {
-                        *contacts_changed = true;
                     }
                 }
             }
@@ -2387,32 +2381,22 @@ pub(crate) async fn sync_card_upload_channel(
         }
 
         let mut forward_candidates: Vec<&humoco_market::StoredCard> = Vec::new();
-        for sc in ctx.store.cards.values() {
-            if sc.card.payload.valid_until <= now_secs {
-                continue;
-            }
-            let can = canonicalize_did(&sc.card.payload.did)
-                .unwrap_or_else(|_| sc.card.payload.did.clone());
-            if my_can_did.as_deref() == Some(can.as_str())
-                || ctx.offenders.contains(&can)
-                || ctx.muted.contains(&can)
-            {
-                continue;
-            }
-            if let Some(sole_pk) = sole_reader_pk {
-                if human_money_core::crypto::get_pubkey_from_user_id(&sc.card.payload.did)
-                    .ok()
-                    .is_some_and(|pk| *pk.as_bytes() == sole_pk)
-                {
-                    continue;
-                }
-            }
-            if let Some(env) = humoco_market::forward_envelope(sc) {
-                let card_key = sc.card.payload.did.clone();
-                wire_meta.insert(env.card_wire, (card_key.clone(), sc.card.payload.v));
-                card_by_did.insert(card_key, sc);
-                forward_candidates.push(sc);
-            }
+        for (sc, env) in collect_forwardable_cards(
+            &ctx.store,
+            now_secs,
+            my_can_did.as_deref(),
+            None,
+            sole_reader_pk,
+            &ctx.muted,
+            &|did| {
+                let can = canonicalize_did(did).unwrap_or_else(|_| did.to_string());
+                ctx.offenders.contains(&can)
+            },
+        ) {
+            let card_key = sc.card.payload.did.clone();
+            wire_meta.insert(env.card_wire, (card_key.clone(), sc.card.payload.v));
+            card_by_did.insert(card_key, sc);
+            forward_candidates.push(sc);
         }
 
         for (blob_id, _) in &ctx.active_media_blobs {
@@ -2966,6 +2950,7 @@ mod tests {
                 replacement: None,
                 signature: "00".repeat(64),
             }),
+            relocation: None,
         };
 
         {
@@ -3107,7 +3092,6 @@ mod tests {
                         has_peer_list: false,
                         peer_list_updated_at: None,
                         syncs: vec![mk_ep(&format!("{}/sync.php", server.base_url))],
-                        cosigner_veto_pub: None,
                     },
                     Some(password),
                 )
@@ -3129,7 +3113,6 @@ mod tests {
                         has_peer_list: false,
                         peer_list_updated_at: None,
                         syncs: vec![mk_ep(&format!("{}/sync.php", server.base_url))],
-                        cosigner_veto_pub: None,
                     },
                     Some(password),
                 )
@@ -3164,7 +3147,6 @@ mod tests {
                         has_peer_list: false,
                         peer_list_updated_at: None,
                         syncs: vec![],
-                        cosigner_veto_pub: None,
                     },
                     Some(password),
                 )
@@ -3351,6 +3333,7 @@ mod tests {
                 replacement: None,
                 signature: "00".repeat(64),
             }),
+            relocation: None,
         };
 
         let now = sync_client::current_unix_timestamp();
@@ -3388,7 +3371,6 @@ mod tests {
                             last_probed_at: Some(now.saturating_sub(120)),
                             ..Default::default()
                         }],
-                        cosigner_veto_pub: None,
                     },
                     Some(password),
                 )
@@ -3445,7 +3427,6 @@ mod tests {
                 has_peer_list: false,
                 peer_list_updated_at: None,
                 syncs: vec![],
-                cosigner_veto_pub: None,
             };
         assert_eq!(
             contact_display_label(&mk_contact(Some(" Alice "), Some(" Doe "), Some("Org"))),
@@ -3826,6 +3807,7 @@ mod tests {
             allow: vec![],
             last_members_hash: Default::default(),
             revocation: None,
+            relocation: None,
         };
 
         {

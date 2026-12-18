@@ -10,6 +10,7 @@ import {
     ReceiveSuccessPayload,
     ThreadContext,
 } from "../types";
+import type { RejectDelayedBundleResult } from "./transferService";
 import { afterWalletMutation, triggerAutoBackup } from "../sync/syncBridge";
 import { APP_EVENTS, emitAppEvent } from "../utils/appEvents";
 import { detectIsWifiConnection } from "../utils/networkStatus";
@@ -22,10 +23,16 @@ export function notifyPostInboxUpdated(): void {
 export const postService = {
     depositTransferToPost: async (
         bundleId: string,
-        password?: string
+        password?: string,
+        options?: {
+            recipientOpenTokenB64?: string;
+            recipientSyncs?: FrontendSyncDescriptor[];
+        }
     ): Promise<FrontendPostDepositResult> => {
         const res = await invoke<FrontendPostDepositResult>("deposit_transfer_to_post", {
             bundleId,
+            recipientOpenTokenB64: options?.recipientOpenTokenB64 ?? undefined,
+            recipientSyncs: options?.recipientSyncs?.length ? options.recipientSyncs : undefined,
             password: password || undefined,
         });
         notifyPostInboxUpdated();
@@ -208,6 +215,88 @@ export const postService = {
         password?: string
     ): Promise<FrontendPostInboxSummary> => {
         return await invoke<FrontendPostInboxSummary>("get_post_inbox_summary", password ? { password } : {});
+    },
+
+    acceptPendingNonContactPayment: async (
+        msgId: string,
+        senderDid: string,
+        saveAsContact: boolean,
+        password?: string
+    ): Promise<ReceiveSuccessPayload> => {
+        const res = await invoke<ReceiveSuccessPayload>("accept_pending_non_contact_payment", {
+            msgId,
+            senderDid,
+            saveAsContact,
+            password: password || undefined,
+        });
+        if (res?.newlyCommitted !== false) {
+            afterWalletMutation(password, {
+                contactsUpdated: saveAsContact,
+            });
+        }
+        notifyPostInboxUpdated();
+        notifyAppNoticesUpdated();
+        return res;
+    },
+
+    dismissPendingNonContactPayment: async (
+        msgId: string,
+        senderDid: string,
+        muteSender: boolean,
+        password?: string
+    ): Promise<void> => {
+        await invoke<void>("dismiss_pending_non_contact_payment", {
+            msgId,
+            senderDid,
+            muteSender,
+            password: password || undefined,
+        });
+        notifyPostInboxUpdated();
+        notifyAppNoticesUpdated();
+    },
+
+    returnPendingNonContactPayment: async (
+        msgId: string,
+        senderDid: string,
+        password?: string
+    ): Promise<RejectDelayedBundleResult> => {
+        const res = await invoke<RejectDelayedBundleResult>("return_pending_non_contact_payment", {
+            msgId,
+            senderDid,
+            password: password || undefined,
+        });
+        afterWalletMutation(password);
+        notifyPostInboxUpdated();
+        notifyAppNoticesUpdated();
+        return res;
+    },
+
+    unmutePostSender: async (
+        senderDid: string,
+        password?: string
+    ): Promise<string[]> => {
+        const res = await invoke<string[]>("unmute_post_sender", {
+            senderDid,
+            password: password || undefined,
+        });
+        notifyPostInboxUpdated();
+        return res;
+    },
+
+    rotatePostInboxKeys: async (
+        rotateSalt: boolean,
+        rotateOpenToken: boolean,
+        dropPreviousOpenToken: boolean,
+        password?: string
+    ): Promise<string | null> => {
+        const res = await invoke<string | null>("rotate_post_inbox_keys", {
+            rotateSalt,
+            rotateOpenToken,
+            dropPreviousOpenToken,
+            password: password || undefined,
+        });
+        notifyPostInboxUpdated();
+        return res;
     },
 
     syncPostChannels: async (

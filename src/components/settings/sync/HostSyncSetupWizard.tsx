@@ -66,41 +66,52 @@ export const HostSyncSetupWizard: React.FC<HostSyncSetupWizardProps> = ({
 }) => {
     const { t } = useTranslation();
     const { protectAction } = useSession();
-    const [isDownloadingZip, setIsDownloadingZip] = useState(false);
+    const [isDownloadingPhpZip, setIsDownloadingPhpZip] = useState(false);
+    const [isDownloadingRustZip, setIsDownloadingRustZip] = useState(false);
     const [isTestingHost, setIsTestingHost] = useState(false);
     const [syncIndex, setSyncIndex] = useState<number>(0);
     const [ownServerConflictUrl, setOwnServerConflictUrl] = useState<string | null>(null);
     const [isConnectingMember, setIsConnectingMember] = useState(false);
 
-    const handleDownloadZip = async () => {
-        setIsDownloadingZip(true);
+    const handleDownloadSetupZip = async (kind: 'php' | 'rust') => {
+        const setLoading = kind === 'rust' ? setIsDownloadingRustZip : setIsDownloadingPhpZip;
+        setLoading(true);
         onFeedback(null);
         try {
+            const rawUrl = hostWebspaceUrl.trim();
+            const publicBaseUrl =
+                kind === 'rust' && rawUrl.length > 0
+                    ? normalizeSyncUrlInput(rawUrl) || rawUrl
+                    : undefined;
             const draft = await protectAction(async (pwd) => {
                 return await marketService.prepareSyncSetup(
-                    { policy: hostPolicy, syncIndex, ...normalizeHostQuotas(hostQuotas) },
+                    { policy: hostPolicy, syncIndex, publicBaseUrl, ...normalizeHostQuotas(hostQuotas) },
                     pwd || undefined
                 );
             }, protectCommandOptions('prepare_sync_setup'));
             if (draft) {
-                if (!draft.zipBase64) {
+                const payloadBase64 = kind === 'rust' ? draft.rustZipBase64 : draft.zipBase64;
+                if (!payloadBase64) {
                     throw new Error('Failed to generate setup ZIP archive.');
                 }
-                const binary = globalThis.atob(draft.zipBase64);
+                const binary = globalThis.atob(payloadBase64);
                 const zipBytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
                 const saved = await saveBytesToFile(zipBytes, {
-                    defaultFilename: 'humoco-sync-setup.zip',
+                    defaultFilename: kind === 'rust' ? 'humoco-sync-rust-setup.zip' : 'humoco-sync-setup.zip',
                     filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
                     mimeType: 'application/zip',
                 });
                 if (saved) {
-                    onFeedback({ type: 'success', message: t('settings.syncZipSaved') });
+                    onFeedback({
+                        type: 'success',
+                        message: t(kind === 'rust' ? 'settings.syncRustZipSaved' : 'settings.syncZipSaved'),
+                    });
                 }
             }
         } catch (err) {
             onFeedback({ type: 'error', message: translateError(err, t) });
         } finally {
-            setIsDownloadingZip(false);
+            setLoading(false);
         }
     };
 
@@ -254,12 +265,25 @@ export const HostSyncSetupWizard: React.FC<HostSyncSetupWizardProps> = ({
                         type="button"
                         variant="outline"
                         size="sm"
-                        onClick={handleDownloadZip}
-                        disabled={isDownloadingZip}
+                        onClick={() => handleDownloadSetupZip('php')}
+                        disabled={isDownloadingPhpZip || isDownloadingRustZip}
                         className="gap-2"
                     >
                         <FileArchive size={14} className="text-theme-primary" />
-                        <span>{isDownloadingZip ? t('common.saving') : t('settings.syncHostDownloadZip')}</span>
+                        <span>{isDownloadingPhpZip ? t('common.saving') : t('settings.syncHostDownloadZip')}</span>
+                    </Button>
+
+                    <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleDownloadSetupZip('rust')}
+                        disabled={isDownloadingPhpZip || isDownloadingRustZip}
+                        data-testid="host-download-rust-zip-btn"
+                        className="gap-2"
+                    >
+                        <FileArchive size={14} className="text-theme-primary" />
+                        <span>{isDownloadingRustZip ? t('common.saving') : t('settings.syncHostDownloadRustZip')}</span>
                     </Button>
 
                     <Button
@@ -289,7 +313,7 @@ export const HostSyncSetupWizard: React.FC<HostSyncSetupWizardProps> = ({
                         <li>
                             {t(
                                 'settings.syncHostNextStepRust',
-                                'Rust server (config.toml): Save the copied configuration as config.toml on your server and start humoco-sync-server.'
+                                'Rust server (humoco-sync-rust-setup.zip): Extract on your Linux server and run "docker compose up -d" or "sudo bash install.sh" (or copy config.toml alone).'
                             )}
                         </li>
                         <li>

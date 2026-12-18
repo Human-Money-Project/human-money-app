@@ -366,6 +366,9 @@ fn should_run_periodic_post_sync(state: &AppState) -> bool {
 }
 
 fn active_session_generation(state: &AppState) -> Option<u64> {
+    if state.enforce_auto_logout_if_expired() {
+        return None;
+    }
     let service = state.lock_service().ok()?;
     if service.is_wallet_unlocked() && service.is_session_active() {
         Some(state.current_session_generation())
@@ -518,6 +521,7 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                             schedule.sync_backup_no_targets = true;
                             schedule.next_sync_backup_at = None;
                             schedule.sync_backup_consecutive_failures = 0;
+                            let _ = app.emit("humoco://backup-updated", serde_json::Value::Null);
                         } else {
                             if res.errors.is_empty() {
                                 log::debug!(
@@ -1301,13 +1305,17 @@ mod tests {
 
         // Pending outgoing PoST outbox entry MUST still trigger periodic retries even when background accept is false
         {
-            let envelope = humoco_market::PostEnvelope::new(
-                "msg-pending-1".to_string(),
+            let envelope = humoco_market::PostEnvelope::new_signed(
+                &bob_sk,
                 &bob_did,
+                &bob_sk.verifying_key(),
+                "msg-pending-1".to_string(),
                 1_700_000_000,
                 Vec::new(),
+                None,
                 vec![1u8; 16],
-            );
+            )
+            .unwrap();
             let box_entry =
                 humoco_market::seal_post_box(&bob_sk, &bob_sk.verifying_key(), &envelope).unwrap();
             let mut service = state.lock_service().unwrap();
@@ -1323,6 +1331,8 @@ mod tests {
                 entry: box_entry,
                 created_at: 1_700_000_000,
                 deposited_server_count: 0,
+                target_open_token_b64: None,
+                target_syncs: Vec::new(),
             });
             crate::services::post_service::save_post_state_with_service(
                 &state,

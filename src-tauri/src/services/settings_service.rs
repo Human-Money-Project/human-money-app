@@ -202,6 +202,7 @@ pub fn patch_security_policy_impl(
             };
         })
         .map_err(FrontendError::from)?;
+    state.touch_session_activity();
     if updated.session_timeout_seconds == 0 {
         service.lock_session();
         state.clear_one_shot_pin_grant();
@@ -272,6 +273,7 @@ pub async fn clear_local_cache_impl(
                 caches.card_store = None;
                 caches.sync_state = None;
                 caches.post_poll_cache = None;
+                caches.pending_non_contact_payments = None;
                 caches.app_notices = None;
                 caches.media_negative_cache.clear();
             });
@@ -1401,5 +1403,55 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(removed, 5);
+    }
+
+    #[test]
+    fn test_patch_auto_logout_touches_activity_on_save() {
+        let dir_guard = TempDirGuard(crate::test_support::temp_test_dir("auto_logout_access"));
+        let pw = "MasterPass-AutoLogout-2026!";
+        let svc = crate::test_support::setup_test_app(
+            &dir_guard.0.join("wallet"),
+            "AutoLogout Access Tester",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let state = AppState::new(svc);
+        {
+            let mut s = state.service.lock().unwrap();
+            state.initialize_profile_session(&mut s, pw).unwrap();
+        }
+
+        // Shift activity to 10 minutes ago: not expired against default 15m (900s),
+        // and shortening auto_logout to 5m (300s) must touch activity on save so the user
+        // is NOT immediately logged out right after clicking Save.
+        let now_mono = std::time::Instant::now();
+        let now_wall = crate::session::current_wall_ms();
+        state.set_session_activity_for_test(crate::session::SessionActivity {
+            last_activity_mono: now_mono
+                .checked_sub(std::time::Duration::from_secs(600))
+                .unwrap_or(now_mono),
+            last_activity_wall_ms: now_wall.saturating_sub(600_000),
+        });
+        assert!(
+            !state.is_auto_logout_expired(),
+            "positive baseline: 10m idle must not be expired under default 15m (900s) auto_logout"
+        );
+
+        let updated = patch_security_policy_impl(
+            SecurityPolicyPatch {
+                auto_logout_seconds: Some(300),
+                auto_logout_on_hide: Some(true),
+                ..Default::default()
+            },
+            Some(pw.to_string()),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(updated.auto_logout_seconds, 300);
+        assert!(updated.auto_logout_on_hide);
+        assert!(
+            !state.is_auto_logout_expired(),
+            "shortening auto_logout_seconds must refresh session activity so save does not immediately log out"
+        );
     }
 }

@@ -6,6 +6,7 @@ import { ModalShell } from './ModalShell';
 import { Button } from './Button';
 import { readFromClipboard } from '../../utils/clipboard';
 import { logger } from '../../utils/log';
+import { withBackgroundLogoutSuppressed } from '../../utils/backgroundLogoutGuard';
 import { stringifyError } from '../../utils/errorHelper';
 
 interface BarcodeDetectorInstance {
@@ -149,9 +150,11 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
 
         const start = async () => {
             try {
-                const stream = await navigator.mediaDevices.getUserMedia({
-                    video: { facingMode: 'environment' },
-                });
+                const stream = await withBackgroundLogoutSuppressed(() =>
+                    navigator.mediaDevices.getUserMedia({
+                        video: { facingMode: 'environment' },
+                    }),
+                );
                 if (!active) {
                     stream.getTracks().forEach((track) => track.stop());
                     return;

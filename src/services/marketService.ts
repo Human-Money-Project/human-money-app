@@ -13,6 +13,7 @@ import {
     FrontendMemberPolicyDto,
     FrontendSyncSetupDraft,
     FrontendSyncAdminStatus,
+    FrontendSyncRelocationResult,
     FrontendSyncAdminUpdateRequest,
     FrontendSyncConnectionTestResult,
     FrontendDiscoveredSync,
@@ -150,6 +151,7 @@ export const marketService = {
             maxTotalStorageMb?: number;
             maxUserStorageMb?: number;
             syncIndex?: number;
+            publicBaseUrl?: string;
         },
         password?: string
     ): Promise<FrontendSyncSetupDraft> => {
@@ -159,6 +161,7 @@ export const marketService = {
             maxTotalStorageMb: args?.maxTotalStorageMb,
             maxUserStorageMb: args?.maxUserStorageMb,
             syncIndex: args?.syncIndex,
+            publicBaseUrl: args?.publicBaseUrl || undefined,
             password: password || undefined,
         });
     },
@@ -301,6 +304,16 @@ export const marketService = {
             effectiveAt,
             reason: reason || undefined,
             replacementWriteUrl: replacementWriteUrl || undefined,
+            password: password || undefined,
+        });
+    },
+
+    completeOwnSyncRelocation: async (
+        newWriteUrl: string,
+        password?: string
+    ): Promise<FrontendSyncRelocationResult> => {
+        return await invoke<FrontendSyncRelocationResult>("complete_own_sync_relocation", {
+            newWriteUrl,
             password: password || undefined,
         });
     },

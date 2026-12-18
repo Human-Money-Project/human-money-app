@@ -114,7 +114,7 @@ describe('BugReportView Component', () => {
 
     fireEvent.click(openIssueButton);
 
-    expect(openUrl).toHaveBeenCalledWith('https://github.com/minutogit/human-money-app/issues/new');
+    expect(openUrl).toHaveBeenCalledWith('https://github.com/Human-Money-Project/human-money-app/issues/new');
   });
 
   it('calls onBack when the back button is clicked', async () => {

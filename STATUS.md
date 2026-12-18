@@ -1,12 +1,36 @@
 ---
 project: human-money-app
-version: "0.7.3"
+version: "0.9.1"
 phase: "beta"
 health: "green"
-last_updated: "2026-12-08"
+last_updated: "2026-12-15"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "APP-091"
+    title: "Ticket-Authenticated `HMPOST02` Recipient Mailbox ACL (PLAN-07) & Hop-2 Backup Fix (PLAN-08)"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-090", "SYNC-022"]
+    description: "Implemented recipient mailbox ACL, `HMPOST02` routing, and non-contact UI tolerance/polling hardening across `humoco-market`, `src-tauri`, React 19 UI, and 5 locales (`dface54`, `d4b3ca9`), plus hop-2 backup sync, honest status, delta rollover, and 24h health throttle (`f08fe50`, `v0.9.1`)."
+  - id: "APP-090"
+    title: "Orderly Server Sunset / Draining Mode (Close Without Moving) Across Backend, UI & 5 Locales"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-089", "SYNC-021"]
+    description: "Implemented KISS orderly server sunset / draining mode (`revocation.effective_at > now` vs `<= now`) with zero new wire fields or background lock polling across `src-tauri`, React 19 UI, and all 5 locales (`3102` keys): 1) Backend (`src-tauri`): added `sunset_at` to `FrontendLockServerProbeResult` (`sync_client/{types,lock_api}.rs`, `services/common.rs`) and `max_active_lock_quarter` to `SyncServerAdminStatus`/`FrontendSyncAdminStatus`; added `own_sync_sunset_at` cache slot and updated `active_own_sync_descriptor`/`active_own_sync_sunset_at`/`revoke_own_sync_server_impl` (`eff > now && planned_write_url.is_none()` preserves own sync as `deprecating` with `relocation = None`, marks `backup_dirty = true`, sets probe `sunset_at`, and wakes backup sync); inserted `deprecating` as 4th priority tier right after `revoked` and before `sync_priority_urls` in `sync_endpoints.rs`; marked `backup_dirty = true` + updated probe `sunset_at` on new `"active" -> "deprecating"` transition in `channel_reader.rs`; excluded draining servers from new-voucher candidates & overview (`l2_anchor_service/{sources,anchor,overview}.rs`); computed `online_protection_sunset_at` (strictly `< valid_until`) in `balance_service.rs` and `sole_deprecating_sunset_at` (only when `healthy_active_count == 0`) in `sync_engine/mod.rs`; 2) UI & 5 Locales: added 1-click orderly sunset panel + safe quarter date (`maxActiveLockQuarter` + 30d) + cancel banner (`HostSyncAdminPanel.tsx` / `useSyncServiceAdmin.ts`), 1 calm info line (`voucher-l2-sunset-notice` in `VoucherDetailsView.tsx`), 1 calm dashboard banner (`dashboard-sole-deprecating-sync-banner` in `DashboardBanners.tsx`) only when no healthy sync remains, and updated `de`/`en`/`es`/`fr`/`it.json` + `i18n-lock.json` obeying `UX_GLOSSARY.md`. Verified with `cargo fmt --check`, `cargo clippy --all-targets --offline -- -D warnings` (0 warnings), `cargo nextest` (`777` passed, `0` failed, `3` skipped across `3` binaries), targeted Revert-Red proofs (`sync_endpoints`, `balance_service`), `./node_modules/.bin/tsc --noEmit`, `eslint --max-warnings 0`, `npm run i18n:check` (`3102` keys), Vitest (`138/138` files, `1456/1456` tests incl. `glossaryLint.test.ts`), and `npm run build`."
+  - id: "APP-089"
+    title: "Strict N = 1 Cooperative Sync-Locks, Equivocation Gaps A & B & Stage 4B Guided Server Relocation"
+    status: "completed"
+    priority: "critical"
+    depends_on: ["APP-088", "CORE-033", "SYNC-020", "PROTO-011"]
+    description: "Completed the pre-v1.0 KISS / zero-compat simplification to strictly N = 1 cooperative Sync-Locks, closed Equivocation Gaps A & B, and delivered Stage 4B guided 2-step host relocation + 20-day inbox auto-migration across `src-tauri`, React 19 UI, and all 5 locales (`3090` keys): 1) N = 1 Anchor Simplification (`src-tauri`): replaced `l2_anchor_service/committee.rs` with single-server `l2_anchor_service/anchor.rs` (prioritizing neutral regional/public services, soft own-server warning on guaranteed vouchers, fail-closed explicit `selectedLockPub`, cold-cache reprobe fix), simplified `checkout/{precommit,execute,dispatch,trusted_keys}.rs`, `gateway_resolver.rs`, `intent_reconciliation.rs` (removing Sybil folding and `PendingCompletion`), and `commands/vouchers.rs` (`GuarantorAnchorCheckDto` single `server`, 4 checks without redundant issues), updated golden vector `FROZEN_ANCHOR_ID_V1_HEX`; 2) Equivocation Gaps A & B: persisted cryptographic `EquivocationProof` records on conflicting local vs. live `LockReceipt`s in `checkout/precommit.rs` (Gap A) and during offline/PoST companion side-effects in `services/transfer_service.rs` (Gap B); 3) Stage 4B Guided 2-Step Admin Relocation & 20-Day Inbox Fix: allowed Step 1 immediate freeze revocation before the target exists (`admin.rs`) with safe rollback, added `complete_own_sync_relocation` enforcing `drop_pub == admin_pub` AND `lock_pub == old_lock_pub` + signed `PUT ?lock_delegate` + `PUT ?revoke` (`clear: true`) + old signpost update, added verified same-`drop_pub` auto-migration in `channel_reader.rs` and read-only `GET` inbox polling on revoked hosts in `inbox_poller.rs`; 4) React 19 UI & 5 Locales: compact 1-line single-select radio picker (`VoucherBasicsForm.tsx`), single-server status line (`SignRequestView.tsx`), Stage 4B 2-step relocation panel (`HostSyncAdminPanel.tsx` / `useSyncServiceAdmin.ts`), and honest N = 1 collusion disclosure in `help.l2Protection.deepDive`. Verified with `cargo fmt --check`, `cargo clippy --all-targets --offline -- -D warnings` (0 warnings), `cargo nextest` (`772` passed, `0` failed, `3` skipped), `4/4` Revert-Red proofs, `./node_modules/.bin/tsc --noEmit`, `eslint --max-warnings 0`, `npm run i18n:check` (`3090` keys), Vitest (`138/138` files, `1453/1453` tests), and `npm run build`."
+  - id: "APP-088"
+    title: "Static, Pubkey-Pinned Sync-Locks without Rotation (`v0.9.0` / `humoco-market v0.5.0`, Plan B)"
+    status: "completed"
+    priority: "critical"
+    depends_on: ["APP-087", "CORE-032", "SYNC-019", "WOT-020", "PROTO-010"]
+    description: "Implemented Plan B (`STATIC_SYNC_LOCKS_PLAN.md`) across `crates/humoco-market v0.5.0`, `src-tauri v0.9.0`, React 19 UI, and 5 locales (`3080` keys): 1) Deleted 3-phase committee rotation (`l2_lifecycle/{rotation_policy,rotation_runner,discovery}.rs`, `discover_anchor_manifest_cmd`, `lock_rotation.php` from 7-file `sync_zip.rs`, `cosigner_veto_pub`, `manifest_revision`, `reduced_guarantor_protection`, `NominatedBy`); 2) Supported `N = 1..=5` static committees with `N = 1` neutral regional/HA server as a first-class normal case — explicit `selectedLockPubs` collapsible server picker (Simple & Expert mode), fail-closed selection without series reuse mismatch, co-signed own-server soft warning, and updated guarantor check (removing `servers.len() < 2` block while rejecting creator-only quorum); 3) Preserved & hardened key-based domain relocation (`l2_lifecycle/relocation.rs` 2-hop `v1 -> v2 -> v3`, persisting verified newer locators into `profile.l2_anchor_manifests`, and `admin_pub`-pinned trust across domain relocations in `checkout/trusted_keys.rs`). Verified with `cargo fmt`, `clippy --all-targets --offline -- -D warnings`, `739/739` `src-tauri` `nextest` + `humoco-market` `nextest`, `i18n:check`, `check-versions`, `eslint --max-warnings 0`, `1435/1435` Vitest tests, and `npm run build`."
   - id: "APP-087"
     title: "v1.0 Core Stabilization Packages 1–3 Integration & 480-Round Live Chaos Gate (`chaos_e2e_multi_seed`)"
     status: "completed"

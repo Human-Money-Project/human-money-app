@@ -12,6 +12,7 @@ import type {
     PublicProfile,
 } from '../types';
 import { normalizeGeoList } from './geoUtils';
+import { formatIsoGender, isBinaryIsoGender } from './gender';
 import { formatGeoChipLabel } from './offlineGeoMap';
 
 export interface DisclosedFieldItem {
@@ -89,7 +90,7 @@ export function prefillCreatorFromProfile(
         lastName: allowName ? profile.lastName?.trim() || '' : '',
         organization: allowOrg ? profile.organization?.trim() || '' : '',
         community: allowCommunity ? profile.community?.trim() || '' : '',
-        gender: allowGender && (profile.gender === '1' || profile.gender === '2') ? profile.gender : '0',
+        gender: allowGender && isBinaryIsoGender(profile.gender) ? profile.gender : '0',
         email: allowEmail ? profile.email?.trim() || '' : '',
         phone: allowPhone ? profile.phone?.trim() || '' : '',
         url: allowUrl ? profile.url?.trim() || '' : '',
@@ -132,7 +133,7 @@ export function prefillSignerFromProfile(
         lastName: allowName ? profile.lastName?.trim() || '' : '',
         organization: allowOrg ? profile.organization?.trim() || '' : '',
         gender:
-            requiresGender && (profile.gender === '1' || profile.gender === '2')
+            requiresGender && isBinaryIsoGender(profile.gender)
                 ? profile.gender
                 : '0',
         address: {
@@ -161,7 +162,7 @@ export function fillAllFromProfile(
         lastName: profile.lastName?.trim() || '',
         organization: profile.organization?.trim() || '',
         community: profile.community?.trim() || '',
-        gender: profile.gender === '1' || profile.gender === '2' ? profile.gender : '0',
+        gender: isBinaryIsoGender(profile.gender) ? profile.gender : '0',
         email: profile.email?.trim() || '',
         phone: profile.phone?.trim() || '',
         url: profile.url?.trim() || '',
@@ -214,7 +215,7 @@ export function fillSignerFromProfile(
         organization: profile.organization?.trim() || '',
         community: profile.community?.trim() || '',
         gender:
-            requiresGender && (profile.gender === '1' || profile.gender === '2')
+            requiresGender && isBinaryIsoGender(profile.gender)
                 ? profile.gender
                 : '0',
         email: profile.email?.trim() || '',
@@ -304,7 +305,7 @@ export function sanitizeEmbeddedProfile(
     const community = trimOrUndef(data.community);
     const address = buildCleanAddress(data.address);
     const gender =
-        options.includeGender && (data.gender === '1' || data.gender === '2')
+        options.includeGender && isBinaryIsoGender(data.gender)
             ? data.gender
             : undefined;
     const email = trimOrUndef(data.email);
@@ -448,15 +449,15 @@ export function summarizeDisclosedFields(
             value: sanitized.url,
         });
     }
-    if (sanitized.gender === '1' || sanitized.gender === '2') {
-        items.push({
-            key: 'gender',
-            label: t('profile.gender', 'Geschlecht'),
-            value:
-                sanitized.gender === '1'
-                    ? t('gender.male', 'Männlich')
-                    : t('gender.female', 'Weiblich'),
-        });
+    if (isBinaryIsoGender(sanitized.gender)) {
+        const formattedGender = formatIsoGender(sanitized.gender, t);
+        if (formattedGender) {
+            items.push({
+                key: 'gender',
+                label: t('profile.gender', 'Geschlecht'),
+                value: formattedGender,
+            });
+        }
     }
     if (sanitized.needs) {
         items.push({

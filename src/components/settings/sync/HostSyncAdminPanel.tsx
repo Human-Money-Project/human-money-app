@@ -17,12 +17,13 @@ import {
     Share2,
 } from 'lucide-react';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { FrontendMemberPolicyDto, FrontendSyncAdminStatus } from '../../../types';
+import { FrontendMemberPolicyDto, FrontendSyncAdminStatus, FrontendSyncRelocationResult } from '../../../types';
 import { marketService } from '../../../services/marketService';
 import { updateService } from '../../../services/updateService';
 import { copyToClipboard } from '../../../utils/clipboard';
 import { translateError } from '../../../utils/errorHelper';
 import { saveBytesToFile } from '../../../utils/fileIo';
+import { formatUtcCalendarDate } from '../../../utils/format';
 import { formatShortSyncUrl } from '../../../utils/syncUrl';
 import { Button } from '../../ui/Button';
 import { ConfirmationModal } from '../../ui/ConfirmationModal';
@@ -30,7 +31,7 @@ import { PolicyEditor, QuotaEditor } from './QuotaPolicyEditors';
 import { SyncShareModal } from './SyncShareModal';
 import { HostQuotasState } from './syncHelpers';
 
-const DEFAULT_SYNC_RELEASES_URL = 'https://github.com/minutogit/humoco-sync/releases';
+const DEFAULT_SYNC_RELEASES_URL = 'https://github.com/Human-Money-Project/humoco-sync/releases';
 
 function parseSemver3(raw?: string | null): [number, number, number] | null {
     if (!raw) return null;
@@ -53,6 +54,35 @@ function isServerVersionOlder(current?: string | null, latest?: string | null): 
     return false;
 }
 
+export function formatQuarterLabel(q: number): string {
+    const year = Math.floor(q / 4);
+    const qn = (q % 4) + 1;
+    return `Q${qn} ${year}`;
+}
+
+export function quarterToSafeShutdownDate(q: number): Date {
+    const year = Math.floor(q / 4);
+    const qn = q % 4;
+    // End of quarter UTC: Mar 31 / Jun 30 / Sep 30 / Dec 31, plus 30 days grace
+    const nextQuarterStartUtc = new Date(Date.UTC(year, (qn + 1) * 3, 1, 0, 0, 0));
+    const safeUtcMs = nextQuarterStartUtc.getTime() + 30 * 86_400_000;
+    return new Date(safeUtcMs);
+}
+
+function toIsoDateInputValue(d: Date): string {
+    const y = d.getUTCFullYear();
+    const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(d.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+}
+
+function computeDefaultSunsetDateStr(maxActiveLockQuarter?: number | null): string {
+    const minDefaultMs = Date.now() + 90 * 86_400_000;
+    const safeMs =
+        maxActiveLockQuarter != null ? quarterToSafeShutdownDate(maxActiveLockQuarter).getTime() : 0;
+    return toIsoDateInputValue(new Date(Math.max(minDefaultMs, safeMs)));
+}
+
 export interface HostSyncAdminPanelProps {
     adminStatus: FrontendSyncAdminStatus;
     hostPolicy: FrontendMemberPolicyDto;
@@ -62,15 +92,17 @@ export interface HostSyncAdminPanelProps {
     isUpdatingPolicy: boolean;
     isCopyingRustConfig: boolean;
     isRevokingServer: boolean;
+    isCompletingRelocation?: boolean;
     isDeletingAdmin: boolean;
     onUpdateHostPolicy: () => void;
     onCopyRustConfig: (useWizardPolicy: boolean) => void;
     onRevokeServer: (opts: {
         clearRevocation: boolean;
-        graceDays?: '30' | '14' | '0';
+        effectiveAt?: number;
         reason?: string;
         replacementUrl?: string;
     }) => Promise<boolean>;
+    onCompleteRelocation?: (newWriteUrl: string) => Promise<FrontendSyncRelocationResult | null>;
     onDeleteHost: () => Promise<boolean>;
     syncLatestVersion?: string | null;
     syncReleaseUrl?: string | null;
@@ -88,10 +120,12 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
     isUpdatingPolicy,
     isCopyingRustConfig,
     isRevokingServer,
+    isCompletingRelocation = false,
     isDeletingAdmin,
     onUpdateHostPolicy,
     onCopyRustConfig,
     onRevokeServer,
+    onCompleteRelocation,
     onDeleteHost,
     syncLatestVersion: propSyncLatestVersion,
     syncReleaseUrl: propSyncReleaseUrl,
@@ -101,9 +135,19 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
     const [isShareModalOpen, setIsShareModalOpen] = useState(false);
     const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
     const [isRevokeModalOpen, setIsRevokeModalOpen] = useState(false);
-    const [revokeGraceDays, setRevokeGraceDays] = useState<'30' | '14' | '0'>('30');
     const [revokeReplacementUrl, setRevokeReplacementUrl] = useState('');
     const [revokeReason, setRevokeReason] = useState('');
+    const [isSunsetPanelOpen, setIsSunsetPanelOpen] = useState(false);
+    const [sunsetDate, setSunsetDate] = useState(() =>
+        computeDefaultSunsetDateStr(adminStatus.maxActiveLockQuarter),
+    );
+    const [sunsetDateDirty, setSunsetDateDirty] = useState(false);
+    const [sunsetReason, setSunsetReason] = useState('');
+    const [relocationTargetUrl, setRelocationTargetUrl] = useState(
+        adminStatus.relocation?.plannedWriteUrl || adminStatus.revocation?.replacement?.writeUrl || ''
+    );
+    const [completedRelocation, setCompletedRelocation] =
+        useState<FrontendSyncRelocationResult | null>(null);
     const [manifestSyncInfo, setManifestSyncInfo] = useState<{
         syncLatestVersion: string | null;
         syncReleaseUrl: string | null;
@@ -203,14 +247,62 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
         }
     };
 
+    useEffect(() => {
+        const planned =
+            adminStatus.relocation?.plannedWriteUrl ||
+            adminStatus.revocation?.replacement?.writeUrl;
+        if (planned) {
+            setRelocationTargetUrl(planned);
+        }
+    }, [adminStatus.relocation?.plannedWriteUrl, adminStatus.revocation?.replacement?.writeUrl]);
+
+    useEffect(() => {
+        if (!sunsetDateDirty) {
+            setSunsetDate(computeDefaultSunsetDateStr(adminStatus.maxActiveLockQuarter));
+        }
+    }, [adminStatus.maxActiveLockQuarter, sunsetDateDirty]);
+
     const handleSubmitRevoke = async (clearRevocation: boolean) => {
         const ok = await onRevokeServer({
             clearRevocation,
-            graceDays: revokeGraceDays,
             reason: revokeReason,
             replacementUrl: revokeReplacementUrl,
         });
         if (ok) setIsRevokeModalOpen(false);
+    };
+
+    const parsedSunsetMs = sunsetDate ? new Date(`${sunsetDate}T23:59:59Z`).getTime() : Number.NaN;
+    const isSunsetDateFuture = Number.isFinite(parsedSunsetMs) && parsedSunsetMs > Date.now();
+    const minSunsetDateStr = toIsoDateInputValue(new Date(Date.now() + 86_400_000));
+
+    const handleSubmitSunset = async () => {
+        if (!isSunsetDateFuture) return;
+        const effectiveAt = Math.floor(parsedSunsetMs / 1000);
+        const ok = await onRevokeServer({
+            clearRevocation: false,
+            effectiveAt,
+            reason: sunsetReason,
+            replacementUrl: '',
+        });
+        if (ok) setIsSunsetPanelOpen(false);
+    };
+
+    const isOrderlySunset = Boolean(
+        adminStatus.revocation &&
+            !adminStatus.relocation &&
+            adminStatus.revocation.effectiveAt * 1000 > Date.now(),
+    );
+    const safeShutdownDate =
+        adminStatus.maxActiveLockQuarter != null
+            ? quarterToSafeShutdownDate(adminStatus.maxActiveLockQuarter)
+            : null;
+
+    const handleSubmitCompleteRelocation = async () => {
+        if (!onCompleteRelocation || !relocationTargetUrl.trim()) return;
+        const res = await onCompleteRelocation(relocationTargetUrl.trim());
+        if (res) {
+            setCompletedRelocation(res);
+        }
     };
 
     const handleConfirmDelete = async () => {
@@ -386,32 +478,126 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                 </div>
             )}
 
-            {adminStatus.revocation && (
-                <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-2xl text-xs text-amber-900 space-y-2">
-                    <div className="font-semibold flex items-center justify-between gap-2">
+            {isOrderlySunset && adminStatus.revocation && (
+                <div
+                    data-testid="sync-host-sunset-banner"
+                    className="p-4 bg-sky-50 border border-sky-200 rounded-2xl text-xs text-sky-950 space-y-2"
+                >
+                    <div className="font-semibold flex flex-wrap items-center justify-between gap-2">
                         <span>
-                            {t('settings.syncHostRevokeActiveTitle', 'Abkündigung aktiv')} (
-                            {new Date(adminStatus.revocation.effectiveAt * 1000).toLocaleDateString()})
+                            {t('settings.syncHostSunsetActiveTitle', {
+                                date: formatUtcCalendarDate(adminStatus.revocation.effectiveAt),
+                                defaultValue: 'Auslauf-Modus aktiv — Abschaltung am {{date}}',
+                            })}
                         </span>
                         <Button
                             type="button"
                             variant="secondary"
                             size="sm"
+                            data-testid="sync-host-sunset-cancel-button"
                             onClick={() => handleSubmitRevoke(true)}
-                            disabled={isRevokingServer}
+                            disabled={isRevokingServer || isCompletingRelocation}
                             className="text-xs"
                         >
-                            {t('settings.syncHostRevokeCancel', 'Abkündigung aufheben')}
+                            {t('settings.syncHostSunsetCancelButton', 'Abschaltung abbrechen')}
                         </Button>
                     </div>
                     {adminStatus.revocation.reason && (
+                        <p className="text-sky-900">{adminStatus.revocation.reason}</p>
+                    )}
+                </div>
+            )}
+
+            {(adminStatus.revocation || adminStatus.relocation) && !isOrderlySunset && (
+                <div
+                    data-testid="sync-host-relocation-banner"
+                    className="p-4 bg-amber-50 border border-amber-300 rounded-2xl text-xs text-amber-900 space-y-3"
+                >
+                    <div className="font-semibold flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                            {t('settings.syncHostRevokeActiveTitle', 'Dienst eingefroren / Umzug läuft')}
+                            {adminStatus.revocation
+                                ? ` (${formatUtcCalendarDate(adminStatus.revocation.effectiveAt)})`
+                                : ''}
+                        </span>
+                        <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            data-testid="sync-host-revoke-rollback-button"
+                            onClick={() => handleSubmitRevoke(true)}
+                            disabled={isRevokingServer || isCompletingRelocation}
+                            className="text-xs"
+                        >
+                            {t(
+                                'settings.syncHostRevokeCancel',
+                                'Umzug abbrechen / Alt-Dienst aktivieren'
+                            )}
+                        </Button>
+                    </div>
+                    {adminStatus.revocation?.reason && (
                         <p className="text-amber-800">{adminStatus.revocation.reason}</p>
                     )}
-                    {adminStatus.revocation.replacement?.writeUrl && (
-                        <p className="font-mono text-[11px] break-all text-amber-800">
-                            → {adminStatus.revocation.replacement.writeUrl}
-                        </p>
+                    {onCompleteRelocation && (
+                        <div className="pt-2 border-t border-amber-200/80 space-y-2">
+                            <p className="text-[11px] font-medium text-amber-900 leading-relaxed">
+                                {t(
+                                    'settings.syncHostRelocateStep2Hint',
+                                    'Schritt 2: Stoppe den alten Dienst, kopiere Sperrschlüssel UND Datenverzeichnis (db.redb) gemeinsam auf den neuen Host und schalte ihn dann frei.'
+                                )}
+                            </p>
+                            <div className="flex flex-col sm:flex-row gap-2">
+                                <input
+                                    type="url"
+                                    data-testid="sync-host-relocate-target-input"
+                                    value={relocationTargetUrl}
+                                    onChange={(e) => setRelocationTargetUrl(e.target.value)}
+                                    placeholder={t('settings.syncHostUrlPlaceholder')}
+                                    className="flex-1 px-3 py-2 rounded-xl border border-amber-300 bg-white text-xs font-mono"
+                                />
+                                <Button
+                                    type="button"
+                                    variant="primary"
+                                    size="sm"
+                                    data-testid="sync-host-relocate-complete-button"
+                                    onClick={() => void handleSubmitCompleteRelocation()}
+                                    disabled={
+                                        isCompletingRelocation ||
+                                        isRevokingServer ||
+                                        !relocationTargetUrl.trim()
+                                    }
+                                    className="text-xs shrink-0"
+                                >
+                                    {isCompletingRelocation
+                                        ? t('common.saving', 'Prüfe…')
+                                        : t(
+                                              'settings.syncHostRelocateCompleteButton',
+                                              'Prüfen & freischalten'
+                                          )}
+                                </Button>
+                            </div>
+                        </div>
                     )}
+                </div>
+            )}
+
+            {completedRelocation && (
+                <div
+                    data-testid="sync-host-relocation-completed"
+                    className="p-4 bg-emerald-50 border border-emerald-300 rounded-2xl text-xs text-emerald-950 space-y-1.5"
+                >
+                    <p className="font-bold">
+                        {t(
+                            'settings.syncHostRelocateChecklistTitle',
+                            'Umzug aktiv — letzte Schritte auf dem alten Host:'
+                        )}
+                    </p>
+                    <p className="leading-relaxed">
+                        {t(
+                            'settings.syncHostRelocateChecklistBody',
+                            'Deaktiviere auf dem alten Host lock.enabled = false, lösche dort den privaten Sperrschlüssel und lasse den alten Host noch einige Wochen als Wegweiser (410 Gone) laufen.'
+                        )}
+                    </p>
                 </div>
             )}
 
@@ -436,7 +622,7 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                         onClick={() => void handleExportSyncUpdateZip()}
                         disabled={isExportingUpdateZip}
                         data-testid="export-sync-update-zip-button"
-                        className="gap-1.5 text-xs"
+                        className="gap-1.5 text-xs max-w-full whitespace-normal text-left"
                     >
                         <Download size={13} />
                         <span>
@@ -462,8 +648,25 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                     type="button"
                     variant="secondary"
                     size="sm"
-                    onClick={() => setIsRevokeModalOpen(true)}
-                    className="gap-1.5 text-xs"
+                    onClick={() => {
+                        setIsSunsetPanelOpen((prev) => !prev);
+                        setIsRevokeModalOpen(false);
+                    }}
+                    data-testid="sync-host-sunset-button"
+                    className="gap-1.5 text-xs max-w-full whitespace-normal text-left"
+                >
+                    <AlertTriangle size={13} />
+                    <span>{t('settings.syncHostSunsetButton', 'Geordnet beenden (auslaufen lassen)')}</span>
+                </Button>
+                <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                        setIsRevokeModalOpen(true);
+                        setIsSunsetPanelOpen(false);
+                    }}
+                    className="gap-1.5 text-xs max-w-full whitespace-normal text-left"
                 >
                     <AlertTriangle size={13} />
                     <span>{t('settings.syncHostRevokeButton', 'Sync-Dienst abkündigen / umziehen')}</span>
@@ -480,28 +683,110 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                 </Button>
             </div>
 
+            {isSunsetPanelOpen && (
+                <div
+                    data-testid="sync-host-sunset-panel"
+                    className="p-4 bg-sky-50/70 border border-sky-200 rounded-2xl space-y-3 text-xs"
+                >
+                    <h4 className="font-bold text-sky-950">
+                        {t('settings.syncHostSunsetPanelTitle', 'Sync-Dienst geordnet beenden')}
+                    </h4>
+                    <p className="text-[11px] text-sky-900 leading-relaxed" data-testid="sync-host-sunset-safe-date">
+                        {adminStatus.maxActiveLockQuarter != null && safeShutdownDate
+                            ? t('settings.syncHostSunsetSafeDate', {
+                                  quarter: formatQuarterLabel(adminStatus.maxActiveLockQuarter),
+                                  date: formatUtcCalendarDate(safeShutdownDate),
+                                  defaultValue:
+                                      'Aktive Gutscheine laufen bis max. {{quarter}} — sicher abschaltbar ab {{date}}.',
+                              })
+                            : t(
+                                  'settings.syncHostSunsetNoActiveVouchers',
+                                  'Keine aktiven Gutscheine — Abschaltdatum kann frei gewählt werden.'
+                              )}
+                    </p>
+                    <div className="space-y-1">
+                        <label className="block font-semibold text-theme-secondary">
+                            {t('settings.syncHostSunsetDateLabel', 'Geplantes Abschaltdatum')}
+                        </label>
+                        <input
+                            type="date"
+                            data-testid="sync-host-sunset-date-input"
+                            min={minSunsetDateStr}
+                            value={sunsetDate}
+                            onChange={(e) => {
+                                setSunsetDateDirty(true);
+                                setSunsetDate(e.target.value);
+                            }}
+                            className="w-full px-3 py-2 rounded-xl border border-theme-subtle bg-white text-xs font-mono"
+                        />
+                        {sunsetDate && !isSunsetDateFuture && (
+                            <p
+                                data-testid="sync-host-sunset-past-date-hint"
+                                className="text-[11px] text-amber-800"
+                            >
+                                {t(
+                                    'settings.syncHostSunsetPastDateHint',
+                                    'Bitte wähle ein Datum in der Zukunft.',
+                                )}
+                            </p>
+                        )}
+                    </div>
+                    <div className="space-y-1">
+                        <label className="block font-semibold text-theme-secondary">
+                            {t('settings.syncHostRevokeReasonLabel', 'Grund (optional)')}
+                        </label>
+                        <input
+                            type="text"
+                            maxLength={200}
+                            data-testid="sync-host-sunset-reason-input"
+                            value={sunsetReason}
+                            onChange={(e) => setSunsetReason(e.target.value)}
+                            placeholder={t('settings.syncHostSunsetReasonPlaceholder', 'z. B. Gruppe löst sich auf')}
+                            className="w-full px-3 py-2 rounded-xl border border-theme-subtle bg-white text-xs"
+                        />
+                    </div>
+                    <div className="flex items-center gap-2 pt-1">
+                        <Button
+                            type="button"
+                            variant="primary"
+                            size="sm"
+                            data-testid="sync-host-sunset-confirm-button"
+                            onClick={() => void handleSubmitSunset()}
+                            disabled={isRevokingServer || !isSunsetDateFuture}
+                            className="text-xs"
+                        >
+                            {isRevokingServer
+                                ? t('common.saving', 'Speichern…')
+                                : t('settings.syncHostSunsetConfirmButton', 'Auslauf-Modus starten')}
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setIsSunsetPanelOpen(false)}
+                            disabled={isRevokingServer}
+                            className="text-xs"
+                        >
+                            {t('common.cancel', 'Abbrechen')}
+                        </Button>
+                    </div>
+                </div>
+            )}
+
             {isRevokeModalOpen && (
                 <div className="p-4 bg-amber-50/70 border border-amber-200 rounded-2xl space-y-3 text-xs">
                     <h4 className="font-bold text-amber-900">
                         {t('settings.syncHostRevokeModalTitle', 'Sync-Dienst abkündigen oder umziehen')}
                     </h4>
+                    <p className="text-[11px] text-amber-800 leading-relaxed">
+                        {t(
+                            'settings.syncHostRevokeImmediateHint',
+                            'Schritt 1 friert Schreibzugriffe auf diesem Dienst sofort sicher ein (410 Gone), noch bevor der neue Host eingerichtet sein muss. Solange Schritt 2 nicht ausgelöst wurde, kannst du dies jederzeit abbrechen.'
+                        )}
+                    </p>
                     <div className="space-y-1">
                         <label className="block font-semibold text-theme-secondary">
-                            {t('settings.syncHostRevokeGraceLabel', 'Übergangsfrist')}
-                        </label>
-                        <select
-                            value={revokeGraceDays}
-                            onChange={(e) => setRevokeGraceDays(e.target.value as '30' | '14' | '0')}
-                            className="w-full px-3 py-2 rounded-xl border border-theme-subtle bg-white text-xs"
-                        >
-                            <option value="30">{t('settings.syncHostRevoke30Days', '30 Tage Übergangsfrist (empfohlen)')}</option>
-                            <option value="14">{t('settings.syncHostRevoke14Days', '14 Tage Übergangsfrist')}</option>
-                            <option value="0">{t('settings.syncHostRevokeNow', 'Sofort abschalten')}</option>
-                        </select>
-                    </div>
-                    <div className="space-y-1">
-                        <label className="block font-semibold text-theme-secondary">
-                            {t('settings.syncHostRevokeReplacementLabel', 'Neue Sync-Dienst-Adresse (optional)')}
+                            {t('settings.syncHostRevokeReplacementLabel', 'Geplante neue Sync-Adresse (optional)')}
                         </label>
                         <input
                             type="url"

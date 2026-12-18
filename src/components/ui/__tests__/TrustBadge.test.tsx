@@ -348,4 +348,46 @@ describe('TrustBadge', () => {
     expect(screen.getByText('voucher.trustBadgeExplanationIncomplete')).toBeInTheDocument();
     expect(screen.queryByText('voucher.trustBadgeExplanation')).not.toBeInTheDocument();
   });
+
+  it('opens popover below badge by default when spaceBelow >= 220 and closes on scroll', () => {
+    const trust: VoucherTrustDto = {
+      score: 1.0,
+      trustPercent: 100,
+      isOwnVoucher: true,
+      blockedByOffender: false,
+      shortestHops: 0,
+      additionalPathsCount: 0,
+      viaGuarantor: false,
+      bestPathNames: [],
+    };
+    const origInnerHeight = window.innerHeight;
+    Object.defineProperty(window, 'innerHeight', { value: 900, configurable: true });
+    let rectSpy: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      render(<TrustBadge trust={trust} />);
+      const badge = screen.getByTestId('trust-badge');
+      rectSpy = vi.spyOn(badge, 'getBoundingClientRect').mockReturnValue({
+        top: 260,
+        bottom: 280,
+        left: 100,
+        right: 220,
+        width: 120,
+        height: 20,
+        x: 100,
+        y: 260,
+        toJSON: () => ({}),
+      });
+
+      fireEvent.click(badge);
+      const popover = screen.getByTestId('trust-badge-popover');
+      expect(popover.style.top).toBe('288px');
+      expect(popover.style.transform).toBe('');
+
+      fireEvent.scroll(window);
+      expect(screen.queryByTestId('trust-badge-popover')).toBeNull();
+    } finally {
+      rectSpy?.mockRestore();
+      Object.defineProperty(window, 'innerHeight', { value: origInnerHeight, configurable: true });
+    }
+  });
 });

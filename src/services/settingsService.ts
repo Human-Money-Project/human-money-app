@@ -1,6 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
-    AnchorDiscoveryDto,
     AppConfigDto,
     LockProtectionOverviewDto,
     ReachPresetDto,
@@ -92,20 +91,6 @@ export const settingsService = {
         return await invoke<VoucherL2StatusDto>("check_voucher_l2_status", {
             localInstanceId,
             password: password ?? null,
-        });
-    },
-
-    discoverAnchorManifest: async (args: {
-        anchorIdHex: string;
-        creatorDid?: string | null;
-        guarantorDids?: string[];
-        password?: string | null;
-    }) => {
-        return await invoke<AnchorDiscoveryDto | null>("discover_anchor_manifest_cmd", {
-            anchorIdHex: args.anchorIdHex,
-            creatorDid: args.creatorDid ?? null,
-            guarantorDids: args.guarantorDids ?? [],
-            password: args.password ?? null,
         });
     },
 

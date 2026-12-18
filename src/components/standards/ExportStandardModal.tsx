@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { standardsService } from '../../services/standardsService';
 import { ContainerConfig } from '../../types';
-import { saveBytesToFile } from '../../utils/fileIo';
+import { canNativeShareFile, shareOrSaveBytes } from '../../utils/fileIo';
 import { Input } from '../ui/Input';
 import { ConfirmationModal } from '../ui/ConfirmationModal';
 import { Lock, FileCode, Shield } from 'lucide-react';
@@ -75,9 +75,10 @@ export function ExportStandardModal({
             }
 
             const defaultFileName = `${standardName.toLowerCase().replace(/\s+/g, '-')}.standard`;
-            const saved = await saveBytesToFile(containerBytes, {
+            const saved = await shareOrSaveBytes(containerBytes, {
                 defaultFilename: defaultFileName,
-                filters: [{ name: t('standards.formatDesc'), extensions: ['standard'] }]
+                filters: [{ name: t('standards.formatDesc'), extensions: ['standard'] }],
+                preferShare: canNativeShareFile(),
             });
 
             if (saved) {

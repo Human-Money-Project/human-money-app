@@ -1176,7 +1176,7 @@ mod tests {
             "published_at": "2026-12-04T00:00:00Z",
             "app": {
                 "version": "0.6.5",
-                "release_url": "https://github.com/minutogit/human-money-app/releases/tag/v0.6.5"
+                "release_url": "https://github.com/Human-Money-Project/human-money-app/releases/tag/v0.6.5"
             },
             "sync": {
                 "latest_version": "0.1.6",

@@ -4,12 +4,19 @@ use human_money_core::models::secure_container::{
     ContainerConfig, PayloadType, PrivacyMode, SecureContainer,
 };
 use human_money_core::ValidatedUserId;
-use humoco_market::{seal_post_box, PostDeliveryReceipt, PostEnvelope, PAYLOAD_POST_RECEIPT_V1};
+use humoco_market::{
+    derive_personal_post_ticket, hash_post_ticket_16, seal_post_box, PostDeliveryReceipt,
+    PostEnvelope, PAYLOAD_POST_RECEIPT_V1,
+};
 use log::warn;
+use rand::RngCore;
+use sha2::{Digest, Sha256};
 
 use crate::models::{FrontendError, FrontendSyncDescriptor};
-use crate::services::common::{are_dids_equal, SyncIdentityContext};
-use crate::services::sync_endpoints::{is_endpoint_revoked, sanitize_untrusted_sync_descriptors};
+use crate::services::common::{are_dids_equal, DropChannelSigner, SyncIdentityContext};
+use crate::services::sync_endpoints::{
+    is_endpoint_revoked, normalize_sync_url, sanitize_untrusted_sync_descriptors,
+};
 use crate::session::SessionToken;
 use crate::settings::SecurityPolicy;
 use crate::state::{
@@ -25,27 +32,35 @@ pub mod outbox;
 mod tests;
 
 pub use inbox_poller::{
-    confirm_pending_post_payment_impl, dismiss_message_thread_impl, dismiss_pending_post_item_impl,
-    get_post_inbox_summary_impl, mark_message_thread_read_impl, sync_post_channels_impl,
-    sync_post_channels_with_options_impl,
+    accept_pending_non_contact_payment_impl, confirm_pending_post_payment_impl,
+    dismiss_message_thread_impl, dismiss_pending_non_contact_payment_impl,
+    dismiss_pending_post_item_impl, get_post_inbox_summary_impl, mark_message_thread_read_impl,
+    return_pending_non_contact_payment_impl, rotate_post_inbox_keys_impl, sync_post_channels_impl,
+    sync_post_channels_with_options_impl, unmute_post_sender_impl,
 };
 #[cfg(test)]
 pub use outbox::send_wot_handshake_via_post_impl;
 pub use outbox::{
     accept_wot_handshake_impl, deposit_transfer_to_post_impl,
-    reply_detached_signature_via_post_impl, send_payment_request_via_post_impl,
+    deposit_transfer_to_post_with_hints_impl, reply_detached_signature_via_post_impl,
+    send_payment_request_via_post_impl, send_resolution_endorsement_via_post_impl,
     send_signing_request_via_post_impl, send_thread_reply_via_post_impl,
     start_message_thread_via_post_impl,
 };
 pub(crate) use outbox::{
-    deposit_transfer_to_post_with_session, flush_post_slots_impl,
-    send_wot_handshake_via_post_with_session,
+    deposit_transfer_to_post_with_hints_session, deposit_transfer_to_post_with_session,
+    flush_post_slots_impl, send_wot_handshake_via_post_with_session,
 };
 
 pub(crate) const MAX_PRUNED_OUTBOX_TAG16S: usize = 512;
+pub(crate) const MAX_MUTED_POST_SENDERS: usize = 200;
+pub(crate) const MAX_POST_ACL_TICKETS: usize = 2_000;
+pub(crate) const MAX_POST_OPEN_TOKENS: usize = 2;
+pub(crate) const NON_CONTACT_ANTI_DUST_WINDOW_SECS: u64 = 86_400;
+pub(crate) const NON_CONTACT_ANTI_DUST_LIMIT: usize = 3;
 pub(crate) const MAX_POST_FUTURE_SKEW_SECS: u64 = 300;
 pub(crate) const POST_DEFERRED_RETRY_WINDOW_SECS: u64 = 86_400;
-/// Retain processed message IDs slightly longer than `POST_TTL_SECS` (30d vs 21d) to prevent replay after eviction.
+/// Retain processed message IDs slightly longer than `POST_TTL_SECS` (99d vs 90d) to prevent replay after eviction.
 pub(crate) const PROCESSED_MSG_RETENTION_SECS: u64 = humoco_market::POST_TTL_SECS + 9 * 86_400;
 
 /// Prunes expired `processed_msg_ids` entries older than `PROCESSED_MSG_RETENTION_SECS`.
@@ -189,6 +204,10 @@ pub(crate) fn merge_post_poll_cache_3way(
         read_slot_etags: _,
         last_senders_fingerprint: _,
         last_poll_at: _,
+        post_acl_hash_by_write_url: _,
+        peer_post_salt_cache: _,
+        inbox_etags_by_write_url: _,
+        club_slot_discovery: _,
     } = baseline;
     if latest == baseline {
         return;
@@ -222,6 +241,26 @@ pub(crate) fn merge_post_poll_cache_3way(
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
     };
+    merge_btree_map_3way(
+        &baseline.post_acl_hash_by_write_url,
+        &mut working.post_acl_hash_by_write_url,
+        &latest.post_acl_hash_by_write_url,
+    );
+    merge_btree_map_3way(
+        &baseline.peer_post_salt_cache,
+        &mut working.peer_post_salt_cache,
+        &latest.peer_post_salt_cache,
+    );
+    merge_btree_map_3way(
+        &baseline.inbox_etags_by_write_url,
+        &mut working.inbox_etags_by_write_url,
+        &latest.inbox_etags_by_write_url,
+    );
+    merge_btree_map_3way(
+        &baseline.club_slot_discovery,
+        &mut working.club_slot_discovery,
+        &latest.club_slot_discovery,
+    );
 }
 
 /// Atomically merges `StoredPostPollCache` (`StorageTier::Cache`) relative to `baseline` and persists it.
@@ -424,6 +463,10 @@ pub(crate) fn merge_post_state_with_service(
         outbox_rotation_tick: _,
         replied_sign_request_ids: _,
         pruned_outbox_tag16s: _,
+        post_inbox_salt: _,
+        post_open_tokens: _,
+        muted_post_senders: _,
+        non_contact_auto_accept_log: _,
     } = baseline;
     let latest: StoredPostState =
         load_store_or_default(service, STORE_POST_STATE, password).map_err(FrontendError::from)?;
@@ -539,6 +582,60 @@ pub(crate) fn merge_post_state_with_service(
                 break;
             }
         }
+        if (working.post_inbox_salt == baseline.post_inbox_salt
+            && latest.post_inbox_salt != baseline.post_inbox_salt)
+            || working.post_inbox_salt.is_none()
+        {
+            working.post_inbox_salt = latest.post_inbox_salt;
+        }
+        if (working.post_open_tokens == baseline.post_open_tokens
+            && latest.post_open_tokens != baseline.post_open_tokens)
+            || working.post_open_tokens.is_empty()
+        {
+            working.post_open_tokens = latest.post_open_tokens.clone();
+        }
+        while working.post_open_tokens.len() > MAX_POST_OPEN_TOKENS {
+            working.post_open_tokens.remove(0);
+        }
+        merge_vec_by_id(
+            &baseline.muted_post_senders,
+            &mut working.muted_post_senders,
+            &latest.muted_post_senders,
+            |did| crate::state::canonicalize_did(did).unwrap_or_else(|_| did.trim().to_string()),
+        );
+        if working.muted_post_senders.len() > MAX_MUTED_POST_SENDERS {
+            working.muted_post_senders.truncate(MAX_MUTED_POST_SENDERS);
+        }
+        {
+            let mut keys: std::collections::HashSet<String> = baseline
+                .non_contact_auto_accept_log
+                .keys()
+                .cloned()
+                .collect();
+            keys.extend(working.non_contact_auto_accept_log.keys().cloned());
+            keys.extend(latest.non_contact_auto_accept_log.keys().cloned());
+            for k in keys {
+                let mut combined = working
+                    .non_contact_auto_accept_log
+                    .get(&k)
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(l_ts) = latest.non_contact_auto_accept_log.get(&k) {
+                    combined.extend(l_ts.iter().copied());
+                }
+                if let Some(now) = cleanup_now_secs {
+                    let cutoff = now.saturating_sub(NON_CONTACT_ANTI_DUST_WINDOW_SECS);
+                    combined.retain(|ts| *ts > cutoff);
+                }
+                combined.sort_unstable();
+                combined.dedup();
+                if combined.is_empty() {
+                    working.non_contact_auto_accept_log.remove(&k);
+                } else {
+                    working.non_contact_auto_accept_log.insert(k, combined);
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -588,21 +685,397 @@ pub(crate) fn collect_own_reply_syncs_with_own(
     )
 }
 
-/// Collects up to 3 active writable Post Sync drop targets in canonical priority order.
-pub(crate) fn collect_post_upload_targets_with_own(
-    security_policy: &SecurityPolicy,
-    own_sync: Option<&FrontendSyncDescriptor>,
-) -> Vec<humoco_market::DropDescriptor> {
-    crate::services::sync_endpoints::resolve_active_prioritized_sync_descriptors(
-        security_policy,
-        own_sync,
-        &[],
-        Some("post"),
-        Some(humoco_market::MAX_CARD_DROPS),
-    )
-    .into_iter()
-    .map(Into::into)
-    .collect()
+/// Ensures `post_state` has a 16-byte `post_inbox_salt` and at least one 16-byte `open_token`
+/// persisted in `StoredPostState` (`StorageTier::Sealed`). Returns `true` if modified.
+pub(crate) fn ensure_post_inbox_keys(post_state: &mut StoredPostState) -> bool {
+    let mut changed = false;
+    if post_state.post_inbox_salt.is_none() {
+        let mut salt = [0u8; 16];
+        rand::rngs::OsRng.fill_bytes(&mut salt);
+        post_state.post_inbox_salt = Some(salt);
+        changed = true;
+    }
+    if post_state.post_open_tokens.is_empty() {
+        let mut token = [0u8; 16];
+        rand::rngs::OsRng.fill_bytes(&mut token);
+        post_state.post_open_tokens.push(token);
+        changed = true;
+    }
+    while post_state.post_open_tokens.len() > MAX_POST_OPEN_TOKENS {
+        post_state.post_open_tokens.remove(0);
+        changed = true;
+    }
+    changed
+}
+
+/// Populates explicit derived `slot_id` (64-hex public or stealth slot key) on outbound descriptors
+/// that do not yet carry a resolved 64-hex slot key.
+pub(crate) fn attach_own_slot_ids_drop(
+    sync_ctx: &SyncIdentityContext,
+    drops: &mut [humoco_market::DropDescriptor],
+) {
+    for desc in drops.iter_mut() {
+        let already_hex64 = desc
+            .slot_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        if already_hex64 {
+            continue;
+        }
+        if let Ok(slot_hex) = DropChannelSigner::from_identity(sync_ctx, desc).derive_slot_pubkey()
+        {
+            desc.slot_id = Some(slot_hex);
+        }
+    }
+}
+
+/// Populates explicit derived `slot_id` (64-hex public or stealth slot key) on outbound
+/// `FrontendSyncDescriptor`s that do not yet carry a resolved 64-hex slot key.
+pub(crate) fn attach_own_slot_ids_fe(
+    sync_ctx: &SyncIdentityContext,
+    syncs: &mut [FrontendSyncDescriptor],
+) {
+    for fe in syncs.iter_mut() {
+        let already_hex64 = fe
+            .slot_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        if already_hex64 {
+            continue;
+        }
+        let market_desc: humoco_market::DropDescriptor = fe.clone().into();
+        if let Ok(slot_hex) =
+            DropChannelSigner::from_identity(sync_ctx, &market_desc).derive_slot_pubkey()
+        {
+            fe.slot_id = Some(slot_hex);
+        }
+    }
+}
+
+/// Builds a `DropChannelSigner`-backed signing closure for `sync_client::post_api` calls.
+pub(crate) fn make_post_drop_signer<'a>(
+    sync_ctx: &'a SyncIdentityContext,
+    drop_desc: &'a humoco_market::DropDescriptor,
+) -> impl FnMut(
+    &str,
+    &str,
+    &[u8],
+) -> Result<humoco_market::SignedDropHeaders, crate::sync_client::SyncClientError>
+       + 'a {
+    move |method, channel, payload| {
+        DropChannelSigner::from_identity(sync_ctx, drop_desc)
+            .sign_request(
+                method,
+                channel,
+                crate::sync_client::current_unix_timestamp(),
+                &crate::sync_client::generate_sync_nonce(),
+                payload,
+            )
+            .map_err(crate::sync_client::SyncClientError::LocalValidation)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PostAclSnapshot {
+    pub salt: [u8; 16],
+    pub ticket_hashes: Vec<[u8; 16]>,
+    pub open_token_hashes: Vec<[u8; 16]>,
+    pub acl_hash_hex: String,
+}
+
+fn push_acl_candidate(
+    out: &mut Vec<String>,
+    seen: &mut std::collections::HashSet<String>,
+    muted: &std::collections::HashSet<String>,
+    own_can: &str,
+    raw_did: &str,
+) {
+    if out.len() >= MAX_POST_ACL_TICKETS {
+        return;
+    }
+    let can =
+        crate::state::canonicalize_did(raw_did).unwrap_or_else(|_| raw_did.trim().to_string());
+    if can.is_empty() || can == own_can || muted.contains(&can) || seen.contains(&can) {
+        return;
+    }
+    if ValidatedUserId::parse(&can).is_ok() {
+        seen.insert(can.clone());
+        out.push(can);
+    }
+}
+
+/// Builds the lexicographically sorted 16-byte ticket-hash snapshot + open-token hashes for `PUT ?post_acl`.
+pub(crate) fn build_post_acl_snapshot(
+    state: &AppState,
+    service: &mut human_money_core::app_service::AppService,
+    post_state: &mut StoredPostState,
+    password: Option<&str>,
+) -> Result<PostAclSnapshot, FrontendError> {
+    let keys_created = ensure_post_inbox_keys(post_state);
+    if keys_created {
+        save_post_state_with_service(state, service, post_state, password)?;
+    }
+    let salt = post_state
+        .post_inbox_salt
+        .ok_or_else(|| FrontendError::from("Missing post_inbox_salt".to_string()))?;
+
+    let sync_ctx = SyncIdentityContext::from_service(service, password)?;
+    let own_can = crate::state::canonicalize_did(&sync_ctx.my_did)
+        .unwrap_or_else(|_| sync_ctx.my_did.clone());
+    let muted: std::collections::HashSet<String> = post_state
+        .muted_post_senders
+        .iter()
+        .map(|d| crate::state::canonicalize_did(d).unwrap_or_else(|_| d.trim().to_string()))
+        .collect();
+
+    let mut eligible_dids: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    // 1. Direct contacts, active message threads, and open outbox recipients.
+    if let Ok(contacts) = state.load_contacts(service, password) {
+        for c in contacts {
+            push_acl_candidate(&mut eligible_dids, &mut seen, &muted, &own_can, &c.did);
+        }
+    }
+    for t in &post_state.message_threads {
+        push_acl_candidate(
+            &mut eligible_dids,
+            &mut seen,
+            &muted,
+            &own_can,
+            &t.counterparty_did,
+        );
+    }
+    for e in &post_state.outbox_entries {
+        push_acl_candidate(
+            &mut eligible_dids,
+            &mut seen,
+            &muted,
+            &own_can,
+            &e.recipient_did,
+        );
+    }
+
+    // 2. Reachable 1..=3 hop peers in WoT (sorted by minimum hop distance).
+    if let Ok(reg) = state.get_or_load_wot_register(service, password) {
+        let graph = reg.get_or_build_graph_cache();
+        let mut hop_visited = vec![false; graph.id_to_did.len()];
+        let mut queue = std::collections::VecDeque::new();
+        if !hop_visited.is_empty() {
+            hop_visited[0] = true;
+            queue.push_back((0u32, 0u8));
+        }
+        while let Some((node_idx, dist)) = queue.pop_front() {
+            if eligible_dids.len() >= MAX_POST_ACL_TICKETS {
+                break;
+            }
+            if dist >= 3 {
+                continue;
+            }
+            if let Some(edges) = graph.outgoing.get(node_idx as usize) {
+                for edge in edges {
+                    if edge.level == 0 {
+                        continue;
+                    }
+                    let next_idx = edge.to as usize;
+                    if next_idx < hop_visited.len() && !hop_visited[next_idx] {
+                        hop_visited[next_idx] = true;
+                        let next_dist = dist + 1;
+                        push_acl_candidate(
+                            &mut eligible_dids,
+                            &mut seen,
+                            &muted,
+                            &own_can,
+                            &graph.id_to_did[next_idx],
+                        );
+                        queue.push_back((edge.to, next_dist));
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Cached market cards (<= 3 hops).
+    if let Ok(Some(cards)) =
+        load_store_opt::<humoco_market::CardStore>(service, STORE_MARKET_CARDS, password)
+    {
+        for sc in cards.cards.values() {
+            if sc.hops <= 3 {
+                push_acl_candidate(
+                    &mut eligible_dids,
+                    &mut seen,
+                    &muted,
+                    &own_can,
+                    &sc.card.payload.did,
+                );
+            }
+        }
+    }
+
+    // 4. Issuers & recent counterparties from vouchers in the wallet.
+    let _ = service.with_wallet(|w| {
+        for instance in w.voucher_store.vouchers.values() {
+            if eligible_dids.len() >= MAX_POST_ACL_TICKETS {
+                break;
+            }
+            if let Some(ref cid) = instance.voucher.creator_profile.id {
+                push_acl_candidate(&mut eligible_dids, &mut seen, &muted, &own_can, cid);
+            }
+            for tx in &instance.voucher.transactions {
+                if eligible_dids.len() >= MAX_POST_ACL_TICKETS {
+                    break;
+                }
+                if let Some(ref sid) = tx.sender_id {
+                    push_acl_candidate(&mut eligible_dids, &mut seen, &muted, &own_can, sid);
+                }
+                if !tx.recipient_id.is_empty() {
+                    push_acl_candidate(
+                        &mut eligible_dids,
+                        &mut seen,
+                        &muted,
+                        &own_can,
+                        &tx.recipient_id,
+                    );
+                }
+            }
+        }
+    });
+
+    let mut ticket_hashes: Vec<[u8; 16]> = Vec::with_capacity(eligible_dids.len());
+    for did in eligible_dids {
+        if let Ok(validated) = ValidatedUserId::parse(&did) {
+            if let Ok(raw_ticket) =
+                derive_personal_post_ticket(&sync_ctx.my_ed_sk, validated.public_key(), &salt)
+            {
+                ticket_hashes.push(hash_post_ticket_16(&raw_ticket));
+            }
+        }
+    }
+    ticket_hashes.sort_unstable();
+    ticket_hashes.dedup();
+    if ticket_hashes.len() > MAX_POST_ACL_TICKETS {
+        ticket_hashes.truncate(MAX_POST_ACL_TICKETS);
+    }
+
+    let mut open_token_hashes: Vec<[u8; 16]> = post_state
+        .post_open_tokens
+        .iter()
+        .take(MAX_POST_OPEN_TOKENS)
+        .map(|tok| hash_post_ticket_16(tok))
+        .collect();
+    open_token_hashes.sort_unstable();
+    open_token_hashes.dedup();
+
+    let canonical_body =
+        crate::sync_client::serialize_post_acl_body(&salt, &ticket_hashes, &open_token_hashes)
+            .map_err(|e| FrontendError::from(e.to_string()))?;
+    let acl_hash_hex = hex::encode(Sha256::digest(canonical_body.as_bytes()));
+
+    Ok(PostAclSnapshot {
+        salt,
+        ticket_hashes,
+        open_token_hashes,
+        acl_hash_hex,
+    })
+}
+
+/// Diff-checks and uploads `PUT ?post_acl` to all active writable own `"post"` servers.
+pub(crate) async fn sync_post_acl_to_own_servers(
+    client: &reqwest::Client,
+    state: &AppState,
+    session: &SessionToken,
+    post_state: &mut StoredPostState,
+    force: bool,
+    password: Option<&str>,
+) -> Vec<String> {
+    let prep = state.with_session_required(
+        session,
+        "Active wallet session changed before post ACL could be prepared",
+        |service| {
+            let sync_ctx = SyncIdentityContext::from_service(service, password)?;
+            let security_policy = state
+                .get_or_load_security_policy(service, password)
+                .map_err(FrontendError::from)?;
+            let own_sync_fe =
+                crate::services::common::load_active_own_sync_descriptor(state, service, password);
+            let targets = collect_own_reply_syncs_with_own(&security_policy, own_sync_fe.as_ref());
+            let snapshot = build_post_acl_snapshot(state, service, post_state, password)?;
+            let poll_cache = load_post_poll_cache_with_service(service, password)?;
+            Ok((sync_ctx, targets, snapshot, poll_cache))
+        },
+    );
+
+    let (sync_ctx, targets, snapshot, baseline_cache) = match prep {
+        Ok(v) => v,
+        Err(e) => return vec![e.message],
+    };
+
+    if targets.is_empty() {
+        return Vec::new();
+    }
+
+    let mut working_cache = baseline_cache.clone();
+    let mut errors = Vec::new();
+    let mut any_cache_changed = false;
+
+    for target_fe in targets {
+        if !state.is_generation_current(session.generation) {
+            break;
+        }
+        let norm_url = normalize_sync_url(&target_fe.write_url);
+        if !force
+            && working_cache
+                .post_acl_hash_by_write_url
+                .get(&norm_url)
+                .is_some_and(|h| h == &snapshot.acl_hash_hex)
+        {
+            continue;
+        }
+        let market_desc: humoco_market::DropDescriptor = target_fe.into();
+        let mut signer = make_post_drop_signer(&sync_ctx, &market_desc);
+        match crate::sync_client::put_post_acl(
+            client,
+            &market_desc.write_url,
+            &snapshot.salt,
+            &snapshot.ticket_hashes,
+            &snapshot.open_token_hashes,
+            &mut signer,
+        )
+        .await
+        {
+            Ok(_) => {
+                working_cache
+                    .post_acl_hash_by_write_url
+                    .insert(norm_url, snapshot.acl_hash_hex.clone());
+                any_cache_changed = true;
+            }
+            Err(e) => {
+                errors.push(format!("Failed PUT ?post_acl on {}: {}", norm_url, e));
+            }
+        }
+    }
+
+    if any_cache_changed {
+        let _ = merge_and_save_post_poll_cache(
+            state,
+            session,
+            &baseline_cache,
+            &mut working_cache,
+            password,
+        );
+    }
+
+    errors
+}
+
+/// Returns active open token (16 bytes) formatted as 22-char base64url if present.
+pub(crate) fn current_post_open_token_b64(post_state: &StoredPostState) -> Option<String> {
+    post_state
+        .post_open_tokens
+        .last()
+        .map(humoco_market::encode_open_token_b64)
 }
 
 /// Loads identity, signing context, and own reply sync descriptors under `service -> security_policy`.
@@ -618,18 +1091,11 @@ pub(crate) fn load_post_signing_context_for_service(
     let security_policy = state
         .get_or_load_security_policy(service, password)
         .map_err(FrontendError::from)?;
-    let own_sync_fe = state
-        .get_or_load_own_sync_descriptor(service, password)
-        .ok()
-        .flatten()
-        .map(|d| {
-            let mut fe: FrontendSyncDescriptor = d.into();
-            if fe.status.trim().is_empty() || fe.status.eq_ignore_ascii_case("unverified") {
-                fe.status = "active".to_string();
-            }
-            fe
-        });
-    let own_reply_syncs = collect_own_reply_syncs_with_own(&security_policy, own_sync_fe.as_ref());
+    let own_sync_fe =
+        crate::services::common::load_active_own_sync_descriptor(state, service, password);
+    let mut own_reply_syncs =
+        collect_own_reply_syncs_with_own(&security_policy, own_sync_fe.as_ref());
+    attach_own_slot_ids_fe(&sync_ctx, &mut own_reply_syncs);
     Ok(PostSigningContext {
         identity,
         sync_ctx,
@@ -1030,10 +1496,10 @@ pub(crate) fn format_post_deposit_error(err: FrontendError) -> String {
     }
 }
 
-/// Wraps `container_bytes` in a `PostEnvelope`, seals a `PostBoxEntry`, and queues it
-/// into `post_state.outbox_entries`.
+/// Wraps `container_bytes` in a signed recipient-bound `PostEnvelope`, seals a `PostBoxEntry`,
+/// and queues it into `post_state.outbox_entries`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn enqueue_post_envelope(
+pub(crate) fn enqueue_post_envelope_with_target(
     post_state: &mut StoredPostState,
     sender_did: &str,
     my_ed_sk: &SigningKey,
@@ -1045,14 +1511,22 @@ pub(crate) fn enqueue_post_envelope(
     own_reply_syncs: &[FrontendSyncDescriptor],
     container_bytes: Vec<u8>,
     now_secs: u64,
+    target_open_token_b64: Option<String>,
+    target_syncs: Vec<FrontendSyncDescriptor>,
 ) -> Result<(), FrontendError> {
-    let envelope = PostEnvelope::new(
-        msg_id.clone(),
+    ensure_post_inbox_keys(post_state);
+    let reply_open_token = post_state.post_open_tokens.last().copied();
+    let envelope = PostEnvelope::new_signed(
+        my_ed_sk,
         sender_did,
+        recipient_ed_pk,
+        msg_id.clone(),
         now_secs,
         own_reply_syncs.iter().cloned().map(Into::into).collect(),
+        reply_open_token,
         container_bytes,
-    );
+    )
+    .map_err(FrontendError::from)?;
     let entry = seal_post_box(my_ed_sk, recipient_ed_pk, &envelope).map_err(|e| match e {
         humoco_market::MarketError::PayloadTooLarge(msg) => {
             FrontendError::with_code("error.post.payloadTooLarge", msg)
@@ -1068,8 +1542,43 @@ pub(crate) fn enqueue_post_envelope(
         entry,
         created_at: now_secs,
         deposited_server_count: 0,
+        target_open_token_b64,
+        target_syncs: target_syncs.into_iter().map(Into::into).collect(),
     });
     Ok(())
+}
+
+/// Wraps `container_bytes` in a signed `PostEnvelope`, seals a `PostBoxEntry`, and queues it
+/// into `post_state.outbox_entries`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn enqueue_post_envelope(
+    post_state: &mut StoredPostState,
+    sender_did: &str,
+    my_ed_sk: &SigningKey,
+    recipient_did: &str,
+    recipient_ed_pk: &VerifyingKey,
+    msg_id: String,
+    bundle_id: Option<String>,
+    message_class: crate::state::OutboxMessageClass,
+    own_reply_syncs: &[FrontendSyncDescriptor],
+    container_bytes: Vec<u8>,
+    now_secs: u64,
+) -> Result<(), FrontendError> {
+    enqueue_post_envelope_with_target(
+        post_state,
+        sender_did,
+        my_ed_sk,
+        recipient_did,
+        recipient_ed_pk,
+        msg_id,
+        bundle_id,
+        message_class,
+        own_reply_syncs,
+        container_bytes,
+        now_secs,
+        None,
+        Vec::new(),
+    )
 }
 
 /// Best-effort helper to seal and queue an automatic reply payload into `post_state.outbox_entries`.
@@ -1124,6 +1633,36 @@ pub(crate) fn queue_receipt(
     own_reply_syncs: &[FrontendSyncDescriptor],
     now_secs: u64,
 ) {
+    queue_receipt_with_target(
+        post_state,
+        my_identity,
+        my_ed_sk,
+        sender_did,
+        msg_id,
+        tag16,
+        bundle_id,
+        own_reply_syncs,
+        now_secs,
+        None,
+        Vec::new(),
+    );
+}
+
+/// Queues a signed `PostDeliveryReceipt` with optional explicit return `open_token` & `reply_drops`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn queue_receipt_with_target(
+    post_state: &mut StoredPostState,
+    my_identity: &UserIdentity,
+    my_ed_sk: &SigningKey,
+    sender_did: &str,
+    msg_id: &str,
+    tag16: &[u8; 16],
+    bundle_id: Option<&str>,
+    own_reply_syncs: &[FrontendSyncDescriptor],
+    now_secs: u64,
+    target_open_token_b64: Option<String>,
+    target_syncs: Vec<FrontendSyncDescriptor>,
+) {
     let receipt_msg_id = format!("ack-{}", msg_id);
     if post_state
         .outbox_entries
@@ -1160,7 +1699,7 @@ pub(crate) fn queue_receipt(
     };
     let sender_did = validated_sender.as_str();
     let recipient_pk = validated_sender.public_key();
-    if let Err(e) = enqueue_post_envelope(
+    if let Err(e) = enqueue_post_envelope_with_target(
         post_state,
         &my_identity.user_id,
         my_ed_sk,
@@ -1172,6 +1711,8 @@ pub(crate) fn queue_receipt(
         own_reply_syncs,
         container_bytes,
         now_secs,
+        target_open_token_b64,
+        target_syncs,
     ) {
         warn!(
             "Failed to seal post box for delivery receipt: {}",

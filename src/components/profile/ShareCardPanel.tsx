@@ -1,11 +1,11 @@
 // src/components/profile/ShareCardPanel.tsx
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertCircle, Check, Copy, Download, Info, QrCode } from 'lucide-react';
+import { AlertCircle, Check, Copy, Download, Info, QrCode, Share2 } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { QrCodeDisplay } from '../ui/QrCodeDisplay';
 import { useCopyFeedback } from '../../hooks/useCopyFeedback';
-import { saveBytesToFile } from '../../utils/fileIo';
+import { canNativeShareFile, saveBytesToFile, shareOrSaveBytes } from '../../utils/fileIo';
 import { stringifyError } from '../../utils/errorHelper';
 import { logger } from '../../utils/log';
 import { truncateUserId } from '../../utils/userIdHelper';
@@ -43,6 +43,7 @@ export const ShareCardPanel: React.FC<ShareCardPanelProps> = ({
     const { copied: linkCopied, copyText, reset: resetCopyFeedback } = useCopyFeedback(2000);
     const [isSavingFile, setIsSavingFile] = useState(false);
     const [saveStatus, setSaveStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+    const nativeShareAvailable = canNativeShareFile();
 
     useEffect(() => {
         setSaveStatus(null);
@@ -54,13 +55,54 @@ export const ShareCardPanel: React.FC<ShareCardPanelProps> = ({
         void copyText(shareUri);
     };
 
+    const buildCardFilename = () => {
+        const shortDid = did ? truncateUserId(did).replace(/[^a-zA-Z0-9_-]/g, '_') : 'contact';
+        return `humoco-${shortDid}.hmcard`;
+    };
+
+    const handleShareFile = async () => {
+        if (!fileWire) return;
+        setIsSavingFile(true);
+        setSaveStatus(null);
+        try {
+            const bytes = new TextEncoder().encode(fileWire);
+            const result = await shareOrSaveBytes(bytes, {
+                defaultFilename: buildCardFilename(),
+                filters: [
+                    { name: t('marketplace.cardFilterName'), extensions: ['hmcard'] },
+                ],
+                mimeType: 'text/plain;charset=utf-8',
+                preferShare: true,
+                shareTitle: t('marketplace.shareCardTitle'),
+            });
+
+            if (result) {
+                setSaveStatus({
+                    type: 'success',
+                    message: result.shared
+                        ? t('marketplace.cardFileShared')
+                        : result.downloaded
+                          ? t('marketplace.cardFileDownloaded', 'Datei heruntergeladen.')
+                          : t('marketplace.cardFileSaved', 'Datei erfolgreich gespeichert.'),
+                });
+            }
+        } catch (err) {
+            logger.error(`Failed to share contact card file: ${stringifyError(err)}`);
+            setSaveStatus({
+                type: 'error',
+                message: t('marketplace.cardFileSaveFailed', 'Speichern der Datei fehlgeschlagen.'),
+            });
+        } finally {
+            setIsSavingFile(false);
+        }
+    };
+
     const handleSaveFile = async () => {
         if (!fileWire) return;
         setIsSavingFile(true);
         setSaveStatus(null);
         try {
-            const shortDid = did ? truncateUserId(did).replace(/[^a-zA-Z0-9_-]/g, '_') : 'contact';
-            const defaultFilename = `humoco-${shortDid}.hmcard`;
+            const defaultFilename = buildCardFilename();
             const bytes = new TextEncoder().encode(fileWire);
             const result = await saveBytesToFile(bytes, {
                 defaultFilename,
@@ -92,24 +134,45 @@ export const ShareCardPanel: React.FC<ShareCardPanelProps> = ({
     return (
         <div className={className} data-testid={testId}>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                <Button
-                    type="button"
-                    variant="primary"
-                    onClick={handleSaveFile}
-                    disabled={isSavingFile || !fileWire}
-                    className="h-auto py-3 px-3.5 flex items-start gap-2.5 text-left shadow-sm min-w-0"
-                    data-testid="share-card-save-file-button"
-                >
-                    <Download size={18} className="shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                        <div className="text-xs font-bold">
-                            {t('marketplace.saveCardFileBtn', 'Als Datei speichern / teilen (.hmcard)')}
+                {nativeShareAvailable ? (
+                    <Button
+                        type="button"
+                        variant="primary"
+                        onClick={handleShareFile}
+                        disabled={isSavingFile || !fileWire}
+                        className="h-auto py-3 px-3.5 flex items-start gap-2.5 text-left shadow-sm min-w-0"
+                        data-testid="share-card-native-button"
+                    >
+                        <Share2 size={18} className="shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                            <div className="text-xs font-bold">
+                                {t('marketplace.shareCardFileBtn')}
+                            </div>
+                            <div className="text-[10px] opacity-90 break-words">
+                                {t('marketplace.shareCardFileDesc')}
+                            </div>
                         </div>
-                        <div className="text-[10px] opacity-90 break-words">
-                            {t('marketplace.saveCardFileDesc', 'Empfohlen für Bluetooth, AirDrop & Chat')}
+                    </Button>
+                ) : (
+                    <Button
+                        type="button"
+                        variant="primary"
+                        onClick={handleSaveFile}
+                        disabled={isSavingFile || !fileWire}
+                        className="h-auto py-3 px-3.5 flex items-start gap-2.5 text-left shadow-sm min-w-0"
+                        data-testid="share-card-save-file-button"
+                    >
+                        <Download size={18} className="shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                            <div className="text-xs font-bold">
+                                {t('marketplace.saveCardFileBtn', 'Als Datei speichern / teilen (.hmcard)')}
+                            </div>
+                            <div className="text-[10px] opacity-90 break-words">
+                                {t('marketplace.saveCardFileDesc', 'Empfohlen für Bluetooth, AirDrop & Chat')}
+                            </div>
                         </div>
-                    </div>
-                </Button>
+                    </Button>
+                )}
 
                 <Button
                     type="button"
@@ -134,6 +197,20 @@ export const ShareCardPanel: React.FC<ShareCardPanelProps> = ({
                     </div>
                 </Button>
             </div>
+
+            {nativeShareAvailable && (
+                <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleSaveFile}
+                    disabled={isSavingFile || !fileWire}
+                    className="w-full py-2.5 px-3 flex items-center justify-center gap-2 text-xs font-bold"
+                    data-testid="share-card-save-file-button"
+                >
+                    <Download size={14} />
+                    <span>{t('marketplace.saveCardFileBtn')}</span>
+                </Button>
+            )}
 
             {saveStatus && (
                 <div

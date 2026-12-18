@@ -365,6 +365,7 @@ struct WotUploadContext {
     reg_opt: Option<humoco_wot::TrustRegister>,
     zero_book_dids: Vec<String>,
     offenders: HashSet<String>,
+    server_offenders: humoco_wot::ServerOffenderList,
 }
 
 struct WotTombstoneBundle {
@@ -404,6 +405,7 @@ fn load_wot_upload_context(
             reg_opt: None,
             zero_book_dids: Vec::new(),
             offenders: HashSet::new(),
+            server_offenders: humoco_wot::ServerOffenderList::new(),
         });
     }
 
@@ -454,10 +456,20 @@ fn load_wot_upload_context(
                 HashSet::new()
             };
 
+            let server_offenders = if ui_prefs.wot_share_via_sync && !wot_upload_targets.is_empty()
+            {
+                state
+                    .get_or_load_server_offender_list(service, password)
+                    .unwrap_or_default()
+            } else {
+                humoco_wot::ServerOffenderList::new()
+            };
+
             Ok(WotUploadContext {
                 reg_opt,
                 zero_book_dids,
                 offenders,
+                server_offenders,
             })
         },
     )
@@ -468,6 +480,7 @@ fn build_wot_tombstone_bundle(
     zero_book_dids: &[String],
     filtered_dids: &HashSet<&str>,
     is_offender_set: &HashSet<String>,
+    server_offenders: &humoco_wot::ServerOffenderList,
     now_secs: u64,
 ) -> WotTombstoneBundle {
     let mut direct_tomb_dids: BTreeSet<String> = BTreeSet::new();
@@ -532,10 +545,16 @@ fn build_wot_tombstone_bundle(
 
     let (pkg_bytes, fingerprint) = if !reader_vks.is_empty() {
         if let Some(ref own_list) = reg.own_signed_list {
-            let pkg = humoco_wot::WotSyncPackage {
+            let mut pkg = humoco_wot::WotSyncPackage {
                 format_version: 1,
                 lists: vec![format!("{}~", own_list.jws_compact)],
+                server_equivocations: Vec::new(),
             };
+            crate::l2_lifecycle::attach_server_equivocations_to_pkg(
+                &mut pkg,
+                server_offenders,
+                humoco_wot::MAX_SYNC_SERVER_OFFENDERS,
+            );
             match serde_json::to_vec(&pkg) {
                 Ok(bytes) => {
                     let mut hasher = Sha256::new();
@@ -543,6 +562,10 @@ fn build_wot_tombstone_bundle(
                     for d in &tombstone_dids {
                         hasher.update(b"\0");
                         hasher.update(d.as_bytes());
+                    }
+                    for r in &pkg.server_equivocations {
+                        hasher.update(b"\x01");
+                        hasher.update(r.proof.receipt_a.lock_pub);
                     }
                     (Some(bytes), Some(hex::encode(hasher.finalize())))
                 }
@@ -697,6 +720,7 @@ struct WotUploadState<'a> {
     state: &'a AppState,
     session: &'a SessionToken,
     id_ctx: &'a SyncIdentityContext,
+    server_offenders: &'a humoco_wot::ServerOffenderList,
     now_secs: u64,
     force_upload: bool,
     sync_state: &'a mut StoredSyncState,
@@ -819,7 +843,13 @@ async fn upload_wot_subpackages_to_target(
 
                 let mut class_payloads = Vec::with_capacity(subpackages.len() + 2);
                 for sub in &subpackages {
-                    match serde_json::to_vec(&sub.package) {
+                    let mut pkg = sub.package.clone();
+                    crate::l2_lifecycle::attach_server_equivocations_to_pkg(
+                        &mut pkg,
+                        ctx.server_offenders,
+                        humoco_wot::MAX_SYNC_SERVER_OFFENDERS,
+                    );
+                    match serde_json::to_vec(&pkg) {
                         Ok(pkg_bytes) => {
                             let mut reader_vks = Vec::with_capacity(sub.reader_dids.len());
                             for did in &sub.reader_dids {
@@ -1418,6 +1448,7 @@ pub(crate) async fn sync_wot_upload_channel(
         state,
         session,
         id_ctx,
+        server_offenders: &ctx_data.server_offenders,
         now_secs,
         force_upload: force_upload == Some(true),
         sync_state,
@@ -1482,6 +1513,7 @@ pub(crate) async fn sync_wot_upload_channel(
             &ctx_data.zero_book_dids,
             &filtered_dids,
             &ctx_data.offenders,
+            &ctx_data.server_offenders,
             now_secs,
         );
 

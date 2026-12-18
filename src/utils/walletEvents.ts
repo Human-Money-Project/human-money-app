@@ -74,7 +74,7 @@ const EVENT_STYLE_BY_KIND: Record<WalletEventKind, { color: string; bgColor: str
 };
 
 export function normalizeWalletEventKind(eventType: WalletEvent['eventType']): WalletEventKind {
-    if (typeof eventType === 'string' && eventType in EVENT_TYPE_TO_KIND) {
+    if (typeof eventType === 'string' && Object.prototype.hasOwnProperty.call(EVENT_TYPE_TO_KIND, eventType)) {
         return EVENT_TYPE_TO_KIND[eventType];
     }
     return 'unknown';

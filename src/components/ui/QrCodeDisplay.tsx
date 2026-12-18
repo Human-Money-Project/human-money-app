@@ -144,13 +144,14 @@ export const QrCodeDisplay: React.FC<QrCodeDisplayProps> = ({
     return (
         <div
             data-testid={testId}
-            className={`flex flex-col items-center justify-center gap-3 ${className}`}
+            className={`flex flex-col items-center justify-center gap-3 w-full min-w-0 ${className}`}
         >
             <div
                 data-testid={qrTestId}
                 style={{
-                    width: size,
-                    height: size,
+                    width: '100%',
+                    maxWidth: size,
+                    aspectRatio: '1 / 1',
                     backgroundColor: bgColor,
                     color: fgColor,
                 }}

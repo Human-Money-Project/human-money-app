@@ -25,6 +25,8 @@ pub(crate) struct PollOutcome {
     pub decoded_wot_packages: Vec<(String, humoco_wot::WotSyncPackage)>,
     pub decoded_wot_self_snapshots: Vec<super::wot_sync::VerifiedWotSelfSnapshot>,
     pub sync_health_updates: Vec<(String, bool)>,
+    pub discovered_slot_hints: Vec<(String, String, String)>, // (did, read_url, slot_id)
+    pub discovered_wot_slot_lists: Vec<(String, String, String)>, // (read_url, slot_id, single_sd_jwt)
 }
 
 pub(crate) fn channel_max_bytes_key(write_url: &str, channel: &str) -> String {
@@ -227,9 +229,39 @@ pub(crate) async fn check_revocations(
             .await
         {
             Ok(Some(notice)) => {
+                // Stage 4b: Check if notice carries a verified same-drop_pub live replacement
+                // so queued inbox/sync channels migrate automatically without manual re-add.
+                let mut verified_relocation: Option<(String, String)> = None;
+                if let Some(ref rep) = notice.replacement {
+                    if canonical_drop_pub_hex(&rep.drop_pub).ok().as_deref()
+                        == Some(rev_drop_pub.as_str())
+                        && sync_client::validate_sync_url(&rep.write_url).is_ok()
+                        && sync_client::validate_sync_read_url(&rep.read_url).is_ok()
+                    {
+                        if let Ok(info) = sync_client::fetch_sync_info(client, &rep.write_url).await
+                        {
+                            let info_drop_ok =
+                                canonical_drop_pub_hex(&info.drop_pub).ok().as_deref()
+                                    == Some(rev_drop_pub.as_str());
+                            let info_not_revoked = info.revocation.is_none();
+                            let info_read_norm = normalize_sync_url(&info.read_url);
+                            if info_drop_ok
+                                && info_not_revoked
+                                && !info_read_norm.is_empty()
+                                && sync_client::validate_sync_read_url(&info_read_norm).is_ok()
+                            {
+                                let new_w = humoco_market::canonicalize_write_url(&rep.write_url)
+                                    .unwrap_or_else(|_| rep.write_url.trim().to_string());
+                                verified_relocation = Some((new_w, info_read_norm));
+                            }
+                        }
+                    }
+                }
+
                 sync_state
                     .last_revocation_check_at
                     .insert(rev_key, now_secs);
+                let mut newly_deprecating = false;
                 let committed = state.with_session(session, |service| {
                     let mut batch = ProfileBatchCommit::new();
                     let mut updated_policy_local: Option<SecurityPolicy> = None;
@@ -242,8 +274,30 @@ pub(crate) async fn check_revocations(
                             if normalize_sync_url(&d.read_url) == norm_target
                                 && drop_pub_matches(&d.drop_pub, &notice.drop_pub)
                             {
-                                apply_revocation_notice(d, &notice, now_secs);
-                                revoked_own_syncs.push(d.clone());
+                                if let Some((ref new_w, ref new_r)) = verified_relocation {
+                                    log::info!(
+                                        "Auto-migrated relocated same-operator sync endpoint {} -> {}",
+                                        d.write_url,
+                                        new_w
+                                    );
+                                    d.write_url = new_w.clone();
+                                    d.read_url = new_r.clone();
+                                    let _ = clear_revocation(d, "active", now_secs);
+                                    d.status = "active".to_string();
+                                    d.sunset_at = None;
+                                    d.revocation_reason = None;
+                                    d.replacement = None;
+                                } else {
+                                    let was_dep_or_rev = crate::services::sync_endpoints::is_endpoint_deprecating(&d.status)
+                                        || is_endpoint_revoked(&d.status);
+                                    apply_revocation_notice(d, &notice, now_secs);
+                                    if !was_dep_or_rev
+                                        && crate::services::sync_endpoints::is_endpoint_deprecating(&d.status)
+                                    {
+                                        newly_deprecating = true;
+                                    }
+                                    revoked_own_syncs.push(d.clone());
+                                }
                                 policy_changed = true;
                             }
                         }
@@ -251,27 +305,77 @@ pub(crate) async fn check_revocations(
                             if normalize_sync_url(&ps.read_url) == norm_target
                                 && drop_pub_matches(&ps.drop_pub, &notice.drop_pub)
                             {
-                                apply_revocation_notice(ps, &notice, now_secs);
-                                if is_endpoint_revoked(&ps.status) {
-                                    ps.enabled = false;
+                                if let Some((ref new_w, ref new_r)) = verified_relocation {
+                                    ps.write_url = new_w.clone();
+                                    ps.read_url = new_r.clone();
+                                    ps.enabled = true;
+                                    let fallback = if ps.authorized_channels.is_empty() {
+                                        "pending_auth"
+                                    } else {
+                                        "active"
+                                    };
+                                    let _ = clear_revocation(ps, fallback, now_secs);
+                                    ps.status = fallback.to_string();
+                                    ps.sunset_at = None;
+                                    ps.revocation_reason = None;
+                                    ps.replacement = None;
+                                } else {
+                                    let was_dep_or_rev = crate::services::sync_endpoints::is_endpoint_deprecating(&ps.status)
+                                        || is_endpoint_revoked(&ps.status);
+                                    apply_revocation_notice(ps, &notice, now_secs);
+                                    if !was_dep_or_rev
+                                        && crate::services::sync_endpoints::is_endpoint_deprecating(&ps.status)
+                                    {
+                                        newly_deprecating = true;
+                                    }
+                                    if is_endpoint_revoked(&ps.status) {
+                                        ps.enabled = false;
+                                    }
+                                    revoked_own_syncs.push(FrontendSyncDescriptor {
+                                        write_url: ps.write_url.clone(),
+                                        read_url: ps.read_url.clone(),
+                                        slot_id: None,
+                                        drop_pub: ps.drop_pub.clone(),
+                                        status: ps.status.clone(),
+                                        sunset_at: ps.sunset_at,
+                                        revocation_reason: ps.revocation_reason.clone(),
+                                        replacement: ps.replacement.clone(),
+                                        ..Default::default()
+                                    });
                                 }
-                                revoked_own_syncs.push(FrontendSyncDescriptor {
-                                    write_url: ps.write_url.clone(),
-                                    read_url: ps.read_url.clone(),
-                                    slot_id: None,
-                                    drop_pub: ps.drop_pub.clone(),
-                                    status: ps.status.clone(),
-                                    sunset_at: ps.sunset_at,
-                                    revocation_reason: ps.revocation_reason.clone(),
-                                    replacement: ps.replacement.clone(),
-                                    ..Default::default()
-                                });
                                 policy_changed = true;
                             }
                         }
                         if policy_changed {
                             updated_policy_local = Some(fresh_policy.clone());
                             batch.security_policy(fresh_policy);
+                        }
+                    }
+
+                    if let Ok(mut lc) = state.get_or_load_internal_lifecycle(service, password) {
+                        let mut lc_changed = false;
+                        if newly_deprecating && !lc.backup_dirty {
+                            lc.backup_dirty = true;
+                            lc_changed = true;
+                        }
+                        let target_sunset = if verified_relocation.is_some() {
+                            None
+                        } else {
+                            Some(notice.effective_at)
+                        };
+                        for p in lc.l2_probe_cache.values_mut() {
+                            if (drop_pub_matches(&p.admin_pub, &rev_drop_pub)
+                                || drop_pub_matches(&p.drop_pub, &rev_drop_pub)
+                                || normalize_sync_url(&p.write_url) == norm_write
+                                || normalize_sync_url(&p.read_url) == norm_target)
+                                && p.sunset_at != target_sunset
+                            {
+                                p.sunset_at = target_sunset;
+                                lc_changed = true;
+                            }
+                        }
+                        if lc_changed {
+                            batch.internal_lifecycle(lc);
                         }
                     }
 
@@ -302,7 +406,14 @@ pub(crate) async fn check_revocations(
                     }
                     Ok(())
                 });
-                if !matches!(committed, Ok(Some(()))) {
+                if matches!(committed, Ok(Some(()))) {
+                    if newly_deprecating {
+                        state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+                            sync_backup: true,
+                            ..Default::default()
+                        });
+                    }
+                } else {
                     break;
                 }
             }
@@ -344,6 +455,24 @@ pub(crate) async fn check_revocations(
                         if policy_changed {
                             updated_policy_local = Some(fresh_policy.clone());
                             batch.security_policy(fresh_policy);
+                        }
+                    }
+
+                    if let Ok(mut lc) = state.get_or_load_internal_lifecycle(service, password) {
+                        let mut lc_changed = false;
+                        for p in lc.l2_probe_cache.values_mut() {
+                            if (drop_pub_matches(&p.admin_pub, &rev_drop_pub)
+                                || drop_pub_matches(&p.drop_pub, &rev_drop_pub)
+                                || normalize_sync_url(&p.write_url) == norm_write
+                                || normalize_sync_url(&p.read_url) == norm_target)
+                                && p.sunset_at.is_some()
+                            {
+                                p.sunset_at = None;
+                                lc_changed = true;
+                            }
+                        }
+                        if lc_changed {
+                            batch.internal_lifecycle(lc);
                         }
                     }
 
@@ -628,6 +757,10 @@ pub(crate) fn prune_index_slot_etags(
     });
 }
 
+fn is_valid_hex64(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn process_card_slot_blob(
     ctx: &mut SlotDecodeContext<'_>,
     blob: &[u8],
@@ -638,6 +771,13 @@ fn process_card_slot_blob(
     match humoco_market::open_slot_blob(blob, ctx.my_x25519_sk) {
         Ok(Some(bundle)) => {
             ctx.outcome.decrypted_slots += 1;
+            if is_valid_hex64(slot_label) && !bundle.writer_did.trim().is_empty() {
+                ctx.outcome.discovered_slot_hints.push((
+                    bundle.writer_did.clone(),
+                    read_url.to_string(),
+                    slot_label.to_ascii_lowercase(),
+                ));
+            }
             ctx.outcome
                 .decoded_card_bundles
                 .push((read_url.to_string(), bundle));
@@ -682,6 +822,13 @@ fn process_wot_slot_blob(
                 }
                 match serde_json::from_slice::<humoco_wot::WotSyncPackage>(&bytes) {
                     Ok(pkg) => {
+                        if !is_direct && is_valid_hex64(slot_label) && pkg.lists.len() == 1 {
+                            ctx.outcome.discovered_wot_slot_lists.push((
+                                read_url.to_string(),
+                                slot_label.to_ascii_lowercase(),
+                                pkg.lists[0].clone(),
+                            ));
+                        }
                         ctx.outcome
                             .decoded_wot_packages
                             .push((read_url.to_string(), pkg));
@@ -734,6 +881,8 @@ pub(crate) async fn poll_sync_channels(
         decoded_wot_packages: Vec::new(),
         decoded_wot_self_snapshots: Vec::new(),
         sync_health_updates: Vec::new(),
+        discovered_slot_hints: Vec::new(),
+        discovered_wot_slot_lists: Vec::new(),
     };
 
     let Ok(Some((direct_slot_fetches, candidate_read_urls))) =
@@ -893,7 +1042,183 @@ pub(crate) async fn poll_sync_channels(
         }
     }
 
-    // 1. Direct O(1) fetches
+    // 1. Index-based fetches (run first so club slots already covered by index.json avoid redundant direct fetches)
+    let mut index_polled_read_urls: HashSet<String> = HashSet::new();
+    let mut index_covered_slots: HashSet<(String, String)> = HashSet::new();
+    for read_url in candidate_read_urls {
+        if !state.is_generation_current(session.generation) {
+            break;
+        }
+        if state.is_origin_cooling_down(&read_url, std::time::Instant::now()) {
+            decode_ctx.errors.push(format!(
+                "Poll of {} deferred: server origin cooling down after HTTP 429",
+                read_url
+            ));
+            continue;
+        }
+        decode_ctx.outcome.polled_syncs += 1;
+        let idx_key = index_etag_key(&read_url);
+        let cached_etag = decode_ctx
+            .sync_state
+            .etags_by_read_url
+            .get(&idx_key)
+            .map(|s| s.as_str());
+        let cached_lm = decode_ctx
+            .sync_state
+            .last_modified_by_read_url
+            .get(&idx_key)
+            .map(|s| s.as_str());
+
+        match sync_client::list_index(client, &read_url, cached_etag, cached_lm).await {
+            Ok(IndexFetchResult::NotModified) => {
+                index_polled_read_urls.insert(read_url.clone());
+                decode_ctx
+                    .outcome
+                    .sync_health_updates
+                    .push((read_url.clone(), true));
+            }
+            Ok(IndexFetchResult::Modified {
+                mut entries,
+                etag,
+                last_modified,
+            }) => {
+                index_polled_read_urls.insert(read_url.clone());
+                decode_ctx
+                    .outcome
+                    .sync_health_updates
+                    .push((read_url.clone(), true));
+                if let Some(et) = etag {
+                    decode_ctx
+                        .sync_state
+                        .etags_by_read_url
+                        .insert(idx_key.clone(), et);
+                }
+                if let Some(lm) = last_modified {
+                    decode_ctx
+                        .sync_state
+                        .last_modified_by_read_url
+                        .insert(idx_key, lm);
+                }
+
+                // Order Base card entries before Delta card entries
+                entries.sort_by_key(|e| match e.channel.as_str() {
+                    "card" => 0u8,
+                    "card_delta" => 1u8,
+                    "wot" => 2u8,
+                    _ => 3u8,
+                });
+
+                // Prune ONLY index-listed slot ETags for entries no longer advertised by this read_url index;
+                // direct O(1) slot ETags on the same read_url remain intact.
+                prune_index_slot_etags(&mut decode_ctx.sync_state.slot_etags, &read_url, &entries);
+
+                for entry in entries {
+                    if !state.is_generation_current(session.generation) {
+                        break;
+                    }
+                    if !matches!(entry.channel.as_str(), "card" | "card_delta" | "wot") {
+                        continue;
+                    }
+                    index_covered_slots.insert((read_url.clone(), entry.id.to_ascii_lowercase()));
+                    if matches!(entry.channel.as_str(), "card" | "card_delta")
+                        && !ui_prefs.market_sync_enabled
+                    {
+                        continue;
+                    }
+                    let etag_key = if entry.channel == "wot" {
+                        index_wot_etag_key(&read_url, &entry.id)
+                    } else {
+                        index_card_etag_key(&read_url, &entry.id, &entry.channel)
+                    };
+                    let cached_slot_etag = decode_ctx
+                        .sync_state
+                        .slot_etags
+                        .get(&etag_key)
+                        .map(|s| s.as_str());
+                    let entry_etag_norm = entry
+                        .etag
+                        .as_deref()
+                        .and_then(sync_client::normalize_etag_token);
+                    let cached_etag_norm =
+                        cached_slot_etag.and_then(sync_client::normalize_etag_token);
+                    if let (Some(e_tag), Some(c_tag)) =
+                        (entry_etag_norm.as_deref(), cached_etag_norm.as_deref())
+                    {
+                        if e_tag == c_tag {
+                            continue;
+                        }
+                    }
+
+                    match sync_client::get_slot(
+                        client,
+                        &read_url,
+                        &entry.id,
+                        &entry.channel,
+                        cached_slot_etag,
+                    )
+                    .await
+                    {
+                        Ok(SlotFetchResult::Modified { bytes: blob, etag }) => {
+                            if let Some(et) = entry_etag_norm.or(etag) {
+                                decode_ctx.sync_state.slot_etags.insert(etag_key, et);
+                            }
+                            if entry.channel == "card" || entry.channel == "card_delta" {
+                                process_card_slot_blob(
+                                    &mut decode_ctx,
+                                    &blob,
+                                    &read_url,
+                                    &entry.id,
+                                    entry.channel == "card_delta",
+                                );
+                            } else {
+                                process_wot_slot_blob(
+                                    &mut decode_ctx,
+                                    &blob,
+                                    &read_url,
+                                    &entry.id,
+                                    false,
+                                );
+                            }
+                        }
+                        Ok(SlotFetchResult::NotModified) => {
+                            if cached_slot_etag.is_none() {
+                                if let Some(et) = entry_etag_norm {
+                                    decode_ctx.sync_state.slot_etags.insert(etag_key, et);
+                                }
+                            }
+                        }
+                        Ok(SlotFetchResult::NotFound) => {
+                            decode_ctx.sync_state.slot_etags.remove(&etag_key);
+                        }
+                        Err(e) => {
+                            decode_ctx.errors.record_sync_error(
+                                state,
+                                &read_url,
+                                &e,
+                                format!("Failed to get {} slot {}: {}", entry.channel, entry.id, e),
+                            );
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                if !e.is_local_validation() {
+                    decode_ctx
+                        .outcome
+                        .sync_health_updates
+                        .push((read_url.clone(), false));
+                }
+                decode_ctx.errors.record_sync_error(
+                    state,
+                    &read_url,
+                    &e,
+                    format!("Failed to list index from {}: {}", read_url, e),
+                );
+            }
+        }
+    }
+
+    // 2. Direct O(1) fetches (public slots & private peers omitted from index.json)
     for (read_url, slot_id) in direct_slot_fetches {
         if !state.is_generation_current(session.generation) {
             break;
@@ -915,6 +1240,19 @@ pub(crate) async fn poll_sync_channels(
                 continue;
             }
         };
+        let covered_by_index = index_polled_read_urls.contains(&read_url)
+            && (index_covered_slots.contains(&(read_url.clone(), base_slot_pk.clone()))
+                || decode_ctx
+                    .sync_state
+                    .slot_etags
+                    .contains_key(&index_card_etag_key(&read_url, &base_slot_pk, "card"))
+                || decode_ctx
+                    .sync_state
+                    .slot_etags
+                    .contains_key(&index_wot_etag_key(&read_url, &base_slot_pk)));
+        if covered_by_index {
+            continue;
+        }
         decode_ctx.outcome.polled_syncs += 1;
 
         if ui_prefs.market_sync_enabled {
@@ -1064,177 +1402,6 @@ pub(crate) async fn poll_sync_channels(
                         "Failed to get direct wot slot {} from {}: {}",
                         slot_id, read_url, e
                     ),
-                );
-            }
-        }
-    }
-
-    // 2. Index-based fetches
-    for read_url in candidate_read_urls {
-        if !state.is_generation_current(session.generation) {
-            break;
-        }
-        if state.is_origin_cooling_down(&read_url, std::time::Instant::now()) {
-            decode_ctx.errors.push(format!(
-                "Poll of {} deferred: server origin cooling down after HTTP 429",
-                read_url
-            ));
-            continue;
-        }
-        decode_ctx.outcome.polled_syncs += 1;
-        let idx_key = index_etag_key(&read_url);
-        let cached_etag = decode_ctx
-            .sync_state
-            .etags_by_read_url
-            .get(&idx_key)
-            .map(|s| s.as_str());
-        let cached_lm = decode_ctx
-            .sync_state
-            .last_modified_by_read_url
-            .get(&idx_key)
-            .map(|s| s.as_str());
-
-        match sync_client::list_index(client, &read_url, cached_etag, cached_lm).await {
-            Ok(IndexFetchResult::NotModified) => {
-                decode_ctx
-                    .outcome
-                    .sync_health_updates
-                    .push((read_url.clone(), true));
-            }
-            Ok(IndexFetchResult::Modified {
-                mut entries,
-                etag,
-                last_modified,
-            }) => {
-                decode_ctx
-                    .outcome
-                    .sync_health_updates
-                    .push((read_url.clone(), true));
-                if let Some(et) = etag {
-                    decode_ctx
-                        .sync_state
-                        .etags_by_read_url
-                        .insert(idx_key.clone(), et);
-                }
-                if let Some(lm) = last_modified {
-                    decode_ctx
-                        .sync_state
-                        .last_modified_by_read_url
-                        .insert(idx_key, lm);
-                }
-
-                // Order Base card entries before Delta card entries
-                entries.sort_by_key(|e| match e.channel.as_str() {
-                    "card" => 0u8,
-                    "card_delta" => 1u8,
-                    "wot" => 2u8,
-                    _ => 3u8,
-                });
-
-                // Prune ONLY index-listed slot ETags for entries no longer advertised by this read_url index;
-                // direct O(1) slot ETags on the same read_url remain intact.
-                prune_index_slot_etags(&mut decode_ctx.sync_state.slot_etags, &read_url, &entries);
-
-                for entry in entries {
-                    if !state.is_generation_current(session.generation) {
-                        break;
-                    }
-                    if !matches!(entry.channel.as_str(), "card" | "card_delta" | "wot") {
-                        continue;
-                    }
-                    if matches!(entry.channel.as_str(), "card" | "card_delta")
-                        && !ui_prefs.market_sync_enabled
-                    {
-                        continue;
-                    }
-                    let etag_key = if entry.channel == "wot" {
-                        index_wot_etag_key(&read_url, &entry.id)
-                    } else {
-                        index_card_etag_key(&read_url, &entry.id, &entry.channel)
-                    };
-                    let cached_slot_etag = decode_ctx
-                        .sync_state
-                        .slot_etags
-                        .get(&etag_key)
-                        .map(|s| s.as_str());
-                    let entry_etag_norm = entry
-                        .etag
-                        .as_deref()
-                        .and_then(sync_client::normalize_etag_token);
-                    let cached_etag_norm =
-                        cached_slot_etag.and_then(sync_client::normalize_etag_token);
-                    if let (Some(e_tag), Some(c_tag)) =
-                        (entry_etag_norm.as_deref(), cached_etag_norm.as_deref())
-                    {
-                        if e_tag == c_tag {
-                            continue;
-                        }
-                    }
-
-                    match sync_client::get_slot(
-                        client,
-                        &read_url,
-                        &entry.id,
-                        &entry.channel,
-                        cached_slot_etag,
-                    )
-                    .await
-                    {
-                        Ok(SlotFetchResult::Modified { bytes: blob, etag }) => {
-                            if let Some(et) = entry_etag_norm.or(etag) {
-                                decode_ctx.sync_state.slot_etags.insert(etag_key, et);
-                            }
-                            if entry.channel == "card" || entry.channel == "card_delta" {
-                                process_card_slot_blob(
-                                    &mut decode_ctx,
-                                    &blob,
-                                    &read_url,
-                                    &entry.id,
-                                    entry.channel == "card_delta",
-                                );
-                            } else {
-                                process_wot_slot_blob(
-                                    &mut decode_ctx,
-                                    &blob,
-                                    &read_url,
-                                    &entry.id,
-                                    false,
-                                );
-                            }
-                        }
-                        Ok(SlotFetchResult::NotModified) => {
-                            if cached_slot_etag.is_none() {
-                                if let Some(et) = entry_etag_norm {
-                                    decode_ctx.sync_state.slot_etags.insert(etag_key, et);
-                                }
-                            }
-                        }
-                        Ok(SlotFetchResult::NotFound) => {
-                            decode_ctx.sync_state.slot_etags.remove(&etag_key);
-                        }
-                        Err(e) => {
-                            decode_ctx.errors.record_sync_error(
-                                state,
-                                &read_url,
-                                &e,
-                                format!("Failed to get {} slot {}: {}", entry.channel, entry.id, e),
-                            );
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                if !e.is_local_validation() {
-                    decode_ctx
-                        .outcome
-                        .sync_health_updates
-                        .push((read_url.clone(), false));
-                }
-                decode_ctx.errors.record_sync_error(
-                    state,
-                    &read_url,
-                    &e,
-                    format!("Failed to list index from {}: {}", read_url, e),
                 );
             }
         }
@@ -1984,9 +2151,9 @@ pub async fn save_public_sync_with_metadata_for_generation_impl(
     })
 }
 
-async fn finalize_public_sync_local_removal(
+pub(crate) async fn finalize_public_sync_local_removal_for_session(
     state: &AppState,
-    auth: &crate::session::AuthorizedSession,
+    session: &crate::session::SessionToken,
     write_url: &str,
     canonical_url: &str,
     pw: Option<&str>,
@@ -1998,7 +2165,7 @@ async fn finalize_public_sync_local_removal(
         let _market_guard = state.market_op_lock.lock().await;
 
         state.with_session_required(
-            &auth.token,
+            session,
             "Active wallet changed before public sync could be removed",
             |service| {
                 let mut removed_urls =
@@ -2019,6 +2186,9 @@ async fn finalize_public_sync_local_removal(
                     .map(|u| normalize_sync_url(u))
                     .filter(|u| !u.is_empty())
                     .collect();
+                policy
+                    .disabled_sync_urls
+                    .retain(|u| !removed_norms.contains(&normalize_sync_url(u)));
 
                 let updated_profile = super::admin::build_resigned_own_card_profile_for_policy(
                     state, service, &policy, pw,
@@ -2091,11 +2261,22 @@ async fn finalize_public_sync_local_removal(
         )?;
     }
 
-    if state.is_generation_current(auth.generation()) {
-        let _ = enqueue_guardian_locator_updates_if_configured(state, &auth.token, pw).await;
+    if state.is_generation_current(session.generation) {
+        let _ = enqueue_guardian_locator_updates_if_configured(state, session, pw).await;
     }
 
     Ok(())
+}
+
+async fn finalize_public_sync_local_removal(
+    state: &AppState,
+    auth: &crate::session::AuthorizedSession,
+    write_url: &str,
+    canonical_url: &str,
+    pw: Option<&str>,
+) -> Result<(), FrontendError> {
+    finalize_public_sync_local_removal_for_session(state, &auth.token, write_url, canonical_url, pw)
+        .await
 }
 
 fn map_remote_delete_error(err: crate::sync_client::SyncClientError) -> FrontendError {
@@ -2495,7 +2676,6 @@ mod tests {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs,
-            cosigner_veto_pub: None,
         }
     }
 
@@ -4065,6 +4245,8 @@ mod tests {
             decoded_wot_packages: Vec::new(),
             decoded_wot_self_snapshots: Vec::new(),
             sync_health_updates: Vec::new(),
+            discovered_slot_hints: Vec::new(),
+            discovered_wot_slot_lists: Vec::new(),
         };
         let mut sync_state = StoredSyncState::default();
         let mut errors = super::super::SyncErrorTracker::default();
@@ -4242,5 +4424,236 @@ mod tests {
             "unchanged entry.etag must skip static GET even when server emits opaque Apache ETag"
         );
         srv_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn stage4b_check_revocations_auto_migrates_verified_same_drop_pub_replacement() {
+        let dir_guard = TempDirGuard(crate::test_support::temp_test_dir("stage4b_auto_migrate"));
+        let pw = "StrongPassword123!";
+        let svc = crate::test_support::setup_test_app(
+            &dir_guard.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let state = crate::test_support::create_test_state(svc);
+        let auth = state
+            .authorize_session(crate::state::RequiredAccess::Unlocked, Some(pw))
+            .unwrap();
+
+        let admin_sk = SigningKey::from_bytes(&[0x52u8; 32]);
+        let drop_pub = hex::encode(admin_sk.verifying_key().to_bytes());
+        let mode = Arc::new(Mutex::new("active"));
+        let (new_wu, new_ru, new_tx, new_srv) =
+            spawn_public_sync_mock_server(admin_sk.clone(), drop_pub.clone(), mode, 1_760_000_000)
+                .await;
+
+        let (nw_rep, nr_rep, dp_rep) = (new_wu.clone(), new_ru.clone(), drop_pub.clone());
+        let (old_wu, old_ru, old_tx, old_srv) = spawn_revocation_mock_server(|old_w| {
+            sync_client::sign_revocation_notice(
+                &admin_sk,
+                old_w,
+                1_760_000_010,
+                1_760_000_010,
+                Some("migrated host".into()),
+                Some(sync_client::SyncReplacementTarget {
+                    write_url: nw_rep,
+                    read_url: nr_rep,
+                    drop_pub: dp_rep,
+                }),
+            )
+            .unwrap()
+        })
+        .await;
+
+        let mut policy = SecurityPolicy {
+            market_selected_syncs: vec![FrontendSyncDescriptor {
+                write_url: old_wu,
+                read_url: old_ru,
+                slot_id: None,
+                drop_pub: drop_pub.clone(),
+                status: "active".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        {
+            let mut s = state.lock_service().unwrap();
+            let pol_clone = policy.clone();
+            state
+                .mutate_security_policy(&mut s, Some(pw), |p| *p = pol_clone)
+                .unwrap();
+        }
+
+        let client = sync_client::create_sync_http_client();
+        let mut sync_state = StoredSyncState::default();
+        let revoked_out = check_revocations(
+            &client,
+            &state,
+            &auth.token,
+            &mut policy,
+            &mut sync_state,
+            1_760_000_020,
+            Some(pw),
+        )
+        .await;
+        assert!(
+            revoked_out.is_empty(),
+            "verified same-drop_pub live replacement should auto-migrate instead of leaving endpoint revoked"
+        );
+        assert_eq!(policy.market_selected_syncs[0].write_url, new_wu);
+        assert_eq!(policy.market_selected_syncs[0].read_url, new_ru);
+        assert_eq!(policy.market_selected_syncs[0].status, "active");
+
+        old_tx.send(()).unwrap();
+        new_tx.send(()).unwrap();
+        old_srv.await.unwrap();
+        new_srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_draining_transition_marks_backup_dirty_and_sets_probe_sunset_at() {
+        let dir_guard = TempDirGuard(crate::test_support::temp_test_dir("draining_transition"));
+        let pw = "StrongPassword123!";
+        let svc = crate::test_support::setup_test_app(
+            &dir_guard.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let state = crate::test_support::create_test_state(svc);
+        let auth = state
+            .authorize_session(crate::state::RequiredAccess::Unlocked, Some(pw))
+            .unwrap();
+
+        let admin_sk = SigningKey::from_bytes(&[0x53u8; 32]);
+        let drop_pub = hex::encode(admin_sk.verifying_key().to_bytes());
+        let future_sunset = 1_760_500_000u64;
+        let (wu, ru, tx, srv) = spawn_revocation_mock_server(|w| {
+            sync_client::sign_revocation_notice(
+                &admin_sk,
+                w,
+                1_760_000_010,
+                future_sunset,
+                Some("planned closing".into()),
+                None,
+            )
+            .unwrap()
+        })
+        .await;
+
+        let lock_pub_hex = crate::test_support::test_ed25519_pub_hex(0x63);
+        let mut policy = SecurityPolicy {
+            market_selected_syncs: vec![FrontendSyncDescriptor {
+                write_url: wu.clone(),
+                read_url: ru.clone(),
+                slot_id: None,
+                drop_pub: drop_pub.clone(),
+                status: "active".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        {
+            let mut s = state.lock_service().unwrap();
+            let pol_clone = policy.clone();
+            state
+                .mutate_security_policy(&mut s, Some(pw), |p| *p = pol_clone)
+                .unwrap();
+            let mut lc = state
+                .get_or_load_internal_lifecycle(&mut s, Some(pw))
+                .unwrap();
+            lc.backup_dirty = false;
+            lc.l2_probe_cache.insert(
+                lock_pub_hex.clone(),
+                crate::sync_client::FrontendLockServerProbeResult {
+                    write_url: wu.clone(),
+                    read_url: ru.clone(),
+                    drop_pub: drop_pub.clone(),
+                    admin_pub: drop_pub.clone(),
+                    lock_pub: lock_pub_hex.clone(),
+                    delegation_valid: true,
+                    waf_probe_passed: true,
+                    selftest_passed: true,
+                    key_leak_safe: true,
+                    passed: true,
+                    latency_ms: 5,
+                    max_retention_quarter: 8160,
+                    pow_base_bits: 0,
+                    allow_pow_tickets: false,
+                    ticket_pow_bits: 16,
+                    inode_warning: false,
+                    used_inodes: 0,
+                    max_inodes: 1000,
+                    max_entries_per_bucket: None,
+                    max_entries_per_bound_bucket: None,
+                    probed_at_secs: 1_760_000_000,
+                    delegation: None,
+                    sunset_at: None,
+                    error: None,
+                },
+            );
+            state.save_internal_lifecycle(&mut s, lc, Some(pw)).unwrap();
+        }
+
+        let client = sync_client::create_sync_http_client();
+        let mut sync_state = StoredSyncState::default();
+        let out = check_revocations(
+            &client,
+            &state,
+            &auth.token,
+            &mut policy,
+            &mut sync_state,
+            1_760_000_020,
+            Some(pw),
+        )
+        .await;
+        assert_eq!(out.len(), 1);
+        assert_eq!(policy.market_selected_syncs[0].status, "deprecating");
+        assert_eq!(
+            policy.market_selected_syncs[0].sunset_at,
+            Some(future_sunset)
+        );
+        {
+            let mut s = state.lock_service().unwrap();
+            let mut lc = state
+                .get_or_load_internal_lifecycle(&mut s, Some(pw))
+                .unwrap();
+            assert!(
+                lc.backup_dirty,
+                "transition to deprecating must mark backup_dirty"
+            );
+            assert_eq!(
+                lc.l2_probe_cache
+                    .get(&lock_pub_hex)
+                    .and_then(|p| p.sunset_at),
+                Some(future_sunset)
+            );
+            // Re-checking once already deprecating must stay idempotent without re-dirtying backup.
+            lc.backup_dirty = false;
+            state.save_internal_lifecycle(&mut s, lc, Some(pw)).unwrap();
+        }
+
+        let out2 = check_revocations(
+            &client,
+            &state,
+            &auth.token,
+            &mut policy,
+            &mut sync_state,
+            1_760_000_020 + 90_000,
+            Some(pw),
+        )
+        .await;
+        assert_eq!(out2.len(), 1);
+        {
+            let mut s = state.lock_service().unwrap();
+            let lc = state
+                .get_or_load_internal_lifecycle(&mut s, Some(pw))
+                .unwrap();
+            assert!(!lc.backup_dirty);
+        }
+
+        tx.send(()).unwrap();
+        srv.await.unwrap();
     }
 }

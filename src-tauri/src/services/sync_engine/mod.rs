@@ -8,9 +8,10 @@ pub mod wot_sync;
 #[cfg(test)]
 pub(crate) use admin::sync_channel_members_impl;
 pub use admin::{
-    compute_admin_sync_members_with_stats, compute_channel_members_hash, delete_sync_admin_impl,
-    finalize_sync_setup_impl, get_rust_sync_config_impl, get_sync_admin_status_impl,
-    prepare_sync_setup_impl, revoke_own_sync_server_impl, test_sync_connection_impl,
+    complete_own_sync_relocation_impl, compute_admin_sync_members_with_stats,
+    compute_channel_members_hash, delete_sync_admin_impl, finalize_sync_setup_impl,
+    get_rust_sync_config_impl, get_sync_admin_status_impl, prepare_sync_setup_impl,
+    prepare_sync_setup_with_base_url_impl, revoke_own_sync_server_impl, test_sync_connection_impl,
     update_sync_admin_config_impl,
 };
 pub(crate) use card_sync::probe_contact_syncs_with_session;
@@ -269,6 +270,8 @@ pub async fn sync_market_channels_with_options(
     let mut decoded_wot_packages: Vec<(String, humoco_wot::WotSyncPackage)> = Vec::new();
     let mut decoded_wot_self_snapshots: Vec<wot_sync::VerifiedWotSelfSnapshot> =
         wot_upload_outcome.merged_self_snapshots;
+    let mut discovered_slot_hints: Vec<(String, String, String)> = Vec::new();
+    let mut discovered_wot_slot_lists: Vec<(String, String, String)> = Vec::new();
 
     if !skip_poll && state.is_generation_current(session.generation) {
         let poll = channel_reader::poll_sync_channels(
@@ -291,6 +294,8 @@ pub async fn sync_market_channels_with_options(
         decoded_card_bundles = poll.decoded_card_bundles;
         decoded_wot_packages = poll.decoded_wot_packages;
         decoded_wot_self_snapshots.extend(poll.decoded_wot_self_snapshots);
+        discovered_slot_hints = poll.discovered_slot_hints;
+        discovered_wot_slot_lists = poll.discovered_wot_slot_lists;
     }
 
     // 4. Atomic Delta-Apply strictly gated by SessionToken: reload fresh stores on commit,
@@ -313,6 +318,7 @@ pub async fn sync_market_channels_with_options(
         let mut policy_changed = false;
         let mut next_wot_reg: Option<humoco_wot::TrustRegister> = None;
         let mut next_notices_store: Option<crate::models::StoredAppNotices> = None;
+        let mut next_post_poll_cache: Option<crate::state::StoredPostPollCache> = None;
 
         let need_address_book = !decoded_card_bundles.is_empty()
             || !sync_health_updates.is_empty()
@@ -402,6 +408,20 @@ pub async fn sync_market_channels_with_options(
                 if imported > 0 {
                     reg_dirty = true;
                 }
+                if !pkg.server_equivocations.is_empty() {
+                    if let Err(e) = crate::l2_lifecycle::merge_pkg_server_equivocations_for_service(
+                        state,
+                        service,
+                        &pkg.server_equivocations,
+                        now_secs,
+                        pw,
+                    ) {
+                        err_tracker.errors.push(format!(
+                            "Failed to merge server offenders from {}: {}",
+                            read_url, e.message
+                        ));
+                    }
+                }
             }
             for receipt in wot_upload_outcome.committed_receipts {
                 reg.commit_drop_sync_receipt(receipt, now_secs);
@@ -420,6 +440,97 @@ pub async fn sync_market_channels_with_options(
             }
             if reg_dirty {
                 next_wot_reg = Some(reg);
+            }
+        }
+
+        // Persist club/shared-server `(did -> write_url + slot_id)` hints discovered from card/wot index polls.
+        if !discovered_slot_hints.is_empty() || !discovered_wot_slot_lists.is_empty() {
+            use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+            use base64::Engine;
+            let mut extra_hints: Vec<(String, String, String)> = discovered_slot_hints;
+            for (read_url, slot_id, raw_jwt) in discovered_wot_slot_lists {
+                let mut parts = raw_jwt.split('.');
+                let (_hdr, Some(payload_b64)) = (parts.next(), parts.next()) else {
+                    continue;
+                };
+                let Ok(payload_bytes) = URL_SAFE_NO_PAD.decode(payload_b64.as_bytes()) else {
+                    continue;
+                };
+                let Ok(val) = serde_json::from_slice::<serde_json::Value>(&payload_bytes) else {
+                    continue;
+                };
+                let Some(iss) = val.get("iss").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let can_iss =
+                    crate::state::canonicalize_did(iss).unwrap_or_else(|_| iss.trim().to_string());
+                let verified_in_wot = next_wot_reg.as_ref().is_some_and(|reg| {
+                    reg.raw_list_store.contains_key(&can_iss)
+                        || crate::services::common::are_dids_equal(&can_iss, &id_ctx.my_did)
+                });
+                if verified_in_wot {
+                    extra_hints.push((can_iss, read_url, slot_id));
+                }
+            }
+            if !extra_hints.is_empty() {
+                let mut poll_cache: crate::state::StoredPostPollCache =
+                    load_store_or_default(service, crate::state::STORE_POST_POLL_CACHE, pw)
+                        .map_err(FrontendError::from)?;
+                let mut cache_dirty = false;
+                for (did, read_url, slot_id) in extra_hints {
+                    let can_did = crate::state::canonicalize_did(&did)
+                        .unwrap_or_else(|_| did.trim().to_string());
+                    if can_did.is_empty()
+                        || crate::services::common::are_dids_equal(&can_did, &id_ctx.my_did)
+                    {
+                        continue;
+                    }
+                    let norm_read = normalize_sync_url(&read_url);
+                    let (write_url, drop_pub) = security_policy
+                        .market_selected_syncs
+                        .iter()
+                        .chain(own_sync_fe.iter())
+                        .find(|d| normalize_sync_url(&d.read_url) == norm_read)
+                        .map(|d| (d.write_url.clone(), d.drop_pub.clone()))
+                        .or_else(|| {
+                            security_policy
+                                .public_syncs
+                                .iter()
+                                .find(|p| normalize_sync_url(&p.read_url) == norm_read)
+                                .map(|p| (p.write_url.clone(), p.drop_pub.clone()))
+                        })
+                        .unwrap_or_else(|| (norm_read.clone(), "00".repeat(32)));
+                    let hint = crate::state::StoredClubSlotHint {
+                        did: can_did.clone(),
+                        descriptor: humoco_market::DropDescriptor {
+                            write_url,
+                            read_url: norm_read,
+                            slot_id: Some(slot_id),
+                            drop_pub,
+                        },
+                        observed_at: now_secs,
+                    };
+                    if poll_cache.club_slot_discovery.get(&can_did) != Some(&hint) {
+                        poll_cache.club_slot_discovery.insert(can_did, hint);
+                        cache_dirty = true;
+                    }
+                }
+                while poll_cache.club_slot_discovery.len() > 500 {
+                    if let Some(oldest_key) = poll_cache
+                        .club_slot_discovery
+                        .iter()
+                        .min_by_key(|(_, v)| v.observed_at)
+                        .map(|(k, _)| k.clone())
+                    {
+                        poll_cache.club_slot_discovery.remove(&oldest_key);
+                        cache_dirty = true;
+                    } else {
+                        break;
+                    }
+                }
+                if cache_dirty {
+                    next_post_poll_cache = Some(poll_cache);
+                }
             }
         }
 
@@ -532,6 +643,9 @@ pub async fn sync_market_channels_with_options(
         if let Some(notices) = next_notices_store {
             batch.app_notices(notices);
         }
+        if let Some(poll_cache) = next_post_poll_cache {
+            batch.post_poll_cache(poll_cache);
+        }
         if sync_state != latest_sync_state {
             batch.sync_state(sync_state);
         }
@@ -621,34 +735,57 @@ pub fn get_sync_overview_status_impl(
         .read_caches_for_service(&service, |c| c.unreachable_public_sync_urls.clone())
         .unwrap_or_default();
 
-    let (security_policy, own_desc_opt, contacts, sync_state) =
+    let (security_policy, own_desc_opt, own_sunset_at, contacts, sync_state) =
         if pw.is_some() || service.is_session_active() {
             let security_policy = state
                 .get_or_load_security_policy(&mut service, pw)
                 .map_err(FrontendError::from)?;
             let admin_opt = admin::load_stored_sync_admin_opt(&mut service, pw)?;
             let own_desc_opt = crate::state::active_own_sync_descriptor(admin_opt.as_ref());
+            let own_sunset_at = crate::state::active_own_sync_sunset_at(admin_opt.as_ref());
             let contacts = state
                 .load_contacts(&mut service, pw)
                 .map_err(FrontendError::from)?;
             let sync_state = state
                 .load_sync_state_or_cached(&mut service, pw)
                 .map_err(FrontendError::from)?;
-            (security_policy, own_desc_opt, contacts, Some(sync_state))
+            (
+                security_policy,
+                own_desc_opt,
+                own_sunset_at,
+                contacts,
+                Some(sync_state),
+            )
         } else {
             // timeout == 0 graceful cache fallback
+            let now_fallback = sync_client::current_unix_timestamp();
             let security_policy = state
                 .read_cache_slot_for_service(&service, |c| &c.security_policy)
                 .unwrap_or_default();
-            let own_desc_opt = state
+            let cached_desc_opt = state
                 .read_cache_slot_for_service(&service, |c| &c.own_sync_descriptor)
                 .flatten();
+            let cached_sunset_opt = state
+                .read_cache_slot_for_service(&service, |c| &c.own_sync_sunset_at)
+                .flatten();
+            let (own_desc_opt, own_sunset_at) =
+                if cached_sunset_opt.is_some_and(|ts| ts <= now_fallback) {
+                    (None, None)
+                } else {
+                    (cached_desc_opt, cached_sunset_opt)
+                };
             let contacts = state
                 .read_cache_slot_for_service(&service, |c| &c.contacts)
                 .map(|ab| ab.contacts.into_values().collect())
                 .unwrap_or_default();
             let sync_state = state.read_cache_slot_for_service(&service, |c| &c.sync_state);
-            (security_policy, own_desc_opt, contacts, sync_state)
+            (
+                security_policy,
+                own_desc_opt,
+                own_sunset_at,
+                contacts,
+                sync_state,
+            )
         };
 
     let disabled_set: HashSet<String> = security_policy
@@ -680,18 +817,23 @@ pub fn get_sync_overview_status_impl(
         .map(|d| normalize_sync_url(&d.read_url))
         .unwrap_or_default();
 
-    let friend_syncs = security_policy
-        .market_selected_syncs
-        .iter()
-        .filter(|d| {
-            !crate::services::sync_endpoints::is_url_in_disabled_set(&disabled_set, d)
-                && normalize_sync_url(&d.read_url) != norm_own_read_url
-                && !d.read_url.is_empty()
-                && !d.drop_pub.is_empty()
-                && d.fail_count == 0
-                && d.status == "active"
-        })
-        .count();
+    let mut friend_syncs = 0usize;
+    let mut healthy_friend_syncs = 0usize;
+    for d in &security_policy.market_selected_syncs {
+        if !crate::services::sync_endpoints::is_url_in_disabled_set(&disabled_set, d)
+            && normalize_sync_url(&d.read_url) != norm_own_read_url
+            && !d.read_url.is_empty()
+            && !d.drop_pub.is_empty()
+            && d.fail_count == 0
+        {
+            if d.status == "active" {
+                friend_syncs += 1;
+                healthy_friend_syncs += 1;
+            } else if crate::services::sync_endpoints::is_endpoint_deprecating(&d.status) {
+                friend_syncs += 1;
+            }
+        }
+    }
 
     let active_public_syncs: Vec<&crate::settings::StoredPublicSync> = security_policy
         .public_syncs
@@ -776,6 +918,54 @@ pub fn get_sync_overview_status_impl(
         && friend_syncs == 0
         && public_syncs > 0
         && active_public_syncs.iter().all(|d| d.is_starter_sync);
+    let now_secs = sync_client::current_unix_timestamp();
+    let reachable_non_deprecating_public = active_public_syncs
+        .iter()
+        .filter(|d| !crate::services::sync_endpoints::is_endpoint_deprecating(&d.status))
+        .filter(|d| {
+            !d.status.eq_ignore_ascii_case("unreachable")
+                && !unreachable_public
+                    .contains(&card_sync::canonical_own_sync_probe_key(&d.write_url))
+        })
+        .count();
+    let own_healthy = has_own_sync && own_sunset_at.is_none();
+    let healthy_active_count =
+        usize::from(own_healthy) + healthy_friend_syncs + reachable_non_deprecating_public;
+    let sole_deprecating_sunset_at = if healthy_active_count == 0 {
+        let mut sunsets = Vec::new();
+        if let Some(ts) = own_sunset_at.filter(|&ts| ts > now_secs) {
+            if !is_own_disabled && own_desc_opt.is_some() {
+                sunsets.push(ts);
+            }
+        }
+        for d in &security_policy.market_selected_syncs {
+            if !crate::services::sync_endpoints::is_url_in_disabled_set(&disabled_set, d)
+                && crate::services::sync_endpoints::is_endpoint_deprecating(&d.status)
+            {
+                if let Some(ts) = d.sunset_at.filter(|&ts| ts > now_secs) {
+                    sunsets.push(ts);
+                }
+            }
+        }
+        for ps in &security_policy.public_syncs {
+            let nw = normalize_sync_url(&ps.write_url);
+            let nr = normalize_sync_url(&ps.read_url);
+            let paused = (!nw.is_empty() && disabled_set.contains(&nw))
+                || (!nr.is_empty() && disabled_set.contains(&nr));
+            if ps.enabled
+                && !paused
+                && !ps.authorized_channels.is_empty()
+                && crate::services::sync_endpoints::is_endpoint_deprecating(&ps.status)
+            {
+                if let Some(ts) = ps.sunset_at.filter(|&ts| ts > now_secs) {
+                    sunsets.push(ts);
+                }
+            }
+        }
+        sunsets.into_iter().min()
+    } else {
+        None
+    };
     let starter_backup_ttl_days = if is_starter_only {
         active_public_syncs
             .iter()
@@ -842,6 +1032,7 @@ pub fn get_sync_overview_status_impl(
         is_starter_only,
         quota_exceeded_hosts: quota_hosts,
         starter_backup_ttl_days,
+        sole_deprecating_sunset_at,
     })
 }
 
@@ -893,7 +1084,6 @@ pub(crate) mod tests {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs,
-            cosigner_veto_pub: None,
         }
     }
 
@@ -1509,7 +1699,6 @@ pub(crate) mod tests {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![placeholder_sync],
-            cosigner_veto_pub: None,
         };
         {
             let mut s = bob_state.service.lock().unwrap();
@@ -1647,7 +1836,6 @@ pub(crate) mod tests {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![pending_sync],
-            cosigner_veto_pub: None,
         };
         let charlie_contact = FrontendContact {
             did: charlie_did.to_string(),
@@ -1660,7 +1848,6 @@ pub(crate) mod tests {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![unverified_sync],
-            cosigner_veto_pub: None,
         };
         {
             let mut s = bob_state.service.lock().unwrap();
@@ -1776,7 +1963,6 @@ pub(crate) mod tests {
                 has_peer_list: false,
                 peer_list_updated_at: None,
                 syncs: vec![],
-                cosigner_veto_pub: None,
             };
             alice_state
                 .save_contact(&mut s, bob_contact, Some(password))
@@ -2114,7 +2300,6 @@ pub(crate) mod tests {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![],
-            cosigner_veto_pub: None,
         };
 
         {
@@ -2219,7 +2404,6 @@ pub(crate) mod tests {
                 ad_count: 0,
                 allow_inquiries: true,
                 drops: vec![],
-                cosigner_veto_pub: None,
             },
             items,
             &sk,
@@ -2538,7 +2722,6 @@ pub(crate) mod tests {
                         has_peer_list: false,
                         peer_list_updated_at: None,
                         syncs: vec![],
-                        cosigner_veto_pub: None,
                     },
                     Some(password),
                 )
@@ -2694,7 +2877,6 @@ pub(crate) mod tests {
                         has_peer_list: false,
                         peer_list_updated_at: None,
                         syncs: vec![],
-                        cosigner_veto_pub: None,
                     },
                     Some(password),
                 )
@@ -3014,7 +3196,6 @@ pub(crate) mod tests {
                     last_probed_at: Some(500),
                     ..Default::default()
                 }],
-                cosigner_veto_pub: None,
             };
             bob_state
                 .save_contact(&mut s, contact, Some(password))
@@ -3555,7 +3736,6 @@ pub(crate) mod tests {
                 ad_count: 0,
                 allow_inquiries: true,
                 drops: vec![],
-                cosigner_veto_pub: None,
             },
             vec![(
                 humoco_market::CardItem::Name {
@@ -4058,7 +4238,6 @@ pub(crate) mod tests {
                 sunset_at: Some(12345),
                 ..Default::default()
             }],
-            cosigner_veto_pub: None,
         };
         {
             let mut s = alice_state.service.lock().unwrap();
@@ -4275,6 +4454,7 @@ pub(crate) mod tests {
                 "proof-s09-offender".to_string(),
                 ProofStoreEntry {
                     proof: ProofOfDoubleSpend {
+                        schema_version: 1,
                         proof_id: "proof-s09-offender".to_string(),
                         offender_id: bob_did.clone(),
                         fork_point_prev_hash: "00".repeat(32),
@@ -4442,7 +4622,6 @@ pub(crate) mod tests {
                 ad_count: 0,
                 allow_inquiries: false,
                 drops: vec![],
-                cosigner_veto_pub: None,
             },
             vec![(
                 humoco_market::CardItem::Name {
@@ -5034,7 +5213,6 @@ pub(crate) mod tests {
                     ad_count: 0,
                     allow_inquiries: false,
                     drops: Vec::new(),
-                    cosigner_veto_pub: None,
                 },
                 vec![
                     (
@@ -5315,7 +5493,6 @@ pub(crate) mod tests {
                         has_peer_list: false,
                         peer_list_updated_at: None,
                         syncs: vec![pending_sync],
-                        cosigner_veto_pub: None,
                     },
                     Some(password),
                 )
@@ -5397,6 +5574,7 @@ pub(crate) mod tests {
                     allow: vec![],
                     last_members_hash: std::collections::BTreeMap::new(),
                     revocation: None,
+                    relocation: None,
                 }),
                 Some(password),
             )
@@ -5429,7 +5607,6 @@ pub(crate) mod tests {
                     has_peer_list: false,
                     peer_list_updated_at: None,
                     syncs: vec![sync],
-                    cosigner_veto_pub: None,
                 };
                 c.syncs[0].status = "active".to_string();
                 alice_state.save_contact(&mut s, c, Some(password)).unwrap();
@@ -5750,7 +5927,6 @@ pub(crate) mod tests {
                         has_peer_list: false,
                         peer_list_updated_at: None,
                         syncs: vec![pending_desc],
-                        cosigner_veto_pub: None,
                     },
                     Some(password),
                 )
@@ -5808,7 +5984,6 @@ pub(crate) mod tests {
                             has_peer_list: false,
                             peer_list_updated_at: None,
                             syncs: vec![d.clone()],
-                            cosigner_veto_pub: None,
                         },
                         Some(password),
                     )
@@ -5973,7 +6148,6 @@ pub(crate) mod tests {
                     slot_id: None,
                     drop_pub: sb_pub.clone(),
                 }],
-                cosigner_veto_pub: None,
             },
             Vec::new(),
             &bob_sk,
@@ -6060,7 +6234,6 @@ pub(crate) mod tests {
                                 status: "unverified".to_string(),
                                 ..Default::default()
                             }],
-                            cosigner_veto_pub: None,
                         },
                         Some(pw),
                     )
@@ -6161,7 +6334,6 @@ pub(crate) mod tests {
                             status: "unverified".to_string(),
                             ..Default::default()
                         }],
-                        cosigner_veto_pub: None,
                     },
                     Some(pw),
                 )

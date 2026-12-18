@@ -11,21 +11,24 @@ use crate::services::sync_engine;
 use crate::AppState;
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_sync_setup(
     policy: Option<FrontendMemberPolicyDto>,
     max_members: Option<usize>,
     max_total_storage_mb: Option<usize>,
     max_user_storage_mb: Option<usize>,
     sync_index: Option<u32>,
+    public_base_url: Option<String>,
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<FrontendSyncSetupDraft, FrontendError> {
-    sync_engine::prepare_sync_setup_impl(
+    sync_engine::prepare_sync_setup_with_base_url_impl(
         policy,
         max_members,
         max_total_storage_mb,
         max_user_storage_mb,
         sync_index,
+        public_base_url,
         password,
         &state,
     )
@@ -50,6 +53,7 @@ pub async fn finalize_sync_setup(
         sync_engine::finalize_sync_setup_impl(base_url, takeover_admin, password, &state).await?;
     state.wake_sync_coordinator(crate::state::SyncWakeRequest {
         sync_backup: true,
+        sync_backup_force: true,
         ..Default::default()
     });
     Ok(status)
@@ -109,6 +113,15 @@ pub async fn revoke_own_sync_server(
 }
 
 #[tauri::command]
+pub async fn complete_own_sync_relocation(
+    new_write_url: String,
+    password: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<crate::models::FrontendSyncRelocationResult, FrontendError> {
+    sync_engine::complete_own_sync_relocation_impl(new_write_url, password, &state).await
+}
+
+#[tauri::command]
 pub async fn discover_available_syncs(
     password: Option<String>,
     state: State<'_, AppState>,
@@ -143,6 +156,7 @@ pub async fn set_selected_upload_syncs(
     .await?;
     state.wake_sync_coordinator(crate::state::SyncWakeRequest {
         sync_backup: true,
+        sync_backup_force: true,
         ..Default::default()
     });
     Ok(saved)

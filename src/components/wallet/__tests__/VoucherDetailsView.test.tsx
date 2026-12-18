@@ -1,6 +1,7 @@
 import { render, screen, waitFor, fireEvent, within, act } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { VoucherDetailsView } from '../VoucherDetailsView';
+import { formatUtcCalendarDate } from '../../../utils/format';
 import { UiModeProvider } from '../../../context/UiModeContext';
 import { voucherService } from '../../../services/voucherService';
 import { settingsService } from '../../../services/settingsService';
@@ -330,29 +331,6 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
 
         expect(await screen.findByText('Claim Guarantee at Guarantor')).toBeInTheDocument();
         expect(screen.getByRole('option', { name: 'Greta Guarantor' })).toBeInTheDocument();
-    });
-
-    it('shows reducedGuarantorProtection badge from L2 status and hides it when false', async () => {
-        vi.mocked(settingsService.checkVoucherL2Status).mockResolvedValue({
-            status: 'unspent',
-            archived: false,
-            reducedGuarantorProtection: true,
-        });
-
-        render(
-            <UiModeProvider initialMode="expert">
-                <VoucherDetailsView />
-            </UiModeProvider>,
-        );
-
-        const headerCheckBtn = await screen.findByRole('button', { name: /Check online status/i });
-        expect(screen.queryByTestId('reduced-guarantor-protection-badge')).not.toBeInTheDocument();
-
-        fireEvent.click(headerCheckBtn);
-
-        const badges = await screen.findAllByTestId('reduced-guarantor-protection-badge');
-        expect(badges.length).toBeGreaterThanOrEqual(1);
-        expect(badges[0]).toHaveTextContent('Reduced Guarantor Protection');
     });
 
     it('renders translated error state when voucher details fail to load', async () => {
@@ -1134,5 +1112,34 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
         await waitFor(() => {
             expect(screen.queryByTestId('voucher-blocking-l2-intent-banner')).not.toBeInTheDocument();
         });
+    });
+
+    it('renders calm sunset notice line only when onlineProtectionSunsetAt is present', async () => {
+        const sunsetTs = 1_820_000_000;
+        vi.mocked(voucherService.getDetails).mockResolvedValueOnce({
+            ...mockAnchoredDetails,
+            onlineProtectionSunsetAt: sunsetTs,
+        });
+
+        const first = render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+        const notice = await screen.findByTestId('voucher-l2-sunset-notice');
+        expect(notice).toHaveTextContent(formatUtcCalendarDate(sunsetTs));
+        first.unmount();
+
+        vi.mocked(voucherService.getDetails).mockResolvedValueOnce({
+            ...mockAnchoredDetails,
+            onlineProtectionSunsetAt: null,
+        });
+        render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+        await screen.findAllByText(/FreeTaler/);
+        expect(screen.queryByTestId('voucher-l2-sunset-notice')).not.toBeInTheDocument();
     });
 });

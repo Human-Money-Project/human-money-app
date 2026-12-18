@@ -6,7 +6,7 @@ use human_money_core::humoco_proto::{
     manifest::ServerEntry,
 };
 use human_money_core::models::layer2_api::{
-    AnchorManifest, LockEntry, ObservedSlotState, VoucherReconciliationResult,
+    LockEntry, ObservedSlotState, VoucherReconciliationResult,
 };
 use human_money_core::wallet::reconciliation::VoucherLockReadTarget;
 
@@ -21,31 +21,19 @@ use crate::{
 #[derive(Debug, Clone)]
 pub(crate) enum OwnedOutgoingSlotObservation {
     Entry(Box<LockEntry>),
-    ConfirmedEmpty {
-        responded_404: usize,
-        total_servers: usize,
-        threshold: u16,
-    },
+    ConfirmedEmpty,
 }
 
 impl OwnedOutgoingSlotObservation {
     pub(crate) fn as_observed(&self) -> ObservedSlotState<'_> {
         match self {
             Self::Entry(entry) => ObservedSlotState::Entry(entry.as_ref()),
-            Self::ConfirmedEmpty {
-                responded_404,
-                total_servers,
-                threshold,
-            } => ObservedSlotState::ConfirmedEmpty {
-                responded_404: *responded_404,
-                total_servers: *total_servers,
-                threshold: *threshold,
-            },
+            Self::ConfirmedEmpty => ObservedSlotState::ConfirmedEmpty,
         }
     }
 }
 
-/// Probes static `N` committee servers read-only for outgoing slot `k+1` of every anchored voucher
+/// Probes the pinned static Sync-Lock server read-only for outgoing slot `k+1` of every anchored voucher
 /// in an incoming bundle prior to committing a recovery tolerance import (`force_accept = true`).
 pub(crate) async fn probe_incoming_bundle_outgoing_slots(
     state: &AppState,
@@ -92,7 +80,7 @@ pub(crate) async fn probe_incoming_bundle_outgoing_slots(
             &mut learned_probes,
         )
         .await;
-        raw_results.push((local_id, target, probe, false));
+        raw_results.push((local_id, target, probe));
     }
 
     if !learned_probes.is_empty() {
@@ -107,92 +95,12 @@ pub(crate) async fn probe_incoming_bundle_outgoing_slots(
         });
     }
 
-    let mut discovered_by_anchor: BTreeMap<
-        [u8; 32],
-        Option<human_money_core::humoco_proto::manifest::AnchorManifest>,
-    > = BTreeMap::new();
-    for (local_id, target, probe, rotation_incomplete) in &mut raw_results {
-        if !probe.candidate_entries.is_empty() {
-            continue;
-        }
-        let discovered_opt = if let Some(cached) = discovered_by_anchor.get(&target.anchor_id) {
-            cached.clone()
-        } else {
-            let fetched = crate::l2_lifecycle::discover_anchor_manifest(
-                state,
-                session,
-                &client,
-                &target.anchor_id,
-                None,
-                &[],
-                password,
-            )
-            .await
-            .unwrap_or(None);
-            discovered_by_anchor.insert(target.anchor_id, fetched.clone());
-            fetched
-        };
-
-        let Some(discovered) = discovered_opt else {
-            continue;
-        };
-        let committee_changed = u16::from(discovered.threshold) != target.threshold
-            || discovered.servers.len() != target.server_paths.len()
-            || discovered
-                .servers
-                .iter()
-                .zip(target.server_paths.iter())
-                .any(|(a, (b, _))| a != b);
-        if !committee_changed {
-            continue;
-        }
-
-        let refreshed_target = state.with_session_required(
-            session,
-            "Wallet session changed during rotated outgoing slot target lookup",
-            |service| {
-                let updated_targets = service
-                    .inspect_incoming_bundle_outgoing_targets(bundle_data)
-                    .map_err(FrontendError::from)?;
-                Ok(updated_targets
-                    .into_iter()
-                    .find(|(id, _)| id == local_id)
-                    .map(|(_, t)| t))
-            },
-        )?;
-        if let Some(new_target) = refreshed_target {
-            *probe = probe_voucher_static_lock(
-                &client,
-                &new_target,
-                &mut probe_cache,
-                &offenders,
-                &mut learned_probes,
-            )
-            .await;
-            *target = new_target;
-        } else {
-            *rotation_incomplete = true;
-        }
-    }
-
-    if !learned_probes.is_empty() {
-        let _ = state.mutate_internal_lifecycle_for_session(session, password, |lc| {
-            let mut changed = false;
-            for probe in learned_probes {
-                if upsert_verified_locator_only(&mut lc.l2_probe_cache, probe) {
-                    changed = true;
-                }
-            }
-            changed
-        });
-    }
-
     state.with_session_required(
         session,
         "Wallet session changed during outgoing slot probe verification",
         |service| {
             let mut observations = Vec::new();
-            for (voucher_id, _target, probe, rotation_incomplete) in raw_results {
+            for (voucher_id, _target, probe) in raw_results {
                 let verified_entry = probe.candidate_entries.into_iter().find(|entry| {
                     service
                         .verify_incoming_bundle_outgoing_entry(bundle_data, &voucher_id, entry)
@@ -203,15 +111,8 @@ pub(crate) async fn probe_incoming_bundle_outgoing_slots(
                         voucher_id,
                         OwnedOutgoingSlotObservation::Entry(Box::new(entry)),
                     ));
-                } else if !rotation_incomplete && probe.any_server_answered {
-                    observations.push((
-                        voucher_id,
-                        OwnedOutgoingSlotObservation::ConfirmedEmpty {
-                            responded_404: probe.responded_404,
-                            total_servers: probe.total_servers,
-                            threshold: probe.threshold,
-                        },
-                    ));
+                } else if probe.any_server_answered {
+                    observations.push((voucher_id, OwnedOutgoingSlotObservation::ConfirmedEmpty));
                 }
             }
             Ok(observations)
@@ -226,14 +127,12 @@ pub(crate) struct StaticReconcileSummary {
     pub reconciled_spent_count: usize,
     pub all_resolved: bool,
     pub status: String, // "no_servers" | "no_anchored_vouchers" | "offline" | "partial" | "reconciled"
-    pub unspent_safe_proofs: Vec<(String, usize, usize, u16)>,
+    pub unspent_safe_proofs: Vec<String>,
 }
 
 pub(super) struct StaticSlotProbeResult {
     pub(super) candidate_entries: Vec<LockEntry>,
-    pub(super) responded_404: usize,
-    pub(super) total_servers: usize,
-    pub(super) threshold: u16,
+    pub(super) responded_404: bool,
     pub(super) any_server_answered: bool,
 }
 
@@ -262,6 +161,7 @@ pub(super) async fn verify_and_cache_static_read_locator(
     .ok()?
     .ok()?;
 
+    let mut rev_sunset_at: Option<u64> = None;
     if let Some(ref rev) = info.revocation {
         if rev.replacement.is_some() {
             if let Some(probe) =
@@ -273,10 +173,11 @@ pub(super) async fn verify_and_cache_static_read_locator(
             }
         }
         let now_secs = sync_client::current_unix_timestamp();
-        if sync_client::verify_revocation_notice(rev, &admin_hex, &srv.write_url).is_ok()
-            && rev.effective_at <= now_secs
-        {
-            return None;
+        if sync_client::verify_revocation_notice(rev, &admin_hex, &srv.write_url).is_ok() {
+            if rev.effective_at <= now_secs {
+                return None;
+            }
+            rev_sunset_at = Some(rev.effective_at);
         }
     }
 
@@ -315,6 +216,7 @@ pub(super) async fn verify_and_cache_static_read_locator(
         max_inodes: lock_info.max_inodes,
         probed_at_secs: sync_client::current_unix_timestamp(),
         delegation: Some(del),
+        sunset_at: rev_sunset_at,
         error: None,
         max_entries_per_bucket: None,
         max_entries_per_bound_bucket: None,
@@ -331,51 +233,35 @@ pub(super) async fn probe_voucher_static_lock(
     offenders: &humoco_wot::ServerOffenderList,
     learned_probes: &mut Vec<FrontendLockServerProbeResult>,
 ) -> StaticSlotProbeResult {
-    let mut seen_lock_pubs: HashSet<[u8; 32]> = HashSet::new();
-    let mut dedup_paths = Vec::with_capacity(target.server_paths.len());
-    for (srv, rel_path) in &target.server_paths {
-        if seen_lock_pubs.insert(srv.lock_pub) {
-            dedup_paths.push((srv, rel_path));
-        }
-    }
-    let total_servers = dedup_paths.len();
+    let srv = &target.server;
+    let rel_path = &target.rel_path;
     let mut candidate_entries = Vec::new();
-    let mut responded_404 = 0usize;
+    let mut responded_404 = false;
     let mut any_server_answered = false;
 
-    for (srv, rel_path) in dedup_paths {
-        if crate::l2_lifecycle::is_server_key_revoked(
-            offenders,
-            &srv.lock_pub,
-            Some(&srv.admin_pub),
-        ) {
-            continue;
-        }
-        let Some(verified_read_url) =
+    if !crate::l2_lifecycle::is_server_key_revoked(offenders, &srv.lock_pub, Some(&srv.admin_pub)) {
+        if let Some(verified_read_url) =
             verify_and_cache_static_read_locator(client, srv, probe_cache, learned_probes).await
-        else {
-            continue;
-        };
-        match sync_client::fetch_static_lock_entry(client, &verified_read_url, rel_path).await {
-            Ok(Some(entry)) => {
-                any_server_answered = true;
-                if entry.slot == target.slot {
-                    candidate_entries.push(entry);
+        {
+            match sync_client::fetch_static_lock_entry(client, &verified_read_url, rel_path).await {
+                Ok(Some(entry)) => {
+                    any_server_answered = true;
+                    if entry.slot == target.slot {
+                        candidate_entries.push(entry);
+                    }
                 }
+                Ok(None) => {
+                    any_server_answered = true;
+                    responded_404 = true;
+                }
+                Err(_) => {}
             }
-            Ok(None) => {
-                any_server_answered = true;
-                responded_404 += 1;
-            }
-            Err(_) => {}
         }
     }
 
     StaticSlotProbeResult {
         candidate_entries,
         responded_404,
-        total_servers,
-        threshold: target.threshold,
         any_server_answered,
     }
 }
@@ -414,69 +300,35 @@ pub(super) fn reconcile_static_probe_on_service(
         }
     }
 
-    let is_pending_reconciliation = service
-        .with_wallet(|wallet| {
-            wallet.get_voucher_instance(local_id).is_some_and(|inst| {
-                matches!(
-                    inst.status,
-                    human_money_core::wallet::instance::VoucherStatus::PendingReconciliation { .. }
-                )
-            })
-        })
-        .unwrap_or(true);
-    let coverage_res = if is_pending_reconciliation {
-        ObservedSlotState::verify_full_committee_404_coverage(
-            probe.responded_404,
-            probe.total_servers,
-            probe.threshold,
-        )
+    if probe.responded_404 {
+        match service.reconcile_voucher_state(
+            local_id,
+            ObservedSlotState::ConfirmedEmpty,
+            None,
+            pow_bits,
+            password,
+        ) {
+            Ok(outcome) => Ok(StaticVoucherReconcileOutcome::Resolved(Box::new(outcome))),
+            Err(err) => Err(FrontendError::from(err)),
+        }
     } else {
-        ObservedSlotState::verify_quorum_404_coverage(
-            probe.responded_404,
-            probe.total_servers,
-            probe.threshold,
-        )
-    };
-    match coverage_res {
-        Ok(()) => {
-            let observed = ObservedSlotState::ConfirmedEmpty {
-                responded_404: probe.responded_404,
-                total_servers: probe.total_servers,
-                threshold: probe.threshold,
-            };
-            match service.reconcile_voucher_state(local_id, observed, None, pow_bits, password) {
-                Ok(outcome) => Ok(StaticVoucherReconcileOutcome::Resolved(Box::new(outcome))),
-                Err(err) => Err(FrontendError::from(err)),
-            }
-        }
-        Err(coverage_reason) => {
-            let reason = if had_entry_error {
-                first_error_reason.unwrap_or(coverage_reason)
-            } else {
-                coverage_reason
-            };
-            Ok(StaticVoucherReconcileOutcome::Inconclusive {
-                reason,
-                any_reachable: probe.any_server_answered,
-            })
-        }
+        let reason = if had_entry_error {
+            first_error_reason.unwrap_or_else(|| "Static lock candidate entry rejected".to_string())
+        } else {
+            "Pinned Sync Lock server unreachable or returned no 404/entry".to_string()
+        };
+        Ok(StaticVoucherReconcileOutcome::Inconclusive {
+            reason,
+            any_reachable: probe.any_server_answered,
+        })
     }
 }
 
 pub(super) struct VoucherStaticProbeDescriptor {
     local_id: String,
     anchor_id: [u8; 32],
-    manifest_rev: Option<u64>,
-    reduced_protection: bool,
-    creator_did: Option<String>,
-    guarantor_dids: Vec<String>,
+    has_manifest: bool,
     target: Option<VoucherLockReadTarget>,
-}
-
-pub(super) struct VoucherStaticProbeWithDiscoveryResult {
-    probe: Option<StaticSlotProbeResult>,
-    manifest_rev: Option<u64>,
-    reduced_protection: bool,
 }
 
 pub(super) async fn rebuild_reconcile_read_target(
@@ -500,93 +352,52 @@ pub(super) async fn rebuild_reconcile_read_target(
 }
 
 /// Shared static-lock probe helper used by BOTH `reconcile_vouchers_via_static_locks` and
-/// `check_voucher_l2_status_impl`, handling both missing local manifests and empty/404-after-rotation
-/// manifest discovery while returning the latest verified `manifest_rev` and `reduced_protection`.
+/// `check_voucher_l2_status_impl`. Refreshes verified server locators (pubkey-based domain
+/// relocation) and persists any upgraded manifest locators into `profile.l2_anchor_manifests`.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn probe_voucher_static_lock_with_discovery(
+pub(super) async fn probe_voucher_static_lock_with_relocation(
     state: &AppState,
     session: &crate::session::SessionToken,
     client: &reqwest::Client,
-    mut desc: VoucherStaticProbeDescriptor,
+    desc: VoucherStaticProbeDescriptor,
     probe_cache: &mut BTreeMap<String, FrontendLockServerProbeResult>,
     offenders: &humoco_wot::ServerOffenderList,
     learned_probes: &mut Vec<FrontendLockServerProbeResult>,
     password: Option<&str>,
-) -> VoucherStaticProbeWithDiscoveryResult {
-    let mut manifest_rev = desc.manifest_rev;
-    let mut reduced_protection = desc.reduced_protection;
-
-    if desc.target.is_none() {
-        if let Ok(Some(discovered)) = crate::l2_lifecycle::discover_anchor_manifest(
-            state,
-            session,
-            client,
-            &desc.anchor_id,
-            desc.creator_did.as_deref(),
-            &desc.guarantor_dids,
-            password,
-        )
-        .await
-        {
-            manifest_rev = Some(discovered.revision);
-            reduced_protection = discovered
-                .has_reduced_cosigner_protection()
-                .unwrap_or(false);
-            desc.target = rebuild_reconcile_read_target(state, session, &desc.local_id).await;
-        }
-    }
-
-    let Some(mut target) = desc.target else {
-        return VoucherStaticProbeWithDiscoveryResult {
-            probe: None,
-            manifest_rev,
-            reduced_protection,
-        };
-    };
-
-    let mut probe =
+) -> Option<StaticSlotProbeResult> {
+    let target = desc.target?;
+    let before_learned = learned_probes.len();
+    let probe =
         probe_voucher_static_lock(client, &target, probe_cache, offenders, learned_probes).await;
 
-    if probe.candidate_entries.is_empty() {
-        let current_rev = manifest_rev.unwrap_or(0);
-        if let Ok(Some(discovered)) = crate::l2_lifecycle::discover_anchor_manifest(
-            state,
-            session,
-            client,
-            &desc.anchor_id,
-            desc.creator_did.as_deref(),
-            &desc.guarantor_dids,
-            password,
-        )
-        .await
-        {
-            if discovered.revision > current_rev {
-                manifest_rev = Some(discovered.revision);
-                reduced_protection = discovered
-                    .has_reduced_cosigner_protection()
-                    .unwrap_or(false);
-                if let Some(new_target) =
-                    rebuild_reconcile_read_target(state, session, &desc.local_id).await
-                {
-                    target = new_target;
-                    probe = probe_voucher_static_lock(
-                        client,
-                        &target,
-                        probe_cache,
-                        offenders,
-                        learned_probes,
-                    )
-                    .await;
-                }
+    if learned_probes.len() > before_learned {
+        let new_probes = &learned_probes[before_learned..];
+        let aid_hex = hex::encode(desc.anchor_id);
+        let _ = state.with_session(session, |service| {
+            let updated_opt = service
+                .with_wallet(|w| {
+                    let mut m = w.profile.l2_anchor_manifests.get(&aid_hex)?.clone();
+                    let mut changed = false;
+                    for p in new_probes {
+                        if let Some(next) =
+                            crate::l2_lifecycle::apply_probe_to_manifest_locator(&m, p)
+                        {
+                            m = next;
+                            changed = true;
+                        }
+                    }
+                    changed.then_some(m)
+                })
+                .ok()
+                .flatten();
+            if let Some(updated) = updated_opt {
+                let _ = service.update_l2_anchor_manifest(updated, password);
             }
-        }
+            Ok::<(), FrontendError>(())
+        });
     }
 
-    VoucherStaticProbeWithDiscoveryResult {
-        probe: Some(probe),
-        manifest_rev,
-        reduced_protection,
-    }
+    Some(probe)
 }
 
 pub(crate) fn is_reconcilable_voucher_status(
@@ -651,33 +462,15 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
                         let Some(anchor_id) = instance.voucher.layer2_anchor else {
                             continue;
                         };
-                        let creator_did = instance.voucher.creator_profile.id.clone();
-                        let guarantor_dids: Vec<String> = instance
-                            .voucher
-                            .signatures
-                            .iter()
-                            .filter(|s| s.role.eq_ignore_ascii_case("guarantor"))
-                            .map(|s| s.signer_id.clone())
-                            .collect();
-                        let (reduced_protection, manifest_rev) = wallet
+                        let has_manifest = wallet
                             .profile
                             .l2_anchor_manifests
-                            .get(&hex::encode(anchor_id))
-                            .map(|m| {
-                                (
-                                    m.has_reduced_cosigner_protection().unwrap_or(false),
-                                    Some(m.revision),
-                                )
-                            })
-                            .unwrap_or((false, None));
+                            .contains_key(&hex::encode(anchor_id));
                         let target = wallet.build_voucher_read_targets(identity, id, None).ok();
                         list.push(VoucherStaticProbeDescriptor {
                             local_id: id.clone(),
                             anchor_id,
-                            manifest_rev,
-                            reduced_protection,
-                            creator_did,
-                            guarantor_dids,
+                            has_manifest,
                             target,
                         });
                     }
@@ -739,9 +532,7 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
                     reconciled_spent_count += 1;
                     continue;
                 }
-                if dto.status == "no_servers"
-                    || (dto.status == "offline" && desc.manifest_rev.is_none())
-                {
+                if dto.status == "no_servers" || (dto.status == "offline" && !desc.has_manifest) {
                     unresolved_missing_count += 1;
                 }
                 inconclusive_count += 1;
@@ -761,7 +552,7 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
                 continue;
             }
         }
-        let probe_res = probe_voucher_static_lock_with_discovery(
+        let Some(probe) = probe_voucher_static_lock_with_relocation(
             state,
             session,
             &client,
@@ -771,8 +562,8 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
             &mut learned_probes,
             password,
         )
-        .await;
-        let Some(probe) = probe_res.probe else {
+        .await
+        else {
             unresolved_missing_count += 1;
             inconclusive_count += 1;
             continue;
@@ -801,12 +592,7 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
                     reconciled_spent_count += 1;
                 }
                 VoucherReconciliationResult::UnspentSafe => {
-                    unspent_safe_proofs.push((
-                        local_id.clone(),
-                        probe.responded_404,
-                        probe.total_servers,
-                        probe.threshold,
-                    ));
+                    unspent_safe_proofs.push(local_id.clone());
                 }
                 VoucherReconciliationResult::Inconclusive { reason } => {
                     log::debug!(
@@ -1020,25 +806,7 @@ fn extract_voucher_static_probe_descriptor(
                 return Ok::<_, human_money_core::Error>((None, is_archived));
             };
             let anchor_hex = hex::encode(anchor_id);
-            let (reduced_protection, manifest_rev) = wallet
-                .profile
-                .l2_anchor_manifests
-                .get(&anchor_hex)
-                .map(|m| {
-                    (
-                        m.has_reduced_cosigner_protection().unwrap_or(false),
-                        Some(m.revision),
-                    )
-                })
-                .unwrap_or((false, None));
-            let creator_did = instance.voucher.creator_profile.id.clone();
-            let guarantor_dids: Vec<String> = instance
-                .voucher
-                .signatures
-                .iter()
-                .filter(|s| s.role.eq_ignore_ascii_case("guarantor"))
-                .map(|s| s.signer_id.clone())
-                .collect();
+            let has_manifest = wallet.profile.l2_anchor_manifests.contains_key(&anchor_hex);
             let target = wallet
                 .build_voucher_read_targets(identity, local_instance_id, None)
                 .ok();
@@ -1046,10 +814,7 @@ fn extract_voucher_static_probe_descriptor(
                 Some(VoucherStaticProbeDescriptor {
                     local_id: local_instance_id.to_string(),
                     anchor_id,
-                    manifest_rev,
-                    reduced_protection,
-                    creator_did,
-                    guarantor_dids,
+                    has_manifest,
                     target,
                 }),
                 is_archived,
@@ -1082,8 +847,6 @@ fn persist_learned_l2_probes(
 fn map_reconcile_outcome_to_status_dto(
     outcome: StaticVoucherReconcileOutcome,
     is_currently_archived: bool,
-    reduced_protection: bool,
-    manifest_rev: Option<u64>,
 ) -> FrontendVoucherL2StatusDto {
     match outcome {
         StaticVoucherReconcileOutcome::Resolved(res) => match *res {
@@ -1092,8 +855,6 @@ fn map_reconcile_outcome_to_status_dto(
                     status: "spent".to_string(),
                     archived: true,
                     successor_t_id: Some(successor_t_id),
-                    reduced_guarantor_protection: reduced_protection,
-                    manifest_revision: manifest_rev,
                 }
             }
             VoucherReconciliationResult::ConflictDetected { conflicting_entry } => {
@@ -1102,23 +863,17 @@ fn map_reconcile_outcome_to_status_dto(
                     status: "conflict".to_string(),
                     archived: true,
                     successor_t_id: Some(successor_t_id),
-                    reduced_guarantor_protection: reduced_protection,
-                    manifest_revision: manifest_rev,
                 }
             }
             VoucherReconciliationResult::UnspentSafe => FrontendVoucherL2StatusDto {
                 status: "unspent".to_string(),
                 archived: is_currently_archived,
                 successor_t_id: None,
-                reduced_guarantor_protection: reduced_protection,
-                manifest_revision: manifest_rev,
             },
             VoucherReconciliationResult::Inconclusive { .. } => FrontendVoucherL2StatusDto {
                 status: "inconclusive".to_string(),
                 archived: is_currently_archived,
                 successor_t_id: None,
-                reduced_guarantor_protection: reduced_protection,
-                manifest_revision: manifest_rev,
             },
         },
         StaticVoucherReconcileOutcome::Inconclusive {
@@ -1128,8 +883,6 @@ fn map_reconcile_outcome_to_status_dto(
             status: "inconclusive".to_string(),
             archived: is_currently_archived,
             successor_t_id: None,
-            reduced_guarantor_protection: reduced_protection,
-            manifest_revision: manifest_rev,
         },
         StaticVoucherReconcileOutcome::Inconclusive {
             any_reachable: false,
@@ -1138,8 +891,6 @@ fn map_reconcile_outcome_to_status_dto(
             status: "offline".to_string(),
             archived: is_currently_archived,
             successor_t_id: None,
-            reduced_guarantor_protection: reduced_protection,
-            manifest_revision: manifest_rev,
         },
     }
 }
@@ -1148,12 +899,10 @@ type UnfinalizedChainBatchChunks = (
     human_money_core::Voucher,
     human_money_core::humoco_proto::manifest::AnchorManifest,
     [u8; 32],
-    Vec<
-        Vec<(
-            ServerEntry,
-            human_money_core::models::layer2_api::SyncLockBatchRequest,
-        )>,
-    >,
+    Vec<(
+        ServerEntry,
+        human_money_core::models::layer2_api::SyncLockBatchRequest,
+    )>,
     crate::settings::SecurityPolicy,
     InternalLifecycleState,
 );
@@ -1227,9 +976,9 @@ fn extract_unfinalized_chain_batch(
                     &anchor_id,
                     &manifest,
                 );
-            let qcs = wallet
+            let receipts = wallet
                 .profile
-                .l2_quorum_certificates
+                .l2_lock_receipts
                 .get(init_t_id)
                 .map(|v| v.as_slice())
                 .unwrap_or(&[]);
@@ -1242,7 +991,7 @@ fn extract_unfinalized_chain_batch(
                     wallet.profile.l2_causal_outputs.clone(),
                     init_mig_sig,
                     genesis_tickets,
-                    qcs.to_vec(),
+                    receipts.to_vec(),
                 )),
             ))
         })
@@ -1251,8 +1000,15 @@ fn extract_unfinalized_chain_batch(
     if !needs_chain_confirm {
         return Ok(None);
     }
-    let Some((voucher, manifest, anchor_id, causal_outputs, init_mig_sig, genesis_tickets, qcs)) =
-        voucher_and_anchor
+    let Some((
+        voucher,
+        manifest,
+        anchor_id,
+        causal_outputs,
+        init_mig_sig,
+        genesis_tickets,
+        receipts,
+    )) = voucher_and_anchor
     else {
         return Ok(Some((true, None)));
     };
@@ -1264,7 +1020,7 @@ fn extract_unfinalized_chain_batch(
         .map_err(FrontendError::from)?;
     let pow_bits = crate::services::common::max_pow_base_bits_for_servers(
         &lc,
-        manifest.servers.iter().map(|s| s.lock_pub),
+        std::iter::once(manifest.server.lock_pub),
     );
     let entries = human_money_core::services::l2_gateway::build_voucher_lock_batch(
         &voucher,
@@ -1275,21 +1031,21 @@ fn extract_unfinalized_chain_batch(
     )
     .map_err(FrontendError::from)?;
     let known_heads = crate::state::load_known_head_receipts_for_anchor(service, &anchor_id, pw)?;
+    let known_head_receipt = known_heads.get(&manifest.server.lock_pub);
     let nonce = crate::checkout::random_non_zero_nonce();
-    let request_chunks =
-        human_money_core::services::l2_gateway::build_per_server_chunked_batch_requests(
-            &anchor_id,
-            &manifest,
-            &genesis_tickets,
-            &entries,
-            &nonce,
-            &known_heads,
-            &qcs,
-            &[],
-            false,
-            0,
-        )
-        .map_err(FrontendError::from)?;
+    let request_chunks = human_money_core::services::l2_gateway::build_chunked_batch_requests(
+        &anchor_id,
+        &manifest,
+        &genesis_tickets,
+        &entries,
+        &nonce,
+        known_head_receipt,
+        &receipts,
+        &[],
+        false,
+        0,
+    )
+    .map_err(FrontendError::from)?;
     Ok(Some((
         true,
         Some((voucher, manifest, nonce, request_chunks, sp, lc)),
@@ -1312,283 +1068,202 @@ async fn confirm_voucher_chain_if_needed(
         "Wallet session changed before L2 chain confirmation",
         |service| extract_unfinalized_chain_batch(state, service, &desc.local_id, pw),
     )?;
-    let Some((_, mut batch_opt)) = initial else {
+    let Some((_, batch_opt)) = initial else {
         return Ok(None);
     };
 
-    if batch_opt.is_none() {
-        if let Ok(Some(discovered)) = crate::l2_lifecycle::discover_anchor_manifest(
-            state,
-            session,
-            client,
-            &desc.anchor_id,
-            desc.creator_did.as_deref(),
-            &desc.guarantor_dids,
-            pw,
-        )
-        .await
-        {
-            desc.manifest_rev = Some(discovered.revision);
-            desc.reduced_protection = discovered
-                .has_reduced_cosigner_protection()
-                .unwrap_or(false);
-            batch_opt = state
-                .with_session_required(
-                    session,
-                    "Wallet session changed after discovering L2 manifest",
-                    |service| extract_unfinalized_chain_batch(state, service, &desc.local_id, pw),
-                )?
-                .and_then(|(_, opt)| opt);
-        }
-    }
-
-    let Some((
-        mut voucher,
-        mut manifest,
-        mut nonce,
-        mut request_chunks,
-        mut security_policy,
-        mut lifecycle,
-    )) = batch_opt
+    let Some((voucher, mut manifest, nonce, mut request_chunks, security_policy, lifecycle)) =
+        batch_opt
     else {
         return Ok(Some(FrontendVoucherL2StatusDto {
             status: "no_servers".to_string(),
             archived: is_currently_archived,
             successor_t_id: None,
-            reduced_guarantor_protection: desc.reduced_protection,
-            manifest_revision: desc.manifest_rev,
         }));
     };
 
-    for attempt in 0..2 {
-        crate::intent_reconciliation::filter_offender_servers_from_chunks(
-            &mut request_chunks,
-            offenders,
-        );
-        if request_chunks.is_empty() {
-            return Ok(Some(FrontendVoucherL2StatusDto {
-                status: "no_servers".to_string(),
-                archived: is_currently_archived,
-                successor_t_id: None,
-                reduced_guarantor_protection: desc.reduced_protection,
-                manifest_revision: Some(manifest.revision),
-            }));
-        }
+    crate::intent_reconciliation::filter_offender_servers_from_chunks(
+        &mut request_chunks,
+        offenders,
+    );
+    if request_chunks.is_empty() {
+        return Ok(Some(FrontendVoucherL2StatusDto {
+            status: "no_servers".to_string(),
+            archived: is_currently_archived,
+            successor_t_id: None,
+        }));
+    }
 
-        let trusted_guarantor_ids =
-            crate::checkout::trusted_keys::resolve_trusted_guarantor_ids(state, session, &voucher)?;
-        let (mut base_trusted_keys, mut independently_pinned_creator_keys) =
-            crate::checkout::trusted_keys::resolve_trusted_lock_keys(
-                state,
-                session,
-                &security_policy,
-                &lifecycle,
-                client,
-                voucher.creator_profile.id.as_deref(),
-                Some(&manifest),
-                pw,
-            )
-            .await?;
-
-        let dispatch = crate::gateway_resolver::dispatch_lock_committee_wave_chunks(
+    let trusted_guarantor_ids =
+        crate::checkout::trusted_keys::resolve_trusted_guarantor_ids(state, session, &voucher)?;
+    let (mut base_trusted_keys, mut independently_pinned_creator_keys) =
+        crate::checkout::trusted_keys::resolve_trusted_lock_keys(
+            state,
+            session,
+            &security_policy,
+            &lifecycle,
             client,
-            &request_chunks,
-            Duration::from_secs(10),
-            probe_cache,
+            voucher.creator_profile.id.as_deref(),
+            Some(&manifest),
+            pw,
         )
-        .await;
+        .await?;
 
-        let has_non_success_server = dispatch
-            .http_statuses
-            .iter()
-            .any(|(_, s)| !matches!(s, Some(200 | 201)));
-        if attempt == 0
-            && (dispatch.had_epoch_frozen
-                || !dispatch.epoch_frozen_manifests.is_empty()
-                || has_non_success_server)
-        {
-            let mut best_upgraded: Option<AnchorManifest> = None;
-            for m in &dispatch.epoch_frozen_manifests {
-                if m.revision > manifest.revision
-                    && m.verify_anchor_id(&desc.anchor_id).is_ok()
-                    && best_upgraded
-                        .as_ref()
-                        .map(|b| m.revision > b.revision)
-                        .unwrap_or(true)
-                {
-                    best_upgraded = Some(m.clone());
-                }
-            }
-            let upgraded = if let Some(m) = best_upgraded {
-                state
-                    .with_session_required(
-                        session,
-                        "Wallet session changed before updating upgraded L2 manifest",
-                        |service| {
-                            service
-                                .update_l2_anchor_manifest(m.clone(), pw)
-                                .map_err(FrontendError::from)
-                        },
-                    )
-                    .ok()
-                    .map(|_| m)
-            } else {
-                crate::l2_lifecycle::discover_anchor_manifest(
-                    state,
-                    session,
+    let dispatch = crate::gateway_resolver::dispatch_lock_committee_wave_chunks(
+        client,
+        &request_chunks,
+        Duration::from_secs(10),
+        probe_cache,
+    )
+    .await;
+
+    // Persist any verified domain-relocation locators learned from revocation notices during dispatch.
+    if !dispatch.revoked_notices.is_empty() {
+        let mut local_cache = probe_cache.clone();
+        let mut relocated = Vec::new();
+        for (lock_pub, notice) in &dispatch.revoked_notices {
+            if manifest.server.lock_pub == *lock_pub {
+                if let Some(probe) = crate::l2_lifecycle::try_follow_relocation_notice(
                     client,
-                    &desc.anchor_id,
-                    desc.creator_did.as_deref(),
-                    &desc.guarantor_dids,
-                    pw,
+                    &mut local_cache,
+                    &manifest.server,
+                    notice,
                 )
                 .await
-                .ok()
-                .flatten()
-                .filter(|m| m.revision > manifest.revision)
-            };
-
-            if let Some(new_m) = upgraded {
-                desc.manifest_rev = Some(new_m.revision);
-                desc.reduced_protection = new_m.has_reduced_cosigner_protection().unwrap_or(false);
-                if let Some((v2, m2, n2, rc2, sp2, lc2)) = state
-                    .with_session_required(
-                        session,
-                        "Wallet session changed while rebuilding upgraded L2 batch",
-                        |service| {
-                            extract_unfinalized_chain_batch(state, service, &desc.local_id, pw)
-                        },
-                    )?
-                    .and_then(|(_, opt)| opt)
                 {
-                    voucher = v2;
-                    manifest = m2;
-                    nonce = n2;
-                    request_chunks = rc2;
-                    security_policy = sp2;
-                    lifecycle = lc2;
-                    continue;
+                    relocated.push(probe);
                 }
             }
         }
-
-        let now_secs = sync_client::current_unix_timestamp();
-        let any_reachable = dispatch.http_statuses.iter().any(|(_, st)| st.is_some());
-        let init_t_id = voucher
-            .transactions
-            .first()
-            .map(|t| t.t_id.as_str())
-            .unwrap_or_default()
-            .to_string();
-
-        let (outcome, refreshed_offenders) = state.with_session_required(
-            session,
-            "Wallet session changed while recording L2 chain confirmation",
-            |service| {
-                let mut combined_receipts = dispatch.receipts.clone();
-                if let Ok(stored_qcs) = service.with_wallet(|w| {
-                    w.profile
-                        .l2_quorum_certificates
-                        .get(&init_t_id)
-                        .cloned()
-                        .unwrap_or_default()
-                }) {
-                    for qc in stored_qcs {
-                        combined_receipts.extend(qc.receipts);
+        if !relocated.is_empty() {
+            let mut manifest_changed = false;
+            for probe in &relocated {
+                if let Some(next) =
+                    crate::l2_lifecycle::apply_probe_to_manifest_locator(&manifest, probe)
+                {
+                    manifest = next;
+                    manifest_changed = true;
+                }
+            }
+            let _ = state.mutate_internal_lifecycle_for_session(session, pw, |lc| {
+                let mut changed = false;
+                for p in relocated {
+                    if upsert_verified_locator_only(&mut lc.l2_probe_cache, p) {
+                        changed = true;
                     }
                 }
-                let (_recorded_proofs, offending_locks, current_offenders) =
-                    crate::l2_lifecycle::collect_and_record_equivocations(
-                        state,
-                        service,
-                        probe_cache,
-                        &dispatch.equivocation_proofs,
-                        &combined_receipts,
-                        now_secs,
-                        pw,
-                    )?;
-                crate::l2_lifecycle::strip_revoked_for_manifest(
-                    &current_offenders,
-                    &offending_locks,
-                    &manifest,
-                    &mut base_trusted_keys,
-                    &mut independently_pinned_creator_keys,
-                );
-                let admin_by_lock = crate::l2_lifecycle::manifest_admin_by_lock(&manifest);
-                let mut extra_excluded_set: std::collections::HashSet<
-                    human_money_core::humoco_proto::LockPubKey,
-                > = offending_locks.iter().copied().collect();
-                for (lp, admin_pub) in &admin_by_lock {
-                    if crate::l2_lifecycle::is_server_key_revoked(
-                        &current_offenders,
-                        lp,
-                        Some(admin_pub),
-                    ) {
-                        extra_excluded_set.insert(*lp);
-                    }
-                }
-                let extra_excluded_pubs: Vec<_> = extra_excluded_set.into_iter().collect();
-
-                // Pass raw `dispatch.receipts` + `extra_excluded_pubs` so Core can still detect
-                // cross-revision competing QCs on equivocating servers without trusting them (#2).
-                let outcome = service
-                    .confirm_voucher_chain_l2(
-                        &desc.local_id,
-                        &manifest,
-                        &nonce,
-                        &dispatch.receipts,
-                        &dispatch.competing_entries,
-                        &base_trusted_keys,
-                        &independently_pinned_creator_keys,
-                        &trusted_guarantor_ids,
-                        &extra_excluded_pubs,
-                        pw,
-                    )
-                    .map_err(FrontendError::from)?;
-                Ok((outcome, current_offenders))
-            },
-        )?;
-        *offenders = refreshed_offenders;
-
-        match outcome {
-            human_money_core::L2ProcessingOutcome::Confirmed { .. } => {
-                desc.target = rebuild_reconcile_read_target(state, session, &desc.local_id).await;
-                return Ok(None);
-            }
-            human_money_core::L2ProcessingOutcome::Quarantined { .. } => {
-                return Ok(Some(FrontendVoucherL2StatusDto {
-                    status: "conflict".to_string(),
-                    archived: is_currently_archived,
-                    successor_t_id: None,
-                    reduced_guarantor_protection: desc.reduced_protection,
-                    manifest_revision: Some(manifest.revision),
-                }));
-            }
-            human_money_core::L2ProcessingOutcome::Yellow { .. }
-            | human_money_core::L2ProcessingOutcome::OfflineOnly => {
-                return Ok(Some(FrontendVoucherL2StatusDto {
-                    status: if any_reachable {
-                        "inconclusive"
-                    } else {
-                        "offline"
-                    }
-                    .to_string(),
-                    archived: is_currently_archived,
-                    successor_t_id: None,
-                    reduced_guarantor_protection: desc.reduced_protection,
-                    manifest_revision: Some(manifest.revision),
-                }));
+                changed
+            });
+            if manifest_changed {
+                let _ = state.with_session(session, |service| {
+                    let _ = service.update_l2_anchor_manifest(manifest.clone(), pw);
+                    Ok::<(), FrontendError>(())
+                });
             }
         }
     }
 
-    Ok(Some(FrontendVoucherL2StatusDto {
-        status: "inconclusive".to_string(),
-        archived: is_currently_archived,
-        successor_t_id: None,
-        reduced_guarantor_protection: desc.reduced_protection,
-        manifest_revision: Some(manifest.revision),
-    }))
+    let now_secs = sync_client::current_unix_timestamp();
+    let any_reachable = dispatch.http_statuses.iter().any(|(_, st)| st.is_some());
+    let init_t_id = voucher
+        .transactions
+        .first()
+        .map(|t| t.t_id.as_str())
+        .unwrap_or_default()
+        .to_string();
+
+    let (outcome, refreshed_offenders) = state.with_session_required(
+        session,
+        "Wallet session changed while recording L2 chain confirmation",
+        |service| {
+            let mut combined_receipts = dispatch.receipts.clone();
+            if let Ok(stored_receipts) = service.with_wallet(|w| {
+                w.profile
+                    .l2_lock_receipts
+                    .get(&init_t_id)
+                    .cloned()
+                    .unwrap_or_default()
+            }) {
+                combined_receipts.extend(stored_receipts);
+            }
+            let (_recorded_proofs, offending_locks, current_offenders) =
+                crate::l2_lifecycle::collect_and_record_equivocations(
+                    state,
+                    service,
+                    probe_cache,
+                    &[&manifest],
+                    &dispatch.equivocation_proofs,
+                    &combined_receipts,
+                    now_secs,
+                    pw,
+                )?;
+            crate::l2_lifecycle::strip_revoked_for_manifest(
+                &current_offenders,
+                &offending_locks,
+                &manifest,
+                &mut base_trusted_keys,
+                &mut independently_pinned_creator_keys,
+            );
+            let admin_by_lock = crate::l2_lifecycle::manifest_admin_by_lock(&manifest);
+            let mut extra_excluded_set: std::collections::HashSet<
+                human_money_core::humoco_proto::LockPubKey,
+            > = offending_locks.iter().copied().collect();
+            for (lp, admin_pub) in &admin_by_lock {
+                if crate::l2_lifecycle::is_server_key_revoked(
+                    &current_offenders,
+                    lp,
+                    Some(admin_pub),
+                ) {
+                    extra_excluded_set.insert(*lp);
+                }
+            }
+            let extra_excluded_pubs: Vec<_> = extra_excluded_set.into_iter().collect();
+
+            let outcome = service
+                .confirm_voucher_chain_l2(
+                    &desc.local_id,
+                    &manifest,
+                    &nonce,
+                    &dispatch.receipts,
+                    &dispatch.competing_entries,
+                    &base_trusted_keys,
+                    &independently_pinned_creator_keys,
+                    &trusted_guarantor_ids,
+                    &extra_excluded_pubs,
+                    pw,
+                )
+                .map_err(FrontendError::from)?;
+            Ok((outcome, current_offenders))
+        },
+    )?;
+    *offenders = refreshed_offenders;
+
+    match outcome {
+        human_money_core::L2ProcessingOutcome::Confirmed { .. } => {
+            desc.target = rebuild_reconcile_read_target(state, session, &desc.local_id).await;
+            Ok(None)
+        }
+        human_money_core::L2ProcessingOutcome::Quarantined { .. } => {
+            Ok(Some(FrontendVoucherL2StatusDto {
+                status: "conflict".to_string(),
+                archived: is_currently_archived,
+                successor_t_id: None,
+            }))
+        }
+        human_money_core::L2ProcessingOutcome::Yellow { .. }
+        | human_money_core::L2ProcessingOutcome::OfflineOnly => {
+            Ok(Some(FrontendVoucherL2StatusDto {
+                status: if any_reachable {
+                    "inconclusive"
+                } else {
+                    "offline"
+                }
+                .to_string(),
+                archived: is_currently_archived,
+                successor_t_id: None,
+            }))
+        }
+    }
 }
 
 pub(crate) async fn check_voucher_l2_status_impl(
@@ -1623,8 +1298,6 @@ pub(crate) async fn check_voucher_l2_status_impl(
             status: "offline_only".to_string(),
             archived: is_currently_archived,
             successor_t_id: None,
-            reduced_guarantor_protection: false,
-            manifest_revision: None,
         });
     };
 
@@ -1645,7 +1318,7 @@ pub(crate) async fn check_voucher_l2_status_impl(
     {
         return Ok(early_dto);
     }
-    let probe_res = probe_voucher_static_lock_with_discovery(
+    let probe_opt = probe_voucher_static_lock_with_relocation(
         state,
         &session,
         &client,
@@ -1658,27 +1331,13 @@ pub(crate) async fn check_voucher_l2_status_impl(
     .await;
     persist_learned_l2_probes(state, &session, pw, learned_probes);
 
-    let manifest_rev = probe_res.manifest_rev;
-    let reduced_protection = probe_res.reduced_protection;
-    let Some(probe) = probe_res.probe else {
+    let Some(probe) = probe_opt else {
         return Ok(FrontendVoucherL2StatusDto {
             status: "no_servers".to_string(),
             archived: is_currently_archived,
             successor_t_id: None,
-            reduced_guarantor_protection: reduced_protection,
-            manifest_revision: manifest_rev,
         });
     };
-
-    if probe.total_servers == 0 {
-        return Ok(FrontendVoucherL2StatusDto {
-            status: "no_servers".to_string(),
-            archived: is_currently_archived,
-            successor_t_id: None,
-            reduced_guarantor_protection: reduced_protection,
-            manifest_revision: manifest_rev,
-        });
-    }
 
     let outcome = state.with_session_required(
         &session,
@@ -1697,7 +1356,5 @@ pub(crate) async fn check_voucher_l2_status_impl(
     Ok(map_reconcile_outcome_to_status_dto(
         outcome,
         is_currently_archived,
-        reduced_protection,
-        manifest_rev,
     ))
 }

@@ -402,6 +402,45 @@ impl AppState {
         trusted
     }
 
+    /// Canonical WoT sync-package ingest shared by file import, piggybacked transfer packages,
+    /// and direct LAN peer sync: imports trust lists, merges server equivocation evidence,
+    /// and re-signs own list if dirty.
+    pub(crate) fn ingest_wot_sync_package_in_memory(
+        &self,
+        service: &mut AppService,
+        reg: &mut humoco_wot::TrustRegister,
+        pkg: &humoco_wot::WotSyncPackage,
+        direct_sender_can: Option<&str>,
+        now_secs: u64,
+        password: Option<&str>,
+    ) -> Result<humoco_wot::ImportStats, crate::models::FrontendError> {
+        let stats = reg
+            .import_sync_package(pkg, direct_sender_can, now_secs)
+            .map_err(|e| crate::models::FrontendError::from(e.to_string()))?;
+
+        if !pkg.server_equivocations.is_empty() {
+            if let Err(e) = crate::l2_lifecycle::merge_pkg_server_equivocations_for_service(
+                self,
+                service,
+                &pkg.server_equivocations,
+                now_secs,
+                password,
+            ) {
+                log::warn!(
+                    "Failed to merge incoming server equivocations: {}",
+                    e.message
+                );
+            }
+        }
+
+        if reg.own_list_dirty {
+            self.ensure_wot_list_signed(service, reg)
+                .map_err(crate::models::FrontendError::from)?;
+        }
+
+        Ok(stats)
+    }
+
     pub fn try_import_piggybacked_wot(
         &self,
         service: &mut AppService,
@@ -428,17 +467,20 @@ impl AppState {
             }
         };
 
-        let stats = match reg.import_sync_package(&pkg, direct_sender.as_deref(), now_secs) {
+        let stats = match self.ingest_wot_sync_package_in_memory(
+            service,
+            &mut reg,
+            &pkg,
+            direct_sender.as_deref(),
+            now_secs,
+            password,
+        ) {
             Ok(s) => s,
             Err(e) => {
-                log::warn!("Failed to import piggybacked WoT package: {}", e);
+                log::warn!("Failed to import piggybacked WoT package: {}", e.message);
                 return None;
             }
         };
-
-        if reg.own_list_dirty {
-            let _ = self.ensure_wot_list_signed(service, &mut reg);
-        }
 
         if let Err(e) = self.save_wot_register(service, &reg, password) {
             log::warn!(

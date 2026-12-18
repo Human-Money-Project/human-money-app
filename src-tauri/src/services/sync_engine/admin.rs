@@ -22,10 +22,10 @@ use crate::state::{
 };
 use crate::sync_client::{self, SyncServerAdminStatus};
 
-fn default_policy_for_channel(channel: &str) -> humoco_market::MemberPolicy {
+fn default_policy_for_channel(_channel: &str) -> humoco_market::MemberPolicy {
     humoco_market::MemberPolicy {
         direct_min: 2,
-        hop2_enabled: channel != "backup",
+        hop2_enabled: true,
         bridge_min: 2,
         hop2_min: 2,
     }
@@ -35,12 +35,9 @@ fn apply_policy_to_all_channels(
     policies: &mut BTreeMap<String, humoco_market::MemberPolicy>,
     cp: &humoco_market::MemberPolicy,
 ) {
-    for ch in ["card", "wot", "post", "lock"] {
+    for ch in ["card", "wot", "backup", "post", "lock"] {
         policies.insert(ch.to_string(), cp.clone());
     }
-    let mut backup_policy = cp.clone();
-    backup_policy.hop2_enabled = false;
-    policies.insert("backup".to_string(), backup_policy);
 }
 
 fn validate_admin_quotas(
@@ -111,6 +108,11 @@ fn save_stored_sync_admin(
         service,
         |c| &mut c.own_sync_descriptor,
         Some(crate::state::active_own_sync_descriptor(Some(admin))),
+    );
+    state.write_cache_slot_for_service(
+        service,
+        |c| &mut c.own_sync_sunset_at,
+        Some(crate::state::active_own_sync_sunset_at(Some(admin))),
     );
     state.write_cache_slot_for_service(service, |c| &mut c.own_sync_unreachable_url, None);
     Ok(())
@@ -187,6 +189,7 @@ fn build_admin_status_dto(
         server_version,
         protocol_version,
         server_runtime,
+        max_active_lock_quarter,
     ) = match remote_status {
         Some(s) => (
             Some(s.used_bytes),
@@ -198,6 +201,7 @@ fn build_admin_status_dto(
             s.server_version,
             s.protocol_version,
             s.runtime,
+            s.max_active_lock_quarter,
         ),
         None => (
             None,
@@ -206,6 +210,7 @@ fn build_admin_status_dto(
             admin.max_members,
             admin.max_total_storage_mb,
             admin.max_user_storage_mb,
+            None,
             None,
             None,
             None,
@@ -226,9 +231,11 @@ fn build_admin_status_dto(
         allow: admin.allow,
         total_member_count: stats.total_count,
         revocation: admin.revocation.map(Into::into),
+        relocation: admin.relocation.map(Into::into),
         server_version,
         protocol_version,
         server_runtime,
+        max_active_lock_quarter,
     }
 }
 
@@ -243,7 +250,7 @@ pub fn compute_admin_sync_members_with_stats(
 ) -> Result<(humoco_market::DropMembersStats, Vec<String>), FrontendError> {
     let policy = admin
         .policies
-        .get(channel)
+        .get("card")
         .cloned()
         .unwrap_or_else(|| default_policy_for_channel(channel));
 
@@ -558,6 +565,29 @@ pub fn prepare_sync_setup_impl(
     password: Option<String>,
     state: &AppState,
 ) -> Result<FrontendSyncSetupDraft, FrontendError> {
+    prepare_sync_setup_with_base_url_impl(
+        policy,
+        max_members,
+        max_total_storage_mb,
+        max_user_storage_mb,
+        sync_index,
+        None,
+        password,
+        state,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_sync_setup_with_base_url_impl(
+    policy: Option<FrontendMemberPolicyDto>,
+    max_members: Option<usize>,
+    max_total_storage_mb: Option<usize>,
+    max_user_storage_mb: Option<usize>,
+    sync_index: Option<u32>,
+    public_base_url: Option<String>,
+    password: Option<String>,
+    state: &AppState,
+) -> Result<FrontendSyncSetupDraft, FrontendError> {
     let drop_index = sync_index.unwrap_or(0);
     if drop_index > 15 {
         return Err(FrontendError::from(
@@ -599,9 +629,15 @@ pub fn prepare_sync_setup_impl(
         allow: Vec::new(),
         last_members_hash: BTreeMap::new(),
         revocation: None,
+        relocation: None,
     };
 
     save_stored_sync_admin(state, &mut service, &stored_admin, password.as_deref())?;
+
+    let public_base_url_opt = public_base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     let zip_bytes = crate::sync_zip::build_sync_zip_bytes(
         &admin_pubkey,
@@ -612,13 +648,22 @@ pub fn prepare_sync_setup_impl(
         None,
     );
     let zip_base64 = base64::engine::general_purpose::STANDARD.encode(&zip_bytes);
+    let rust_zip_bytes = crate::sync_zip::build_rust_sync_bundle_zip_bytes(
+        &admin_pubkey,
+        &data_dir,
+        max_mem,
+        max_storage_mb,
+        max_user_mb,
+        public_base_url_opt,
+    );
+    let rust_zip_base64 = base64::engine::general_purpose::STANDARD.encode(&rust_zip_bytes);
     let rust_config_toml = crate::sync_zip::generate_rust_sync_config_toml(
         &admin_pubkey,
         &data_dir,
         max_mem,
         max_storage_mb,
         max_user_mb,
-        None,
+        public_base_url_opt,
     );
 
     Ok(FrontendSyncSetupDraft {
@@ -631,6 +676,7 @@ pub fn prepare_sync_setup_impl(
         max_user_storage_mb: max_user_mb,
         policy: card_policy,
         zip_base64,
+        rust_zip_base64,
         rust_config_toml,
     })
 }
@@ -1365,6 +1411,7 @@ pub async fn revoke_own_sync_server_impl(
     let issued_at = now_secs.max(min_next_issued).max(1);
 
     if let Some(eff) = effective_at {
+        let mut planned_write_url: Option<String> = None;
         let replacement = if let Some(ref rep_raw) = replacement_write_url {
             let trimmed = rep_raw.trim();
             if trimmed.is_empty() {
@@ -1380,30 +1427,64 @@ pub async fn revoke_own_sync_server_impl(
                         "Replacement URL must differ from the revoked server URL".to_string(),
                     ));
                 }
-                let info = sync_client::fetch_sync_info(&client, &canonical_rep)
-                    .await
-                    .map_err(FrontendError::from)?;
-                let rep_read_url = normalize_sync_url(&info.read_url);
-                sync_client::validate_sync_read_url(&rep_read_url).map_err(FrontendError::from)?;
-                let rep_drop_pub = canonical_drop_pub_hex(&info.drop_pub).map_err(|e| {
-                    FrontendError::from(format!("Invalid replacement drop_pub: {}", e.message))
-                })?;
-                if rep_read_url
-                    .eq_ignore_ascii_case(&normalize_sync_url(&admin.descriptor.read_url))
-                {
-                    return Err(FrontendError::from(
-                        "Replacement read_url must differ from the revoked server read_url"
-                            .to_string(),
-                    ));
+                planned_write_url = Some(canonical_rep.clone());
+                // Stage 4b Step 1: allow freezing old server BEFORE the replacement server exists.
+                // If target is already reachable, include full ReplacementTarget; otherwise postpone
+                // until Step 2 completes on the new host.
+                match sync_client::fetch_sync_info(&client, &canonical_rep).await {
+                    Ok(info) => {
+                        let rep_read_url = normalize_sync_url(&info.read_url);
+                        if !rep_read_url.is_empty()
+                            && sync_client::validate_sync_read_url(&rep_read_url).is_ok()
+                            && !rep_read_url.eq_ignore_ascii_case(&normalize_sync_url(
+                                &admin.descriptor.read_url,
+                            ))
+                        {
+                            canonical_drop_pub_hex(&info.drop_pub)
+                                .ok()
+                                .map(|rep_drop_pub| sync_client::SyncReplacementTarget {
+                                    write_url: canonical_rep,
+                                    read_url: rep_read_url,
+                                    drop_pub: rep_drop_pub,
+                                })
+                        } else {
+                            None
+                        }
+                    }
+                    Err(_) => None,
                 }
-                Some(sync_client::SyncReplacementTarget {
-                    write_url: canonical_rep,
-                    read_url: rep_read_url,
-                    drop_pub: rep_drop_pub,
-                })
             }
         } else {
             None
+        };
+
+        // Snapshot old server's lock_pub so Step 2 can enforce `new.lock_pub == old.lock_pub`.
+        let cached_old_lock_pub = state
+            .with_session(session, |service| {
+                let lc = state
+                    .get_or_load_internal_lifecycle(service, pw)
+                    .map_err(FrontendError::from)?;
+                let norm_old_w = normalize_sync_url(&admin.descriptor.write_url);
+                let old_drop = admin.descriptor.drop_pub.trim().to_ascii_lowercase();
+                Ok::<_, FrontendError>(
+                    lc.l2_probe_cache
+                        .values()
+                        .find(|p| {
+                            p.admin_pub.trim().eq_ignore_ascii_case(&old_drop)
+                                || normalize_sync_url(&p.write_url) == norm_old_w
+                        })
+                        .map(|p| p.lock_pub.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty()),
+                )
+            })?
+            .flatten();
+        let expected_lock_pub = match cached_old_lock_pub {
+            Some(lp) => Some(lp),
+            None => sync_client::fetch_sync_info(&client, &admin.descriptor.write_url)
+                .await
+                .ok()
+                .and_then(|info| info.lock.map(|l| l.lock_pub.trim().to_ascii_lowercase()))
+                .filter(|s| !s.is_empty()),
         };
 
         let notice = sync_client::sign_revocation_notice(
@@ -1433,7 +1514,10 @@ pub async fn revoke_own_sync_server_impl(
         .await
         .map_err(FrontendError::from)?;
 
-        // Reload fresh admin & atomically remove deprecated server from outgoing SdCard selection.
+        let is_orderly_sunset = eff > now_secs && planned_write_url.is_none();
+
+        // Reload fresh admin & atomically preserve relocation source details for Step 2 / rollback,
+        // or persist orderly draining state without detaching sync when sunset is in the future.
         state.with_session_required(
             session,
             "Active wallet session changed before revocation state could be saved",
@@ -1449,13 +1533,61 @@ pub async fn revoke_own_sync_server_impl(
                     ));
                 }
                 fresh_admin.revocation = Some(notice);
+                let mut policy_update = None;
+                if is_orderly_sunset {
+                    fresh_admin.relocation = None;
+                } else {
+                    let preserved_expected_lock = expected_lock_pub.clone().or_else(|| {
+                        fresh_admin
+                            .relocation
+                            .as_ref()
+                            .and_then(|r| r.expected_lock_pub.clone())
+                    });
+                    let old_write_url = fresh_admin
+                        .relocation
+                        .as_ref()
+                        .map(|r| r.old_write_url.clone())
+                        .unwrap_or_else(|| fresh_admin.descriptor.write_url.clone());
+                    let old_read_url = fresh_admin
+                        .relocation
+                        .as_ref()
+                        .map(|r| r.old_read_url.clone())
+                        .unwrap_or_else(|| fresh_admin.descriptor.read_url.clone());
+                    fresh_admin.relocation = Some(crate::state::StoredSyncRelocationState {
+                        old_write_url,
+                        old_read_url,
+                        expected_lock_pub: preserved_expected_lock,
+                        planned_write_url: planned_write_url.clone(),
+                    });
+                    policy_update = prepare_policy_without_sync(
+                        state,
+                        service,
+                        &fresh_admin.descriptor.read_url,
+                        pw,
+                    )?;
+                }
 
-                let policy_update = prepare_policy_without_sync(
-                    state,
-                    service,
-                    &fresh_admin.descriptor.read_url,
-                    pw,
-                )?;
+                let norm_own_w = normalize_sync_url(&fresh_admin.descriptor.write_url);
+                let own_drop = fresh_admin.descriptor.drop_pub.trim().to_ascii_lowercase();
+                let mut lifecycle = state
+                    .get_or_load_internal_lifecycle(service, pw)
+                    .map_err(FrontendError::from)?;
+                let mut lifecycle_changed = false;
+                if is_orderly_sunset && !lifecycle.backup_dirty {
+                    lifecycle.backup_dirty = true;
+                    lifecycle_changed = true;
+                }
+                for p in lifecycle.l2_probe_cache.values_mut() {
+                    if (p.admin_pub.trim().eq_ignore_ascii_case(&own_drop)
+                        || p.drop_pub.trim().eq_ignore_ascii_case(&own_drop)
+                        || (!norm_own_w.is_empty()
+                            && normalize_sync_url(&p.write_url) == norm_own_w))
+                        && p.sunset_at != Some(eff)
+                    {
+                        p.sunset_at = Some(eff);
+                        lifecycle_changed = true;
+                    }
+                }
 
                 let mut batch = ProfileBatchCommit::new();
                 batch.sync_admin(fresh_admin);
@@ -1465,11 +1597,20 @@ pub async fn revoke_own_sync_server_impl(
                         batch.own_market_profile(prof);
                     }
                 }
+                if lifecycle_changed {
+                    batch.internal_lifecycle(lifecycle);
+                }
                 batch
                     .commit(state, service, pw)
                     .map_err(FrontendError::from)
             },
         )?;
+        if is_orderly_sunset {
+            state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+                sync_backup: true,
+                ..Default::default()
+            });
+        }
     } else {
         if !state.is_generation_current(session.generation) {
             return Err(FrontendError::from(
@@ -1503,7 +1644,38 @@ pub async fn revoke_own_sync_server_impl(
                     ));
                 }
                 fresh_admin.revocation = None;
-                save_stored_sync_admin(state, service, &fresh_admin, pw)
+                fresh_admin.relocation = None;
+
+                let norm_own_w = normalize_sync_url(&fresh_admin.descriptor.write_url);
+                let own_drop = fresh_admin.descriptor.drop_pub.trim().to_ascii_lowercase();
+                let mut updated_lifecycle = None;
+                if let Ok(mut lc) = state.get_or_load_internal_lifecycle(service, pw) {
+                    let mut lc_changed = false;
+                    for p in lc.l2_probe_cache.values_mut() {
+                        if (p.admin_pub.trim().eq_ignore_ascii_case(&own_drop)
+                            || p.drop_pub.trim().eq_ignore_ascii_case(&own_drop)
+                            || (!norm_own_w.is_empty()
+                                && normalize_sync_url(&p.write_url) == norm_own_w))
+                            && p.sunset_at.is_some()
+                        {
+                            p.sunset_at = None;
+                            lc_changed = true;
+                        }
+                    }
+                    if lc_changed {
+                        updated_lifecycle = Some(lc);
+                    }
+                }
+                if let Some(lc) = updated_lifecycle {
+                    let mut batch = ProfileBatchCommit::new();
+                    batch.sync_admin(fresh_admin.clone());
+                    batch.internal_lifecycle(lc);
+                    batch
+                        .commit(state, service, pw)
+                        .map_err(FrontendError::from)
+                } else {
+                    save_stored_sync_admin(state, service, &fresh_admin, pw)
+                }
             },
         )?;
     }
@@ -1528,6 +1700,333 @@ pub async fn revoke_own_sync_server_impl(
     get_sync_admin_status_impl(pw.map(str::to_string), state).await
 }
 
+/// Guided Step 2 of own sync-server relocation (Stage 4b):
+/// 1. Verifies live `GET ?info` on `new_write_url`: `drop_pub == admin_pub` and
+///    `lock_pub == old_lock_pub` (fail closed against wrong/fresh backup).
+/// 2. Reads live `read_url` from `?info` and sends signed `PUT ?lock_delegate` for `(write_url, read_url)`.
+/// 3. Clears copied freeze (`PUT ?revoke` with `clear: true`) on `new_write_url` (Point of No Return).
+/// 4. Best-effort updates signpost `PUT ?revoke` on the remembered old URL with `replacement`.
+/// 5. Persists updated own server config, sync policy, re-signed own card, and probe cache.
+pub async fn complete_own_sync_relocation_impl(
+    new_write_url: String,
+    password: Option<String>,
+    state: &AppState,
+) -> Result<crate::models::FrontendSyncRelocationResult, FrontendError> {
+    let _market_guard = state.market_op_lock.lock().await;
+    let (admin, admin_sk, auth) = load_admin_with_signing_key(state, password.as_deref())?;
+    let session = &auth.token;
+    let pw = auth.pw();
+    let expected_sync_index = admin.sync_index;
+
+    let canonical_new_write = humoco_market::canonicalize_write_url(new_write_url.trim())
+        .map_err(|e| FrontendError::from(e.to_string()))?;
+    sync_client::validate_sync_url(&canonical_new_write).map_err(FrontendError::from)?;
+
+    let old_write_url = admin
+        .relocation
+        .as_ref()
+        .map(|r| r.old_write_url.clone())
+        .unwrap_or_else(|| admin.descriptor.write_url.clone());
+    let old_read_url = admin
+        .relocation
+        .as_ref()
+        .map(|r| r.old_read_url.clone())
+        .unwrap_or_else(|| admin.descriptor.read_url.clone());
+
+    if !old_write_url.trim().is_empty()
+        && normalize_sync_url(&canonical_new_write)
+            .eq_ignore_ascii_case(&normalize_sync_url(&old_write_url))
+    {
+        return Err(FrontendError::with_code(
+            "error.sync.relocationSameUrl",
+            "New sync server URL must differ from the old frozen server URL",
+        ));
+    }
+
+    let expected_lock_pub = admin
+        .relocation
+        .as_ref()
+        .and_then(|r| r.expected_lock_pub.clone())
+        .or_else(|| {
+            state
+                .with_session(session, |service| {
+                    let lc = state
+                        .get_or_load_internal_lifecycle(service, pw)
+                        .map_err(FrontendError::from)?;
+                    let norm_old = normalize_sync_url(&old_write_url);
+                    let old_drop = admin.descriptor.drop_pub.trim().to_ascii_lowercase();
+                    Ok::<_, FrontendError>(
+                        lc.l2_probe_cache
+                            .values()
+                            .find(|p| {
+                                p.admin_pub.trim().eq_ignore_ascii_case(&old_drop)
+                                    || normalize_sync_url(&p.write_url) == norm_old
+                            })
+                            .map(|p| p.lock_pub.trim().to_ascii_lowercase())
+                            .filter(|s| !s.is_empty()),
+                    )
+                })
+                .ok()
+                .flatten()
+                .flatten()
+        });
+
+    let client = sync_client::create_sync_http_client();
+    let info = sync_client::fetch_sync_info(&client, &canonical_new_write)
+        .await
+        .map_err(FrontendError::from)?;
+
+    let new_drop_pub = canonical_drop_pub_hex(&info.drop_pub).map_err(|e| {
+        FrontendError::from(format!("Invalid drop_pub on target server: {}", e.message))
+    })?;
+    let expected_admin_pub = admin.descriptor.drop_pub.trim().to_ascii_lowercase();
+    if new_drop_pub != expected_admin_pub {
+        return Err(FrontendError::with_code(
+            "error.sync.relocationDropPubMismatch",
+            format!(
+                "Target server drop_pub ({}) does not match expected admin_pub ({})",
+                new_drop_pub, expected_admin_pub
+            ),
+        ));
+    }
+
+    let target_lock_pub_opt = info
+        .lock
+        .as_ref()
+        .map(|l| l.lock_pub.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let mut lock_pub_verified = false;
+    if let Some(ref exp_lp) = expected_lock_pub {
+        match target_lock_pub_opt.as_deref() {
+            Some(actual_lp) if actual_lp == exp_lp => {
+                lock_pub_verified = true;
+            }
+            Some(actual_lp) => {
+                return Err(FrontendError::with_code(
+                    "error.sync.relocationLockPubMismatch",
+                    format!(
+                        "Target server lock_pub ({}) does not match previous lock_pub ({}) — copy lock keys and data directory together before activating.",
+                        actual_lp, exp_lp
+                    ),
+                ));
+            }
+            None => {
+                return Err(FrontendError::with_code(
+                    "error.sync.relocationLockPubMismatch",
+                    "Target server has Sync-Lock disabled or missing lock_pub; previous lock_pub must match.",
+                ));
+            }
+        }
+    }
+
+    let new_read_url = normalize_sync_url(&info.read_url);
+    sync_client::validate_sync_read_url(&new_read_url).map_err(FrontendError::from)?;
+
+    // Sub-step (c): Sign & send PUT ?lock_delegate for live (write_url, read_url)
+    let mut lock_probe_result = None;
+    if let Some(ref lock_info) = info.lock {
+        let lock_pub_hex = lock_info.lock_pub.trim().to_ascii_lowercase();
+        if humoco_market::parse_ed25519_pubkey_hex64(&lock_pub_hex).is_ok() {
+            let min_next_issued = lock_info
+                .delegation
+                .as_ref()
+                .map(|d| d.issued_at.saturating_add(1))
+                .unwrap_or(0);
+            let del_issued_at = sync_client::current_unix_timestamp()
+                .max(min_next_issued)
+                .max(1);
+            sync_client::push_lock_delegation(
+                &client,
+                &canonical_new_write,
+                &new_read_url,
+                &admin_sk,
+                &lock_pub_hex,
+                del_issued_at,
+            )
+            .await
+            .map_err(FrontendError::from)?;
+            lock_probe_result = Some(
+                sync_client::probe_lock_server(&client, &canonical_new_write, Some(&new_drop_pub))
+                    .await,
+            );
+        }
+    }
+
+    if !state.is_generation_current(session.generation) {
+        return Err(FrontendError::from(
+            "Active wallet session changed before relocation could activate new server".to_string(),
+        ));
+    }
+
+    // Sub-step (d): Point of No Return — clear copied freeze on new server.
+    let now_secs = sync_client::current_unix_timestamp();
+    let min_next_rev_issued = admin
+        .revocation
+        .as_ref()
+        .map(|r| r.issued_at.saturating_add(1))
+        .unwrap_or(0)
+        .max(
+            info.revocation
+                .as_ref()
+                .map(|r| r.issued_at.saturating_add(1))
+                .unwrap_or(0),
+        );
+    let clear_issued_at = now_secs.max(min_next_rev_issued).max(1);
+    sync_client::push_revocation_notice(
+        &client,
+        &canonical_new_write,
+        &admin_sk,
+        None,
+        clear_issued_at,
+    )
+    .await
+    .map_err(FrontendError::from)?;
+
+    // Sub-step (e): Best-effort update signpost on remembered old server with final replacement.
+    let mut old_signpost_updated = false;
+    let old_write_trimmed = old_write_url.trim();
+    if !old_write_trimmed.is_empty()
+        && !normalize_sync_url(old_write_trimmed)
+            .eq_ignore_ascii_case(&normalize_sync_url(&canonical_new_write))
+    {
+        let signpost_issued_at = clear_issued_at.saturating_add(1);
+        let eff_at = admin
+            .revocation
+            .as_ref()
+            .map(|r| r.effective_at)
+            .unwrap_or(signpost_issued_at);
+        let reason_opt = admin.revocation.as_ref().and_then(|r| r.reason.clone());
+        let rep = sync_client::SyncReplacementTarget {
+            write_url: canonical_new_write.clone(),
+            read_url: new_read_url.clone(),
+            drop_pub: new_drop_pub.clone(),
+        };
+        if let Ok(signpost_notice) = sync_client::sign_revocation_notice(
+            &admin_sk,
+            old_write_trimmed,
+            signpost_issued_at,
+            eff_at,
+            reason_opt,
+            Some(rep),
+        ) {
+            if sync_client::push_revocation_notice(
+                &client,
+                old_write_trimmed,
+                &admin_sk,
+                Some(&signpost_notice),
+                signpost_issued_at,
+            )
+            .await
+            .is_ok()
+            {
+                old_signpost_updated = true;
+            }
+        }
+    }
+
+    let remote_status = sync_client::fetch_admin_status(&client, &canonical_new_write, &admin_sk)
+        .await
+        .ok();
+
+    let norm_old_read = normalize_sync_url(&old_read_url);
+    let norm_old_write = normalize_sync_url(&old_write_url);
+    let (saved_admin, stats) = state.with_session_required(
+        session,
+        "Active wallet session changed before completing relocation",
+        |service| {
+            let mut fresh_admin = load_stored_sync_admin_opt(service, pw)?
+                .ok_or_else(|| FrontendError::from("Sync admin not configured".to_string()))?;
+            if fresh_admin.sync_index != expected_sync_index {
+                return Err(FrontendError::from(
+                    "Sync admin configuration changed concurrently".to_string(),
+                ));
+            }
+            fresh_admin.descriptor.write_url = canonical_new_write.clone();
+            fresh_admin.descriptor.read_url = new_read_url.clone();
+            fresh_admin.revocation = None;
+            fresh_admin.relocation = None;
+
+            let mut policy = state
+                .get_or_load_security_policy(service, pw)
+                .map_err(FrontendError::from)?;
+            let mut migrated_entry = false;
+            for d in &mut policy.market_selected_syncs {
+                if (!norm_old_read.is_empty() && normalize_sync_url(&d.read_url) == norm_old_read)
+                    || (!norm_old_write.is_empty()
+                        && normalize_sync_url(&d.write_url) == norm_old_write)
+                {
+                    d.write_url = canonical_new_write.clone();
+                    d.read_url = new_read_url.clone();
+                    d.status = "active".to_string();
+                    d.sunset_at = None;
+                    d.revocation_reason = None;
+                    d.replacement = None;
+                    migrated_entry = true;
+                }
+            }
+            if !migrated_entry {
+                let norm_new_read = normalize_sync_url(&new_read_url);
+                if policy.market_selected_syncs.len() < 3
+                    && !policy
+                        .market_selected_syncs
+                        .iter()
+                        .any(|d| normalize_sync_url(&d.read_url) == norm_new_read)
+                {
+                    let desc_dto: FrontendSyncDescriptor = fresh_admin.descriptor.clone().into();
+                    policy.market_selected_syncs.push(desc_dto);
+                }
+            }
+            let updated_profile =
+                build_resigned_own_card_profile_for_policy(state, service, &policy, pw);
+
+            let mut updated_lifecycle = None;
+            if let Some(ref probe) = lock_probe_result {
+                if !probe.lock_pub.trim().is_empty() {
+                    let mut lc = state
+                        .get_or_load_internal_lifecycle(service, pw)
+                        .map_err(FrontendError::from)?;
+                    if crate::services::common::upsert_verified_lock_probe(
+                        &mut lc.l2_probe_cache,
+                        probe.clone(),
+                    ) {
+                        updated_lifecycle = Some(lc);
+                    }
+                }
+            }
+
+            let mut batch = ProfileBatchCommit::new();
+            batch.sync_admin(fresh_admin.clone());
+            batch.security_policy(policy);
+            if let Some(prof) = updated_profile {
+                batch.own_market_profile(prof);
+            }
+            if let Some(lc) = updated_lifecycle {
+                batch.internal_lifecycle(lc);
+            }
+            batch
+                .commit(state, service, pw)
+                .map_err(FrontendError::from)?;
+
+            let (stats, _) =
+                compute_admin_sync_members_with_stats(state, service, &fresh_admin, "card", pw)?;
+            Ok((fresh_admin, stats))
+        },
+    )?;
+
+    drop(_market_guard);
+    let _ = crate::services::recovery_service::enqueue_guardian_locator_updates_if_configured(
+        state, session, pw,
+    )
+    .await;
+
+    Ok(crate::models::FrontendSyncRelocationResult {
+        status: build_admin_status_dto(saved_admin, stats, remote_status),
+        old_write_url: (!old_write_url.trim().is_empty()).then_some(old_write_url),
+        old_signpost_updated,
+        lock_pub_verified,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1541,7 +2040,7 @@ mod tests {
         assert_eq!(card_policy.hop2_min, 2);
 
         let backup_policy = default_policy_for_channel("backup");
-        assert!(!backup_policy.hop2_enabled);
+        assert!(backup_policy.hop2_enabled);
 
         assert!(validate_admin_quotas(10, 1, 10).is_ok());
         assert!(validate_admin_quotas(10_485_760, 100_000, 10).is_ok());
@@ -1592,6 +2091,7 @@ mod tests {
             allow: vec!["did:key:z6MkAllow".to_string()],
             last_members_hash: BTreeMap::new(),
             revocation: None,
+            relocation: None,
         };
         let stats = humoco_market::DropMembersStats {
             member_dids: vec!["did:key:z6MkM".to_string()],
@@ -1612,9 +2112,11 @@ mod tests {
             protocol_version: Some(1),
             server_version: Some("0.1.5".to_string()),
             runtime: Some("php".to_string()),
+            max_active_lock_quarter: Some(8160),
         };
 
         let dto_remote = build_admin_status_dto(admin.clone(), stats.clone(), Some(remote));
+        assert_eq!(dto_remote.max_active_lock_quarter, Some(8160));
         assert_eq!(dto_remote.used_bytes, Some(2_097_152));
         assert_eq!(dto_remote.max_bytes, Some(67_108_864));
         assert!(dto_remote.soft_warning);
@@ -1648,7 +2150,7 @@ mod tests {
     }
 
     #[test]
-    fn p0_apply_policy_to_all_channels_propagates_non_backup_and_keeps_backup_hop1() {
+    fn plan08_apply_policy_to_all_channels_propagates_identically_including_backup() {
         let mut policies = BTreeMap::new();
         let custom_policy = humoco_market::MemberPolicy {
             direct_min: 1,
@@ -1658,18 +2160,20 @@ mod tests {
         };
         apply_policy_to_all_channels(&mut policies, &custom_policy);
 
-        for ch in ["card", "wot", "post", "lock"] {
+        for ch in ["card", "wot", "backup", "post", "lock"] {
+            let entry = policies.get(ch).expect("channel policy present");
             assert_eq!(
-                policies.get(ch),
-                Some(&custom_policy),
+                entry, &custom_policy,
                 "channel {ch} must adopt the updated policy identically"
             );
+            assert!(
+                entry.hop2_enabled,
+                "channel {ch} must propagate hop2_enabled"
+            );
+            assert_eq!(entry.direct_min, 1);
+            assert_eq!(entry.bridge_min, 1);
+            assert_eq!(entry.hop2_min, 2);
         }
-        let backup = policies.get("backup").expect("backup policy present");
-        assert_eq!(backup.direct_min, 1);
-        assert_eq!(backup.bridge_min, 1);
-        assert_eq!(backup.hop2_min, 2);
-        assert!(!backup.hop2_enabled, "backup must never allow hop2");
     }
 
     #[test]
@@ -1846,5 +2350,339 @@ mod tests {
 
         shutdown_tx.send(()).expect("admin mock shutdown signal");
         srv.await.expect("admin mock server join");
+    }
+
+    async fn spawn_stage4b_mock_server(
+        ap_arg: String,
+        lock_pub_state: std::sync::Arc<std::sync::Mutex<String>>,
+        put_counter: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> (
+        String,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::sync::{atomic::Ordering, Arc};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let wu = format!("http://127.0.0.1:{}/sync.php", port);
+        let ru = format!("http://127.0.0.1:{}/d", port);
+        let (wu_s, ru_s, ap_s) = (wu.clone(), ru, ap_arg);
+        let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
+        let handle = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    sig = &mut rx => { sig.expect("shutdown"); break; }
+                    accepted = listener.accept() => {
+                        let (mut stream, _) = accepted.unwrap();
+                        let (wu, ru, ap) = (wu_s.clone(), ru_s.clone(), ap_s.clone());
+                        let (lps, pc) = (Arc::clone(&lock_pub_state), Arc::clone(&put_counter));
+                        tokio::spawn(async move {
+                            let mut raw = Vec::new();
+                            let mut tmp = [0u8; 4096];
+                            loop {
+                                let n = stream.read(&mut tmp).await.unwrap_or(0);
+                                if n == 0 { break; }
+                                raw.extend_from_slice(&tmp[..n]);
+                                if let Some(hdr_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    let hdr = String::from_utf8_lossy(&raw[..hdr_end]);
+                                    let content_len = hdr
+                                        .lines()
+                                        .find_map(|l| {
+                                            let (k, v) = l.split_once(':')?;
+                                            k.eq_ignore_ascii_case("content-length")
+                                                .then(|| v.trim().parse::<usize>().ok())
+                                                .flatten()
+                                        })
+                                        .unwrap_or(0);
+                                    if raw.len() >= hdr_end + 4 + content_len {
+                                        break;
+                                    }
+                                }
+                            }
+                            if raw.is_empty() { return; }
+                            let req = String::from_utf8_lossy(&raw);
+                            let line = req.lines().next().unwrap_or("");
+                            if line.starts_with("PUT ") {
+                                pc.fetch_add(1, Ordering::SeqCst);
+                            }
+                            let req_body = req.split("\r\n\r\n").nth(1).unwrap_or("");
+                            let body = if line.starts_with("GET ") && line.contains("?info") {
+                                let cur_lp = lps.lock().unwrap().clone();
+                                serde_json::json!({
+                                    "drop_pub": ap, "write_url": wu, "read_url": ru, "max_user_bytes": 26_214_400,
+                                    "lock": { "lock_pub": cur_lp, "max_retention_quarter": 8159, "pow_base_bits": 0, "allow_pow_tickets": true, "ticket_pow_bits": 16 }
+                                }).to_string()
+                            } else if line.starts_with("PUT ") && line.contains("?lock_delegate") {
+                                req_body.to_string()
+                            } else if line.contains("?admin") || line.contains("?status") {
+                                serde_json::json!({
+                                    "used_bytes": 0, "max_bytes": 2_147_483_648u64, "soft_limit_bytes": 1_800_000_000u64,
+                                    "soft_warning": false, "slot_count": 0, "channel_counts": {},
+                                    "admin_pubkey": ap, "max_members": 300, "max_user_bytes": 26_214_400
+                                }).to_string()
+                            } else if line.starts_with("GET ") && line.contains("/d") {
+                                "[]".to_string()
+                            } else {
+                                "{}".to_string()
+                            };
+                            let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                            stream.write_all(resp.as_bytes()).await.expect("write mock");
+                        });
+                    }
+                }
+            }
+        });
+        (wu, tx, handle)
+    }
+
+    #[tokio::test]
+    async fn stage4b_revoke_allows_unreachable_target_and_rollback_clears_relocation() {
+        use std::sync::{atomic::AtomicUsize, Arc, Mutex};
+        use tokio::net::TcpListener;
+
+        let dir_guard = crate::services::fs_helpers::TempDirGuard(
+            crate::test_support::temp_test_dir("stage4b_step1_rollback"),
+        );
+        let pw = "StrongPassword123!";
+        let svc = crate::test_support::setup_test_app(
+            &dir_guard.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let state = crate::test_support::create_test_state(svc);
+        let draft =
+            prepare_sync_setup_impl(None, None, None, None, Some(0), Some(pw.into()), &state)
+                .unwrap();
+        let lock_pub_hex = crate::test_support::test_ed25519_pub_hex(0x41);
+        let (write_url, shutdown_tx, srv) = spawn_stage4b_mock_server(
+            draft.admin_pubkey,
+            Arc::new(Mutex::new(lock_pub_hex.clone())),
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .await;
+
+        finalize_sync_setup_impl(write_url, Some(true), Some(pw.into()), &state)
+            .await
+            .unwrap();
+        let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let planned_url = format!(
+            "http://127.0.0.1:{}/sync.php",
+            closed_listener.local_addr().unwrap().port()
+        );
+        drop(closed_listener);
+
+        let frozen = revoke_own_sync_server_impl(
+            Some(1_760_000_000),
+            Some("relocating".into()),
+            Some(planned_url.clone()),
+            Some(pw.into()),
+            &state,
+        )
+        .await
+        .expect("Step 1 freeze must succeed even when target server does not exist yet")
+        .unwrap();
+        let rev = frozen.revocation.expect("revocation must be persisted");
+        assert_eq!(rev.effective_at, 1_760_000_000);
+        assert_eq!(rev.reason.as_deref(), Some("relocating"));
+        let reloc = frozen.relocation.expect("relocation state must be saved");
+        assert_eq!(
+            reloc.planned_write_url.as_deref(),
+            Some(planned_url.as_str())
+        );
+        assert_eq!(
+            reloc.expected_lock_pub.as_deref(),
+            Some(lock_pub_hex.as_str())
+        );
+
+        let rolled_back = revoke_own_sync_server_impl(None, None, None, Some(pw.into()), &state)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(rolled_back.revocation.is_none());
+        assert!(rolled_back.relocation.is_none());
+
+        shutdown_tx.send(()).unwrap();
+        srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stage4b_complete_relocation_rejects_wrong_lock_pub_and_succeeds_on_match() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Mutex,
+        };
+
+        let dir_guard = crate::services::fs_helpers::TempDirGuard(
+            crate::test_support::temp_test_dir("stage4b_step2_reloc"),
+        );
+        let pw = "StrongPassword123!";
+        let svc = crate::test_support::setup_test_app(
+            &dir_guard.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let state = crate::test_support::create_test_state(svc);
+        let draft =
+            prepare_sync_setup_impl(None, None, None, None, Some(0), Some(pw.into()), &state)
+                .unwrap();
+        let admin_pub = draft.admin_pubkey.clone();
+        let expected_lp = crate::test_support::test_ed25519_pub_hex(0x41);
+        let wrong_lp = crate::test_support::test_ed25519_pub_hex(0x99);
+
+        let (old_wu, old_tx, old_srv) = spawn_stage4b_mock_server(
+            admin_pub.clone(),
+            Arc::new(Mutex::new(expected_lp.clone())),
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .await;
+        finalize_sync_setup_impl(old_wu, Some(true), Some(pw.into()), &state)
+            .await
+            .unwrap();
+        revoke_own_sync_server_impl(
+            Some(1_760_000_000),
+            Some("relocating".into()),
+            None,
+            Some(pw.into()),
+            &state,
+        )
+        .await
+        .unwrap();
+
+        let new_lp_state = Arc::new(Mutex::new(wrong_lp));
+        let new_puts = Arc::new(AtomicUsize::new(0));
+        let (new_wu, new_tx, new_srv) =
+            spawn_stage4b_mock_server(admin_pub, Arc::clone(&new_lp_state), Arc::clone(&new_puts))
+                .await;
+
+        let err = complete_own_sync_relocation_impl(new_wu.clone(), Some(pw.into()), &state)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "error.sync.relocationLockPubMismatch");
+        assert_eq!(
+            new_puts.load(Ordering::SeqCst),
+            0,
+            "lock_pub mismatch must abort before any PUT ?lock_delegate or PUT ?revoke"
+        );
+
+        *new_lp_state.lock().unwrap() = expected_lp;
+        let res = complete_own_sync_relocation_impl(new_wu.clone(), Some(pw.into()), &state)
+            .await
+            .expect("matching drop_pub + lock_pub must complete relocation");
+        assert!(res.lock_pub_verified);
+        assert!(res.old_signpost_updated);
+        assert!(res.status.relocation.is_none());
+        assert!(res.status.revocation.is_none());
+        assert_eq!(res.status.descriptor.write_url, new_wu);
+
+        old_tx.send(()).unwrap();
+        new_tx.send(()).unwrap();
+        old_srv.await.unwrap();
+        new_srv.await.unwrap();
+    }
+
+    #[test]
+    fn plan08_compute_backup_members_includes_hop2_even_with_stale_backup_policy() {
+        use humoco_wot::{TrustRegister, WotPolicy};
+
+        let dir_guard = crate::services::fs_helpers::TempDirGuard(
+            crate::test_support::temp_test_dir("plan08_hop2_backup"),
+        );
+        let pw = "StrongPassword123!";
+        let svc = crate::test_support::setup_test_app(
+            &dir_guard.0.join("alice"),
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let bob_svc = crate::test_support::setup_test_app(
+            &dir_guard.0.join("bob"),
+            "Bob",
+            crate::test_support::BOB_PHRASE,
+            pw,
+        );
+        let charlie_svc = crate::test_support::setup_test_app(
+            &dir_guard.0.join("charlie"),
+            "Charlie",
+            crate::test_support::CHARLIE_PHRASE,
+            pw,
+        );
+        let alice_did = svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let (bob_did, bob_sk) = bob_svc
+            .with_wallet_and_identity(|w, id| (w.get_user_id().to_string(), id.signing_key.clone()))
+            .unwrap();
+        let charlie_did = charlie_svc
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+
+        let state = crate::test_support::create_test_state(svc);
+        let mut svc = state.service.lock().unwrap();
+        let now = 1_700_000_000u64;
+        let mut reg = TrustRegister::new(&alice_did, WotPolicy::default()).unwrap();
+        reg.set_contact_trust(&bob_did, 2, 2, now).unwrap();
+        let bob_signer = humoco_wot::Ed25519WotSigner::new(bob_sk).unwrap();
+        let (_, bob_stored_list) = humoco_wot::create_and_sign_sd_jwt(
+            &bob_signer,
+            1,
+            now,
+            2,
+            &[(charlie_did.clone(), 2, 2)],
+        )
+        .unwrap();
+        reg.raw_list_store.insert(bob_did.clone(), bob_stored_list);
+        state.save_wot_register(&mut svc, &reg, Some(pw)).unwrap();
+
+        let card_policy = humoco_market::MemberPolicy {
+            direct_min: 2,
+            hop2_enabled: true,
+            bridge_min: 2,
+            hop2_min: 2,
+        };
+        let stale_backup_policy = humoco_market::MemberPolicy {
+            direct_min: 2,
+            hop2_enabled: false,
+            bridge_min: 2,
+            hop2_min: 2,
+        };
+        let admin = StoredSyncAdmin {
+            descriptor: humoco_market::DropDescriptor {
+                write_url: "https://sync.example/sync.php".to_string(),
+                read_url: "https://sync.example/d".to_string(),
+                slot_id: None,
+                drop_pub: crate::test_support::test_ed25519_pub_hex(0x41),
+            },
+            sync_index: 0,
+            data_dir: "d".to_string(),
+            max_members: 100,
+            max_total_storage_mb: 512,
+            max_user_storage_mb: 25,
+            policies: BTreeMap::from([
+                ("card".to_string(), card_policy),
+                ("backup".to_string(), stale_backup_policy),
+            ]),
+            allow: Vec::new(),
+            last_members_hash: BTreeMap::new(),
+            revocation: None,
+            relocation: None,
+        };
+
+        let (stats, pubkeys) =
+            compute_admin_sync_members_with_stats(&state, &mut svc, &admin, "backup", Some(pw))
+                .unwrap();
+        assert_eq!(stats.direct_count, 2); // Alice (admin_own_can_did in allow) + Bob
+        assert_eq!(stats.hop2_count, 1);
+        assert!(
+            stats.member_dids.contains(&bob_did),
+            "Bob (hop 1) must be authorized for backup"
+        );
+        assert!(
+            stats.member_dids.contains(&charlie_did),
+            "Charlie (hop 2) must be authorized for backup even with stale policies[\"backup\"]"
+        );
+        assert_eq!(pubkeys.len(), 3); // Alice + Bob + Charlie
     }
 }

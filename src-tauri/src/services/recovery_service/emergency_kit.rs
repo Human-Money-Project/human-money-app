@@ -78,7 +78,7 @@ pub fn export_profile_mnemonic_impl(
             state,
             &mut service,
             Some(&password),
-            Some(MAX_RECOVERY_SYNC_DESCRIPTORS),
+            Some(humoco_market::MAX_CARD_DROPS),
         )?;
         let guardian_names = load_recovery_owner_state(&mut service, Some(&password))?
             .map(|s| s.guardians.into_iter().map(|g| g.display_name).collect())

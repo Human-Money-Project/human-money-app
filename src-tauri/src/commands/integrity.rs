@@ -164,7 +164,7 @@ pub fn endorse_conflict_resolution(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::models::{FrontendContact, FrontendUserProfile};
     use crate::services::settings_service::set_conflict_local_override_impl;
@@ -217,7 +217,7 @@ mod tests {
         proof_id: String,
     }
 
-    fn build_attributed_proof_from_service(
+    pub(crate) fn build_attributed_proof_from_service(
         offender_svc: &human_money_core::app_service::AppService,
         victim_svc: &human_money_core::app_service::AppService,
         seed_byte: u8,
@@ -352,7 +352,6 @@ mod tests {
                         has_peer_list: false,
                         peer_list_updated_at: None,
                         syncs: vec![],
-                        cosigner_veto_pub: None,
                     },
                     Some(master_pw),
                 )

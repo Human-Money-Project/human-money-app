@@ -50,7 +50,12 @@ export const profileService = {
         return await invoke<string>("get_user_id");
     },
 
-    getMyQuickContact: async (): Promise<FrontendQuickContact> => {
+    getMyQuickContact: async (includeOpenToken?: boolean): Promise<FrontendQuickContact> => {
+        if (includeOpenToken) {
+            return await invoke<FrontendQuickContact>("get_my_quick_contact", {
+                includeOpenToken: true,
+            });
+        }
         return await invoke<FrontendQuickContact>("get_my_quick_contact");
     },
 

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { SessionTimeoutControl, ViewAndLockCard } from '../ViewAndLockCard';
+import { AutoLogoutControl, SessionTimeoutControl, ViewAndLockCard } from '../ViewAndLockCard';
 import { UiModeProvider } from '../../../context/UiModeContext';
 import type { AppConfigDto } from '../../../types';
 
@@ -258,5 +258,71 @@ describe('ViewAndLockCard', () => {
         });
         expect(screen.getByTestId('save-timeout-button')).toBeDisabled();
         expect(screen.queryByTestId('save-timeout-feedback')).not.toBeInTheDocument();
+    });
+
+    it('AutoLogoutControl commits preset chips, custom minutes (>=1 or 0), rejects invalid values, and toggles autoLogoutOnHide', async () => {
+        const onSaveAutoLogout = vi.fn().mockResolvedValue(true);
+        const onToggleAutoLogoutOnHide = vi.fn().mockResolvedValue(true);
+
+        const { rerender } = render(
+            <AutoLogoutControl
+                autoLogoutSeconds={900}
+                autoLogoutOnHide={false}
+                onSaveAutoLogout={onSaveAutoLogout}
+                onToggleAutoLogoutOnHide={onToggleAutoLogoutOnHide}
+            />
+        );
+
+        const input = screen.getByRole('spinbutton') as HTMLInputElement;
+        const saveBtn = screen.getByTestId('save-auto-logout-button');
+        const toggle = screen.getByTestId('auto-logout-on-hide-toggle') as HTMLInputElement;
+
+        expect(input.value).toBe('15');
+        expect(saveBtn).toBeDisabled();
+        expect(toggle.checked).toBe(false);
+
+        // Preset chip 30 min saves 1800s and shows feedback
+        fireEvent.click(screen.getByTestId('auto-logout-chip-30'));
+        await waitFor(() => {
+            expect(onSaveAutoLogout).toHaveBeenCalledWith(1800);
+            expect(screen.getByTestId('save-auto-logout-feedback')).toBeInTheDocument();
+        });
+
+        // Never (0) chip saves 0s
+        fireEvent.click(screen.getByTestId('auto-logout-chip-0'));
+        await waitFor(() => {
+            expect(onSaveAutoLogout).toHaveBeenCalledWith(0);
+        });
+
+        // Fractional sub-minute input (0.5) must be rejected and NEVER converted to 0 ("Never")
+        rerender(
+            <AutoLogoutControl
+                autoLogoutSeconds={900}
+                autoLogoutOnHide={false}
+                onSaveAutoLogout={onSaveAutoLogout}
+                onToggleAutoLogoutOnHide={onToggleAutoLogoutOnHide}
+            />
+        );
+        onSaveAutoLogout.mockClear();
+        fireEvent.change(input, { target: { value: '0.5' } });
+        expect(saveBtn).toBeDisabled();
+        fireEvent.keyDown(input, { key: 'Enter' });
+        fireEvent.change(input, { target: { value: '-1' } });
+        expect(saveBtn).toBeDisabled();
+        fireEvent.keyDown(input, { key: 'Enter' });
+        expect(onSaveAutoLogout).not.toHaveBeenCalled();
+
+        fireEvent.change(input, { target: { value: '45' } });
+        expect(saveBtn).not.toBeDisabled();
+        fireEvent.keyDown(input, { key: 'Enter' });
+        await waitFor(() => {
+            expect(onSaveAutoLogout).toHaveBeenCalledWith(2700);
+        });
+
+        // Toggle autoLogoutOnHide
+        fireEvent.click(toggle);
+        await waitFor(() => {
+            expect(onToggleAutoLogoutOnHide).toHaveBeenCalledWith(true);
+        });
     });
 });

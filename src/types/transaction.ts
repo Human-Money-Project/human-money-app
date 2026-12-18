@@ -65,8 +65,6 @@ export interface CheckoutReleaseVerdict {
     requiresMerchantApproval: boolean;
     isGoodsReleaseAuthorized: boolean;
     merchantWarning?: string;
-    reducedGuarantorProtection?: boolean;
-    manifestRevision?: number | null;
 }
 
 export interface PurchaseCompletion {
@@ -135,9 +133,8 @@ export interface TransactionFingerprint {
     sigmaC: string;
     sigmaZX: string;
     sigmaZH: string;
-    layer2VoucherId: string;
+    voucherHopBinding: string;
     privacyGuardHash: string;
-    createdAtMs: number;
     nonRedeemableTestVoucher: boolean;
 }
 

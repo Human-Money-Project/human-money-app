@@ -11,6 +11,7 @@ export interface SessionStatusDto {
     baseAccessMode: SessionAccessMode | 'locked';
     oneShotGrant?: string | null;
     clockDriftDetected?: boolean;
+    forwardClockDriftDetected?: boolean;
 }
 
 export interface ProfilePinStatusDto {
@@ -93,8 +94,8 @@ export const authService = {
         });
     },
 
-    refreshSessionActivity: async () => {
-        return await invoke<void>("refresh_session_activity");
+    refreshSessionActivity: async (): Promise<boolean> => {
+        return await invoke<boolean>("refresh_session_activity");
     },
 
     getSessionStatus: async (): Promise<SessionStatusDto> => {
@@ -158,6 +159,12 @@ export const authService = {
     elevateSessionWithPassword: async (masterPassword: string): Promise<SessionStatusDto> => {
         return await invoke<SessionStatusDto>("elevate_session_with_password", {
             masterPassword,
+        });
+    },
+
+    confirmForwardClockAdvance: async (password?: string): Promise<SessionStatusDto> => {
+        return await invoke<SessionStatusDto>("confirm_forward_clock_advance", {
+            password: password ?? null,
         });
     },
 

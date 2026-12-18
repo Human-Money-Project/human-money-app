@@ -165,7 +165,11 @@ export function SettingsView({ onBack }: SettingsViewProps) {
                 if (updatedPolicy.sessionTimeoutSeconds === 0) {
                     await lockSession?.();
                 }
-                if ('sessionTimeoutSeconds' in patch) {
+                if (
+                    'sessionTimeoutSeconds' in patch ||
+                    'autoLogoutSeconds' in patch ||
+                    'autoLogoutOnHide' in patch
+                ) {
                     await refreshSessionStatus?.();
                 }
                 return true;
@@ -353,10 +357,18 @@ export function SettingsView({ onBack }: SettingsViewProps) {
             <AppAccessCard
                 inputId="viewAndLockTimeoutInput"
                 sessionTimeoutSeconds={config?.securityPolicy.sessionTimeoutSeconds ?? 600}
+                autoLogoutSeconds={config?.securityPolicy.autoLogoutSeconds ?? 900}
+                autoLogoutOnHide={config?.securityPolicy.autoLogoutOnHide ?? false}
                 hasQuickPin={hasQuickPin}
                 onPinStatusChange={setHasQuickPin}
                 onSaveTimeout={(seconds) =>
                     handlePatchSecurityPolicy({ sessionTimeoutSeconds: seconds })
+                }
+                onSaveAutoLogout={(seconds) =>
+                    handlePatchSecurityPolicy({ autoLogoutSeconds: seconds })
+                }
+                onToggleAutoLogoutOnHide={(enabled) =>
+                    handlePatchSecurityPolicy({ autoLogoutOnHide: enabled })
                 }
             />
 

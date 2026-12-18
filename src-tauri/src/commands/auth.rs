@@ -1,8 +1,7 @@
 use crate::models::{FrontendError, MnemonicLanguage, ProfileInfo};
 use crate::pin_keystore::{self, ProfilePinStatusDto, MAX_PIN_ATTEMPTS};
 use crate::services::fs_helpers::{
-    load_profile_metadata, load_profile_metadata_map_from_dir, record_profile_metadata,
-    resolve_or_create_local_instance_id,
+    load_profile_metadata, record_profile_metadata, resolve_or_create_local_instance_id,
 };
 use crate::settings::{InternalLifecycleState, SecurityPolicy, UiPreferences};
 use crate::state::{
@@ -574,6 +573,7 @@ pub fn logout_impl(state: &AppState) {
     }
     state.release_profile_lock();
     state.clear_sync_cooldown();
+    state.stop_local_peer_host();
     info!("Logout complete.");
 }
 
@@ -594,6 +594,7 @@ pub struct SessionStatusDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub one_shot_grant: Option<String>,
     pub clock_drift_detected: bool,
+    pub forward_clock_drift_detected: bool,
 }
 
 pub fn build_session_status(
@@ -607,6 +608,7 @@ pub fn build_session_status(
             base_access_mode: "locked".to_string(),
             one_shot_grant: None,
             clock_drift_detected: false,
+            forward_clock_drift_detected: false,
         };
     }
     let access_mode = service
@@ -624,10 +626,32 @@ pub fn build_session_status(
         base_access_mode,
         one_shot_grant: None,
         clock_drift_detected: service.is_clock_drift_detected(),
+        forward_clock_drift_detected: service.is_forward_clock_drift(),
     }
 }
 
+pub fn confirm_forward_clock_advance_impl(
+    password: Option<&str>,
+    state: &AppState,
+) -> Result<SessionStatusDto, FrontendError> {
+    let (mut service, resolved_pw) =
+        state.authorize_and_lock_secret(RequiredAccess::Full, password)?;
+    service
+        .confirm_forward_clock_advance(resolved_pw.as_deref().map(String::as_str))
+        .map_err(FrontendError::from)?;
+    Ok(build_session_status(&service))
+}
+
+#[tauri::command]
+pub fn confirm_forward_clock_advance(
+    password: Option<String>,
+    state: tauri::State<AppState>,
+) -> Result<SessionStatusDto, FrontendError> {
+    confirm_forward_clock_advance_impl(password.as_deref(), &state)
+}
+
 pub fn get_session_status_impl(state: &AppState) -> Result<SessionStatusDto, FrontendError> {
+    let _ = state.enforce_auto_logout_if_expired();
     let mut service = state.lock_service()?;
     state.sync_if_core_locked(&service);
     if service.is_wallet_unlocked() && !service.is_session_active() {
@@ -670,6 +694,7 @@ pub fn unlock_session_impl(
         .unlock_session(password, timeout_seconds)
         .map_err(FrontendError::from)?;
     state.clear_one_shot_pin_grant();
+    state.touch_session_activity();
     if timeout_seconds > 0 {
         state.notify_sync_coordinator();
     }
@@ -690,13 +715,28 @@ pub fn lock_session(state: tauri::State<AppState>) {
     let mut service = state.service.lock().unwrap();
     service.lock_session();
     state.clear_one_shot_pin_grant();
+    state.stop_local_peer_host();
+}
+
+pub fn refresh_session_activity_impl(state: &AppState) -> bool {
+    if state.enforce_auto_logout_if_expired() {
+        return false;
+    }
+    {
+        let mut service = state.service.lock().unwrap_or_else(|e| e.into_inner());
+        if !service.is_wallet_unlocked() {
+            state.sync_if_core_locked(&service);
+            return false;
+        }
+        let _ = service.refresh_session_activity();
+    }
+    state.touch_session_activity();
+    true
 }
 
 #[tauri::command]
-pub fn refresh_session_activity(state: tauri::State<AppState>) {
-    // Loggt nicht, um Spam zu vermeiden
-    let mut service = state.service.lock().unwrap();
-    let _ = service.refresh_session_activity();
+pub fn refresh_session_activity(state: tauri::State<AppState>) -> bool {
+    refresh_session_activity_impl(&state)
 }
 
 #[tauri::command]
@@ -852,33 +892,58 @@ fn resolve_pin_keystore_dir_and_device_id(
     Ok((keystore_dir, device_id))
 }
 
-pub(crate) fn resolve_active_profile_folder(
+fn resolve_explicit_or_active_folder(
     service: &human_money_core::app_service::AppService,
     explicit_folder: Option<&str>,
-    wallet_data_dir: &Path,
 ) -> Result<String, FrontendError> {
-    if let Some(f) = explicit_folder {
-        let trimmed = f.trim();
-        if !trimmed.is_empty() {
-            return Ok(trimmed.to_string());
-        }
+    if let Some(trimmed) = explicit_folder.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(trimmed.to_string());
     }
-    if let Ok(user_id) = service.with_wallet_and_identity(|_, id| id.user_id.clone()) {
-        let meta = load_profile_metadata_map_from_dir(wallet_data_dir);
-        if let Some((folder, _)) = meta
-            .into_iter()
-            .find(|(_, (_, uid))| uid.as_deref() == Some(user_id.as_str()))
-        {
-            return Ok(folder);
-        }
+    service
+        .active_profile_folder_name()
+        .map_err(FrontendError::from)
+}
+
+fn handle_pin_verification_failure(
+    err: human_money_core::Error,
+    attempt: u8,
+    service: &mut human_money_core::app_service::AppService,
+    folder_name: &str,
+    keystore_dir: &Path,
+    state: &AppState,
+    lock_active_session: bool,
+) -> FrontendError {
+    let is_auth_failure = matches!(
+        err,
+        human_money_core::Error::Storage(
+            human_money_core::error::StorageError::AuthenticationFailed
+                | human_money_core::error::StorageError::EmptyPassword
+        )
+    );
+    if !is_auth_failure {
+        let _ = pin_keystore::revert_last_attempt(keystore_dir, folder_name);
+        return FrontendError::from(err);
     }
-    let profiles = service.list_profiles().map_err(FrontendError::from)?;
-    if profiles.len() == 1 {
-        return Ok(profiles[0].folder_name.clone());
+
+    if attempt >= MAX_PIN_ATTEMPTS {
+        return map_pin_attempt_error(
+            pin_keystore::PinAttemptError::MaxAttemptsReached,
+            service,
+            folder_name,
+            keystore_dir,
+            state,
+            lock_active_session,
+        );
     }
-    Err(FrontendError::from(
-        "Could not determine active profile folder for PIN management.".to_string(),
-    ))
+
+    let remaining = MAX_PIN_ATTEMPTS.saturating_sub(attempt);
+    let mut details = HashMap::new();
+    details.insert("remaining".to_string(), remaining.to_string());
+    FrontendError {
+        code: "error.auth.invalidPin".to_string(),
+        message: format!("Invalid PIN ({} attempts remaining).", remaining),
+        details,
+    }
 }
 
 pub fn get_profile_pin_status_impl(
@@ -938,17 +1003,12 @@ pub fn get_profile_pin_status(
         .path()
         .app_config_dir()
         .map_err(|e| FrontendError::from(e.to_string()))?;
-    let wallet_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| FrontendError::from(e.to_string()))?
-        .join("wallet_data");
     let resolved_folder = {
         let service = state
             .service
             .lock()
             .map_err(|_| FrontendError::from("Wallet service unavailable".to_string()))?;
-        resolve_active_profile_folder(&service, folder_name.as_deref(), &wallet_data_dir)?
+        resolve_explicit_or_active_folder(&service, folder_name.as_deref())?
     };
     get_profile_pin_status_impl(&resolved_folder, &keystore_dir, &state)
 }
@@ -1035,6 +1095,7 @@ pub fn unlock_session_with_pin_impl(
     match service.unlock_secondary_session(&secret, timeout_seconds) {
         Ok(()) => {
             let _ = pin_keystore::reset_failed_attempts(keystore_dir, folder_name);
+            state.touch_session_activity();
             let mut status = build_session_status(&service);
             if timeout_seconds == 0 {
                 status.one_shot_grant = Some(state.issue_one_shot_pin_grant(&service, secret)?);
@@ -1044,27 +1105,15 @@ pub fn unlock_session_with_pin_impl(
             }
             Ok(status)
         }
-        Err(_) => {
-            if attempt >= MAX_PIN_ATTEMPTS {
-                return Err(map_pin_attempt_error(
-                    pin_keystore::PinAttemptError::MaxAttemptsReached,
-                    &mut service,
-                    folder_name,
-                    keystore_dir,
-                    state,
-                    true,
-                ));
-            }
-
-            let remaining = MAX_PIN_ATTEMPTS.saturating_sub(attempt);
-            let mut details = HashMap::new();
-            details.insert("remaining".to_string(), remaining.to_string());
-            Err(FrontendError {
-                code: "error.auth.invalidPin".to_string(),
-                message: format!("Invalid PIN ({} attempts remaining).", remaining),
-                details,
-            })
-        }
+        Err(err) => Err(handle_pin_verification_failure(
+            err,
+            attempt,
+            &mut service,
+            folder_name,
+            keystore_dir,
+            state,
+            true,
+        )),
     }
 }
 
@@ -1076,16 +1125,9 @@ pub fn unlock_session_with_pin(
     app: tauri::AppHandle,
 ) -> Result<SessionStatusDto, FrontendError> {
     let (keystore_dir, device_id) = resolve_pin_keystore_dir_and_device_id(&app)?;
-    let wallet_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| FrontendError::from(e.to_string()))?
-        .join("wallet_data");
     let resolved_folder = {
         let service = state.authorize_and_lock(RequiredAccess::Unlocked, None)?;
-        resolve_active_profile_folder(&service, None, &wallet_data_dir).or_else(|_| {
-            resolve_active_profile_folder(&service, folder_name.as_deref(), &wallet_data_dir)
-        })?
+        resolve_explicit_or_active_folder(&service, folder_name.as_deref())?
     };
     unlock_session_with_pin_impl(&resolved_folder, &pin, &keystore_dir, &device_id, &state)
 }
@@ -1149,14 +1191,12 @@ pub fn enable_profile_pin(
     app: tauri::AppHandle,
 ) -> Result<ProfilePinStatusDto, FrontendError> {
     let (keystore_dir, device_id) = resolve_pin_keystore_dir_and_device_id(&app)?;
-    let wallet_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| FrontendError::from(e.to_string()))?
-        .join("wallet_data");
     let resolved_folder = {
-        let service = state.service.lock().unwrap();
-        resolve_active_profile_folder(&service, folder_name.as_deref(), &wallet_data_dir)?
+        let service = state
+            .service
+            .lock()
+            .map_err(|_| FrontendError::from("Wallet service unavailable".to_string()))?;
+        resolve_explicit_or_active_folder(&service, folder_name.as_deref())?
     };
     enable_profile_pin_impl(
         &master_password,
@@ -1199,14 +1239,12 @@ pub fn disable_profile_pin(
         .path()
         .app_config_dir()
         .map_err(|e| FrontendError::from(e.to_string()))?;
-    let wallet_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| FrontendError::from(e.to_string()))?
-        .join("wallet_data");
     let resolved_folder = {
-        let service = state.service.lock().unwrap();
-        resolve_active_profile_folder(&service, folder_name.as_deref(), &wallet_data_dir)?
+        let service = state
+            .service
+            .lock()
+            .map_err(|_| FrontendError::from("Wallet service unavailable".to_string()))?;
+        resolve_explicit_or_active_folder(&service, folder_name.as_deref())?
     };
     disable_profile_pin_impl(&master_password, &resolved_folder, &keystore_dir, &state)
 }
@@ -1267,42 +1305,15 @@ pub fn login_with_pin_impl(
 
             Ok(mode.as_str().to_string())
         }
-        Err(err) => {
-            let is_security_lock = matches!(
-                err,
-                human_money_core::Error::WalletLockedDueToFork
-                    | human_money_core::Error::WalletSupersededByHandover { .. }
-                    | human_money_core::Error::WalletConcurrentCloneDetected
-                    | human_money_core::Error::StateRollbackDetected
-                    | human_money_core::Error::App(
-                        human_money_core::error::AppError::DeviceMismatch { .. }
-                    )
-            );
-            if is_security_lock {
-                let _ = pin_keystore::reset_failed_attempts(keystore_dir, folder_name);
-                return Err(FrontendError::from(err));
-            }
-
-            if attempt >= MAX_PIN_ATTEMPTS {
-                return Err(map_pin_attempt_error(
-                    pin_keystore::PinAttemptError::MaxAttemptsReached,
-                    &mut service,
-                    folder_name,
-                    keystore_dir,
-                    state,
-                    false,
-                ));
-            }
-
-            let remaining = MAX_PIN_ATTEMPTS.saturating_sub(attempt);
-            let mut details = HashMap::new();
-            details.insert("remaining".to_string(), remaining.to_string());
-            Err(FrontendError {
-                code: "error.auth.invalidPin".to_string(),
-                message: format!("Invalid PIN ({} attempts remaining).", remaining),
-                details,
-            })
-        }
+        Err(err) => Err(handle_pin_verification_failure(
+            err,
+            attempt,
+            &mut service,
+            folder_name,
+            keystore_dir,
+            state,
+            false,
+        )),
     }
 }
 
@@ -1343,6 +1354,7 @@ pub fn elevate_session_with_password_impl(
         .elevate_session(master_password, timeout_seconds)
         .map_err(FrontendError::from)?;
     state.clear_one_shot_pin_grant();
+    state.touch_session_activity();
     if timeout_seconds > 0 {
         state.notify_sync_coordinator();
     }
@@ -1424,17 +1436,12 @@ pub fn change_profile_password(
         .path()
         .app_config_dir()
         .map_err(|e| FrontendError::from(e.to_string()))?;
-    let wallet_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| FrontendError::from(e.to_string()))?
-        .join("wallet_data");
     let resolved_folder = {
         let service = state
             .service
             .lock()
             .map_err(|_| FrontendError::from("Wallet service unavailable".to_string()))?;
-        resolve_active_profile_folder(&service, folder_name.as_deref(), &wallet_data_dir)?
+        resolve_explicit_or_active_folder(&service, folder_name.as_deref())?
     };
     change_profile_password_impl(
         &old_password,
@@ -1741,6 +1748,7 @@ mod tests {
                 base_access_mode: "dailyPay".to_string(),
                 one_shot_grant: None,
                 clock_drift_detected: false,
+                forward_clock_drift_detected: false,
             }
         );
         env.app_state.service.lock().unwrap().lock_session();
@@ -1753,6 +1761,7 @@ mod tests {
                 base_access_mode: "dailyPay".to_string(),
                 one_shot_grant: None,
                 clock_drift_detected: false,
+                forward_clock_drift_detected: false,
             }
         );
 
@@ -3137,5 +3146,333 @@ mod tests {
             !lc_u.pending_restore_l2_reconciliation,
             "control: handover with only unanchored vouchers must keep pending_restore_l2_reconciliation=false"
         );
+    }
+
+    #[test]
+    fn f20_resolve_explicit_or_active_folder_never_guesses_without_active_profile() {
+        let env = setup_pin_test_profile("f20_active_folder", false, "dev-f20");
+        {
+            let mut svc = env.app_state.service.lock().unwrap();
+            svc.logout();
+            let err = resolve_explicit_or_active_folder(&svc, None).expect_err(
+                "F20: locked service with 1 profile on disk must NOT guess profiles[0]",
+            );
+            assert_eq!(err.code, "error.wallet.locked");
+            assert_eq!(
+                resolve_explicit_or_active_folder(&svc, Some(" explicit_dir ")).unwrap(),
+                "explicit_dir"
+            );
+            svc.login(&env.folder, env.master_pw, false, "dev-f20".to_string())
+                .unwrap();
+        }
+        let svc = env.app_state.service.lock().unwrap();
+        assert_eq!(
+            resolve_explicit_or_active_folder(&svc, None).unwrap(),
+            env.folder
+        );
+    }
+
+    #[test]
+    fn f23_pin_login_reverts_last_attempt_on_non_auth_error_without_resetting_to_zero() {
+        let env = setup_pin_test_profile("f23_pin_non_auth", true, "dev-pin-1");
+        enable_profile_pin_impl(
+            env.master_pw,
+            "246810",
+            "dailyPay",
+            &env.folder,
+            &env.keystore_dir,
+            "dev-pin-1",
+            &env.app_state,
+        )
+        .unwrap();
+        logout_impl(&env.app_state);
+
+        // Two wrong PIN attempts -> failed_attempts == 2.
+        for _ in 0..2 {
+            let err = login_with_pin_impl(
+                &env.folder,
+                "000000",
+                false,
+                "dev-pin-1".to_string(),
+                &env.keystore_dir,
+                "dev-pin-1",
+                &env.app_state,
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "error.auth.invalidPin");
+        }
+        assert_eq!(
+            get_profile_pin_status_impl(&env.folder, &env.keystore_dir, &env.app_state)
+                .unwrap()
+                .failed_attempts,
+            2
+        );
+
+        // Correct PIN from a mismatched local_instance_id triggers non-auth DeviceMismatch.
+        // Counter must revert 3 -> 2 (neither resetting to 0 nor burning a strike).
+        let non_auth_err = login_with_pin_impl(
+            &env.folder,
+            "246810",
+            false,
+            "different-device-id".to_string(),
+            &env.keystore_dir,
+            "dev-pin-1",
+            &env.app_state,
+            None,
+        )
+        .expect_err("mismatched device must fail with non-auth error");
+        assert_ne!(non_auth_err.code, "error.auth.invalidPin");
+        let after =
+            get_profile_pin_status_impl(&env.folder, &env.keystore_dir, &env.app_state).unwrap();
+        assert_eq!(
+            after.failed_attempts, 2,
+            "F23: non-auth error must revert the attempted increment (3 -> 2), never reset to 0"
+        );
+        assert_eq!(after.remaining_attempts, 3);
+    }
+
+    #[test]
+    fn f24_confirm_forward_clock_advance_clears_drift_and_rejects_behind_seal() {
+        struct MockTimeReset;
+        impl Drop for MockTimeReset {
+            fn drop(&mut self) {
+                human_money_core::services::utils::set_mock_time(None);
+            }
+        }
+        let _guard = MockTimeReset;
+        let t0 = chrono::Utc::now();
+        human_money_core::services::utils::set_mock_time(Some(t0.to_rfc3339()));
+
+        let env = setup_pin_test_profile("f24_forward_clock", false, "dev-f24");
+        let baseline = get_session_status_impl(&env.app_state).unwrap();
+        assert!(!baseline.clock_drift_detected);
+        assert!(!baseline.forward_clock_drift_detected);
+
+        // Simulate +6y forward clock jump -> triggers forward drift flag on SessionStatusDto.
+        let t_future = t0 + chrono::Duration::days(6 * 366);
+        human_money_core::services::utils::set_mock_time(Some(t_future.to_rfc3339()));
+        let forward_status = get_session_status_impl(&env.app_state).unwrap();
+        assert!(forward_status.clock_drift_detected);
+        assert!(
+            forward_status.forward_clock_drift_detected,
+            "F24: >5y forward clock jump must surface forward_clock_drift_detected == true"
+        );
+
+        // Moving behind seal timestamp must be rejected by confirm_forward_clock_advance_impl.
+        human_money_core::services::utils::set_mock_time(Some(
+            (t0 - chrono::Duration::minutes(10)).to_rfc3339(),
+        ));
+        let behind_err = confirm_forward_clock_advance_impl(Some(env.master_pw), &env.app_state)
+            .expect_err("F24: must reject forward confirmation when clock is behind seal");
+        assert!(
+            !behind_err.message.is_empty(),
+            "unexpected empty error on behind-seal confirmation"
+        );
+
+        // Confirming at t_future clears both drift flags and advances seal.
+        human_money_core::services::utils::set_mock_time(Some(t_future.to_rfc3339()));
+        let cleared =
+            confirm_forward_clock_advance_impl(Some(env.master_pw), &env.app_state).unwrap();
+        assert!(
+            !cleared.clock_drift_detected && !cleared.forward_clock_drift_detected,
+            "F24: confirm_forward_clock_advance must clear drift flags (got {cleared:?})"
+        );
+    }
+
+    #[test]
+    fn test_auto_logout_dual_clock_and_wake_bypass_prevention() {
+        use crate::session::{current_wall_ms, SessionActivity};
+        use std::time::{Duration, Instant};
+
+        // 1. Unit invariant on SessionActivity::is_expired_at
+        let t_mono = Instant::now();
+        let t_wall = 1_700_000_000_000u64;
+        let act = SessionActivity {
+            last_activity_mono: t_mono,
+            last_activity_wall_ms: t_wall,
+        };
+        assert!(!act.is_expired_at(900, t_mono + Duration::from_secs(899), t_wall + 899_000));
+        assert!(!act.is_expired_at(0, t_mono + Duration::from_secs(99_999), t_wall + 99_999_000));
+        // Wall-clock elapsed (simulating phone/laptop sleep where Instant froze) -> expired
+        assert!(act.is_expired_at(900, t_mono, t_wall + 900_000));
+        // Monotonic elapsed (simulating system clock rolled backwards) -> expired
+        assert!(act.is_expired_at(
+            900,
+            t_mono + Duration::from_secs(900),
+            t_wall.saturating_sub(500_000)
+        ));
+
+        // 2. Integration invariant: get_session_status_impl does NOT reset activity, and triggers full
+        //    logout without deadlock when expired.
+        let env = setup_pin_test_profile("auto_logout_status", false, "dev-auto-logout");
+        {
+            let mut svc = env.app_state.service.lock().unwrap();
+            env.app_state
+                .initialize_profile_session(&mut svc, env.master_pw)
+                .unwrap();
+        }
+        let st_ok = get_session_status_impl(&env.app_state).unwrap();
+        assert!(st_ok.is_unlocked);
+
+        // Simulate sleep past default 900s (wall-clock jumped forward, monotonic stayed fresh)
+        let now_m = Instant::now();
+        let expired_wall = current_wall_ms().saturating_sub(901_000);
+        env.app_state
+            .set_session_activity_for_test(SessionActivity {
+                last_activity_mono: now_m,
+                last_activity_wall_ms: expired_wall,
+            });
+
+        let st_expired = get_session_status_impl(&env.app_state).unwrap();
+        assert!(!st_expired.is_unlocked);
+        assert!(!st_expired.has_cached_session);
+        assert_eq!(st_expired.access_mode, "locked");
+        assert!(
+            !env.app_state.service.lock().unwrap().is_wallet_unlocked(),
+            "auto-logout must lock Core AppService and wipe in-memory keys"
+        );
+        assert!(
+            env.app_state.cache_security_policy().is_none(),
+            "auto-logout must wipe profile caches"
+        );
+
+        // 3. Wake-from-sleep mouse-move bypass prevention:
+        //    refresh_session_activity_impl after expiry must return false and logout instead of extending!
+        let env2 = setup_pin_test_profile("auto_logout_refresh", false, "dev-auto-logout-2");
+        {
+            let mut svc = env2.app_state.service.lock().unwrap();
+            env2.app_state
+                .initialize_profile_session(&mut svc, env2.master_pw)
+                .unwrap();
+        }
+        assert!(refresh_session_activity_impl(&env2.app_state));
+
+        env2.app_state
+            .set_session_activity_for_test(SessionActivity {
+                last_activity_mono: Instant::now(),
+                last_activity_wall_ms: current_wall_ms().saturating_sub(901_000),
+            });
+        assert!(
+            !refresh_session_activity_impl(&env2.app_state),
+            "refresh_session_activity_impl must reject expired sessions and trigger logout"
+        );
+        assert!(!env2.app_state.service.lock().unwrap().is_wallet_unlocked());
+
+        // 4. Access-control invariant: DailyPay PIN session cannot disable or modify auto_logout settings
+        let env_pin = setup_pin_test_profile("auto_logout_pin_acl", true, "dev-auto-logout-3");
+        enable_profile_pin_impl(
+            env_pin.master_pw,
+            "246810",
+            "dailyPay",
+            &env_pin.folder,
+            &env_pin.keystore_dir,
+            "dev-auto-logout-3",
+            &env_pin.app_state,
+        )
+        .unwrap();
+        logout_impl(&env_pin.app_state);
+        login_with_pin_impl(
+            &env_pin.folder,
+            "246810",
+            false,
+            "dev-auto-logout-3".to_string(),
+            &env_pin.keystore_dir,
+            "dev-auto-logout-3",
+            &env_pin.app_state,
+            None,
+        )
+        .unwrap();
+        let pin_err = crate::services::settings_service::patch_security_policy_impl(
+            crate::settings::SecurityPolicyPatch {
+                auto_logout_seconds: Some(0),
+                auto_logout_on_hide: Some(false),
+                ..Default::default()
+            },
+            None,
+            &env_pin.app_state,
+        )
+        .expect_err("DailyPay PIN session must not weaken auto_logout_seconds");
+        assert_eq!(pin_err.code, "error.auth.insufficientAccessMode");
+    }
+
+    #[test]
+    fn test_auto_logout_blocks_authorize_gates_and_prevents_resurrection() {
+        use crate::session::{current_wall_ms, SessionActivity};
+        use std::time::Instant;
+
+        let env = setup_pin_test_profile("auto_logout_gates", true, "dev-auto-gates");
+        {
+            let mut svc = env.app_state.service.lock().unwrap();
+            env.app_state
+                .initialize_profile_session(&mut svc, env.master_pw)
+                .unwrap();
+        }
+
+        // Positive baseline before expiry: authorize_and_lock & begin_session_op succeed
+        assert!(env.app_state.begin_session_op().is_ok());
+        assert!(env
+            .app_state
+            .authorize_and_lock(RequiredAccess::Unlocked, None)
+            .is_ok());
+
+        // Expire session via wall-clock jump (no prior get_session_status or refresh call)
+        env.app_state
+            .set_session_activity_for_test(SessionActivity {
+                last_activity_mono: Instant::now(),
+                last_activity_wall_ms: current_wall_ms().saturating_sub(901_000),
+            });
+
+        let gate_err = env
+            .app_state
+            .authorize_and_lock(RequiredAccess::Unlocked, None)
+            .err()
+            .expect("expected WalletLocked after auto-logout");
+        assert_eq!(gate_err.code, "error.wallet.locked");
+        assert!(
+            !env.app_state.service.lock().unwrap().is_wallet_unlocked(),
+            "authorize_and_lock must enforce auto-logout and lock Core immediately"
+        );
+
+        // Re-login and expire again: verify unlock_session_impl and patch_security_policy_impl
+        // cannot resurrect an expired session either.
+        let env2 = setup_pin_test_profile("auto_logout_resurrect", true, "dev-auto-resurrect");
+        {
+            let mut svc = env2.app_state.service.lock().unwrap();
+            env2.app_state
+                .initialize_profile_session(&mut svc, env2.master_pw)
+                .unwrap();
+        }
+        env2.app_state
+            .set_session_activity_for_test(SessionActivity {
+                last_activity_mono: Instant::now(),
+                last_activity_wall_ms: current_wall_ms().saturating_sub(901_000),
+            });
+
+        let unlock_err = unlock_session_impl(env2.master_pw, &env2.app_state).unwrap_err();
+        assert_eq!(unlock_err.code, "error.wallet.locked");
+
+        let env3 = setup_pin_test_profile("auto_logout_patch_res", true, "dev-auto-patch-res");
+        {
+            let mut svc = env3.app_state.service.lock().unwrap();
+            env3.app_state
+                .initialize_profile_session(&mut svc, env3.master_pw)
+                .unwrap();
+        }
+        env3.app_state
+            .set_session_activity_for_test(SessionActivity {
+                last_activity_mono: Instant::now(),
+                last_activity_wall_ms: current_wall_ms().saturating_sub(901_000),
+            });
+        let patch_err = crate::services::settings_service::patch_security_policy_impl(
+            crate::settings::SecurityPolicyPatch {
+                auto_logout_seconds: Some(3600),
+                ..Default::default()
+            },
+            Some(env3.master_pw.to_string()),
+            &env3.app_state,
+        )
+        .unwrap_err();
+        assert_eq!(patch_err.code, "error.wallet.locked");
     }
 }

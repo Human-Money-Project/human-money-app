@@ -116,7 +116,20 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
     const countable = Object.entries(activePayload.transferSummary.countableItems)
         .map(([unit, total]) => t('transfer.receiveSuccess.countableItem', { count: total, unit }));
 
-    const summaryString = [...summable, ...countable].join(', ') || t('transfer.receiveSuccess.noAssets');
+    const fallbackVouchers =
+        summable.length === 0 &&
+        countable.length === 0 &&
+        activePayload.involvedVouchers.length > 0
+            ? [
+                  t('transfer.receiveSuccess.includedVouchers', {
+                      count: activePayload.involvedVouchers.length,
+                  }),
+              ]
+            : [];
+
+    const summaryString =
+        [...summable, ...countable, ...fallbackVouchers].join(', ') ||
+        t('transfer.receiveSuccess.noAssets');
 
     useEffect(() => {
         let active = true;
@@ -520,58 +533,25 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                         (!checkoutVerdict || checkoutVerdict.canReleaseGoodsAutomatically) ? (
                             <div
                                 data-testid="simple-status-card"
-                                className={`p-4 rounded-3xl border space-y-2.5 shadow-xs ${
-                                    checkoutVerdict?.reducedGuarantorProtection
-                                        ? 'bg-amber-50/70 border-amber-200'
-                                        : 'bg-emerald-50/70 border-emerald-200'
-                                }`}
+                                className="p-4 rounded-3xl border space-y-2.5 shadow-xs bg-emerald-50/70 border-emerald-200"
                             >
                                 <div className="flex items-center gap-3">
-                                    <div
-                                        className={`p-2 rounded-xl bg-white border shrink-0 ${
-                                            checkoutVerdict?.reducedGuarantorProtection
-                                                ? 'border-amber-200 text-amber-600'
-                                                : 'border-emerald-200 text-emerald-600'
-                                        }`}
-                                    >
+                                    <div className="p-2 rounded-xl bg-white border shrink-0 border-emerald-200 text-emerald-600">
                                         <ShieldCheck size={20} />
                                     </div>
                                     <div className="min-w-0 space-y-0.5">
-                                        <p
-                                            className={`text-xs font-bold leading-snug ${
-                                                checkoutVerdict?.reducedGuarantorProtection
-                                                    ? 'text-amber-950'
-                                                    : 'text-emerald-950'
-                                            }`}
-                                        >
+                                        <p className="text-xs font-bold leading-snug text-emerald-950">
                                             {isConfirmed
                                                 ? t('transfer.receiveSuccess.simpleVerifiedTitle', 'Gutscheine geprüft & geschützt')
                                                 : t('transfer.receiveSuccess.simpleOfflineTitle', 'Gutscheine echt & sicher erfasst')}
                                         </p>
-                                        <p
-                                            className={`text-[11px] font-medium leading-relaxed break-words ${
-                                                checkoutVerdict?.reducedGuarantorProtection
-                                                    ? 'text-amber-900'
-                                                    : 'text-emerald-800'
-                                            }`}
-                                        >
+                                        <p className="text-[11px] font-medium leading-relaxed break-words text-emerald-800">
                                             {isConfirmed
                                                 ? t('transfer.receiveSuccess.simpleVerifiedDesc', 'Online gegen Doppelausgabe bestätigt und im Profil gespeichert.')
                                                 : t('transfer.receiveSuccess.simpleOfflineDesc', 'Mathematisch geprüft und vollständig in dein Profil übernommen.')}
                                         </p>
                                     </div>
                                 </div>
-                                {checkoutVerdict?.reducedGuarantorProtection && (
-                                    <div
-                                        data-testid="simple-reduced-guarantor-warning"
-                                        className="flex items-start gap-2 rounded-2xl bg-amber-100/80 border border-amber-300 px-3 py-2 text-[11px] font-semibold text-amber-950 leading-relaxed"
-                                    >
-                                        <AlertTriangle size={14} className="text-amber-700 shrink-0 mt-0.5" />
-                                        <span>
-                                            {t('voucher.reducedGuarantorProtectionHint')}
-                                        </span>
-                                    </div>
-                                )}
                             </div>
                         ) : null
                     }
@@ -613,7 +593,6 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                             quorum={l2Quorum}
                             isVerifiedCheckout={Boolean(isLiveConfirmed)}
                             pillarLabel={t('transfer.pillars.l2Prefix')}
-                            reducedGuarantorProtection={checkoutVerdict?.reducedGuarantorProtection}
                         />
                     </div>
                 </Advanced>

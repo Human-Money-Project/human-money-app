@@ -139,10 +139,16 @@ describe('PrivacyToggle & usePrivacyDetection', () => {
     expect(root?.className).toContain('border-rose-500');
     expect(screen.queryByTestId('privacy-forced-badge')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Public|Öffentlich/i }));
+    const stealthBtn = screen.getByRole('button', { name: /Stealth|Verborgen/i });
+    const publicBtn = screen.getByRole('button', { name: /Public|Öffentlich/i });
+    expect(
+      stealthBtn.compareDocumentPosition(publicBtn) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    fireEvent.click(publicBtn);
     expect(onPrivacyChange).toHaveBeenCalledWith('public');
 
-    fireEvent.click(screen.getByRole('button', { name: /Stealth|Verborgen/i }));
+    fireEvent.click(stealthBtn);
     expect(onPrivacyChange).toHaveBeenCalledWith('stealth');
 
     rerender(

@@ -1,0 +1,32 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { formatUtcCalendarDate } from '../format';
+
+describe('formatUtcCalendarDate', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('passes timeZone=UTC to Intl.DateTimeFormat for both Unix seconds and Date objects across UTC day boundaries', () => {
+    const RealDateTimeFormat = Intl.DateTimeFormat;
+    const observedOptions: Array<Intl.DateTimeFormatOptions | undefined> = [];
+    vi.spyOn(Intl, 'DateTimeFormat').mockImplementation((...args) => {
+      observedOptions.push(args[1]);
+      return new RealDateTimeFormat(...args);
+    });
+
+    const lateUnix = Math.floor(Date.UTC(2026, 11, 31, 23, 59, 59) / 1000);
+    const earlyDate = new Date(Date.UTC(2027, 0, 1, 0, 0, 1));
+
+    const formattedUnix = formatUtcCalendarDate(lateUnix);
+    const formattedDate = formatUtcCalendarDate(earlyDate);
+
+    expect(observedOptions).toEqual([{ timeZone: 'UTC' }, { timeZone: 'UTC' }]);
+    expect(formattedUnix).toBe(new RealDateTimeFormat(undefined, { timeZone: 'UTC' }).format(new Date(Date.UTC(2026, 11, 31))));
+    expect(formattedDate).toBe(new RealDateTimeFormat(undefined, { timeZone: 'UTC' }).format(new Date(Date.UTC(2027, 0, 1))));
+  });
+
+  it('returns Invalid Date for NaN numbers and invalid Date instances', () => {
+    expect(formatUtcCalendarDate(Number.NaN)).toBe('Invalid Date');
+    expect(formatUtcCalendarDate(new Date(Number.NaN))).toBe('Invalid Date');
+  });
+});

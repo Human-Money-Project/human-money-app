@@ -1,18 +1,12 @@
 use chrono::Utc;
-use human_money_core::humoco_proto::decode_hex_fixed;
 use uuid::Uuid;
 
-use crate::l2_lifecycle::{
-    discover_anchor_manifest, lifecycle_err, FrontendAnchorDiscoveryDto, FrontendClaimBundleDto,
-};
+use crate::l2_lifecycle::FrontendClaimBundleDto;
 use crate::models::{
     FrontendError, FrontendLockProtectionOverviewDto, FrontendVoucherL2StatusDto, TransactionRecord,
 };
 use crate::services::l2_anchor_service;
 use crate::state::{AppState, RequiredAccess};
-use crate::sync_client;
-
-const MAX_DISCOVERY_GUARANTOR_DIDS: usize = 20;
 
 #[tauri::command]
 pub fn get_lock_protection_overview(
@@ -57,62 +51,6 @@ pub async fn check_voucher_l2_status(
     state: tauri::State<'_, AppState>,
 ) -> Result<FrontendVoucherL2StatusDto, FrontendError> {
     l2_anchor_service::check_voucher_l2_status_impl(local_instance_id, password, &state).await
-}
-
-pub(crate) async fn discover_anchor_manifest_cmd_impl(
-    anchor_id_hex: String,
-    creator_did: Option<String>,
-    guarantor_dids: Vec<String>,
-    password: Option<String>,
-    state: &AppState,
-) -> Result<Option<FrontendAnchorDiscoveryDto>, FrontendError> {
-    let (session, resolved_pw) =
-        state.authorize_and_begin_session_secret(RequiredAccess::Unlocked, password.as_deref())?;
-    if guarantor_dids.len() > MAX_DISCOVERY_GUARANTOR_DIDS {
-        return Err(lifecycle_err(format!(
-            "Too many guarantor DIDs for discovery (max {})",
-            MAX_DISCOVERY_GUARANTOR_DIDS
-        )));
-    }
-    let anchor_id = decode_hex_fixed::<32>(anchor_id_hex.trim()).map_err(lifecycle_err)?;
-    let client = sync_client::create_sync_probe_client();
-    let found = discover_anchor_manifest(
-        state,
-        &session,
-        &client,
-        &anchor_id,
-        creator_did.as_deref(),
-        &guarantor_dids,
-        resolved_pw.as_deref().map(String::as_str),
-    )
-    .await?;
-
-    Ok(found.map(|m| FrontendAnchorDiscoveryDto {
-        anchor_id: hex::encode(anchor_id),
-        revision: m.revision,
-        threshold: m.threshold,
-        server_count: m.servers.len(),
-        reduced_guarantor_protection: m.has_reduced_cosigner_protection().unwrap_or(false),
-        manifest_json: serde_json::to_string_pretty(&m).unwrap_or_default(),
-    }))
-}
-
-#[tauri::command]
-pub async fn discover_anchor_manifest_cmd(
-    anchor_id_hex: String,
-    creator_did: Option<String>,
-    guarantor_dids: Vec<String>,
-    password: Option<String>,
-    state: tauri::State<'_, AppState>,
-) -> Result<Option<FrontendAnchorDiscoveryDto>, FrontendError> {
-    discover_anchor_manifest_cmd_impl(
-        anchor_id_hex,
-        creator_did,
-        guarantor_dids,
-        password,
-        state.inner(),
-    )
-    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -203,7 +141,7 @@ pub(crate) async fn create_guarantor_claim_bundle_impl(
                     .map(|m| {
                         crate::services::common::max_pow_base_bits_for_servers(
                             &lifecycle,
-                            m.servers.iter().map(|s| s.lock_pub),
+                            std::iter::once(m.server.lock_pub),
                         )
                     })
                     .unwrap_or(human_money_core::humoco_proto::crypto::DEFAULT_LOCK_POW_BASE_BITS)
@@ -418,7 +356,7 @@ pub fn abandon_dead_quorum_l2_intent_impl(
     }
     let now_ms = human_money_core::services::utils::current_unix_timestamp_ms();
     service
-        .abandon_dead_quorum_l2_intent(local_instance_id, now_ms, pw)
+        .abandon_unreachable_l2_intent(local_instance_id, now_ms, pw)
         .map_err(FrontendError::from)?;
     Ok("abandoned_by_user".to_string())
 }
@@ -471,7 +409,6 @@ mod tests {
     use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
     use human_money_core::wallet::Wallet;
     use human_money_core::{test_utils, SecondaryScope};
-    use std::collections::HashMap;
 
     struct TempDirGuard(std::path::PathBuf);
 
@@ -560,6 +497,7 @@ mod tests {
             .create_detached_signature_response_bundle(
                 &voucher,
                 "guarantor",
+                &std_toml,
                 None,
                 None,
                 human_money_core::ContainerConfig::TargetDid(
@@ -765,55 +703,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_s04_f7_discover_anchor_manifest_rejects_excessive_guarantors() {
-        let dir_guard = TempDirGuard::new("s04_f7_discover_limit");
-        let pw = "StrongTestPassword123!";
-        let svc = setup_test_app(&dir_guard.path().join("alice"), "Alice", ALICE_PHRASE, pw);
-        let state = create_test_state(svc);
-
-        // Positive boundary: MAX_DISCOVERY_GUARANTOR_DIDS (20) passes guarantor cap and fails hex decode
-        let exact_cap: Vec<String> = (0..MAX_DISCOVERY_GUARANTOR_DIDS)
-            .map(|i| format!("did:key:z6MkgGuarantor{:02}", i))
-            .collect();
-        let ok_cap_err = discover_anchor_manifest_cmd_impl(
-            "not-hex".into(),
-            None,
-            exact_cap,
-            Some(pw.to_string()),
-            &state,
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            ok_cap_err.message.contains("invalid hex length")
-                && !ok_cap_err.message.contains("Too many guarantor DIDs"),
-            "exact 20-guarantor boundary must pass cap check and reach hex decode, got: {:?}",
-            ok_cap_err
-        );
-
-        // Exceeding MAX_DISCOVERY_GUARANTOR_DIDS (21) with identical bad hex must fail BEFORE hex decode
-        let too_many: Vec<String> = (0..=MAX_DISCOVERY_GUARANTOR_DIDS)
-            .map(|i| format!("did:key:z6MkgGuarantor{:02}", i))
-            .collect();
-        let err = discover_anchor_manifest_cmd_impl(
-            "not-hex".into(),
-            None,
-            too_many,
-            Some(pw.to_string()),
-            &state,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(
-            err.message,
-            format!(
-                "Too many guarantor DIDs for discovery (max {})",
-                MAX_DISCOVERY_GUARANTOR_DIDS
-            )
-        );
-    }
-
-    #[tokio::test]
     async fn test_s04_f10_guarantor_claim_non_summable_standard_records_countable_items() {
         let dir_guard = TempDirGuard::new("s04_f10_claim_countable");
         let pw = "StrongTestPassword123!";
@@ -931,7 +820,7 @@ mod tests {
         use ed25519_dalek::{Signer, SigningKey};
         use human_money_core::humoco_proto::{
             decode_hex_fixed, encode_quarter,
-            manifest::{AnchorAuthority, AnchorManifest, GenesisTicket, NominatedBy},
+            manifest::{AnchorManifest, GenesisTicket},
             types::{LockReceipt, LockReceiptKind},
         };
         use human_money_core::services::l2_gateway;
@@ -1002,7 +891,6 @@ mod tests {
                         child_lock: entry.child_lock,
                         entry_hash: entry.entry_hash().unwrap(),
                         retain_until_quarter: retain_q,
-                        manifest_revision: 1,
                         write_seq: seq,
                         bucket_head: [0x44; 32],
                         recipient_nonce: req.recipient_nonce,
@@ -1031,30 +919,23 @@ mod tests {
         let anchor_nonce = [41u8; 32];
         let mig_pub = svc_alice
             .with_wallet_and_identity(|_, id| {
-                l2_gateway::derive_anchor_mig_signing_key(id, &anchor_nonce)
+                l2_gateway::derive_anchor_root_signing_key(id, &anchor_nonce)
                     .map(|k| k.verifying_key().to_bytes())
             })
             .unwrap()
             .unwrap();
         let manifest = AnchorManifest {
-            revision: 1,
-            threshold: 1,
-            servers: vec![crate::sync_client::signed_server_entry_for_test(
+            server: crate::sync_client::signed_server_entry_for_test(
                 format!("http://127.0.0.1:{p1}/sync.php"),
                 format!("http://127.0.0.1:{p1}/d"),
                 &sk1,
                 sk1.verifying_key().to_bytes(),
-                NominatedBy::Creator,
-            )],
-            authority: AnchorAuthority {
-                creator_mig_pub: mig_pub,
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            ),
+            creator_root_pub: mig_pub,
             issued_at_ms: 1_760_000_000_000,
             retain_until_quarter: retain_q,
         };
-        let aid = manifest.rev1_anchor_id().unwrap();
+        let aid = manifest.anchor_id().unwrap();
         let mut ticket = GenesisTicket {
             anchor_id: aid,
             retain_until_quarter: retain_q,
@@ -1096,6 +977,7 @@ mod tests {
             .create_detached_signature_response_bundle(
                 &voucher,
                 "guarantor",
+                &std_map[&voucher.voucher_standard.uuid],
                 None,
                 None,
                 human_money_core::ContainerConfig::TargetDid(
@@ -1174,7 +1056,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_ne!(res1.l2_dispatch[0].status, "confirmed");
+        assert_ne!(
+            res1.l2_dispatch[0].status,
+            crate::gateway_resolver::IntentDispatchStatus::Confirmed
+        );
         let change_id = {
             let s = holder_state.service.lock().unwrap();
             let u = s.unresolved_l2_send_intents().unwrap();
@@ -1231,40 +1116,31 @@ mod tests {
                 .local_instance_id
         };
 
-        // Positive baseline: spending `f.change_id` while servers are offline fails closed.
-        let blocked = crate::services::transfer_service::create_transfer_bundle_impl(
-            None,
-            f.bob_id.clone(),
-            vec![crate::models::FrontendSourceTransfer {
-                local_instance_id: f.change_id.clone(),
-                amount_to_send: "20".into(),
-            }],
-            None,
-            None,
-            HashMap::from([(
-                human_money_core::VoucherStandardDefinition::from_toml(&f.std_toml)
-                    .unwrap()
-                    .0
-                    .immutable
-                    .identity
-                    .uuid,
-                f.std_toml.clone(),
-            )]),
-            None,
-            Some(false),
-            None,
-            Some(pw.into()),
-            &f.alice_state,
-        )
-        .await
-        .expect_err("split change must be blocked before abandoning dead-quorum parent intent");
-        assert_eq!(blocked.code, "error.validation.splitChangePendingL2");
+        // B4: While parent intent is unresolved without conflict, change flags pending parent intent.
+        assert!(
+            f.alice_state
+                .service
+                .lock()
+                .unwrap()
+                .with_wallet(|w| w.has_pending_parent_l2_intent(&f.change_id))
+                .unwrap(),
+            "split change must expose pending parent L2 intent before abandoning"
+        );
 
-        // Abandon dead-quorum intent cleanly via command impl, then confirm change spends offline.
+        // Abandon dead-quorum intent cleanly via command impl, clearing pending parent notice and claiming.
         let outcome =
             abandon_dead_quorum_l2_intent_impl(&parent_local_id, Some(pw), &f.alice_state)
                 .expect("abandon_dead_quorum_l2_intent_impl must succeed in Full access mode");
         assert_eq!(outcome, "abandoned_by_user");
+        assert!(
+            !f.alice_state
+                .service
+                .lock()
+                .unwrap()
+                .with_wallet(|w| w.has_pending_parent_l2_intent(&f.change_id))
+                .unwrap(),
+            "abandoned parent intent must clear has_pending_parent_l2_intent"
+        );
 
         let unblocked = create_guarantor_claim_bundle_impl(
             None,

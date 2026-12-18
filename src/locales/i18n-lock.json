@@ -4554,6 +4554,16 @@
       "it": "ai-translated"
     }
   },
+  "common.toggleDetails": {
+    "source_text": "Show or hide details",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "common.uiModeExpert": {
     "source_text": "Expert",
     "status": {
@@ -8471,6 +8481,16 @@
       "it": "ai-translated"
     }
   },
+  "dashboard.protectionWarningBothProfileOnly": {
+    "source_text": "Your profile on this device is not yet backed up against device loss (neither via contacts/emergency sheet nor via a sync service).",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "dashboard.protectionWarningButton": {
     "source_text": "Secure now",
     "status": {
@@ -8491,8 +8511,28 @@
       "it": "ai-translated"
     }
   },
+  "dashboard.protectionWarningIdentityOnlyProfileOnly": {
+    "source_text": "Your profile is synced, but your profile access is not yet secured via contacts or an emergency sheet!",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "dashboard.protectionWarningSyncOnly": {
     "source_text": "Your profile is secured via your contacts/emergency sheet, but no sync service is active for your vouchers yet!",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "dashboard.protectionWarningSyncOnlyProfileOnly": {
+    "source_text": "Your profile is secured via your contacts/emergency sheet, but no sync service is active yet to back up future profile data.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -8881,6 +8921,28 @@
       "it": "ai-translated"
     }
   },
+  "dashboard.soleDeprecatingSyncDesc": {
+    "source_text": "Your only sync service will shut down on {{date}}. Connect another sync service in time.",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Banner description on dashboard when user has no other healthy sync service."
+  },
+  "dashboard.soleDeprecatingSyncTitle": {
+    "source_text": "Your sync service is winding down",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Banner title on dashboard when user has only a deprecating sync service."
+  },
   "dashboard.stepsProgress": {
     "source_text": "{{completed}} of {{total}} completed",
     "status": {
@@ -9264,16 +9326,6 @@
   },
   "dashboard.zeroSyncCardTitle": {
     "source_text": "Quick start without your own sync service",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "error.auth.accessDenied": {
-    "source_text": "Access denied for this action. Please unlock your profile first.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -10162,6 +10214,39 @@
       "it": "ai-translated"
     }
   },
+  "error.sync.relocationDropPubMismatch": {
+    "source_text": "The target sync service belongs to a different operator key than this frozen service. Please check the new web address.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
+  },
+  "error.sync.relocationLockPubMismatch": {
+    "source_text": "The target sync service does not share the same protection key as the frozen host. Copy BOTH the protection keys and the full data directory together before activating.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
+  },
+  "error.sync.relocationSameUrl": {
+    "source_text": "The new sync service URL must differ from the frozen host URL.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
+  },
   "error.sync.remoteDeleteFailed": {
     "source_text": "Remote sync deletion failed; local sync settings were preserved: {{error}}",
     "status": {
@@ -10522,26 +10607,6 @@
       "it": "ai-translated"
     }
   },
-  "error.voucher.cosignerMissingVetoKey": {
-    "source_text": "A selected co-signer has not shared a valid co-signer protection key yet.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "error.voucher.cosignerNotFound": {
-    "source_text": "Selected co-signer was not found in your contacts.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "error.voucher.guarantorAnchorCheckFailed": {
     "source_text": "Mandatory guarantor online protection check failed.",
     "status": {
@@ -10551,6 +10616,17 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "error.voucher.invalidSelectedLockPub": {
+    "source_text": "The selected protection sync service key is invalid.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "error.voucher.l2AnchorUnavailable": {
     "source_text": "Online double-spend protection could not be established for this voucher.",
@@ -10562,8 +10638,8 @@
       "it": "ai-translated"
     }
   },
-  "error.voucher.l2CommitteeChanged": {
-    "source_text": "The available online protection services changed before issuance. Please review and confirm again.",
+  "error.voucher.missingStandard": {
+    "source_text": "Voucher standard definition could not be found locally.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -10571,6 +10647,17 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "error.voucher.selectedLockServerUnavailable": {
+    "source_text": "The selected protection sync service is currently unavailable or does not cover the voucher validity period.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Backend error when an explicitly chosen lock server is offline or has insufficient retention."
   },
   "error.wallet.locked": {
     "source_text": "Profile is locked. Please log in first.",
@@ -11383,7 +11470,7 @@
     }
   },
   "help.l2Protection.deepDive": {
-    "source_text": "Sync-Lock Committee Architecture:\n\n• Lock Sets: Vouchers bind to an immutable initial committee manifest (1–5 servers, majority threshold Q) via the layer2_anchor field.\n• Blind Write-Once Slots: Each transfer writes to a server-blinded write-once slot without revealing balances, amounts, or identities.\n• Green-Rule Checkout: Automatic release requires at least Q server receipts AND at least N - Q + 1 receipts from independently trusted servers.\n• Retention & Expiry: Servers commit to a retention quarter covering the voucher validity; locks purge automatically afterwards.",
+    "source_text": "Cooperative Single-Server Sync-Lock Architecture (Phase 1):\n\n• One Pubkey-Pinned Server (N = 1): Each voucher binds via layer2_anchor to a single cooperative protection server (typically a neutral club or regional server). Multi-operator resilience cells belong to Phase 2 (human-money-node / HMNN v2).\n• Blind Write-Once Slots: Transfers write to server-blinded write-once slots without revealing balances, amounts, or identities.\n• Equivocation & Fraud Exposure: If the server ever signs conflicting FirstWrite receipts for the same slot, any recipient exposes it publicly via EquivocationProof, while Layer-1 Shared-Signature Traps (SST V5) expose double-spenders. Honest limitation: N = 1 deters and proves collusion after the fact, rather than preventing operator-spender collusion upfront; Phase 2 federated cells are intended for higher amounts or trade among strangers.\n• Key-Based Domain Relocation: Servers are pinned by public keys rather than domains. Signed HUMOCO-LOCK-DELEGATE-V1 delegations and 410 Gone notices let wallets follow domain moves automatically until retain_until_quarter + 30 days.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -11391,18 +11478,18 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     },
-    "ai_hint": "Technical deep dive on Layer-2 collision lock registry architecture"
+    "ai_hint": "Expert deep-dive help text for static pubkey-pinned Sync-Lock architecture."
   },
   "help.l2Protection.long": {
-    "source_text": "Online protection prevents the same voucher from being spent twice immediately when paying with an internet connection.\n\n• Independent sync services store only an encrypted lock marker — without knowing amounts, currencies, or names.\n• Multiple sync services (1 to 5) confirm each payment together so no single service can cheat.\n• Once the voucher expires, these locks are deleted automatically.\n• Vouchers without online protection work completely offline and expose double-spending automatically during the next sync.",
+    "source_text": "Online protection prevents the same voucher from being spent twice immediately when paying with an internet connection.\n\n• The chosen trusted sync service stores only an encrypted lock marker — without knowing amounts, currencies, or names.\n• Each voucher pins strictly 1 fixed protection server (N = 1) by its cryptographic key (preferably a trusted regional or club server).\n• Temporary starter services can also provide immediate online protection. If such a service later shuts down, already-issued vouchers remain valid offline — for long-term vouchers, a permanent club or self-hosted server is recommended.\n• If a server moves to a new web address while keeping its cryptographic key, wallets follow the signed relocation automatically.\n• Once the voucher expires, these locks are deleted automatically. Vouchers without online protection work completely offline and expose double-spending automatically during the next sync.",
     "status": {
-      "de": "ai-translated",
       "en": "ai-translated",
+      "de": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
     },
-    "ai_hint": "Long description for Layer-2 protection"
+    "ai_hint": "Long help text explaining static pubkey-pinned online lock protection (N=1), temporary starter services, and key-based domain relocation."
   },
   "help.l2Protection.short": {
     "source_text": "Protects online payments immediately against double-spending — without services seeing amounts, names, or balances.",
@@ -17835,36 +17922,6 @@
       "it": "ai-translated"
     }
   },
-  "profile.genderFemale": {
-    "source_text": "Female",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "profile.genderMale": {
-    "source_text": "Male",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "profile.genderPlaceholder": {
-    "source_text": "e.g. female, male, diverse (optional)",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "profile.genderSelectPlaceholder": {
     "source_text": "Please select gender...",
     "status": {
@@ -21694,35 +21751,71 @@
       "it": "ai-translated"
     }
   },
-  "settings.syncHostRevoke14Days": {
-    "source_text": "14 days grace period",
+  "settings.syncHostRelocateChecklistBody": {
+    "source_text": "Now set lock.enabled = false and delete the private lock key on the old host, and leave the old host online for a few weeks so older wallets follow the signed redirect.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
-  "settings.syncHostRevoke30Days": {
-    "source_text": "30 days grace period (recommended)",
+  "settings.syncHostRelocateChecklistTitle": {
+    "source_text": "New host active — final cleanup on the old host:",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
+  },
+  "settings.syncHostRelocateCompleteButton": {
+    "source_text": "Verify & activate",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
+  },
+  "settings.syncHostRelocateCompleted": {
+    "source_text": "Relocation completed: the new sync service is active and redirects are signed.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
+  },
+  "settings.syncHostRelocateStep2Hint": {
+    "source_text": "Step 2: Stop the old host, copy BOTH lock keys AND full data directory (db.redb) to the new host, then verify and activate it here:",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "settings.syncHostRevokeActiveTitle": {
-    "source_text": "Deprecation active",
+    "source_text": "Service frozen / relocation active",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "settings.syncHostRevokeButton": {
     "source_text": "Deprecate / migrate sync service",
@@ -21735,14 +21828,15 @@
     }
   },
   "settings.syncHostRevokeCancel": {
-    "source_text": "Cancel deprecation",
+    "source_text": "Cancel relocation / reactivate old service",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "settings.syncHostRevokeCleared": {
     "source_text": "Sync service deprecation cancelled.",
@@ -21764,28 +21858,19 @@
       "it": "ai-translated"
     }
   },
-  "settings.syncHostRevokeGraceLabel": {
-    "source_text": "Grace period",
+  "settings.syncHostRevokeImmediateHint": {
+    "source_text": "Step 1 immediately freezes new writes on this host cleanly so you can stop it, copy BOTH lock keys and full data directory together to your new host, and activate Step 2 without split-brain risk. You can cancel as long as Step 2 has not run.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "settings.syncHostRevokeModalTitle": {
     "source_text": "Deprecate or migrate sync service",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "settings.syncHostRevokeNow": {
-    "source_text": "Shut down immediately",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21815,14 +21900,15 @@
     }
   },
   "settings.syncHostRevokeReplacementLabel": {
-    "source_text": "New sync service URL (optional)",
+    "source_text": "Planned new sync service URL (optional)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "settings.syncHostRevokeSaved": {
     "source_text": "Sync service deprecation notice published.",
@@ -21913,6 +21999,116 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "settings.syncHostSunsetActiveTitle": {
+    "source_text": "Draining mode active — shutdown on {{date}}",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Status banner title in host admin panel while draining mode is active."
+  },
+  "settings.syncHostSunsetButton": {
+    "source_text": "Wind down orderly (sunset)",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Button opening the orderly server sunset panel."
+  },
+  "settings.syncHostSunsetCancelButton": {
+    "source_text": "Cancel shutdown",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Button aborting an active future shutdown before its effective date."
+  },
+  "settings.syncHostSunsetConfirmButton": {
+    "source_text": "Start draining mode",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Submit button starting future-dated orderly shutdown."
+  },
+  "settings.syncHostSunsetDateLabel": {
+    "source_text": "Planned shutdown date",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Form label for selecting the future shutdown date."
+  },
+  "settings.syncHostSunsetNoActiveVouchers": {
+    "source_text": "No active vouchers — you can choose any shutdown date.",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Info line when GET ?status reports maxActiveLockQuarter == null."
+  },
+  "settings.syncHostSunsetPanelTitle": {
+    "source_text": "Orderly shutdown of your sync service",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Heading inside the orderly sunset panel."
+  },
+  "settings.syncHostSunsetPastDateHint": {
+    "source_text": "Please choose a date in the future.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Validation hint when the entered sunset date is not in the future."
+  },
+  "settings.syncHostSunsetReasonPlaceholder": {
+    "source_text": "e.g. local group is closing",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Placeholder for optional shutdown note."
+  },
+  "settings.syncHostSunsetSafeDate": {
+    "source_text": "Active vouchers run until at most {{quarter}} — safe to shut down from {{date}}.",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Shows latest active lock quarter and recommended safe shutdown date."
   },
   "settings.syncHostTakeoverAdminBtn": {
     "source_text": "Take over admin management",
@@ -26862,75 +27058,16 @@
       "it": "ai-translated"
     }
   },
-  "voucher.basics.cosignerMissingVetoKeyWarning": {
-    "source_text": "A selected co-signer has not shared a protection key yet — ask them to refresh their contact card.",
+  "voucher.basics.cosignerOwnServerOnlyWarning": {
+    "source_text": "You selected your own private protection service. For guaranteed vouchers, a neutral regional or club service is recommended so guarantors can trust it independently.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
-  },
-  "voucher.basics.cosignerNoContactsForOnline": {
-    "source_text": "No contacts with a co-signer protection key yet. Add a contact first to issue this voucher with online protection.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "voucher.basics.cosignerNoVetoBadge": {
-    "source_text": "No key",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "voucher.basics.cosignerReadyBadge": {
-    "source_text": "Protected",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "voucher.basics.cosignerSelectionRequiredForOnline": {
-    "source_text": "Select at least one planned co-signer for online protection, or confirm offline-only issuance.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "voucher.basics.cosignerSelectorHint": {
-    "source_text": "Includes their lock services and protection key directly at creation.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "voucher.basics.cosignerSelectorLabel": {
-    "source_text": "Planned co-signers (optional)",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Soft inline warning when issuing a co-signed voucher with only the issuer's own admin sync server selected."
   },
   "voucher.basics.day": {
     "source_text": "Day",
@@ -27023,14 +27160,15 @@
     }
   },
   "voucher.basics.l2AutoProtectedLive": {
-    "source_text": "Automatic online double-spend protection is active ({{count}} trusted services).",
+    "source_text": "Online protection: Active automatically",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "voucher.basics.l2ConfirmOfflineOnly": {
     "source_text": "I understand and want to issue this voucher offline-only (without live online protection).",
@@ -27061,6 +27199,116 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "voucher.basics.l2OptionOfflineOnly": {
+    "source_text": "Without online protection (offline-only)",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
+  },
+  "voucher.basics.l2ResetSelection": {
+    "source_text": "Use automatic recommendation",
+    "status": {
+      "en": "ai-translated",
+      "de": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Reset button to clear manual server selection and return to automatic recommendation."
+  },
+  "voucher.basics.l2SelectServersHint": {
+    "source_text": "Choose a single fixed protection service for this voucher (preferably a neutral regional or club service), or issue it offline-only. If the operator changes web address with the same key, vouchers follow automatically.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Helper text inside the collapsible protection server picker."
+  },
+  "voucher.basics.l2SelectedOfflineOnly": {
+    "source_text": "Online protection: None (offline-only)",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
+  },
+  "voucher.basics.l2SelectedSingleLine": {
+    "source_text": "Online protection: {{service}}",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
+  },
+  "voucher.basics.l2SimpleExplanation": {
+    "source_text": "Helps prevent double spending. The service cannot access balances, see names, or freeze accounts, and vouchers remain valid and usable offline even if a free service is unavailable or shuts down.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Synchronized N=1 online protection, offline survival on shutdown, and guided sync relocation copy."
+  },
+  "voucher.basics.l2SourceCircle": {
+    "source_text": "Circle",
+    "status": {
+      "en": "ai-translated",
+      "de": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Short source badge for a sync server from contacts/circle."
+  },
+  "voucher.basics.l2SourceOwn": {
+    "source_text": "Own",
+    "status": {
+      "en": "ai-translated",
+      "de": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Short source badge for the user's own admin sync server."
+  },
+  "voucher.basics.l2SourcePublic": {
+    "source_text": "Trusted",
+    "status": {
+      "en": "ai-translated",
+      "de": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Short source badge for a configured trusted/public sync server."
+  },
+  "voucher.basics.l2StarterSyncNotice": {
+    "source_text": "Starter service note: For long-term vouchers, switching later to a permanent club or personal service is recommended. If the starter service closes, your voucher remains usable offline.",
+    "status": {
+      "en": "ai-translated",
+      "de": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Calm notice when a starter sync service is selected for voucher lock protection."
   },
   "voucher.basics.manageStandards": {
     "source_text": "Manage standards",
@@ -27595,36 +27843,6 @@
   },
   "voucher.create.issueOfflineOnly": {
     "source_text": "Issue Offline-Only",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "voucher.create.l2CommitteeChangedAccept": {
-    "source_text": "Create with updated protection",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "voucher.create.l2CommitteeChangedDesc": {
-    "source_text": "The reachable sync services changed during verification (previously {{expectedThreshold}} of {{expectedCount}}, now {{actualThreshold}} of {{actualCount}} sync services). Do you want to issue the voucher with the updated protection?",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "voucher.create.l2CommitteeChangedTitle": {
-    "source_text": "Sync services for online protection changed",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -28782,6 +29000,17 @@
       "it": "ai-translated"
     }
   },
+  "voucher.l2SunsetNotice": {
+    "source_text": "Online protection active until {{date}} (usable offline afterwards — redeem or exchange earlier if needed).",
+    "status": {
+      "de": "human-verified",
+      "en": "human-verified",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Calm info line in voucher details when online protection ends before voucher expiry."
+  },
   "voucher.l2UnreachableDesc": {
     "source_text": "Online protection for this voucher is currently unreachable. Your voucher remains valid — right now it can still be transferred offline (based on personal trust) or returned to the issuer.",
     "status": {
@@ -29062,26 +29291,6 @@
       "it": "ai-translated"
     }
   },
-  "voucher.reducedGuarantorProtectionBadge": {
-    "source_text": "Reduced Guarantor Protection",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "voucher.reducedGuarantorProtectionHint": {
-    "source_text": "One or more guarantor-nominated sync services failed and were removed without replacement. Check voucher trust carefully.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "voucher.removeSignatureConfirm": {
     "source_text": "Are you sure you want to remove this signature? This will be recorded and might affect the voucher's validity.",
     "status": {
@@ -29323,24 +29532,37 @@
     }
   },
   "voucher.signRequest.anchorIssue.banned_lock_server_in_manifest": {
-    "source_text": "A sync service listed in this protection setup is banned due to misconduct.",
+    "source_text": "The sync service pinned on this voucher is blocked due to misconduct.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "voucher.signRequest.anchorIssue.creator_controls_quorum_majority": {
-    "source_text": "Issuer controls too many sync services in the online protection setup (majority threshold unprotected).",
+    "source_text": "This voucher uses only the issuer’s own sync service without independent trust on your device.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
+  },
+  "voucher.signRequest.anchorIssue.insufficient_trusted_servers": {
+    "source_text": "The sync service pinned on this voucher is not yet marked as trusted on your device.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "voucher.signRequest.anchorIssue.manifest_anchor_mismatch": {
     "source_text": "Protection setup does not match the voucher's online protection checksum.",
@@ -29362,16 +29584,6 @@
       "it": "ai-translated"
     }
   },
-  "voucher.signRequest.anchorIssue.missing_cosigner_veto_key": {
-    "source_text": "Your co-signer protection key is missing from this setup (veto protection unavailable).",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "voucher.signRequest.anchorIssue.missing_layer2_anchor": {
     "source_text": "Voucher is missing required online protection details.",
     "status": {
@@ -29383,24 +29595,59 @@
     }
   },
   "voucher.signRequest.anchorIssue.retention_does_not_cover_deletable_at": {
-    "source_text": "Sync service retention period expires before the voucher's deadline.",
+    "source_text": "The sync service retention period expires before the voucher deadline.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
-  "voucher.signRequest.anchorIssue.sybil_independent_servers_below_threshold": {
-    "source_text": "Not enough independent sync services are available for online protection.",
+  "voucher.signRequest.anchorStatusBanned": {
+    "source_text": "Blocked / compromised",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
+  },
+  "voucher.signRequest.anchorStatusCreatorOwn": {
+    "source_text": "Creator-only service (not trusted)",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
+  },
+  "voucher.signRequest.anchorStatusTrusted": {
+    "source_text": "Trusted: {{service}}",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
+  },
+  "voucher.signRequest.anchorStatusUnknown": {
+    "source_text": "Not yet trusted: {{service}}",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "voucher.signRequest.checkingValidity": {
     "source_text": "Checking signature validity...",
@@ -29922,16 +30169,6 @@
       "it": "ai-translated"
     }
   },
-  "voucher.signRequest.serversCount": {
-    "source_text": "{{count}} Services",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "voucher.signRequest.signFailed": {
     "source_text": "Signing Failed: {{error}}",
     "status": {
@@ -30053,24 +30290,26 @@
     }
   },
   "voucher.signRequest.trustAndSignBtn": {
-    "source_text": "Trust these services & sign",
+    "source_text": "Trust this service & sign",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "voucher.signRequest.untrustedServersHint": {
-    "source_text": "{{count}} sync services in this voucher are not yet marked as trusted.",
+    "source_text": "The sync service on this voucher is not yet marked as trusted on this device.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "voucher.signRequest.validAsset": {
     "source_text": "Valid Voucher",

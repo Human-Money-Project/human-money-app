@@ -14,7 +14,7 @@ use humoco_market::sd_card::{
     CardPayload, SD_CARD_ALG, SD_CARD_TYP,
 };
 use humoco_market::{
-    decode_post_slot, encode_post_slot, open_backup_slot_bytes, open_multi_class_slot_blob,
+    decode_post_slot, encode_post_inbox, open_backup_slot_bytes, open_multi_class_slot_blob,
     open_slot_payload, render_wire, seal_slot_payload, validate_sd_card, verify_sd_card, Ad,
     AdKind, CardItem, DropDescriptor, MarketError, PostBoxEntry, WireFilter, CARD_SD_PADDED_LEN,
     POST_SLOT_MAGIC,
@@ -105,7 +105,6 @@ fn unknown_v1x_sd_card_disclosure_is_validated_preserved_and_distance_stripped()
             ad_count: 0,
             allow_inquiries: false,
             drops: vec![],
-            cosigner_veto_pub: None,
             _sd: sd,
         })
         .unwrap(),
@@ -184,26 +183,23 @@ fn reject_future_versions_and_magics_with_unsupported_future_format() {
         }
     );
 
-    // 4. PostSlot HMPOST02
+    // 4. PostSlot HMPOST02 & future HMPOST03
     let mut future_post = vec![0u8; 16];
-    future_post[..8].copy_from_slice(b"HMPOST02");
+    future_post[..8].copy_from_slice(b"HMPOST03");
     assert_eq!(
         decode_post_slot(&future_post).unwrap_err(),
         MarketError::UnsupportedFutureFormat {
             component: "PostSlot".to_string(),
-            found: 2,
-            max_supported: 1,
+            found: 3,
+            max_supported: 2,
         }
     );
-    let post_slot = encode_post_slot(
-        &[9u8; 32],
-        &[PostBoxEntry {
-            msg_nonce: [1u8; 24],
-            tag16: [2u8; 16],
-            ciphertext: vec![0u8; humoco_market::POST_BOX_TIERS[0]],
-        }],
-        1024 * 1024,
-    )
+    let post_slot = encode_post_inbox(&[PostBoxEntry {
+        ephemeral_pk: [3u8; 32],
+        msg_nonce: [1u8; 24],
+        tag16: [2u8; 16],
+        ciphertext: vec![0u8; humoco_market::POST_BOX_TIERS[0]],
+    }])
     .unwrap();
     assert_eq!(&post_slot[..8], POST_SLOT_MAGIC);
     assert!(!decode_post_slot(&post_slot).unwrap().is_empty());
@@ -302,7 +298,6 @@ fn build_signed_sd_card_from_raw_disclosures(
             ad_count,
             allow_inquiries: false,
             drops: vec![],
-            cosigner_veto_pub: None,
             _sd: sd,
         })
         .unwrap(),
@@ -340,7 +335,7 @@ fn slot_and_post_magic_digit_and_multi_digit_version_boundaries() {
         MarketError::UnsupportedFutureFormat {
             component: "PostSlot".to_string(),
             found: 12,
-            max_supported: 1,
+            max_supported: 2,
         }
     );
 
@@ -738,7 +733,6 @@ fn golden_ad_category_wire_format_and_strict_deserialization() {
             ad_count: 1,
             allow_inquiries: true,
             drops: vec![],
-            cosigner_veto_pub: None,
         },
         vec![(CardItem::Ad(crafts_ad.clone()), 2)],
         &sk,

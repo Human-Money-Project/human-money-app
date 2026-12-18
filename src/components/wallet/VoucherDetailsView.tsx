@@ -18,6 +18,7 @@ import { marketService } from '../../services/marketService';
 import { getMissingProfileHint, getRequiredSignatureProgress } from '../../utils/signatureHints';
 import { findContactByDid, isExactSameUserId, isSameIdentity } from '../../utils/userIdHelper';
 import { resolveStandardLocale } from '../../utils/standardI18n';
+import { formatUtcCalendarDate } from '../../utils/format';
 import { Card } from '../ui/Card';
 import { HelpIcon } from '../ui/HelpIcon';
 import { PageLayout } from '../ui/PageLayout';
@@ -555,6 +556,19 @@ export function VoucherDetailsView() {
                                 </div>
                             </div>
                         </Card>
+
+                        {details.onlineProtectionSunsetAt != null && details.onlineProtectionSunsetAt > 0 && (
+                            <p
+                                data-testid="voucher-l2-sunset-notice"
+                                className="px-3.5 py-2.5 rounded-2xl bg-sky-50/80 border border-sky-200 text-xs text-sky-900 leading-relaxed"
+                            >
+                                {t('voucher.l2SunsetNotice', {
+                                    date: formatUtcCalendarDate(details.onlineProtectionSunsetAt),
+                                    defaultValue:
+                                        'Online-Schutz aktiv bis {{date}} (danach weiterhin offline nutzbar — bei Bedarf vorher einlösen oder umtauschen).',
+                                })}
+                            </p>
+                        )}
 
                         {Boolean(voucher.layer2Anchor) &&
                             (state.l2Status?.status === 'offline' ||

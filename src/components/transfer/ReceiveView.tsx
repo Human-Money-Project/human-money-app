@@ -101,6 +101,13 @@ export function ReceiveView({ onBack, onReceiveSuccess, droppedFile, onFinishLau
                         isCheckingPost={flow.isCheckingPost}
                         postCheckStatus={flow.postCheckStatus}
                         onCheckPostNow={() => void flow.handleCheckPostNow()}
+                        onOpenLocalPeerSync={() => {
+                            window.dispatchEvent(
+                                new CustomEvent('humoco:open-local-peer', {
+                                    detail: { mode: 'connect' },
+                                }),
+                            );
+                        }}
                         onPasteRawInput={flow.handlePasteRawInput}
                         isDragOver={flow.isDragOver}
                         bundleName={flow.bundleName}

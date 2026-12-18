@@ -9,7 +9,12 @@ on:
       core_ref:
         description: 'Pinned git ref/tag for human-money-core'
         required: false
-        default: 'master'
+        default: 'live'
+        type: string
+      proto_ref:
+        description: 'Pinned git ref/tag for humoco-proto'
+        required: false
+        default: 'dev'
         type: string
       wot_ref:
         description: 'Pinned git ref/tag for humoco-web-of-trust'
@@ -21,6 +26,11 @@ on:
         required: false
         default: 'master'
         type: string
+      use_dev_channel:
+        description: 'Build with HUMOCO_DIST_CHANNEL=dev for pre-launch CI smoke tests (skips Draft Release)'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   desktop-build:
@@ -64,28 +74,39 @@ jobs:
       - name: Checkout sibling human-money-core
         uses: actions/checkout@v4
         with:
-          repository: minutogit/human-money-core
-          ref: ${{ inputs.core_ref || 'master' }}
+          repository: Human-Money-Project/human-money-core
+          ref: ${{ inputs.core_ref || 'live' }}
           path: human-money-core
+          token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
+
+      - name: Checkout sibling humoco-proto
+        uses: actions/checkout@v4
+        with:
+          repository: Human-Money-Project/humoco-proto
+          ref: ${{ inputs.proto_ref || 'dev' }}
+          path: humoco-proto
+          token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
 
       - name: Checkout sibling humoco-web-of-trust
         uses: actions/checkout@v4
         with:
-          repository: minutogit/humoco-web-of-trust
+          repository: Human-Money-Project/humoco-web-of-trust
           ref: ${{ inputs.wot_ref || 'master' }}
           path: humoco-web-of-trust
+          token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
 
       - name: Checkout sibling humoco-sync (for bundled PHP archive)
         uses: actions/checkout@v4
         with:
-          repository: minutogit/humoco-sync
+          repository: Human-Money-Project/humoco-sync
           ref: ${{ inputs.sync_ref || 'master' }}
           path: humoco-sync
+          token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
 
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: human-money-app/package-lock.json
 
@@ -99,17 +120,22 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
 
       - name: Install frontend dependencies (locked)
         working-directory: human-money-app
         run: npm ci
 
+      - name: Verify Tauri JS/Rust version alignment
+        working-directory: human-money-app
+        run: npm run check-versions
+
       - name: Build Tauri Desktop Installer (--locked)
         working-directory: human-money-app
         env:
           MACOSX_DEPLOYMENT_TARGET: "10.15"
-          HUMOCO_DIST_CHANNEL: ${{ matrix.dist_channel }}
+          HUMOCO_DIST_CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.use_dev_channel && 'dev' || matrix.dist_channel }}
+          AWS_LC_SYS_PREBUILT_NASM: ${{ matrix.platform == 'windows-latest' && '1' || '' }}
           RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/"
         run: npx tauri build --bundles ${{ matrix.bundles }} ${{ matrix.args }} -- --locked
 
@@ -137,58 +163,76 @@ jobs:
       - name: Checkout sibling human-money-core
         uses: actions/checkout@v4
         with:
-          repository: minutogit/human-money-core
-          ref: ${{ inputs.core_ref || 'master' }}
+          repository: Human-Money-Project/human-money-core
+          ref: ${{ inputs.core_ref || 'live' }}
           path: human-money-core
+          token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
+
+      - name: Checkout sibling humoco-proto
+        uses: actions/checkout@v4
+        with:
+          repository: Human-Money-Project/humoco-proto
+          ref: ${{ inputs.proto_ref || 'dev' }}
+          path: humoco-proto
+          token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
 
       - name: Checkout sibling humoco-web-of-trust
         uses: actions/checkout@v4
         with:
-          repository: minutogit/humoco-web-of-trust
+          repository: Human-Money-Project/humoco-web-of-trust
           ref: ${{ inputs.wot_ref || 'master' }}
           path: humoco-web-of-trust
+          token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
 
       - name: Checkout sibling humoco-sync
         uses: actions/checkout@v4
         with:
-          repository: minutogit/humoco-sync
+          repository: Human-Money-Project/humoco-sync
           ref: ${{ inputs.sync_ref || 'master' }}
           path: humoco-sync
+          token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
 
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: human-money-app/package-lock.json
 
-      - name: Install Java 17 & Android SDK/NDK
+      - name: Install Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install Android NDK 27
-        run: sdkmanager --install "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+      - name: Install Android SDK 36 & NDK 28
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "ndk;28.2.13676358" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Install pinned Rust toolchain + Android targets
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.94.1
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi
 
       - name: Install frontend dependencies (locked)
         working-directory: human-money-app
         run: npm ci
 
-      - name: Initialize Tauri Android project & Build APK (--locked)
+      - name: Verify Tauri JS/Rust version alignment
+        working-directory: human-money-app
+        run: npm run check-versions
+
+      - name: Build Android APK (--locked)
         working-directory: human-money-app
         env:
-          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
-          HUMOCO_DIST_CHANNEL: apk
+          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+          ANDROID_NDK_ROOT: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+          HUMOCO_DIST_CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.use_dev_channel && 'dev' || 'apk' }}
           RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/"
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           HUMOCO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -196,25 +240,50 @@ jobs:
           HUMOCO_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/release.keystore"
+            if [ -z "$HUMOCO_ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$HUMOCO_ANDROID_KEY_ALIAS" ] || [ -z "$HUMOCO_ANDROID_KEY_PASSWORD" ]; then
+              echo "ERROR: ANDROID_KEYSTORE_BASE64 is set, but one or more signing secrets (ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) are missing." >&2
+              exit 1
+            fi
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "${RUNNER_TEMP}/release.keystore"
             export HUMOCO_ANDROID_KEYSTORE_PATH="${RUNNER_TEMP}/release.keystore"
           fi
           if [ ! -d src-tauri/gen/android ]; then
             npx tauri android init --ci
           fi
-          npx tauri android build --apk -- --locked
+          npx tauri android build --apk --target aarch64 --target armv7 -- --locked
+
+          TAURI_ACTIVITY="src-tauri/gen/android/app/src/main/java/human/money/app/generated/TauriActivity.kt"
+          if ! grep -q "PluginManager.onActivityCreate" "$TAURI_ACTIVITY"; then
+            echo "ERROR: PluginManager.onActivityCreate missing in $TAURI_ACTIVITY" >&2
+            exit 1
+          fi
+
+          VERSION=$(node -p "require('./package.json').version")
+          mkdir -p "${RUNNER_TEMP}/apk-out"
+          SIGNED_APK="src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk"
+          UNSIGNED_APK="src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
+          if [ -f "$SIGNED_APK" ]; then
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$SIGNED_APK"
+            cp -f "$SIGNED_APK" "${RUNNER_TEMP}/apk-out/human-money-app_${VERSION}_android-universal.apk"
+          elif [ -f "$UNSIGNED_APK" ] && [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            cp -f "$UNSIGNED_APK" "${RUNNER_TEMP}/apk-out/human-money-app_${VERSION}_android-universal-unsigned.apk"
+          else
+            echo "ERROR: Expected universal release APK not found (or unexpected unsigned APK when signing was configured)." >&2
+            exit 1
+          fi
 
       - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: artifacts-apk
-          path: human-money-app/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: ${{ runner.temp }}/apk-out/*.apk
           if-no-files-found: error
           retention-days: 3
 
   release:
     name: Create Draft Release
     needs: [desktop-build, android-build]
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.use_dev_channel }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

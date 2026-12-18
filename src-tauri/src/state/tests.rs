@@ -75,7 +75,6 @@ fn test_save_contact_authoritative_syncs_deletion() {
         has_peer_list: false,
         peer_list_updated_at: None,
         syncs: vec![sync1.clone(), sync2.clone()],
-        cosigner_veto_pub: None,
     };
 
     state
@@ -102,7 +101,6 @@ fn test_save_contact_authoritative_syncs_deletion() {
         has_peer_list: false,
         peer_list_updated_at: None,
         syncs: vec![sync1.clone()], // sync2 removed!
-        cosigner_veto_pub: None,
     };
 
     state
@@ -131,7 +129,6 @@ fn test_save_contact_authoritative_syncs_deletion() {
         has_peer_list: false,
         peer_list_updated_at: None,
         syncs: vec![], // All removed!
-        cosigner_veto_pub: None,
     };
 
     state
@@ -178,7 +175,6 @@ fn test_save_contact_allows_clearing_last_tag() {
         has_peer_list: false,
         peer_list_updated_at: None,
         syncs: vec![],
-        cosigner_veto_pub: None,
     };
     state
         .save_contact(&mut service, with_tags, Some(password))
@@ -198,7 +194,6 @@ fn test_save_contact_allows_clearing_last_tag() {
         has_peer_list: false,
         peer_list_updated_at: None,
         syncs: vec![],
-        cosigner_veto_pub: None,
     };
     state
         .save_contact(&mut service, cleared_tags, Some(password))
@@ -261,7 +256,6 @@ fn setup_alice_bob_contact_with_sync(
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![sync_desc],
-            cosigner_veto_pub: None,
         };
         state
             .save_contact(&mut service, contact, Some(password))
@@ -297,10 +291,19 @@ fn test_record_contact_sync_health_batch_preserves_status_and_marks_unreachable(
     state
         .save_contact(&mut service, bob_pending, Some(password))
         .unwrap();
+    assert!(
+        !state.record_contact_sync_health_batch(
+            &mut service,
+            &[(url.to_string(), true)],
+            1050,
+            Some(password),
+        ),
+        "healthy poll within 24h on unchanged pending_auth must skip redundant Sealed write"
+    );
     assert!(state.record_contact_sync_health_batch(
         &mut service,
         &[(url.to_string(), true)],
-        1050,
+        1000 + 86_400,
         Some(password),
     ));
     assert_eq!(
@@ -309,9 +312,9 @@ fn test_record_contact_sync_health_batch_preserves_status_and_marks_unreachable(
     );
 
     for (ts, expected_fails, expected_status) in [
-        (1100, 1, "pending_auth"),
-        (1200, 2, "pending_auth"),
-        (1250, 3, "unreachable"),
+        (87_500, 1, "pending_auth"),
+        (87_600, 2, "pending_auth"),
+        (87_650, 3, "unreachable"),
     ] {
         assert!(state.record_contact_sync_health_batch(
             &mut service,
@@ -452,7 +455,6 @@ fn test_prune_orphaned_market_selected_syncs() {
         has_peer_list: false,
         peer_list_updated_at: None,
         syncs: vec![bob_sync.clone()],
-        cosigner_veto_pub: None,
     };
     state
         .save_contact(&mut service, contact.clone(), Some(password))
@@ -604,7 +606,6 @@ fn test_apply_revocation_notice_to_address_book_grace_and_inplace_replace() {
                 status: "active".to_string(),
                 ..Default::default()
             }],
-            cosigner_veto_pub: None,
         },
     );
     contacts.insert(
@@ -645,7 +646,6 @@ fn test_apply_revocation_notice_to_address_book_grace_and_inplace_replace() {
                     ..Default::default()
                 },
             ],
-            cosigner_veto_pub: None,
         },
     );
 
@@ -786,7 +786,6 @@ fn test_record_contact_sync_health_preserves_deprecating_and_revoked() {
         has_peer_list: false,
         peer_list_updated_at: None,
         syncs: vec![dep_ep.clone(), rev_ep.clone()],
-        cosigner_veto_pub: None,
     };
     state
         .save_contact(&mut service, contact, Some(password))
@@ -886,7 +885,6 @@ fn test_save_contact_rejects_own_active_profile() {
         has_peer_list: false,
         peer_list_updated_at: None,
         syncs: vec![],
-        cosigner_veto_pub: None,
     };
     let self_err = state
         .save_contact(&mut service, self_contact, Some(password))
@@ -1212,7 +1210,6 @@ fn test_known_lock_heads_sidecar_persists_without_advancing_seal_nonce() {
         child_lock: [0x44u8; 32],
         entry_hash: [0x55u8; 32],
         retain_until_quarter: 20271,
-        manifest_revision: 1,
         write_seq: 1,
         bucket_head: [0x66u8; 32],
         recipient_nonce: [0x77u8; 32],
@@ -1428,7 +1425,6 @@ fn h1_save_contact_preserve_manual_card_keeps_card_on_trust_reset() {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![],
-            cosigner_veto_pub: None,
         };
         bob_state
             .save_contact_with_options(&mut s, trusted, Some(pw), true)
@@ -1448,7 +1444,6 @@ fn h1_save_contact_preserve_manual_card_keeps_card_on_trust_reset() {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![],
-            cosigner_veto_pub: None,
         };
         bob_state
             .save_contact_with_options(&mut s, reset, Some(pw), true)
@@ -1541,7 +1536,6 @@ fn s03_truncate_did_handles_multibyte_utf8_and_known_heads_enforce_bucket_bindin
         child_lock: [0x34u8; 32],
         entry_hash: [0x56u8; 32],
         retain_until_quarter: 20271,
-        manifest_revision: 1,
         write_seq: 1,
         bucket_head: [0x78u8; 32],
         recipient_nonce: [0x9Au8; 32],
@@ -1646,7 +1640,6 @@ fn s03_delete_contact_is_atomic_on_corrupt_wot_and_bumps_own_card_version() {
         has_peer_list: false,
         peer_list_updated_at: None,
         syncs: vec![],
-        cosigner_veto_pub: None,
     };
     state
         .save_contact(&mut service, bob_contact, Some(pw))
@@ -1742,7 +1735,6 @@ fn s09_x4_stale_generation_caches_are_isolated_and_rejected() {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![],
-            cosigner_veto_pub: None,
         },
     );
     let wot_reg = humoco_wot::TrustRegister::new(
@@ -1877,7 +1869,6 @@ fn seed_initial_batch_commit(
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![],
-            cosigner_veto_pub: None,
         },
     );
     let mut init_batch = super::ProfileBatchCommit::new();
@@ -2061,7 +2052,6 @@ fn s11_x3_save_contact_rejects_invalid_sync_descriptors_and_allows_unprobed_qr()
         has_peer_list: false,
         peer_list_updated_at: None,
         syncs,
-        cosigner_veto_pub: None,
     };
 
     let valid_pub = crate::test_support::test_ed25519_pub_hex(0x41);
@@ -2219,7 +2209,6 @@ fn s11_x3_card_sync_update_sanitizes_bad_and_revoked_drops_without_aborting_vali
                 has_peer_list: false,
                 peer_list_updated_at: None,
                 syncs: vec![],
-                cosigner_veto_pub: None,
             },
             Some(password),
         )
@@ -2306,6 +2295,7 @@ fn make_own_sync_admin(
         allow: vec![],
         last_members_hash: Default::default(),
         revocation,
+        relocation: None,
     }
 }
 
@@ -2572,7 +2562,6 @@ fn wave4_card_update_display_resolution_and_wot_bridge_from_card() {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![],
-            cosigner_veto_pub: None,
         },
     );
 
@@ -2586,7 +2575,6 @@ fn wave4_card_update_display_resolution_and_wot_bridge_from_card() {
             ad_count: 0,
             allow_inquiries: true,
             drops: vec![],
-            cosigner_veto_pub: None,
         },
         vec![(
             humoco_market::CardItem::Name {
@@ -2697,7 +2685,6 @@ fn wave5_wot_bridge_name_resolved_from_cached_card_store() {
             ad_count: 0,
             allow_inquiries: false,
             drops: vec![],
-            cosigner_veto_pub: None,
         },
         vec![(
             humoco_market::CardItem::Name {
@@ -2782,7 +2769,6 @@ fn wave5_revocation_replacement_appends_to_third_sync_slot() {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![s1, s2],
-            cosigner_veto_pub: None,
         },
     );
     let rev_notice = crate::sync_client::SyncRevocationNotice {
@@ -3343,7 +3329,6 @@ fn load_contacts_uses_memory_cache_and_stays_coherent_across_mutations() {
         has_peer_list: false,
         peer_list_updated_at: None,
         syncs: vec![],
-        cosigner_veto_pub: None,
     };
     state.save_contact(&mut s, bob_contact, Some(pw)).unwrap();
     let after_save = state.load_contacts(&mut s, Some(pw)).unwrap();
@@ -3369,7 +3354,6 @@ fn apply_card_profile_to_contact_sets_and_clears_picture_url() {
         has_peer_list: false,
         peer_list_updated_at: None,
         syncs: vec![],
-        cosigner_veto_pub: None,
     };
 
     let with_pic = human_money_core::models::profile::PublicProfile {
@@ -3817,7 +3801,6 @@ fn test_enrich_contact_with_card_and_clear_on_tombstone() {
         ad_count: 0,
         allow_inquiries: true,
         drops: vec![],
-        cosigner_veto_pub: None,
     };
 
     let full_card = sign_sd_card(
@@ -3864,7 +3847,6 @@ fn test_enrich_contact_with_card_and_clear_on_tombstone() {
         has_peer_list: false,
         peer_list_updated_at: None,
         syncs: vec![],
-        cosigner_veto_pub: None,
     };
 
     // Missing picture_url is enriched from CardStore
@@ -3957,7 +3939,6 @@ fn test_load_contacts_and_cached_contacts_hydrate_avatar_from_card_store() {
             ad_count: 0,
             allow_inquiries: true,
             drops: vec![],
-            cosigner_veto_pub: None,
         },
         vec![
             (
@@ -4008,7 +3989,6 @@ fn test_load_contacts_and_cached_contacts_hydrate_avatar_from_card_store() {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![],
-            cosigner_veto_pub: None,
         },
     );
     super::save_store(&mut service, super::STORE_ADDRESS_BOOK, &book, Some(pw)).unwrap();
@@ -4049,7 +4029,6 @@ fn test_load_contacts_and_cached_contacts_hydrate_avatar_from_card_store() {
         has_peer_list: false,
         peer_list_updated_at: None,
         syncs: vec![],
-        cosigner_veto_pub: None,
     };
     state
         .save_contact_with_companions(&mut service, bob_new, Some(pw), false, |_, _, _| Ok(()))
@@ -4147,4 +4126,101 @@ fn write_unauthorized_origin_tracks_channel_403_separately_from_read_and_clears(
         "backup",
         now
     ));
+}
+
+#[test]
+fn plan08_record_contact_sync_health_batch_skips_redundant_90s_idle_writes() {
+    let password = "test-password-123";
+    let url = "https://sync-endpoint.org/sync.php";
+    let (_temp_dir, state, _bob_did) =
+        setup_alice_bob_contact_with_sync("plan08_idle_health", url, 0x03, "active", password);
+    let mut service = state.service.lock().unwrap();
+
+    state
+        .mutate_security_policy(&mut service, Some(password), |policy| {
+            policy.market_selected_syncs = vec![FrontendSyncDescriptor {
+                read_url: url.to_string(),
+                write_url: url.to_string(),
+                drop_pub: crate::test_support::test_ed25519_pub_hex(0x03),
+                status: "active".to_string(),
+                ..Default::default()
+            }];
+        })
+        .unwrap();
+
+    let t0 = 1_700_000_000u64;
+    assert!(state.record_contact_sync_health_batch(
+        &mut service,
+        &[(url.to_string(), true)],
+        t0,
+        Some(password),
+    ));
+    let nonce_after_init = service
+        .get_current_seal()
+        .unwrap()
+        .unwrap()
+        .payload
+        .tx_nonce;
+
+    for i in 1..=5u64 {
+        let changed = state.record_contact_sync_health_batch(
+            &mut service,
+            &[(url.to_string(), true)],
+            t0 + i * 90,
+            Some(password),
+        );
+        assert!(
+            !changed,
+            "redundant healthy 90s poll #{i} must not mutate Sealed state"
+        );
+    }
+    let nonce_after_idle = service
+        .get_current_seal()
+        .unwrap()
+        .unwrap()
+        .payload
+        .tx_nonce;
+    assert_eq!(
+        nonce_after_idle, nonce_after_init,
+        "5 healthy 90s polls must produce 0 tx_nonce increments"
+    );
+
+    // After >= 24h (86_400s), a healthy poll refreshes last_seen_at in ONE single ProfileBatchCommit
+    // (updating both address_book and security_policy with only +1 tx_nonce, not +2).
+    assert!(state.record_contact_sync_health_batch(
+        &mut service,
+        &[(url.to_string(), true)],
+        t0 + 86_400,
+        Some(password),
+    ));
+    let nonce_after_24h = service
+        .get_current_seal()
+        .unwrap()
+        .unwrap()
+        .payload
+        .tx_nonce;
+    assert_eq!(
+        nonce_after_24h,
+        nonce_after_init + 1,
+        "refreshing both address_book and security_policy after 24h must commit atomically in 1 seal"
+    );
+    let contacts_24h = state.load_contacts(&mut service, Some(password)).unwrap();
+    assert_eq!(contacts_24h[0].syncs[0].last_seen_at, Some(t0 + 86_400));
+
+    // A failure immediately writes even within < 24h.
+    assert!(state.record_contact_sync_health_batch(
+        &mut service,
+        &[(url.to_string(), false)],
+        t0 + 86_490,
+        Some(password),
+    ));
+    let nonce_after_fail = service
+        .get_current_seal()
+        .unwrap()
+        .unwrap()
+        .payload
+        .tx_nonce;
+    assert_eq!(nonce_after_fail, nonce_after_24h + 1);
+    let contacts_fail = state.load_contacts(&mut service, Some(password)).unwrap();
+    assert_eq!(contacts_fail[0].syncs[0].status, "unreachable");
 }

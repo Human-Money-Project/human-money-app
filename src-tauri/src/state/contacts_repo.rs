@@ -133,11 +133,6 @@ impl AppState {
             .get(&contact.did)
             .map(|c| c.profile.clone());
 
-        let mut existing_cosigner_veto_pub: Option<String> = address_book
-            .contacts
-            .get(&contact.did)
-            .and_then(|c| c.cosigner_veto_pub.clone());
-
         if let Some(old) = address_book.contacts.get(&contact.did) {
             if contact.added_at.is_empty() {
                 contact.added_at = old.added_at.clone();
@@ -164,9 +159,6 @@ impl AppState {
                 }
                 if existing_profile.is_none() {
                     existing_profile = Some(old.profile);
-                }
-                if existing_cosigner_veto_pub.is_none() {
-                    existing_cosigner_veto_pub = old.cosigner_veto_pub;
                 }
             }
         }
@@ -213,55 +205,38 @@ impl AppState {
             }
         }
 
-        // Authoritative sync endpoints & preserved internal keys:
+        // Authoritative sync endpoints:
         // For existing contacts, contact.syncs passed from caller/UI is authoritative.
         // We do NOT revive old sync endpoints.
-        // Preserve internal cryptographic cosigner_veto_pub unless explicitly supplied.
-        // For new contacts, if contact.syncs / cosigner_veto_pub is empty, populate from CardStore if a card exists.
+        // For new contacts, if contact.syncs is empty, populate from CardStore if a card exists.
         if is_existing {
             contact.syncs = merge_contact_syncs(&[], &contact.syncs);
             contact.syncs.truncate(humoco_market::MAX_CARD_DROPS);
-            if contact.cosigner_veto_pub.is_none() {
-                contact.cosigner_veto_pub = existing_cosigner_veto_pub;
-            }
         } else {
-            let (card_syncs, card_veto_pub): (
-                Vec<crate::models::FrontendSyncDescriptor>,
-                Option<String>,
-            ) = match self.load_card_store_or_cached(service, password) {
-                Ok(store) => {
-                    enrich_contact_with_card(&mut contact, Some(&store));
-                    find_card_in_store(&store, &contact.did)
-                        .map(|sc| {
-                            let veto_pub = if sc.card.disclosures.is_empty() {
-                                None
-                            } else {
-                                sc.card.payload.cosigner_veto_pub.clone()
-                            };
-                            (
+            let card_syncs: Vec<crate::models::FrontendSyncDescriptor> =
+                match self.load_card_store_or_cached(service, password) {
+                    Ok(store) => {
+                        enrich_contact_with_card(&mut contact, Some(&store));
+                        find_card_in_store(&store, &contact.did)
+                            .map(|sc| {
                                 sanitize_untrusted_sync_descriptors(
                                     &sc.card.payload.drops,
                                     humoco_market::MAX_CARD_DROPS,
-                                ),
-                                veto_pub,
-                            )
-                        })
-                        .unwrap_or_default()
-                }
-                Err(e) => {
-                    log::warn!("Failed to load CardStore during save_contact: {}", e);
-                    (Vec::new(), None)
-                }
-            };
+                                )
+                            })
+                            .unwrap_or_default()
+                    }
+                    Err(e) => {
+                        log::warn!("Failed to load CardStore during save_contact: {}", e);
+                        Vec::new()
+                    }
+                };
 
             let mut all_syncs = Vec::new();
             all_syncs.extend(contact.syncs);
             all_syncs.extend(card_syncs);
             contact.syncs = merge_contact_syncs(&[], &all_syncs);
             contact.syncs.truncate(humoco_market::MAX_CARD_DROPS);
-            if contact.cosigner_veto_pub.is_none() {
-                contact.cosigner_veto_pub = card_veto_pub;
-            }
         }
 
         // Synchronize TrustRegister if wallet is unlocked
@@ -517,17 +492,9 @@ impl AppState {
             }
         };
 
-        if let Ok(my_pk) = service.with_wallet_and_identity(|_, id| *id.public_key.as_bytes()) {
-            if let Ok(card) = humoco_market::verify_sd_card(&env.card_wire) {
-                if human_money_core::crypto::get_pubkey_from_user_id(&card.payload.did)
-                    .ok()
-                    .map(|pk| *pk.as_bytes())
-                    == Some(my_pk)
-                {
-                    return;
-                }
-            }
-        }
+        let own_pk_bytes = service
+            .with_wallet_and_identity(|_, id| *id.public_key.as_bytes())
+            .ok();
 
         let ui_prefs = match self.get_or_load_ui_preferences(service, password) {
             Ok(p) => p,
@@ -553,105 +520,40 @@ impl AppState {
                     return;
                 }
             };
+        let mut address_book: FrontendAddressBook =
+            load_store_or_default(service, STORE_ADDRESS_BOOK, password).unwrap_or_default();
 
-        let outcome = service.with_wallet(|wallet| {
-            let is_offender = |did: &str| -> bool {
-                use human_money_core::models::conflict::TrustStatus;
-                matches!(wallet.check_reputation(did), TrustStatus::KnownOffender(_))
-            };
-            let own_coords = wallet
-                .profile
-                .coordinates
-                .as_deref()
-                .and_then(humoco_market::parse_coordinates_pair);
-            humoco_market::accept_envelope_with_writer(
-                &mut store,
-                &env,
-                bundle_sender_id,
-                now,
-                max_stored_cards,
-                own_coords,
-                &is_offender,
-            )
-        });
-
-        match outcome {
-            Ok(humoco_market::AcceptOutcome::Accepted { did, replaced }) => {
-                log::info!("Accepted piggybacked contact card (replaced={})", replaced);
-                if let Err(e) = self.save_card_store(service, &store, password) {
-                    log::warn!(
-                        "Failed to save CardStore after accepting piggybacked card: {}",
-                        e
-                    );
-                }
-                if let Some(stored) = store.cards.get(&did) {
-                    if !stored.card.disclosures.is_empty() {
-                        let card_syncs = sanitize_untrusted_sync_descriptors(
-                            &stored.card.payload.drops,
-                            humoco_market::MAX_CARD_DROPS,
-                        );
-                        let card_profile = humoco_market::extract_public_profile(&stored.card);
-                        let card_coords = humoco_market::extract_card_coordinates(&stored.card);
-                        let card_veto_pub = stored.card.payload.cosigner_veto_pub.clone();
-                        let mut changed = self
-                            .update_contact_from_card(
-                                service,
-                                &did,
-                                &card_syncs,
-                                Some(&card_profile),
-                                password,
-                            )
-                            .unwrap_or_else(|e| {
-                                log::warn!(
-                                    "Failed to persist piggybacked contact update for {}: {}",
-                                    did,
-                                    e.message
-                                );
-                                false
-                            });
-                        if card_coords.is_some() || card_veto_pub.is_some() {
-                            if let Ok(mut book) = load_store_or_default::<FrontendAddressBook>(
-                                service,
-                                STORE_ADDRESS_BOOK,
-                                password,
-                            ) {
-                                let coords_changed = card_coords.as_deref().is_some_and(|c| {
-                                    apply_card_coordinates_to_contact(&mut book, &did, Some(c))
-                                });
-                                let veto_changed = card_veto_pub.as_deref().is_some_and(|v| {
-                                    apply_card_cosigner_veto_pub_to_contact(
-                                        &mut book,
-                                        &did,
-                                        Some(v),
-                                    )
-                                });
-                                if coords_changed || veto_changed {
-                                    if save_store(service, STORE_ADDRESS_BOOK, &book, password)
-                                        .is_ok()
-                                    {
-                                        self.set_cached_contacts_for_service(service, Some(book));
-                                    }
-                                    changed = true;
-                                }
-                            }
-                        }
-                        let _ = changed;
-                    } else if let Ok(mut book) = load_store_or_default::<FrontendAddressBook>(
-                        service,
-                        STORE_ADDRESS_BOOK,
-                        password,
-                    ) {
-                        if clear_contact_picture_on_card_tombstone(&mut book, &did)
-                            && save_store(service, STORE_ADDRESS_BOOK, &book, password).is_ok()
-                        {
-                            self.set_cached_contacts_for_service(service, Some(book));
+        match ingest_card_envelope_in_memory(
+            &env,
+            bundle_sender_id,
+            now,
+            max_stored_cards,
+            service,
+            own_pk_bytes,
+            &mut store,
+            &mut address_book,
+        ) {
+            Ok(res) => match res.accept_outcome {
+                humoco_market::AcceptOutcome::Accepted { replaced, .. } => {
+                    log::info!("Accepted piggybacked contact card (replaced={})", replaced);
+                    if res.card_store_changed {
+                        if let Err(e) = self.save_card_store(service, &store, password) {
+                            log::warn!(
+                                "Failed to save CardStore after accepting piggybacked card: {}",
+                                e
+                            );
                         }
                     }
+                    if res.address_book_changed
+                        && save_store(service, STORE_ADDRESS_BOOK, &address_book, password).is_ok()
+                    {
+                        self.set_cached_contacts_for_service(service, Some(address_book));
+                    }
                 }
-            }
-            Ok(other) => {
-                log::debug!("Piggybacked contact card outcome: {:?}", other);
-            }
+                other => {
+                    log::debug!("Piggybacked contact card outcome: {:?}", other);
+                }
+            },
             Err(e) => {
                 log::warn!(
                     "Error verifying reputation for piggybacked contact card: {}",
@@ -735,13 +637,15 @@ impl AppState {
             now_secs,
         );
 
-        if updated {
-            let _ = save_store(service, STORE_ADDRESS_BOOK, &address_book, password);
-            self.set_cached_contacts_for_service(service, Some(address_book));
-        }
-
-        if let (true, Some(policy)) = (policy_updated, &policy_opt) {
-            let _ = self.save_security_policy(service, policy.clone(), password);
+        if updated || policy_updated {
+            let mut batch = super::ProfileBatchCommit::new();
+            if updated {
+                batch.contacts(address_book);
+            }
+            if let (true, Some(policy)) = (policy_updated, &policy_opt) {
+                batch.security_policy(policy.clone());
+            }
+            let _ = batch.commit(self, service, password);
         }
 
         let mut public_updates: Vec<(String, bool)> = Vec::new();
@@ -1127,37 +1031,140 @@ fn apply_to_matching_contacts(
     updated
 }
 
-/// Applies ~1 km comfort coordinates extracted from an SdCard onto a contact if non-empty.
+/// Result of ingesting a single `CardEnvelope` into in-memory `CardStore` and `FrontendAddressBook`.
+pub(crate) struct CardEnvelopeIngestOutcome {
+    pub accept_outcome: humoco_market::AcceptOutcome,
+    pub card_store_changed: bool,
+    pub address_book_changed: bool,
+    pub is_tombstone: bool,
+    pub is_self_card: bool,
+}
+
+fn is_self_card_pubkey(own_pk_bytes: Option<[u8; 32]>, card_did: &str) -> bool {
+    let Some(my_pk) = own_pk_bytes else {
+        return false;
+    };
+    human_money_core::crypto::get_pubkey_from_user_id(card_did)
+        .ok()
+        .map(|pk| *pk.as_bytes() == my_pk)
+        .unwrap_or(false)
+}
+
+/// Canonical card-envelope ingest shared by online sync, manual card import, piggybacked transfer cards,
+/// and direct LAN peer exchange: enforces Ed25519 self-card suppression, KnownOffender checks,
+/// unconditional coordinate updates (including removal), and tombstone avatar cleanup.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ingest_card_envelope_in_memory(
+    env: &humoco_market::CardEnvelope,
+    writer_did: Option<&str>,
+    now_secs: u64,
+    max_stored_cards: usize,
+    service: &AppService,
+    own_pk_bytes: Option<[u8; 32]>,
+    card_store: &mut humoco_market::CardStore,
+    address_book: &mut FrontendAddressBook,
+) -> Result<CardEnvelopeIngestOutcome, AppFacadeError> {
+    if let Ok(card) = humoco_market::verify_sd_card(&env.card_wire) {
+        if is_self_card_pubkey(own_pk_bytes, &card.payload.did) {
+            return Ok(CardEnvelopeIngestOutcome {
+                accept_outcome: humoco_market::AcceptOutcome::IgnoredStale,
+                card_store_changed: false,
+                address_book_changed: false,
+                is_tombstone: false,
+                is_self_card: true,
+            });
+        }
+    }
+
+    let accept_outcome = service.with_wallet(|wallet| {
+        let is_offender = |did: &str| {
+            use human_money_core::models::conflict::TrustStatus;
+            matches!(wallet.check_reputation(did), TrustStatus::KnownOffender(_))
+        };
+        let own_coords = wallet
+            .profile
+            .coordinates
+            .as_deref()
+            .and_then(humoco_market::parse_coordinates_pair);
+        if let Some(writer) = writer_did {
+            humoco_market::accept_envelope_with_writer(
+                card_store,
+                env,
+                Some(writer),
+                now_secs,
+                max_stored_cards,
+                own_coords,
+                &is_offender,
+            )
+        } else {
+            humoco_market::accept_envelope_manual(
+                card_store,
+                env,
+                now_secs,
+                max_stored_cards,
+                own_coords,
+                &is_offender,
+            )
+        }
+    })?;
+
+    let mut card_store_changed = false;
+    let mut address_book_changed = false;
+    let mut is_tombstone = false;
+
+    if let humoco_market::AcceptOutcome::Accepted { ref did, .. } = accept_outcome {
+        card_store_changed = true;
+        if let Some(stored) = card_store.cards.get(did) {
+            if stored.card.disclosures.is_empty() {
+                is_tombstone = true;
+                if clear_contact_picture_on_card_tombstone(address_book, did) {
+                    address_book_changed = true;
+                }
+                if apply_card_coordinates_to_contact(address_book, did, None) {
+                    address_book_changed = true;
+                }
+            } else {
+                let card_syncs = sanitize_untrusted_sync_descriptors(
+                    &stored.card.payload.drops,
+                    humoco_market::MAX_CARD_DROPS,
+                );
+                let card_profile = humoco_market::extract_public_profile(&stored.card);
+                let card_coords = humoco_market::extract_card_coordinates(&stored.card);
+                if apply_contact_update_from_card(
+                    address_book,
+                    did,
+                    &card_syncs,
+                    Some(&card_profile),
+                ) {
+                    address_book_changed = true;
+                }
+                if apply_card_coordinates_to_contact(address_book, did, card_coords.as_deref()) {
+                    address_book_changed = true;
+                }
+            }
+        }
+    }
+
+    Ok(CardEnvelopeIngestOutcome {
+        accept_outcome,
+        card_store_changed,
+        address_book_changed,
+        is_tombstone,
+        is_self_card: false,
+    })
+}
+
+/// Applies ~1 km comfort coordinates extracted from an SdCard onto a contact,
+/// clearing previously stored card coordinates when `coords` is `None` or empty.
 pub(crate) fn apply_card_coordinates_to_contact(
     address_book: &mut FrontendAddressBook,
     card_did: &str,
     coords: Option<&str>,
 ) -> bool {
-    let Some(trimmed) = coords.map(str::trim).filter(|s| !s.is_empty()) else {
-        return false;
-    };
+    let next = coords.map(str::trim).filter(|s| !s.is_empty());
     apply_to_matching_contacts(address_book, card_did, |contact| {
-        if contact.profile.coordinates.as_deref() != Some(trimmed) {
-            contact.profile.coordinates = Some(trimmed.to_string());
-            true
-        } else {
-            false
-        }
-    })
-}
-
-/// Applies the pseudonymous co-signer veto public key extracted from an SdCard onto a contact.
-pub(crate) fn apply_card_cosigner_veto_pub_to_contact(
-    address_book: &mut FrontendAddressBook,
-    card_did: &str,
-    cosigner_veto_pub: Option<&str>,
-) -> bool {
-    let Some(trimmed) = cosigner_veto_pub.map(str::trim).filter(|s| !s.is_empty()) else {
-        return false;
-    };
-    apply_to_matching_contacts(address_book, card_did, |contact| {
-        if contact.cosigner_veto_pub.as_deref() != Some(trimmed) {
-            contact.cosigner_veto_pub = Some(trimmed.to_string());
+        if contact.profile.coordinates.as_deref() != next {
+            contact.profile.coordinates = next.map(str::to_string);
             true
         } else {
             false
@@ -1239,6 +1246,8 @@ pub(crate) fn apply_contact_update_from_card(
     })
 }
 
+const CONTACT_SYNC_LAST_SEEN_REFRESH_SECS: u64 = 86_400;
+
 pub(crate) fn apply_contact_sync_health_batch(
     address_book: &mut FrontendAddressBook,
     mut policy_opt: Option<&mut SecurityPolicy>,
@@ -1259,20 +1268,20 @@ pub(crate) fn apply_contact_sync_health_batch(
                 let norm_read = crate::services::common::normalize_sync_url(&sync_ep.read_url);
                 let norm_write = crate::services::common::normalize_sync_url(&sync_ep.write_url);
                 if norm_read == norm_target || norm_write == norm_target {
-                    if sync_ep.status == "deprecating"
+                    let next_status = if sync_ep.status == "deprecating"
                         && sync_ep.sunset_at.is_some_and(|eff| now_secs >= eff)
                     {
-                        sync_ep.status = "revoked".to_string();
-                    }
+                        "revoked"
+                    } else {
+                        sync_ep.status.as_str()
+                    };
                     let is_revocation_state =
-                        sync_ep.status == "deprecating" || sync_ep.status == "revoked";
+                        next_status == "deprecating" || next_status == "revoked";
                     if *success {
-                        sync_ep.last_seen_at = Some(now_secs);
-                        sync_ep.fail_count = 0;
-                        if !is_revocation_state {
-                            if sync_ep.status == "active" {
-                                // remains active
-                            } else if sync_ep.status == "unreachable" {
+                        let target_status = if !is_revocation_state {
+                            if next_status == "active" {
+                                "active"
+                            } else if next_status == "unreachable" {
                                 let is_selected = policy_opt
                                     .as_deref()
                                     .map(|s| {
@@ -1287,15 +1296,30 @@ pub(crate) fn apply_contact_sync_health_batch(
                                     })
                                     .unwrap_or(false);
                                 if is_selected {
-                                    sync_ep.status = "active".to_string();
+                                    "active"
                                 } else {
-                                    sync_ep.status = "unverified".to_string();
+                                    "unverified"
                                 }
-                            } else if sync_ep.status.is_empty() {
-                                sync_ep.status = "unverified".to_string();
+                            } else if next_status.is_empty() {
+                                "unverified"
+                            } else {
+                                next_status
                             }
+                        } else {
+                            next_status
+                        };
+                        let status_unchanged = target_status == sync_ep.status;
+                        let recently_seen = sync_ep.last_seen_at.is_some_and(|prev| {
+                            now_secs.saturating_sub(prev) < CONTACT_SYNC_LAST_SEEN_REFRESH_SECS
+                        });
+                        if status_unchanged && sync_ep.fail_count == 0 && recently_seen {
+                            continue;
                         }
+                        sync_ep.status = target_status.to_string();
+                        sync_ep.last_seen_at = Some(now_secs);
+                        sync_ep.fail_count = 0;
                     } else {
+                        sync_ep.status = next_status.to_string();
                         sync_ep.last_error_at = Some(now_secs);
                         sync_ep.fail_count = sync_ep.fail_count.saturating_add(1);
                         if !is_revocation_state
@@ -1321,20 +1345,33 @@ pub(crate) fn apply_contact_sync_health_batch(
                 let norm_read = crate::services::common::normalize_sync_url(&sel.read_url);
                 let norm_write = crate::services::common::normalize_sync_url(&sel.write_url);
                 if norm_read == norm_target || norm_write == norm_target {
-                    if sel.status == "deprecating"
+                    let next_status = if sel.status == "deprecating"
                         && sel.sunset_at.is_some_and(|eff| now_secs >= eff)
                     {
-                        sel.status = "revoked".to_string();
-                    }
+                        "revoked"
+                    } else {
+                        sel.status.as_str()
+                    };
                     let is_revocation_state =
-                        sel.status == "deprecating" || sel.status == "revoked";
+                        next_status == "deprecating" || next_status == "revoked";
                     if *success {
+                        let target_status = if !is_revocation_state {
+                            "active"
+                        } else {
+                            next_status
+                        };
+                        let status_unchanged = target_status == sel.status;
+                        let recently_seen = sel.last_seen_at.is_some_and(|prev| {
+                            now_secs.saturating_sub(prev) < CONTACT_SYNC_LAST_SEEN_REFRESH_SECS
+                        });
+                        if status_unchanged && sel.fail_count == 0 && recently_seen {
+                            continue;
+                        }
+                        sel.status = target_status.to_string();
                         sel.last_seen_at = Some(now_secs);
                         sel.fail_count = 0;
-                        if !is_revocation_state {
-                            sel.status = "active".to_string();
-                        }
                     } else {
+                        sel.status = next_status.to_string();
                         sel.last_error_at = Some(now_secs);
                         sel.fail_count = sel.fail_count.saturating_add(1);
                         if !is_revocation_state {

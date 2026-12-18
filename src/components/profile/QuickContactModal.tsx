@@ -63,6 +63,7 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
     const [pasteError, setPasteError] = useState<string | null>(null);
     const [isProcessingReceive, setIsProcessingReceive] = useState(false);
     const [isScannerOpen, setIsScannerOpen] = useState(false);
+    const [allowOpenToken, setAllowOpenToken] = useState(false);
 
     useEffect(() => {
         let active = true;
@@ -77,12 +78,13 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
         setPasteError(null);
         setIsProcessingReceive(false);
         setIsScannerOpen(false);
+        setAllowOpenToken(false);
 
         const loadCard = typeof marketService?.getMyMarketProfile === 'function'
             ? marketService.getMyMarketProfile().catch(() => null)
             : Promise.resolve(null);
 
-        Promise.all([profileService.getMyQuickContact(), loadCard])
+        Promise.all([profileService.getMyQuickContact(false), loadCard])
             .then(([quickData, cardData]) => {
                 if (active) {
                     setQuickContact(quickData);
@@ -296,13 +298,31 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
         },
     ];
 
+    const parsedQuickContactUri = quickContact?.uri ? parseContactCard(quickContact.uri) : null;
     const quickContactCopyText = quickContact
         ? buildContactUri({
               did: quickContact.did,
               name: quickContact.name || undefined,
               syncUrls: quickContact.syncUrls.length > 0 ? quickContact.syncUrls : undefined,
+              postSlotIdB64: allowOpenToken ? parsedQuickContactUri?.postSlotIdB64 : undefined,
+              postOpenTokenB64: allowOpenToken ? parsedQuickContactUri?.postOpenTokenB64 : undefined,
           })
         : '';
+
+    const handleToggleAllowOpenToken = async (checked: boolean) => {
+        setAllowOpenToken(checked);
+        try {
+            const refreshed = await profileService.getMyQuickContact(checked);
+            if (refreshed) {
+                setQuickContact(refreshed);
+            }
+        } catch (err) {
+            setError(
+                translateError(err, t) ||
+                    t('contacts.quickContactLoadError', 'Fehler beim Laden des Schnellkontakts'),
+            );
+        }
+    };
 
     return (
         <>
@@ -385,6 +405,24 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
                                                 caption={t('contacts.quickContactScanHint', 'Mit der Human Money App scannen, um den Kontakt direkt ins Adressbuch aufzunehmen.')}
                                             />
                                         </div>
+
+                                        {quickContact.syncUrls.length > 0 && (
+                                            <label className="flex items-start gap-2.5 text-xs text-theme-secondary cursor-pointer select-none px-1">
+                                                <input
+                                                    type="checkbox"
+                                                    data-testid="quick-contact-allow-open-token"
+                                                    checked={allowOpenToken}
+                                                    onChange={(e) => void handleToggleAllowOpenToken(e.target.checked)}
+                                                    className="mt-0.5 rounded accent-theme-primary h-4 w-4 shrink-0"
+                                                />
+                                                <span className="font-medium leading-snug">
+                                                    {t(
+                                                        'transfer.requestPayment.allowQrOpenToken',
+                                                        'Einwurf für neue Kontakte über diesen QR erlauben',
+                                                    )}
+                                                </span>
+                                            </label>
+                                        )}
 
                                         <CopyButton
                                             value={quickContactCopyText}

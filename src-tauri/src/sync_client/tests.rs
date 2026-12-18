@@ -1375,12 +1375,6 @@ async fn test_s08_f2_path_traversal_query_and_read_url_guards() {
         );
     }
 
-    // get_lock_freeze_status rejects non-64-hex anchor_id
-    assert_validation_err(
-        get_lock_freeze_status(&client, write_url, "abc&x=1").await,
-        "get_lock_freeze_status anchor_id",
-    );
-
     // push_members rejects invalid channel query injection
     assert_validation_err(
         push_members(&client, write_url, &admin_sk, "card&evil=1", &[]).await,
@@ -1395,23 +1389,6 @@ async fn test_s08_f2_path_traversal_query_and_read_url_guards() {
     assert_validation_err(
         delete_media_blob(&client, write_url, &signed, Some("not-hex")).await,
         "delete_media_blob blob_id",
-    );
-
-    // anchor_manifest_candidate_urls strips query strings on write URLs and rejects invalid anchor hex
-    let cands =
-        anchor_manifest_candidate_urls("https://sync.example.org/sub/sync.php?drop=1", &valid_id)
-            .unwrap();
-    assert_eq!(
-        cands,
-        vec![format!(
-            "https://sync.example.org/sub/anchors/{}.bin",
-            valid_id
-        )]
-    );
-    assert_local_validation_contains(
-        anchor_manifest_candidate_urls(write_url, "not-64-hex"),
-        "Invalid anchor_hex",
-        "anchor_manifest_candidate_urls invalid anchor hex",
     );
 }
 
@@ -1944,7 +1921,6 @@ async fn test_s08_f10_post_lock_batch_status_outcomes() {
         conflict: None,
     })
     .unwrap();
-    let batch_409_frozen_json = r#"{"error":"epoch_frozen"}"#.to_string();
     let batch_409_other_json = r#"{"error":"double_spend_conflict"}"#.to_string();
     let batch_410_json = serde_json::json!({ "revocation": valid_rev }).to_string();
 
@@ -1954,7 +1930,6 @@ async fn test_s08_f10_post_lock_batch_status_outcomes() {
         use tokio::io::AsyncWriteExt;
         let responses = [
             (200, "", batch_200_json),
-            (409, "", batch_409_frozen_json),
             (409, "", batch_409_other_json),
             (410, "", batch_410_json),
             (429, "Retry-After: 23\r\n", String::new()),
@@ -1989,7 +1964,6 @@ async fn test_s08_f10_post_lock_batch_status_outcomes() {
         manifest: None,
         genesis_ticket: None,
         known_head_receipt: None,
-        quorum_certificates: Vec::new(),
     };
 
     assert!(matches!(
@@ -1998,15 +1972,6 @@ async fn test_s08_f10_post_lock_batch_status_outcomes() {
             .unwrap(),
         SyncLockBatchOutcome::Response {
             status_code: 200,
-            ..
-        }
-    ));
-    assert!(matches!(
-        post_lock_batch(&client, &write_url, &batch_req)
-            .await
-            .unwrap(),
-        SyncLockBatchOutcome::EpochFrozen {
-            status_code: 409,
             ..
         }
     ));
@@ -2632,24 +2597,6 @@ fn test_validate_static_lock_rel_path_and_anchor_candidates() {
             bad,
         );
     }
-
-    let aid = "ab".repeat(32);
-    assert_eq!(
-        anchor_manifest_candidate_urls("https://sync.example.org/d/locks/", &aid).unwrap(),
-        vec![
-            format!("https://sync.example.org/d/anchors/{}.bin", aid),
-            format!("https://sync.example.org/anchors/{}.bin", aid),
-        ]
-    );
-    assert_eq!(
-        anchor_manifest_candidate_urls("https://sync.example.org/", &aid).unwrap(),
-        vec![format!("https://sync.example.org/anchors/{}.bin", aid)]
-    );
-    assert_local_validation_contains(
-        anchor_manifest_candidate_urls("https://sync.example.org/d?q=1", &aid),
-        "must not contain a query string",
-        "non-sync.php read URL with query",
-    );
 }
 
 #[tokio::test]
@@ -2836,7 +2783,6 @@ async fn test_post_lock_batch_maps_non_json_200_and_409_to_retryable_invalid_pay
         manifest: None,
         genesis_ticket: None,
         known_head_receipt: None,
-        quorum_certificates: Vec::new(),
     };
 
     for label in ["HTTP 200 HTML", "HTTP 409 HTML"] {
@@ -3112,4 +3058,205 @@ async fn test_put_slot_prefers_json_body_etag_over_mod_deflate_header_etag() {
     );
 
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_fetch_sync_info_rejects_truncated_body_as_transport_error() {
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let raw_resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"server_version\":\"1.0\"";
+
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let req = read_request_non_empty(&mut stream).await;
+        assert!(req.starts_with("GET /sync.php?info"));
+        stream.write_all(raw_resp.as_bytes()).await.unwrap();
+        stream.shutdown().await.unwrap();
+    });
+
+    let client = create_sync_http_client();
+    let write_url = format!("http://127.0.0.1:{}/sync.php", addr.port());
+    let err = fetch_sync_info(&client, &write_url).await.unwrap_err();
+    assert!(
+        matches!(err, SyncClientError::Transport(_)),
+        "expected Transport error for truncated HTTP body, got: {err:?}"
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_fetch_sync_info_rejects_oversized_content_length() {
+    use tokio::io::AsyncWriteExt;
+
+    let over_cap = MAX_JSON_META_BODY_BYTES + 128;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let req = read_request_non_empty(&mut stream).await;
+        assert!(req.starts_with("GET /sync.php?info"));
+        let hdr = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {over_cap}\r\n\r\n{{}}"
+        );
+        // Client closes immediately after reading the oversized Content-Length header.
+        stream.write_all(hdr.as_bytes()).await.unwrap();
+    });
+
+    let client = create_sync_http_client();
+    let err = fetch_sync_info(
+        &client,
+        &format!("http://127.0.0.1:{}/sync.php", addr.port()),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            SyncClientError::ResponseTooLarge { max_bytes, .. } if max_bytes == MAX_JSON_META_BODY_BYTES
+        ),
+        "expected ResponseTooLarge for oversized Content-Length, got: {err:?}"
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_fetch_sync_info_rejects_oversized_streaming_json() {
+    use tokio::io::AsyncWriteExt;
+
+    let over_cap = MAX_JSON_META_BODY_BYTES + 128;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let req = read_request_non_empty(&mut stream).await;
+        assert!(req.starts_with("GET /sync.php?info"));
+        let padding = "x".repeat(over_cap);
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{{\"pad\":\"{padding}\"}}"
+        );
+        // Client drops connection once streamed bytes cross MAX_JSON_META_BODY_BYTES.
+        match stream.write_all(resp.as_bytes()).await {
+            Ok(()) => stream.shutdown().await.unwrap_or(()),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                ) => {}
+            Err(e) => panic!("unexpected mock write failure: {e}"),
+        }
+    });
+
+    let client = create_sync_http_client();
+    let err = fetch_sync_info(
+        &client,
+        &format!("http://127.0.0.1:{}/sync.php", addr.port()),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            SyncClientError::ResponseTooLarge { max_bytes, .. } if max_bytes == MAX_JSON_META_BODY_BYTES
+        ),
+        "expected ResponseTooLarge for oversized stream, got: {err:?}"
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_fetch_sync_info_rejects_malformed_json_as_invalid_payload() {
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let body = "{invalid json";
+    let raw_resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let req = read_request_non_empty(&mut stream).await;
+        assert!(req.starts_with("GET /sync.php?info"));
+        stream.write_all(raw_resp.as_bytes()).await.unwrap();
+    });
+
+    let client = create_sync_http_client();
+    let err = fetch_sync_info(
+        &client,
+        &format!("http://127.0.0.1:{}/sync.php", addr.port()),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, SyncClientError::InvalidPayload(_)),
+        "expected InvalidPayload for malformed JSON, got: {err:?}"
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_fetch_sync_info_accepts_exact_max_json_meta_body_bytes() {
+    use tokio::io::AsyncWriteExt;
+
+    let drop_pub = "aa".repeat(32);
+    let prefix = format!(
+        "{{\"protocol_version\":1,\"drop_pub\":\"{drop_pub}\",\"read_url\":\"https://sync.example.org/drop\",\"channels\":[\"card\"],\"pad\":\""
+    );
+    let suffix = "\"}";
+    let pad_len = MAX_JSON_META_BODY_BYTES - prefix.len() - suffix.len();
+    let exact_body = format!("{prefix}{}{suffix}", "x".repeat(pad_len));
+    assert_eq!(exact_body.len(), MAX_JSON_META_BODY_BYTES);
+
+    let client = create_sync_http_client();
+
+    // 1. Exact cap with explicit Content-Length header
+    let listener1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr1 = listener1.local_addr().unwrap();
+    let body1 = exact_body.clone();
+    let srv1 = tokio::spawn(async move {
+        let (mut stream, _) = listener1.accept().await.unwrap();
+        let req = read_request_non_empty(&mut stream).await;
+        assert!(req.starts_with("GET /sync.php?info"));
+        let raw_resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body1.len(),
+            body1
+        );
+        stream.write_all(raw_resp.as_bytes()).await.unwrap();
+    });
+    let info1 = fetch_sync_info(
+        &client,
+        &format!("http://127.0.0.1:{}/sync.php", addr1.port()),
+    )
+    .await
+    .expect("exact MAX_JSON_META_BODY_BYTES with Content-Length must succeed");
+    assert_eq!(info1.drop_pub, drop_pub);
+    srv1.await.unwrap();
+
+    // 2. Exact cap streamed without Content-Length
+    let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let srv2 = tokio::spawn(async move {
+        let (mut stream, _) = listener2.accept().await.unwrap();
+        let req = read_request_non_empty(&mut stream).await;
+        assert!(req.starts_with("GET /sync.php?info"));
+        let raw_resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{exact_body}"
+        );
+        stream.write_all(raw_resp.as_bytes()).await.unwrap();
+        stream.shutdown().await.unwrap();
+    });
+    let info2 = fetch_sync_info(
+        &client,
+        &format!("http://127.0.0.1:{}/sync.php", addr2.port()),
+    )
+    .await
+    .expect("exact MAX_JSON_META_BODY_BYTES stream must succeed");
+    assert_eq!(info2.drop_pub, drop_pub);
+    srv2.await.unwrap();
 }

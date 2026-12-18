@@ -1,0 +1,250 @@
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use humoco_market::SignedDropHeaders;
+use serde::{Deserialize, Serialize};
+
+use super::http::{
+    append_sync_query, apply_signed_headers, extract_etag, is_lower_hex_exact,
+    read_response_bytes_bounded, read_response_json_bounded, send_sync_request,
+};
+use super::{
+    SlotFetchResult, SyncClientError, MAX_JSON_META_BODY_BYTES, MAX_POST_INBOX_BODY_BYTES,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostSaltResponse {
+    pub salt: [u8; 16],
+    pub max_entry_bytes: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostDepositResponse {
+    pub tag_hex: String,
+    pub idempotent: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct WirePostSaltResponse {
+    salt_b64: String,
+    max_entry_bytes: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct WirePostDepositResponse {
+    tag: String,
+    idempotent: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct WirePutPostAclResponse {
+    ticket_hashes: usize,
+    open_token_hashes: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct WirePostAckResponse {
+    acked: usize,
+}
+
+pub fn serialize_post_acl_body(
+    salt: &[u8; 16],
+    ticket_hashes: &[[u8; 16]],
+    open_token_hashes: &[[u8; 16]],
+) -> Result<String, SyncClientError> {
+    serde_json::to_string(&serde_json::json!({
+        "salt_b64": URL_SAFE_NO_PAD.encode(salt),
+        "ticket_hashes_hex": ticket_hashes.iter().map(hex::encode).collect::<Vec<_>>(),
+        "open_token_hashes_hex": open_token_hashes.iter().map(hex::encode).collect::<Vec<_>>(),
+    }))
+    .map_err(|e| SyncClientError::LocalValidation(format!("Failed to serialize post_acl: {}", e)))
+}
+
+pub async fn put_post_acl<F>(
+    client: &reqwest::Client,
+    write_url: &str,
+    salt: &[u8; 16],
+    ticket_hashes: &[[u8; 16]],
+    open_token_hashes: &[[u8; 16]],
+    mut sign_fn: F,
+) -> Result<(usize, usize), SyncClientError>
+where
+    F: FnMut(&str, &str, &[u8]) -> Result<SignedDropHeaders, SyncClientError>,
+{
+    let url = append_sync_query(write_url, "post_acl")?;
+    let body_json = serialize_post_acl_body(salt, ticket_hashes, open_token_hashes)?;
+    let signed = sign_fn("PUT", "post_acl", body_json.as_bytes())?;
+
+    let req = apply_signed_headers(client.put(&url), &signed)
+        .header("Content-Type", "application/json")
+        .body(body_json);
+    let resp = send_sync_request(req, "uploading post_acl").await?;
+    let parsed: WirePutPostAclResponse = read_response_json_bounded(
+        resp,
+        MAX_JSON_META_BODY_BYTES,
+        "uploading post_acl",
+        "Failed to parse post_acl response",
+    )
+    .await?;
+    Ok((parsed.ticket_hashes, parsed.open_token_hashes))
+}
+
+pub async fn get_post_salt(
+    client: &reqwest::Client,
+    write_url: &str,
+    slot_hex64: &str,
+) -> Result<Option<PostSaltResponse>, SyncClientError> {
+    if !is_lower_hex_exact(slot_hex64, 64) {
+        return Err(SyncClientError::LocalValidation(format!(
+            "Invalid slot hex64 '{}'",
+            slot_hex64
+        )));
+    }
+    let url = append_sync_query(write_url, &format!("post_salt&slot={}", slot_hex64))?;
+    let resp = client.get(&url).send().await.map_err(|e| {
+        SyncClientError::Transport(format!("Network error fetching post_salt: {}", e))
+    })?;
+
+    if resp.status().as_u16() == 404 {
+        return Ok(None);
+    }
+    let ok = super::http::map_unexpected_status(resp, "fetching post_salt").await?;
+    let parsed: WirePostSaltResponse = read_response_json_bounded(
+        ok,
+        MAX_JSON_META_BODY_BYTES,
+        "fetching post_salt",
+        "Failed to parse post_salt JSON",
+    )
+    .await?;
+    if parsed.salt_b64.len() != 22 {
+        return Err(SyncClientError::InvalidPayload(
+            "salt_b64 must be 22-char base64url".to_string(),
+        ));
+    }
+    let raw = URL_SAFE_NO_PAD
+        .decode(parsed.salt_b64.as_bytes())
+        .map_err(|_| SyncClientError::InvalidPayload("Invalid salt_b64".to_string()))?;
+    let salt: [u8; 16] = raw.try_into().map_err(|_| {
+        SyncClientError::InvalidPayload("salt_b64 must decode to 16 bytes".to_string())
+    })?;
+    Ok(Some(PostSaltResponse {
+        salt,
+        max_entry_bytes: parsed.max_entry_bytes,
+    }))
+}
+
+pub async fn post_deposit(
+    client: &reqwest::Client,
+    write_url: &str,
+    slot_hex64: &str,
+    raw_ticket: &[u8],
+    raw_entry: &[u8],
+) -> Result<PostDepositResponse, SyncClientError> {
+    if !is_lower_hex_exact(slot_hex64, 64) {
+        return Err(SyncClientError::LocalValidation(format!(
+            "Invalid slot hex64 '{}'",
+            slot_hex64
+        )));
+    }
+    if !(16..=64).contains(&raw_ticket.len()) {
+        return Err(SyncClientError::LocalValidation(
+            "raw_ticket must be 16..=64 bytes".to_string(),
+        ));
+    }
+    let url = append_sync_query(write_url, &format!("post_deposit&slot={}", slot_hex64))?;
+    let ticket_hdr = URL_SAFE_NO_PAD.encode(raw_ticket);
+    let resp = client
+        .post(&url)
+        .header("X-Post-Ticket", ticket_hdr)
+        .header("Content-Type", "application/octet-stream")
+        .body(raw_entry.to_vec())
+        .send()
+        .await
+        .map_err(|e| {
+            SyncClientError::Transport(format!("Network error depositing post box: {}", e))
+        })?;
+
+    let ok = super::http::map_unexpected_status(resp, "depositing post entry").await?;
+    let parsed: WirePostDepositResponse = read_response_json_bounded(
+        ok,
+        MAX_JSON_META_BODY_BYTES,
+        "depositing post entry",
+        "Failed to parse post_deposit JSON",
+    )
+    .await?;
+    Ok(PostDepositResponse {
+        tag_hex: parsed.tag,
+        idempotent: parsed.idempotent,
+    })
+}
+
+pub async fn get_post_inbox<F>(
+    client: &reqwest::Client,
+    write_url: &str,
+    if_none_match: Option<&str>,
+    mut sign_fn: F,
+) -> Result<SlotFetchResult, SyncClientError>
+where
+    F: FnMut(&str, &str, &[u8]) -> Result<SignedDropHeaders, SyncClientError>,
+{
+    let url = append_sync_query(write_url, "post_inbox")?;
+    let signed = sign_fn("GET", "post_inbox", b"")?;
+
+    let mut req = apply_signed_headers(client.get(&url), &signed);
+    if let Some(etag) = if_none_match {
+        if let Some(clean) = super::http::normalize_etag_token(etag) {
+            req = req.header("If-None-Match", format!("\"{}\"", clean));
+        }
+    }
+
+    let resp = req.send().await.map_err(|e| {
+        SyncClientError::Transport(format!("Network error polling post_inbox: {}", e))
+    })?;
+    if resp.status().as_u16() == 304 {
+        return Ok(SlotFetchResult::NotModified);
+    }
+    if resp.status().as_u16() == 404 {
+        return Ok(SlotFetchResult::NotFound);
+    }
+    let ok = super::http::map_unexpected_status(resp, "polling post_inbox").await?;
+    let etag = extract_etag(ok.headers());
+    let bytes =
+        read_response_bytes_bounded(ok, MAX_POST_INBOX_BODY_BYTES, "polling post_inbox").await?;
+    Ok(SlotFetchResult::Modified { bytes, etag })
+}
+
+pub async fn post_ack<F>(
+    client: &reqwest::Client,
+    write_url: &str,
+    tag16_hexes: &[String],
+    mut sign_fn: F,
+) -> Result<usize, SyncClientError>
+where
+    F: FnMut(&str, &str, &[u8]) -> Result<SignedDropHeaders, SyncClientError>,
+{
+    if tag16_hexes.is_empty() {
+        return Ok(0);
+    }
+    let url = append_sync_query(write_url, "post_ack")?;
+    let mut total_acked = 0usize;
+    for chunk in tag16_hexes.chunks(64) {
+        let body_json =
+            serde_json::to_string(&serde_json::json!({ "tags": chunk })).map_err(|e| {
+                SyncClientError::LocalValidation(format!("Failed to serialize post_ack: {}", e))
+            })?;
+        let signed = sign_fn("POST", "post_ack", body_json.as_bytes())?;
+
+        let req = apply_signed_headers(client.post(&url), &signed)
+            .header("Content-Type", "application/json")
+            .body(body_json);
+        let resp = send_sync_request(req, "acknowledging post entries").await?;
+        let parsed: WirePostAckResponse = read_response_json_bounded(
+            resp,
+            MAX_JSON_META_BODY_BYTES,
+            "acknowledging post entries",
+            "Failed to parse post_ack JSON",
+        )
+        .await?;
+        total_acked = total_acked.saturating_add(parsed.acked);
+    }
+    Ok(total_acked)
+}

@@ -3,8 +3,7 @@ use super::revocation::has_outer_ws_or_control;
 use super::*;
 use ed25519_dalek::SigningKey;
 use human_money_core::humoco_proto::{
-    crypto::verify_ed25519_strict, decode_hex_fixed, AnchorManifest, GenesisTicket,
-    MigrationProposal, NominatedBy, ServerEntry, SnapshotExport,
+    crypto::verify_ed25519_strict, decode_hex_fixed, GenesisTicket, ServerEntry,
 };
 use human_money_core::models::layer2_api::SyncLockBatchResponse;
 use serde::{Deserialize, Serialize};
@@ -357,11 +356,13 @@ pub struct FrontendLockServerProbeResult {
     pub probed_at_secs: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation: Option<SyncLockDelegationDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sunset_at: Option<u64>,
     pub error: Option<String>,
 }
 
 impl FrontendLockServerProbeResult {
-    pub fn to_server_entry(&self, nominated_by: NominatedBy) -> Option<ServerEntry> {
+    pub fn to_server_entry(&self) -> Option<ServerEntry> {
         if !self.delegation_valid {
             return None;
         }
@@ -387,13 +388,8 @@ impl FrontendLockServerProbeResult {
             lock_pub,
             locator_issued_at: del.issued_at,
             locator_sig,
-            nominated_by,
         };
-        let min_guarantor_count = match nominated_by {
-            NominatedBy::Creator => 0,
-            NominatedBy::Cosigner(idx) => usize::from(idx) + 1,
-        };
-        entry.validate(min_guarantor_count).ok()?;
+        entry.validate().ok()?;
         Some(entry)
     }
 }
@@ -430,7 +426,6 @@ pub fn signed_server_entry_for_test(
     read_url: impl Into<String>,
     admin_sk: &SigningKey,
     lock_pub: [u8; 32],
-    nominated_by: NominatedBy,
 ) -> ServerEntry {
     let write_url = write_url.into();
     let read_url = read_url.into();
@@ -451,7 +446,6 @@ pub fn signed_server_entry_for_test(
         lock_pub,
         locator_issued_at,
         locator_sig,
-        nominated_by,
     }
 }
 
@@ -545,6 +539,8 @@ pub struct SyncServerAdminStatus {
     pub server_version: Option<String>,
     #[serde(default)]
     pub runtime: Option<String>,
+    #[serde(default)]
+    pub max_active_lock_quarter: Option<u16>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -567,11 +563,6 @@ pub enum SyncLockBatchOutcome {
         status_code: u16,
         body: Box<SyncLockBatchResponse>,
     },
-    EpochFrozen {
-        status_code: u16,
-        error: String,
-        latest_manifest: Option<Box<AnchorManifest>>,
-    },
     Revoked {
         status_code: u16,
         notice: Option<Box<SyncRevocationNotice>>,
@@ -584,25 +575,6 @@ pub enum SyncLockBatchOutcome {
         status_code: u16,
         error: String,
     },
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct LockFreezeStatusDto {
-    pub anchor_id: String,
-    pub bucket: String,
-    pub active_manifest: Option<AnchorManifest>,
-    pub last_creator_activity_secs: Option<u64>,
-    pub bucket_freeze_state: serde_json::Value,
-    pub voted_proposal: Option<MigrationProposal>,
-    #[serde(default)]
-    pub committed_state_hash: Option<String>,
-    pub snapshot_export: Option<SnapshotExport>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LockCommitSignOutcome {
-    Signed(human_money_core::humoco_proto::CommitteeSignature),
-    StateHashConflict { committed_state_hash: [u8; 32] },
 }
 
 #[derive(Clone, Debug)]
@@ -650,6 +622,7 @@ mod to_server_entry_tests {
             max_inodes: 50_000,
             probed_at_secs: 1_760_000_000,
             delegation: Some(del.clone()),
+            sunset_at: None,
             error: None,
             max_entries_per_bucket: None,
             max_entries_per_bound_bucket: None,
@@ -657,28 +630,28 @@ mod to_server_entry_tests {
 
         // Positive baseline
         let ok = base_probe
-            .to_server_entry(NominatedBy::Creator)
+            .to_server_entry()
             .expect("valid signed probe must build ServerEntry");
         assert_eq!(ok.write_url, wu);
         assert_eq!(ok.read_url, ru);
-        assert!(ok.validate(0).is_ok());
+        assert!(ok.validate().is_ok());
 
         // 1. delegation: None -> None
         let no_del = FrontendLockServerProbeResult {
             delegation: None,
             ..base_probe.clone()
         };
-        assert!(no_del.to_server_entry(NominatedBy::Creator).is_none());
+        assert!(no_del.to_server_entry().is_none());
 
         // 2. Mismatched write_url vs delegation.write_url -> None
         let mut mismatch = base_probe.clone();
         mismatch.write_url = "https://other.example/sync.php".into();
-        assert!(mismatch.to_server_entry(NominatedBy::Creator).is_none());
+        assert!(mismatch.to_server_entry().is_none());
 
         // 3. Forged delegation.sig -> None
         let mut forged = base_probe.clone();
         forged.delegation.as_mut().unwrap().sig = "00".repeat(64);
-        assert!(forged.to_server_entry(NominatedBy::Creator).is_none());
+        assert!(forged.to_server_entry().is_none());
 
         // 4. Non-loopback http:// URL even if signed -> None
         let http_del = signed_lock_delegation_dto_for_test(
@@ -694,6 +667,6 @@ mod to_server_entry_tests {
             delegation: Some(http_del),
             ..base_probe
         };
-        assert!(http_probe.to_server_entry(NominatedBy::Creator).is_none());
+        assert!(http_probe.to_server_entry().is_none());
     }
 }

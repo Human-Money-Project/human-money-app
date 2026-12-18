@@ -1,7 +1,7 @@
 // src/components/contacts/AddressBook.tsx
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Building2, QrCode, Search, UserPlus, Users, X } from 'lucide-react';
+import { Building2, QrCode, Search, UserPlus, Users, Wifi, X } from 'lucide-react';
 import { useOptionalNavigation } from '../../context/NavigationContext';
 import { postService } from '../../services/postService';
 import type { Contact } from '../../types';
@@ -230,6 +230,23 @@ const AddressBook: React.FC<AddressBookProps> = ({
                         <span>{t('contacts.shareMyProfileBtn', 'Mein Profil teilen')}</span>
                     </Button>
                     <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                            window.dispatchEvent(
+                                new CustomEvent('humoco:open-local-peer', {
+                                    detail: { mode: 'host' },
+                                }),
+                            )
+                        }
+                        className="gap-1.5"
+                        title={t('transfer.localPeer.addressBookBtn', 'WLAN-Abgleich')}
+                        data-testid="address-book-local-peer-btn"
+                    >
+                        <Wifi size={16} />
+                        <span>{t('transfer.localPeer.addressBookBtn', 'WLAN-Abgleich')}</span>
+                    </Button>
+                    <Button
                         size="sm"
                         onClick={state.openEmptyAddModal}
                         className="gap-1.5"
@@ -323,12 +340,12 @@ const AddressBook: React.FC<AddressBookProps> = ({
                 isOpen={state.isAddContactModalOpen}
                 onClose={() => state.setIsAddContactModalOpen(false)}
                 onOpenManualAdd={(initialDid, initialProfile, initialSyncUrls, initialSyncs) => {
-                    state.setEditingContact(null);
-                    state.setInitialAddDid(initialDid);
-                    state.setInitialAddProfile(initialProfile);
-                    state.setInitialAddSyncUrls(initialSyncUrls);
-                    state.setInitialAddSyncs(initialSyncs);
-                    state.setIsDialogOpen(true);
+                    state.openContactImport(
+                        initialDid,
+                        initialProfile,
+                        initialSyncUrls,
+                        initialSyncs,
+                    );
                 }}
                 onContactAdded={state.loadContacts}
                 onSuccess={(msg) => state.setFeedbackMsg({ type: 'success', message: msg })}

@@ -1,7 +1,8 @@
 {
   "name": "human_money_app",
   "private": true,
-  "version": "0.8.8",
+  "version": "0.9.2",
+  "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

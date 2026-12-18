@@ -45,9 +45,9 @@ use tauri_plugin_log::{
 };
 
 use crate::commands::{
-    auth::*, backup::*, contacts::*, integrity::*, l2::*, market::*, post::*, profile::*,
-    queries::*, recovery::*, settings_cmd::*, standards::*, sync::*, transfers::*, update::*,
-    utils::*, vouchers::*, wot::*,
+    auth::*, backup::*, contacts::*, integrity::*, l2::*, local_peer::*, market::*, post::*,
+    profile::*, queries::*, recovery::*, settings_cmd::*, standards::*, sync::*, transfers::*,
+    update::*, utils::*, vouchers::*, wot::*,
 };
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -78,6 +78,18 @@ const SUPPORTED_LAUNCH_FILE_EXTENSIONS: &[&str] = &[
 ];
 
 const MAX_LAUNCH_FILE_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const INCOMING_LAUNCH_SUBDIR: &str = "incoming_launch";
+const INCOMING_LAUNCH_ORPHAN_TTL_SECS: u64 = 24 * 60 * 60;
+
+fn has_supported_launch_extension(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            SUPPORTED_LAUNCH_FILE_EXTENSIONS
+                .iter()
+                .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+        })
+}
 
 fn is_supported_launch_file(path: &std::path::Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
@@ -86,13 +98,109 @@ fn is_supported_launch_file(path: &std::path::Path) -> bool {
     if !meta.is_file() || meta.len() > MAX_LAUNCH_FILE_BYTES {
         return false;
     }
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| {
-            SUPPORTED_LAUNCH_FILE_EXTENSIONS
-                .iter()
-                .any(|allowed| ext.eq_ignore_ascii_case(allowed))
-        })
+    has_supported_launch_extension(path)
+}
+
+pub(crate) fn cleanup_startup_staging_dirs(cache_dir: &std::path::Path, now_secs: u64) {
+    crate::commands::utils::cleanup_share_out_dir(
+        &cache_dir.join(crate::commands::utils::SHARE_OUT_SUBDIR),
+        now_secs,
+        crate::commands::utils::SHARE_OUT_STARTUP_TTL_SECS,
+        crate::commands::utils::SHARE_OUT_MAX_ENTRIES,
+        crate::commands::utils::SHARE_OUT_MAX_TOTAL_BYTES,
+    );
+    let incoming_dir = cache_dir.join(INCOMING_LAUNCH_SUBDIR);
+    let Ok(entries) = std::fs::read_dir(&incoming_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let created_secs =
+            crate::commands::utils::parse_epoch_prefix_or_mtime(&path, meta.modified().ok());
+        if now_secs.saturating_sub(created_secs) >= INCOMING_LAUNCH_ORPHAN_TTL_SECS {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+pub(crate) fn collect_staged_incoming_launch_files(cache_dir: &std::path::Path) -> Vec<String> {
+    let incoming_dir = cache_dir.join(INCOMING_LAUNCH_SUBDIR);
+    let Ok(entries) = std::fs::read_dir(&incoming_dir) else {
+        return Vec::new();
+    };
+    let mut collected: Vec<String> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') || name.ends_with(".tmp") {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_LAUNCH_FILE_BYTES {
+            continue;
+        }
+        if !has_supported_launch_extension(&path) {
+            continue;
+        }
+        if let Ok(canon) = std::fs::canonicalize(&path) {
+            collected.push(canon.to_string_lossy().to_string());
+        }
+    }
+    collected.sort();
+    collected
+}
+
+pub(crate) fn ingest_staged_incoming_launch_files(app: &AppHandle, state: &AppState) {
+    let Ok(cache_dir) = app.path().app_cache_dir() else {
+        return;
+    };
+    let staged = collect_staged_incoming_launch_files(&cache_dir);
+    if staged.is_empty() {
+        return;
+    }
+    for item in &staged {
+        allow_launch_file_in_fs_scope(app, item);
+    }
+    if let Ok(mut guard) = state.startup_launch_items.lock() {
+        for item in staged {
+            if guard.len() >= MAX_STARTUP_LAUNCH_ITEMS {
+                break;
+            }
+            if !guard.contains(&item) {
+                guard.push(item);
+            }
+        }
+    }
+}
+
+pub(crate) fn delete_staged_incoming_launch_file(cache_dir: &std::path::Path, item: &str) {
+    let incoming_dir = cache_dir.join(INCOMING_LAUNCH_SUBDIR);
+    let Ok(canon_dir) = std::fs::canonicalize(&incoming_dir) else {
+        return;
+    };
+    let item_path = std::path::Path::new(item);
+    let Ok(meta) = std::fs::symlink_metadata(item_path) else {
+        return;
+    };
+    if !meta.is_file() {
+        return;
+    }
+    let Ok(canon_item) = std::fs::canonicalize(item_path) else {
+        return;
+    };
+    if canon_item.starts_with(&canon_dir) && canon_item != canon_dir {
+        let _ = std::fs::remove_file(&canon_item);
+    }
 }
 
 fn allow_launch_file_in_fs_scope(app: &AppHandle, item: &str) {
@@ -485,6 +593,18 @@ pub fn run() {
             let raw_args: Vec<String> = std::env::args().skip(1).collect();
             let allow_multiple = has_allow_multiple_flag(&raw_args);
             let mut startup_items = extract_launch_items_from_args(&raw_args);
+            if let Ok(cache_dir) = app.path().app_cache_dir() {
+                let now_secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                cleanup_startup_staging_dirs(&cache_dir, now_secs);
+                for staged in collect_staged_incoming_launch_files(&cache_dir) {
+                    if !startup_items.contains(&staged) {
+                        startup_items.push(staged);
+                    }
+                }
+            }
             startup_items.truncate(MAX_STARTUP_LAUNCH_ITEMS);
 
             // Get the application's data directory
@@ -613,6 +733,7 @@ pub fn run() {
             unlock_session,
             lock_session,
             refresh_session_activity,
+            confirm_forward_clock_advance,
             generate_mnemonic,
             get_bip39_wordlist,
             get_voucher_standards,
@@ -623,6 +744,7 @@ pub fn run() {
             set_debug_logging,
             peek_startup_launch_items,
             ack_startup_launch_item,
+            prepare_android_share_file,
             get_user_id,
             get_user_profile,
             get_total_balance_by_currency,
@@ -670,13 +792,17 @@ pub fn run() {
             delete_contact,
             get_my_quick_contact,
             encode_text_qr_svg,
+            // Local LAN Peer Exchange
+            start_local_peer_session,
+            stop_local_peer_session,
+            get_local_peer_session_status,
+            sync_with_local_peer,
             // WalletSeal / Sync Locks
             check_voucher_l2_status,
             get_lock_protection_overview,
             set_lock_server_trust,
             refresh_lock_servers,
             prewarm_l2_checkout,
-            discover_anchor_manifest_cmd,
             create_guarantor_claim_bundle,
             abandon_dead_quorum_l2_intent,
             // Integrity
@@ -737,6 +863,7 @@ pub fn run() {
             update_sync_admin_config,
             delete_sync_admin,
             revoke_own_sync_server,
+            complete_own_sync_relocation,
             discover_available_syncs,
             probe_contact_syncs,
             set_selected_upload_syncs,
@@ -756,6 +883,7 @@ pub fn run() {
             deposit_transfer_to_post,
             send_signing_request_via_post,
             send_payment_request_via_post,
+            send_resolution_endorsement_via_post,
             reply_detached_signature_via_post,
             accept_wot_handshake,
             start_message_thread_via_post,
@@ -764,6 +892,11 @@ pub fn run() {
             dismiss_message_thread,
             dismiss_pending_post_item,
             confirm_pending_post_payment,
+            accept_pending_non_contact_payment,
+            dismiss_pending_non_contact_payment,
+            return_pending_non_contact_payment,
+            unmute_post_sender,
+            rotate_post_inbox_keys,
             get_post_inbox_summary,
             sync_post_channels,
             export_profile_mnemonic,
@@ -1091,6 +1224,62 @@ mod launch_tests {
         assert!(plain.starts_with("[Desktop Entry]\n"));
         assert!(plain.contains("Exec=\"/opt/humoco/app\" %u\n"));
         assert!(plain.contains("MimeType=x-scheme-handler/humoco;\n"));
+    }
+
+    #[test]
+    fn test_collect_and_delete_staged_incoming_launch_files_enforces_containment() {
+        let dir = TempDirGuard(
+            std::env::temp_dir().join(format!("incoming-launch-{}", uuid::Uuid::new_v4())),
+        );
+        let cache_dir = &dir.0;
+        let incoming_dir = cache_dir.join(super::INCOMING_LAUNCH_SUBDIR);
+        std::fs::create_dir_all(&incoming_dir).unwrap();
+
+        let outside_file = cache_dir.join("outside.transfer");
+        std::fs::write(&outside_file, b"outside").unwrap();
+
+        let tmp_file = incoming_dir.join("1000-uuid.tmp");
+        std::fs::write(&tmp_file, b"partial").unwrap();
+
+        let unsupported_file = incoming_dir.join("1000-uuid.txt");
+        std::fs::write(&unsupported_file, b"plain").unwrap();
+
+        let valid_a = incoming_dir.join("1000-a.transfer");
+        std::fs::write(&valid_a, b"transfer-a").unwrap();
+        let valid_b = incoming_dir.join("2000-b.hmcard");
+        std::fs::write(&valid_b, b"card-b").unwrap();
+
+        #[cfg(unix)]
+        {
+            let link_path = incoming_dir.join("3000-link.transfer");
+            std::os::unix::fs::symlink(&outside_file, &link_path).unwrap();
+        }
+
+        let collected = super::collect_staged_incoming_launch_files(cache_dir);
+        assert_eq!(collected.len(), 2);
+        assert_eq!(
+            collected[0],
+            std::fs::canonicalize(&valid_a).unwrap().to_string_lossy()
+        );
+        assert_eq!(
+            collected[1],
+            std::fs::canonicalize(&valid_b).unwrap().to_string_lossy()
+        );
+
+        // Deleting an outside path MUST be refused
+        super::delete_staged_incoming_launch_file(
+            cache_dir,
+            outside_file.to_string_lossy().as_ref(),
+        );
+        assert!(
+            outside_file.is_file(),
+            "outside file must never be deleted by launch ack"
+        );
+
+        // Deleting a staged file inside incoming_launch removes only that file
+        super::delete_staged_incoming_launch_file(cache_dir, &collected[0]);
+        assert!(!valid_a.exists());
+        assert!(valid_b.is_file());
     }
 }
 

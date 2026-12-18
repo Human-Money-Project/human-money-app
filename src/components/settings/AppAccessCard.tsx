@@ -1,26 +1,34 @@
 import React, { useCallback, useState } from 'react';
 import { QuickPinCard } from './QuickPinCard';
 import { ChangePasswordSection } from './ChangePasswordSection';
-import { SessionTimeoutControl } from './ViewAndLockCard';
+import { AutoLogoutControl, SessionTimeoutControl } from './ViewAndLockCard';
 
 export interface AppAccessCardProps {
     inputId: string;
     sessionTimeoutSeconds: number;
+    autoLogoutSeconds?: number;
+    autoLogoutOnHide?: boolean;
     hasQuickPin?: boolean;
     onPinStatusChange?: (enabled: boolean) => void;
     onSaveTimeout: (seconds: number) => Promise<boolean | void> | void;
+    onSaveAutoLogout?: (seconds: number) => Promise<boolean | void> | void;
+    onToggleAutoLogoutOnHide?: (enabled: boolean) => Promise<boolean | void> | void;
 }
 
 /**
  * Unified App Access & Lock card combining Quick-PIN management, master password
- * rotation, and session timeout settings for both Simple and Expert settings layouts.
+ * rotation, password cache timeout, and auto-logout settings for both Simple and Expert layouts.
  */
 export const AppAccessCard: React.FC<AppAccessCardProps> = ({
     inputId,
     sessionTimeoutSeconds,
+    autoLogoutSeconds = 900,
+    autoLogoutOnHide = false,
     hasQuickPin = false,
     onPinStatusChange,
     onSaveTimeout,
+    onSaveAutoLogout,
+    onToggleAutoLogoutOnHide,
 }) => {
     const [pinResetVersion, setPinResetVersion] = useState(0);
 
@@ -49,6 +57,17 @@ export const AppAccessCard: React.FC<AppAccessCardProps> = ({
                                 onSaveTimeout={onSaveTimeout}
                             />
                         </div>
+                        {onSaveAutoLogout && onToggleAutoLogoutOnHide && (
+                            <div className="pt-4 border-t border-theme-subtle/50">
+                                <AutoLogoutControl
+                                    inputId={`${inputId}-auto-logout`}
+                                    autoLogoutSeconds={autoLogoutSeconds}
+                                    autoLogoutOnHide={autoLogoutOnHide}
+                                    onSaveAutoLogout={onSaveAutoLogout}
+                                    onToggleAutoLogoutOnHide={onToggleAutoLogoutOnHide}
+                                />
+                            </div>
+                        )}
                     </div>
                 }
             />

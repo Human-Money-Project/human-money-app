@@ -30,10 +30,10 @@ function makeSamplePayload(filename = 'Human-Money-App_1.0.0_amd64.AppImage') {
             min_safe_version: null,
             requires_backup_notice: false,
             notes_i18n: { en: 'Initial v1.0.0 release', de: 'Erstes v1.0.0 Release' },
-            release_url: 'https://github.com/minutogit/human-money-app/releases/tag/v1.0.0',
+            release_url: 'https://github.com/Human-Money-Project/human-money-app/releases/tag/v1.0.0',
             artifacts: {
                 'linux-x86_64-appimage': {
-                    url: `https://github.com/minutogit/human-money-app/releases/download/v1.0.0/${filename}`,
+                    url: `https://github.com/Human-Money-Project/human-money-app/releases/download/v1.0.0/${filename}`,
                     sha256: '00'.repeat(32),
                     bytes: 1,
                     filename,
@@ -44,9 +44,9 @@ function makeSamplePayload(filename = 'Human-Money-App_1.0.0_amd64.AppImage') {
             latest_version: '0.1.6',
             min_protocol_version: 1,
             security: false,
-            php_zip_url: 'https://github.com/minutogit/humoco-sync/releases/download/v0.1.6/humoco-sync-php-0.1.6.zip',
+            php_zip_url: 'https://github.com/Human-Money-Project/humoco-sync/releases/download/v0.1.6/humoco-sync-php-0.1.6.zip',
             php_zip_sha256: 'aa'.repeat(32),
-            release_url: 'https://github.com/minutogit/humoco-sync/releases/tag/v0.1.6',
+            release_url: 'https://github.com/Human-Money-Project/humoco-sync/releases/tag/v0.1.6',
         },
     };
 }

@@ -25,9 +25,9 @@ import {
     WotSummaryDto,
 } from '../../types';
 import { APP_EVENTS, useAppEvent } from '../../utils/appEvents';
-import { stringifyError, translateError } from '../../utils/errorHelper';
-import { openFileAsBytes, saveBytesToFile } from '../../utils/fileIo';
-import { parseContactCard } from '../../utils/humocoUri';
+import { stringifyError, translateError, translateErrorList } from '../../utils/errorHelper';
+import { canNativeShareFile, openFileAsBytes, shareOrSaveBytes } from '../../utils/fileIo';
+import { normalizeSyncUrlInput, parseContactCard } from '../../utils/humocoUri';
 import { logger } from '../../utils/log';
 import {
     notifySyncStatusUpdated,
@@ -224,19 +224,92 @@ export function useAddressBook({
         }
     }, [initialOpenAddModal]);
 
+    const openContactImport = useCallback(
+        (
+            did?: string,
+            profile?: Partial<PublicProfile>,
+            syncUrls?: string[],
+            syncs?: FrontendSyncDescriptor[],
+        ) => {
+            const existing = did ? contacts.find((c) => isExactSameUserId(c.did, did)) : undefined;
+            if (existing) {
+                const mergedSyncs = [...(existing.syncs || [])].slice(0, 3);
+                const pushUniqueSync = (candidate: FrontendSyncDescriptor) => {
+                    if (mergedSyncs.length >= 3) return;
+                    const normWrite = (
+                        normalizeSyncUrlInput(candidate.writeUrl) || candidate.writeUrl
+                    ).trim();
+                    const normRead = (
+                        normalizeSyncUrlInput(candidate.readUrl) || candidate.readUrl
+                    ).trim();
+                    const candidateKey = (normWrite || normRead).toLowerCase();
+                    if (!candidateKey) return;
+                    const duplicate = mergedSyncs.some((d) => {
+                        const existingWrite = (
+                            normalizeSyncUrlInput(d.writeUrl) || d.writeUrl
+                        ).toLowerCase();
+                        const existingRead = (
+                            normalizeSyncUrlInput(d.readUrl) || d.readUrl
+                        ).toLowerCase();
+                        return existingWrite === candidateKey || existingRead === candidateKey;
+                    });
+                    if (!duplicate) {
+                        mergedSyncs.push({
+                            ...candidate,
+                            writeUrl: normWrite || candidate.writeUrl,
+                            readUrl: normRead || candidate.readUrl,
+                        });
+                    }
+                };
+                for (const d of syncs || []) {
+                    pushUniqueSync(d);
+                }
+                for (const rawUrl of syncUrls || []) {
+                    const normalized = normalizeSyncUrlInput(rawUrl);
+                    if (!normalized) continue;
+                    pushUniqueSync({
+                        writeUrl: normalized,
+                        readUrl: '',
+                        dropPub: '',
+                        failCount: 0,
+                        status: 'unverified',
+                    });
+                }
+                setEditingContact({ ...existing, syncs: mergedSyncs });
+                setInitialAddDid(undefined);
+                setInitialAddProfile(undefined);
+                setInitialAddSyncUrls(undefined);
+                setInitialAddSyncs(undefined);
+            } else {
+                setEditingContact(null);
+                setInitialAddDid(did);
+                setInitialAddProfile(profile);
+                setInitialAddSyncUrls(syncUrls);
+                setInitialAddSyncs(syncs);
+            }
+            setIsDialogOpen(true);
+        },
+        [contacts],
+    );
+
+    const handledContactPayloadRef = useRef<string | null>(null);
+
     useEffect(() => {
-        if (!initialContactPayload) return;
+        if (!initialContactPayload) {
+            handledContactPayloadRef.current = null;
+            return;
+        }
+        if (isLoading) return;
+        if (handledContactPayloadRef.current === initialContactPayload) return;
+        handledContactPayloadRef.current = initialContactPayload;
+
         const parsed = parseContactCard(initialContactPayload);
         if (parsed && parsed.did) {
-            setEditingContact(null);
-            setInitialAddDid(parsed.did);
-            setInitialAddProfile(splitNameToProfile(parsed.name));
-            setInitialAddSyncUrls(parsed.syncUrls);
-            setIsDialogOpen(true);
+            openContactImport(parsed.did, splitNameToProfile(parsed.name), parsed.syncUrls);
         } else {
             setIsAddContactModalOpen(true);
         }
-    }, [initialContactPayload]);
+    }, [initialContactPayload, isLoading, openContactImport]);
 
     const handleSaveContact = async (contact: Contact) => {
         try {
@@ -306,14 +379,18 @@ export function useAddressBook({
     const saveWotPackageBytes = async (bytes: number[] | undefined, defaultFilename: string) => {
         if (!bytes || bytes.length === 0) return;
         const config = await settingsService.getConfig().catch(() => null);
-        const saveResult = await saveBytesToFile(bytes, {
+        const saveResult = await shareOrSaveBytes(bytes, {
             defaultFilename,
             filters: [{ name: t('transfer.importFile.wotFilter'), extensions: ['wot'] }],
             uiPreferences: config?.uiPreferences,
             protectAction,
+            preferShare: canNativeShareFile(),
         });
         if (saveResult) {
-            setFeedbackMsg({ type: 'success', message: t('contacts.exportWotSuccess') });
+            setFeedbackMsg({
+                type: 'success',
+                message: saveResult.shared ? t('contacts.shareWotSuccess') : t('contacts.exportWotSuccess'),
+            });
             await loadContacts();
         }
     };
@@ -505,7 +582,7 @@ export function useAddressBook({
                 allErrors.some((e) => isRateLimitErrorMessage(e));
             const errorMsg = has429
                 ? `${t('contacts.syncServicesErrors', 'Fehler beim Synchronisieren:')} Rate-Limit erreicht (HTTP 429). Bitte später erneut versuchen.`
-                : `${t('contacts.syncServicesErrors', 'Fehler beim Synchronisieren:')} ${allErrors.join(', ')}`;
+                : `${t('contacts.syncServicesErrors', 'Fehler beim Synchronisieren:')} ${translateErrorList(allErrors, t, ', ')}`;
             setFeedbackMsg({ type: 'error', message: errorMsg });
             return;
         }
@@ -795,6 +872,7 @@ export function useAddressBook({
         handleDismissHandshake,
         openEmptyAddModal,
         openEditContactDialog,
+        openContactImport,
         closeContactDialog,
         setEditingContact,
         setInitialAddDid,

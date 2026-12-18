@@ -212,6 +212,7 @@ mod tests {
 
     fn make_dummy_proof(offender_id: &str) -> ProofOfDoubleSpend {
         ProofOfDoubleSpend {
+            schema_version: 1,
             proof_id: "p1".into(),
             offender_id: offender_id.into(),
             fork_point_prev_hash: "h".into(),

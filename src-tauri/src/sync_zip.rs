@@ -3,12 +3,17 @@ use crc32fast::Hasher;
 
 const SYNC_PHP: &[u8] = include_bytes!("../../../humoco-sync/php/sync.php");
 const LOCK_HANDLER_PHP: &[u8] = include_bytes!("../../../humoco-sync/php/lock_handler.php");
-const LOCK_ROTATION_PHP: &[u8] = include_bytes!("../../../humoco-sync/php/lock_rotation.php");
 const CONFIG_EXAMPLE_PHP: &[u8] = include_bytes!("../../../humoco-sync/php/config.example.php");
 const HTACCESS: &[u8] = include_bytes!("../../../humoco-sync/php/.htaccess");
 const ROBOTS_TXT: &[u8] = include_bytes!("../../../humoco-sync/php/robots.txt");
 const INDEX_HTML: &[u8] = include_bytes!("../../../humoco-sync/php/index.html");
 const README_MD: &[u8] = include_bytes!("../../../humoco-sync/php/README.md");
+
+const RUST_DOCKER_COMPOSE: &[u8] = include_bytes!("../../../humoco-sync/docker/docker-compose.yml");
+const RUST_CADDYFILE: &[u8] = include_bytes!("../../../humoco-sync/docker/Caddyfile");
+const RUST_SYSTEMD_SERVICE: &[u8] =
+    include_bytes!("../../../humoco-sync/docker/humoco-sync.service");
+const RUST_INSTALL_SH: &[u8] = include_bytes!("../../../humoco-sync/scripts/install.sh");
 
 fn escape_php_single_quoted(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -76,7 +81,7 @@ return [
         'wot'          => ['max_bytes' => 524288,  'ttl_days' => 30],
         'backup'       => ['max_bytes' => 5242880, 'ttl_days' => 180],
         'backup_delta' => ['max_bytes' => 524288,  'ttl_days' => 180],
-        'post'         => ['max_bytes' => 524288,  'ttl_days' => 21],
+        'post'         => ['max_bytes' => 524288,  'ttl_days' => 90],
         'media'        => [
             'max_bytes'      => 524288,
             'max_user_count' => 12,
@@ -127,6 +132,36 @@ fn escape_toml_basic_string(raw: &str) -> String {
     out
 }
 
+fn parse_safe_public_base_url(raw: Option<&str>) -> Option<(String, String)> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let port_part = parsed.port().map(|p| format!(":{}", p)).unwrap_or_default();
+    let caddy_host = if host.is_ascii()
+        && !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        host.to_string()
+    } else {
+        "sync.example.org".to_string()
+    };
+    Some((
+        format!("{}://{}{}", parsed.scheme(), host, port_part),
+        caddy_host,
+    ))
+}
+
 pub fn generate_rust_sync_config_toml(
     admin_pubkey: &str,
     data_dir: &str,
@@ -140,23 +175,8 @@ pub fn generate_rust_sync_config_toml(
     let max_free_pool_mb = (max_total_storage_mb / 4).max(1).min(max_total_storage_mb);
     let max_user_bytes: u64 = (max_user_storage_mb as u64).saturating_mul(1024 * 1024);
     let max_friends_media_user_bytes: u64 = 6_291_456u64.min(max_user_bytes);
-    let public_base_url = register_url
-        .and_then(|u| {
-            let trimmed = u.trim();
-            if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
-                return None;
-            }
-            let parsed = url::Url::parse(trimmed).ok()?;
-            if !matches!(parsed.scheme(), "http" | "https")
-                || !parsed.username().is_empty()
-                || parsed.password().is_some()
-            {
-                return None;
-            }
-            let host = parsed.host_str()?;
-            let port_part = parsed.port().map(|p| format!(":{}", p)).unwrap_or_default();
-            Some(format!("{}://{}{}", parsed.scheme(), host, port_part))
-        })
+    let public_base_url = parse_safe_public_base_url(register_url)
+        .map(|(url, _)| url)
         .unwrap_or_else(|| "https://sync.example.org".to_string());
     let esc_base_url = escape_toml_basic_string(&public_base_url);
 
@@ -176,6 +196,7 @@ trusted_proxy_hops = 1
 
 [mode]
 enable_admin_app = true
+enable_admin_ui = true
 admin_app_profile = "friends"
 max_admin_members = {max_members}
 max_admin_user_storage_mb = {max_user_storage_mb}
@@ -210,9 +231,6 @@ allow_pow_tickets = false
 ticket_pow_bits = 16
 max_entries_per_bucket = 1024
 max_entries_per_bound_bucket = 512
-pre_freeze_ttl_secs = 1800
-proposal_timelock_secs = 259200
-creator_inactivity_secs = 2592000
 
 [security]
 # Generate via: humoco-sync-server hash-token
@@ -256,8 +274,8 @@ max_bytes = 524288
 ttl_days = 180
 
 [profiles.free.channels.post]
-max_bytes = 131072
-ttl_days = 30
+max_bytes = 524288
+ttl_days = 90
 
 [profiles.free.channels.media]
 max_bytes = 524288
@@ -357,10 +375,6 @@ pub fn build_sync_zip_bytes(
             data: LOCK_HANDLER_PHP,
         },
         ZipEntry {
-            name: "lock_rotation.php",
-            data: LOCK_ROTATION_PHP,
-        },
-        ZipEntry {
             name: "config.php",
             data: config_bytes,
         },
@@ -385,6 +399,81 @@ pub fn build_sync_zip_bytes(
     build_pkzip_archive(&entries)
 }
 
+/// Builds a turnkey Rust sync server starter bundle (`humoco-sync-rust-setup.zip`)
+/// containing pre-filled `config.toml`, Docker Compose + Caddyfile, systemd unit,
+/// installer script, and a concise 5-step README.
+pub fn build_rust_sync_bundle_zip_bytes(
+    admin_pubkey: &str,
+    data_dir: &str,
+    max_members: usize,
+    max_total_storage_mb: usize,
+    max_user_storage_mb: usize,
+    public_base_url: Option<&str>,
+) -> Vec<u8> {
+    let config_toml = generate_rust_sync_config_toml(
+        admin_pubkey,
+        data_dir,
+        max_members,
+        max_total_storage_mb,
+        max_user_storage_mb,
+        public_base_url,
+    );
+    let caddy_domain = parse_safe_public_base_url(public_base_url)
+        .map(|(_, host)| host)
+        .unwrap_or_else(|| "sync.example.org".to_string());
+    let caddy_template = String::from_utf8_lossy(RUST_CADDYFILE);
+    let caddyfile = caddy_template.replace("sync.example.org", &caddy_domain);
+
+    let readme = format!(
+        r#"HuMoCo Rust Sync Server — Quick Start ({domain})
+
+1. Extract this archive on your Linux VPS into a working folder.
+2. Option A (Docker + automatic Let's Encrypt HTTPS):
+   - Replace `{domain}` in Caddyfile and public_base_url in config.toml if needed.
+   - Set an admin panel password hash in config.toml (`admin_token_hash`):
+     docker run --rm ghcr.io/human-money-project/humoco-sync:latest hash-token
+   - Start both services:
+     docker compose up -d
+3. Option B (Native binary + systemd via installer):
+   - Run in the extracted folder:
+     sudo bash install.sh
+   - The installer configures systemd and optionally Caddy with Let's Encrypt.
+4. Open `https://{domain}/admin` to manage registered users, redeem codes, and logs.
+5. In the Human Money app setup wizard (Step 2), enter `https://{domain}` and click Test & Activate.
+"#,
+        domain = caddy_domain
+    );
+
+    let entries = [
+        ZipEntry {
+            name: "config.toml",
+            data: config_toml.as_bytes(),
+        },
+        ZipEntry {
+            name: "docker-compose.yml",
+            data: RUST_DOCKER_COMPOSE,
+        },
+        ZipEntry {
+            name: "Caddyfile",
+            data: caddyfile.as_bytes(),
+        },
+        ZipEntry {
+            name: "humoco-sync.service",
+            data: RUST_SYSTEMD_SERVICE,
+        },
+        ZipEntry {
+            name: "install.sh",
+            data: RUST_INSTALL_SH,
+        },
+        ZipEntry {
+            name: "README.txt",
+            data: readme.as_bytes(),
+        },
+    ];
+
+    build_pkzip_archive(&entries)
+}
+
 /// Builds an overwrite-safe PHP update archive without `config.php` or `.htaccess`
 /// so existing server configuration and `dataDir` state are never overwritten.
 pub fn build_sync_update_zip_bytes() -> Vec<u8> {
@@ -396,10 +485,6 @@ pub fn build_sync_update_zip_bytes() -> Vec<u8> {
         ZipEntry {
             name: "lock_handler.php",
             data: LOCK_HANDLER_PHP,
-        },
-        ZipEntry {
-            name: "lock_rotation.php",
-            data: LOCK_ROTATION_PHP,
         },
         ZipEntry {
             name: "config.example.php",
@@ -556,10 +641,10 @@ mod tests {
         assert_eq!(&zip_bytes[0..4], &[0x50, 0x4b, 0x03, 0x04]);
 
         let (extracted_files, _) = extract_local_zip_entries(&zip_bytes);
-        assert_eq!(extracted_files.len(), 8);
+        assert_eq!(extracted_files.len(), 7);
+        assert!(!extracted_files.contains_key("lock_rotation.php"));
         assert_eq!(extracted_files["sync.php"], SYNC_PHP);
         assert_eq!(extracted_files["lock_handler.php"], LOCK_HANDLER_PHP);
-        assert_eq!(extracted_files["lock_rotation.php"], LOCK_ROTATION_PHP);
         assert_eq!(extracted_files[".htaccess"], HTACCESS);
         assert_eq!(extracted_files["robots.txt"], ROBOTS_TXT);
         assert_eq!(extracted_files["index.html"], INDEX_HTML);
@@ -647,7 +732,7 @@ mod tests {
             cd_offset += 46 + cd_name_len + cd_extra_len + cd_comment_len;
             cd_count += 1;
         }
-        assert_eq!(cd_count, 8);
+        assert_eq!(cd_count, 7);
         assert_eq!(cd_offset + 22, zip_bytes.len());
         assert_eq!(
             &zip_bytes[cd_offset..cd_offset + 4],
@@ -655,7 +740,7 @@ mod tests {
         );
         assert_eq!(
             u16::from_le_bytes(zip_bytes[cd_offset + 8..cd_offset + 10].try_into().unwrap()),
-            8
+            7
         );
         assert_eq!(
             u16::from_le_bytes(
@@ -663,7 +748,7 @@ mod tests {
                     .try_into()
                     .unwrap()
             ),
-            8
+            7
         );
         assert_eq!(
             u32::from_le_bytes(
@@ -796,13 +881,13 @@ mod tests {
         let zip_bytes = build_sync_update_zip_bytes();
         let (extracted, _) = extract_local_zip_entries(&zip_bytes);
 
-        assert_eq!(extracted.len(), 8);
+        assert_eq!(extracted.len(), 7);
         assert!(!extracted.contains_key("config.php"));
         assert!(!extracted.contains_key(".htaccess"));
+        assert!(!extracted.contains_key("lock_rotation.php"));
 
         assert_eq!(extracted["sync.php"], SYNC_PHP);
         assert_eq!(extracted["lock_handler.php"], LOCK_HANDLER_PHP);
-        assert_eq!(extracted["lock_rotation.php"], LOCK_ROTATION_PHP);
         assert_eq!(extracted["config.example.php"], CONFIG_EXAMPLE_PHP);
         assert_eq!(extracted[".htaccess.example"], HTACCESS);
         assert_eq!(extracted["README.md"], README_MD);
@@ -821,5 +906,49 @@ mod tests {
             None,
         );
         assert!(cfg.contains("'public_base_url'      => null,"));
+    }
+
+    #[test]
+    fn test_build_rust_sync_bundle_zip_bytes_contains_6_files_and_sanitizes_domain() {
+        let admin_pubkey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let zip_bytes = build_rust_sync_bundle_zip_bytes(
+            admin_pubkey,
+            "d-rust01",
+            250,
+            4096,
+            50,
+            Some("https://sync.humoco.test/subpath"),
+        );
+        let (extracted, _) = extract_local_zip_entries(&zip_bytes);
+
+        assert_eq!(extracted.len(), 6);
+        assert!(extracted.contains_key("config.toml"));
+        assert_eq!(extracted["docker-compose.yml"], RUST_DOCKER_COMPOSE);
+        assert!(extracted.contains_key("Caddyfile"));
+        assert_eq!(extracted["humoco-sync.service"], RUST_SYSTEMD_SERVICE);
+        assert_eq!(extracted["install.sh"], RUST_INSTALL_SH);
+        assert!(extracted.contains_key("README.txt"));
+
+        let cfg = std::str::from_utf8(&extracted["config.toml"]).unwrap();
+        assert!(cfg.contains("enable_admin_ui = true"));
+        assert!(cfg.contains("public_base_url = \"https://sync.humoco.test\""));
+        assert!(cfg.contains("max_admin_members = 250"));
+
+        let caddy = std::str::from_utf8(&extracted["Caddyfile"]).unwrap();
+        assert!(caddy.contains("sync.humoco.test {"));
+        assert!(caddy.contains("reverse_proxy humoco-sync:8080"));
+        assert!(!caddy.contains("sync.example.org"));
+
+        let bad_zip = build_rust_sync_bundle_zip_bytes(
+            admin_pubkey,
+            "d-rust02",
+            100,
+            1024,
+            25,
+            Some("https://evil.org/a b\nc"),
+        );
+        let (bad_extracted, _) = extract_local_zip_entries(&bad_zip);
+        let bad_caddy = std::str::from_utf8(&bad_extracted["Caddyfile"]).unwrap();
+        assert!(bad_caddy.contains("sync.example.org {"));
     }
 }

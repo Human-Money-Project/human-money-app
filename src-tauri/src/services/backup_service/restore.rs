@@ -6,15 +6,11 @@ use crate::{
     },
     services::fs_helpers::{
         is_canonical_child_of, record_profile_metadata_in_dir,
-        remove_profile_metadata_entry_in_dir, restore_custom_standards_to_dir, write_file_atomic,
+        remove_profile_metadata_entry_in_dir, restore_custom_standards_to_dir,
     },
     AppState,
 };
-use human_money_core::{
-    app_service::{AppService, ProfileInfo},
-    models::backup::EncryptedBackupManifest,
-    AuthMethod, FileStorage, UserIdentity,
-};
+use human_money_core::{app_service::AppService, models::backup::EncryptedBackupManifest};
 
 pub(crate) fn restore_backup_impl(
     source_path: &Path,
@@ -124,149 +120,13 @@ pub(crate) fn probe_wallet_backup_impl(
 }
 
 pub(super) fn replace_local_profile_with_restored(
+    service: &mut AppService,
     wallet_data_dir: &Path,
     old_folder: &str,
-    new_folder: &str,
-    restored_identity: &UserIdentity,
-    current_profile_name: String,
 ) -> Result<String, FrontendError> {
-    if old_folder == new_folder {
-        return Ok(current_profile_name);
-    }
-    if !is_safe_folder_name(old_folder) {
-        return Err(FrontendError::from(format!(
-            "Invalid profile folder name to replace: {}",
-            old_folder
-        )));
-    }
-
-    let old_dir = wallet_data_dir.join(old_folder);
-    let old_storage = FileStorage::new(old_dir.clone());
-    let old_wallet_lock =
-        human_money_core::storage::WalletLockGuard::new(&old_storage).map_err(|e| {
-            FrontendError::from(format!(
-                "Refusing to replace folder '{}' because wallet lock could not be acquired: {}",
-                old_folder, e
-            ))
-        })?;
-    let recorded_uid_opt = user_ids_from_metadata_dir(wallet_data_dir)
-        .get(old_folder)
-        .and_then(|u| u.clone());
-    if recorded_uid_opt
-        .as_deref()
-        .is_some_and(|uid| uid != restored_identity.user_id)
-    {
-        return Err(FrontendError::from(format!(
-            "Refusing to replace folder '{}' because recorded user_id belongs to a different subaccount",
-            old_folder
-        )));
-    }
-    let old_seal_opt = old_storage
-        .load_seal(&AuthMethod::RecoveryIdentity(restored_identity))
-        .ok()
-        .flatten();
-    if old_seal_opt
-        .as_ref()
-        .is_some_and(|rec| rec.seal.payload.user_id != restored_identity.user_id)
-    {
-        return Err(FrontendError::from(format!(
-            "Refusing to replace folder '{}' because its sealed user_id belongs to a different profile",
-            old_folder
-        )));
-    }
-    let seal_matches =
-        old_seal_opt.is_some_and(|rec| rec.seal.payload.user_id == restored_identity.user_id);
-    let integrity_matches = old_storage
-        .load_integrity()
-        .ok()
-        .flatten()
-        .is_some_and(|ir| verify_integrity_record_signature(&ir, &restored_identity.user_id));
-
-    if !(seal_matches || integrity_matches) {
-        return Err(FrontendError::from(format!(
-            "Refusing to replace folder '{}' because cryptographic ownership could not be verified",
-            old_folder
-        )));
-    }
-
-    let profiles_path = wallet_data_dir.join("profiles.json");
-    let profiles_bytes = fs::read(&profiles_path).map_err(|e| {
-        FrontendError::from(format!(
-            "Failed to read profiles.json for replacement: {}",
-            e
-        ))
-    })?;
-    let mut profiles =
-        serde_json::from_slice::<Vec<ProfileInfo>>(&profiles_bytes).map_err(|e| {
-            FrontendError::from(format!(
-                "Failed to parse profiles.json for replacement: {}",
-                e
-            ))
-        })?;
-
-    let clean_old_name = profiles
-        .iter()
-        .find(|p| p.folder_name == old_folder)
-        .map(|p| p.profile_name.clone());
-
-    profiles.retain(|p| p.folder_name != old_folder);
-
-    let mut final_name = current_profile_name;
-    if let Some(old_name) = clean_old_name {
-        let name_taken_by_other = profiles
-            .iter()
-            .any(|p| p.folder_name != new_folder && p.profile_name == old_name);
-        if !name_taken_by_other {
-            if let Some(new_entry) = profiles.iter_mut().find(|p| p.folder_name == new_folder) {
-                new_entry.profile_name = old_name.clone();
-                final_name = old_name;
-            }
-        }
-    }
-
-    let updated_json = serde_json::to_vec_pretty(&profiles).map_err(|e| {
-        FrontendError::from(format!(
-            "Failed to serialize profiles.json for replacement: {}",
-            e
-        ))
-    })?;
-    write_file_atomic(&profiles_path, &updated_json)?;
-
-    #[cfg(not(windows))]
-    {
-        if let Err(e) = fs::remove_dir_all(&old_dir) {
-            log::warn!(
-                "Failed to remove replaced profile directory '{}': {}",
-                old_folder,
-                e
-            );
-        }
-        drop(old_wallet_lock);
-    }
-    #[cfg(windows)]
-    {
-        if let Ok(entries) = fs::read_dir(&old_dir) {
-            for entry in entries.flatten() {
-                if entry.file_name() == ".wallet.transaction.lock" {
-                    continue;
-                }
-                let path = entry.path();
-                let _ = if path.is_dir() {
-                    fs::remove_dir_all(&path)
-                } else {
-                    fs::remove_file(&path)
-                };
-            }
-        }
-        drop(old_wallet_lock);
-        if let Err(e) = fs::remove_dir_all(&old_dir) {
-            log::warn!(
-                "Failed to remove replaced profile directory '{}': {}",
-                old_folder,
-                e
-            );
-        }
-    }
+    let final_name = service
+        .replace_profile_with_active(old_folder)
+        .map_err(FrontendError::from)?;
     if let Err(e) = remove_profile_metadata_entry_in_dir(wallet_data_dir, old_folder) {
         log::warn!(
             "Failed to remove replaced profile metadata entry '{}': {}",
@@ -274,7 +134,6 @@ pub(super) fn replace_local_profile_with_restored(
             e
         );
     }
-
     Ok(final_name)
 }
 
@@ -318,13 +177,8 @@ pub(crate) async fn finalize_restored_wallet_and_reconcile_l2(
                 .map_err(FrontendError::from)?;
 
             let resolved_name = if let Some(old_folder) = replace_folder_name {
-                let name = replace_local_profile_with_restored(
-                    wallet_data_dir,
-                    old_folder,
-                    &outcome.folder_name,
-                    &restored_identity,
-                    profile_name,
-                )?;
+                let name =
+                    replace_local_profile_with_restored(&mut service, wallet_data_dir, old_folder)?;
                 if let Some(app) = app_opt {
                     if let Ok(config_dir) = app.path().app_config_dir() {
                         let _ = crate::pin_keystore::remove_entry(&config_dir, old_folder);
@@ -869,17 +723,11 @@ pub(crate) async fn reconcile_restored_wallet_l2_impl(
                         )?;
                     let mut all_unlocked = true;
                     if cleared_fork {
-                        for (local_id, responded_404, total_servers, threshold) in
-                            &summary.unspent_safe_proofs
-                        {
+                        for local_id in &summary.unspent_safe_proofs {
                             let rec = service
                                 .reconcile_voucher_state(
                                     local_id,
-                                    human_money_core::models::layer2_api::ObservedSlotState::ConfirmedEmpty {
-                                        responded_404: *responded_404,
-                                        total_servers: *total_servers,
-                                        threshold: *threshold,
-                                    },
+                                    human_money_core::models::layer2_api::ObservedSlotState::ConfirmedEmpty,
                                     None,
                                     human_money_core::humoco_proto::crypto::DEFAULT_LOCK_POW_BASE_BITS,
                                     pw,

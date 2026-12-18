@@ -2,8 +2,8 @@
 use super::store_registry::{
     load_store_opt, load_store_or_default, save_store, StoreSpec, STORE_APP_NOTICES,
     STORE_INTERNAL_LIFECYCLE, STORE_KNOWN_LOCK_HEADS, STORE_MARKET_CARDS, STORE_MARKET_SYNC,
-    STORE_OUTGOING_BUNDLES, STORE_POST_POLL_CACHE, STORE_SECURITY_POLICY,
-    STORE_TRANSACTION_HISTORY, STORE_UI_PREFERENCES,
+    STORE_OUTGOING_BUNDLES, STORE_PENDING_NON_CONTACT_PAYMENTS, STORE_POST_POLL_CACHE,
+    STORE_SECURITY_POLICY, STORE_TRANSACTION_HISTORY, STORE_UI_PREFERENCES,
 };
 use super::{app_state_err, AppState, ProfileBatchCommit, MAX_APP_NOTICES};
 use crate::models::TransactionRecord;
@@ -38,13 +38,63 @@ pub struct PostOutboxEntry {
     pub created_at: u64,
     #[serde(default)]
     pub deposited_server_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_open_token_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_syncs: Vec<humoco_market::DropDescriptor>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct StoredPendingNonContactPayment {
+    pub msg_id: String,
+    pub sender_did: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_name: Option<String>,
+    /// `"network_peer"` | `"unknown_stranger"`
+    pub sender_relation: String,
+    pub created_at: u64,
+    pub received_at: u64,
+    pub tag16_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_write_url: Option<String>,
+    pub container_b64: String,
+    #[serde(default)]
+    pub reply_syncs: Vec<crate::models::FrontendSyncDescriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_open_token_b64: Option<String>,
+    pub amount_display: String,
+    pub currency_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator_name: Option<String>,
+    pub creator_did: String,
+    pub is_to_creator: bool,
+    pub trust_score_pct: u8,
+    pub is_online_green_cached: bool,
+    #[serde(default)]
+    pub l2_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard_name: Option<String>,
+    pub can_return: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct CachedPeerPostSalt {
+    pub salt: [u8; 16],
+    pub fetched_at: u64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct StoredClubSlotHint {
+    pub did: String,
+    pub descriptor: humoco_market::DropDescriptor,
+    pub observed_at: u64,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct StoredPrecommitL2Evidence {
-    pub quorum_certificates: Vec<(
+    pub lock_receipts: Vec<(
         String,
-        Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+        Vec<human_money_core::humoco_proto::types::LockReceipt>,
     )>,
     pub competing_entries: Vec<(human_money_core::models::layer2_api::LockEntry, u32)>,
     pub is_conflict: bool,
@@ -95,6 +145,14 @@ pub struct StoredPostState {
     pub replied_sign_request_ids: std::collections::BTreeSet<String>,
     #[serde(default)]
     pub pruned_outbox_tag16s: std::collections::BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_inbox_salt: Option<[u8; 16]>,
+    #[serde(default)]
+    pub post_open_tokens: Vec<[u8; 16]>,
+    #[serde(default)]
+    pub muted_post_senders: Vec<String>,
+    #[serde(default)]
+    pub non_contact_auto_accept_log: std::collections::BTreeMap<String, Vec<u64>>,
 }
 
 /// Volatile HTTP/poll cache for PoST inbox & outbox operations, stored in `StorageTier::Cache`.
@@ -112,6 +170,24 @@ pub struct StoredPostPollCache {
     pub last_senders_fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_poll_at: Option<u64>,
+    #[serde(default)]
+    pub post_acl_hash_by_write_url: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub peer_post_salt_cache: std::collections::BTreeMap<String, CachedPeerPostSalt>,
+    #[serde(default)]
+    pub inbox_etags_by_write_url: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub club_slot_discovery: std::collections::BTreeMap<String, StoredClubSlotHint>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct StoredSyncRelocationState {
+    pub old_write_url: String,
+    pub old_read_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_lock_pub: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planned_write_url: Option<String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -128,6 +204,8 @@ pub struct StoredSyncAdmin {
     pub last_members_hash: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revocation: Option<crate::sync_client::SyncRevocationNotice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relocation: Option<StoredSyncRelocationState>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
@@ -383,6 +461,10 @@ pub struct StoredBackupSyncState {
     pub base_manifest_bytes: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_manifest_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_seal_epoch: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_seal_tx_nonce: Option<u64>,
     #[serde(default)]
     pub mirrors_by_write_url: std::collections::BTreeMap<String, BackupMirrorState>,
 }
@@ -672,6 +754,35 @@ impl AppState {
         )
     }
 
+    pub fn load_pending_non_contact_payments_or_cached(
+        &self,
+        service: &mut AppService,
+        password: Option<&str>,
+    ) -> Result<Vec<StoredPendingNonContactPayment>, AppFacadeError> {
+        self.load_store_or_cached(
+            service,
+            |c| &c.pending_non_contact_payments,
+            |c| &mut c.pending_non_contact_payments,
+            STORE_PENDING_NON_CONTACT_PAYMENTS,
+            password,
+        )
+    }
+
+    pub fn save_pending_non_contact_payments(
+        &self,
+        service: &mut AppService,
+        items: &[StoredPendingNonContactPayment],
+        password: Option<&str>,
+    ) -> Result<(), AppFacadeError> {
+        self.save_store(
+            service,
+            |c| &mut c.pending_non_contact_payments,
+            STORE_PENDING_NON_CONTACT_PAYMENTS,
+            items.to_vec(),
+            password,
+        )
+    }
+
     fn load_store_or_cached<T>(
         &self,
         service: &mut AppService,
@@ -944,7 +1055,9 @@ impl AppState {
             STORE_SECURITY_POLICY,
             policy,
             password,
-        )
+        )?;
+        self.set_sync_backup_all_targets_unauthorized(false);
+        Ok(())
     }
 
     pub fn mutate_security_policy(
@@ -965,14 +1078,18 @@ impl AppState {
         password: Option<&str>,
         f: impl FnOnce(&mut SecurityPolicy) -> bool,
     ) -> Result<Option<SecurityPolicy>, crate::models::FrontendError> {
-        self.mutate_store_for_owner(
+        let res = self.mutate_store_for_owner(
             &token.owner_did,
             Some(token.generation),
             |c| &mut c.security_policy,
             STORE_SECURITY_POLICY,
             password,
             f,
-        )
+        )?;
+        if res.is_some() {
+            self.set_sync_backup_all_targets_unauthorized(false);
+        }
+        Ok(res)
     }
 
     pub fn get_or_load_internal_lifecycle(

@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
@@ -26,6 +26,7 @@ export interface ModalShellProps {
     className?: string;
     layer?: ModalLayer;
     zIndexClass?: string;
+    ariaLabel?: string;
 }
 
 const maxWidthMap: Record<NonNullable<ModalShellProps['maxWidth']>, string> = {
@@ -50,8 +51,10 @@ export function ModalShell({
     className = '',
     layer = 'modal',
     zIndexClass,
+    ariaLabel,
 }: ModalShellProps) {
     const { t } = useTranslation();
+    const titleId = useId();
     useEffect(() => {
         if (!isOpen || closeOnEscape === false || !onClose) return;
 
@@ -91,6 +94,8 @@ export function ModalShell({
             <div
                 role="dialog"
                 aria-modal="true"
+                aria-label={ariaLabel}
+                aria-labelledby={!ariaLabel && title ? titleId : undefined}
                 className={`relative w-full ${maxWidthClass} max-h-[90dvh] flex flex-col rounded-3xl bg-bg-card border border-theme-subtle shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 ${className}`}
             >
                 {onClose && !hideCloseButton && (
@@ -108,9 +113,9 @@ export function ModalShell({
                     <div className={`px-6 pt-6 pb-3 shrink-0 ${onClose && !hideCloseButton ? 'pr-14' : ''}`}>
                         {title && (
                             typeof title === 'string' ? (
-                                <h2 className="text-xl font-bold text-theme-primary mb-2">{title}</h2>
+                                <h2 id={titleId} className="text-xl font-bold text-theme-primary mb-2">{title}</h2>
                             ) : (
-                                title
+                                <div id={titleId}>{title}</div>
                             )
                         )}
                         {description && (

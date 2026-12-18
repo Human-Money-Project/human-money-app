@@ -8,19 +8,27 @@
  */
 
 import type { TFunction } from 'i18next';
+import { NON_NEGATIVE_DECIMAL_RE } from './format';
 import { normalizeGeoList } from './geoUtils';
 import { formatShortSyncUrl, isSyncListJsonUrl } from './syncUrl';
+
+const POST_SLOT_ID_B64_RE = /^[A-Za-z0-9_-]{43}$/;
+const POST_OPEN_TOKEN_B64_RE = /^[A-Za-z0-9_-]{22}$/;
 
 export interface ContactCardParams {
   did: string;
   name?: string;
   syncUrls?: string[];
+  postSlotIdB64?: string;
+  postOpenTokenB64?: string;
 }
 
 export interface ParsedContactCard {
   did: string;
   name?: string;
   syncUrls?: string[];
+  postSlotIdB64?: string;
+  postOpenTokenB64?: string;
 }
 
 export interface PaymentRequestParams {
@@ -33,6 +41,8 @@ export interface PaymentRequestParams {
   note?: string;
   isTest?: boolean;
   geo?: string[];
+  postSlotIdB64?: string;
+  postOpenTokenB64?: string;
 }
 
 export interface ParsedPaymentRequest {
@@ -45,6 +55,8 @@ export interface ParsedPaymentRequest {
   note?: string;
   isTest?: boolean;
   geo?: string[];
+  postSlotIdB64?: string;
+  postOpenTokenB64?: string;
 }
 
 const CONTACT_URI_REGEX = /(?<![A-Za-z0-9/._-])humoco:\/\/contact\?([^\s<>"'`„“”‚‘’«»‹›#]+)/i;
@@ -141,7 +153,7 @@ export type ParsedHumocoInput =
   | { kind: 'did'; did: string };
 
 const DEEPLINK_PATTERN =
-  /(?<![A-Za-z0-9/._-])(humoco:\/\/(?:recovery-reply|kit|recovery-req|card|pay|contact|sync)[^\s"'`<>„“”‚‘’«»‹›)#]+)/i;
+  /(?<![A-Za-z0-9/._-])(humoco:\/\/(?:recovery-reply|kit|recovery-req|card|pay|contact|sync|peer)[^\s"'`<>„“”‚‘’«»‹›)#]+)/i;
 
 function hasAllowedSyncSchemeOrHost(raw: string): boolean {
   if (raw.includes('://')) {
@@ -164,7 +176,13 @@ function compactSyncUrlForUri(raw: string): string {
 /**
  * Builds a canonical humoco://contact URI with optional name and up to 3 compact sync URLs.
  */
-export function buildContactUri({ did, name, syncUrls }: ContactCardParams): string {
+export function buildContactUri({
+  did,
+  name,
+  syncUrls,
+  postSlotIdB64,
+  postOpenTokenB64,
+}: ContactCardParams): string {
   const cleanDid = did.trim();
   const cleanName = name?.trim();
 
@@ -183,6 +201,12 @@ export function buildContactUri({ did, name, syncUrls }: ContactCardParams): str
     for (const url of valid) {
       params.append('sync', url);
     }
+  }
+  if (postSlotIdB64 && POST_SLOT_ID_B64_RE.test(postSlotIdB64.trim())) {
+    params.set('ps', postSlotIdB64.trim());
+  }
+  if (postOpenTokenB64 && POST_OPEN_TOKEN_B64_RE.test(postOpenTokenB64.trim())) {
+    params.set('pt', postOpenTokenB64.trim());
   }
 
   return `humoco://contact?${params.toString().replace(/\+/g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29')}`;
@@ -236,11 +260,18 @@ export function parseContactCard(input: string): ParsedContactCard | null {
         .filter(Boolean)
         .slice(0, 3);
 
+      const rawPs = searchParams.get('ps')?.trim();
+      const rawPt = searchParams.get('pt')?.trim();
+      const postSlotIdB64 = rawPs && POST_SLOT_ID_B64_RE.test(rawPs) ? rawPs : undefined;
+      const postOpenTokenB64 = rawPt && POST_OPEN_TOKEN_B64_RE.test(rawPt) ? rawPt : undefined;
+
       if (did && isValidUserIdFormat(did)) {
         return {
           did,
           name,
           syncUrls: syncUrls.length > 0 ? syncUrls : undefined,
+          postSlotIdB64,
+          postOpenTokenB64,
         };
       }
     } catch {
@@ -281,28 +312,67 @@ export function parseContactCard(input: string): ParsedContactCard | null {
 }
 
 export const MAX_PAYMENT_NOTE_CHARS = 100;
-export const MAX_PAYMENT_AMOUNT_CHARS = 16;
+export const MAX_PAYMENT_AMOUNT_CHARS = 64;
+const MAX_CARD_URI_BASE64_CHARS = 256 * 1024;
+
+function isDisallowedControlOrBidiCodePoint(code: number): boolean {
+  return (
+    code <= 0x08 ||
+    (code >= 0x0b && code <= 0x1f) ||
+    code === 0x7f ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2066 && code <= 0x2069)
+  );
+}
+
+export function hasDisallowedControlOrBidi(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (isDisallowedControlOrBidiCodePoint(value.charCodeAt(i))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripDisallowedControlAndBidi(value?: string): string | undefined {
+  if (!value) return undefined;
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    if (!isDisallowedControlOrBidiCodePoint(value.charCodeAt(i))) {
+      out += value[i];
+    }
+  }
+  const cleaned = out.trim();
+  return cleaned || undefined;
+}
+
+/**
+ * Validates and normalizes a positive payment amount string (no scientific notation,
+ * NaN/Infinity, negative sign, or silent truncation). Returns `null` if invalid or `<= 0`.
+ */
+export function normalizePaymentAmount(raw: string | number | null | undefined): string | null {
+  if (raw === undefined || raw === null) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed || trimmed.length > MAX_PAYMENT_AMOUNT_CHARS) return null;
+  if (!NON_NEGATIVE_DECIMAL_RE.test(trimmed)) return null;
+  const normalized = trimmed.replace(',', '.');
+  if (!/[1-9]/.test(normalized)) return null;
+  return normalized;
+}
 
 /**
  * Builds the compact humoco://pay URI for QR codes and links.
  */
 export function buildPaymentRequestUri(params: PaymentRequestParams): string {
   const cleanTo = (params.to || '').trim();
-  const cleanName = params.name?.trim();
-  const cleanUnit = params.unit?.trim();
-  const cleanStdUuid = params.standardUuid?.trim();
-  const cleanStdName = params.standardName?.trim();
-  const rawNote = params.note?.trim();
+  const cleanName = stripDisallowedControlAndBidi(params.name);
+  const cleanUnit = stripDisallowedControlAndBidi(params.unit);
+  const cleanStdUuid = stripDisallowedControlAndBidi(params.standardUuid);
+  const cleanStdName = stripDisallowedControlAndBidi(params.standardName);
+  const rawNote = stripDisallowedControlAndBidi(params.note);
   const cleanNote = rawNote ? Array.from(rawNote).slice(0, MAX_PAYMENT_NOTE_CHARS).join('').trim() : undefined;
   const hasCurrencySpec = Boolean(cleanStdUuid || cleanStdName || cleanUnit);
-  const rawAmount =
-    hasCurrencySpec &&
-    params.amount !== undefined &&
-    params.amount !== null &&
-    String(params.amount).trim() !== ''
-      ? String(params.amount).trim()
-      : undefined;
-  const amountStr = rawAmount ? rawAmount.slice(0, MAX_PAYMENT_AMOUNT_CHARS) : undefined;
+  const amountStr = hasCurrencySpec ? normalizePaymentAmount(params.amount) ?? undefined : undefined;
 
   const searchParams = new URLSearchParams();
   if (cleanTo) searchParams.set('to', cleanTo);
@@ -315,6 +385,12 @@ export function buildPaymentRequestUri(params: PaymentRequestParams): string {
   if (params.isTest) searchParams.set('test', 'true');
   const validGeo = normalizeGeoList(params.geo);
   if (validGeo.length > 0) searchParams.set('geo', validGeo.join(','));
+  if (params.postSlotIdB64 && POST_SLOT_ID_B64_RE.test(params.postSlotIdB64.trim())) {
+    searchParams.set('ps', params.postSlotIdB64.trim());
+  }
+  if (params.postOpenTokenB64 && POST_OPEN_TOKEN_B64_RE.test(params.postOpenTokenB64.trim())) {
+    searchParams.set('pt', params.postOpenTokenB64.trim());
+  }
   searchParams.set('v', '1');
 
   return `humoco://pay?${searchParams.toString().replace(/\+/g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29')}`;
@@ -323,19 +399,13 @@ export function buildPaymentRequestUri(params: PaymentRequestParams): string {
 export function buildPaymentRequestText(params: PaymentRequestParams, t?: TFunction): string {
   const tr = (key: string, fallback: string) => (t ? t(key, { defaultValue: fallback }) : fallback);
   const cleanTo = (params.to || '').trim();
-  const cleanName = params.name?.trim();
-  const cleanUnit = params.unit?.trim();
-  const cleanStdUuid = params.standardUuid?.trim();
-  const cleanStdName = params.standardName?.trim();
-  const cleanNote = params.note?.trim();
+  const cleanName = stripDisallowedControlAndBidi(params.name);
+  const cleanUnit = stripDisallowedControlAndBidi(params.unit);
+  const cleanStdUuid = stripDisallowedControlAndBidi(params.standardUuid);
+  const cleanStdName = stripDisallowedControlAndBidi(params.standardName);
+  const cleanNote = stripDisallowedControlAndBidi(params.note);
   const hasCurrencySpec = Boolean(cleanStdUuid || cleanStdName || cleanUnit);
-  const amountStr =
-    hasCurrencySpec &&
-    params.amount !== undefined &&
-    params.amount !== null &&
-    String(params.amount).trim() !== ''
-      ? String(params.amount).trim()
-      : undefined;
+  const amountStr = hasCurrencySpec ? normalizePaymentAmount(params.amount) ?? undefined : undefined;
 
   const uri = buildPaymentRequestUri(params);
 
@@ -429,8 +499,20 @@ export function parsePaymentRequest(input: string): ParsedPaymentRequest | null 
     const standardName = searchParams.get('stdName')?.trim() || undefined;
     const unit = searchParams.get('unit')?.trim() || undefined;
     const rawAmount = searchParams.get('amount')?.trim();
-    const amount = rawAmount ? rawAmount.replace(',', '.') : undefined;
+    let amount: string | undefined;
+    if (rawAmount) {
+      const normalizedAmount = normalizePaymentAmount(rawAmount);
+      if (normalizedAmount === null) {
+        return null;
+      }
+      amount = normalizedAmount;
+    }
     const note = searchParams.get('note')?.trim() || undefined;
+    for (const field of [name, standardUuid, standardName, unit, note]) {
+      if (field && hasDisallowedControlOrBidi(field)) {
+        return null;
+      }
+    }
 
     const testParam = searchParams.get('test');
     const isTest = testParam !== null ? (testParam === 'true' || testParam === '1') : undefined;
@@ -439,6 +521,10 @@ export function parsePaymentRequest(input: string): ParsedPaymentRequest | null 
       ? normalizeGeoList(rawGeoParam.split(','))
       : [];
     const geo = parsedGeo.length > 0 ? parsedGeo : undefined;
+    const rawPs = searchParams.get('ps')?.trim();
+    const rawPt = searchParams.get('pt')?.trim();
+    const postSlotIdB64 = rawPs && POST_SLOT_ID_B64_RE.test(rawPs) ? rawPs : undefined;
+    const postOpenTokenB64 = rawPt && POST_OPEN_TOKEN_B64_RE.test(rawPt) ? rawPt : undefined;
 
     return {
       to,
@@ -450,6 +536,8 @@ export function parsePaymentRequest(input: string): ParsedPaymentRequest | null 
       note,
       isTest,
       geo,
+      postSlotIdB64,
+      postOpenTokenB64,
     };
   } catch {
     return null;
@@ -457,6 +545,9 @@ export function parsePaymentRequest(input: string): ParsedPaymentRequest | null 
 }
 
 function decodeBase64UrlToUtf8(rawBase64: string): string | undefined {
+  if (!rawBase64 || rawBase64.length > MAX_CARD_URI_BASE64_CHARS) {
+    return undefined;
+  }
   try {
     const b64 = rawBase64.replace(/-/g, '+').replace(/_/g, '/');
     const padLen = (4 - (b64.length % 4)) % 4;
@@ -474,6 +565,32 @@ function decodeBase64UrlToUtf8(rawBase64: string): string | undefined {
 }
 
 /**
+ * Decodes a 32-byte URL-safe base64 string (e.g. `ps` parameter in `humoco://contact`)
+ * to its canonical 64-character lowercase hexadecimal representation.
+ */
+export function base64UrlToHex64(rawBase64?: string | null): string | undefined {
+  const clean = rawBase64?.trim();
+  if (!clean || !POST_SLOT_ID_B64_RE.test(clean)) {
+    return undefined;
+  }
+  try {
+    const b64 = clean.replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (b64.length % 4)) % 4;
+    const binStr = typeof globalThis.atob === 'function' ? globalThis.atob(b64 + '='.repeat(padLen)) : '';
+    if (binStr.length !== 32) {
+      return undefined;
+    }
+    let hex = '';
+    for (let i = 0; i < 32; i++) {
+      hex += binStr.charCodeAt(i).toString(16).padStart(2, '0');
+    }
+    return hex;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Extracts a supported `humoco://` deep link from raw dropped/pasted text,
  * unwrapping hard email line breaks and stripping trailing chat punctuation.
  */
@@ -483,7 +600,7 @@ export function extractHumocoDeepLink(rawText?: string | null): string | null {
   if (!trimmed) return null;
 
   const schemeMatch = trimmed.match(
-    /(?<![A-Za-z0-9/._-])(humoco:\/\/(?:recovery-reply|kit|recovery-req|card|pay|contact|sync)(?=[?#\s]|$))/i
+    /(?<![A-Za-z0-9/._-])(humoco:\/\/(?:recovery-reply|kit|recovery-req|card|pay|contact|sync|peer)(?=[?#\s]|$))/i
   );
   const candidate = schemeMatch?.[1]
     ? unwrapHumocoUriLines(trimmed, schemeMatch[1])
@@ -494,6 +611,14 @@ export function extractHumocoDeepLink(rawText?: string | null): string | null {
     return stripTrailingPunctuation(match[1]);
   }
   return null;
+}
+
+/**
+ * Extracts a `humoco://peer?...` direct Wi-Fi pairing URI from arbitrary text, or returns null.
+ */
+export function extractPeerUri(rawText?: string | null): string | null {
+  const found = extractHumocoDeepLink(rawText);
+  return found && /^humoco:\/\/peer\?/i.test(found) ? found : null;
 }
 
 /**
@@ -511,7 +636,7 @@ export function parseCardUri(input: string): ParsedCardUri | null {
   try {
     const searchParams = new URLSearchParams(stripTrailingPunctuation(match[1]));
     const env = searchParams.get('env')?.trim();
-    if (!env) return null;
+    if (!env || env.length > MAX_CARD_URI_BASE64_CHARS) return null;
 
     const envelopeJson = decodeBase64UrlToUtf8(env);
 
@@ -547,7 +672,7 @@ export function extractCardPayload(raw: string): string | null {
       if (
         typeof parsed === 'object' &&
         parsed !== null &&
-        'card_wire' in parsed &&
+        Object.prototype.hasOwnProperty.call(parsed, 'card_wire') &&
         typeof parsed.card_wire === 'string' &&
         parsed.card_wire.trim().length > 0
       ) {

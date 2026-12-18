@@ -447,7 +447,7 @@ async fn test_restore_anchored_voucher_offline_sets_pending_l2_reconciliation_an
     use ed25519_dalek::{Signer, SigningKey};
     use human_money_core::humoco_proto::{
         encode_quarter,
-        manifest::{AnchorAuthority, AnchorManifest, GenesisTicket, NominatedBy},
+        manifest::{AnchorManifest, GenesisTicket},
     };
     use human_money_core::models::profile::PublicProfile;
     use human_money_core::models::voucher::{NewVoucherData, ValueDefinition};
@@ -511,7 +511,7 @@ async fn test_restore_anchored_voucher_offline_sets_pending_l2_reconciliation_an
     let anchor_nonce = [44u8; 32];
     let creator_mig_pub = svc_l2
         .with_wallet_and_identity(|_, id| {
-            l2_gateway::derive_anchor_mig_signing_key(id, &anchor_nonce)
+            l2_gateway::derive_anchor_root_signing_key(id, &anchor_nonce)
                 .map(|k| k.verifying_key().to_bytes())
         })
         .unwrap()
@@ -519,24 +519,17 @@ async fn test_restore_anchored_voucher_offline_sets_pending_l2_reconciliation_an
     let sk = SigningKey::from_bytes(&[77u8; 32]);
     let retain_q = encode_quarter(2035, 4).unwrap();
     let manifest = AnchorManifest {
-        revision: 1,
-        threshold: 1,
-        servers: vec![crate::sync_client::signed_server_entry_for_test(
+        server: crate::sync_client::signed_server_entry_for_test(
             format!("http://127.0.0.1:{}/sync.php", dead_port),
             format!("http://127.0.0.1:{}/d", dead_port),
             &sk,
             sk.verifying_key().to_bytes(),
-            NominatedBy::Creator,
-        )],
-        authority: AnchorAuthority {
-            creator_mig_pub,
-            cosigner_mig_pubs: vec![],
-        },
-        migration_chain: vec![],
+        ),
+        creator_root_pub: creator_mig_pub,
         issued_at_ms: 1_760_000_000_000,
         retain_until_quarter: retain_q,
     };
-    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    let anchor_id = manifest.anchor_id().unwrap();
     let mut ticket = GenesisTicket {
         anchor_id,
         retain_until_quarter: retain_q,
@@ -606,7 +599,7 @@ fn test_compute_backup_status_dto_combined() {
     let mut lifecycle = crate::settings::InternalLifecycleState::default();
 
     // 1. Not configured
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
     assert_eq!(dto.status, "notConfigured");
     assert!(!dto.has_authorized_sync_backup_target);
 
@@ -614,37 +607,38 @@ fn test_compute_backup_status_dto_combined() {
     policy.sync_backup_enabled = true;
     lifecycle.last_sync_backup_at = Some(chrono::Utc::now().to_rfc3339());
     lifecycle.backup_dirty = false;
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
     assert_eq!(dto.status, "ok");
     assert!(dto.sync_backup_enabled);
     assert!(dto.has_authorized_sync_backup_target);
 
     // 2b. Sync backup pending seal upload overrides clean backup_dirty
-    let dto_pending_seal = super::compute_backup_status_dto(&policy, &lifecycle, false, true);
+    let dto_pending_seal =
+        super::compute_backup_status_dto(&policy, &lifecycle, false, true, false);
     assert_eq!(dto_pending_seal.status, "pending");
 
     // 3. Pending dirty changes
     lifecycle.backup_dirty = true;
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
     assert_eq!(dto.status, "pending");
 
     // 4. Warning: outdated (> 14 days)
     lifecycle.backup_dirty = false;
     lifecycle.last_sync_backup_at = Some("2020-01-01T00:00:00Z".to_string());
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, true, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, true, false, false);
     assert_eq!(dto.status, "warning");
 
     // 5. Local folder disconnected
     policy.backup_sync_folder = Some("/non/existent/path/for/humoco/test".to_string());
     policy.sync_backup_enabled = false;
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
     assert_eq!(dto.status, "disconnected");
 
     // 6. Local folder healthy stays "ok" even when seal_pending_upload == true
     let temp_dir = temp_test_dir("backup_status_local_ok");
     policy.backup_sync_folder = Some(temp_dir.0.to_string_lossy().into_owned());
     lifecycle.last_backup_at = Some(chrono::Utc::now().to_rfc3339());
-    let dto_local = super::compute_backup_status_dto(&policy, &lifecycle, false, true);
+    let dto_local = super::compute_backup_status_dto(&policy, &lifecycle, false, true, false);
     assert_eq!(dto_local.status, "ok");
 }
 
@@ -676,7 +670,7 @@ fn test_s07_2_compute_backup_status_dto_excludes_revoked_sync_targets() {
         ..Default::default()
     };
 
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
     assert!(
         !dto.has_authorized_sync_backup_target,
         "S07-2: revoked friend/public syncs must not count as authorized backup targets"
@@ -693,8 +687,46 @@ fn test_s07_2_compute_backup_status_dto_excludes_revoked_sync_targets() {
         status: "active".to_string(),
         ..Default::default()
     });
-    let dto_active = super::compute_backup_status_dto(&policy, &lifecycle, false, false);
+    let dto_active = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
     assert!(dto_active.has_authorized_sync_backup_target);
+
+    // Public sync with known channels excluding "backup" must NOT count
+    policy.public_syncs[1].authorized_channels = vec!["card".to_string(), "wot".to_string()];
+    let dto_no_bkp = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
+    assert!(!dto_no_bkp.has_authorized_sync_backup_target);
+    assert_eq!(dto_no_bkp.status, "notConfigured");
+
+    // Friend sync that is pending_auth or disabled must NOT count
+    policy
+        .market_selected_syncs
+        .push(crate::models::FrontendSyncDescriptor {
+            write_url: "https://pending-friend.example.org/sync.php".to_string(),
+            read_url: "https://pending-friend.example.org/d".to_string(),
+            drop_pub: "66".repeat(32),
+            status: "pending_auth".to_string(),
+            ..Default::default()
+        });
+    let dto_pending = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
+    assert!(!dto_pending.has_authorized_sync_backup_target);
+    assert_eq!(dto_pending.status, "notConfigured");
+
+    // Disabled URL excludes even active friend sync
+    policy.market_selected_syncs[1].status = "active".to_string();
+    policy
+        .disabled_sync_urls
+        .insert("https://pending-friend.example.org/sync.php".to_string());
+    let dto_disabled = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
+    assert!(!dto_disabled.has_authorized_sync_backup_target);
+    assert_eq!(dto_disabled.status, "notConfigured");
+
+    // Re-enabling friend sync makes it authorized, until runtime probe reports all unauthorized
+    policy.disabled_sync_urls.clear();
+    let dto_ok = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
+    assert!(dto_ok.has_authorized_sync_backup_target);
+    let dto_runtime_unauth =
+        super::compute_backup_status_dto(&policy, &lifecycle, false, false, true);
+    assert!(!dto_runtime_unauth.has_authorized_sync_backup_target);
+    assert_eq!(dto_runtime_unauth.status, "notConfigured");
 }
 
 #[test]
@@ -1227,6 +1259,7 @@ async fn setup_authorized_backup_mirror(
                         max_inodes: 1000,
                         probed_at_secs: 1_760_000_000,
                         delegation: None,
+                        sunset_at: None,
                         error: None,
                         max_entries_per_bucket: None,
                         max_entries_per_bound_bucket: None,
@@ -1931,9 +1964,12 @@ async fn test_replace_local_profile_and_reset_password_via_backup() {
             )
             .expect_err("old password must be rejected after reset");
         assert!(
-            old_login_err
-                .to_string()
-                .contains("Login failed (check password)"),
+            matches!(
+                &old_login_err,
+                human_money_core::Error::Storage(
+                    human_money_core::StorageError::AuthenticationFailed
+                )
+            ),
             "unexpected login error with old password: {}",
             old_login_err
         );
@@ -2637,6 +2673,7 @@ async fn s07_f10_f17_uncached_ack_rejected_no_tofu_and_timeout_zero_backup_statu
             allow: vec![],
             last_members_hash: Default::default(),
             revocation: None,
+            relocation: None,
         };
         crate::state::save_store(
             &mut s,
@@ -2671,7 +2708,7 @@ async fn s07_f10_f17_uncached_ack_rejected_no_tofu_and_timeout_zero_backup_statu
 async fn s07_f1_reconcile_restored_wallet_blocks_clear_when_fork_alert_with_offline_and_anchored_vouchers(
 ) {
     use crate::test_support::{create_test_state, setup_test_app, ALICE_PHRASE};
-    use human_money_core::humoco_proto::manifest::{AnchorAuthority, AnchorManifest, NominatedBy};
+    use human_money_core::humoco_proto::manifest::AnchorManifest;
     use human_money_core::models::voucher::{NewVoucherData, ValueDefinition};
 
     let base_dir = temp_test_dir("s07_f1_fork_with_anchored_and_offline");
@@ -2687,24 +2724,17 @@ async fn s07_f1_reconcile_restored_wallet_blocks_clear_when_fork_alert_with_offl
         human_money_core::humoco_proto::decode_hex_fixed::<32>(&server.lock_pubkey).unwrap();
 
     let manifest = AnchorManifest {
-        revision: 1,
-        threshold: 1,
-        servers: vec![crate::sync_client::signed_server_entry_for_test(
+        server: crate::sync_client::signed_server_entry_for_test(
             format!("{}/sync.php", server.base_url),
             format!("{}/f1_l2", server.base_url),
             &admin_sk,
             lock_pub_bytes,
-            NominatedBy::Creator,
-        )],
-        authority: AnchorAuthority {
-            creator_mig_pub: [0x22u8; 32],
-            cosigner_mig_pubs: vec![],
-        },
-        migration_chain: vec![],
+        ),
+        creator_root_pub: [0x22u8; 32],
         issued_at_ms: 1_760_000_000_000,
         retain_until_quarter: 20294,
     };
-    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    let anchor_id = manifest.anchor_id().unwrap();
 
     {
         let ft_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
@@ -3459,117 +3489,75 @@ async fn spawn_static_404_http_server() -> (u16, tokio::task::JoinHandle<()>) {
     (port, handle)
 }
 
-struct Mock404Setup {
+struct MockUnreachableSetup {
     _dir: TempDirGuard,
-    tasks: Vec<tokio::task::JoinHandle<()>>,
     state: crate::state::AppState,
     lid: String,
 }
 
-impl Drop for Mock404Setup {
-    fn drop(&mut self) {
-        for h in &self.tasks {
-            h.abort();
-        }
-    }
-}
-
-async fn setup_2of3_404_anchored_wallet(
+async fn setup_unreachable_anchored_wallet(
     name: &str,
     pw: &str,
     set_fork_lock: bool,
     initial_pending_reconcile: bool,
-) -> Mock404Setup {
+) -> MockUnreachableSetup {
     use ed25519_dalek::{Signer, SigningKey};
-    use human_money_core::humoco_proto::{
-        encode_quarter, AnchorAuthority, AnchorManifest, GenesisTicket, NominatedBy,
-    };
+    use human_money_core::humoco_proto::{encode_quarter, AnchorManifest, GenesisTicket};
     use human_money_core::models::profile::PublicProfile;
     use human_money_core::models::voucher::{NewVoucherData, ValueDefinition};
     use human_money_core::services::l2_gateway;
 
     let dir_guard = temp_test_dir(name);
-    let (p0, h0) = spawn_static_404_http_server().await;
-    let (p1, h1) = spawn_static_404_http_server().await;
-
     let dead_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let p2_dead = dead_listener.local_addr().unwrap().port();
+    let p_dead = dead_listener.local_addr().unwrap().port();
     drop(dead_listener);
 
     let (mut svc, _) = human_money_core::test_utils::setup_service_with_profile(
         &dir_guard.0,
         &human_money_core::test_utils::ACTORS.alice,
-        "Alice2of3",
+        "AliceN1Unreach",
         pw,
     );
     let uid = svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
     let anchor_nonce = [88u8; 32];
     let creator_mig_pub = svc
         .with_wallet_and_identity(|_, id| {
-            l2_gateway::derive_anchor_mig_signing_key(id, &anchor_nonce)
+            l2_gateway::derive_anchor_root_signing_key(id, &anchor_nonce)
                 .map(|k| k.verifying_key().to_bytes())
         })
         .unwrap()
         .unwrap();
     let retain_q = encode_quarter(2035, 4).unwrap();
     let sk0 = SigningKey::from_bytes(&[81u8; 32]);
-    let sk1 = SigningKey::from_bytes(&[82u8; 32]);
-    let sk2 = SigningKey::from_bytes(&[83u8; 32]);
     let lp0 = sk0.verifying_key().to_bytes();
-    let lp1 = sk1.verifying_key().to_bytes();
     let se0 = crate::sync_client::signed_server_entry_for_test(
-        format!("http://127.0.0.1:{p0}/sync.php"),
-        format!("http://127.0.0.1:{p0}/d"),
+        format!("http://127.0.0.1:{p_dead}/sync.php"),
+        format!("http://127.0.0.1:{p_dead}/d"),
         &sk0,
         lp0,
-        NominatedBy::Creator,
-    );
-    let se1 = crate::sync_client::signed_server_entry_for_test(
-        format!("http://127.0.0.1:{p1}/sync.php"),
-        format!("http://127.0.0.1:{p1}/d"),
-        &sk1,
-        lp1,
-        NominatedBy::Creator,
-    );
-    let se2 = crate::sync_client::signed_server_entry_for_test(
-        format!("http://127.0.0.1:{p2_dead}/sync.php"),
-        format!("http://127.0.0.1:{p2_dead}/d"),
-        &sk2,
-        sk2.verifying_key().to_bytes(),
-        NominatedBy::Creator,
     );
     let manifest = AnchorManifest {
-        revision: 1,
-        threshold: 2,
-        servers: vec![se0.clone(), se1.clone(), se2],
-        authority: AnchorAuthority {
-            creator_mig_pub,
-            cosigner_mig_pubs: vec![],
-        },
-        migration_chain: vec![],
+        server: se0.clone(),
+        creator_root_pub: creator_mig_pub,
         issued_at_ms: 1_760_000_000_000,
         retain_until_quarter: retain_q,
     };
-    let anchor_id = manifest.rev1_anchor_id().unwrap();
-    let tickets: Vec<GenesisTicket> = [
-        (&sk0, lp0),
-        (&sk1, lp1),
-        (&sk2, sk2.verifying_key().to_bytes()),
-    ]
-    .into_iter()
-    .map(|(sk, lp)| {
-        let mut t = GenesisTicket {
-            anchor_id,
-            retain_until_quarter: retain_q,
-            issued_at: 1_760_000_000,
-            lock_pub: lp,
-            sig: [0u8; 64],
-            bound_root_slot: None,
-        };
-        t.sig = sk.sign(&t.digest()).to_bytes();
-        t
-    })
-    .collect();
+    let anchor_id = manifest.anchor_id().unwrap();
+    let tickets: Vec<GenesisTicket> = [(&sk0, lp0)]
+        .into_iter()
+        .map(|(sk, lp)| {
+            let mut t = GenesisTicket {
+                anchor_id,
+                retain_until_quarter: retain_q,
+                issued_at: 1_760_000_000,
+                lock_pub: lp,
+                sig: [0u8; 64],
+                bound_root_slot: None,
+            };
+            t.sig = sk.sign(&t.digest()).to_bytes();
+            t
+        })
+        .collect();
     svc.register_l2_anchor_template_with_nonce(
         manifest.clone(),
         tickets,
@@ -3650,6 +3638,7 @@ async fn setup_2of3_404_anchored_wallet(
                     issued_at: se.locator_issued_at,
                     sig: hex::encode(se.locator_sig),
                 }),
+                sunset_at: None,
                 error: None,
             }
         };
@@ -3658,8 +3647,6 @@ async fn setup_2of3_404_anchored_wallet(
                 lc.pending_restore_l2_reconciliation = true;
                 lc.l2_probe_cache
                     .insert(hex::encode(se0.lock_pub), make_probe(&se0));
-                lc.l2_probe_cache
-                    .insert(hex::encode(se1.lock_pub), make_probe(&se1));
                 if set_fork_lock {
                     lc.wallet_sync_alert = Some(crate::settings::WalletSyncAlert {
                         kind: "fork_detected".to_string(),
@@ -3675,9 +3662,8 @@ async fn setup_2of3_404_anchored_wallet(
             })
             .unwrap();
     }
-    Mock404Setup {
+    MockUnreachableSetup {
         _dir: dir_guard,
-        tasks: vec![h0, h1],
         state,
         lid,
     }
@@ -3686,37 +3672,41 @@ async fn setup_2of3_404_anchored_wallet(
 #[tokio::test]
 async fn test_10c_cleared_fork_inconclusive_404_keeps_restore_lock_and_returns_partial() {
     let pw = "Pw10cPartial!";
-    let setup = setup_2of3_404_anchored_wallet("10c_cleared_fork_partial", pw, true, false).await;
+    let setup =
+        setup_unreachable_anchored_wallet("10c_cleared_fork_partial", pw, true, false).await;
 
     let res = super::reconcile_restored_wallet_l2_impl(Some(pw.to_string()), &setup.state)
         .await
         .unwrap();
     assert!(
         res.pending_restore_l2_reconciliation,
-        "2-of-3 404 after ForkDetected clear is Inconclusive and MUST keep pending_restore_l2_reconciliation=true"
+        "unreachable N=1 protection server after ForkDetected clear is Inconclusive and MUST keep pending_restore_l2_reconciliation=true"
     );
-    assert_eq!(res.l2_reconciliation_status, "partial");
+    assert_eq!(res.l2_reconciliation_status, "offline");
 
     let s = setup.state.lock_service().unwrap();
     let v_status = s
         .with_wallet(|w| w.voucher_store.vouchers[&setup.lid].status.clone())
         .unwrap();
     assert!(
+        matches!(v_status, human_money_core::VoucherStatus::Active),
+        "voucher status stays Active under global ForkDetected/restore spend lock when N=1 server is offline, got {v_status:?}"
+    );
+    assert!(
         matches!(
-            v_status,
-            human_money_core::VoucherStatus::PendingReconciliation {
-                has_l2_anchor: true,
-                restore_status: human_money_core::wallet::instance::PendingRestoreStatus::Active,
-            }
+            s.get_seal_lock_reason(Some(pw)),
+            Ok(Some(
+                human_money_core::models::seal::SealLockReason::ForkDetected
+            ))
         ),
-        "voucher must transition to PendingReconciliation on partial 2-of-3 404, got {v_status:?}"
+        "ForkDetected seal lock must remain intact while N=1 protection server is unreachable"
     );
 }
 
 #[tokio::test]
 async fn test_10c_reconcile_if_pending_refuses_clear_when_anchored_pending_remains() {
     let pw = "Pw10cIfPending!";
-    let setup = setup_2of3_404_anchored_wallet("10c_if_pending_partial", pw, false, true).await;
+    let setup = setup_unreachable_anchored_wallet("10c_if_pending_partial", pw, false, true).await;
     let session = {
         let s = setup.state.lock_service().unwrap();
         setup.state.session_token_for_service(&s).unwrap()
@@ -4011,9 +4001,7 @@ impl Drop for PostGcSetup {
 
 async fn setup_post_gc_and_fresh_anchored_wallet(pw: &str) -> PostGcSetup {
     use ed25519_dalek::{Signer, SigningKey};
-    use human_money_core::humoco_proto::{
-        encode_quarter, AnchorAuthority, AnchorManifest, GenesisTicket, NominatedBy,
-    };
+    use human_money_core::humoco_proto::{encode_quarter, AnchorManifest, GenesisTicket};
     use human_money_core::models::profile::PublicProfile;
     use human_money_core::models::voucher::{NewVoucherData, ValueDefinition};
     use human_money_core::services::l2_gateway;
@@ -4041,67 +4029,44 @@ async fn setup_post_gc_and_fresh_anchored_wallet(pw: &str) -> PostGcSetup {
     ) {
         let cmig = svc
             .with_wallet_and_identity(|_, id| {
-                l2_gateway::derive_anchor_mig_signing_key(id, nonce)
+                l2_gateway::derive_anchor_root_signing_key(id, nonce)
                     .map(|k| k.verifying_key().to_bytes())
             })
             .unwrap()
             .unwrap();
-        let keys = [
-            SigningKey::from_bytes(&[seed; 32]),
-            SigningKey::from_bytes(&[seed + 1; 32]),
-            SigningKey::from_bytes(&[seed + 2; 32]),
-        ];
-        let ports = [p0, p1, p2];
-        let servers: Vec<_> = keys
-            .iter()
-            .zip(ports)
-            .map(|(sk, p)| {
-                crate::sync_client::signed_server_entry_for_test(
-                    format!("http://127.0.0.1:{p}/sync.php"),
-                    format!("http://127.0.0.1:{p}/d"),
-                    sk,
-                    sk.verifying_key().to_bytes(),
-                    NominatedBy::Creator,
-                )
-            })
-            .collect();
+        let sk = SigningKey::from_bytes(&[seed; 32]);
+        let _ = (p1, p2);
+        let server = crate::sync_client::signed_server_entry_for_test(
+            format!("http://127.0.0.1:{p0}/sync.php"),
+            format!("http://127.0.0.1:{p0}/d"),
+            &sk,
+            sk.verifying_key().to_bytes(),
+        );
         let manifest = AnchorManifest {
-            revision: 1,
-            threshold: 2,
-            servers: servers.clone(),
-            authority: AnchorAuthority {
-                creator_mig_pub: cmig,
-                cosigner_mig_pubs: vec![],
-            },
-            migration_chain: vec![],
+            server: server.clone(),
+            creator_root_pub: cmig,
             issued_at_ms: 1_580_000_000_000,
             retain_until_quarter: retain_q,
         };
-        let aid = manifest.rev1_anchor_id().unwrap();
-        let tickets: Vec<_> = keys
-            .iter()
-            .map(|sk| {
-                let mut t = GenesisTicket {
-                    anchor_id: aid,
-                    retain_until_quarter: retain_q,
-                    issued_at: 1_580_000_000,
-                    lock_pub: sk.verifying_key().to_bytes(),
-                    sig: [0u8; 64],
-                    bound_root_slot: None,
-                };
-                t.sig = sk.sign(&t.digest()).to_bytes();
-                t
-            })
-            .collect();
+        let aid = manifest.anchor_id().unwrap();
+        let mut ticket = GenesisTicket {
+            anchor_id: aid,
+            retain_until_quarter: retain_q,
+            issued_at: 1_580_000_000,
+            lock_pub: sk.verifying_key().to_bytes(),
+            sig: [0u8; 64],
+            bound_root_slot: None,
+        };
+        ticket.sig = sk.sign(&ticket.digest()).to_bytes();
         svc.register_l2_anchor_template_with_nonce(
             manifest.clone(),
-            tickets,
+            vec![ticket],
             Some(nonce),
             Some(pw),
         )
         .unwrap();
         svc.update_l2_anchor_manifest(manifest, Some(pw)).unwrap();
-        (aid, servers, retain_q)
+        (aid, vec![server], retain_q)
     };
 
     let (aid_gc, servers_gc, retain_q_gc) =
@@ -4228,6 +4193,7 @@ async fn setup_post_gc_and_fresh_anchored_wallet(pw: &str) -> PostGcSetup {
                     issued_at: se.locator_issued_at,
                     sig: hex::encode(se.locator_sig),
                 }),
+                sunset_at: None,
                 error: None,
             }
         };
@@ -5740,7 +5706,7 @@ fn issue5_restore_replaces_same_identity_sibling_with_corrupt_seal_and_journal()
 
     let mut service = setup_test_app(&wallet_dir, "Alice Primary", password);
     let old_folder = service.active_profile_folder_name().unwrap();
-    let alice_identity = service
+    let _alice_identity = service
         .with_wallet_and_identity(|_, id| id.clone())
         .unwrap();
 
@@ -5780,7 +5746,7 @@ fn issue5_restore_replaces_same_identity_sibling_with_corrupt_seal_and_journal()
         passphrase: None,
         language: human_money_core::MnemonicLanguage::English,
     };
-    let (outcome, name, _) = restore_backup_impl(
+    let (outcome, _name, _) = restore_backup_impl(
         &sync_dir,
         creds,
         "NewPassword123!",
@@ -5790,11 +5756,9 @@ fn issue5_restore_replaces_same_identity_sibling_with_corrupt_seal_and_journal()
     .unwrap();
 
     let final_name = super::restore::replace_local_profile_with_restored(
+        &mut restore_service,
         &wallet_dir,
         &old_folder,
-        &outcome.folder_name,
-        &alice_identity,
-        name,
     )
     .expect("restore replacement must succeed via integrity record even if sibling seal/wallet is corrupt");
     assert_eq!(final_name, "Alice Primary");
@@ -5810,16 +5774,1082 @@ fn issue5_restore_replaces_same_identity_sibling_with_corrupt_seal_and_journal()
     fs::write(rogue_dir.join("seal.enc"), b"{corrupt").unwrap();
     fs::write(rogue_dir.join("storage_integrity.json"), b"{corrupt").unwrap();
     let err = super::restore::replace_local_profile_with_restored(
+        &mut restore_service,
         &wallet_dir,
         "rogue_corrupt",
-        &outcome.folder_name,
-        &alice_identity,
-        "Alice Primary".to_string(),
     )
     .expect_err("replacement must fail closed when neither seal nor integrity proves ownership");
     assert!(
         err.message.contains("ownership could not be verified"),
         "unexpected unverified-ownership error: {}",
         err.message
+    );
+}
+
+struct PaketBServerEntry {
+    server: crate::test_support::MockSyncServer,
+    write_url: String,
+    read_url: String,
+    drop_pub: String,
+}
+
+async fn start_private_mock_sync(
+    tag: &str,
+    seed_byte: u8,
+    my_ed_sk: &ed25519_dalek::SigningKey,
+    channels: Option<&[&str]>,
+) -> PaketBServerEntry {
+    let (_sk, vk, _) = humoco_market::derive_drop_admin_keypair(&[seed_byte; 32], 0);
+    let drop_pub = hex::encode(vk.to_bytes());
+    let server =
+        crate::test_support::MockSyncServer::start(tag.to_string(), drop_pub.clone()).await;
+    let stealth_pk = humoco_market::derive_member_stealth_pubkey(my_ed_sk, &drop_pub).unwrap();
+    if let Some(chs) = channels {
+        let mut cm = server.channel_members.lock().unwrap();
+        for ch in chs {
+            cm.insert((*ch).to_string(), vec![stealth_pk.clone()]);
+        }
+    } else {
+        server.members.lock().unwrap().push(stealth_pk);
+    }
+    let write_url = format!("{}/sync.php", server.base_url);
+    let read_url = format!("{}/{}", server.base_url, tag);
+    PaketBServerEntry {
+        server,
+        write_url,
+        read_url,
+        drop_pub,
+    }
+}
+
+async fn start_public_mock_sync(
+    tag: &str,
+    seed_byte: u8,
+    master_seed: &[u8; 32],
+    is_starter_sync: bool,
+) -> (PaketBServerEntry, crate::settings::StoredPublicSync, String) {
+    let (_sk, vk, _) = humoco_market::derive_drop_admin_keypair(&[seed_byte; 32], 0);
+    let drop_pub = hex::encode(vk.to_bytes());
+    let server =
+        crate::test_support::MockSyncServer::start(tag.to_string(), drop_pub.clone()).await;
+    let write_url = format!("{}/sync.php", server.base_url);
+    let read_url = format!("{}/{}", server.base_url, tag);
+    let canonical_url = humoco_market::canonicalize_write_url(&write_url).unwrap();
+    let (_, _, pub_hex) =
+        humoco_market::derive_public_drop_keypair(master_seed, &canonical_url).unwrap();
+    server.members.lock().unwrap().push(pub_hex.clone());
+    let stored = crate::settings::StoredPublicSync {
+        write_url: write_url.clone(),
+        read_url: read_url.clone(),
+        drop_pub: drop_pub.clone(),
+        access_pubkey: pub_hex.clone(),
+        enabled: true,
+        authorized_channels: vec!["card".into(), "post".into(), "backup".into()],
+        status: "active".into(),
+        is_starter_sync,
+        registration_mode: Some("pow".into()),
+        backup_ttl_days: Some(90),
+        ..Default::default()
+    };
+    (
+        PaketBServerEntry {
+            server,
+            write_url,
+            read_url,
+            drop_pub,
+        },
+        stored,
+        pub_hex,
+    )
+}
+
+fn setup_paket_b_wallet(
+    name: &str,
+    password: &str,
+) -> (
+    TempDirGuard,
+    crate::AppState,
+    ed25519_dalek::SigningKey,
+    [u8; 32],
+) {
+    let dir = temp_test_dir(name);
+    let svc = crate::test_support::setup_test_app(
+        &dir.join("wallet"),
+        "Alice",
+        crate::test_support::ALICE_PHRASE,
+        password,
+    );
+    let state = crate::test_support::create_test_state(svc);
+    let (my_ed_sk, master_seed) = {
+        let s = state.service.lock().unwrap();
+        let sk = s
+            .with_wallet_and_identity(|_, id| id.signing_key.clone())
+            .unwrap();
+        let seed = sk.to_bytes();
+        (sk, seed)
+    };
+    (dir, state, my_ed_sk, master_seed)
+}
+
+fn to_contact_desc(e: &PaketBServerEntry) -> crate::models::FrontendSyncDescriptor {
+    crate::models::FrontendSyncDescriptor {
+        write_url: e.write_url.clone(),
+        read_url: e.read_url.clone(),
+        drop_pub: e.drop_pub.clone(),
+        status: "active".into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn paket_b_keeps_starter_sync_with_single_private_target() {
+    let pw = "TestPassword123!";
+    let (_dir, state, my_ed_sk, master_seed) = setup_paket_b_wallet("pb_single_priv", pw);
+    let f1 = start_private_mock_sync("f1", 0x11, &my_ed_sk, None).await;
+    let (starter, starter_stored, starter_pk) =
+        start_public_mock_sync("starter", 0x91, &master_seed, true).await;
+
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(pw), |p| {
+                p.sync_backup_enabled = true;
+                p.market_selected_syncs = vec![to_contact_desc(&f1)];
+                p.public_syncs = vec![starter_stored.clone()];
+            })
+            .unwrap();
+    }
+
+    let res = super::sync_backup_with_standards_impl(Some(pw.into()), None, HashMap::new(), &state)
+        .await
+        .unwrap();
+    assert_eq!(res.uploaded_to, 2, "errors: {:?}", res.errors);
+    assert!(starter
+        .server
+        .slots
+        .lock()
+        .unwrap()
+        .contains_key(&format!("{starter_pk}.backup")));
+    let policy = state
+        .get_or_load_security_policy(&mut state.service.lock().unwrap(), Some(pw))
+        .unwrap();
+    assert_eq!(policy.public_syncs.len(), 1);
+}
+
+#[tokio::test]
+async fn paket_b_keeps_starter_when_extra_friends_lack_backup_channel() {
+    let pw = "TestPassword123!";
+    let (_dir, state, my_ed_sk, master_seed) = setup_paket_b_wallet("pb_no_backup_ch", pw);
+    let f1 = start_private_mock_sync("f1", 0x12, &my_ed_sk, None).await;
+    let f2 = start_private_mock_sync("f2", 0x13, &my_ed_sk, Some(&["card", "post"])).await;
+    let f3 = start_private_mock_sync("f3", 0x14, &my_ed_sk, Some(&["card", "post"])).await;
+    let (starter, starter_stored, starter_pk) =
+        start_public_mock_sync("starter", 0x92, &master_seed, true).await;
+
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(pw), |p| {
+                p.sync_backup_enabled = true;
+                p.market_selected_syncs = vec![
+                    to_contact_desc(&f1),
+                    to_contact_desc(&f2),
+                    to_contact_desc(&f3),
+                ];
+                p.public_syncs = vec![starter_stored.clone()];
+            })
+            .unwrap();
+    }
+
+    let res = super::sync_backup_with_standards_impl(Some(pw.into()), None, HashMap::new(), &state)
+        .await
+        .unwrap();
+    assert_eq!(res.uploaded_to, 2, "errors: {:?}", res.errors);
+    assert!(starter
+        .server
+        .slots
+        .lock()
+        .unwrap()
+        .contains_key(&format!("{starter_pk}.backup")));
+    let policy = state
+        .get_or_load_security_policy(&mut state.service.lock().unwrap(), Some(pw))
+        .unwrap();
+    assert_eq!(policy.public_syncs.len(), 1);
+}
+
+#[tokio::test]
+async fn paket_b_keeps_starter_when_two_private_urls_share_same_drop_pub_alias() {
+    let pw = "TestPassword123!";
+    let (_dir, state, my_ed_sk, master_seed) = setup_paket_b_wallet("pb_alias_drop_pub", pw);
+    let f1 = start_private_mock_sync("f1", 0x15, &my_ed_sk, None).await;
+    // Same seed_byte 0x15 => identical drop_pub (alias server)
+    let f2_alias = start_private_mock_sync("f2a", 0x15, &my_ed_sk, None).await;
+    let (starter, starter_stored, starter_pk) =
+        start_public_mock_sync("starter", 0x93, &master_seed, true).await;
+
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(pw), |p| {
+                p.sync_backup_enabled = true;
+                p.market_selected_syncs = vec![to_contact_desc(&f1), to_contact_desc(&f2_alias)];
+                p.public_syncs = vec![starter_stored.clone()];
+            })
+            .unwrap();
+    }
+
+    let res = super::sync_backup_with_standards_impl(Some(pw.into()), None, HashMap::new(), &state)
+        .await
+        .unwrap();
+    assert_eq!(res.uploaded_to, 3, "errors: {:?}", res.errors);
+    assert!(starter
+        .server
+        .slots
+        .lock()
+        .unwrap()
+        .contains_key(&format!("{starter_pk}.backup")));
+    let policy = state
+        .get_or_load_security_policy(&mut state.service.lock().unwrap(), Some(pw))
+        .unwrap();
+    assert_eq!(policy.public_syncs.len(), 1);
+}
+
+#[tokio::test]
+async fn paket_b_blocks_retirement_on_507_then_retires_after_two_independent_uploads_with_guardian_no_deadlock(
+) {
+    use crate::models::recovery::{
+        GuardianAssignmentRecord, GuardianAssignmentStatus, RecoveryOwnerState,
+    };
+
+    let pw = "TestPassword123!";
+    let (_dir, state, my_ed_sk, master_seed) = setup_paket_b_wallet("pb_507_and_retire", pw);
+    let f1 = start_private_mock_sync("f1", 0x21, &my_ed_sk, None).await;
+    let f2 = start_private_mock_sync("f2", 0x22, &my_ed_sk, None).await;
+    let (starter, starter_stored, starter_pk) =
+        start_public_mock_sync("starter", 0x94, &master_seed, true).await;
+
+    // Seed a confirmed guardian to verify locator enqueue completes without deadlocking on backup_op_lock.
+    {
+        let owner_did = state
+            .service
+            .lock()
+            .unwrap()
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let bob_did = human_money_core::crypto::create_user_id(
+            &ed25519_dalek::SigningKey::from_bytes(&[0xBB; 32]).verifying_key(),
+        )
+        .unwrap();
+        let owner_state = RecoveryOwnerState {
+            rotation_epoch: 1,
+            threshold_m: 1,
+            question_ids: [1, 2, 3],
+            guardians: vec![GuardianAssignmentRecord {
+                user_id: bob_did,
+                display_name: "Bob".into(),
+                share_index: 1,
+                status: GuardianAssignmentStatus::Confirmed {
+                    acked_at: 1_760_000_000,
+                },
+                assigned_at: 1_760_000_000,
+                sealed_entry: humoco_market::GuardianVaultEntry {
+                    owner_did,
+                    owner_display_name: "Alice".into(),
+                    rotation_epoch: 1,
+                    threshold_m: 1,
+                    total_n: 1,
+                    share: humoco_market::ShamirShare {
+                        index: 1,
+                        y: [0x11; 32],
+                    },
+                    share_commitments: vec![[0x22; 16]],
+                    r_enc: vec![0x44; 32],
+                    kdf_params: humoco_market::RecoveryKdfParams {
+                        m_kib: 1024,
+                        t_cost: 1,
+                        p_cost: 1,
+                        salt: [0x55; 16],
+                    },
+                    question_ids: [1, 2, 3],
+                    owner_sig: [0x66; 64],
+                    backup_sync_descriptors: Vec::new(),
+                    updated_at: 1_760_000_000,
+                },
+            }],
+            ..Default::default()
+        };
+        let mut s = state.service.lock().unwrap();
+        crate::state::save_store(
+            &mut s,
+            crate::state::STORE_RECOVERY_OWNER,
+            &owner_state,
+            Some(pw),
+        )
+        .unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(pw), |p| {
+                p.sync_backup_enabled = true;
+                p.market_selected_syncs = vec![to_contact_desc(&f1), to_contact_desc(&f2)];
+                p.public_syncs = vec![starter_stored.clone()];
+            })
+            .unwrap();
+    }
+
+    // Phase 1: f2 fails PUT backup with 507 => starter must NOT retire; starter receives backup
+    f2.server
+        .fail_put_channels
+        .lock()
+        .unwrap()
+        .insert("backup".into(), 507);
+    let r1 = super::sync_backup_with_standards_impl(Some(pw.into()), None, HashMap::new(), &state)
+        .await
+        .unwrap();
+    assert_eq!(
+        r1.uploaded_to, 1,
+        "only f1 succeeded; errors: {:?}",
+        r1.errors
+    );
+    assert!(
+        state
+            .get_or_load_security_policy(&mut state.service.lock().unwrap(), Some(pw))
+            .unwrap()
+            .public_syncs
+            .len()
+            == 1
+    );
+
+    // Phase 2: f2 recovers from 507; now both private mirrors upload cleanly and starter retires.
+    f2.server.fail_put_channels.lock().unwrap().clear();
+    state.update_sync_quota_exceeded(&f2.write_url, "backup", false);
+    starter
+        .server
+        .slots
+        .lock()
+        .unwrap()
+        .insert(format!("{starter_pk}.card"), b"starter-card".to_vec());
+    let reqs_before = *starter.server.request_count.lock().unwrap();
+
+    let r2 = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        super::sync_backup_with_standards_impl(Some(pw.into()), None, HashMap::new(), &state),
+    )
+    .await
+    .expect("starter retirement with guardians must not deadlock")
+    .unwrap();
+    assert_eq!(
+        r2.uploaded_to, 2,
+        "both f1 and f2 must upload cleanly: {:?}",
+        r2.errors
+    );
+
+    // Starter must have been skipped during backup probe/upload (only 1 DELETE ?account request!)
+    let reqs_after = *starter.server.request_count.lock().unwrap();
+    assert_eq!(
+        reqs_after - reqs_before,
+        1,
+        "starter should only receive DELETE ?account, zero HEAD/PUT"
+    );
+    assert!(
+        !starter
+            .server
+            .slots
+            .lock()
+            .unwrap()
+            .contains_key(&format!("{starter_pk}.card")),
+        "DELETE ?account must wipe starter slots"
+    );
+
+    let mut s = state.service.lock().unwrap();
+    assert!(state
+        .get_or_load_security_policy(&mut s, Some(pw))
+        .unwrap()
+        .public_syncs
+        .is_empty());
+    let ps = crate::services::post_service::load_post_state_with_service(&mut s, Some(pw)).unwrap();
+    assert_eq!(
+        ps.outbox_entries.len(),
+        1,
+        "guardian locator update must be enqueued after starter retirement"
+    );
+}
+
+#[tokio::test]
+async fn paket_b_offline_starter_still_retires_locally_and_pinned_or_community_stay() {
+    let pw = "TestPassword123!";
+    let (_dir, state, my_ed_sk, master_seed) = setup_paket_b_wallet("pb_offline_and_pinned", pw);
+    let f1 = start_private_mock_sync("f1", 0x31, &my_ed_sk, None).await;
+    let f2 = start_private_mock_sync("f2", 0x32, &my_ed_sk, None).await;
+    let (mut offline_starter, offline_stored, _) =
+        start_public_mock_sync("off_starter", 0x95, &master_seed, true).await;
+    let (_pinned_starter, pinned_stored, _) =
+        start_public_mock_sync("pin_starter", 0x96, &master_seed, true).await;
+    let (_community, community_stored, _) =
+        start_public_mock_sync("comm", 0x97, &master_seed, false).await;
+
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(pw), |p| {
+                p.sync_backup_enabled = true;
+                p.market_selected_syncs = vec![to_contact_desc(&f1), to_contact_desc(&f2)];
+                p.public_syncs = vec![
+                    offline_stored.clone(),
+                    pinned_stored.clone(),
+                    community_stored.clone(),
+                ];
+                p.sync_priority_urls = vec![pinned_stored.write_url.clone()];
+            })
+            .unwrap();
+    }
+
+    // Shut down offline starter before backup sync
+    offline_starter
+        .server
+        ._shutdown_tx
+        .take()
+        .expect("starter shutdown channel must exist")
+        .send(())
+        .expect("shutdown signal must send");
+
+    let res = super::sync_backup_with_standards_impl(Some(pw.into()), None, HashMap::new(), &state)
+        .await
+        .unwrap();
+    assert!(res.uploaded_to >= 2, "errors: {:?}", res.errors);
+
+    let policy = state
+        .get_or_load_security_policy(&mut state.service.lock().unwrap(), Some(pw))
+        .unwrap();
+    let remaining_urls: Vec<&str> = policy
+        .public_syncs
+        .iter()
+        .map(|d| d.write_url.as_str())
+        .collect();
+    assert!(
+        !remaining_urls.contains(&offline_stored.write_url.as_str()),
+        "offline unpinned starter must still be removed locally"
+    );
+    assert!(
+        remaining_urls.contains(&pinned_stored.write_url.as_str()),
+        "manually pinned starter must never be auto-deleted"
+    );
+    assert!(
+        remaining_urls.contains(&community_stored.write_url.as_str()),
+        "regular community public sync (is_starter_sync=false) must never be auto-deleted"
+    );
+}
+
+#[tokio::test]
+async fn paket_b_recovery_descriptors_cap_at_top_3_max_card_drops() {
+    let pw = "TestPassword123!";
+    let (_dir, state, my_ed_sk, _) = setup_paket_b_wallet("pb_recovery_top3", pw);
+    let f1 = start_private_mock_sync("r1", 0x41, &my_ed_sk, None).await;
+    let f2 = start_private_mock_sync("r2", 0x42, &my_ed_sk, None).await;
+    let f3 = start_private_mock_sync("r3", 0x43, &my_ed_sk, None).await;
+    let f4 = start_private_mock_sync("r4", 0x44, &my_ed_sk, None).await;
+
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(pw), |p| {
+                p.market_selected_syncs = vec![
+                    to_contact_desc(&f1),
+                    to_contact_desc(&f2),
+                    to_contact_desc(&f3),
+                    to_contact_desc(&f4),
+                ];
+            })
+            .unwrap();
+    }
+
+    let kit =
+        crate::services::recovery_service::export_profile_mnemonic_impl(pw.to_string(), &state)
+            .unwrap()
+            .expect("kit must export");
+    assert_eq!(kit.sync_urls.len(), humoco_market::MAX_CARD_DROPS);
+}
+
+#[tokio::test]
+async fn paket_b_does_not_retire_starter_when_mirror_fails_inspection() {
+    let pw = "TestPassword123!";
+    let (_dir, state, my_ed_sk, master_seed) = setup_paket_b_wallet("pb_inspect_skip_keep", pw);
+    let f1 = start_private_mock_sync("f1_insp", 0x51, &my_ed_sk, None).await;
+    let f2 = start_private_mock_sync("f2_insp", 0x52, &my_ed_sk, None).await;
+    let (_starter, starter_stored, _starter_pk) =
+        start_public_mock_sync("starter_insp", 0x97, &master_seed, true).await;
+
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(pw), |p| {
+                p.sync_backup_enabled = true;
+                p.market_selected_syncs = vec![to_contact_desc(&f1), to_contact_desc(&f2)];
+                p.public_syncs = vec![starter_stored.clone()];
+            })
+            .unwrap();
+    }
+
+    // Run 1: f1 fails PUT 507 so f2 records matching (epoch, tx_nonce) while starter remains.
+    f1.server
+        .fail_put_channels
+        .lock()
+        .unwrap()
+        .insert("backup".into(), 507);
+    let r1 = super::sync_backup_with_standards_impl(Some(pw.into()), None, HashMap::new(), &state)
+        .await
+        .unwrap();
+    assert_eq!(
+        r1.uploaded_to, 1,
+        "only f2 uploaded in Run 1; errors: {:?}",
+        r1.errors
+    );
+    f1.server.fail_put_channels.lock().unwrap().clear();
+    state.update_sync_quota_exceeded(&f1.write_url, "backup", false);
+
+    // Force remote inspection on f2 without altering its local (epoch, tx_nonce) mirror entry,
+    // and make GET backup fail with HTTP 500 so f2 lands in inspection.skip_urls.
+    {
+        let norm_f2 = crate::services::sync_endpoints::normalize_sync_url(&f2.write_url);
+        let mut s = state.service.lock().unwrap();
+        let mut st: crate::state::StoredBackupSyncState = crate::state::load_store_or_default(
+            &mut s,
+            crate::state::STORE_BACKUP_SYNC_STATE,
+            Some(pw),
+        )
+        .unwrap();
+        let entry = st.mirrors_by_write_url.get_mut(&norm_f2).unwrap();
+        entry.base_slot_etag = Some("stale-mismatch-etag".to_string());
+        crate::state::save_store(&mut s, crate::state::STORE_BACKUP_SYNC_STATE, &st, Some(pw))
+            .unwrap();
+    }
+    f2.server
+        .fail_get_channels
+        .lock()
+        .unwrap()
+        .insert("backup".into(), 500);
+
+    // Run 2: f1 uploads cleanly while f2 fails inspection; starter MUST NOT be retired.
+    let r2 = super::sync_backup_with_standards_impl(Some(pw.into()), None, HashMap::new(), &state)
+        .await
+        .unwrap();
+    assert_eq!(
+        r2.uploaded_to, 1,
+        "only f1 uploaded; errors: {:?}",
+        r2.errors
+    );
+    assert!(
+        r2.errors
+            .iter()
+            .any(|e| e.contains("Inspection skipped") && e.contains("500")),
+        "expected f2 inspection failure in errors: {:?}",
+        r2.errors
+    );
+    {
+        let mut s = state.service.lock().unwrap();
+        let pol = state.load_security_policy(&mut s, Some(pw)).unwrap();
+        assert_eq!(
+            pol.public_syncs.len(),
+            1,
+            "unpinned starter must NOT retire while second private mirror failed inspection"
+        );
+    }
+}
+
+#[tokio::test]
+async fn paket_b_quota_exceeded_helper_rejects_empty_and_matches_case_insensitively() {
+    let pw = "TestPassword123!";
+    let (_dir, state, _my_ed_sk, _master_seed) = setup_paket_b_wallet("pb_quota_helper", pw);
+    let url = "https://sync.example.org/sync.php";
+
+    assert!(!state.is_sync_channel_quota_exceeded("", &["backup"]));
+    assert!(!state.is_sync_channel_quota_exceeded(url, &[]));
+
+    state.update_sync_quota_exceeded(url, "backup", true);
+    assert!(state.is_sync_channel_quota_exceeded(url, &["wot", "  BACKUP "]));
+    assert!(!state.is_sync_channel_quota_exceeded(url, &["wot", ""]));
+}
+
+#[tokio::test]
+async fn plan08_delta_backup_survives_65_delta_cycles_and_256_seal_commits() {
+    use crate::test_support::ALICE_PHRASE;
+    use rand::{rngs::OsRng, RngCore};
+
+    let password = "TestPassword123!";
+    let h = setup_base_delta_mirror_harness("plan08_65_delta_cycles", password).await;
+    {
+        let mut limits = h.server.channel_max_bytes.lock().unwrap();
+        limits.insert("backup".to_string(), 5 * 1024 * 1024);
+        limits.insert("backup_delta".to_string(), 524_288);
+    }
+    h.state
+        .service
+        .lock()
+        .unwrap()
+        .unlock_session(password, 3600)
+        .unwrap();
+
+    let mut big_random = vec![0u8; 500 * 1024];
+    OsRng.fill_bytes(&mut big_random);
+    {
+        let mut s = h.state.service.lock().unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "big_blob",
+            &big_random,
+            None,
+        )
+        .unwrap();
+    }
+
+    let res_base = super::sync_backup_with_standards_impl(None, None, HashMap::new(), &h.state)
+        .await
+        .unwrap();
+    assert_eq!(res_base.uploaded_to, 1, "errors: {:?}", res_base.errors);
+    assert!(
+        res_base.padded_bytes >= 262_144,
+        "base padded_bytes={}",
+        res_base.padded_bytes
+    );
+    let base_etag_initial = h
+        .server
+        .etags
+        .lock()
+        .unwrap()
+        .get(&h.base_slot_key)
+        .cloned();
+    let base_nonce = h
+        .state
+        .service
+        .lock()
+        .unwrap()
+        .get_current_seal()
+        .unwrap()
+        .unwrap()
+        .payload
+        .tx_nonce;
+
+    let mut base_rollover_count = 0u64;
+    let mut prev_base_etag = base_etag_initial.clone();
+    let mut last_rollover_nonce = base_nonce;
+    for cycle in 0..66u64 {
+        {
+            let mut s = h.state.service.lock().unwrap();
+            for step in 0..4u64 {
+                let payload = format!("cycle-{cycle}-step-{step}");
+                s.save_blob(
+                    crate::state::StorageTier::Sealed,
+                    "idle_ping_blob",
+                    payload.as_bytes(),
+                    None,
+                )
+                .unwrap();
+            }
+        }
+        let cur_nonce = h
+            .state
+            .service
+            .lock()
+            .unwrap()
+            .get_current_seal()
+            .unwrap()
+            .unwrap()
+            .payload
+            .tx_nonce;
+        let res = super::sync_backup_with_standards_impl(None, None, HashMap::new(), &h.state)
+            .await
+            .unwrap_or_else(|e| panic!("cycle {cycle} failed (base_nonce={base_nonce}): {e:?}"));
+        assert_eq!(res.uploaded_to, 1, "cycle {cycle} errors: {:?}", res.errors);
+        let cur_base_etag = h
+            .server
+            .etags
+            .lock()
+            .unwrap()
+            .get(&h.base_slot_key)
+            .cloned();
+        if cur_base_etag != prev_base_etag {
+            base_rollover_count += 1;
+            prev_base_etag = cur_base_etag;
+            last_rollover_nonce = cur_nonce;
+        } else {
+            assert!(
+                cur_nonce - last_rollover_nonce < super::sync_upload::BACKUP_DELTA_MAX_SEAL_GAP,
+                "cycle {cycle} (gap={}) must have triggered base rollover before reaching 192",
+                cur_nonce - last_rollover_nonce
+            );
+        }
+    }
+    assert_eq!(
+        base_rollover_count, 1,
+        "expected exactly 1 deterministic base rollover within 66 cycles (> 256 seal commits)"
+    );
+
+    let fetch_client = crate::sync_client::create_sync_http_client();
+    let master_seed = {
+        let s = h.state.service.lock().unwrap();
+        s.with_wallet_and_identity(|_w, id| id.signing_key.to_bytes())
+            .unwrap()
+    };
+    let merged_container = match super::fetch_and_merge_backup_slot_strict(
+        &fetch_client,
+        &h.read_url,
+        &h.stealth_pk,
+        &master_seed,
+        None,
+    )
+    .await
+    {
+        super::RemoteBackupFetchOutcome::Ready(c) => c,
+        other => panic!(
+            "merged backup container must be fetched cleanly: {:?}",
+            match other {
+                super::RemoteBackupFetchOutcome::Ready(_) => "Ready".to_string(),
+                super::RemoteBackupFetchOutcome::BaseReadyWithUnreadableDelta {
+                    delta_error,
+                    ..
+                } => delta_error,
+                super::RemoteBackupFetchOutcome::UnsupportedFutureFormat(m)
+                | super::RemoteBackupFetchOutcome::UnreadableLegacyOrCorrupt(m)
+                | super::RemoteBackupFetchOutcome::TransientFailure(m) => m,
+            }
+        ),
+    };
+    let merged_bytes = serde_json::to_vec(&merged_container).unwrap();
+    let staged_file = h.base_dir_path.join("plan08_merged_restore.hmcbackup");
+    crate::services::fs_helpers::write_file_atomic(&staged_file, &merged_bytes).unwrap();
+
+    let restored_wallet_dir = h.base_dir_path.join("restored_wallet");
+    let mut restored_service = AppService::new(&restored_wallet_dir).unwrap();
+    let restore_creds = BackupRestoreCredentials::Mnemonic {
+        phrase: ALICE_PHRASE,
+        passphrase: None,
+        language: human_money_core::MnemonicLanguage::English,
+    };
+    let (outcome, _, _) = super::restore_backup_impl(
+        &staged_file,
+        restore_creds,
+        password,
+        "device-restored".to_string(),
+        &mut restored_service,
+    )
+    .unwrap();
+    let mut verify_service = AppService::new(&restored_wallet_dir).unwrap();
+    verify_service
+        .login(
+            &outcome.folder_name,
+            password,
+            false,
+            "device-restored".to_string(),
+        )
+        .unwrap();
+    assert_eq!(
+        verify_service
+            .load_blob(
+                crate::state::StorageTier::Sealed,
+                "big_blob",
+                Some(password)
+            )
+            .unwrap(),
+        big_random
+    );
+    assert_eq!(
+        verify_service
+            .load_blob(
+                crate::state::StorageTier::Sealed,
+                "idle_ping_blob",
+                Some(password)
+            )
+            .unwrap(),
+        b"cycle-65-step-3"
+    );
+}
+
+#[tokio::test]
+async fn plan08_unauthorized_backup_target_reports_not_configured_and_resets_when_authorized() {
+    use crate::test_support::{create_test_state, setup_test_app, MockSyncServer, ALICE_PHRASE};
+
+    let password = "TestPassword123!";
+    let base_dir = temp_test_dir("plan08_unauth_backup_status");
+    let mut service = setup_test_app(&base_dir.join("wallet"), "Alice", ALICE_PHRASE, password);
+    service.unlock_session(password, 3600).unwrap();
+    let state = create_test_state(service);
+
+    let (_admin_sk, admin_vk, _) = humoco_market::derive_drop_admin_keypair(&[0x42u8; 32], 0);
+    let drop_pub = hex::encode(admin_vk.to_bytes());
+    let server = MockSyncServer::start("alice_unauth".to_string(), drop_pub.clone()).await;
+
+    let stealth_pk = {
+        let s = state.service.lock().unwrap();
+        let my_ed_sk = s
+            .with_wallet_and_identity(|_w, id| id.signing_key.clone())
+            .unwrap();
+        humoco_market::derive_member_stealth_pubkey(&my_ed_sk, &drop_pub).unwrap()
+    };
+    // Member is authorized for "card" ONLY, NOT for "backup".
+    server
+        .channel_members
+        .lock()
+        .unwrap()
+        .insert("card".to_string(), vec![stealth_pk.clone()]);
+    server
+        .channel_members
+        .lock()
+        .unwrap()
+        .insert("backup".to_string(), vec![]);
+
+    let write_url = format!("{}/sync.php", server.base_url);
+    let read_url = format!("{}/alice_unauth", server.base_url);
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(password), |policy| {
+                policy.sync_backup_enabled = true;
+                policy.market_selected_syncs = vec![crate::models::FrontendSyncDescriptor {
+                    write_url,
+                    read_url,
+                    drop_pub,
+                    status: "active".to_string(),
+                    ..Default::default()
+                }];
+            })
+            .unwrap();
+    }
+
+    let res_unauth = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_unauth.authorized_targets, 0);
+    assert!(res_unauth.errors.is_empty());
+    assert!(state.is_sync_backup_all_targets_unauthorized());
+    let dto_unauth = super::get_backup_status_impl(&state).unwrap();
+    assert!(!dto_unauth.has_authorized_sync_backup_target);
+    assert_eq!(dto_unauth.status, "notConfigured");
+
+    // Once the sync operator enables Hop-2 backup (adds stealth_pk to "backup"), next run resets flag to "ok".
+    server
+        .channel_members
+        .lock()
+        .unwrap()
+        .insert("backup".to_string(), vec![stealth_pk]);
+    let res_auth = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        res_auth.authorized_targets, 1,
+        "errors: {:?}",
+        res_auth.errors
+    );
+    assert_eq!(res_auth.uploaded_to, 1, "errors: {:?}", res_auth.errors);
+    assert!(!state.is_sync_backup_all_targets_unauthorized());
+    let dto_ok = super::get_backup_status_impl(&state).unwrap();
+    assert!(dto_ok.has_authorized_sync_backup_target);
+    assert_eq!(dto_ok.status, "ok");
+}
+
+#[tokio::test]
+async fn plan08_fast_path_rejects_local_disk_rollback_despite_matching_server_etags() {
+    use crate::test_support::{create_test_state, setup_test_app, ALICE_PHRASE};
+
+    let password = "TestPassword123!";
+    let base_dir = temp_test_dir("plan08_fast_path_rollback");
+    let wallet_a_dir = base_dir.join("wallet_a");
+    let wallet_rollback_dir = base_dir.join("wallet_rollback");
+
+    let service_a = setup_test_app(&wallet_a_dir, "Alice", ALICE_PHRASE, password);
+    let state_a = create_test_state(service_a);
+    let server = setup_authorized_backup_mirror(&state_a, password).await;
+
+    let res1 = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state_a,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res1.uploaded_to, 1);
+
+    // Snapshot wallet_a at lower tx_nonce BEFORE advancing
+    copy_dir_recursive_for_test(&wallet_a_dir, &wallet_rollback_dir);
+
+    {
+        let mut s = state_a.service.lock().unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "step_after_snapshot",
+            b"newer-data",
+            Some(password),
+        )
+        .unwrap();
+    }
+    let res2 = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state_a,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res2.uploaded_to, 1);
+    let server_slots_before = server.slots.lock().unwrap().clone();
+    let server_etags_before = server.etags.lock().unwrap().clone();
+
+    // Simulate a partial disk rollback where DeviceState backup_sync_state STILL holds the newer
+    // ETags & last_synced_tx_nonce, while L1/seal on disk was rolled back to the earlier snapshot.
+    let newer_backup_sync_state = {
+        let mut s = state_a.service.lock().unwrap();
+        crate::state::load_store_or_default::<crate::state::StoredBackupSyncState>(
+            &mut s,
+            crate::state::STORE_BACKUP_SYNC_STATE,
+            Some(password),
+        )
+        .unwrap()
+    };
+
+    let mut svc_rb = AppService::new(&wallet_rollback_dir).unwrap();
+    let profiles_rb = svc_rb.list_profiles().unwrap();
+    svc_rb
+        .login(
+            &profiles_rb[0].folder_name,
+            password,
+            false,
+            "device-drops-test".to_string(),
+        )
+        .unwrap();
+    let state_rb = create_test_state(svc_rb);
+    {
+        let mut s = state_rb.service.lock().unwrap();
+        crate::state::save_store(
+            &mut s,
+            crate::state::STORE_BACKUP_SYNC_STATE,
+            &newer_backup_sync_state,
+            Some(password),
+        )
+        .unwrap();
+    }
+
+    let res_rb = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state_rb,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_rb.uploaded_to, 0);
+    assert_eq!(*server.slots.lock().unwrap(), server_slots_before);
+    assert_eq!(*server.etags.lock().unwrap(), server_etags_before);
+    let lc_rb = state_rb
+        .get_or_load_internal_lifecycle_locked(Some(password))
+        .unwrap();
+    assert_eq!(
+        lc_rb.wallet_sync_alert.as_ref().map(|a| a.kind.as_str()),
+        Some("stale_local_backup"),
+        "rolled-back local seal with matching server ETags must bypass fast-path and flag stale_local_backup"
+    );
+}
+
+#[tokio::test]
+async fn plan08_legacy_backup_state_without_base_seal_coords_self_heals_with_fresh_base() {
+    use rand::{rngs::OsRng, RngCore};
+
+    let password = "TestPassword123!";
+    let h = setup_base_delta_mirror_harness("plan08_self_heal_legacy", password).await;
+    {
+        let mut limits = h.server.channel_max_bytes.lock().unwrap();
+        limits.insert("backup".to_string(), 5 * 1024 * 1024);
+        limits.insert("backup_delta".to_string(), 524_288);
+    }
+    h.state
+        .service
+        .lock()
+        .unwrap()
+        .unlock_session(password, 3600)
+        .unwrap();
+
+    let mut big_random = vec![0u8; 300 * 1024];
+    OsRng.fill_bytes(&mut big_random);
+    {
+        let mut s = h.state.service.lock().unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "big_blob",
+            &big_random,
+            None,
+        )
+        .unwrap();
+    }
+    let res1 = super::sync_backup_with_standards_impl(None, None, HashMap::new(), &h.state)
+        .await
+        .unwrap();
+    assert_eq!(res1.uploaded_to, 1);
+    let etag1 = h
+        .server
+        .etags
+        .lock()
+        .unwrap()
+        .get(&h.base_slot_key)
+        .cloned();
+
+    // Simulate a pre-PLAN-08 StoredBackupSyncState missing base_seal_epoch/base_seal_tx_nonce
+    // plus an ancient base_manifest_bytes that would fail monotonicity if delta were attempted.
+    {
+        let mut s = h.state.service.lock().unwrap();
+        let mut st: crate::state::StoredBackupSyncState = crate::state::load_store_or_default(
+            &mut s,
+            crate::state::STORE_BACKUP_SYNC_STATE,
+            None,
+        )
+        .unwrap();
+        st.base_seal_epoch = None;
+        st.base_seal_tx_nonce = None;
+        crate::state::save_store(&mut s, crate::state::STORE_BACKUP_SYNC_STATE, &st, None).unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "after_legacy",
+            b"v2",
+            None,
+        )
+        .unwrap();
+    }
+
+    let res2 = super::sync_backup_with_standards_impl(None, None, HashMap::new(), &h.state)
+        .await
+        .expect("legacy state with None base_seal_* must heal via fresh base without monotonicity error");
+    assert_eq!(res2.uploaded_to, 1, "errors: {:?}", res2.errors);
+    let etag2 = h
+        .server
+        .etags
+        .lock()
+        .unwrap()
+        .get(&h.base_slot_key)
+        .cloned();
+    assert_ne!(etag2, etag1, "self-heal must upload a fresh base backup");
+
+    let repaired_state = {
+        let mut s = h.state.service.lock().unwrap();
+        crate::state::load_store_or_default::<crate::state::StoredBackupSyncState>(
+            &mut s,
+            crate::state::STORE_BACKUP_SYNC_STATE,
+            None,
+        )
+        .unwrap()
+    };
+    let cur_seal = {
+        let s = h.state.service.lock().unwrap();
+        s.get_current_seal().unwrap().unwrap()
+    };
+    assert_eq!(repaired_state.base_seal_epoch, Some(cur_seal.payload.epoch));
+    assert_eq!(
+        repaired_state.base_seal_tx_nonce,
+        Some(cur_seal.payload.tx_nonce)
     );
 }

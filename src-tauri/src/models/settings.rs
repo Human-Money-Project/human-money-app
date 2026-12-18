@@ -24,6 +24,8 @@ pub struct FrontendLockServerItemDto {
     pub max_retention_quarter: u16,
     pub probed_at_secs: u64,
     pub error: Option<String>,
+    #[serde(default)]
+    pub is_starter_sync: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -35,8 +37,7 @@ pub struct FrontendLockProtectionOverviewDto {
     pub has_offline_cached_anchor: bool,
     pub unresolved_intents_count: usize,
     pub pending_restore_reconciliation: bool,
-    pub expected_lock_pubs: Vec<String>,
-    pub expected_threshold: u8,
+    pub expected_lock_pub: Option<String>,
     pub expected_source: String, // "live" | "cached" | "none"
 }
 

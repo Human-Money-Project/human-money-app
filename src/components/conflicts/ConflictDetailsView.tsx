@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { integrityService } from "../../services/integrityService";
+import { protectCommandOptions } from "../../services/commandPolicy";
 import { contactService } from "../../services/contactService";
 import { useSession } from "../../context/SessionContext";
 import { logger } from "../../utils/log";
@@ -14,7 +15,7 @@ import { TechId } from "../ui/TechId";
 import { PageLoadingState, PageEmptyState, PageErrorState } from "../ui/PageState";
 import { FullProofDetails, Contact } from "../../types";
 import { translateError, stringifyError } from "../../utils/errorHelper";
-import { canRevealInDir, openFileAsBytes, saveBytesToFile } from "../../utils/fileIo";
+import { canNativeShareFile, canRevealInDir, openFileAsBytes, shareOrSaveBytes } from "../../utils/fileIo";
 import { formatAmount, getDecimalFractionLength } from "../../utils/format";
 import {
     ShieldAlert,
@@ -24,6 +25,7 @@ import {
     FolderOpen,
     FileSignature,
     Shield,
+    Send,
 } from "lucide-react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 
@@ -54,6 +56,14 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
         message: string;
     } | null>(null);
 
+    const [isSendingViaPost, setIsSendingViaPost] = useState(false);
+    const [postSendFeedback, setPostSendFeedback] = useState<{
+        variant: "success" | "info";
+        message: string;
+    } | null>(null);
+    const [postTargetDid, setPostTargetDid] = useState("");
+    const [allContacts, setAllContacts] = useState<Contact[]>([]);
+
     const { protectAction } = useSession();
     const [matchedContact, setMatchedContact] = useState<Contact | null>(null);
     const [offenderContact, setOffenderContact] = useState<Contact | null>(null);
@@ -70,6 +80,7 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
             .then(rawContacts => {
                 if (!active) return;
                 const contacts = Array.isArray(rawContacts) ? rawContacts : [];
+                setAllContacts(contacts);
                 const anyMatch = contacts.find(c => {
                     const contactBare = c.did.split('@').pop();
                     return c.did === offenderId || Boolean(offenderBare && contactBare === offenderBare);
@@ -202,12 +213,13 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
         setErrorMsg("");
         try {
             const bytes = await integrityService.exportDoubleSpendProof(proofId);
-            const saved = await saveBytesToFile(bytes, {
+            const saved = await shareOrSaveBytes(bytes, {
                 defaultFilename: `double-spend-${proofId.slice(0, 8)}.hmcproof`,
                 filters: [
                     { name: 'Double Spend Proof (.hmcproof)', extensions: ['hmcproof'] },
                     { name: t('voucher.export.allFiles'), extensions: ['*'] }
-                ]
+                ],
+                preferShare: canNativeShareFile(),
             });
             if (saved?.path) {
                 setExportedProofPath(saved.path);
@@ -217,6 +229,43 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
             setErrorMsg(t('conflict.exportProofFailed', { error: translateError(e, t) }));
         } finally {
             setIsExporting(false);
+        }
+    };
+
+    const handleSendResolutionViaPost = async () => {
+        if (!details) return;
+        const target = (postTargetDid.trim() || details.proof.offenderId || "").trim();
+        if (!target) {
+            setErrorMsg(t('conflict.sendViaPostNoTarget'));
+            return;
+        }
+        setIsSendingViaPost(true);
+        setErrorMsg("");
+        setPostSendFeedback(null);
+        try {
+            const res = await protectAction(
+                async (pwd) => {
+                    return await integrityService.sendResolutionEndorsementViaPost({
+                        proofId,
+                        recipientDid: target,
+                        password: pwd || undefined,
+                    });
+                },
+                protectCommandOptions('send_resolution_endorsement_via_post')
+            );
+            if (res) {
+                setPostSendFeedback({
+                    variant: res.recipientDepositedTo > 0 ? "success" : "info",
+                    message: res.recipientDepositedTo > 0
+                        ? t('conflict.sendViaPostSent')
+                        : t('conflict.sendViaPostQueued'),
+                });
+            }
+        } catch (e) {
+            logger.error(`Failed to send resolution endorsement via PoST: ${stringifyError(e)}`);
+            setErrorMsg(translateError(e, t));
+        } finally {
+            setIsSendingViaPost(false);
         }
     };
 
@@ -294,6 +343,7 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
     });
 
     const resolutions = proof.resolutions ?? [];
+    const hasOwnEndorsement = resolutions.some((r) => r.isOwnIdentity) || justSignedBanner;
     const trustedEndorsementCount = resolutions.filter(
         (r) =>
             !r.isOwnIdentity &&
@@ -644,6 +694,62 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
                         </Button>
                     )}
                 </div>
+
+                {hasOwnEndorsement && (
+                    <div
+                        data-testid="conflict-send-via-post-bar"
+                        className="p-3.5 rounded-xl border border-theme-subtle bg-bg-card-alternate flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                        <div className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-center gap-2">
+                            <span className="text-xs font-semibold text-theme-secondary shrink-0">
+                                {t('conflict.sendViaPostTargetLabel')}
+                            </span>
+                            <select
+                                aria-label={t('conflict.sendViaPostTargetLabel')}
+                                value={postTargetDid || proof.offenderId}
+                                onChange={(e) => setPostTargetDid(e.target.value)}
+                                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-theme-subtle bg-white text-xs text-theme-primary"
+                            >
+                                <option value={proof.offenderId}>
+                                    {offenderDisplayName
+                                        ? `${offenderDisplayName} (${t('conflict.sendViaPostDefaultOffender')})`
+                                        : t('conflict.sendViaPostDefaultOffender')}
+                                </option>
+                                {allContacts
+                                    .filter((c) => c.did !== proof.offenderId)
+                                    .map((c) => {
+                                        const label = `${c.profile?.firstName || ''} ${c.profile?.lastName || ''}`.trim()
+                                            || c.profile?.organization
+                                            || c.did.slice(0, 18);
+                                        return (
+                                            <option key={c.did} value={c.did}>
+                                                {label}
+                                            </option>
+                                        );
+                                    })}
+                            </select>
+                        </div>
+                        <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={handleSendResolutionViaPost}
+                            disabled={isSendingViaPost}
+                            className="gap-1.5 font-bold shrink-0"
+                        >
+                            <Send size={14} />
+                            {isSendingViaPost ? t('common.processing') : t('conflict.sendViaPostBtn')}
+                        </Button>
+                    </div>
+                )}
+
+                {postSendFeedback && (
+                    <AlertBanner
+                        variant={postSendFeedback.variant}
+                        onDismiss={() => setPostSendFeedback(null)}
+                    >
+                        {postSendFeedback.message}
+                    </AlertBanner>
+                )}
 
                 {canEndorse && showEndorseForm && (
                     <div

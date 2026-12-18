@@ -49,38 +49,7 @@ pub struct CardPayload {
     pub allow_inquiries: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drops: Vec<DropDescriptor>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cosigner_veto_pub: Option<String>,
     pub _sd: Vec<Digest128>,
-}
-
-fn validate_optional_cosigner_veto_pub(pub_hex: Option<&str>) -> Result<(), MarketError> {
-    let Some(hex_str) = pub_hex else {
-        return Ok(());
-    };
-    if hex_str.len() != 64
-        || !hex_str
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        return Err(MarketError::Validation(
-            "cosigner_veto_pub must be 64 lowercase hex characters".to_string(),
-        ));
-    }
-    let decoded = hex::decode(hex_str)
-        .map_err(|e| MarketError::Validation(format!("Invalid cosigner_veto_pub hex: {e}")))?;
-    let bytes: [u8; 32] = decoded
-        .try_into()
-        .map_err(|_| MarketError::Validation("cosigner_veto_pub must decode to 32 bytes".into()))?;
-    if bytes == [0u8; 32] {
-        return Err(MarketError::Validation(
-            "cosigner_veto_pub must not be all-zero".to_string(),
-        ));
-    }
-    ed25519_dalek::VerifyingKey::from_bytes(&bytes).map_err(|e| {
-        MarketError::Validation(format!("cosigner_veto_pub is not a valid Ed25519 key: {e}"))
-    })?;
-    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +87,7 @@ pub enum CardItem {
     Url(String),
     Picture(String),
     Gender(String),
+    PostOpenToken(String),
     Skill(Skill),
     Ad(Ad),
 }
@@ -136,27 +106,29 @@ impl CardItem {
             CardItem::Url(_) => Some(CardItemKind::Url),
             CardItem::Picture(_) => Some(CardItemKind::Picture),
             CardItem::Gender(_) => Some(CardItemKind::Gender),
+            CardItem::PostOpenToken(_) => Some(CardItemKind::PostOpenToken),
             CardItem::Skill(_) | CardItem::Ad(_) => None,
         }
     }
 
     /// Fixed priority ranking for FitBytes budget truncation:
-    /// Name, Community, Organization, City, Phone, Email, Url, Street, Coordinates, Gender, Skill, Picture, Ad.
+    /// Name, PostOpenToken, Community, Organization, City, Phone, Email, Url, Street, Coordinates, Gender, Skill, Picture, Ad.
     pub fn priority_rank(&self) -> u8 {
         match self {
             CardItem::Name { .. } => 1,
-            CardItem::Community(_) => 2,
-            CardItem::Organization(_) => 3,
-            CardItem::City { .. } => 4,
-            CardItem::Phone(_) => 5,
-            CardItem::Email(_) => 6,
-            CardItem::Url(_) => 7,
-            CardItem::Street { .. } => 8,
-            CardItem::Coordinates(_) => 9,
-            CardItem::Gender(_) => 10,
-            CardItem::Skill(_) => 11,
-            CardItem::Picture(_) => 12,
-            CardItem::Ad(_) => 13,
+            CardItem::PostOpenToken(_) => 2,
+            CardItem::Community(_) => 3,
+            CardItem::Organization(_) => 4,
+            CardItem::City { .. } => 5,
+            CardItem::Phone(_) => 6,
+            CardItem::Email(_) => 7,
+            CardItem::Url(_) => 8,
+            CardItem::Street { .. } => 9,
+            CardItem::Coordinates(_) => 10,
+            CardItem::Gender(_) => 11,
+            CardItem::Skill(_) => 12,
+            CardItem::Picture(_) => 13,
+            CardItem::Ad(_) => 14,
         }
     }
 }
@@ -174,6 +146,7 @@ pub enum CardItemKind {
     Url,
     Picture,
     Gender,
+    PostOpenToken,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -498,11 +471,14 @@ fn validate_card_item_fields(item: &CardItem, valid_until: u64) -> Result<(), Ma
             crate::media::validate_avatar_data_uri(s)?;
         }
         CardItem::Gender(s) => {
-            if s.trim().is_empty() || s.chars().count() > 20 {
+            if !matches!(s.as_str(), "1" | "2" | "9") {
                 return Err(MarketError::Validation(
-                    "Gender must be 1..=20 characters".to_string(),
+                    "Gender on card must be an ISO 5218 code (\"1\", \"2\", or \"9\")".to_string(),
                 ));
             }
+        }
+        CardItem::PostOpenToken(raw) => {
+            crate::post::decode_open_token_b64(raw)?;
         }
         CardItem::Skill(s) => {
             let raw_title_count = s.title.chars().count();
@@ -649,6 +625,7 @@ fn is_known_card_item_kind(kind: &str) -> bool {
             | "url"
             | "picture"
             | "gender"
+            | "post_open_token"
             | "skill"
             | "ad"
     )
@@ -886,7 +863,6 @@ pub fn sign_sd_card(
             payload_base.max_hops
         )));
     }
-    validate_optional_cosigner_veto_pub(payload_base.cosigner_veto_pub.as_deref())?;
 
     if items.len() > CARD_SD_PADDED_LEN {
         return Err(MarketError::Validation(format!(
@@ -949,7 +925,6 @@ pub fn sign_sd_card(
         ad_count: payload_base.ad_count,
         allow_inquiries: payload_base.allow_inquiries,
         drops: payload_base.drops,
-        cosigner_veto_pub: payload_base.cosigner_veto_pub,
         _sd: sd_digests,
     };
 
@@ -1074,7 +1049,6 @@ pub fn verify_sd_card(wire: &str) -> Result<SdCard, MarketError> {
 
     let payload: CardPayload = serde_json::from_slice(&payload_bytes)
         .map_err(|e| MarketError::Serialization(format!("Failed to parse CardPayload: {}", e)))?;
-    validate_optional_cosigner_veto_pub(payload.cosigner_veto_pub.as_deref())?;
 
     let pk = get_pubkey_from_user_id(&payload.did)
         .map_err(|e| MarketError::Identity(format!("Invalid card DID: {}", e)))?;
@@ -1192,7 +1166,7 @@ pub fn extract_public_profile(card: &SdCard) -> PublicProfile {
             CardItem::Url(s) => profile.url = Some(s),
             CardItem::Picture(s) => profile.picture_url = Some(s),
             CardItem::Gender(s) => profile.gender = Some(s),
-            CardItem::Skill(_) | CardItem::Ad(_) => {}
+            CardItem::PostOpenToken(_) | CardItem::Skill(_) | CardItem::Ad(_) => {}
         }
     }
 
@@ -1245,6 +1219,15 @@ pub fn extract_card_coordinates(card: &SdCard) -> Option<String> {
                     Some(trimmed.to_string())
                 }
             }
+            _ => None,
+        })
+}
+
+pub fn extract_card_post_open_token(card: &SdCard) -> Option<[u8; 16]> {
+    decoded_items(card)
+        .into_iter()
+        .find_map(|(item, _)| match item {
+            CardItem::PostOpenToken(raw) => crate::post::decode_open_token_b64(&raw).ok(),
             _ => None,
         })
 }

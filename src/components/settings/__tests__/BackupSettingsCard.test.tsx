@@ -184,28 +184,37 @@ describe('BackupSettingsCard', () => {
         });
     });
 
-    it('renders card title, subtitle, and protection mode', () => {
+    it('renders card title, subtitle, and protection mode', async () => {
         renderCard(createDefaultConfig());
         expect(screen.getByText(/Encrypted (Profile|Wallet) Backups/i)).toBeInTheDocument();
         expect(screen.getByText('Protection Mode')).toBeInTheDocument();
         expect(screen.getByText(/Local Backup Folder/i)).toBeInTheDocument();
         expect(screen.getByText(/Export Single File/i)).toBeInTheDocument();
         expect(screen.getByText(/No backup created yet/i)).toBeInTheDocument();
+        await waitFor(() => {
+            expect(backupService.getBackupStatus).toHaveBeenCalled();
+        });
     });
 
-    it('displays formatted timestamp if lastBackupAt is set', () => {
+    it('displays formatted timestamp if lastBackupAt is set', async () => {
         const cfg = createDefaultConfig();
         cfg.lifecycle.lastBackupAt = '2026-10-30T12:00:00Z';
         renderCard(cfg);
         expect(screen.queryByText(/No backup created yet/i)).not.toBeInTheDocument();
+        await waitFor(() => {
+            expect(backupService.getBackupStatus).toHaveBeenCalled();
+        });
     });
 
-    it('switches between mnemonic_only and custom_password protection modes', () => {
+    it('switches between mnemonic_only and custom_password protection modes', async () => {
         renderCard(createDefaultConfig());
         const customModeRadio = screen.getByDisplayValue('custom_password');
         fireEvent.click(customModeRadio);
 
         expect(screen.getAllByPlaceholderText('Min. 8 characters')).toHaveLength(2);
+        await waitFor(() => {
+            expect(backupService.getBackupStatus).toHaveBeenCalled();
+        });
     });
 
     it('toggles auto-backup checkbox and patches SecurityPolicy', async () => {

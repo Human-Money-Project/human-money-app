@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     models::{BackupDeltaContainer, FrontendAutoBackupStatusDto, FrontendBackupSyncResult},
     services::{
-        common::{collect_backup_sync_targets, normalize_sync_url, DropChannelSigner},
+        common::{normalize_sync_url, DropChannelSigner},
         fs_helpers::collect_custom_standards,
     },
     AppState,
@@ -25,21 +25,36 @@ pub fn compute_backup_status_dto(
     lifecycle: &crate::settings::InternalLifecycleState,
     has_own_sync: bool,
     seal_pending_upload: bool,
+    all_sync_targets_unauthorized: bool,
 ) -> FrontendAutoBackupStatusDto {
     let sync_backup_enabled = security_policy.sync_backup_enabled;
     let last_sync_backup_at = lifecycle.last_sync_backup_at.clone();
 
+    let disabled_set: std::collections::HashSet<String> = security_policy
+        .disabled_sync_urls
+        .iter()
+        .map(|u| normalize_sync_url(u))
+        .filter(|u| !u.is_empty())
+        .collect();
+
     let has_friend_syncs = security_policy.market_selected_syncs.iter().any(|d| {
+        let norm_write = normalize_sync_url(&d.write_url);
         !d.write_url.trim().is_empty()
             && !crate::services::sync_endpoints::is_endpoint_revoked(&d.status)
+            && !d.status.trim().eq_ignore_ascii_case("pending_auth")
+            && !disabled_set.contains(&norm_write)
     });
     let has_public_syncs = security_policy.public_syncs.iter().any(|d| {
+        let norm_write = normalize_sync_url(&d.write_url);
         d.enabled
             && !d.write_url.trim().is_empty()
             && !crate::services::sync_endpoints::is_endpoint_revoked(&d.status)
+            && !disabled_set.contains(&norm_write)
+            && (d.authorized_channels.is_empty()
+                || d.authorized_channels.iter().any(|c| c == "backup"))
     });
-    let has_authorized_sync_backup_target =
-        has_friend_syncs || has_public_syncs || has_own_sync || last_sync_backup_at.is_some();
+    let has_authorized_sync_backup_target = !all_sync_targets_unauthorized
+        && (has_friend_syncs || has_public_syncs || has_own_sync || last_sync_backup_at.is_some());
 
     let folder_str_opt = security_policy
         .backup_sync_folder
@@ -106,11 +121,13 @@ pub(crate) fn get_backup_status_impl(
         service.get_seal_sync_status(),
         Ok(human_money_core::SyncStatus::PendingUpload)
     );
+    let all_sync_targets_unauthorized = state.is_sync_backup_all_targets_unauthorized();
     Ok(compute_backup_status_dto(
         &security_policy,
         &lifecycle,
         has_own_sync,
         seal_pending_upload,
+        all_sync_targets_unauthorized,
     ))
 }
 
@@ -128,6 +145,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
     let (session, resolved_pw) =
         state.authorize_and_begin_session_secret(crate::state::RequiredAccess::DailyPay, None)?;
     let pw = resolved_pw.as_deref().map(String::as_str);
+    let all_sync_targets_unauthorized = state.is_sync_backup_all_targets_unauthorized();
     let (security_policy, mut lifecycle, has_own_sync, mut seal_pending_upload) = state
         .with_session_required(
             &session,
@@ -158,6 +176,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
                 &lifecycle,
                 has_own_sync,
                 seal_pending_upload,
+                all_sync_targets_unauthorized,
             ));
         }
     };
@@ -170,6 +189,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
             &lifecycle,
             has_own_sync,
             seal_pending_upload,
+            all_sync_targets_unauthorized,
         ));
     }
 
@@ -191,6 +211,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
             &lifecycle,
             has_own_sync,
             seal_pending_upload,
+            all_sync_targets_unauthorized,
         ));
     }
 
@@ -245,6 +266,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
             &lifecycle,
             has_own_sync,
             seal_pending_upload,
+            all_sync_targets_unauthorized,
         );
         dto.status = "locked".to_string();
         return Ok(dto);
@@ -261,6 +283,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
                 &lifecycle,
                 has_own_sync,
                 seal_pending_upload,
+                all_sync_targets_unauthorized,
             );
             dto.changed_blobs = Some(summary.changed_blobs);
             Ok(dto)
@@ -276,6 +299,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
                     &lifecycle,
                     has_own_sync,
                     seal_pending_upload,
+                    all_sync_targets_unauthorized,
                 );
                 dto.status = "locked".to_string();
                 Ok(dto)
@@ -563,17 +587,25 @@ pub(super) struct AuthorizedBackupTarget {
     delta_authorized: bool,
 }
 
-pub(super) fn target_can_use_delta(
+pub(super) const BACKUP_DELTA_MAX_SEAL_GAP: u64 = 192;
+
+pub(super) fn target_eligible_for_delta_without_size(
     target: &AuthorizedBackupTarget,
     state: &crate::state::StoredBackupSyncState,
-    delta_len: usize,
+    local_epoch: u32,
+    local_tx_nonce: u64,
     now_secs: u64,
     force_base_urls: &std::collections::HashSet<String>,
 ) -> bool {
     if !target.delta_authorized || force_base_urls.contains(&target.norm_write_url) {
         return false;
     }
-    if delta_len > target.effective_delta_max_bytes {
+    if state.base_seal_epoch != Some(local_epoch) {
+        return false;
+    }
+    if !state.base_seal_tx_nonce.is_some_and(|base_nonce| {
+        local_tx_nonce >= base_nonce && local_tx_nonce - base_nonce < BACKUP_DELTA_MAX_SEAL_GAP
+    }) {
         return false;
     }
     let Some(cur_sha) = state.base_manifest_sha256.as_deref() else {
@@ -603,9 +635,34 @@ pub(super) fn target_can_use_delta(
         .filter(|&d| d > 0)
         .map(|d| BACKUP_BASE_TTL_SECS.min(u64::from((d / 2).max(1)) * 86_400))
         .unwrap_or(BACKUP_BASE_TTL_SECS);
-    if now_secs.saturating_sub(m.base_uploaded_at) >= max_delta_age_secs {
+    now_secs.saturating_sub(m.base_uploaded_at) < max_delta_age_secs
+}
+
+pub(super) fn target_can_use_delta(
+    target: &AuthorizedBackupTarget,
+    state: &crate::state::StoredBackupSyncState,
+    local_epoch: u32,
+    local_tx_nonce: u64,
+    delta_len: usize,
+    now_secs: u64,
+    force_base_urls: &std::collections::HashSet<String>,
+) -> bool {
+    if !target_eligible_for_delta_without_size(
+        target,
+        state,
+        local_epoch,
+        local_tx_nonce,
+        now_secs,
+        force_base_urls,
+    ) {
         return false;
     }
+    if delta_len > target.effective_delta_max_bytes {
+        return false;
+    }
+    let Some(m) = state.mirrors_by_write_url.get(&target.norm_write_url) else {
+        return false;
+    };
     delta_len <= m.base_padded_bytes / 2
 }
 
@@ -666,6 +723,124 @@ struct BackupUploadStats {
     state_dirty: bool,
     max_retry_after_secs: Option<u64>,
     errors: Vec<String>,
+    errored_urls: std::collections::HashSet<String>,
+}
+
+struct BackupTargetClassification {
+    private_urls: std::collections::HashSet<String>,
+    active_private_drop_pubs: HashMap<String, String>,
+    unpinned_starter_urls: std::collections::HashSet<String>,
+    unpinned_starters: Vec<crate::settings::StoredPublicSync>,
+}
+
+fn is_url_pinned_in_priority(priority_urls: &[String], write_url: &str, read_url: &str) -> bool {
+    if priority_urls.is_empty() {
+        return false;
+    }
+    let norm_write = normalize_sync_url(write_url);
+    let norm_read = normalize_sync_url(read_url);
+    priority_urls.iter().any(|raw| {
+        let p = normalize_sync_url(raw);
+        !p.is_empty() && (p == norm_write || (!norm_read.is_empty() && p == norm_read))
+    })
+}
+
+fn canonical_drop_pub_key(raw: &str) -> String {
+    crate::services::common::canonical_drop_pub_hex(raw)
+        .unwrap_or_else(|_| raw.trim().to_ascii_lowercase())
+}
+
+fn classify_backup_targets(
+    policy: &crate::settings::SecurityPolicy,
+    own_desc_opt: Option<&humoco_market::DropDescriptor>,
+    own_sunset_at: Option<u64>,
+    candidate_targets: &[humoco_market::DropDescriptor],
+) -> BackupTargetClassification {
+    let mut private_urls = std::collections::HashSet::new();
+    if let Some(own) = own_desc_opt {
+        if own_sunset_at.is_none() {
+            let norm = normalize_sync_url(&own.write_url);
+            if !norm.is_empty() {
+                private_urls.insert(norm);
+            }
+        }
+    }
+    for contact_sync in &policy.market_selected_syncs {
+        if crate::services::sync_endpoints::is_endpoint_deprecating(&contact_sync.status)
+            || crate::services::sync_endpoints::is_endpoint_revoked(&contact_sync.status)
+        {
+            continue;
+        }
+        let norm = normalize_sync_url(&contact_sync.write_url);
+        if !norm.is_empty() {
+            private_urls.insert(norm);
+        }
+    }
+
+    let mut active_private_drop_pubs = HashMap::new();
+    for target in candidate_targets {
+        let norm = normalize_sync_url(&target.write_url);
+        if private_urls.contains(&norm) {
+            let drop_pub = canonical_drop_pub_key(&target.drop_pub);
+            if !drop_pub.is_empty() {
+                active_private_drop_pubs.insert(norm, drop_pub);
+            }
+        }
+    }
+
+    let mut unpinned_starter_urls = std::collections::HashSet::new();
+    let mut unpinned_starters = Vec::new();
+    for public_sync in &policy.public_syncs {
+        let norm = normalize_sync_url(&public_sync.write_url);
+        if norm.is_empty() || private_urls.contains(&norm) {
+            continue;
+        }
+        if public_sync.is_starter_sync
+            && !is_url_pinned_in_priority(
+                &policy.sync_priority_urls,
+                &public_sync.write_url,
+                &public_sync.read_url,
+            )
+            && unpinned_starter_urls.insert(norm)
+        {
+            unpinned_starters.push(public_sync.clone());
+        }
+    }
+
+    BackupTargetClassification {
+        private_urls,
+        active_private_drop_pubs,
+        unpinned_starter_urls,
+        unpinned_starters,
+    }
+}
+
+fn count_independent_active_private_mirrors(
+    active_private_drop_pubs: &HashMap<String, String>,
+    mirrors_by_write_url: &std::collections::BTreeMap<String, crate::state::BackupMirrorState>,
+    errored_urls: &std::collections::HashSet<String>,
+    local_epoch: u32,
+    local_tx_nonce: u64,
+) -> usize {
+    let mut distinct_urls = std::collections::HashSet::new();
+    let mut distinct_drop_pubs = std::collections::HashSet::new();
+    for (norm_url, drop_pub) in active_private_drop_pubs {
+        if errored_urls.contains(norm_url) {
+            continue;
+        }
+        let Some(mirror) = mirrors_by_write_url.get(norm_url) else {
+            continue;
+        };
+        if mirror.anomaly.is_some() {
+            continue;
+        }
+        if mirror.last_synced_epoch == local_epoch && mirror.last_synced_tx_nonce == local_tx_nonce
+        {
+            distinct_urls.insert(norm_url.as_str());
+            distinct_drop_pubs.insert(drop_pub.as_str());
+        }
+    }
+    distinct_urls.len().min(distinct_drop_pubs.len())
 }
 
 fn load_backup_sync_prep(
@@ -720,13 +895,31 @@ async fn discover_authorized_backup_targets(
     state: &AppState,
     probe_client: &reqwest::Client,
     candidate_targets: Vec<humoco_market::DropDescriptor>,
+    private_urls: &std::collections::HashSet<String>,
+    unpinned_starter_urls: &std::collections::HashSet<String>,
     master_seed: &[u8; 32],
     my_ed_sk: &ed25519_dalek::SigningKey,
 ) -> (Vec<AuthorizedBackupTarget>, Vec<String>, Option<u64>) {
-    let mut authorized_targets = Vec::new();
+    // Probe private & pinned/community targets before unpinned starter syncs so
+    // unpinned starters are skipped with zero HEAD traffic once >= 2 private mirrors pass.
+    let (primary_candidates, starter_candidates): (Vec<_>, Vec<_>) = candidate_targets
+        .into_iter()
+        .partition(|d| !unpinned_starter_urls.contains(&normalize_sync_url(&d.write_url)));
+    let ordered_candidates = primary_candidates.into_iter().chain(starter_candidates);
+
+    let mut authorized_targets: Vec<AuthorizedBackupTarget> = Vec::new();
     let mut probe_errors = Vec::new();
     let mut max_retry_after_secs: Option<u64> = None;
-    for sync_desc in candidate_targets {
+    let mut independent_private_urls = std::collections::HashSet::new();
+    let mut independent_private_drop_pubs = std::collections::HashSet::new();
+    for sync_desc in ordered_candidates {
+        let candidate_norm_url = normalize_sync_url(&sync_desc.write_url);
+        if independent_private_urls.len() >= 2
+            && independent_private_drop_pubs.len() >= 2
+            && unpinned_starter_urls.contains(&candidate_norm_url)
+        {
+            continue;
+        }
         let cap_pubkey =
             match DropChannelSigner::new(master_seed, my_ed_sk, &sync_desc).derive_slot_pubkey() {
                 Ok(pk) => pk,
@@ -809,6 +1002,28 @@ async fn discover_authorized_backup_targets(
                             }
                         };
                     let norm_write_url = normalize_sync_url(&sync_desc.write_url);
+                    let is_private_independent = private_urls.contains(&norm_write_url)
+                        && !state.is_sync_channel_quota_exceeded(
+                            &sync_desc.write_url,
+                            &["backup", "backup_delta"],
+                        );
+                    let canon_drop_pub = canonical_drop_pub_key(&sync_desc.drop_pub);
+                    if is_private_independent && !canon_drop_pub.is_empty() {
+                        independent_private_urls.insert(norm_write_url.clone());
+                        independent_private_drop_pubs.insert(canon_drop_pub);
+                        if independent_private_urls.len() >= 2
+                            && independent_private_drop_pubs.len() >= 2
+                        {
+                            authorized_targets
+                                .retain(|t| !unpinned_starter_urls.contains(&t.norm_write_url));
+                        }
+                    }
+                    if independent_private_urls.len() >= 2
+                        && independent_private_drop_pubs.len() >= 2
+                        && unpinned_starter_urls.contains(&norm_write_url)
+                    {
+                        continue;
+                    }
                     authorized_targets.push(AuthorizedBackupTarget {
                         desc: sync_desc,
                         norm_write_url,
@@ -923,6 +1138,8 @@ async fn inspect_remote_mirrors_for_anomalies(
             && mirror_opt.as_ref().is_some_and(|m| {
                 m.base_slot_etag == target.remote_base_etag
                     && m.delta_slot_etag == target.remote_delta_etag
+                    && (preflight_epoch, preflight_tx_nonce)
+                        >= (m.last_synced_epoch, m.last_synced_tx_nonce)
             });
         if fast_path_match {
             continue;
@@ -1203,40 +1420,59 @@ fn prepare_backup_payloads(
                     None => (0, 0, String::new(), None),
                 };
 
-            // Try building a delta against the stored Base manifest (if one exists)
-            let delta_attempt = if let (Some(prev_manifest), Some(prev_sha256)) = (
-                backup_sync_state.base_manifest_bytes.as_deref(),
-                backup_sync_state.base_manifest_sha256.as_deref(),
-            ) {
-                match service.create_differential_backup(
-                    Some(prev_manifest),
-                    BackupProtection::MnemonicOnly,
-                    pw,
+            // Only build a differential delta when at least one mirror is eligible (seal gap < 192,
+            // matching epoch, matching base/delta ETags, within TTL half-life); otherwise force Base.
+            let any_mirror_eligible_for_delta = authorized_targets
+                .iter()
+                .filter(|t| !inspection.skip_urls.contains(&t.norm_write_url))
+                .any(|target| {
+                    target_eligible_for_delta_without_size(
+                        target,
+                        backup_sync_state,
+                        local_epoch,
+                        local_tx_nonce,
+                        preflight_now_secs,
+                        &inspection.force_base_urls,
+                    )
+                });
+
+            let delta_attempt = if any_mirror_eligible_for_delta {
+                if let (Some(prev_manifest), Some(prev_sha256)) = (
+                    backup_sync_state.base_manifest_bytes.as_deref(),
+                    backup_sync_state.base_manifest_sha256.as_deref(),
                 ) {
-                    Ok(diff) => {
-                        let put_blobs_hex = encode_blobs_hex(diff.put_blobs);
-                        let delta_container = BackupDeltaContainer {
-                            container_format: BACKUP_DELTA_FORMAT_V1.to_string(),
-                            created_at: Utc::now().to_rfc3339(),
-                            base_manifest_sha256: prev_sha256.to_string(),
-                            manifest_hex: human_money_core::hex::encode(
-                                &diff.encrypted_manifest_bytes,
-                            ),
-                            put_blobs_hex,
-                            delete_blobs: diff.delete_blobs,
-                            custom_standards: custom_standards.clone(),
-                        };
-                        serde_json::to_vec(&delta_container).ok().and_then(|bytes| {
-                            humoco_market::seal_backup_slot_bytes(
-                                &bytes,
-                                max_delta_bytes,
-                                master_seed,
-                                "backup_delta",
-                            )
-                            .ok()
-                        })
+                    match service.create_differential_backup(
+                        Some(prev_manifest),
+                        BackupProtection::MnemonicOnly,
+                        pw,
+                    ) {
+                        Ok(diff) => {
+                            let put_blobs_hex = encode_blobs_hex(diff.put_blobs);
+                            let delta_container = BackupDeltaContainer {
+                                container_format: BACKUP_DELTA_FORMAT_V1.to_string(),
+                                created_at: Utc::now().to_rfc3339(),
+                                base_manifest_sha256: prev_sha256.to_string(),
+                                manifest_hex: human_money_core::hex::encode(
+                                    &diff.encrypted_manifest_bytes,
+                                ),
+                                put_blobs_hex,
+                                delete_blobs: diff.delete_blobs,
+                                custom_standards: custom_standards.clone(),
+                            };
+                            serde_json::to_vec(&delta_container).ok().and_then(|bytes| {
+                                humoco_market::seal_backup_slot_bytes(
+                                    &bytes,
+                                    max_delta_bytes,
+                                    master_seed,
+                                    "backup_delta",
+                                )
+                                .ok()
+                            })
+                        }
+                        Err(e) => return Err(FrontendError::from(e)),
                     }
-                    Err(e) => return Err(FrontendError::from(e)),
+                } else {
+                    None
                 }
             } else {
                 None
@@ -1251,6 +1487,8 @@ fn prepare_backup_payloads(
                         target_can_use_delta(
                             target,
                             backup_sync_state,
+                            local_epoch,
+                            local_tx_nonce,
                             d.len(),
                             preflight_now_secs,
                             &inspection.force_base_urls,
@@ -1317,6 +1555,7 @@ async fn upload_backup_to_target(
         return;
     }
     if state.is_origin_cooling_down(&target.desc.write_url, std::time::Instant::now()) {
+        stats.errored_urls.insert(target.norm_write_url.clone());
         stats.errors.push(format!(
             "Upload to {} deferred: server origin cooling down after HTTP 429",
             target.desc.write_url
@@ -1328,6 +1567,8 @@ async fn upload_backup_to_target(
         target_can_use_delta(
             &target,
             backup_sync_state,
+            payloads.local_epoch,
+            payloads.local_tx_nonce,
             d.len(),
             upload_now_secs,
             &inspection.force_base_urls,
@@ -1366,6 +1607,7 @@ async fn upload_backup_to_target(
         upload_channel,
         std::time::Instant::now(),
     ) {
+        stats.errored_urls.insert(target.norm_write_url.clone());
         stats.errors.push(format!(
             "Upload to {} deferred: {} channel unauthorized (HTTP 403)",
             target.desc.write_url, upload_channel
@@ -1374,6 +1616,7 @@ async fn upload_backup_to_target(
     }
 
     if upload_bytes.len() > ch_limit {
+        stats.errored_urls.insert(target.norm_write_url.clone());
         stats.errors.push(format!(
             "Upload to {} skipped: {} size {} exceeds channel limit {}",
             target.desc.write_url,
@@ -1475,12 +1718,14 @@ async fn upload_backup_to_target(
                     }
                 }
                 Ok(crate::sync_client::PutSlotOutcome::PreconditionFailed { .. }) => {
+                    stats.errored_urls.insert(target.norm_write_url.clone());
                     stats.errors.push(format!(
                         "Upload skipped for {}: remote backup changed concurrently (HTTP 412)",
                         target.desc.write_url
                     ));
                 }
                 Err(e) => {
+                    stats.errored_urls.insert(target.norm_write_url.clone());
                     state.record_origin_cooldown_for_channel_error(
                         &target.desc.write_url,
                         upload_channel,
@@ -1500,6 +1745,7 @@ async fn upload_backup_to_target(
             }
         }
         Err(e) => {
+            stats.errored_urls.insert(target.norm_write_url.clone());
             stats.errors.push(format!(
                 "Signing failed for {}: {}",
                 target.desc.write_url, e
@@ -1535,6 +1781,8 @@ fn commit_post_upload_backup_state(
             {
                 backup_sync_state.base_manifest_bytes = Some(new_bytes);
                 backup_sync_state.base_manifest_sha256 = Some(new_sha);
+                backup_sync_state.base_seal_epoch = Some(payloads.local_epoch);
+                backup_sync_state.base_seal_tx_nonce = Some(payloads.local_tx_nonce);
             }
         }
         state.with_session_required(
@@ -1604,6 +1852,86 @@ fn commit_post_upload_backup_state(
     Ok(Some(ts))
 }
 
+async fn retire_unpinned_starter_syncs(
+    state: &AppState,
+    session: &crate::session::SessionToken,
+    pw: Option<&str>,
+    starters_to_retire: Vec<crate::settings::StoredPublicSync>,
+) {
+    if starters_to_retire.is_empty() || !state.is_generation_current(session.generation) {
+        return;
+    }
+    let id_ctx = match state.with_session(session, |service| {
+        crate::services::common::SyncIdentityContext::from_service(service, pw)
+    }) {
+        Ok(Some(ctx)) => ctx,
+        Ok(None) => return,
+        Err(err) => {
+            log::warn!("Starter sync retirement skipped: {}", err.message);
+            return;
+        }
+    };
+
+    let client = crate::sync_client::create_sync_http_client();
+    for starter in starters_to_retire {
+        if !state.is_generation_current(session.generation) {
+            return;
+        }
+        let canonical_url = match humoco_market::canonicalize_write_url(&starter.write_url) {
+            Ok(u) => u,
+            Err(err) => {
+                log::warn!(
+                    "Starter sync retirement skipped invalid URL {}: {}",
+                    starter.write_url,
+                    err
+                );
+                continue;
+            }
+        };
+        if !starter.access_pubkey.trim().is_empty() {
+            match humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &canonical_url) {
+                Ok((r_sk, _, _)) => {
+                    let now = crate::sync_client::current_unix_timestamp();
+                    let nonce = crate::sync_client::generate_sync_nonce();
+                    let signed = humoco_market::sign_delete_account_request(&r_sk, now, &nonce);
+                    if let Err(err) =
+                        crate::sync_client::delete_account(&client, &canonical_url, &signed).await
+                    {
+                        log::warn!(
+                            "Best-effort starter sync DELETE ?account failed for {} (proceeding with local cleanup): {}",
+                            canonical_url,
+                            err
+                        );
+                    }
+                }
+                Err(err) => {
+                    log::warn!(
+                        "Failed to derive public drop keypair for starter retirement {}: {}",
+                        canonical_url,
+                        err
+                    );
+                }
+            }
+        }
+        if let Err(err) =
+            crate::services::sync_engine::channel_reader::finalize_public_sync_local_removal_for_session(
+                state,
+                session,
+                &starter.write_url,
+                &canonical_url,
+                pw,
+            )
+            .await
+        {
+            log::warn!(
+                "Local cleanup during starter sync retirement failed for {}: {}",
+                canonical_url,
+                err.message
+            );
+        }
+    }
+}
+
 pub(crate) async fn sync_backup_with_standards_impl(
     password: Option<String>,
     is_wifi: Option<bool>,
@@ -1614,11 +1942,52 @@ pub(crate) async fn sync_backup_with_standards_impl(
         crate::state::RequiredAccess::DailyPay,
         password.as_deref(),
     )?;
-    let _backup_guard = state.backup_op_lock.lock().await;
     let pw = resolved_pw.as_deref().map(String::as_str);
 
-    let prep = match load_backup_sync_prep(state, &session, pw, is_wifi)? {
-        BackupSyncPrep::Disabled => {
+    // Scope `_backup_guard` strictly to the backup upload + commit phase so it is dropped
+    // BEFORE `retire_unpinned_starter_syncs` acquires `backup_op_lock -> post_op_lock -> market_op_lock`
+    // and `recovery_op_lock` (prevents self-deadlock & lock-order violations).
+    let (result, starters_to_retire) = {
+        let _backup_guard = state.backup_op_lock.lock().await;
+
+        let prep = match load_backup_sync_prep(state, &session, pw, is_wifi)? {
+            BackupSyncPrep::Disabled => {
+                return Ok(FrontendBackupSyncResult {
+                    uploaded_to: 0,
+                    authorized_targets: 0,
+                    padded_bytes: 0,
+                    timestamp: None,
+                    errors: Vec::new(),
+                    retry_after_secs: None,
+                    skipped_wifi_only: false,
+                });
+            }
+            BackupSyncPrep::SkipWifi => {
+                return Ok(FrontendBackupSyncResult {
+                    uploaded_to: 0,
+                    authorized_targets: 0,
+                    padded_bytes: 0,
+                    timestamp: None,
+                    errors: Vec::new(),
+                    retry_after_secs: None,
+                    skipped_wifi_only: true,
+                });
+            }
+            BackupSyncPrep::Ready(boxed) => *boxed,
+        };
+
+        // Gather active/deprecating backup sync targets via canonical helper (healthy before deprecating; own -> friend -> public).
+        let own_desc_opt = crate::state::active_own_sync_descriptor(prep.own_admin_opt.as_ref());
+        let own_sunset_at = crate::state::active_own_sync_sunset_at(prep.own_admin_opt.as_ref());
+        let candidate_targets = crate::services::common::collect_backup_sync_targets_with_sunset(
+            &prep.security_policy,
+            own_desc_opt.as_ref(),
+            own_sunset_at,
+            None,
+        );
+
+        if candidate_targets.is_empty() {
+            state.set_sync_backup_all_targets_unauthorized(false);
             return Ok(FrontendBackupSyncResult {
                 uploaded_to: 0,
                 authorized_targets: 0,
@@ -1629,173 +1998,204 @@ pub(crate) async fn sync_backup_with_standards_impl(
                 skipped_wifi_only: false,
             });
         }
-        BackupSyncPrep::SkipWifi => {
+
+        let classification = classify_backup_targets(
+            &prep.security_policy,
+            own_desc_opt.as_ref(),
+            own_sunset_at,
+            &candidate_targets,
+        );
+
+        // Probe which candidate drops authorize channel "backup"
+        let probe_client = crate::sync_client::create_sync_probe_client();
+        let (authorized_targets, probe_errors, probe_retry_after) =
+            discover_authorized_backup_targets(
+                state,
+                &probe_client,
+                candidate_targets,
+                &classification.private_urls,
+                &classification.unpinned_starter_urls,
+                &prep.master_seed,
+                &prep.my_ed_sk,
+            )
+            .await;
+
+        let authorized_count = authorized_targets.len();
+        if authorized_targets.is_empty() {
+            state.set_sync_backup_all_targets_unauthorized(probe_errors.is_empty());
             return Ok(FrontendBackupSyncResult {
                 uploaded_to: 0,
                 authorized_targets: 0,
                 padded_bytes: 0,
                 timestamp: None,
-                errors: Vec::new(),
-                retry_after_secs: None,
-                skipped_wifi_only: true,
+                errors: probe_errors,
+                retry_after_secs: probe_retry_after,
+                skipped_wifi_only: false,
             });
         }
-        BackupSyncPrep::Ready(boxed) => *boxed,
-    };
+        state.set_sync_backup_all_targets_unauthorized(false);
 
-    // Gather active non-revoked backup sync targets via canonical helper (own -> friend -> public).
-    let own_desc_opt = prep
-        .own_admin_opt
-        .as_ref()
-        .filter(|a| a.revocation.is_none())
-        .map(|a| &a.descriptor);
-    let candidate_targets = collect_backup_sync_targets(&prep.security_policy, own_desc_opt, None);
+        let preflight_now_secs = crate::sync_client::current_unix_timestamp();
 
-    if candidate_targets.is_empty() {
-        return Ok(FrontendBackupSyncResult {
-            uploaded_to: 0,
-            authorized_targets: 0,
-            padded_bytes: 0,
-            timestamp: None,
-            errors: Vec::new(),
-            retry_after_secs: None,
-            skipped_wifi_only: false,
-        });
-    }
-
-    // Probe which candidate drops authorize channel "backup"
-    let probe_client = crate::sync_client::create_sync_probe_client();
-    let (authorized_targets, probe_errors, probe_retry_after) = discover_authorized_backup_targets(
-        state,
-        &probe_client,
-        candidate_targets,
-        &prep.master_seed,
-        &prep.my_ed_sk,
-    )
-    .await;
-
-    let authorized_count = authorized_targets.len();
-    if authorized_targets.is_empty() {
-        return Ok(FrontendBackupSyncResult {
-            uploaded_to: 0,
-            authorized_targets: 0,
-            padded_bytes: 0,
-            timestamp: None,
-            errors: probe_errors,
-            retry_after_secs: probe_retry_after,
-            skipped_wifi_only: false,
-        });
-    }
-
-    let preflight_now_secs = crate::sync_client::current_unix_timestamp();
-
-    let mut preflight = load_preflight_backup_context(state, &session, pw)?;
-    let mut inspection = inspect_remote_mirrors_for_anomalies(
-        state,
-        &session,
-        pw,
-        &probe_client,
-        &authorized_targets,
-        &prep.master_seed,
-        &preflight.backup_sync_state,
-        preflight.preflight_epoch,
-        preflight.preflight_tx_nonce,
-        preflight_now_secs,
-    )
-    .await?;
-    if let Some(early) = inspection.early_abort.take() {
-        return Ok(early);
-    }
-
-    let mut initial_errors = probe_errors;
-    initial_errors.extend(std::mem::take(&mut inspection.errors));
-
-    if authorized_targets
-        .iter()
-        .all(|t| inspection.skip_urls.contains(&t.norm_write_url))
-    {
-        return Ok(FrontendBackupSyncResult {
-            uploaded_to: 0,
-            authorized_targets: authorized_count,
-            padded_bytes: 0,
-            timestamp: None,
-            errors: initial_errors,
-            retry_after_secs: probe_retry_after,
-            skipped_wifi_only: false,
-        });
-    }
-
-    let max_base_bytes = authorized_targets
-        .iter()
-        .filter(|t| !inspection.skip_urls.contains(&t.norm_write_url))
-        .map(|t| t.effective_base_max_bytes)
-        .max()
-        .unwrap_or(humoco_market::DROP_BACKUP_MAX_BYTES);
-    let max_delta_bytes = authorized_targets
-        .iter()
-        .filter(|t| !inspection.skip_urls.contains(&t.norm_write_url) && t.delta_authorized)
-        .map(|t| t.effective_delta_max_bytes)
-        .max()
-        .unwrap_or(humoco_market::DROP_BACKUP_DELTA_MAX_BYTES);
-
-    let payloads = prepare_backup_payloads(
-        state,
-        &session,
-        pw,
-        &prep.master_seed,
-        custom_standards,
-        &authorized_targets,
-        &preflight.backup_sync_state,
-        &inspection,
-        preflight_now_secs,
-        max_base_bytes,
-        max_delta_bytes,
-    )?;
-
-    let client = crate::sync_client::create_sync_http_client();
-    let mut stats = BackupUploadStats {
-        uploaded_to: 0,
-        last_uploaded_bytes: 0,
-        base_uploaded_any: false,
-        state_dirty: false,
-        max_retry_after_secs: probe_retry_after,
-        errors: initial_errors,
-    };
-
-    for target in authorized_targets {
-        upload_backup_to_target(
+        let mut preflight = load_preflight_backup_context(state, &session, pw)?;
+        let mut inspection = inspect_remote_mirrors_for_anomalies(
             state,
-            &client,
-            target,
-            &prep,
-            &payloads,
-            &inspection,
-            &preflight.probe_lock_pubs,
-            &mut preflight.backup_sync_state,
-            &mut stats,
+            &session,
+            pw,
+            &probe_client,
+            &authorized_targets,
+            &prep.master_seed,
+            &preflight.backup_sync_state,
+            preflight.preflight_epoch,
+            preflight.preflight_tx_nonce,
+            preflight_now_secs,
         )
-        .await;
+        .await?;
+        if let Some(early) = inspection.early_abort.take() {
+            return Ok(early);
+        }
+
+        let mut initial_errors = probe_errors;
+        initial_errors.extend(std::mem::take(&mut inspection.errors));
+
+        let authorized_urls: std::collections::HashSet<String> = authorized_targets
+            .iter()
+            .map(|t| t.norm_write_url.clone())
+            .collect();
+
+        let (result, upload_errored_urls, check_epoch, check_tx_nonce) = if authorized_targets
+            .iter()
+            .all(|t| inspection.skip_urls.contains(&t.norm_write_url))
+        {
+            (
+                FrontendBackupSyncResult {
+                    uploaded_to: 0,
+                    authorized_targets: authorized_count,
+                    padded_bytes: 0,
+                    timestamp: None,
+                    errors: initial_errors,
+                    retry_after_secs: probe_retry_after,
+                    skipped_wifi_only: false,
+                },
+                std::collections::HashSet::new(),
+                preflight.preflight_epoch,
+                preflight.preflight_tx_nonce,
+            )
+        } else {
+            let max_base_bytes = authorized_targets
+                .iter()
+                .filter(|t| !inspection.skip_urls.contains(&t.norm_write_url))
+                .map(|t| t.effective_base_max_bytes)
+                .max()
+                .unwrap_or(humoco_market::DROP_BACKUP_MAX_BYTES);
+            let max_delta_bytes = authorized_targets
+                .iter()
+                .filter(|t| !inspection.skip_urls.contains(&t.norm_write_url) && t.delta_authorized)
+                .map(|t| t.effective_delta_max_bytes)
+                .max()
+                .unwrap_or(humoco_market::DROP_BACKUP_DELTA_MAX_BYTES);
+
+            let payloads = prepare_backup_payloads(
+                state,
+                &session,
+                pw,
+                &prep.master_seed,
+                custom_standards,
+                &authorized_targets,
+                &preflight.backup_sync_state,
+                &inspection,
+                preflight_now_secs,
+                max_base_bytes,
+                max_delta_bytes,
+            )?;
+
+            let client = crate::sync_client::create_sync_http_client();
+            let mut stats = BackupUploadStats {
+                uploaded_to: 0,
+                last_uploaded_bytes: 0,
+                base_uploaded_any: false,
+                state_dirty: false,
+                max_retry_after_secs: probe_retry_after,
+                errors: initial_errors,
+                errored_urls: std::collections::HashSet::new(),
+            };
+
+            for target in authorized_targets {
+                upload_backup_to_target(
+                    state,
+                    &client,
+                    target,
+                    &prep,
+                    &payloads,
+                    &inspection,
+                    &preflight.probe_lock_pubs,
+                    &mut preflight.backup_sync_state,
+                    &mut stats,
+                )
+                .await;
+            }
+
+            let local_epoch = payloads.local_epoch;
+            let local_tx_nonce = payloads.local_tx_nonce;
+            let timestamp_str = commit_post_upload_backup_state(
+                state,
+                &session,
+                pw,
+                payloads,
+                &inspection,
+                &mut preflight.backup_sync_state,
+                &stats,
+            )?;
+
+            (
+                FrontendBackupSyncResult {
+                    uploaded_to: stats.uploaded_to,
+                    authorized_targets: authorized_count,
+                    padded_bytes: stats.last_uploaded_bytes,
+                    timestamp: timestamp_str,
+                    errors: stats.errors,
+                    retry_after_secs: stats.max_retry_after_secs,
+                    skipped_wifi_only: false,
+                },
+                stats.errored_urls,
+                local_epoch,
+                local_tx_nonce,
+            )
+        };
+
+        let mut failed_urls = upload_errored_urls;
+        failed_urls.extend(inspection.skip_urls.iter().cloned());
+        failed_urls.extend(inspection.mirror_anomalies.keys().cloned());
+        for private_url in &classification.private_urls {
+            if !authorized_urls.contains(private_url) {
+                failed_urls.insert(private_url.clone());
+            }
+        }
+
+        let retire_starters = if !classification.unpinned_starters.is_empty()
+            && inspection.mirror_anomalies.is_empty()
+            && inspection.pending_sync_alert.is_none()
+            && count_independent_active_private_mirrors(
+                &classification.active_private_drop_pubs,
+                &preflight.backup_sync_state.mirrors_by_write_url,
+                &failed_urls,
+                check_epoch,
+                check_tx_nonce,
+            ) >= 2
+        {
+            Some(classification.unpinned_starters)
+        } else {
+            None
+        };
+
+        (result, retire_starters)
+    };
+
+    if let Some(starters) = starters_to_retire {
+        retire_unpinned_starter_syncs(state, &session, pw, starters).await;
     }
 
-    let timestamp_str = commit_post_upload_backup_state(
-        state,
-        &session,
-        pw,
-        payloads,
-        &inspection,
-        &mut preflight.backup_sync_state,
-        &stats,
-    )?;
-
-    Ok(FrontendBackupSyncResult {
-        uploaded_to: stats.uploaded_to,
-        authorized_targets: authorized_count,
-        padded_bytes: stats.last_uploaded_bytes,
-        timestamp: timestamp_str,
-        errors: stats.errors,
-        retry_after_secs: stats.max_retry_after_secs,
-        skipped_wifi_only: false,
-    })
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -1810,6 +2210,8 @@ mod tests {
 
         let mut backup_state = crate::state::StoredBackupSyncState {
             base_manifest_sha256: Some("aa".repeat(32)),
+            base_seal_epoch: Some(1),
+            base_seal_tx_nonce: Some(1),
             ..Default::default()
         };
         backup_state.mirrors_by_write_url.insert(
@@ -1852,6 +2254,8 @@ mod tests {
         assert!(target_can_use_delta(
             &target,
             &backup_state,
+            1,
+            10,
             10_000,
             base_uploaded_at + 4 * 86_400,
             &empty_force,
@@ -1860,6 +2264,8 @@ mod tests {
         assert!(!target_can_use_delta(
             &target,
             &backup_state,
+            1,
+            10,
             10_000,
             base_uploaded_at + 5 * 86_400,
             &empty_force,
@@ -1874,6 +2280,8 @@ mod tests {
 
         let mut backup_state = crate::state::StoredBackupSyncState {
             base_manifest_sha256: Some("aa".repeat(32)),
+            base_seal_epoch: Some(1),
+            base_seal_tx_nonce: Some(1),
             ..Default::default()
         };
         backup_state.mirrors_by_write_url.insert(
@@ -1915,6 +2323,8 @@ mod tests {
         assert!(target_can_use_delta(
             &target,
             &backup_state,
+            1,
+            10,
             65_536,
             base_uploaded_at + 60,
             &empty_force,
@@ -1922,6 +2332,8 @@ mod tests {
         assert!(!target_can_use_delta(
             &target,
             &backup_state,
+            1,
+            10,
             65_537,
             base_uploaded_at + 60,
             &empty_force,
@@ -1931,6 +2343,110 @@ mod tests {
         assert!(!target_can_use_delta(
             &target,
             &backup_state,
+            1,
+            10,
+            65_536,
+            base_uploaded_at + 60,
+            &empty_force,
+        ));
+    }
+
+    #[test]
+    fn plan08_target_can_use_delta_enforces_seal_gap_and_epoch_boundaries() {
+        let write_url = "https://starter.example.org/sync.php".to_string();
+        let norm_write_url = normalize_sync_url(&write_url);
+        let base_uploaded_at = 1_000_000u64;
+        let base_nonce = 100u64;
+
+        let mut backup_state = crate::state::StoredBackupSyncState {
+            base_manifest_sha256: Some("aa".repeat(32)),
+            base_seal_epoch: Some(2),
+            base_seal_tx_nonce: Some(base_nonce),
+            ..Default::default()
+        };
+        backup_state.mirrors_by_write_url.insert(
+            norm_write_url.clone(),
+            crate::state::BackupMirrorState {
+                base_manifest_sha256: "aa".repeat(32),
+                base_slot_etag: Some("etag1".to_string()),
+                delta_slot_etag: None,
+                base_uploaded_at,
+                base_padded_bytes: 2_000_000,
+                delta_active: false,
+                last_synced_epoch: 2,
+                last_synced_tx_nonce: base_nonce,
+                last_synced_seal_hash: "bb".repeat(32),
+                last_slot_ack: None,
+                last_known_ttl_days: Some(30),
+                anomaly: None,
+            },
+        );
+        let target = AuthorizedBackupTarget {
+            desc: humoco_market::DropDescriptor {
+                write_url,
+                read_url: "https://starter.example.org/d".to_string(),
+                slot_id: Some("cc".repeat(32)),
+                drop_pub: "dd".repeat(32),
+            },
+            norm_write_url,
+            cap_pubkey: "cc".repeat(32),
+            remote_base_etag: Some("etag1".to_string()),
+            remote_delta_etag: None,
+            ttl_days: Some(30),
+            effective_base_max_bytes: 2_000_000,
+            effective_delta_max_bytes: 524_288,
+            delta_authorized: true,
+        };
+        let empty_force = std::collections::HashSet::new();
+
+        // gap == 191 (< 192): allowed
+        assert!(target_can_use_delta(
+            &target,
+            &backup_state,
+            2,
+            base_nonce + BACKUP_DELTA_MAX_SEAL_GAP - 1,
+            65_536,
+            base_uploaded_at + 60,
+            &empty_force,
+        ));
+        // gap == 192 (== BACKUP_DELTA_MAX_SEAL_GAP): forces fresh base
+        assert!(!target_can_use_delta(
+            &target,
+            &backup_state,
+            2,
+            base_nonce + BACKUP_DELTA_MAX_SEAL_GAP,
+            65_536,
+            base_uploaded_at + 60,
+            &empty_force,
+        ));
+        // Epoch change: forces fresh base
+        assert!(!target_can_use_delta(
+            &target,
+            &backup_state,
+            3,
+            base_nonce + 1,
+            65_536,
+            base_uploaded_at + 60,
+            &empty_force,
+        ));
+        // Missing base_seal_epoch / base_seal_tx_nonce (legacy pre-fix state): forces fresh base
+        backup_state.base_seal_epoch = None;
+        assert!(!target_can_use_delta(
+            &target,
+            &backup_state,
+            2,
+            base_nonce + 1,
+            65_536,
+            base_uploaded_at + 60,
+            &empty_force,
+        ));
+        backup_state.base_seal_epoch = Some(2);
+        backup_state.base_seal_tx_nonce = None;
+        assert!(!target_can_use_delta(
+            &target,
+            &backup_state,
+            2,
+            base_nonce + 1,
             65_536,
             base_uploaded_at + 60,
             &empty_force,
@@ -1982,5 +2498,124 @@ mod tests {
             "#13d: locked wallet must fail closed with locked-wallet error in load_backup_sync_prep before HTTP backup probe/upload, got err={:?}",
             res.err()
         );
+    }
+
+    #[test]
+    fn paket_b_count_independent_active_private_mirrors_requires_exact_epoch_and_nonce() {
+        let mut active = HashMap::new();
+        active.insert("https://a.example/sync.php".to_string(), "aa".repeat(32));
+        active.insert("https://b.example/sync.php".to_string(), "bb".repeat(32));
+        active.insert("https://c.example/sync.php".to_string(), "cc".repeat(32));
+
+        let make_mirror =
+            |epoch: u32, tx_nonce: u64, anomaly: Option<crate::settings::WalletSyncAlert>| {
+                crate::state::BackupMirrorState {
+                    base_manifest_sha256: "deadbeef".into(),
+                    base_slot_etag: None,
+                    delta_slot_etag: None,
+                    base_uploaded_at: 1_760_000_000,
+                    base_padded_bytes: 65_536,
+                    delta_active: false,
+                    last_synced_epoch: epoch,
+                    last_synced_tx_nonce: tx_nonce,
+                    last_synced_seal_hash: "00".repeat(32),
+                    last_slot_ack: None,
+                    last_known_ttl_days: None,
+                    anomaly,
+                }
+            };
+
+        let mut mirrors = std::collections::BTreeMap::new();
+        mirrors.insert(
+            "https://a.example/sync.php".to_string(),
+            make_mirror(2, 5, None),
+        );
+        // Stale tx_nonce with matching epoch MUST NOT count
+        mirrors.insert(
+            "https://b.example/sync.php".to_string(),
+            make_mirror(2, 4, None),
+        );
+        // Stale epoch with matching tx_nonce MUST NOT count
+        mirrors.insert(
+            "https://c.example/sync.php".to_string(),
+            make_mirror(1, 5, None),
+        );
+
+        assert_eq!(
+            count_independent_active_private_mirrors(
+                &active,
+                &mirrors,
+                &std::collections::HashSet::new(),
+                2,
+                5
+            ),
+            1
+        );
+
+        mirrors.insert(
+            "https://b.example/sync.php".to_string(),
+            make_mirror(2, 5, None),
+        );
+        assert_eq!(
+            count_independent_active_private_mirrors(
+                &active,
+                &mirrors,
+                &std::collections::HashSet::new(),
+                2,
+                5
+            ),
+            2
+        );
+    }
+
+    #[test]
+    fn classify_backup_targets_excludes_draining_private_mirrors() {
+        let own_desc = humoco_market::DropDescriptor {
+            write_url: "https://own.example/sync.php".to_string(),
+            read_url: "https://own.example/d".to_string(),
+            slot_id: None,
+            drop_pub: "aa".repeat(32),
+        };
+        let policy = crate::settings::SecurityPolicy {
+            market_selected_syncs: vec![crate::models::FrontendSyncDescriptor {
+                write_url: "https://friend-draining.example/sync.php".to_string(),
+                read_url: "https://friend-draining.example/d".to_string(),
+                drop_pub: "bb".repeat(32),
+                status: "deprecating".to_string(),
+                sunset_at: Some(1_850_000_000),
+                ..Default::default()
+            }],
+            public_syncs: vec![crate::settings::StoredPublicSync {
+                write_url: "https://starter.example/sync.php".to_string(),
+                read_url: "https://starter.example/d".to_string(),
+                drop_pub: "cc".repeat(32),
+                access_pubkey: "dd".repeat(32),
+                enabled: true,
+                is_starter_sync: true,
+                authorized_channels: vec!["backup".to_string()],
+                status: "active".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let starter_desc = humoco_market::DropDescriptor {
+            write_url: "https://starter.example/sync.php".to_string(),
+            read_url: "https://starter.example/d".to_string(),
+            slot_id: Some("dd".repeat(32)),
+            drop_pub: "cc".repeat(32),
+        };
+        let targets = [own_desc.clone(), starter_desc];
+        let active_class = classify_backup_targets(&policy, Some(&own_desc), None, &targets);
+        assert!(active_class
+            .private_urls
+            .contains("https://own.example/sync.php"));
+
+        let draining_class =
+            classify_backup_targets(&policy, Some(&own_desc), Some(1_850_000_000), &targets);
+        assert!(draining_class.private_urls.is_empty());
+        assert!(draining_class.active_private_drop_pubs.is_empty());
+        assert!(draining_class
+            .unpinned_starter_urls
+            .contains("https://starter.example/sync.php"));
     }
 }

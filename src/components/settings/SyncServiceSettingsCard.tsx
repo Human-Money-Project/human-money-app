@@ -183,10 +183,12 @@ export const SyncServiceSettingsCard: React.FC<SyncServiceSettingsCardProps> = (
                                     isUpdatingPolicy={admin.isUpdatingPolicy}
                                     isCopyingRustConfig={admin.isCopyingRustConfig}
                                     isRevokingServer={admin.isRevokingServer}
+                                    isCompletingRelocation={admin.isCompletingRelocation}
                                     isDeletingAdmin={admin.isDeletingAdmin}
                                     onUpdateHostPolicy={admin.handleUpdateHostPolicy}
                                     onCopyRustConfig={admin.handleCopyRustConfig}
                                     onRevokeServer={admin.handleRevokeServer}
+                                    onCompleteRelocation={admin.handleCompleteRelocation}
                                     onDeleteHost={admin.handleDeleteHost}
                                 />
                             )}

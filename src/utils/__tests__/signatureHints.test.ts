@@ -51,7 +51,7 @@ describe('signatureHints', () => {
             id: 'did:key:123',
             firstName: 'Alice',
             lastName: 'Smith',
-            gender: 'Female',
+            gender: '2',
             email: 'alice@example.com',
             phone: '123456789',
         };
@@ -70,12 +70,12 @@ describe('signatureHints', () => {
         const mockT = rawMockT as unknown as TFunction;
 
         it('returns null if profile is null', () => {
-            const standard = mockStandard({ rule1: 's.details.gender == "Female"' });
+            const standard = mockStandard({ rule1: "s.details.gender == '2'" });
             expect(getMissingProfileHint(standard, null, mockT)).toBeNull();
         });
 
         it('returns null if all required fields are present in profile', () => {
-            const standard = mockStandard({ rule1: 's.details.gender == "Female"' });
+            const standard = mockStandard({ rule1: "s.details.gender == '2'" });
             expect(getMissingProfileHint(standard, mockProfile, mockT)).toBeNull();
         });
 
@@ -138,10 +138,23 @@ describe('signatureHints', () => {
 
             const validCityProfile: PublicProfile = {
                 id: 'did:key:123',
-                gender: 'Female',
+                gender: '2',
                 address: { city: 'Berlin' },
             };
             expect(getMissingProfileHint(standard, validCityProfile, mockT)).toBeNull();
+        });
+
+        it('treats non-ISO free text or non-binary ISO codes ("0", "9") as missing for gender parity hints', () => {
+            const standard = mockStandard({ rule1: "s.details.gender == '2'" });
+            for (const nonBinary of ['Female', 'weiblich', '0', '9', '']) {
+                const profile: PublicProfile = {
+                    id: 'did:key:123',
+                    gender: nonBinary,
+                };
+                expect(getMissingProfileHint(standard, profile, mockT)).toBe(
+                    'This standard likely checks for: Geschlecht'
+                );
+            }
         });
 
         it('deduplicates repeated field references across multiple CEL rules', () => {

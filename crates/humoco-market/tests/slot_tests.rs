@@ -98,7 +98,6 @@ fn dummy_sd_card(did: &str, v: u64) -> SdCard {
             ad_count: 0,
             allow_inquiries: false,
             drops: vec![],
-            cosigner_veto_pub: None,
             _sd: (0..CARD_SD_PADDED_LEN)
                 .map(|i| format!("digest_{:02}", i))
                 .collect(),
@@ -360,7 +359,6 @@ fn test_build_card_bundle_fair_hop_interleave_and_geo_remote_priority() {
                 ad_count: 0,
                 allow_inquiries: true,
                 drops: vec![],
-                cosigner_veto_pub: None,
             },
             items,
             &sk,
@@ -893,7 +891,6 @@ fn test_open_slot_blob_supports_multi_class_tombstone_separation() {
             ad_count: 0,
             allow_inquiries: false,
             drops: vec![],
-            cosigner_veto_pub: None,
         },
         vec![(
             CardItem::Name {
@@ -1095,7 +1092,6 @@ fn sign_rendered_card(
             ad_count: 0,
             allow_inquiries: false,
             drops: vec![],
-            cosigner_veto_pub: None,
         },
         items,
         sk,

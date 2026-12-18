@@ -116,6 +116,8 @@ pub struct UiPreferences {
     pub post_accept_from_contacts: bool,
     #[serde(default = "default_media_auto_load_max_hops")]
     pub media_auto_load_max_hops: u8,
+    #[serde(default = "default_post_payment_intake_policy")]
+    pub post_payment_intake_policy: String,
     #[serde(default)]
     pub muted_market_dids: Vec<String>,
 }
@@ -135,6 +137,7 @@ impl Default for UiPreferences {
             wot_share_via_sync: true,
             post_accept_from_contacts: true,
             media_auto_load_max_hops: default_media_auto_load_max_hops(),
+            post_payment_intake_policy: default_post_payment_intake_policy(),
             muted_market_dids: Vec::new(),
         }
     }
@@ -146,6 +149,10 @@ impl Default for UiPreferences {
 pub struct SecurityPolicy {
     #[serde(default = "default_session_timeout_seconds")]
     pub session_timeout_seconds: u64,
+    #[serde(default = "default_auto_logout_seconds")]
+    pub auto_logout_seconds: u64,
+    #[serde(default)]
+    pub auto_logout_on_hide: bool,
     #[serde(default = "default_privacy_default")]
     pub privacy_default: String,
     #[serde(default)]
@@ -174,6 +181,8 @@ impl Default for SecurityPolicy {
     fn default() -> Self {
         Self {
             session_timeout_seconds: default_session_timeout_seconds(),
+            auto_logout_seconds: default_auto_logout_seconds(),
+            auto_logout_on_hide: false,
             privacy_default: default_privacy_default(),
             dev_mode_unlocked: false,
             auto_backup_enabled: true,
@@ -189,18 +198,29 @@ impl Default for SecurityPolicy {
     }
 }
 
-/// Returns whether a sync server identified by `admin_pub_hex` is trusted for Sync-Locks
-/// (trusted by default unless explicitly opted out via `false`).
-pub fn is_lock_admin_trusted(policy: &SecurityPolicy, admin_pub_hex: &str) -> bool {
+/// Explicit user trust override for a sync server identified by its `admin_pub` hex key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockAdminTrustOverride {
+    ExplicitlyTrusted,
+    ExplicitlyDistrusted,
+    Neutral,
+}
+
+/// Returns the user's explicit trust override for `admin_pub_hex` (`Some(true)` -> `ExplicitlyTrusted`,
+/// `Some(false)` -> `ExplicitlyDistrusted`, absent -> `Neutral`). Empty keys map to `ExplicitlyDistrusted`.
+pub fn lock_admin_trust_override(
+    policy: &SecurityPolicy,
+    admin_pub_hex: &str,
+) -> LockAdminTrustOverride {
     let key = admin_pub_hex.trim().to_ascii_lowercase();
     if key.is_empty() {
-        return false;
+        return LockAdminTrustOverride::ExplicitlyDistrusted;
     }
-    policy
-        .lock_trust_by_admin_pub
-        .get(&key)
-        .copied()
-        .unwrap_or(true)
+    match policy.lock_trust_by_admin_pub.get(&key).copied() {
+        Some(true) => LockAdminTrustOverride::ExplicitlyTrusted,
+        Some(false) => LockAdminTrustOverride::ExplicitlyDistrusted,
+        None => LockAdminTrustOverride::Neutral,
+    }
 }
 
 /// Warning surfaced in the UI when backup sync detects a stale local copy, fork,
@@ -321,11 +341,18 @@ pub struct UiPreferencesPatch {
     pub wot_share_via_sync: Option<bool>,
     pub post_accept_from_contacts: Option<bool>,
     pub media_auto_load_max_hops: Option<u8>,
+    pub post_payment_intake_policy: Option<String>,
     pub muted_market_dids: Option<Vec<String>>,
 }
 
 impl UiPreferencesPatch {
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(ref v) = self.post_payment_intake_policy {
+            let trimmed = v.trim();
+            if !matches!(trimmed, "standard" | "strict") {
+                return Err(format!("Invalid post_payment_intake_policy value: {}", v));
+            }
+        }
         if let Some(Some(ref dir)) = self.last_used_directory {
             let trimmed = dir.trim();
             if !trimmed.is_empty() && trimmed.chars().any(char::is_control) {
@@ -405,6 +432,13 @@ impl UiPreferencesPatch {
         if let Some(v) = self.media_auto_load_max_hops {
             target.media_auto_load_max_hops = v.min(3);
         }
+        if let Some(ref v) = self.post_payment_intake_policy {
+            target.post_payment_intake_policy = if v.trim() == "strict" {
+                "strict".to_string()
+            } else {
+                "standard".to_string()
+            };
+        }
         if let Some(ref dids) = self.muted_market_dids {
             let mut seen = std::collections::HashSet::new();
             let mut normalized = Vec::with_capacity(dids.len().min(MAX_MUTED_MARKET_DIDS));
@@ -428,6 +462,8 @@ impl UiPreferencesPatch {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct SecurityPolicyPatch {
     pub session_timeout_seconds: Option<u64>,
+    pub auto_logout_seconds: Option<u64>,
+    pub auto_logout_on_hide: Option<bool>,
     pub privacy_default: Option<String>,
     pub dev_mode_unlocked: Option<bool>,
     pub auto_backup_enabled: Option<bool>,
@@ -440,6 +476,14 @@ pub struct SecurityPolicyPatch {
 
 impl SecurityPolicyPatch {
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(secs) = self.auto_logout_seconds {
+            if secs != 0 && secs < 60 {
+                return Err(
+                    "Invalid auto_logout_seconds: must be 0 (disabled) or at least 60 seconds"
+                        .to_string(),
+                );
+            }
+        }
         if let Some(ref v) = self.privacy_default {
             let trimmed = v.trim();
             if !matches!(trimmed, "ask" | "stealth" | "public") {
@@ -485,6 +529,14 @@ impl SecurityPolicyPatch {
         if let Some(v) = self.session_timeout_seconds {
             target.session_timeout_seconds = v;
         }
+        if let Some(v) = self.auto_logout_seconds {
+            if v == 0 || v >= 60 {
+                target.auto_logout_seconds = v;
+            }
+        }
+        if let Some(v) = self.auto_logout_on_hide {
+            target.auto_logout_on_hide = v;
+        }
         if let Some(ref v) = self.privacy_default {
             let trimmed = v.trim();
             if matches!(trimmed, "ask" | "stealth" | "public") {
@@ -522,6 +574,10 @@ fn default_session_timeout_seconds() -> u64 {
     600
 }
 
+fn default_auto_logout_seconds() -> u64 {
+    900
+}
+
 fn default_share_min_level() -> u8 {
     1
 }
@@ -535,7 +591,7 @@ fn default_balance_view_mode() -> String {
 }
 
 fn default_privacy_default() -> String {
-    "ask".to_string()
+    "stealth".to_string()
 }
 
 fn default_true() -> bool {
@@ -548,6 +604,10 @@ fn default_ui_mode() -> String {
 
 fn default_media_auto_load_max_hops() -> u8 {
     2
+}
+
+fn default_post_payment_intake_policy() -> String {
+    "standard".to_string()
 }
 
 #[cfg(test)]
@@ -692,15 +752,30 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(policy.session_timeout_seconds, 600);
-        assert_eq!(policy.privacy_default, "ask");
+        assert_eq!(policy.privacy_default, "stealth");
         assert!(policy.auto_backup_enabled);
         assert!(policy.sync_backup_enabled);
 
-        assert!(!is_lock_admin_trusted(&policy, ""));
-        assert!(!is_lock_admin_trusted(&policy, "   "));
-        assert!(!is_lock_admin_trusted(&policy, "  AABB "));
-        assert!(is_lock_admin_trusted(&policy, "CCDD"));
-        assert!(is_lock_admin_trusted(&policy, "eeff"));
+        assert_eq!(
+            lock_admin_trust_override(&policy, ""),
+            LockAdminTrustOverride::ExplicitlyDistrusted
+        );
+        assert_eq!(
+            lock_admin_trust_override(&policy, "   "),
+            LockAdminTrustOverride::ExplicitlyDistrusted
+        );
+        assert_eq!(
+            lock_admin_trust_override(&policy, "  AABB "),
+            LockAdminTrustOverride::ExplicitlyDistrusted
+        );
+        assert_eq!(
+            lock_admin_trust_override(&policy, "CCDD"),
+            LockAdminTrustOverride::ExplicitlyTrusted
+        );
+        assert_eq!(
+            lock_admin_trust_override(&policy, "eeff"),
+            LockAdminTrustOverride::Neutral
+        );
 
         let alert = WalletSyncAlert {
             kind: "fork_detected".to_string(),
@@ -827,5 +902,49 @@ mod tests {
         blank_pol.apply_to(&mut policy);
         assert_eq!(policy.backup_sync_folder, None);
         assert_eq!(policy.backup_protection_mode, None);
+    }
+
+    #[test]
+    fn test_auto_logout_policy_defaults_and_validation() {
+        let def = SecurityPolicy::default();
+        assert_eq!(def.auto_logout_seconds, 900);
+        assert!(!def.auto_logout_on_hide);
+
+        // Deserializing legacy policy JSON without new fields yields safe defaults
+        let from_legacy: SecurityPolicy =
+            serde_json::from_str(r#"{"sessionTimeoutSeconds": 300}"#).unwrap();
+        assert_eq!(from_legacy.auto_logout_seconds, 900);
+        assert!(!from_legacy.auto_logout_on_hide);
+
+        // Boundary validation: 0 (never) and >= 60 accepted; 1..=59 rejected
+        for valid in [0, 60, 900, 3600] {
+            let patch = SecurityPolicyPatch {
+                auto_logout_seconds: Some(valid),
+                ..Default::default()
+            };
+            assert_eq!(patch.validate(), Ok(()), "expected {valid}s to be valid");
+        }
+        for invalid in [1, 30, 59] {
+            let patch = SecurityPolicyPatch {
+                auto_logout_seconds: Some(invalid),
+                ..Default::default()
+            };
+            let err = patch.validate().unwrap_err();
+            assert!(
+                err.contains("at least 60 seconds"),
+                "expected >=60s error for {invalid}s, got: {err}"
+            );
+        }
+
+        let mut policy = SecurityPolicy::default();
+        let patch = SecurityPolicyPatch {
+            auto_logout_seconds: Some(300),
+            auto_logout_on_hide: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(patch.validate(), Ok(()));
+        patch.apply_to(&mut policy);
+        assert_eq!(policy.auto_logout_seconds, 300);
+        assert!(policy.auto_logout_on_hide);
     }
 }

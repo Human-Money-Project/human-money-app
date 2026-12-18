@@ -75,14 +75,6 @@ impl From<human_money_core::models::profile::PublicProfile> for FrontendCreatorD
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct FrontendExpectedL2Committee {
-    pub lock_pubs: Vec<String>,
-    pub threshold: u8,
-    pub source: String, // "live" | "cached" | "none"
-}
-
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct FrontendNewVoucherData {
@@ -95,15 +87,13 @@ pub struct FrontendNewVoucherData {
     #[serde(default)]
     pub allow_offline_only: bool,
     #[serde(default)]
-    pub expected_committee: Option<FrontendExpectedL2Committee>,
-    #[serde(default)]
     pub force_reprobe: bool,
     #[serde(default)]
     pub explicit_offline_only: bool,
     #[serde(default)]
     pub required_signatures: std::collections::BTreeMap<String, u32>,
     #[serde(default)]
-    pub cosigner_dids: Vec<String>,
+    pub selected_lock_pub: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -205,7 +195,6 @@ pub struct FrontendVoucherDetails {
     pub display_standard_name: String,
     pub is_test_voucher: bool,
     pub trust: super::wot::FrontendVoucherTrustDto,
-    pub reduced_guarantor_protection: bool,
     #[serde(default)]
     pub is_expired: bool,
     #[serde(default)]
@@ -215,13 +204,13 @@ pub struct FrontendVoucherDetails {
     #[serde(default)]
     pub can_courtesy_redeem: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub manifest_revision: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor_manifest_json: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor_delegations_json: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocking_parent_intent_local_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub online_protection_sunset_at: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -266,15 +255,14 @@ impl From<human_money_core::wallet::types::VoucherDetails> for FrontendVoucherDe
             display_standard_name: d.display_standard_name,
             is_test_voucher: d.is_test_voucher,
             trust: super::wot::FrontendVoucherTrustDto::default(),
-            reduced_guarantor_protection: false,
             is_expired: false,
             expired_days: 0,
             past_l2_retention: false,
             can_courtesy_redeem: false,
-            manifest_revision: None,
             anchor_manifest_json: None,
             anchor_delegations_json: None,
             blocking_parent_intent_local_id: None,
+            online_protection_sunset_at: None,
         }
     }
 }
@@ -1006,6 +994,8 @@ mod tests {
                 is_test_voucher: false,
                 display_currency: "FT".into(),
                 display_standard_name: "FreeTaler".into(),
+                parent_l2_intent_pending: false,
+                unspendable_reason: None,
             };
             let fe_sum = FrontendVoucherSummary::from(summary);
             assert_eq!(fe_sum.status, expected_str);
@@ -1095,7 +1085,6 @@ mod tests {
             let fe_det = FrontendVoucherDetails::from(details);
             assert_eq!(fe_det.status, expected_str);
             assert_eq!(fe_det.current_amount, "25.00");
-            assert!(!fe_det.reduced_guarantor_protection);
             let roundtripped = Voucher::try_from(fe_det.voucher).unwrap();
             assert_eq!(roundtripped, core_voucher);
         }
@@ -1151,6 +1140,8 @@ mod tests {
             is_test_voucher: false,
             display_currency: "FT".into(),
             display_standard_name: "FreeTaler".into(),
+            parent_l2_intent_pending: false,
+            unspendable_reason: None,
         };
         assert_eq!(
             FrontendVoucherSummary::from(summary).status,

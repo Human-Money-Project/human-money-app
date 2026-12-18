@@ -1,11 +1,64 @@
 // src/utils/fileIo.ts
+import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
-import { readFile, writeFile } from '@tauri-apps/plugin-fs';
+import * as tauriFs from '@tauri-apps/plugin-fs';
 import type { UiPreferences } from '../types';
 import { stringifyError } from './errorHelper';
 import { logger } from './log';
+import { markFileInputPickerOpening, withBackgroundLogoutSuppressed } from './backgroundLogoutGuard';
 import { isAndroidPlatform } from './platform';
 import { updateLastUsedDirectory } from './settingsUtils';
+
+export const MAX_IMPORT_FILE_BYTES = 64 * 1024 * 1024;
+
+export class FileTooLargeError extends Error {
+    readonly code = 'common.fileTooLarge';
+    readonly details: { sizeBytes: number; maxBytes: number };
+
+    constructor(sizeBytes: number, maxBytes: number = MAX_IMPORT_FILE_BYTES) {
+        super('File exceeds maximum supported size (64 MiB).');
+        this.name = 'FileTooLargeError';
+        this.details = { sizeBytes, maxBytes };
+    }
+}
+
+export async function readBrowserFileBounded(
+    file: File,
+    maxBytes: number = MAX_IMPORT_FILE_BYTES,
+): Promise<number[]> {
+    if (file.size > maxBytes) {
+        throw new FileTooLargeError(file.size, maxBytes);
+    }
+    const buf = await file.arrayBuffer();
+    if (buf.byteLength > maxBytes) {
+        throw new FileTooLargeError(buf.byteLength, maxBytes);
+    }
+    return Array.from(new Uint8Array(buf));
+}
+
+export async function readTauriFileBounded(
+    path: string,
+    maxBytes: number = MAX_IMPORT_FILE_BYTES,
+): Promise<number[]> {
+    try {
+        if (typeof tauriFs.stat === 'function') {
+            const info = await tauriFs.stat(path);
+            if (typeof info?.size === 'number' && info.size > maxBytes) {
+                throw new FileTooLargeError(info.size, maxBytes);
+            }
+        }
+    } catch (err) {
+        if (err instanceof FileTooLargeError) {
+            throw err;
+        }
+        // Android content:// URIs or minimal test mocks may not define stat(); fall back to post-read cap.
+    }
+    const raw = await tauriFs.readFile(path);
+    if (raw.byteLength > maxBytes) {
+        throw new FileTooLargeError(raw.byteLength, maxBytes);
+    }
+    return Array.from(raw);
+}
 
 // Kept local because test setups mock `./settingsUtils` with `updateLastUsedDirectory` only.
 const isContentUri = (path: string | null | undefined): boolean =>
@@ -56,6 +109,10 @@ interface E2eDialogOverrideItem {
 declare global {
     interface Window {
         __HUMOCO_E2E_DIALOG_QUEUE__?: E2eDialogOverrideItem[];
+        HumocoAndroidBridge?: {
+            isAvailable?: () => boolean;
+            shareStagedFile?: (relativePath: string, chooserTitle: string) => boolean;
+        };
     }
 }
 
@@ -101,6 +158,37 @@ export interface SaveFileOptions {
 export interface SaveFileResult {
     path: string | null;
     downloaded: boolean;
+}
+
+export interface ShareOrSaveFileOptions extends SaveFileOptions {
+    preferShare?: boolean;
+    shareTitle?: string;
+}
+
+export interface ShareOrSaveFileResult extends SaveFileResult {
+    shared: boolean;
+}
+
+/**
+ * Returns true when running on Android with the native `HumocoAndroidBridge`
+ * share sheet interface available.
+ */
+export function canNativeShareFile(): boolean {
+    if (!isAndroidPlatform() || typeof window === 'undefined') {
+        return false;
+    }
+    const bridge = window.HumocoAndroidBridge;
+    if (!bridge || typeof bridge.shareStagedFile !== 'function') {
+        return false;
+    }
+    if (typeof bridge.isAvailable === 'function') {
+        try {
+            return Boolean(bridge.isAvailable());
+        } catch {
+            return false;
+        }
+    }
+    return true;
 }
 
 export interface OpenFileOptions {
@@ -193,7 +281,7 @@ export async function pickFileOrDirectoryPath(options: {
         ...(safeDefaultPath ? { defaultPath: safeDefaultPath } : {}),
         ...(resolvedFilters ? { filters: resolvedFilters } : {}),
     };
-    const selected = await open(dialogOpts);
+    const selected = await withBackgroundLogoutSuppressed(() => open(dialogOpts));
     if (!selected) return null;
     const resolved = typeof selected === 'string' ? selected : selected[0];
     return typeof resolved === 'string' && resolved.length > 0 ? resolved : null;
@@ -209,11 +297,13 @@ export async function pickDirectoryPath(defaultPath?: string): Promise<string | 
         return override.path && override.path.length > 0 ? override.path : null;
     }
     const safeDefaultPath = defaultPath && !isContentUri(defaultPath) ? defaultPath : undefined;
-    const selected = await open({
-        directory: true,
-        multiple: false,
-        defaultPath: safeDefaultPath,
-    });
+    const selected = await withBackgroundLogoutSuppressed(() =>
+        open({
+            directory: true,
+            multiple: false,
+            defaultPath: safeDefaultPath,
+        }),
+    );
     return typeof selected === 'string' && selected.length > 0 ? selected : null;
 }
 
@@ -236,10 +326,12 @@ export async function saveBytesToFile(
         filePath = override.path && override.path.length > 0 ? override.path : null;
     } else {
         try {
-            const selected = await save({
-                defaultPath: buildDefaultPath(options.defaultFilename, options.uiPreferences),
-                filters: options.filters,
-            });
+            const selected = await withBackgroundLogoutSuppressed(() =>
+                save({
+                    defaultPath: buildDefaultPath(options.defaultFilename, options.uiPreferences),
+                    filters: options.filters,
+                }),
+            );
             filePath = typeof selected === 'string' && selected.length > 0 ? selected : null;
         } catch (err) {
             if (isTauriRuntime()) {
@@ -253,7 +345,7 @@ export async function saveBytesToFile(
 
     if (filePath) {
         try {
-            await writeFile(filePath, bytes);
+            await tauriFs.writeFile(filePath, bytes);
         } catch (err) {
             throw mapFileIoError(err, 'write');
         }
@@ -270,6 +362,45 @@ export async function saveBytesToFile(
     }
 
     return null;
+}
+
+/**
+ * Shares bytes via the native Android share sheet when `preferShare` is enabled
+ * and `HumocoAndroidBridge` is available, transparently falling back to
+ * `saveBytesToFile` on desktop or when native sharing fails.
+ */
+export async function shareOrSaveBytes(
+    data: Uint8Array | number[],
+    options: ShareOrSaveFileOptions,
+): Promise<ShareOrSaveFileResult | null> {
+    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    if (options.preferShare && canNativeShareFile()) {
+        try {
+            const relativePath = await invoke<string>('prepare_android_share_file', {
+                bytes: Array.from(bytes),
+                filename: options.defaultFilename,
+            });
+            markFileInputPickerOpening();
+            const ok = window.HumocoAndroidBridge?.shareStagedFile?.(
+                relativePath,
+                options.shareTitle || options.defaultFilename,
+            );
+            if (ok) {
+                return { path: null, downloaded: false, shared: true };
+            }
+            logger.warn('Android native share bridge returned false; falling back to save dialog.');
+        } catch (err) {
+            logger.warn(
+                `Android native share failed, falling back to save dialog: ${stringifyError(err)}`,
+            );
+        }
+    }
+
+    const saved = await saveBytesToFile(bytes, options);
+    if (!saved) {
+        return null;
+    }
+    return { ...saved, shared: false };
 }
 
 /**
@@ -291,21 +422,24 @@ export async function openFileAsBytes(options: OpenFileOptions = {}): Promise<Op
             ...(defaultPath !== undefined ? { defaultPath } : {}),
             ...(resolvedFilters !== undefined ? { filters: resolvedFilters } : {}),
         };
-        const selected = await open(dialogOpts);
+        const selected = await withBackgroundLogoutSuppressed(() => open(dialogOpts));
         selectedPath = typeof selected === 'string' && selected.length > 0 ? selected : null;
     }
     if (!selectedPath) {
         return null;
     }
     await persistLastUsedDirectory(selectedPath, options.uiPreferences, options.protectAction);
-    let fileUint8Array: Uint8Array;
+    let bytes: number[];
     try {
-        fileUint8Array = await readFile(selectedPath);
+        bytes = await readTauriFileBounded(selectedPath);
     } catch (err) {
+        if (err instanceof FileTooLargeError) {
+            throw err;
+        }
         throw mapFileIoError(err, 'read');
     }
     return {
         path: selectedPath,
-        bytes: Array.from(fileUint8Array),
+        bytes,
     };
 }

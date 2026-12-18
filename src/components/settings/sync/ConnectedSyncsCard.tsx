@@ -632,6 +632,31 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                         </div>
                                     )}
 
+                                    {matchingPublic && matchingPublic.accessPubkey && status !== 'pending_auth' && (
+                                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-theme-subtle/40 text-[11px] text-theme-light">
+                                            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                                <code
+                                                    className="font-mono text-[10px] bg-bg-app px-1.5 py-0.5 rounded border border-theme-subtle/60 text-theme-secondary"
+                                                    data-testid={`public-sync-access-key-preview-${idx}`}
+                                                >
+                                                    {`${matchingPublic.accessPubkey.slice(0, 10)}…${matchingPublic.accessPubkey.slice(-6)}`}
+                                                </code>
+                                                <span>{t('settings.syncPublicCopyKeyHint')}</span>
+                                            </div>
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                onClick={() => handleCopyKey(matchingPublic)}
+                                                data-testid={`public-sync-copy-key-active-${idx}`}
+                                                className="gap-1.5 text-[11px] h-7 px-2.5 shrink-0"
+                                            >
+                                                {isCopied ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
+                                                <span>{t('settings.syncPublicCopyKey')}</span>
+                                            </Button>
+                                        </div>
+                                    )}
+
                                     {!matchingPublic && !drop.isAuthorized && hasRegisterUrl && (
                                         <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-theme-subtle/40">
                                             <Button

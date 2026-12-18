@@ -16,6 +16,7 @@ import {
   buildSyncShareUri,
   parseSyncUri,
   extractCardPayload,
+  extractPeerUri,
   isValidUserIdFormat,
 } from '../humocoUri';
 import { formatShortSyncUrl, isSyncListJsonUrl } from '../syncUrl';
@@ -583,6 +584,67 @@ describe('humocoUri Utilities', () => {
       expect(normalizeSyncUrlInput(listLink)).toBe('https://verein.de/sync-list.json');
       expect(parseSyncUri('humoco://sync?url=javascript:alert(1)')).toBeNull();
       expect(parseSyncUri('humoco://sync?url=https://user:pass@evil.example/sync.php')).toBeNull();
+    });
+
+    it('roundtrips valid 43-char ps (slot_id) and 22-char pt (open_token) on contact and pay URIs while rejecting malformed values', () => {
+      const validPs = 'A'.repeat(43);
+      const validPt = 'B'.repeat(22);
+
+      const contactUri = buildContactUri({
+        did: sampleDid,
+        name: 'Elena',
+        syncUrls: ['https://sync.example.org/sync.php'],
+        postSlotIdB64: validPs,
+        postOpenTokenB64: validPt,
+      });
+      const parsedContact = parseContactCard(contactUri);
+      expect(parsedContact?.postSlotIdB64).toBe(validPs);
+      expect(parsedContact?.postOpenTokenB64).toBe(validPt);
+
+      const payUri = buildPaymentRequestUri({
+        to: sampleDid,
+        amount: '15',
+        unit: 'Taler',
+        postSlotIdB64: validPs,
+        postOpenTokenB64: validPt,
+      });
+      const parsedPay = parsePaymentRequest(payUri);
+      expect(parsedPay?.postSlotIdB64).toBe(validPs);
+      expect(parsedPay?.postOpenTokenB64).toBe(validPt);
+
+      // Invalid ps/pt lengths must be dropped silently instead of corrupting downstream decode
+      const badPay = parsePaymentRequest(
+        `humoco://pay?to=${encodeURIComponent(sampleDid)}&ps=tooShort&pt=not22chars&v=1`,
+      );
+      expect(badPay?.postSlotIdB64).toBeUndefined();
+      expect(badPay?.postOpenTokenB64).toBeUndefined();
+    });
+
+    it('decodes 43-char base64url slot hints into 64 lowercase hex and rejects invalid inputs', async () => {
+      const { base64UrlToHex64 } = await import('../humocoUri');
+      const allZeroSlot = 'A'.repeat(43);
+      expect(base64UrlToHex64(allZeroSlot)).toBe('0'.repeat(64));
+
+      // Non-zero 32-byte vector using both URL-safe '-' and '_' plus bytes < 0x10 and >= 0xa0
+      expect(base64UrlToHex64('-AX7_wQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8')).toBe(
+        'f805fbff0405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f',
+      );
+
+      // Standard-length invalid lengths, padding, or non-base64 chars return undefined
+      expect(base64UrlToHex64('short')).toBeUndefined();
+      expect(base64UrlToHex64(`${'A'.repeat(42)}=`)).toBeUndefined();
+      expect(base64UrlToHex64('')).toBeUndefined();
+      expect(base64UrlToHex64(null)).toBeUndefined();
+    });
+
+    it('extracts wrapped humoco://peer URIs via extractHumocoDeepLink and extractPeerUri', () => {
+      const wrapped =
+        'Verbinde dich:\nhumoco://peer?v=1&addrs=192.168.2.10:47800&\nepk=0011&tok=2233&label=Alice!';
+      const expected = 'humoco://peer?v=1&addrs=192.168.2.10:47800&epk=0011&tok=2233&label=Alice';
+      expect(extractHumocoDeepLink(wrapped)).toBe(expected);
+      expect(extractPeerUri(wrapped)).toBe(expected);
+      expect(extractPeerUri('humoco://pay?to=did:key:abc&amount=5')).toBeNull();
+      expect(extractPeerUri('https://example.org')).toBeNull();
     });
   });
 });

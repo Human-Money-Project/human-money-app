@@ -3,8 +3,8 @@ use super::{
     app_state_err, load_outgoing_bundles, load_store_opt, load_store_or_default, AppState,
     ProfileBatchCommit, SyncCoordinatorControl, SyncWakeRequest, BUNDLE_RETENTION_DAYS,
     ONE_SHOT_PIN_GRANT_PREFIX, STORE_APP_NOTICES, STORE_GUARDIAN_VAULT, STORE_MARKET_CARDS,
-    STORE_MARKET_SYNC, STORE_OWN_MARKET_PROFILE, STORE_POST_POLL_CACHE, STORE_POST_STATE,
-    STORE_RECOVERY_OWNER,
+    STORE_MARKET_SYNC, STORE_OWN_MARKET_PROFILE, STORE_PENDING_NON_CONTACT_PAYMENTS,
+    STORE_POST_POLL_CACHE, STORE_POST_STATE, STORE_RECOVERY_OWNER,
 };
 use crate::session::{ActiveProfileCaches, AuthorizedSession, SessionToken};
 use chrono::{Duration, Utc};
@@ -213,6 +213,9 @@ impl AppState {
     }
 
     pub fn clear_write_unauthorized_channel(&self, url: &str, channel: &str) {
+        if channel.trim().eq_ignore_ascii_case("backup") {
+            self.set_sync_backup_all_targets_unauthorized(false);
+        }
         let Some(key) = Self::write_unauthorized_channel_key(url, channel) else {
             return;
         };
@@ -221,6 +224,7 @@ impl AppState {
     }
 
     pub fn clear_write_unauthorized_origin(&self, url: &str) {
+        self.set_sync_backup_all_targets_unauthorized(false);
         let Some(origin) = crate::sync_client::sync_origin_key(url) else {
             return;
         };
@@ -271,6 +275,7 @@ impl AppState {
     }
 
     pub fn clear_sync_cooldown(&self) {
+        self.set_sync_backup_all_targets_unauthorized(false);
         let mut guard = self.sync_control.lock().unwrap_or_else(|e| e.into_inner());
         guard.origin_cooldowns.clear();
         guard.write_unauthorized_origins.clear();
@@ -309,6 +314,7 @@ impl AppState {
     }
 
     pub fn begin_session_op(&self) -> Result<SessionToken, crate::models::FrontendError> {
+        let _ = self.enforce_auto_logout_if_expired();
         let service = self.lock_service()?;
         self.session_token_for_service(&service)
     }
@@ -322,12 +328,17 @@ impl AppState {
         self.session_token_for_service(&service)
     }
 
-    /// Synchronizes host session caches, one-shot grants, and generation when Core
-    /// intentionally locks itself (e.g. post-mutation failure in `TransactionOrchestrator`).
+    /// Synchronizes host session caches, one-shot grants, active local peer host, and generation
+    /// when Core intentionally locks itself (e.g. post-mutation failure in `TransactionOrchestrator`).
     pub fn sync_if_core_locked(&self, service: &AppService) {
         if !service.is_wallet_unlocked() {
             let has_host_state = self.profile_caches.lock().unwrap().is_some()
-                || self.one_shot_pin_grant.lock().unwrap().is_some();
+                || self.one_shot_pin_grant.lock().unwrap().is_some()
+                || self
+                    .local_peer_host
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some();
             if has_host_state {
                 self.clear_all_caches();
             }
@@ -521,6 +532,7 @@ impl AppState {
         ),
         crate::models::FrontendError,
     > {
+        let _ = self.enforce_auto_logout_if_expired();
         let service = self.lock_service()?;
         self.sync_if_core_locked(&service);
         if let Some(raw) = password {
@@ -615,6 +627,7 @@ impl AppState {
         required: RequiredAccess,
         password: Option<&str>,
     ) -> Result<MutexGuard<'_, AppService>, crate::models::FrontendError> {
+        let _ = self.enforce_auto_logout_if_expired();
         let service = self.lock_service()?;
         self.sync_if_core_locked(&service);
         if password.is_some_and(|p| p.starts_with(ONE_SHOT_PIN_GRANT_PREFIX)) {
@@ -679,11 +692,92 @@ impl AppState {
             .saturating_add(1);
         let _ = self.session_gen_tx.send(next);
         *guard = None;
+        drop(guard);
         self.sync_control
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .visibility_changed_to_visible = false;
         self.clear_one_shot_pin_grant();
+        self.stop_local_peer_host();
+    }
+
+    /// Updates the session's dual-clock inactivity timestamp if an active profile cache exists.
+    pub fn touch_session_activity(&self) {
+        let current_gen = self.current_session_generation();
+        let mut guard = self
+            .profile_caches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(ref mut caches) = *guard {
+            if caches.generation == current_gen {
+                caches.activity = Some(crate::session::SessionActivity::now());
+            }
+        }
+    }
+
+    /// Returns `true` when the active session has an inactivity policy (`auto_logout_seconds > 0`)
+    /// and either the monotonic timer or wall-clock timer has reached that threshold.
+    pub fn is_auto_logout_expired(&self) -> bool {
+        let current_gen = self.current_session_generation();
+        let guard = self
+            .profile_caches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(ref caches) = *guard else {
+            return false;
+        };
+        if caches.generation != current_gen {
+            return false;
+        }
+        let timeout_secs = caches
+            .security_policy
+            .as_ref()
+            .map(|p| p.auto_logout_seconds)
+            .unwrap_or_else(|| crate::settings::SecurityPolicy::default().auto_logout_seconds);
+        caches.activity.is_some_and(|a| {
+            a.is_expired_at(
+                timeout_secs,
+                std::time::Instant::now(),
+                crate::session::current_wall_ms(),
+            )
+        })
+    }
+
+    /// Atomically enforces inactivity auto-logout under canonical `service -> profile_caches`
+    /// lock order, preventing TOCTOU races against concurrent login/logout.
+    pub fn enforce_auto_logout_if_expired(&self) -> bool {
+        if !self.is_auto_logout_expired() {
+            return false;
+        }
+        let logged_out = {
+            let mut service = self.service.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.is_auto_logout_expired() {
+                return false;
+            }
+            info!("Auto-logout triggered due to inactivity.");
+            service.logout();
+            self.clear_all_caches();
+            true
+        };
+        if logged_out {
+            self.release_profile_lock();
+            self.clear_sync_cooldown();
+        }
+        logged_out
+    }
+
+    #[cfg(test)]
+    pub fn set_session_activity_for_test(&self, activity: crate::session::SessionActivity) {
+        let current_gen = self.current_session_generation();
+        let mut guard = self
+            .profile_caches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(ref mut caches) = *guard {
+            if caches.generation == current_gen {
+                caches.activity = Some(activity);
+            }
+        }
     }
 
     /// Central session initializer — called after Login, Create Profile, Recovery, and Handover.
@@ -787,6 +881,22 @@ impl AppState {
             Some(credential)
         };
 
+        // 2b. Idempotent L2 offender finality sweep at every session start (F16): covers legacy
+        // offenders recorded before update AND any `l2_finalized_hops` restored via backup.
+        if let Ok(offenders) = self.get_or_load_server_offender_list(service, preload_pw) {
+            if !offenders.revoked_lock_pubs.is_empty() || !offenders.revoked_admin_pubs.is_empty() {
+                let revoked_locks: Vec<[u8; 32]> =
+                    offenders.revoked_lock_pubs.iter().copied().collect();
+                let revoked_admins: Vec<[u8; 32]> =
+                    offenders.revoked_admin_pubs.iter().copied().collect();
+                let _ = service.revoke_l2_finality_for_offending_servers(
+                    &revoked_locks,
+                    &revoked_admins,
+                    preload_pw,
+                );
+            }
+        }
+
         // 3. Load transaction history + canonical outgoing bundles and prune expired retained bundles (non-fatal)
         match (
             self.load_history_from_disk(service, preload_pw),
@@ -794,7 +904,6 @@ impl AppState {
         ) {
             (Ok(mut history), Ok(mut outgoing)) => {
                 let retention_duration = Duration::days(BUNDLE_RETENTION_DAYS);
-                let now = Utc::now();
 
                 let mut history_changed = false;
                 for record in &mut history {
@@ -804,13 +913,15 @@ impl AppState {
                     }
                 }
                 let prev_outgoing_len = outgoing.bundles.len();
-                outgoing.bundles.retain(|_, entry| {
-                    entry
-                        .created_at
-                        .parse::<chrono::DateTime<Utc>>()
-                        .map(|ts| now.signed_duration_since(ts) <= retention_duration)
-                        .unwrap_or(true)
-                });
+                if let Some(cleanup_now) = service.conservative_cleanup_now_utc() {
+                    outgoing.bundles.retain(|_, entry| {
+                        entry
+                            .created_at
+                            .parse::<chrono::DateTime<Utc>>()
+                            .map(|ts| cleanup_now.signed_duration_since(ts) <= retention_duration)
+                            .unwrap_or(true)
+                    });
+                }
                 let outgoing_changed = outgoing.bundles.len() != prev_outgoing_len;
 
                 if history_changed || outgoing_changed {
@@ -948,6 +1059,13 @@ impl AppState {
                     |c| &mut c.own_sync_descriptor,
                     Some(super::active_own_sync_descriptor(admin_opt.as_ref())),
                 );
+                self.write_cache_slot_for_service(
+                    service,
+                    |c| &mut c.own_sync_sunset_at,
+                    Some(super::profile_cache::active_own_sync_sunset_at(
+                        admin_opt.as_ref(),
+                    )),
+                );
             }
             Err(e) => {
                 log::warn!("Failed to pre-load own sync descriptor: {}", e.message);
@@ -975,6 +1093,21 @@ impl AppState {
                 log::warn!("Failed to pre-load PoST poll cache: {}", e);
             }
         }
+        match load_store_or_default(service, STORE_PENDING_NON_CONTACT_PAYMENTS, preload_pw) {
+            Ok(items) => {
+                self.write_cache_slot_for_service(
+                    service,
+                    |c| &mut c.pending_non_contact_payments,
+                    Some(items),
+                );
+            }
+            Err(e) => {
+                log::warn!(
+                    "Failed to pre-load pending non-contact payments cache: {}",
+                    e
+                );
+            }
+        }
 
         // 13. Pre-cache received market CardStore (supports timeout = 0)
         match load_store_or_default(service, STORE_MARKET_CARDS, preload_pw) {
@@ -997,5 +1130,104 @@ impl AppState {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{StoredOutgoingBundle, StoredOutgoingBundles};
+
+    #[test]
+    fn f19_session_init_conservative_cleanup_preserves_non_expired_outgoing_under_forward_jump() {
+        struct MockTimeReset;
+        impl Drop for MockTimeReset {
+            fn drop(&mut self) {
+                human_money_core::services::utils::set_mock_time(None);
+            }
+        }
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                if self.0.exists() {
+                    std::fs::remove_dir_all(&self.0).expect("clean up test temp dir");
+                }
+            }
+        }
+        let _guard = MockTimeReset;
+        let t0 = chrono::Utc::now() - Duration::days(BUNDLE_RETENTION_DAYS + 20);
+        human_money_core::services::utils::set_mock_time(Some(t0.to_rfc3339()));
+
+        let dir = TempDirGuard(crate::test_support::temp_test_dir("f19_session_cleanup"));
+        let wallet_dir = dir.0.join("wallet_data");
+        std::fs::create_dir_all(&wallet_dir).unwrap();
+        let pw = "StrongTestPass123!";
+        let mut service = human_money_core::app_service::AppService::new(&wallet_dir).unwrap();
+        let mnemonic = human_money_core::app_service::AppService::generate_mnemonic(
+            12,
+            human_money_core::MnemonicLanguage::English,
+        )
+        .unwrap();
+        service
+            .create_profile(
+                "F19Tester",
+                &mnemonic,
+                None,
+                pw,
+                human_money_core::MnemonicLanguage::English,
+                "dev-f19".to_string(),
+                false,
+                human_money_core::ProfileCreationOrigin::Fresh,
+            )
+            .unwrap();
+        let folder = service.list_profiles().unwrap()[0].folder_name.clone();
+        service
+            .login(&folder, pw, false, "dev-f19".to_string())
+            .unwrap();
+
+        let state =
+            AppState::new(human_money_core::app_service::AppService::new(&wallet_dir).unwrap());
+        let mut store = StoredOutgoingBundles::default();
+        store.bundles.insert(
+            "recent-at-seal".to_string(),
+            StoredOutgoingBundle {
+                bundle_id: "recent-at-seal".to_string(),
+                recipient_id: "bob@example".to_string(),
+                created_at: (t0 - Duration::days(5)).to_rfc3339(),
+                bundle_bytes: vec![1, 2, 3],
+            },
+        );
+        store.bundles.insert(
+            "old-before-seal".to_string(),
+            StoredOutgoingBundle {
+                bundle_id: "old-before-seal".to_string(),
+                recipient_id: "bob@example".to_string(),
+                created_at: (t0 - Duration::days(BUNDLE_RETENTION_DAYS + 5)).to_rfc3339(),
+                bundle_bytes: vec![4, 5, 6],
+            },
+        );
+        let mut batch = ProfileBatchCommit::new();
+        batch.outgoing_bundles(store);
+        batch.commit(&state, &mut service, Some(pw)).unwrap();
+        service.logout();
+
+        // Restore mock time to real Utc::now() (BUNDLE_RETENTION_DAYS + 20d ahead of seal_ts = t0),
+        // so raw Utc::now() would see "recent-at-seal" as expired while conservative_cleanup_now_utc
+        // clamps to seal_ts = t0 (and skips cleanup entirely if jump > 5y).
+        human_money_core::services::utils::set_mock_time(Some(chrono::Utc::now().to_rfc3339()));
+        service
+            .login(&folder, pw, false, "dev-f19".to_string())
+            .unwrap();
+        state.initialize_profile_session(&mut service, pw).unwrap();
+
+        let remaining = load_outgoing_bundles(&mut service, Some(pw)).unwrap();
+        assert!(
+            remaining.bundles.contains_key("recent-at-seal"),
+            "F19: conservative cleanup clamped to seal_ts must keep bundle not expired at seal_ts"
+        );
+        assert!(
+            !remaining.bundles.contains_key("old-before-seal"),
+            "F19 positive control: bundle already expired relative to seal_ts must be pruned"
+        );
     }
 }

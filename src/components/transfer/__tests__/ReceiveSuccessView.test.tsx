@@ -584,28 +584,8 @@ describe('ReceiveSuccessView payment evidence', () => {
     expect(container.textContent).not.toMatch(/\bL1\b|\bL2\b|Quorum|Shard|Stufe 1|Stufe 2/i);
   });
 
-  it('Simple Mode surfaces reducedGuarantorProtection, Yellow/Offline trust approval, and Quarantine warnings', () => {
+  it('Simple Mode surfaces Yellow/Offline trust approval and Quarantine warnings', () => {
     const { rerender, container } = render(
-      <UiModeProvider initialMode="simple">
-        <ReceiveSuccessView
-          payload={{
-            ...payload,
-            checkoutVerdict: {
-              outcome: 'Confirmed',
-              canReleaseGoodsAutomatically: true,
-              requiresMerchantApproval: false,
-              isGoodsReleaseAuthorized: true,
-              reducedGuarantorProtection: true,
-            },
-          }}
-          onDone={vi.fn()}
-        />
-      </UiModeProvider>,
-    );
-
-    expect(screen.getByTestId('simple-reduced-guarantor-warning')).toBeInTheDocument();
-
-    rerender(
       <UiModeProvider initialMode="simple">
         <ReceiveSuccessView
           payload={{

@@ -104,6 +104,7 @@ describe('useVoucherCreation', () => {
         vi.mocked(settingsService.getLockProtectionOverview).mockResolvedValue({
             status: 'none',
             readyTrustedCount: 0,
+            expectedSource: 'none',
             servers: [],
             hasOfflineCachedAnchor: false,
             unresolvedIntentsCount: 0,
@@ -254,7 +255,7 @@ describe('useVoucherCreation', () => {
         expect(result.current.identity.geo).toEqual(['51.11:10.93:5']);
     });
 
-    it('prepares voucher payload with decimal normalization, live committee, and clears state on empty or failed standard parse', async () => {
+    it('prepares voucher payload with decimal normalization, single N=1 server selection, and clears state on empty or failed standard parse', async () => {
         const defA = makeDefinition('uuid-a', 'Standard A', 'P2Y');
         vi.mocked(standardsService.parseStandard).mockImplementation(async (content) => {
             if (content === 'toml-a') return defA;
@@ -262,8 +263,10 @@ describe('useVoucherCreation', () => {
         });
 
         vi.mocked(settingsService.getLockProtectionOverview).mockResolvedValue({
-            status: 'ok',
+            status: 'ready',
             readyTrustedCount: 1,
+            expectedLockPub: 'pub-trusted-1',
+            expectedSource: 'live',
             servers: [
                 {
                     writeUrl: 'https://sync.example/write',
@@ -308,11 +311,8 @@ describe('useVoucherCreation', () => {
         expect(prepared.collateral.amount).toBe('5.25');
         expect(prepared.validityDuration).toBe('P2Y');
         expect(prepared.creator.gender).toBe('0');
-        expect(prepared.expectedCommittee).toEqual({
-            lockPubs: ['pub-trusted-1'],
-            threshold: 1,
-            source: 'live',
-        });
+        expect(prepared.selectedLockPub).toBe('pub-trusted-1');
+        expect(prepared.allowOfflineOnly).toBe(false);
 
         await act(async () => {
             await result.current.handleStandardChange('');
@@ -442,4 +442,5 @@ describe('useVoucherCreation', () => {
         });
         expect(validationErrors.requiredSignatures).toBeUndefined();
     });
+
 });

@@ -135,7 +135,9 @@ pub fn get_market_view_impl(
     password: Option<String>,
     state: &AppState,
 ) -> Result<FrontendMarketSnapshot, FrontendError> {
-    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let now = human_money_core::services::utils::now_utc()
+        .timestamp()
+        .max(0) as u64;
     let (mut service, resolved_pw) = state
         .authorize_and_lock_secret(crate::state::RequiredAccess::Unlocked, password.as_deref())?;
     let pw = resolved_pw.as_deref().map(String::as_str);
@@ -160,11 +162,15 @@ pub fn get_market_view_impl(
     let mut store = state
         .load_card_store_or_cached(&mut service, pw)
         .map_err(FrontendError::from)?;
-    let before_count = store.cards.len();
-    store.cards.retain(|_, c| c.card.payload.valid_until > now);
-    if store.cards.len() != before_count && can_persist {
-        if let Err(e) = state.save_card_store(&mut service, &store, pw) {
-            log::warn!("Failed to persist pruned expired market cards: {}", e);
+    if let Some(cleanup_now) = service.conservative_cleanup_now_secs() {
+        let before_count = store.cards.len();
+        store
+            .cards
+            .retain(|_, c| c.card.payload.valid_until > cleanup_now);
+        if store.cards.len() != before_count && can_persist {
+            if let Err(e) = state.save_card_store(&mut service, &store, pw) {
+                log::warn!("Failed to persist pruned expired market cards: {}", e);
+            }
         }
     }
 
@@ -442,8 +448,9 @@ pub(super) fn parse_card_envelope_payload(
     payload: &str,
 ) -> Result<humoco_market::CardEnvelope, FrontendError> {
     if payload.len() > 64 * 1024 {
-        return Err(FrontendError::from(
-            "Card envelope payload exceeds 64 KiB limit".to_string(),
+        return Err(FrontendError::with_code(
+            "error.market.payloadTooLarge",
+            "Card envelope payload exceeds 64 KiB limit",
         ));
     }
     const CARD_URI_PREFIX: &str = "humoco://card?";
@@ -490,7 +497,10 @@ pub(super) fn parse_card_envelope_payload(
             })
             .filter(|v| !v.is_empty())
             .ok_or_else(|| {
-                FrontendError::from("Card share URI is missing env query parameter".to_string())
+                FrontendError::with_code(
+                    "error.market.invalidCard",
+                    "Card share URI is missing env query parameter",
+                )
             })?;
         // Normalize both standard and URL-safe Base64 without padding before decoding.
         let norm_b64 = raw_b64
@@ -499,23 +509,38 @@ pub(super) fn parse_card_envelope_payload(
             .trim_end_matches('=')
             .to_string();
         let bytes = human_money_core::crypto::decode_base64(&norm_b64).map_err(|e| {
-            FrontendError::from(format!("Failed to decode card share URI base64: {}", e))
+            log::warn!("Failed to decode card share URI base64: {}", e);
+            FrontendError::with_code(
+                "error.market.invalidCard",
+                format!("Failed to decode card share URI base64: {}", e),
+            )
         })?;
-        String::from_utf8(bytes)
-            .map_err(|e| FrontendError::from(format!("Invalid UTF-8 in card share URI: {}", e)))?
+        String::from_utf8(bytes).map_err(|e| {
+            log::warn!("Invalid UTF-8 in card share URI: {}", e);
+            FrontendError::with_code(
+                "error.market.invalidCard",
+                format!("Invalid UTF-8 in card share URI: {}", e),
+            )
+        })?
     } else {
         unwrapped.to_string()
     };
 
     let json_trimmed = json_str.trim();
     if !json_trimmed.starts_with('{') {
-        return Err(FrontendError::from(
-            "Payload is not a valid CardEnvelope JSON".to_string(),
+        return Err(FrontendError::with_code(
+            "error.market.invalidCard",
+            "Payload is not a valid CardEnvelope JSON",
         ));
     }
 
-    serde_json::from_str(json_trimmed)
-        .map_err(|e| FrontendError::from(format!("Failed to parse CardEnvelope: {}", e)))
+    serde_json::from_str(json_trimmed).map_err(|e| {
+        log::warn!("Failed to parse CardEnvelope: {}", e);
+        FrontendError::with_code(
+            "error.market.invalidCard",
+            format!("Failed to parse CardEnvelope: {}", e),
+        )
+    })
 }
 
 pub(super) fn format_card_display_name(
@@ -530,8 +555,11 @@ pub fn resolve_card_recipient_impl(
 ) -> Result<FrontendResolvedCardRecipient, FrontendError> {
     state.authorize(crate::state::RequiredAccess::Unlocked, None)?;
     let env = parse_card_envelope_payload(&payload)?;
-    let card = humoco_market::verify_sd_card(&env.card_wire)
-        .map_err(|e| FrontendError::from(format!("Invalid contact card: {}", e)))?;
+    let card = humoco_market::verify_sd_card(&env.card_wire).map_err(|e| {
+        let mut fe = FrontendError::from(e);
+        fe.message = format!("Invalid contact card: {}", fe.message);
+        fe
+    })?;
     let profile = humoco_market::extract_public_profile(&card);
     Ok(FrontendResolvedCardRecipient {
         recipient_id: card.payload.did.clone(),
@@ -556,18 +584,9 @@ pub fn import_contact_card_impl(
     let pw = resolved_pw.as_deref().map(String::as_str);
 
     let env = parse_card_envelope_payload(&payload)?;
-
-    if let Ok(card) = humoco_market::verify_sd_card(&env.card_wire) {
-        let is_own_exact_card = service
-            .with_wallet_and_identity(|_, id| card.payload.did == id.user_id)
-            .unwrap_or(false);
-        if is_own_exact_card {
-            return Err(FrontendError::with_code(
-                "error.market.ownCard",
-                "Own business card cannot be imported as a contact.",
-            ));
-        }
-    }
+    let own_pk_bytes = service
+        .with_wallet_and_identity(|_, id| *id.public_key.as_bytes())
+        .ok();
 
     let ui_prefs = state
         .get_or_load_ui_preferences(&mut service, pw)
@@ -577,37 +596,35 @@ pub fn import_contact_card_impl(
 
     let mut store =
         load_store_or_default(&mut service, STORE_MARKET_CARDS, pw).map_err(FrontendError::from)?;
+    let mut address_book =
+        load_store_or_default(&mut service, STORE_ADDRESS_BOOK, pw).map_err(FrontendError::from)?;
 
-    let outcome = service
-        .with_wallet(|wallet| {
-            let is_offender = |did: &str| -> bool {
-                use human_money_core::models::conflict::TrustStatus;
-                matches!(wallet.check_reputation(did), TrustStatus::KnownOffender(_))
-            };
-            let own_coords = wallet
-                .profile
-                .coordinates
-                .as_deref()
-                .and_then(humoco_market::parse_coordinates_pair);
-            humoco_market::accept_envelope_manual(
-                &mut store,
-                &env,
-                now,
-                max_stored_cards,
-                own_coords,
-                &is_offender,
-            )
-        })
-        .map_err(FrontendError::from)?;
+    let ingest = crate::state::ingest_card_envelope_in_memory(
+        &env,
+        None,
+        now,
+        max_stored_cards,
+        &service,
+        own_pk_bytes,
+        &mut store,
+        &mut address_book,
+    )
+    .map_err(FrontendError::from)?;
 
-    match outcome {
+    if ingest.is_self_card {
+        return Err(FrontendError::with_code(
+            "error.market.ownCard",
+            "Own business card cannot be imported as a contact.",
+        ));
+    }
+
+    match ingest.accept_outcome {
         humoco_market::AcceptOutcome::Accepted { did, replaced } => {
-            let mut updated_address_book: Option<crate::models::FrontendAddressBook> = None;
             let mut imported_profile: Option<crate::models::FrontendUserProfile> = None;
             let mut imported_syncs: Vec<crate::models::FrontendSyncDescriptor> = Vec::new();
 
-            if let Some(stored) = store.cards.get(&did) {
-                if !stored.card.disclosures.is_empty() {
+            if !ingest.is_tombstone {
+                if let Some(stored) = store.cards.get(&did) {
                     let card_syncs =
                         crate::services::sync_endpoints::sanitize_untrusted_sync_descriptors(
                             &stored.card.payload.drops,
@@ -615,67 +632,20 @@ pub fn import_contact_card_impl(
                         );
                     let card_profile = humoco_market::extract_public_profile(&stored.card);
                     let card_coords = humoco_market::extract_card_coordinates(&stored.card);
-                    let card_veto_pub = stored.card.payload.cosigner_veto_pub.clone();
                     let mut fe_card_profile: crate::models::FrontendUserProfile =
-                        card_profile.clone().into();
-                    fe_card_profile.coordinates = card_coords.clone();
+                        card_profile.into();
+                    fe_card_profile.coordinates = card_coords;
                     imported_profile = Some(fe_card_profile);
-                    imported_syncs = card_syncs.clone();
-
-                    let mut address_book =
-                        load_store_or_default(&mut service, STORE_ADDRESS_BOOK, pw)
-                            .map_err(FrontendError::from)?;
-
-                    if crate::state::apply_contact_update_from_card(
-                        &mut address_book,
-                        &did,
-                        &card_syncs,
-                        Some(&card_profile),
-                    ) {
-                        updated_address_book = Some(address_book);
-                    }
-                    if let Some(coords) = card_coords.as_deref() {
-                        let book_ref = updated_address_book.get_or_insert_with(|| {
-                            load_store_or_default(&mut service, STORE_ADDRESS_BOOK, pw)
-                                .unwrap_or_default()
-                        });
-                        if !crate::state::apply_card_coordinates_to_contact(
-                            book_ref,
-                            &did,
-                            Some(coords),
-                        ) && updated_address_book.is_none()
-                        {
-                            // no-op
-                        }
-                    }
-                    if let Some(veto_pub) = card_veto_pub.as_deref() {
-                        let book_ref = updated_address_book.get_or_insert_with(|| {
-                            load_store_or_default(&mut service, STORE_ADDRESS_BOOK, pw)
-                                .unwrap_or_default()
-                        });
-                        let _ = crate::state::apply_card_cosigner_veto_pub_to_contact(
-                            book_ref,
-                            &did,
-                            Some(veto_pub),
-                        );
-                    }
-                } else {
-                    let mut address_book =
-                        load_store_or_default(&mut service, STORE_ADDRESS_BOOK, pw)
-                            .map_err(FrontendError::from)?;
-                    if crate::state::clear_contact_picture_on_card_tombstone(
-                        &mut address_book,
-                        &did,
-                    ) {
-                        updated_address_book = Some(address_book);
-                    }
+                    imported_syncs = card_syncs;
                 }
             }
 
             let mut batch = ProfileBatchCommit::new();
-            batch.card_store(store);
-            if let Some(ab) = updated_address_book {
-                batch.contacts(ab);
+            if ingest.card_store_changed {
+                batch.card_store(store);
+            }
+            if ingest.address_book_changed {
+                batch.contacts(address_book);
             }
             batch
                 .commit(state, &mut service, pw)

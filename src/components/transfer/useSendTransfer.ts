@@ -20,7 +20,7 @@ import {
     parseDecimalToScaledBigInt,
     sumExactDecimalStrings,
 } from '../../utils/format';
-import { getUnsupportedPaymentRequestVersion, parseHumocoInput } from '../../utils/humocoUri';
+import { base64UrlToHex64, getUnsupportedPaymentRequestVersion, parseHumocoInput } from '../../utils/humocoUri';
 import { isExactSameUserId } from '../../utils/userIdHelper';
 import { buildStandardDefinitionsToml } from './receive/receiveImportService';
 import {
@@ -38,6 +38,7 @@ import type {
     VoucherSummary,
     VoucherStandardInfo,
     Contact,
+    FrontendSyncDescriptor,
     TrustStatus,
     AppConfigDto,
     AssetClassSummary,
@@ -164,6 +165,7 @@ export function useSendTransfer({
     const isMountedRef = useRef(true);
 
     const [availableVouchers, setAvailableVouchers] = useState<VoucherSummary[]>([]);
+    const [pendingReconciliationCount, setPendingReconciliationCount] = useState(0);
     const [voucherStandards, setVoucherStandards] = useState<VoucherStandardInfo[]>([]);
     const [activeAssetClasses, setActiveAssetClasses] = useState<AssetClassSummary[]>([]);
     const [ownUserId, setOwnUserId] = useState('');
@@ -183,6 +185,8 @@ export function useSendTransfer({
     const [isResolvingCard, setIsResolvingCard] = useState(false);
     const [confirmedSnapshot, setConfirmedSnapshot] = useState<ConfirmedTransferSnapshot | null>(null);
     const [recipientGeo, setRecipientGeo] = useState<string[]>(() => initialRecipientGeo ?? []);
+    const [recipientOpenTokenB64, setRecipientOpenTokenB64] = useState<string | null>(null);
+    const [recipientSyncs, setRecipientSyncs] = useState<FrontendSyncDescriptor[]>([]);
     const [ephemeralWotList, setEphemeralWotList] = useState<string | null>(
         () => initialEphemeralWotList ?? null,
     );
@@ -405,6 +409,7 @@ export function useSendTransfer({
                 setStandardIdToUuidMap(loaded.standardIdToUuidMap);
                 setUuidToPrecisionMap(loaded.uuidToPrecisionMap);
                 setAvailableVouchers(loaded.availableVouchers);
+                setPendingReconciliationCount(loaded.pendingReconciliationCount);
                 setVoucherStandards(loaded.voucherStandards);
                 setOwnUserId(loaded.ownUserId);
                 setAppConfig(loaded.appConfig);
@@ -598,6 +603,8 @@ export function useSendTransfer({
             setConfirmedSnapshot(null);
             setRoundUpAnchor(null);
             setRecipientGeo([]);
+            setRecipientOpenTokenB64(null);
+            setRecipientSyncs([]);
             setEphemeralWotList(null);
             if (selectionMode === 'auto') {
                 autoSelectSeqRef.current += 1;
@@ -705,7 +712,10 @@ export function useSendTransfer({
                 return false;
             }
             const res = resolvePaymentRequestInput(rawText, standardIdToUuidMap, voucherStandards, state.selectedStandardId);
-            if (!res.matched || !res.to) return false;
+            if (!res.matched || !res.to) {
+                dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.invalidPaymentRequest') });
+                return false;
+            }
             recipientGenRef.current += 1;
             setIsResolvingCard(false);
             preserveInitialVoucherRef.current = false;
@@ -718,6 +728,8 @@ export function useSendTransfer({
             dispatch({ type: 'SET_RECIPIENT', id: res.to });
             dispatch({ type: 'SET_NOTES', notes: res.note ?? '' });
             setRecipientGeo(res.geo ?? []);
+            setRecipientOpenTokenB64(res.postOpenTokenB64 ?? null);
+            setRecipientSyncs([]);
             if (rawText.trim() !== initialPaymentUri?.trim()) {
                 setEphemeralWotList(null);
             }
@@ -782,19 +794,32 @@ export function useSendTransfer({
         }
         const parsed = parseHumocoInput(trimmed);
         if (parsed?.kind === 'payment') {
-            const ok = applyPaymentRequest(trimmed);
-            if (!ok) dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.invalidPaymentRequest') });
-            return ok;
+            return applyPaymentRequest(trimmed);
         }
         if (parsed?.kind === 'contact') {
             dispatch({ type: 'SET_FEEDBACK', msg: '' });
             setRecipient(parsed.contact.did);
+            setRecipientOpenTokenB64(parsed.contact.postOpenTokenB64 ?? null);
+            const slotId = base64UrlToHex64(parsed.contact.postSlotIdB64);
+            const contactSyncs: FrontendSyncDescriptor[] = (parsed.contact.syncUrls ?? [])
+                .slice(0, 3)
+                .map((url) => ({
+                    writeUrl: url,
+                    readUrl: '',
+                    dropPub: '',
+                    slotId,
+                    failCount: 0,
+                    status: 'unverified',
+                }));
+            setRecipientSyncs(contactSyncs);
             return true;
         }
         if (parsed?.kind === 'card') {
             const gen = ++recipientGenRef.current;
             setConfirmedSnapshot(null);
             setRoundUpAnchor(null);
+            setRecipientOpenTokenB64(null);
+            setRecipientSyncs([]);
             setIsResolvingCard(true);
             if (selectionMode === 'auto') {
                 autoSelectSeqRef.current += 1;
@@ -954,6 +979,8 @@ export function useSendTransfer({
             customSenderName: state.customSenderName,
             privacyMode: state.privacyMode,
             sendCardOverride,
+            recipientOpenTokenB64,
+            recipientSyncs,
             roundUpSummary: activeRoundUpSummary ? { ...activeRoundUpSummary } : null,
         });
         dispatch({ type: 'TOGGLE_CONFIRM', value: true });
@@ -996,6 +1023,7 @@ export function useSendTransfer({
                 bundleId: txOutcome.bundleResult.bundleId,
                 depositedTo: txOutcome.depositedTo,
                 recipientDepositedTo: txOutcome.recipientDepositedTo,
+                deliveryStatus: txOutcome.deliveryStatus,
                 depositError: txOutcome.depositError,
             });
         } catch (e) {
@@ -1122,7 +1150,7 @@ export function useSendTransfer({
     return {
         state, dispatch, navigate, goBack, isDataLoaded,
         paymentRequestSuccessMsg, isEditingSender, setIsEditingSender,
-        availableVouchers, filteredVouchers, activeAssetClasses, ownUserId, trustStatus,
+        availableVouchers, pendingReconciliationCount, filteredVouchers, activeAssetClasses, ownUserId, trustStatus,
         appConfig, contacts, standardIdToUuidMap, uuidToPrecisionMap,
         isReconcilingL2, isSpendBlocked, hasPublishedCard, sendCardOverride, setSendCardOverride,
         selectedMap, selectionStats, currentPlan, detectedPrivacy,

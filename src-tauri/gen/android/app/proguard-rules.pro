@@ -24,6 +24,9 @@
 -keep class app.tauri.** { *; }
 -keep class com.plugin.** { *; }
 -keep class human.money.app.** { *; }
+-keepclassmembers class human.money.app.MainActivity$HumocoAndroidBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}
 -keep @app.tauri.annotation.TauriPlugin class * { *; }
 -keep @app.tauri.annotation.InvokeArg class * { *; }
 -keepclassmembers class * {

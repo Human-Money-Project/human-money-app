@@ -23,6 +23,63 @@ function hasControlChar(value: string, includeSpace: boolean): boolean {
     return false;
 }
 
+function isBlockedExternalHost(hostname: string): boolean {
+    const host = hostname
+        .trim()
+        .toLowerCase()
+        .replace(/^\[|\]$/g, '')
+        .replace(/\.+$/, '');
+    if (!host) return true;
+    if (
+        host === 'localhost' ||
+        host.endsWith('.localhost') ||
+        host === '0.0.0.0' ||
+        host === '::' ||
+        host === '::1' ||
+        host === '127.0.0.1' ||
+        host.startsWith('127.') ||
+        host.startsWith('169.254.') ||
+        /^fe[89ab][0-9a-f]:/i.test(host) ||
+        host.startsWith('::ffff:127.') ||
+        host.startsWith('::ffff:7f') ||
+        host.startsWith('::ffff:169.254.') ||
+        host.startsWith('::ffff:a9fe:') ||
+        host === '::ffff:0.0.0.0' ||
+        host === '::ffff:0:0'
+    ) {
+        return true;
+    }
+    return false;
+}
+
+function parseSafeExternalUrl(
+    candidate: string,
+    options: { requireHttps: boolean; requireDottedDnsLabels: boolean },
+): URL | null {
+    if (!candidate || candidate.length > 2048 || !PRINTABLE_ASCII_NO_WS_REGEX.test(candidate)) {
+        return null;
+    }
+    try {
+        const parsed = new URL(candidate);
+        if (options.requireHttps) {
+            if (parsed.protocol !== 'https:') return null;
+        } else if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return null;
+        }
+        if (parsed.username || parsed.password || !parsed.hostname) return null;
+        if (isBlockedExternalHost(parsed.hostname)) return null;
+        if (options.requireDottedDnsLabels) {
+            const labels = parsed.hostname.split('.');
+            if (labels.length < 2 || labels.some((lbl) => !DNS_LABEL_REGEX.test(lbl))) {
+                return null;
+            }
+        }
+        return parsed;
+    } catch {
+        return null;
+    }
+}
+
 export type ExternalTargetKind = 'url' | 'email' | 'phone';
 
 export interface NormalizedExternalTarget {
@@ -35,23 +92,12 @@ export interface NormalizedExternalTarget {
  */
 export function isStrictHttpsUrl(url?: string | null): boolean {
     if (!url) return false;
-    const trimmed = url.trim();
-    if (!trimmed || trimmed.length > 2048 || !PRINTABLE_ASCII_NO_WS_REGEX.test(trimmed)) {
-        return false;
-    }
-    try {
-        const parsed = new URL(trimmed);
-        if (parsed.protocol !== 'https:') return false;
-        if (parsed.username || parsed.password) return false;
-        if (!parsed.hostname || !parsed.hostname.includes('.')) return false;
-        const labels = parsed.hostname.split('.');
-        if (labels.some((lbl) => !DNS_LABEL_REGEX.test(lbl))) {
-            return false;
-        }
-        return true;
-    } catch {
-        return false;
-    }
+    return (
+        parseSafeExternalUrl(url.trim(), {
+            requireHttps: true,
+            requireDottedDnsLabels: true,
+        }) !== null
+    );
 }
 
 /**
@@ -85,26 +131,15 @@ export function normalizeExternalTarget(
     if (!trimmed) return null;
 
     if (kind === 'url') {
-        if (trimmed.length > 2048 || !PRINTABLE_ASCII_NO_WS_REGEX.test(trimmed)) {
-            return null;
-        }
         const hasScheme = /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(trimmed);
         const candidate = hasScheme ? trimmed : `https://${trimmed}`;
-        try {
-            const parsed = new URL(candidate);
-            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-            if (parsed.username || parsed.password || !parsed.hostname) return null;
-            if (!hasScheme) {
-                const labels = parsed.hostname.split('.');
-                if (labels.length < 2 || labels.some((lbl) => !DNS_LABEL_REGEX.test(lbl))) {
-                    return null;
-                }
-            }
-            const normalizedUrl = parsed.toString();
-            return { uri: normalizedUrl, copyValue: normalizedUrl };
-        } catch {
-            return null;
-        }
+        const parsed = parseSafeExternalUrl(candidate, {
+            requireHttps: false,
+            requireDottedDnsLabels: !hasScheme,
+        });
+        if (!parsed) return null;
+        const normalizedUrl = parsed.toString();
+        return { uri: normalizedUrl, copyValue: normalizedUrl };
     }
 
     if (kind === 'email') {

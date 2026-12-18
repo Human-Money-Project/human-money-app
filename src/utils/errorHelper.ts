@@ -43,6 +43,25 @@ export function translateError(error: unknown, t: TFunction): string {
   return t('error.internal.unknown', { defaultValue: 'An unexpected error occurred.' });
 }
 
+/** Translates and deduplicates a list of backend error codes/strings. */
+export function translateErrorList(
+  errors: readonly string[] | null | undefined,
+  t: TFunction,
+  separator = '; ',
+): string {
+  if (!errors || errors.length === 0) return '';
+  const seen = new Set<string>();
+  const translated: string[] = [];
+  for (const err of errors) {
+    const msg = translateError(err, t).trim();
+    if (msg && !seen.has(msg)) {
+      seen.add(msg);
+      translated.push(msg);
+    }
+  }
+  return translated.join(separator);
+}
+
 /** Converts any caught value to a readable string for logging/display. */
 export function stringifyError(error: unknown): string {
   if (isBackendError(error)) return error.message;

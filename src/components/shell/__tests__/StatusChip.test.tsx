@@ -921,7 +921,7 @@ describe('StatusChip Component', () => {
 
         rateLimitManager.setCooldown(45);
         try {
-            render(<StatusChip />);
+            const { unmount } = render(<StatusChip />);
 
             await waitFor(() => {
                 expect(screen.getByTestId('status-chip-button')).toHaveTextContent('1 Empfehlung');
@@ -932,8 +932,11 @@ describe('StatusChip Component', () => {
             const syncRow = screen.getByTestId('status-chip-row-sync');
             expect(syncRow).toHaveTextContent(/vorübergehend ab/i);
             expect(syncRow).toHaveTextContent(/\d+s/);
+            unmount();
         } finally {
-            rateLimitManager.clearCooldown();
+            act(() => {
+                rateLimitManager.clearCooldown();
+            });
         }
     });
 });

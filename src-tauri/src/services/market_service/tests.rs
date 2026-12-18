@@ -1833,10 +1833,12 @@ fn h5_resolve_card_recipient_rejects_tampered_did_and_signature() {
         human_money_core::crypto::encode_base64(&serde_json::to_vec(&did_tampered).unwrap());
     let mut env_bad_did = env.clone();
     env_bad_did.card_wire = did_parts.join(".");
-    assert_frontend_err_msg(
+    let err_did = resolve_card_recipient_impl(serde_json::to_string(&env_bad_did).unwrap(), &state);
+    assert_frontend_err_code(
         resolve_card_recipient_impl(serde_json::to_string(&env_bad_did).unwrap(), &state),
-        "Invalid contact card: Identity error:",
+        "error.market.identity",
     );
+    assert_frontend_err_msg(err_did, "Invalid contact card: Identity error:");
 
     // Tampering a signed payload field (e.g. max_hops) passes structural checks and MUST fail JWS signature verification!
     let mut sig_tampered = payload_val;
@@ -1846,8 +1848,13 @@ fn h5_resolve_card_recipient_rejects_tampered_did_and_signature() {
         human_money_core::crypto::encode_base64(&serde_json::to_vec(&sig_tampered).unwrap());
     let mut env_bad_sig = env;
     env_bad_sig.card_wire = sig_parts.join(".");
-    assert_frontend_err_msg(
+    let err_sig = resolve_card_recipient_impl(serde_json::to_string(&env_bad_sig).unwrap(), &state);
+    assert_frontend_err_code(
         resolve_card_recipient_impl(serde_json::to_string(&env_bad_sig).unwrap(), &state),
+        "error.market.crypto",
+    );
+    assert_frontend_err_msg(
+        err_sig,
         "Invalid contact card: Cryptographic error: Invalid JWS signature",
     );
 }
@@ -1916,7 +1923,6 @@ fn h10_import_contact_card_updates_contacts_atomically_and_rolls_back_cache_on_w
                     has_peer_list: false,
                     peer_list_updated_at: None,
                     syncs: vec![],
-                    cosigner_veto_pub: None,
                 },
                 Some(pw),
             )
@@ -2030,7 +2036,6 @@ fn test_f2_f3_strict_card_envelope_and_no_subaccount_sibling_fallback() {
                 slot_id: None,
                 drop_pub: "11".repeat(32),
             }],
-            cosigner_veto_pub: None,
         },
         Vec::new(),
         &sib_sk,
@@ -2083,7 +2088,6 @@ fn f8_parse_card_envelope_payload_accepts_quotes_linebreaks_and_standard_base64(
                 slot_id: None,
                 drop_pub: "11".repeat(32),
             }],
-            cosigner_veto_pub: None,
         },
         Vec::new(),
         &sib_sk,
@@ -2437,7 +2441,6 @@ fn seed_s11_f5_wallet(name: &str, pw: &str, cashier_pin: &str) -> SeededS11F5Env
                     ad_count: 1,
                     allow_inquiries: true,
                     drops: vec![drop_desc.clone()],
-                    cosigner_veto_pub: None,
                 },
                 vec![],
                 &own_sk,
@@ -2455,7 +2458,6 @@ fn seed_s11_f5_wallet(name: &str, pw: &str, cashier_pin: &str) -> SeededS11F5Env
                 ad_count: 0,
                 allow_inquiries: true,
                 drops: vec![drop_desc],
-                cosigner_veto_pub: None,
             },
             vec![],
             &bob_sk,
@@ -2783,7 +2785,6 @@ async fn s11_q2_timeout_zero_marketplace_view_and_ad_image_from_caches() {
                 slot_id: None,
                 drop_pub: "11".repeat(32),
             }],
-            cosigner_veto_pub: None,
         },
         vec![(
             humoco_market::CardItem::Ad(humoco_market::Ad {
@@ -3105,7 +3106,6 @@ fn wave4_market_view_enriches_address_book_and_get_known_card_names() {
             ad_count: 1,
             allow_inquiries: true,
             drops: vec![],
-            cosigner_veto_pub: None,
         },
         vec![
             (
@@ -3129,7 +3129,6 @@ fn wave4_market_view_enriches_address_book_and_get_known_card_names() {
             ad_count: 0,
             allow_inquiries: false,
             drops: vec![],
-            cosigner_veto_pub: None,
         },
         vec![(
             humoco_market::CardItem::Organization("Old Org".to_string()),
@@ -3190,7 +3189,6 @@ fn wave4_market_view_enriches_address_book_and_get_known_card_names() {
                     has_peer_list: false,
                     peer_list_updated_at: None,
                     syncs: vec![],
-                    cosigner_veto_pub: None,
                 },
                 Some(pw),
             )
@@ -3237,7 +3235,6 @@ fn wave5_market_view_preserves_card_organization_on_nickname() {
             ad_count: 1,
             allow_inquiries: true,
             drops: vec![],
-            cosigner_veto_pub: None,
         },
         vec![
             (
@@ -3316,7 +3313,6 @@ fn wave5_market_view_preserves_card_organization_on_nickname() {
                     has_peer_list: false,
                     peer_list_updated_at: None,
                     syncs: vec![],
-                    cosigner_veto_pub: None,
                 },
                 Some(pw),
             )
@@ -3468,7 +3464,6 @@ fn seed_media_cache_fixture(tag: &str) -> MediaCachePruneFixture {
             ad_count: 3,
             allow_inquiries: true,
             drops: vec![],
-            cosigner_veto_pub: None,
         },
         items,
         &owner_sk,
@@ -3726,7 +3721,6 @@ fn muted_person_is_hidden_with_resolved_name_and_unmute_restores_offline() {
             ad_count: 1,
             allow_inquiries: true,
             drops: vec![],
-            cosigner_veto_pub: None,
         },
         vec![
             (
@@ -3826,60 +3820,6 @@ fn muted_person_is_hidden_with_resolved_name_and_unmute_restores_offline() {
 }
 
 #[test]
-fn ws3_explicit_password_forwards_to_lifecycle_key_and_rejects_wrong_pw() {
-    let dir = temp_test_dir("ws3_explicit_pw_veto_key");
-    let master_pw = "MasterPwWs3!";
-    let pin = "123456";
-    let (mut svc, _) = human_money_core::test_utils::setup_service_with_profile(
-        dir.path(),
-        &human_money_core::test_utils::ACTORS.alice,
-        "Alice",
-        master_pw,
-    );
-    svc.unlock_session(master_pw, 600).unwrap();
-    let folder = svc.list_profiles().unwrap()[0].folder_name.clone();
-    svc.enable_secondary_auth(master_pw, pin, human_money_core::SecondaryScope::DailyPay)
-        .unwrap();
-    svc.logout();
-    assert_eq!(
-        svc.login_with_secondary(&folder, pin, false, "test-id".into())
-            .unwrap(),
-        human_money_core::AccessMode::DailyPay
-    );
-
-    let mut stored = crate::models::StoredOwnMarketProfile {
-        published: true,
-        skills: vec![humoco_market::Skill {
-            title: "Repair".into(),
-            text: None,
-            pricing: None,
-            is_remote: false,
-        }],
-        ..Default::default()
-    };
-    let now = chrono::Utc::now().timestamp().max(0) as u64;
-
-    let wrong_err = rebuild_and_sign_own_card(&mut svc, &mut stored, now, Some("wrong-pw"))
-        .expect_err("wrong explicit password must fail rather than silently dropping veto key");
-    assert_eq!(wrong_err.code, "error.auth.invalidPassword");
-
-    rebuild_and_sign_own_card(&mut svc, &mut stored, now, Some(master_pw))
-        .expect("explicit master password must persist veto key under DailyPay session");
-    let lc = crate::l2_lifecycle::load_lifecycle_state(&mut svc, Some(master_pw)).unwrap();
-    let persisted_veto_pub = lc
-        .active_cosigner_veto_pub_hex
-        .expect("STORE_L2_LIFECYCLE must persist generated cosigner veto pubkey");
-    assert_eq!(
-        stored
-            .last_card
-            .as_ref()
-            .and_then(|c| c.payload.cosigner_veto_pub.as_deref()),
-        Some(persisted_veto_pub.as_str()),
-        "signed card must carry the persisted cosigner_veto_pub"
-    );
-}
-
-#[test]
 fn test_build_share_artifacts_and_resolve_card_recipient_preserve_picture_and_tombstone_clears_contact(
 ) {
     use base64::engine::general_purpose::STANDARD;
@@ -3951,7 +3891,6 @@ fn test_build_share_artifacts_and_resolve_card_recipient_preserve_picture_and_to
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![],
-            cosigner_veto_pub: None,
         };
         bob_state
             .save_contact_with_companions(
@@ -4041,4 +3980,109 @@ fn test_build_share_artifacts_and_resolve_card_recipient_preserve_picture_and_to
         None,
         "importing a tombstone card must clear cached contact picture_url"
     );
+}
+
+#[test]
+fn test_parse_card_envelope_payload_returns_localized_codes() {
+    // Positive baseline: valid JSON CardEnvelope and humoco://card?env= URI both parse.
+    let valid_env = humoco_market::own_envelope("eyJhbGciOiJFZERTQSJ9.e30.c2ln".to_string());
+    let valid_json = serde_json::to_string(&valid_env).unwrap();
+    let parsed_json = parse_card_envelope_payload(&valid_json).unwrap();
+    assert_eq!(parsed_json.card_wire, valid_env.card_wire);
+
+    let b64 = human_money_core::crypto::encode_base64(valid_json.as_bytes());
+    let valid_uri = format!("humoco://card?env={}", b64);
+    let parsed_uri = parse_card_envelope_payload(&valid_uri).unwrap();
+    assert_eq!(parsed_uri.card_wire, valid_env.card_wire);
+
+    // Malformed payloads map to error.market.invalidCard rather than raw parser errors.
+    for bad in [
+        "not-a-json-or-uri",
+        "{\"wrong\":\"envelope\"}",
+        "humoco://card?foo=bar",
+        "humoco://card?env=!!!not_base64!!!",
+    ] {
+        let err = parse_card_envelope_payload(bad).unwrap_err();
+        assert_eq!(
+            err.code, "error.market.invalidCard",
+            "expected error.market.invalidCard for {:?}",
+            bad
+        );
+    }
+
+    // Exact 64 KiB boundary is accepted past size check (fails JSON parse -> invalidCard),
+    // while 64 KiB + 1 byte maps to error.market.payloadTooLarge.
+    let exact_limit = "x".repeat(64 * 1024);
+    let err_exact = parse_card_envelope_payload(&exact_limit).unwrap_err();
+    assert_eq!(err_exact.code, "error.market.invalidCard");
+
+    let oversized = "x".repeat(64 * 1024 + 1);
+    let err_big = parse_card_envelope_payload(&oversized).unwrap_err();
+    assert_eq!(err_big.code, "error.market.payloadTooLarge");
+}
+
+#[test]
+fn test_save_my_market_profile_enforces_iso_5218_gender() {
+    let base_dir = temp_test_dir("save_market_profile_iso_gender");
+    let password = "TestPassword123!";
+    let alice_service = setup_test_app(
+        &base_dir.path().join("alice"),
+        "Alice",
+        ALICE_PHRASE,
+        password,
+    );
+    let alice_state = create_test_state(alice_service);
+
+    let make_req = |gender: Option<&str>| FrontendSaveMyMarketProfileRequest {
+        profile: FrontendUserProfile {
+            first_name: Some("Alice".to_string()),
+            gender: gender.map(str::to_string),
+            ..Default::default()
+        },
+        visibility: crate::models::CardFieldVisibility {
+            gender: crate::models::FieldAudience::Everyone,
+            ..Default::default()
+        },
+        skills: vec![],
+        max_hops: 2,
+        validity_years: 2,
+        allow_inquiries: true,
+        published: None,
+    };
+
+    // Valid ISO codes ("1", "2", "9") persist on Core profile & signed card
+    for valid in ["1", "2", "9"] {
+        let saved = save_my_market_profile_impl(
+            make_req(Some(valid)),
+            Some(password.to_string()),
+            &alice_state,
+        )
+        .unwrap();
+        assert_eq!(saved.profile.gender.as_deref(), Some(valid));
+    }
+
+    // "0" and whitespace-only strings normalize to None (and are not placed on the signed card)
+    for empty_like in ["0", "  ", ""] {
+        let saved = save_my_market_profile_impl(
+            make_req(Some(empty_like)),
+            Some(password.to_string()),
+            &alice_state,
+        )
+        .unwrap();
+        assert_eq!(saved.profile.gender, None);
+    }
+
+    // Free-text or non-ISO gender must fail cleanly
+    for bad in ["weiblich", "male", "3"] {
+        let err = save_my_market_profile_impl(
+            make_req(Some(bad)),
+            Some(password.to_string()),
+            &alice_state,
+        )
+        .unwrap_err();
+        assert!(
+            err.message.contains("Invalid ISO 5218 gender code"),
+            "expected ISO 5218 validation error for {bad:?}, got {err:?}"
+        );
+    }
 }

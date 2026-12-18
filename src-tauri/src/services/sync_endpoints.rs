@@ -26,6 +26,11 @@ pub(crate) fn is_endpoint_revoked(status: &str) -> bool {
     status.trim().eq_ignore_ascii_case("revoked")
 }
 
+/// Returns `true` when an endpoint status indicates orderly sunset / draining mode (`effective_at > now`).
+pub(crate) fn is_endpoint_deprecating(status: &str) -> bool {
+    status.trim().eq_ignore_ascii_case("deprecating")
+}
+
 /// Returns `true` when two endpoints share a normalized non-empty `read_url` or `write_url`.
 pub(crate) fn endpoints_overlap(a_read: &str, a_write: &str, b_read: &str, b_write: &str) -> bool {
     let ar = normalize_sync_url(a_read);
@@ -449,9 +454,10 @@ pub(crate) fn resolve_all_sync_candidates(
     let merge_descriptor_status =
         |existing: &mut ResolvedSyncCandidate, incoming: &FrontendSyncDescriptor| {
             if is_endpoint_revoked(&incoming.status)
-                || (incoming.status.eq_ignore_ascii_case("deprecating")
+                || (is_endpoint_deprecating(&incoming.status)
                     && !is_endpoint_revoked(&existing.status))
             {
+                existing.status = incoming.status.clone();
                 existing.descriptor.status = incoming.status.clone();
                 existing.descriptor.sunset_at = incoming.sunset_at;
                 existing.descriptor.revocation_reason = incoming.revocation_reason.clone();
@@ -735,11 +741,13 @@ pub(crate) fn resolve_all_sync_candidates(
             continue;
         }
         let is_revoked = is_endpoint_revoked(&raw_status);
+        let is_deprecating = is_endpoint_deprecating(&raw_status);
         let is_unreachable = raw_status.eq_ignore_ascii_case("unreachable");
         let is_pending = raw_status.eq_ignore_ascii_case("pending_auth")
             || (!pd.enabled
                 && pd.authorized_channels.is_empty()
                 && !is_revoked
+                && !is_deprecating
                 && !is_unreachable
                 && !raw_status.eq_ignore_ascii_case("active"));
         let is_paused = !is_revoked
@@ -852,6 +860,7 @@ pub(crate) fn resolve_all_sync_candidates(
                         || (!c.public_enabled
                             && c.authorized_channels.is_empty()
                             && !is_revoked
+                            && !is_endpoint_deprecating(&c.status)
                             && !is_unreachable
                             && !c.status.eq_ignore_ascii_case("active"));
                     !is_revoked
@@ -895,6 +904,20 @@ pub(crate) fn resolve_all_sync_candidates(
             return rev_a.cmp(&rev_b);
         }
 
+        let unusable_a = !is_sort_usable(a) && !a.is_paused;
+        let unusable_b = !is_sort_usable(b) && !b.is_paused;
+        if unusable_a != unusable_b {
+            return unusable_a.cmp(&unusable_b);
+        }
+
+        // Orderly draining endpoints fall behind all healthy tiers (even custom syncPriorityUrls)
+        // so sync/backups automatically shift to healthy alternatives before using draining bridges.
+        let dep_a = is_endpoint_deprecating(&a.status);
+        let dep_b = is_endpoint_deprecating(&b.status);
+        if dep_a != dep_b {
+            return dep_a.cmp(&dep_b);
+        }
+
         let cust_a = find_custom_priority_pos(&policy.sync_priority_urls, &a.descriptor);
         let cust_b = find_custom_priority_pos(&policy.sync_priority_urls, &b.descriptor);
         match (cust_a, cust_b) {
@@ -904,21 +927,26 @@ pub(crate) fn resolve_all_sync_candidates(
             (None, None) => {}
         }
 
-        let unusable_a = !is_sort_usable(a) && !a.is_paused;
-        let unusable_b = !is_sort_usable(b) && !b.is_paused;
-        if unusable_a != unusable_b {
-            return unusable_a.cmp(&unusable_b);
-        }
-
         a.kind
             .auto_tier()
             .cmp(&b.kind.auto_tier())
             .then_with(|| b.trust_level.unwrap_or(0).cmp(&a.trust_level.unwrap_or(0)))
             .then_with(|| {
-                b.descriptor
-                    .last_seen_at
-                    .unwrap_or(0)
-                    .cmp(&a.descriptor.last_seen_at.unwrap_or(0))
+                // When resolving solely from persisted `market_selected_syncs` (no contact
+                // trust context passed), preserve the already-resolved selection order rather
+                // than letting the 24h `last_seen_at` write throttle invert higher-trust syncs.
+                if a.is_selected
+                    && b.is_selected
+                    && a.trust_level.is_none()
+                    && b.trust_level.is_none()
+                {
+                    a.source_order.cmp(&b.source_order)
+                } else {
+                    b.descriptor
+                        .last_seen_at
+                        .unwrap_or(0)
+                        .cmp(&a.descriptor.last_seen_at.unwrap_or(0))
+                }
             })
             .then_with(|| b.is_selected.cmp(&a.is_selected))
             .then_with(|| a.source_order.cmp(&b.source_order))
@@ -1835,5 +1863,110 @@ mod tests {
         assert!(!c.is_authorized);
         assert_eq!(c.active_rank, None);
         assert!(c.descriptor.fail_count > 0);
+    }
+
+    #[test]
+    fn test_deprecating_sorts_after_active_even_with_custom_priority_and_before_revoked() {
+        let own_sync = crate::models::FrontendSyncDescriptor {
+            write_url: "https://own.example/sync.php".to_string(),
+            read_url: "https://own.example/d".to_string(),
+            drop_pub: test_ed25519_pub_hex(0xa1),
+            status: "deprecating".to_string(),
+            sunset_at: Some(1_800_000_000),
+            ..Default::default()
+        };
+        let peer_active = crate::models::FrontendSyncDescriptor {
+            write_url: "https://peer.example/sync.php".to_string(),
+            read_url: "https://peer.example/d".to_string(),
+            drop_pub: test_ed25519_pub_hex(0xa2),
+            status: "active".to_string(),
+            ..Default::default()
+        };
+        let rev_sync = crate::models::FrontendSyncDescriptor {
+            write_url: "https://rev.example/sync.php".to_string(),
+            read_url: "https://rev.example/d".to_string(),
+            drop_pub: test_ed25519_pub_hex(0xa3),
+            status: "revoked".to_string(),
+            sunset_at: Some(1_700_000_000),
+            ..Default::default()
+        };
+        // Even if the deprecating own server sits at index 0 of custom sync_priority_urls
+        // and the revoked server sits at index 1, active peer MUST rank #1, deprecating #2, revoked #3.
+        let policy = crate::settings::SecurityPolicy {
+            sync_priority_urls: vec![
+                own_sync.write_url.clone(),
+                rev_sync.write_url.clone(),
+                peer_active.write_url.clone(),
+            ],
+            market_selected_syncs: vec![peer_active.clone(), rev_sync.clone()],
+            ..Default::default()
+        };
+        let resolved = resolve_all_sync_candidates(&policy, Some(&own_sync), &[]);
+        assert_eq!(resolved.len(), 3);
+        assert_eq!(resolved[0].descriptor.write_url, peer_active.write_url);
+        assert_eq!(resolved[0].status, "active");
+        assert_eq!(resolved[1].descriptor.write_url, own_sync.write_url);
+        assert_eq!(resolved[1].status, "deprecating");
+        assert_eq!(resolved[2].descriptor.write_url, rev_sync.write_url);
+        assert_eq!(resolved[2].status, "revoked");
+
+        let ordered_active =
+            resolve_active_prioritized_sync_descriptors(&policy, Some(&own_sync), &[], None, None);
+        assert_eq!(
+            ordered_active
+                .iter()
+                .map(|d| d.write_url.as_str())
+                .collect::<Vec<_>>(),
+            vec![peer_active.write_url.as_str(), own_sync.write_url.as_str()]
+        );
+
+        // Sole deprecating bridge still stays usable when no active peer exists.
+        let bridge_only = resolve_active_prioritized_sync_descriptors(
+            &crate::settings::SecurityPolicy::default(),
+            Some(&own_sync),
+            &[],
+            None,
+            None,
+        );
+        assert_eq!(bridge_only.len(), 1);
+        assert_eq!(bridge_only[0].write_url, own_sync.write_url);
+    }
+
+    #[test]
+    fn test_deprecating_bridge_sorts_above_unusable_and_below_active() {
+        let active = crate::models::FrontendSyncDescriptor {
+            write_url: "https://active.example/sync.php".to_string(),
+            read_url: "https://active.example/d".to_string(),
+            drop_pub: test_ed25519_pub_hex(0xb1),
+            status: "active".to_string(),
+            ..Default::default()
+        };
+        let draining = crate::models::FrontendSyncDescriptor {
+            write_url: "https://draining.example/sync.php".to_string(),
+            read_url: "https://draining.example/d".to_string(),
+            drop_pub: test_ed25519_pub_hex(0xb2),
+            status: "deprecating".to_string(),
+            sunset_at: Some(1_850_000_000),
+            ..Default::default()
+        };
+        let policy = crate::settings::SecurityPolicy {
+            market_selected_syncs: vec![draining.clone(), active.clone()],
+            public_syncs: vec![crate::settings::StoredPublicSync {
+                write_url: "https://pending.example/sync.php".to_string(),
+                read_url: "https://pending.example/d".to_string(),
+                drop_pub: test_ed25519_pub_hex(0xb3),
+                access_pubkey: test_ed25519_pub_hex(0xb4),
+                enabled: false,
+                authorized_channels: vec![],
+                status: "pending_auth".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let all = resolve_all_sync_candidates(&policy, None, &[]);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].status, "active");
+        assert_eq!(all[1].status, "deprecating");
+        assert_eq!(all[2].status, "pending_auth");
     }
 }

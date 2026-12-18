@@ -68,7 +68,6 @@ fn make_test_contact(did: &str, first_name: &str, trust_level: Option<u8>) -> Fr
         has_peer_list: false,
         peer_list_updated_at: None,
         syncs: vec![],
-        cosigner_veto_pub: None,
     }
 }
 
@@ -725,9 +724,9 @@ async fn test_local_password_reset_mode() {
     assert!(
         matches!(
             &old_err,
-            human_money_core::Error::Crypto(msg) if msg.contains("Login failed (check password)")
+            human_money_core::Error::Storage(human_money_core::StorageError::AuthenticationFailed)
         ),
-        "Expected password crypto failure, got: {:?}",
+        "Expected typed AuthenticationFailed storage error, got: {:?}",
         old_err
     );
     s.login(
@@ -2350,7 +2349,10 @@ async fn test_export_mnemonic_kit_and_guardian_reply_omit_oversized_qr_without_e
         "Oversized emergency kit must omit print QR instead of returning dense unscannable SVG"
     );
     let parsed_large_kit = inspect_emergency_kit_uri_impl(large_kit.kit_uri).unwrap();
-    assert_eq!(parsed_large_kit.sync_descriptors_json.len(), 8);
+    assert_eq!(
+        parsed_large_kit.sync_descriptors_json.len(),
+        humoco_market::MAX_CARD_DROPS
+    );
 
     // 3. Guardian approval reply with 8 sync descriptors exceeds 550 B screen QR limit ->
     // reply_qr_svg is None while reply_uri remains valid and importable.
@@ -2387,7 +2389,8 @@ async fn test_export_mnemonic_kit_and_guardian_reply_omit_oversized_qr_without_e
             .unwrap();
     assert!(
         bob_reply.reply_uri.len() > humoco_market::MAX_SCREEN_QR_BYTES,
-        "Expected 8 sync descriptors in guardian reply to exceed {} B, got {} B",
+        "Expected {} sync descriptors in guardian reply to exceed {} B, got {} B",
+        humoco_market::MAX_CARD_DROPS,
         humoco_market::MAX_SCREEN_QR_BYTES,
         bob_reply.reply_uri.len()
     );
@@ -2439,6 +2442,7 @@ async fn validate_guardians_rejects_known_offender_with_structured_i18n_code() {
             "proof-offender-bob".to_string(),
             ProofStoreEntry {
                 proof: ProofOfDoubleSpend {
+                    schema_version: 1,
                     proof_id: "proof-offender-bob".to_string(),
                     offender_id: bob_did.clone(),
                     fork_point_prev_hash: "00".repeat(32),

@@ -8,6 +8,7 @@ import {
     UiPreferences,
 } from '../../../types';
 import { normalizeSyncUrlInput } from '../../../utils/humocoUri';
+import { formatUtcCalendarDate } from '../../../utils/format';
 import { formatSyncHostLabel } from '../../../utils/syncUrl';
 
 export const HOST_SYNC_DRAFT_KEY = 'humoco_draft_host_webspace_url';
@@ -329,7 +330,7 @@ export function getDiscoveredDropBadge(
     } else if (status === 'deprecating') {
         badgeColor = 'bg-amber-100 text-amber-800 border border-amber-200';
         const dateStr = drop.descriptor.sunsetAt
-            ? new Date(drop.descriptor.sunsetAt * 1000).toLocaleDateString()
+            ? formatUtcCalendarDate(drop.descriptor.sunsetAt)
             : '';
         statusText = dateStr
             ? t('settings.syncStatusDeprecatingDate', { date: dateStr, defaultValue: `Schließt am ${dateStr}` })

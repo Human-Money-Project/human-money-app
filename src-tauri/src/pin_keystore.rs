@@ -326,6 +326,19 @@ pub fn reset_failed_attempts(keystore_dir: &Path, folder_name: &str) -> Result<(
     })
 }
 
+/// Atomically rolls back one failed PIN attempt under the keystore file lock when verification
+/// failed for a non-authentication reason (e.g. fork lock or I/O error), never resetting to `0`.
+pub fn revert_last_attempt(keystore_dir: &Path, folder_name: &str) -> Result<(), String> {
+    with_keystore_lock::<_, String>(keystore_dir, || {
+        let mut store = load_keystore_file(keystore_dir)?;
+        if let Some(entry) = store.entries.get_mut(folder_name) {
+            entry.failed_attempts = entry.failed_attempts.saturating_sub(1);
+            save_keystore_file(keystore_dir, &store)?;
+        }
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -572,5 +585,37 @@ mod tests {
                 "unexpected symlink error: {sym_err}"
             );
         }
+    }
+
+    #[test]
+    fn f23_revert_last_attempt_decrements_atomically_and_saturates_at_zero() {
+        let dir = temp_keystore_dir("f23_revert");
+        let dev = "dev-f23";
+        let folder = "prof-f23";
+        create_and_store_pepper(&dir.0, dev, folder, "246810", SecondaryScope::DailyPay).unwrap();
+
+        for expected in 1..=3 {
+            let (_s, attempt) = begin_pin_attempt(&dir.0, dev, folder, "000000").unwrap();
+            assert_eq!(attempt, expected);
+        }
+        assert_eq!(
+            get_entry(&dir.0, folder).unwrap().unwrap().failed_attempts,
+            3
+        );
+
+        revert_last_attempt(&dir.0, folder).unwrap();
+        assert_eq!(
+            get_entry(&dir.0, folder).unwrap().unwrap().failed_attempts,
+            2,
+            "F23: revert_last_attempt must decrement by exactly 1, never reset to 0"
+        );
+        revert_last_attempt(&dir.0, folder).unwrap();
+        revert_last_attempt(&dir.0, folder).unwrap();
+        revert_last_attempt(&dir.0, folder).unwrap();
+        assert_eq!(
+            get_entry(&dir.0, folder).unwrap().unwrap().failed_attempts,
+            0,
+            "F23: revert_last_attempt must saturate cleanly at 0"
+        );
     }
 }

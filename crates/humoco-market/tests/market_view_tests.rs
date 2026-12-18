@@ -86,7 +86,6 @@ fn make_named_ad_card(
             ad_count: 1,
             allow_inquiries: true,
             drops,
-            cosigner_veto_pub: None,
         },
         vec![
             (
@@ -541,7 +540,6 @@ fn test_skills_deduplication_and_needs_preservation() {
         ad_count: 3,
         allow_inquiries: true,
         drops: vec![],
-        cosigner_veto_pub: None,
     };
     let card = sign_sd_card(
         card_payload,
@@ -636,7 +634,6 @@ fn test_filter_expired_ads_and_board_sorting() {
             ad_count: 2,
             allow_inquiries: true,
             drops: vec![],
-            cosigner_veto_pub: None,
         },
         vec![
             (
@@ -693,7 +690,6 @@ fn test_filter_expired_ads_and_board_sorting() {
             ad_count: 1,
             allow_inquiries: true,
             drops: vec![],
-            cosigner_veto_pub: None,
         },
         vec![(
             CardItem::Ad(Ad {

@@ -184,11 +184,8 @@ uuid = "minuto-uuid-123"`,
           required: false,
           passed: true,
           hasLayer2Anchor: false,
-          sybilIndependentCount: 0,
-          threshold: 0,
-          serverCount: 0,
-          untrustedServersCount: 0,
-          servers: [],
+          offenderCheckUnverified: false,
+          server: null,
           issues: [],
         });
       }
@@ -260,11 +257,8 @@ uuid = "minuto-uuid-123"`,
           passed: true,
           hasLayer2Anchor: false,
           retentionOk: null,
-          sybilIndependentCount: 0,
-          threshold: 0,
-          serverCount: 0,
-          untrustedServersCount: 0,
-          servers: [],
+          offenderCheckUnverified: false,
+          server: null,
           issues: [],
         });
       }
@@ -337,11 +331,8 @@ uuid = "minuto-uuid-123"`,
           passed: true,
           hasLayer2Anchor: false,
           retentionOk: null,
-          sybilIndependentCount: 0,
-          threshold: 0,
-          serverCount: 0,
-          untrustedServersCount: 0,
-          servers: [],
+          offenderCheckUnverified: false,
+          server: null,
           issues: [],
         });
       }
@@ -519,12 +510,17 @@ uuid = "minuto-uuid-123"`,
           passed: false,
           hasLayer2Anchor: true,
           retentionOk: false,
-          sybilIndependentCount: 1,
-          threshold: 2,
-          serverCount: 3,
-          untrustedServersCount: 0,
-          servers: [],
-          issues: ['sybil_independent_servers_below_threshold'],
+          offenderCheckUnverified: false,
+          server: {
+            lockPub: '11'.repeat(32),
+            adminPub: 'aa'.repeat(32),
+            writeUrl: 'https://s1.example/sync.php',
+            trusted: false,
+            delegationVerified: true,
+            isBanned: false,
+            isCreatorOwnServer: true,
+          },
+          issues: ['anchor_retention_insufficient', 'creator_own_server_only'],
         });
       }
       return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
@@ -538,18 +534,22 @@ uuid = "minuto-uuid-123"`,
 
     const simpleCard = await screen.findByTestId('guarantor-anchor-check');
     expect(simpleCard).toHaveTextContent('Online protection requirements are incomplete for guarantor signing.');
+    expect(screen.getByTestId('guarantor-anchor-status-line')).toHaveTextContent(
+      'Creator-only service (not trusted)'
+    );
     expect(simpleCard).not.toHaveTextContent(/Sybil|L2|Anchor|Quorum/i);
     expect(screen.getByRole('button', { name: /Sign Now/i })).toBeDisabled();
     unmount();
 
-    // Expert mode shows detailed Sybil/Anchor/Retention counters
+    // Expert mode shows single-server anchor and retention diagnostics
     render(
       <UiModeProvider initialMode="expert">
         <SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />
       </UiModeProvider>
     );
     const anchorCard = await screen.findByTestId('guarantor-anchor-check');
-    expect(anchorCard).toHaveTextContent(/Sybil: 1\/2/);
+    expect(anchorCard).toHaveTextContent('Anchor: ✓');
+    expect(anchorCard).toHaveTextContent('Retention: ✕');
     expect(screen.getByRole('button', { name: /Sign Now/i })).toBeDisabled();
   });
 
@@ -570,18 +570,16 @@ uuid = "minuto-uuid-123"`,
           passed: true,
           hasLayer2Anchor: true,
           retentionOk: true,
-          sybilIndependentCount: 2,
-          threshold: 2,
-          serverCount: 2,
-          untrustedServersCount: 1,
-          servers: [
-            {
-              lockPub: '11'.repeat(32),
-              adminPub: 'aa'.repeat(32),
-              writeUrl: 'https://s1.example/sync.php',
-              trusted: false,
-            },
-          ],
+          offenderCheckUnverified: false,
+          server: {
+            lockPub: '11'.repeat(32),
+            adminPub: 'aa'.repeat(32),
+            writeUrl: 'https://s1.example/sync.php',
+            trusted: false,
+            delegationVerified: true,
+            isBanned: false,
+            isCreatorOwnServer: false,
+          },
           issues: [],
         });
       }
@@ -594,12 +592,13 @@ uuid = "minuto-uuid-123"`,
       </UiModeProvider>
     );
 
-    const trustBtn = await screen.findByRole('button', { name: /Trust these services & sign/i });
+    const trustBtn = await screen.findByRole('button', { name: /Trust this service & sign/i });
     expect(trustBtn).toBeDisabled();
-    expect(screen.queryByText('https://s1.example/sync.php')).not.toBeInTheDocument();
+    expect(screen.getByTestId('guarantor-anchor-status-line')).toHaveTextContent('Not yet trusted: https://s1.example/sync.php');
+    expect(screen.queryByText('• https://s1.example/sync.php')).not.toBeInTheDocument();
   });
 
-  it('offers 1-click trust-and-sign when anchor has untrusted protection services', async () => {
+  it('offers 1-click trust-and-sign when anchor has untrusted protection service', async () => {
     const baseImpl = (invoke as Mock).getMockImplementation();
     (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
       if (cmd === 'evaluate_guarantor_anchor_check') {
@@ -608,31 +607,23 @@ uuid = "minuto-uuid-123"`,
           passed: true,
           hasLayer2Anchor: true,
           retentionOk: true,
-          sybilIndependentCount: 2,
-          threshold: 2,
-          serverCount: 2,
-          untrustedServersCount: 1,
-          servers: [
-            {
-              lockPub: '11'.repeat(32),
-              adminPub: 'aa'.repeat(32),
-              writeUrl: 'https://s1.example/sync.php',
-              trusted: true,
-            },
-            {
-              lockPub: '22'.repeat(32),
-              adminPub: 'bb'.repeat(32),
-              writeUrl: 'https://s2.example/sync.php',
-              trusted: false,
-            },
-          ],
+          offenderCheckUnverified: false,
+          server: {
+            lockPub: '22'.repeat(32),
+            adminPub: 'bb'.repeat(32),
+            writeUrl: 'https://s2.example/sync.php',
+            trusted: false,
+            delegationVerified: true,
+            isBanned: false,
+            isCreatorOwnServer: false,
+          },
           issues: [],
         });
       }
       if (cmd === 'set_lock_server_trust') {
         return Promise.resolve({
           status: 'ready',
-          readyTrustedCount: 2,
+          readyTrustedCount: 1,
           servers: [],
           hasOfflineCachedAnchor: false,
           unresolvedIntentsCount: 0,
@@ -645,9 +636,9 @@ uuid = "minuto-uuid-123"`,
     (save as Mock).mockResolvedValue('/tmp/signature-trusted.sig');
     render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
 
-    const trustBtn = await screen.findByRole('button', { name: /Trust these services & sign/i });
+    const trustBtn = await screen.findByRole('button', { name: /Trust this service & sign/i });
     fireEvent.click(trustBtn);
-    confirmOpenModal(/Trust these services & sign/i);
+    confirmOpenModal(/Trust this service & sign/i);
 
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith('set_lock_server_trust', {
@@ -698,7 +689,7 @@ uuid = "minuto-uuid-123"`,
 
   it('forwards anchorDelegationsJson to evaluate_guarantor_anchor_check and create_detached_signature_response_bundle (S06-F7)', async () => {
     const delegationsJson = JSON.stringify([{ lockPub: '11'.repeat(32), sig: 'aa'.repeat(64) }]);
-    const manifestJson = JSON.stringify({ revision: 1, threshold: 2, servers: [] });
+    const manifestJson = JSON.stringify({ revision: 1, server: {} });
     const baseImpl = (invoke as Mock).getMockImplementation();
     (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
       if (cmd === 'evaluate_guarantor_anchor_check') {
@@ -707,13 +698,16 @@ uuid = "minuto-uuid-123"`,
           passed: true,
           hasLayer2Anchor: true,
           retentionOk: true,
-          sybilIndependentCount: 2,
-          threshold: 2,
-          serverCount: 2,
-          untrustedServersCount: 0,
-          unverifiedDelegationsCount: 0,
           offenderCheckUnverified: false,
-          servers: [],
+          server: {
+            lockPub: '11'.repeat(32),
+            adminPub: 'aa'.repeat(32),
+            writeUrl: 'https://s1.example/sync.php',
+            trusted: true,
+            delegationVerified: true,
+            isBanned: false,
+            isCreatorOwnServer: false,
+          },
           issues: [],
         });
       }
@@ -780,24 +774,18 @@ uuid = "minuto-uuid-123"`,
     expect(screen.getByRole('button', { name: /Sign Now/i })).toBeDisabled();
   });
 
-  it('auto-discovers anchor manifest when voucher has layer2Anchor without inline manifest', async () => {
-    const discoveredManifest = JSON.stringify({ revision: 1 });
+  it('evaluates guarantor anchor check with inline anchorManifestJson when present', async () => {
+    const inlineManifest = JSON.stringify({ revision: 1, server: {} });
     const baseImpl = (invoke as Mock).getMockImplementation();
     (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === 'discover_anchor_manifest_cmd') {
-        return Promise.resolve({ manifestJson: discoveredManifest });
-      }
       if (cmd === 'evaluate_guarantor_anchor_check') {
         return Promise.resolve({
           required: true,
           passed: true,
           hasLayer2Anchor: true,
           retentionOk: true,
-          sybilIndependentCount: 1,
-          threshold: 1,
-          serverCount: 1,
-          untrustedServersCount: 0,
-          servers: [],
+          offenderCheckUnverified: false,
+          server: null,
           issues: [],
         });
       }
@@ -808,6 +796,7 @@ uuid = "minuto-uuid-123"`,
       <SignRequestView
         voucherData={{
           ...mockVoucherDetails,
+          anchorManifestJson: inlineManifest,
           voucher: {
             ...mockVoucherDetails.voucher,
             layer2Anchor: 'aa'.repeat(32),
@@ -821,7 +810,7 @@ uuid = "minuto-uuid-123"`,
       expect(invoke).toHaveBeenCalledWith(
         'evaluate_guarantor_anchor_check',
         expect.objectContaining({
-          manifestJson: discoveredManifest,
+          manifestJson: inlineManifest,
         })
       );
     });
@@ -864,24 +853,16 @@ uuid = "minuto-uuid-123"`,
           passed: true,
           hasLayer2Anchor: true,
           retentionOk: true,
-          sybilIndependentCount: 2,
-          threshold: 2,
-          serverCount: 2,
-          untrustedServersCount: 1,
-          servers: [
-            {
-              lockPub: '11'.repeat(32),
-              adminPub: 'aa'.repeat(32),
-              writeUrl: 'https://s1.example/sync.php',
-              trusted: true,
-            },
-            {
-              lockPub: '22'.repeat(32),
-              adminPub: 'bb'.repeat(32),
-              writeUrl: 'https://s2.example/sync.php',
-              trusted: false,
-            },
-          ],
+          offenderCheckUnverified: false,
+          server: {
+            lockPub: '22'.repeat(32),
+            adminPub: 'bb'.repeat(32),
+            writeUrl: 'https://s2.example/sync.php',
+            trusted: false,
+            delegationVerified: true,
+            isBanned: false,
+            isCreatorOwnServer: false,
+          },
           issues: [],
         });
       }
@@ -896,9 +877,9 @@ uuid = "minuto-uuid-123"`,
 
     render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
 
-    const trustBtn = await screen.findByRole('button', { name: /Trust these services & sign/i });
+    const trustBtn = await screen.findByRole('button', { name: /Trust this service & sign/i });
     fireEvent.click(trustBtn);
-    confirmOpenModal(/Trust these services & sign/i);
+    confirmOpenModal(/Trust this service & sign/i);
 
     await waitFor(() => {
       expect(
@@ -1203,12 +1184,17 @@ allowed_signature_roles = ["notary"]
           passed: false,
           hasLayer2Anchor: true,
           retentionOk: true,
-          sybilIndependentCount: 1,
-          threshold: 2,
-          serverCount: 2,
-          untrustedServersCount: 0,
-          servers: [],
-          issues: ['creator_controls_quorum_majority'],
+          offenderCheckUnverified: false,
+          server: {
+            lockPub: '11'.repeat(32),
+            adminPub: 'aa'.repeat(32),
+            writeUrl: 'https://s1.example/sync.php',
+            trusted: true,
+            delegationVerified: true,
+            isBanned: false,
+            isCreatorOwnServer: true,
+          },
+          issues: ['creator_own_server_only'],
         });
       }
       return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
@@ -1281,24 +1267,16 @@ allowed_signature_roles = ["notary"]
           passed: true,
           hasLayer2Anchor: true,
           retentionOk: true,
-          sybilIndependentCount: 2,
-          threshold: 2,
-          serverCount: 2,
-          untrustedServersCount: 1,
-          servers: [
-            {
-              lockPub: '11'.repeat(32),
-              adminPub: 'aa'.repeat(32),
-              writeUrl: 'https://s1.example/sync.php',
-              trusted: true,
-            },
-            {
-              lockPub: '22'.repeat(32),
-              adminPub: 'bb'.repeat(32),
-              writeUrl: 'https://s2.example/sync.php',
-              trusted: false,
-            },
-          ],
+          offenderCheckUnverified: false,
+          server: {
+            lockPub: '22'.repeat(32),
+            adminPub: 'bb'.repeat(32),
+            writeUrl: 'https://s2.example/sync.php',
+            trusted: false,
+            delegationVerified: true,
+            isBanned: false,
+            isCreatorOwnServer: false,
+          },
           issues: [],
         });
       }
@@ -1315,14 +1293,14 @@ allowed_signature_roles = ["notary"]
 
     render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
 
-    const trustBtn = await screen.findByRole('button', { name: /Trust these services & sign/i });
+    const trustBtn = await screen.findByRole('button', { name: /Trust this service & sign/i });
     await waitFor(() => expect(trustBtn).toBeEnabled());
 
     fireEvent.click(trustBtn);
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByTestId('sign-confirm-trust-callout')).toBeInTheDocument();
 
-    const confirmBtn = within(dialog).getByRole('button', { name: /Trust these services & sign/i });
+    const confirmBtn = within(dialog).getByRole('button', { name: /Trust this service & sign/i });
     fireEvent.click(confirmBtn);
     fireEvent.click(confirmBtn);
 
@@ -1341,5 +1319,109 @@ allowed_signature_roles = ["notary"]
       'create_detached_signature_response_bundle',
       expect.anything(),
     );
+  });
+
+  it('treats evaluate_signature_suitability errors fail-closed on both Sign Now and Trust & Sign', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'evaluate_signature_suitability') {
+        return Promise.reject(new Error('Impact engine failure'));
+      }
+      if (cmd === 'evaluate_guarantor_anchor_check') {
+        return Promise.resolve({
+          required: true,
+          passed: false,
+          hasLayer2Anchor: true,
+          retentionOk: true,
+          offenderCheckUnverified: false,
+          server: {
+            lockPub: '11'.repeat(32),
+            adminPub: 'aa'.repeat(32),
+            writeUrl: 'https://s1.example/sync.php',
+            trusted: false,
+            delegationVerified: true,
+            isBanned: false,
+            isCreatorOwnServer: false,
+          },
+          issues: ['insufficient_trusted_servers'],
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
+
+    expect(await screen.findByTestId('impact-error-banner')).toHaveTextContent(
+      /Impact engine failure/i,
+    );
+    expect(screen.getByRole('button', { name: /Sign Now/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Trust this service & sign/i })).toBeDisabled();
+  });
+
+  it('disables Sign Now while enabling Trust & Sign when only insufficient_trusted_servers blocks guarantor check', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'evaluate_guarantor_anchor_check') {
+        return Promise.resolve({
+          required: true,
+          passed: false,
+          hasLayer2Anchor: true,
+          retentionOk: true,
+          offenderCheckUnverified: false,
+          server: {
+            lockPub: '11'.repeat(32),
+            adminPub: 'aa'.repeat(32),
+            writeUrl: 'https://s1.example/sync.php',
+            trusted: false,
+            delegationVerified: true,
+            isBanned: false,
+            isCreatorOwnServer: false,
+          },
+          issues: ['insufficient_trusted_servers'],
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
+
+    const trustBtn = await screen.findByRole('button', { name: /Trust this service & sign/i });
+    await waitFor(() => expect(trustBtn).toBeEnabled());
+    expect(screen.getByRole('button', { name: /Sign Now/i })).toBeDisabled();
+  });
+
+  it('hides Trust & Sign and blocks Sign Now when banned_lock_server_in_manifest is present', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'evaluate_guarantor_anchor_check') {
+        return Promise.resolve({
+          required: true,
+          passed: false,
+          hasLayer2Anchor: true,
+          retentionOk: true,
+          offenderCheckUnverified: false,
+          server: {
+            lockPub: '11'.repeat(32),
+            adminPub: 'aa'.repeat(32),
+            writeUrl: 'https://s1.example/sync.php',
+            trusted: false,
+            delegationVerified: true,
+            isBanned: true,
+            isCreatorOwnServer: false,
+          },
+          issues: ['banned_lock_server_in_manifest'],
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
+
+    await screen.findByTestId('guarantor-anchor-check');
+    expect(screen.getByTestId('guarantor-anchor-status-line')).toHaveTextContent('Blocked / compromised');
+    expect(screen.getByRole('button', { name: /Sign Now/i })).toBeDisabled();
+    expect(
+      screen.queryByRole('button', { name: /Trust this service & sign/i }),
+    ).not.toBeInTheDocument();
   });
 });

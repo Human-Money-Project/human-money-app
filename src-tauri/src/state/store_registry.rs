@@ -41,7 +41,7 @@ pub fn cached_media_storage_key(blob_id: &str) -> String {
 }
 
 // =============================================================================
-// StorageTier::Sealed (14 encrypted stores included in WalletSeal & 3-way backup)
+// StorageTier::Sealed (13 encrypted stores included in WalletSeal & 3-way backup)
 // =============================================================================
 
 pub const STORE_TRANSACTION_HISTORY: StoreSpec<Vec<crate::models::TransactionRecord>> =
@@ -52,8 +52,6 @@ pub const STORE_ADDRESS_BOOK: StoreSpec<crate::models::FrontendAddressBook> =
     StoreSpec::new(StorageTier::Sealed, "address_book");
 pub const STORE_WOT_REGISTER: StoreSpec<humoco_wot::TrustRegister> =
     StoreSpec::new(StorageTier::Sealed, "wot_register");
-pub const STORE_KEY_SUCCESSORS: StoreSpec<Vec<humoco_wot::KeySuccessorAttestation>> =
-    StoreSpec::new(StorageTier::Sealed, "wot_key_successors");
 pub const STORE_SERVER_OFFENDERS: StoreSpec<humoco_wot::ServerOffenderList> =
     StoreSpec::new(StorageTier::Sealed, "l2_server_offenders");
 pub const STORE_OWN_MARKET_PROFILE: StoreSpec<crate::models::StoredOwnMarketProfile> =
@@ -85,7 +83,7 @@ pub const STORE_INTERNAL_LIFECYCLE: StoreSpec<crate::settings::InternalLifecycle
     StoreSpec::new(StorageTier::DeviceState, "internal_lifecycle_state");
 
 // =============================================================================
-// StorageTier::Cache (4 encrypted local caches, excluded from backup, clearable)
+// StorageTier::Cache (5 encrypted local caches, excluded from backup, clearable)
 // =============================================================================
 
 pub const STORE_MARKET_CARDS: StoreSpec<humoco_market::CardStore> =
@@ -94,6 +92,9 @@ pub const STORE_MARKET_SYNC: StoreSpec<crate::state::StoredSyncState> =
     StoreSpec::new(StorageTier::Cache, "market_sync_state");
 pub const STORE_POST_POLL_CACHE: StoreSpec<crate::state::StoredPostPollCache> =
     StoreSpec::new(StorageTier::Cache, "post_poll_cache");
+pub const STORE_PENDING_NON_CONTACT_PAYMENTS: StoreSpec<
+    Vec<crate::state::StoredPendingNonContactPayment>,
+> = StoreSpec::new(StorageTier::Cache, "pending_non_contact_payments");
 pub const STORE_APP_NOTICES: StoreSpec<crate::models::StoredAppNotices> =
     StoreSpec::new(StorageTier::Cache, "app_notices");
 

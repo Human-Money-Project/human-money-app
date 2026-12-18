@@ -109,8 +109,7 @@ impl From<humoco_wot::WotError> for FrontendError {
             humoco_wot::WotError::InvalidHopLimit(_) => "error.wot.invalidHopLimit",
             humoco_wot::WotError::SelfTrustForbidden => "error.wot.selfTrustForbidden",
             humoco_wot::WotError::FutureTimestamp { .. } => "error.wot.futureTimestamp",
-            humoco_wot::WotError::EquivocationDetected { .. }
-            | humoco_wot::WotError::SuccessorForkDetected { .. } => "error.wot.equivocation",
+            humoco_wot::WotError::EquivocationDetected { .. } => "error.wot.equivocation",
             humoco_wot::WotError::LimitExceeded(_) => "error.wot.limitExceeded",
             humoco_wot::WotError::Serialization(_) => "error.wot.serialization",
             humoco_wot::WotError::UnsupportedFutureFormat { .. } => {
@@ -409,7 +408,7 @@ fn classify_validation_message(msg: &str) -> Option<(String, HashMap<String, Str
         }
         return Some(("error.validation.insufficientFunds".into(), details));
     }
-    if msg.contains("Split change voucher is blocked by unresolved or conflicted parent intent") {
+    if msg.contains("Split change voucher is blocked by conflicted or suspicious parent intent") {
         return Some(("error.validation.splitChangePendingL2".into(), details));
     }
     if msg.contains("Output has an unresolved durable L2 send intent") {
@@ -651,7 +650,7 @@ mod tests {
     fn test_error_mapping_pending_l2_intents() {
         let split_err = AppFacadeError::Validation(
             human_money_core::error::ValidationError::SecurityViolation(
-                "Split change voucher is blocked by unresolved or conflicted parent intent".into(),
+                "Split change voucher is blocked by conflicted or suspicious parent intent".into(),
             ),
         );
         let mapped_split = FrontendError::from(split_err);
@@ -666,7 +665,7 @@ mod tests {
         assert_eq!(mapped_intent.code, "error.validation.intentPendingL2");
 
         let (classified_split, _) = classify_error(
-            "Validation Error: Security violation: Split change voucher is blocked by unresolved or conflicted parent intent",
+            "Validation Error: Security violation: Split change voucher is blocked by conflicted or suspicious parent intent",
         );
         assert_eq!(classified_split, "error.validation.splitChangePendingL2");
 
@@ -777,13 +776,6 @@ mod tests {
                 WotError::EquivocationDetected {
                     issuer: "did:key:z1".into(),
                     version: 3,
-                },
-                "error.wot.equivocation",
-            ),
-            (
-                WotError::SuccessorForkDetected {
-                    old_did: "did:key:z1".into(),
-                    successors: vec!["did:key:z2".into(), "did:key:z3".into()],
                 },
                 "error.wot.equivocation",
             ),

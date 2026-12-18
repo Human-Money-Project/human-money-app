@@ -33,6 +33,7 @@ export interface LockServerItemDto {
     maxRetentionQuarter: number;
     probedAtSecs: number;
     error?: string | null;
+    isStarterSync?: boolean;
 }
 
 export interface LockProtectionOverviewDto {
@@ -42,9 +43,8 @@ export interface LockProtectionOverviewDto {
     hasOfflineCachedAnchor: boolean;
     unresolvedIntentsCount: number;
     pendingRestoreReconciliation: boolean;
-    expectedLockPubs?: string[];
-    expectedThreshold?: number;
-    expectedSource?: 'live' | 'cached' | 'none' | string;
+    expectedLockPub?: string | null;
+    expectedSource: 'live' | 'cached' | 'none' | string;
 }
 
 export interface GuarantorServerTrustDto {
@@ -52,6 +52,9 @@ export interface GuarantorServerTrustDto {
     adminPub: string;
     lockPub: string;
     trusted: boolean;
+    delegationVerified: boolean;
+    isBanned: boolean;
+    isCreatorOwnServer: boolean;
 }
 
 export interface GuarantorAnchorCheckDto {
@@ -59,24 +62,15 @@ export interface GuarantorAnchorCheckDto {
     passed: boolean;
     hasLayer2Anchor: boolean;
     retentionOk?: boolean | null;
-    sybilIndependentCount: number;
-    threshold: number;
-    serverCount: number;
-    untrustedServersCount: number;
-    unverifiedDelegationsCount?: number;
-    offenderCheckUnverified?: boolean;
-    servers: GuarantorServerTrustDto[];
+    offenderCheckUnverified: boolean;
+    server?: GuarantorServerTrustDto | null;
     issues: string[];
 }
 
 export interface AnchorLifecycleDto {
     anchorId: string;
-    revision: number;
-    reducedGuarantorProtection: boolean;
     unhealthyServers: string[];
     revokedServers: string[];
-    activeRotationPhase?: string | null;
-    effectiveAtSecs?: number | null;
     lastCheckedSecs: number;
     lastError?: string | null;
 }
@@ -86,18 +80,7 @@ export interface L2LifecycleStatusDto {
     trackedAnchorsCount: number;
     guarantorRolesCount: number;
     serverOffendersCount: number;
-    autoVetoesSent: number;
-    lastVetoReason?: string | null;
     anchors: AnchorLifecycleDto[];
-}
-
-export interface AnchorDiscoveryDto {
-    anchorId: string;
-    revision: number;
-    threshold: number;
-    serverCount: number;
-    reducedGuarantorProtection: boolean;
-    manifestJson: string;
 }
 
 export interface ClaimBundleDto {
@@ -122,11 +105,14 @@ export interface UiPreferences {
     wotShareViaSync: boolean;
     postAcceptFromContacts: boolean;
     mediaAutoLoadMaxHops: number;
+    postPaymentIntakePolicy?: 'standard' | 'strict' | string;
     mutedMarketDids?: string[];
 }
 
 export interface SecurityPolicy {
     sessionTimeoutSeconds: number;
+    autoLogoutSeconds?: number;
+    autoLogoutOnHide?: boolean;
     privacyDefault: PrivacyDefault;
     devModeUnlocked: boolean;
     autoBackupEnabled: boolean;
@@ -184,11 +170,14 @@ export interface UiPreferencesPatch {
     wotShareViaSync?: boolean;
     postAcceptFromContacts?: boolean;
     mediaAutoLoadMaxHops?: number;
+    postPaymentIntakePolicy?: 'standard' | 'strict' | string;
     mutedMarketDids?: string[];
 }
 
 export interface SecurityPolicyPatch {
     sessionTimeoutSeconds?: number;
+    autoLogoutSeconds?: number;
+    autoLogoutOnHide?: boolean;
     privacyDefault?: PrivacyDefault;
     devModeUnlocked?: boolean;
     autoBackupEnabled?: boolean;
@@ -276,7 +265,7 @@ export type AppState =
       }
     | { view: "receive_bundle"; droppedFile?: { name: string; bytes: number[]; launchItem?: string } }
     | { view: "transaction_history" }
-    | { view: "transfer_success"; bundleData: number[]; recipientId: string; summary: string; l2Dispatch?: IntentDispatchObservation[]; bundleId?: string; depositedTo?: number; recipientDepositedTo?: number; depositError?: string }
+    | { view: "transfer_success"; bundleData: number[]; recipientId: string; summary: string; l2Dispatch?: IntentDispatchObservation[]; bundleId?: string; depositedTo?: number; recipientDepositedTo?: number; depositError?: string; deliveryStatus?: string }
     | { view: "receive_success"; payload: ReceiveSuccessPayload; pendingCommit?: PendingReceiveCommit; launchItem?: string }
     | { view: "address_book"; initialSearchQuery?: string; initialOpenAddModal?: boolean; initialContactPayload?: string; previousView?: AppState }
     | { view: "sign_request"; voucherData: VoucherDetails; requestMsgId?: string; senderDid?: string; anchorManifestJson?: string; anchorDelegationsJson?: string }

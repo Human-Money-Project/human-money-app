@@ -195,7 +195,14 @@ pub fn save_my_market_profile_impl(
     core_profile.organization = request.profile.organization;
     core_profile.community = request.profile.community;
     core_profile.address = request.profile.address.map(Into::into);
-    core_profile.gender = request.profile.gender;
+    core_profile.gender = request
+        .profile
+        .gender
+        .map(|g| g.trim().to_string())
+        .filter(|g| !g.is_empty() && g != "0");
+    core_profile
+        .validate_gender()
+        .map_err(|e| FrontendError::from(e.to_string()))?;
     core_profile.email = request.profile.email;
     core_profile.phone = request.profile.phone;
     let normalized_geo: Vec<String> = request

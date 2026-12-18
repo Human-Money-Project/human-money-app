@@ -178,12 +178,6 @@ export interface VoucherSignature {
     details?: PublicProfile;
 }
 
-export interface ExpectedL2Committee {
-    lockPubs: string[];
-    threshold: number;
-    source: string;
-}
-
 export interface NewVoucherData {
     validityDuration: string | null;
     nonRedeemableTestVoucher: boolean;
@@ -195,11 +189,10 @@ export interface NewVoucherData {
     creator: Omit<CreatorData, 'address'> & { address?: Address };
     layer2Anchor?: string | null;
     allowOfflineOnly?: boolean;
-    expectedCommittee?: ExpectedL2Committee | null;
     forceReprobe?: boolean;
     explicitOfflineOnly?: boolean;
     requiredSignatures?: Record<string, number>;
-    cosignerDids?: string[];
+    selectedLockPub?: string | null;
 }
 
 export interface TransactionHistoryEntry {
@@ -236,15 +229,14 @@ export interface VoucherDetails {
     displayStandardName: string;
     isTestVoucher: boolean;
     trust?: VoucherTrustDto;
-    reducedGuarantorProtection?: boolean;
     isExpired?: boolean;
     expiredDays?: number;
     pastL2Retention?: boolean;
     canCourtesyRedeem?: boolean;
-    manifestRevision?: number | null;
     anchorManifestJson?: string;
     anchorDelegationsJson?: string;
     blockingParentIntentLocalId?: string | null;
+    onlineProtectionSunsetAt?: number | null;
 }
 
 export interface CreatorCurrencyBalance {
@@ -285,8 +277,6 @@ export interface VoucherL2StatusDto {
     status: "offline_only" | "no_servers" | "offline" | "inconclusive" | "unspent" | "spent" | "conflict";
     archived: boolean;
     successorTId?: string;
-    reducedGuarantorProtection?: boolean;
-    manifestRevision?: number | null;
 }
 
 export type EndorsementStatus = "active" | "draft" | "expiredOrSettled";

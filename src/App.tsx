@@ -23,6 +23,7 @@ import { AppRouter } from "./components/shell/AppRouter";
 import { ShellTitleContext } from "./components/ui/PageHeader";
 import { GlobalFileDropZone } from "./components/shell/GlobalFileDropZone";
 import { GuardianReleaseModal } from "./components/auth/GuardianReleaseModal";
+import { LocalPeerSyncModal } from "./components/transfer/LocalPeerSyncModal";
 import { GlobalProfileEditorModal } from "./components/profile/GlobalProfileEditorModal";
 import { SetupChecklistModal } from "./components/wallet/SetupChecklistModal";
 import { EventToastStack } from "./components/shell/EventToastStack";
@@ -33,11 +34,13 @@ import { classifyExtension, classifyHumocoFile, extractHumocoDeepLink, formatCar
 import { marketService } from "./services/marketService";
 import { recoveryService } from "./services/recoveryService";
 import { backupService } from "./services/backupService";
+import { authService } from "./services/authService";
 import { updateService } from "./services/updateService";
 import { translateError } from "./utils/errorHelper";
+import { readTauriFileBounded } from "./utils/fileIo";
+import { isAndroidPlatform } from "./utils/platform";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { readFile } from "@tauri-apps/plugin-fs";
 import { isPublicView, type FrontendUpdateStatusDto } from "./types";
 import type { HelpTopicId } from "./help/helpTopics";
 
@@ -72,7 +75,11 @@ function AppContent() {
         clearLocks,
         isAuthenticated,
         protectAction,
+        autoLogoutNotice,
+        dismissAutoLogoutNotice,
         clockDriftDetected,
+        forwardClockDriftDetected,
+        refreshSessionStatus,
     } = useSession();
     const isLoggedIn = isAuthenticated;
     const isAuthReady = isLoggedIn && appState.view !== 'needs_profile';
@@ -102,6 +109,18 @@ function AppContent() {
     const [releaseModalOpen, setReleaseModalOpen] = useState(false);
     const [releaseRequestUri, setReleaseRequestUri] = useState<string | undefined>(undefined);
     const [releaseInitialOwnerDid, setReleaseInitialOwnerDid] = useState<string | undefined>(undefined);
+    const [localPeerModal, setLocalPeerModal] = useState<{
+        isOpen: boolean;
+        mode: 'host' | 'connect';
+        connectUri: string;
+        bundleId?: string;
+        recipientName?: string;
+        onHandoverComplete?: () => void;
+    }>({
+        isOpen: false,
+        mode: 'host',
+        connectUri: '',
+    });
     const [launchQueue, setLaunchQueue] = useState<string[]>([]);
     const [launchQueueKick, setLaunchQueueKick] = useState(0);
     const [hasDeferredLink, setHasDeferredLink] = useState(false);
@@ -112,6 +131,27 @@ function AppContent() {
     const [pendingDeepLinkSync, setPendingDeepLinkSync] = useState<{ url: string; isList: boolean } | null>(null);
     const [isProbingDeepLinkSync, setIsProbingDeepLinkSync] = useState(false);
     const [pendingDeepLinkList, setPendingDeepLinkList] = useState<SyncListConnectTarget | null>(null);
+    const [confirmingForwardClock, setConfirmingForwardClock] = useState(false);
+    const [clockAdvanceError, setClockAdvanceError] = useState<string | null>(null);
+
+    const handleConfirmForwardClockAdvance = useCallback(async () => {
+        if (confirmingForwardClock) return;
+        setConfirmingForwardClock(true);
+        setClockAdvanceError(null);
+        try {
+            const status = await protectAction(
+                async (password) => authService.confirmForwardClockAdvance(password ?? undefined),
+                { requireFullAccess: true },
+            );
+            if (status) {
+                await refreshSessionStatus?.();
+            }
+        } catch (err) {
+            setClockAdvanceError(translateError(err, t));
+        } finally {
+            setConfirmingForwardClock(false);
+        }
+    }, [confirmingForwardClock, protectAction, refreshSessionStatus, t]);
 
     useEffect(() => {
         let mounted = true;
@@ -173,6 +213,7 @@ function AppContent() {
             skippedLaunchItemsRef.current.clear();
             setPendingDeepLinkSync(null);
             setPendingDeepLinkList(null);
+            setLocalPeerModal({ isOpen: false, mode: 'host', connectUri: '' });
         }
     }, [isAuthReady]);
 
@@ -258,6 +299,12 @@ function AppContent() {
             if (parsedSync) {
                 setPendingDeepLinkSync(parsedSync);
             }
+        } else if (lowerUri.startsWith('humoco://peer?')) {
+            setLocalPeerModal({
+                isOpen: true,
+                mode: 'connect',
+                connectUri: normalizedUri,
+            });
         }
         return 'ack';
     }, [navigate, protectAction, t]);
@@ -309,11 +356,7 @@ function AppContent() {
                 : { kind: 'uri', uri, preLogin: false };
         } else {
             try {
-                const rawBytes = await readFile(item);
-                if (rawBytes.byteLength > 64 * 1024 * 1024) {
-                    throw new Error('Launch file exceeds 64 MiB limit');
-                }
-                const bytes = Array.from(rawBytes);
+                const bytes = await readTauriFileBounded(item);
                 const fileName = item.split(/[/\\]/).pop() || 'launch.humoco';
                 const classification = classifyHumocoFile({ fileName, bytes });
                 if (classification.kind === 'deeplink' && classification.deepLink) {
@@ -504,11 +547,15 @@ function AppContent() {
                 enqueueLaunchItems([currentUrl]);
             }
 
-            if (!hasCheckedStartupItemsRef.current) {
-                hasCheckedStartupItemsRef.current = true;
+            const refreshStagedItems = () => {
                 Promise.resolve(invoke<string[]>("peek_startup_launch_items"))
                     .then((items) => enqueueLaunchItems(items))
                     .catch(() => {});
+            };
+
+            if (!hasCheckedStartupItemsRef.current) {
+                hasCheckedStartupItemsRef.current = true;
+                refreshStagedItems();
             }
 
             let cancelled = false;
@@ -533,13 +580,25 @@ function AppContent() {
                     enqueueLaunchItems([customEv.detail]);
                 }
             };
+            const onAndroidIncoming = () => {
+                refreshStagedItems();
+            };
+            const onVisibilityChange = () => {
+                if (document.visibilityState === 'visible' && isAndroidPlatform()) {
+                    refreshStagedItems();
+                }
+            };
             window.addEventListener('humoco:deeplink', onDeepLink);
+            window.addEventListener('humoco:android-incoming', onAndroidIncoming);
+            document.addEventListener('visibilitychange', onVisibilityChange);
             return () => {
                 cancelled = true;
                 if (typeof unlistenLaunchItems === 'function') {
                     unlistenLaunchItems();
                 }
                 window.removeEventListener('humoco:deeplink', onDeepLink);
+                window.removeEventListener('humoco:android-incoming', onAndroidIncoming);
+                document.removeEventListener('visibilitychange', onVisibilityChange);
             };
         }
     }, [enqueueLaunchItems]);
@@ -552,7 +611,34 @@ function AppContent() {
             setReleaseModalOpen(true);
         };
         window.addEventListener('humoco:open-guardian-release', onOpenRelease);
-        return () => window.removeEventListener('humoco:open-guardian-release', onOpenRelease);
+        const onOpenLocalPeer = (e: Event) => {
+            const customEv = e as CustomEvent<
+                | {
+                      mode?: 'host' | 'connect';
+                      connectUri?: string;
+                      bundleId?: string;
+                      recipientName?: string;
+                      onHandoverComplete?: () => void;
+                  }
+                | undefined
+            >;
+            const detail = customEv.detail;
+            setLocalPeerModal({
+                isOpen: true,
+                mode: detail?.bundleId
+                    ? 'host'
+                    : (detail?.mode ?? (detail?.connectUri ? 'connect' : 'host')),
+                connectUri: detail?.connectUri ?? '',
+                bundleId: detail?.bundleId,
+                recipientName: detail?.recipientName,
+                onHandoverComplete: detail?.onHandoverComplete,
+            });
+        };
+        window.addEventListener('humoco:open-local-peer', onOpenLocalPeer);
+        return () => {
+            window.removeEventListener('humoco:open-guardian-release', onOpenRelease);
+            window.removeEventListener('humoco:open-local-peer', onOpenLocalPeer);
+        };
     }, []);
 
     useEffect(() => {
@@ -619,6 +705,18 @@ function AppContent() {
                                         : 'pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))]'
                                 }`}
                             >
+                                {!isLoggedIn && autoLogoutNotice && (
+                                    <div className="w-full max-w-xl mx-auto mt-3 mb-2 shrink-0" data-testid="auto-logout-banner">
+                                        <AlertBanner
+                                            variant="info"
+                                            onDismiss={dismissAutoLogoutNotice}
+                                        >
+                                            {autoLogoutNotice === 'background'
+                                                ? t('auth.autoLoggedOutBackground')
+                                                : t('auth.autoLoggedOutInactivity')}
+                                        </AlertBanner>
+                                    </div>
+                                )}
                                 {!isLoggedIn && (hasDeferredLink || hasDeferredFile || pendingDroppedFile || launchQueue.length > 0) && (
                                     <div className="w-full max-w-xl mx-auto mt-3 mb-2 shrink-0" data-testid="pending-deeplink-banner">
                                         <AlertBanner
@@ -644,10 +742,37 @@ function AppContent() {
                                         <AlertBanner
                                             variant="warning"
                                             title={t('auth.clockDriftTitle', 'Geräteuhr weicht ab')}
+                                            action={
+                                                forwardClockDriftDetected ? (
+                                                    <Button
+                                                        size="sm"
+                                                        variant="secondary"
+                                                        onClick={handleConfirmForwardClockAdvance}
+                                                        disabled={confirmingForwardClock}
+                                                        data-testid="confirm-forward-clock-btn"
+                                                    >
+                                                        {confirmingForwardClock
+                                                            ? t('auth.clockDriftConfirming', 'Wird bestätigt…')
+                                                            : t('auth.clockDriftConfirmAction', 'Neues Datum bestätigen')}
+                                                    </Button>
+                                                ) : undefined
+                                            }
                                         >
-                                            {t(
-                                                'auth.clockDriftDescription',
-                                                'Deine Geräteuhr weicht deutlich vom letzten bekannten Stand ab. Automatisches Aufräumen und Ablaufen sind zum Schutz deiner Daten pausiert, bis Datum und Uhrzeit auf diesem Gerät wieder stimmen.',
+                                            <p>
+                                                {forwardClockDriftDetected
+                                                    ? t(
+                                                        'auth.clockDriftForwardDescription',
+                                                        'Deine Geräteuhr liegt ungewöhnlich weit voraus. Wenn das aktuelle Datum stimmt, bestätige es hier, damit Ablauf- und Aufräumregeln wieder normal laufen.',
+                                                    )
+                                                    : t(
+                                                        'auth.clockDriftDescription',
+                                                        'Deine Geräteuhr weicht deutlich vom letzten bekannten Stand ab. Automatisches Aufräumen und Ablaufen sind zum Schutz deiner Daten pausiert, bis Datum und Uhrzeit auf diesem Gerät wieder stimmen.',
+                                                    )}
+                                            </p>
+                                            {clockAdvanceError && (
+                                                <p className="mt-1.5 text-xs font-medium text-rose-700" data-testid="clock-drift-confirm-error">
+                                                    {clockAdvanceError}
+                                                </p>
                                             )}
                                         </AlertBanner>
                                     </div>
@@ -712,6 +837,23 @@ function AppContent() {
                     }}
                     initialRequestUri={releaseRequestUri}
                     initialOwnerDid={releaseInitialOwnerDid}
+                />
+                <LocalPeerSyncModal
+                    isOpen={localPeerModal.isOpen}
+                    onClose={() =>
+                        setLocalPeerModal({ isOpen: false, mode: 'host', connectUri: '' })
+                    }
+                    initialMode={localPeerModal.mode}
+                    initialConnectUri={localPeerModal.connectUri}
+                    bundleId={localPeerModal.bundleId}
+                    recipientName={localPeerModal.recipientName}
+                    onHandoverComplete={localPeerModal.onHandoverComplete}
+                    onOpenReceivedFile={(item) =>
+                        navigate({
+                            view: 'receive_bundle',
+                            droppedFile: { name: item.filename, bytes: item.bytes },
+                        })
+                    }
                 />
                 <GlobalProfileEditorModal />
                 <SetupChecklistModal />
