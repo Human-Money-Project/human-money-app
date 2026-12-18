@@ -95,7 +95,9 @@ return [
     'lock' => [
         'enabled'                      => true,
         'max_retention_quarter'        => 8159,
+        'max_retention_quarters_ahead' => 44,
         'max_inodes'                   => 50000,
+        'max_buckets'                  => 50000,
         'pow_base_bits'                => 0,
         'allow_pow_tickets'            => false,
         'ticket_pow_bits'              => 16,
@@ -225,12 +227,15 @@ ttl_days = 90
 [lock]
 enabled = true
 max_retention_quarter = 8159
+max_retention_quarters_ahead = 44
 max_inodes = 50000
+max_buckets = 50000
 pow_base_bits = 0
 allow_pow_tickets = false
 ticket_pow_bits = 16
 max_entries_per_bucket = 1024
 max_entries_per_bound_bucket = 512
+free_tickets_per_day = 8
 
 [security]
 # Generate via: humoco-sync-server hash-token
@@ -265,12 +270,20 @@ store_contact_email = false
 max_bytes = 524288
 ttl_days = 90
 
+[profiles.free.channels.card_delta]
+max_bytes = 131072
+ttl_days = 90
+
 [profiles.free.channels.wot]
 max_bytes = 131072
 ttl_days = 90
 
 [profiles.free.channels.backup]
 max_bytes = 524288
+ttl_days = 180
+
+[profiles.free.channels.backup_delta]
+max_bytes = 262144
 ttl_days = 180
 
 [profiles.free.channels.post]
@@ -293,6 +306,10 @@ store_contact_email = false
 max_bytes = 1048576
 ttl_days = 0
 
+[profiles.friends.channels.card_delta]
+max_bytes = 262144
+ttl_days = 0
+
 [profiles.friends.channels.wot]
 max_bytes = 262144
 ttl_days = 0
@@ -301,8 +318,12 @@ ttl_days = 0
 max_bytes = 4194304
 ttl_days = 0
 
+[profiles.friends.channels.backup_delta]
+max_bytes = 524288
+ttl_days = 0
+
 [profiles.friends.channels.post]
-max_bytes = 262144
+max_bytes = 524288
 ttl_days = 90
 
 [profiles.friends.channels.media]
@@ -321,12 +342,20 @@ store_contact_email = true
 max_bytes = 2097152
 ttl_days = 365
 
+[profiles.pro.channels.card_delta]
+max_bytes = 524288
+ttl_days = 365
+
 [profiles.pro.channels.wot]
 max_bytes = 524288
 ttl_days = 365
 
 [profiles.pro.channels.backup]
 max_bytes = 16777216
+ttl_days = 365
+
+[profiles.pro.channels.backup_delta]
+max_bytes = 2097152
 ttl_days = 365
 
 [profiles.pro.channels.post]
@@ -789,6 +818,8 @@ mod tests {
         for reg in [None, Some(""), Some("   ")] {
             let php_blank = generate_sync_config_php("aa", "d-1", 50, 100, 10, reg);
             assert!(php_blank.contains("'register_url'         => null"));
+            assert!(php_blank.contains("'max_retention_quarters_ahead' => 44"));
+            assert!(php_blank.contains("'max_buckets'                  => 50000"));
             assert!(php_blank.contains("'pow_base_bits'                => 0"));
             assert!(php_blank.contains("'max_entries_per_bucket'       => 1024"));
             assert!(php_blank.contains("'max_entries_per_bound_bucket' => 512"));
@@ -868,12 +899,30 @@ mod tests {
         assert!(toml_cfg.contains("max_total_storage_mb = 2048"));
         assert!(toml_cfg.contains("max_free_pool_mb = 512"));
         assert!(toml_cfg.contains("[lock]"));
+        assert!(toml_cfg.contains("max_retention_quarters_ahead = 44"));
+        assert!(toml_cfg.contains("max_buckets = 50000"));
+        assert!(toml_cfg.contains("free_tickets_per_day = 8"));
         assert!(toml_cfg.contains("pow_base_bits = 0"));
         assert!(toml_cfg.contains("max_entries_per_bucket = 1024"));
         assert!(toml_cfg.contains("max_entries_per_bound_bucket = 512"));
         assert!(toml_cfg.contains("[profiles.free]"));
+        assert!(toml_cfg
+            .contains("[profiles.free.channels.card_delta]\nmax_bytes = 131072\nttl_days = 90"));
+        assert!(toml_cfg
+            .contains("[profiles.free.channels.backup_delta]\nmax_bytes = 262144\nttl_days = 180"));
         assert!(toml_cfg.contains("[profiles.friends]"));
+        assert!(toml_cfg
+            .contains("[profiles.friends.channels.card_delta]\nmax_bytes = 262144\nttl_days = 0"));
+        assert!(toml_cfg.contains(
+            "[profiles.friends.channels.backup_delta]\nmax_bytes = 524288\nttl_days = 0"
+        ));
+        assert!(toml_cfg
+            .contains("[profiles.friends.channels.post]\nmax_bytes = 524288\nttl_days = 90"));
         assert!(toml_cfg.contains("[profiles.pro]"));
+        assert!(toml_cfg
+            .contains("[profiles.pro.channels.card_delta]\nmax_bytes = 524288\nttl_days = 365"));
+        assert!(toml_cfg
+            .contains("[profiles.pro.channels.backup_delta]\nmax_bytes = 2097152\nttl_days = 365"));
     }
 
     #[test]
