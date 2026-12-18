@@ -23,6 +23,7 @@ import { collectRevokedNotices, isSafeExternalSyncUrl, normalizeEndpointUrl } fr
 import { StarterSyncConfirmModal } from './sync/StarterSyncConfirmModal';
 import { Card } from '../ui/Card';
 import { Button } from '../ui/Button';
+import { AlertBanner } from '../ui/AlertBanner';
 
 function extractHostname(rawUrl?: string | null): string | null {
     if (!rawUrl) return null;
@@ -465,35 +466,35 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
                 )}
 
                 {syncOverview?.isStarterOnly && (
-                    <div
+                    <AlertBanner
+                        variant="warning"
+                        role="status"
                         data-testid="auto-sync-starter-only-notice"
-                        className="p-3 rounded-xl border border-amber-200 bg-amber-50/70 text-xs text-amber-950 flex items-start gap-2"
                     >
-                        <AlertTriangle size={15} className="text-amber-600 shrink-0 mt-0.5" />
-                        <span>
+                        <span className="text-xs font-normal leading-relaxed block">
                             {t('settings.starterOnlyNotice', {
                                 days: syncOverview.starterBackupTtlDays ?? 90,
                                 defaultValue:
                                     'Nur öffentlicher Starthilfe-Sync aktiv – Backups werden nach {{days}} Tagen ohne Nutzung gelöscht. Bitte besorge dir bald einen Gemeinschaftsserver über Freunde oder eine lokale Gruppe.',
                             })}
                         </span>
-                    </div>
+                    </AlertBanner>
                 )}
 
                 {(syncOverview?.quotaExceededHosts?.length ?? 0) > 0 && (
-                    <div
+                    <AlertBanner
+                        variant="warning"
+                        role="alert"
                         data-testid="auto-sync-quota-exceeded-notice"
-                        className="p-3 rounded-xl border border-amber-300 bg-amber-50 text-xs text-amber-950 flex items-start gap-2"
                     >
-                        <AlertTriangle size={15} className="text-amber-600 shrink-0 mt-0.5" />
-                        <span>
+                        <span className="text-xs font-normal leading-relaxed block">
                             {t('settings.syncQuotaExceededNotice', {
                                 hosts: syncOverview!.quotaExceededHosts!.join(', '),
                                 defaultValue:
                                     'Speicherplatz beim Sync-Dienst voll ({{hosts}}). Bitte nutze oder ergänze einen Gemeinschaftsserver.',
                             })}
                         </span>
-                    </div>
+                    </AlertBanner>
                 )}
 
                 {feedback && (
@@ -516,104 +517,108 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
                 )}
 
                 {revokedNotices.length > 0 && (
-                    <div
+                    <AlertBanner
+                        variant="warning"
+                        role="alert"
                         data-testid="auto-sync-revocation-alert"
-                        className="p-3 rounded-xl border border-amber-300 bg-amber-50/90 space-y-2 text-xs text-amber-950"
+                        title={<span className="text-xs font-bold">{t('settings.syncRevocationBannerTitle')}</span>}
                     >
-                        <div className="font-bold flex items-center gap-1.5">
-                            <AlertTriangle size={14} className="text-amber-600 shrink-0" />
-                            <span>{t('settings.syncRevocationBannerTitle')}</span>
-                        </div>
-                        {revokedNotices.map((item, idx) => (
-                            <div key={item.url + idx} className="pt-1 border-t border-amber-200/70 space-y-1">
-                                <div className="font-mono text-[11px] break-all font-semibold">{item.url}</div>
-                                <div>
-                                    {item.status === 'revoked'
-                                        ? t('settings.syncStatusRevoked')
-                                        : item.sunsetAt
-                                        ? t('settings.syncStatusDeprecatingDate', {
-                                              date: formatUtcCalendarDate(item.sunsetAt),
-                                          })
-                                        : t('settings.syncStatusDeprecating')}
-                                    {item.reason ? ` — ${item.reason}` : ''}
-                                </div>
-                                {item.replacement?.writeUrl && (
-                                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                                        <span className="font-mono text-[11px] break-all">
-                                            → {item.replacement.writeUrl}
-                                        </span>
-                                        <Button
-                                            type="button"
-                                            size="xs"
-                                            variant="secondary"
-                                            disabled={isConnecting}
-                                            onClick={() => void handleAdoptReplacementUrl(item.replacement!.writeUrl)}
-                                            className="text-xs"
-                                        >
-                                            {t('settings.syncUseReplacement')}
-                                        </Button>
+                        <div className="space-y-2 text-xs">
+                            {revokedNotices.map((item, idx) => (
+                                <div key={item.url + idx} className="pt-1 border-t border-amber-500/20 space-y-1">
+                                    <div className="font-mono text-[11px] break-all font-semibold">{item.url}</div>
+                                    <div>
+                                        {item.status === 'revoked'
+                                            ? t('settings.syncStatusRevoked')
+                                            : item.sunsetAt
+                                            ? t('settings.syncStatusDeprecatingDate', {
+                                                  date: formatUtcCalendarDate(item.sunsetAt),
+                                              })
+                                            : t('settings.syncStatusDeprecating')}
+                                        {item.reason ? ` — ${item.reason}` : ''}
                                     </div>
-                                )}
-                            </div>
-                        ))}
-                    </div>
+                                    {item.replacement?.writeUrl && (
+                                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                                            <span className="font-mono text-[11px] break-all">
+                                                → {item.replacement.writeUrl}
+                                            </span>
+                                            <Button
+                                                type="button"
+                                                size="xs"
+                                                variant="secondary"
+                                                disabled={isConnecting}
+                                                onClick={() => void handleAdoptReplacementUrl(item.replacement!.writeUrl)}
+                                                className="text-xs"
+                                            >
+                                                {t('settings.syncUseReplacement')}
+                                            </Button>
+                                        </div>
+                                    )}
+                                </div>
+                            ))}
+                        </div>
+                    </AlertBanner>
                 )}
 
                 {pendingPublicSyncs.length > 0 && (
-                    <div
+                    <AlertBanner
+                        variant="warning"
+                        role="region"
+                        icon={null}
                         data-testid="auto-sync-pending-auth-actions"
-                        className="p-3 rounded-xl border border-amber-200/80 bg-amber-50/70 space-y-2.5"
                     >
-                        {pendingPublicSyncs.map((drop) => (
-                            <div key={drop.writeUrl} className="space-y-2">
-                                <p className="text-xs font-medium text-amber-900">
-                                    {drop.registerUrl
-                                        ? t('settings.syncProbeUnauthorizedPublic')
-                                        : t('settings.syncProbeUnauthorized')}
-                                </p>
-                                <div className="flex flex-wrap gap-2">
-                                    {isSafeExternalSyncUrl(drop.registerUrl) && (
+                        <div className="space-y-2.5">
+                            {pendingPublicSyncs.map((drop) => (
+                                <div key={drop.writeUrl} className="space-y-2">
+                                    <p className="text-xs font-medium text-amber-900">
+                                        {drop.registerUrl
+                                            ? t('settings.syncProbeUnauthorizedPublic')
+                                            : t('settings.syncProbeUnauthorized')}
+                                    </p>
+                                    <div className="flex flex-wrap gap-2">
+                                        {isSafeExternalSyncUrl(drop.registerUrl) && (
+                                            <Button
+                                                type="button"
+                                                size="xs"
+                                                variant="primary"
+                                                onClick={() => void handleOpenPendingRegister(drop)}
+                                                data-testid="auto-sync-open-register-btn"
+                                                className="gap-1.5 text-xs"
+                                            >
+                                                <ExternalLink size={12} />
+                                                <span>{t('settings.syncPublicOpenRegister')}</span>
+                                            </Button>
+                                        )}
+                                        {drop.accessPubkey && (
+                                            <Button
+                                                type="button"
+                                                size="xs"
+                                                variant="secondary"
+                                                onClick={() => void handleCopyPendingKey(drop)}
+                                                data-testid="auto-sync-copy-access-key-btn"
+                                                className="gap-1.5 text-xs"
+                                            >
+                                                <Copy size={12} />
+                                                <span>{t('settings.syncPublicCopyKey')}</span>
+                                            </Button>
+                                        )}
                                         <Button
                                             type="button"
                                             size="xs"
-                                            variant="primary"
-                                            onClick={() => void handleOpenPendingRegister(drop)}
-                                            data-testid="auto-sync-open-register-btn"
+                                            variant="outline"
+                                            disabled={isConnecting}
+                                            onClick={() => void handleRecheckPendingDrop(drop)}
+                                            data-testid="auto-sync-recheck-auth-btn"
                                             className="gap-1.5 text-xs"
                                         >
-                                            <ExternalLink size={12} />
-                                            <span>{t('settings.syncPublicOpenRegister')}</span>
+                                            <RefreshCw size={12} className={isConnecting ? 'animate-spin' : ''} />
+                                            <span>{t('settings.syncPublicCheckAuth')}</span>
                                         </Button>
-                                    )}
-                                    {drop.accessPubkey && (
-                                        <Button
-                                            type="button"
-                                            size="xs"
-                                            variant="secondary"
-                                            onClick={() => void handleCopyPendingKey(drop)}
-                                            data-testid="auto-sync-copy-access-key-btn"
-                                            className="gap-1.5 text-xs"
-                                        >
-                                            <Copy size={12} />
-                                            <span>{t('settings.syncPublicCopyKey')}</span>
-                                        </Button>
-                                    )}
-                                    <Button
-                                        type="button"
-                                        size="xs"
-                                        variant="outline"
-                                        disabled={isConnecting}
-                                        onClick={() => void handleRecheckPendingDrop(drop)}
-                                        data-testid="auto-sync-recheck-auth-btn"
-                                        className="gap-1.5 text-xs"
-                                    >
-                                        <RefreshCw size={12} className={isConnecting ? 'animate-spin' : ''} />
-                                        <span>{t('settings.syncPublicCheckAuth')}</span>
-                                    </Button>
+                                    </div>
                                 </div>
-                            </div>
-                        ))}
-                    </div>
+                            ))}
+                        </div>
+                    </AlertBanner>
                 )}
 
                 {/* Master toggle for background sync */}

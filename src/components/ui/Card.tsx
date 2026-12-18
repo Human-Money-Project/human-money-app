@@ -1,20 +1,29 @@
 // src/components/ui/Card.tsx
 import React from 'react';
 
-interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
+export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
     children: React.ReactNode;
     className?: string;
     header?: React.ReactNode;
     variant?: 'default' | 'glass' | 'accent' | 'none' | 'danger' | 'warning';
+    padding?: 'none' | 'sm' | 'md' | 'lg';
     hover?: boolean;
     onClick?: () => void;
 }
+
+const paddingStyles = {
+    none: '',
+    sm: 'p-3.5 sm:p-4',
+    md: 'p-4 sm:p-5',
+    lg: 'p-5 sm:p-6',
+};
 
 export function Card({ 
     children, 
     className = "", 
     header,
     variant = 'default', 
+    padding,
     hover = false,
     onClick,
     ...rest
@@ -34,9 +43,19 @@ export function Card({
         ? "hover:shadow-premium-hover hover:-translate-y-0.5 active:scale-[0.99] cursor-pointer" 
         : "";
 
+    const hasCustomBasePadding = /(?:^|\s)!?p(?:[xytrbl])?-(?:\d|\[)/.test(className);
+    const resolvedPaddingClass = !header
+        ? padding !== undefined
+            ? paddingStyles[padding]
+            : !hasCustomBasePadding
+                ? paddingStyles.md
+                : ""
+        : "";
+    const headerBodyPaddingClass = padding !== undefined ? paddingStyles[padding] : "p-4 sm:p-6";
+
     return (
         <div 
-            className={`${baseStyles} ${variantStyles[variant]} ${hoverStyles} ${className}`}
+            className={`${baseStyles} ${variantStyles[variant]} ${hoverStyles} ${resolvedPaddingClass} ${className}`}
             onClick={onClick}
             {...rest}
         >
@@ -50,7 +69,7 @@ export function Card({
                 </div>
             )}
             {header ? (
-                <div className="p-4 sm:p-6">
+                <div className={headerBodyPaddingClass}>
                     {children}
                 </div>
             ) : (

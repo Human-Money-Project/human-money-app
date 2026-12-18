@@ -565,7 +565,7 @@ export function EndorsementsTab({ externalState, onOpenVoucherDetails }: Endorse
                             }
 
                             return (
-                                <Card key={cp.counterpartyKeyHex} className="overflow-hidden">
+                                <Card key={cp.counterpartyKeyHex} padding="none" className="overflow-hidden">
                                     <div className="p-4 hover:bg-theme-surface/40 transition-colors space-y-3">
                                         <div className="flex flex-wrap items-center justify-between gap-2">
                                             <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">

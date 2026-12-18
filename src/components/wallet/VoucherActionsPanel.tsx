@@ -231,6 +231,7 @@ export function VoucherActionsPanel({
 
             <Card
                 variant={isQuarantined ? 'danger' : details.isTestVoucher ? 'warning' : 'glass'}
+                padding="none"
                 className="border-none shadow-premium overflow-hidden"
             >
                 <div className="p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">

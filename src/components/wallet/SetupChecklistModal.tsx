@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { CheckCircle2, ListChecks, Sparkles } from "lucide-react";
 import { ModalShell } from "../ui/ModalShell";
 import { Button } from "../ui/Button";
+import { AlertBanner } from "../ui/AlertBanner";
 import { useSession } from "../../context/SessionContext";
 import { useNavigation } from "../../context/NavigationContext";
 import { APP_EVENTS } from "../../utils/appEvents";
@@ -193,53 +194,49 @@ export const SetupChecklistModal: React.FC = () => {
                 ) : (
                     <>
                         {evaluation.allDone ? (
-                            <div
+                            <AlertBanner
+                                variant="success"
+                                role="status"
                                 data-testid="setup-checklist-optimal-banner"
-                                className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-start gap-3"
-                            >
-                                <CheckCircle2
-                                    size={18}
-                                    className="text-emerald-600 shrink-0 mt-0.5"
-                                />
-                                <div>
+                                icon={<CheckCircle2 size={18} className="text-emerald-600 shrink-0" />}
+                                title={
                                     <p className="text-xs font-bold text-emerald-900">
                                         {t(
                                             "dashboard.setupChecklist.statusAllDoneTitle",
                                             "Alles optimal eingerichtet – du hast an alles gedacht!",
                                         )}
                                     </p>
-                                    <p className="text-[11px] text-emerald-800/80 mt-0.5">
-                                        {t(
-                                            "dashboard.setupChecklist.statusAllDoneDesc",
-                                            "Sicherung, Notfallschutz, Visitenkarte, Standort, Kontakte und Komfort-Extras sind vollständig eingerichtet.",
-                                        )}
-                                    </p>
-                                </div>
-                            </div>
-                        ) : evaluation.coreDone ? (
-                            <div
-                                data-testid="setup-checklist-core-done-banner"
-                                className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 flex items-start gap-3"
+                                }
                             >
-                                <Sparkles
-                                    size={18}
-                                    className="text-sky-600 shrink-0 mt-0.5"
-                                />
-                                <div>
+                                <p className="text-[11px] text-emerald-800/80">
+                                    {t(
+                                        "dashboard.setupChecklist.statusAllDoneDesc",
+                                        "Sicherung, Notfallschutz, Visitenkarte, Standort, Kontakte und Komfort-Extras sind vollständig eingerichtet.",
+                                    )}
+                                </p>
+                            </AlertBanner>
+                        ) : evaluation.coreDone ? (
+                            <AlertBanner
+                                variant="info"
+                                role="status"
+                                data-testid="setup-checklist-core-done-banner"
+                                icon={<Sparkles size={18} className="text-sky-600 shrink-0" />}
+                                title={
                                     <p className="text-xs font-bold text-sky-950">
                                         {t(
                                             "dashboard.setupChecklist.statusCoreDoneTitle",
                                             "Alles Wichtige ist eingerichtet",
                                         )}
                                     </p>
-                                    <p className="text-[11px] text-sky-900/80 mt-0.5">
-                                        {t(
-                                            "dashboard.setupChecklist.statusCoreDoneDesc",
-                                            "Deine Basis steht vollständig. Optional kannst du unten noch die Komfort-Extras für den Alltag aktivieren.",
-                                        )}
-                                    </p>
-                                </div>
-                            </div>
+                                }
+                            >
+                                <p className="text-[11px] text-sky-900/80">
+                                    {t(
+                                        "dashboard.setupChecklist.statusCoreDoneDesc",
+                                        "Deine Basis steht vollständig. Optional kannst du unten noch die Komfort-Extras für den Alltag aktivieren.",
+                                    )}
+                                </p>
+                            </AlertBanner>
                         ) : null}
 
                         <div className="space-y-2.5">

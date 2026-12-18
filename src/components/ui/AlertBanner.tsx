@@ -8,6 +8,8 @@ export interface AlertBannerProps {
     children: React.ReactNode;
     icon?: React.ReactNode;
     action?: React.ReactNode;
+    actions?: React.ReactNode;
+    role?: 'alert' | 'status' | 'region';
     onDismiss?: () => void;
     dismissLabel?: string;
     className?: string;
@@ -46,6 +48,8 @@ export function AlertBanner({
     children,
     icon,
     action,
+    actions,
+    role = 'alert',
     onDismiss,
     dismissLabel,
     className = '',
@@ -58,9 +62,9 @@ export function AlertBanner({
 
     return (
         <div
-            role="alert"
+            role={role}
             data-testid={testId}
-            className={`p-4 rounded-2xl border flex items-start justify-between gap-3 animate-in fade-in duration-200 ${config.container} ${className}`}
+            className={`p-4 sm:p-5 rounded-2xl border flex items-start justify-between gap-3 animate-in fade-in duration-200 ${config.container} ${className}`}
         >
             <div className="flex items-start gap-3 min-w-0 flex-1">
                 {resolvedIcon && (
@@ -70,13 +74,22 @@ export function AlertBanner({
                 )}
                 <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                     {title && (
-                        <div className="font-black text-sm tracking-tight mb-0.5">
+                        <div className="font-black text-sm tracking-tight mb-1">
                             {title}
                         </div>
                     )}
-                    <div className="text-xs sm:text-sm font-semibold leading-relaxed">
+                    <div
+                        className={`text-xs sm:text-sm leading-relaxed ${
+                            title ? 'font-normal' : 'font-semibold'
+                        }`}
+                    >
                         {children}
                     </div>
+                    {actions && (
+                        <div className="flex flex-wrap items-center gap-2.5 pt-2.5">
+                            {actions}
+                        </div>
+                    )}
                 </div>
             </div>
 

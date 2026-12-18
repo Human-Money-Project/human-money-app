@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { Card } from "../ui/Card";
 import { Button } from "../ui/Button";
+import { AlertBanner } from "../ui/AlertBanner";
 import { useNavigation } from "../../context/NavigationContext";
 import { PublicProfile } from "../../types";
 import { openOwnProfileEditor, openSetupChecklist } from "../../utils/syncEvents";
@@ -291,55 +292,57 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
                 </div>
 
                 {showZeroSyncQuickStart && (
-                    <div
+                    <AlertBanner
+                        variant="warning"
+                        role="region"
                         data-testid="dashboard-zero-sync-card"
-                        className="mb-3 p-3.5 sm:p-4 rounded-xl border border-amber-200/80 bg-amber-50/70 space-y-2.5"
+                        className="mb-4"
+                        icon={<Cloud size={18} className="text-amber-600 shrink-0" />}
+                        title={
+                            <h4 className="text-sm font-bold text-theme-primary">
+                                {t(
+                                    "dashboard.zeroSyncCardTitle",
+                                    "Schnellstart ohne eigenen Sync-Dienst",
+                                )}
+                            </h4>
+                        }
+                        actions={
+                            <>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="primary"
+                                    onClick={onConnectStarterSync}
+                                    data-testid="dashboard-connect-starter-btn"
+                                    className="whitespace-normal text-center"
+                                >
+                                    {t("settings.syncConnectStarterBtn", "Starthilfe-Sync verbinden")}
+                                </Button>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() =>
+                                        navigate({
+                                            view: "settings",
+                                            initialSection: "sync",
+                                        })
+                                    }
+                                    data-testid="dashboard-open-sync-settings-btn"
+                                    className="whitespace-normal text-center"
+                                >
+                                    {t("dashboard.openSyncSettings", "Sync-Einstellungen")}
+                                </Button>
+                            </>
+                        }
                     >
-                        <div className="flex items-start gap-2.5 min-w-0">
-                            <Cloud size={18} className="text-amber-600 shrink-0 mt-0.5" />
-                            <div className="min-w-0 flex-1 space-y-1">
-                                <h4 className="text-sm font-bold text-theme-primary">
-                                    {t(
-                                        "dashboard.zeroSyncCardTitle",
-                                        "Schnellstart ohne eigenen Sync-Dienst",
-                                    )}
-                                </h4>
-                                <p className="text-xs text-theme-secondary leading-relaxed">
-                                    {t(
-                                        "dashboard.zeroSyncCardDesc",
-                                        "Du kannst sofort loslegen – auch 100 % offline. Für automatische Übertragungen und verschlüsselte Online-Backups kannst du dich kostenlos mit einem öffentlichen Starthilfe-Sync verbinden.",
-                                    )}
-                                </p>
-                            </div>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                            <Button
-                                type="button"
-                                size="sm"
-                                variant="primary"
-                                onClick={onConnectStarterSync}
-                                data-testid="dashboard-connect-starter-btn"
-                                className="whitespace-normal text-center"
-                            >
-                                {t("settings.syncConnectStarterBtn", "Starthilfe-Sync verbinden")}
-                            </Button>
-                            <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                onClick={() =>
-                                    navigate({
-                                        view: "settings",
-                                        initialSection: "sync",
-                                    })
-                                }
-                                data-testid="dashboard-open-sync-settings-btn"
-                                className="whitespace-normal text-center"
-                            >
-                                {t("dashboard.openSyncSettings", "Sync-Einstellungen")}
-                            </Button>
-                        </div>
-                    </div>
+                        <p className="text-xs text-theme-secondary leading-relaxed">
+                            {t(
+                                "dashboard.zeroSyncCardDesc",
+                                "Du kannst sofort loslegen – auch 100 % offline. Für automatische Übertragungen und verschlüsselte Online-Backups kannst du dich kostenlos mit einem öffentlichen Starthilfe-Sync verbinden.",
+                            )}
+                        </p>
+                    </AlertBanner>
                 )}
 
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5">

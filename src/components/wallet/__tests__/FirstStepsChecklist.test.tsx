@@ -323,6 +323,10 @@ describe('FirstStepsChecklist Component', () => {
         const firstStepTile = screen.getByTestId('checklist-step-backup');
 
         expect(checklist).toContainElement(quickStart);
+        expect(quickStart).toHaveAttribute('role', 'region');
+        expect(quickStart.className).toContain('p-4');
+        expect(quickStart.className).toContain('sm:p-5');
+        expect(quickStart.className).toContain('rounded-2xl');
         expect(
             Boolean(quickStart.compareDocumentPosition(firstStepTile) & Node.DOCUMENT_POSITION_FOLLOWING),
         ).toBe(true);

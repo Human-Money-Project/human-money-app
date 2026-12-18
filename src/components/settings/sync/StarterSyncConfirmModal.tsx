@@ -12,6 +12,7 @@ import { translateError } from '../../../utils/errorHelper';
 import { notifySyncStatusUpdated } from '../../../utils/syncEvents';
 import { Button } from '../../ui/Button';
 import { ModalShell } from '../../ui/ModalShell';
+import { AlertBanner } from '../../ui/AlertBanner';
 
 export interface SyncListConnectTarget {
     listUrl: string;
@@ -301,11 +302,17 @@ export const StarterSyncConfirmModal: React.FC<StarterSyncConfirmModalProps> = (
                                 'Für einen schnellen Einstieg kannst du dich kostenlos mit einem öffentlichen Starthilfe-Dienst verbinden. Deine Daten bleiben dabei immer vollständig verschlüsselt – der Betreiber kann nichts mitlesen.',
                             )}
                         </p>
-                        <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50/70 space-y-2 text-xs text-amber-950">
-                            <div className="font-bold">
-                                {t('settings.starterSyncModal.notesHeading', 'Wichtige Hinweise vorab:')}
-                            </div>
-                            <ul className="list-disc pl-4 space-y-2 leading-relaxed">
+                        <AlertBanner
+                            variant="warning"
+                            role="region"
+                            icon={null}
+                            title={
+                                <span className="text-xs font-bold">
+                                    {t('settings.starterSyncModal.notesHeading', 'Wichtige Hinweise vorab:')}
+                                </span>
+                            }
+                        >
+                            <ul className="list-disc pl-4 space-y-2 text-xs leading-relaxed">
                                 <li>
                                     <strong>
                                         {t(
@@ -343,7 +350,7 @@ export const StarterSyncConfirmModal: React.FC<StarterSyncConfirmModalProps> = (
                                     )}
                                 </li>
                             </ul>
-                        </div>
+                        </AlertBanner>
                     </div>
                 )}
 

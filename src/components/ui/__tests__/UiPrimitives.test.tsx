@@ -6,6 +6,7 @@ import { ModalShell } from '../ModalShell';
 import { HelpIcon } from '../HelpIcon';
 import { PageLoadingState, PageEmptyState, PageErrorState } from '../PageState';
 import { Button } from '../Button';
+import { Card } from '../Card';
 
 describe('AlertBanner', () => {
   it('renders all style variants with correct color classes and omits dismiss button without onDismiss', () => {
@@ -68,6 +69,46 @@ describe('AlertBanner', () => {
 
     fireEvent.click(closeBtn);
     expect(handleDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports custom role, bottom actions bar, and title/body typography hierarchy', () => {
+    const onPrimary = vi.fn();
+    const { rerender } = render(
+      <AlertBanner variant="warning" data-testid="banner-no-title">
+        Kurzhinweis ohne Titel
+      </AlertBanner>
+    );
+
+    const titlelessBody = screen.getByText('Kurzhinweis ohne Titel');
+    expect(screen.getByTestId('banner-no-title')).toHaveAttribute('role', 'alert');
+    expect(screen.getByTestId('banner-no-title').className).toContain('p-4 sm:p-5');
+    expect(titlelessBody.className).toContain('font-semibold');
+
+    rerender(
+      <AlertBanner
+        variant="warning"
+        role="region"
+        data-testid="banner-with-title"
+        title="Hinweis-Titel"
+        actions={
+          <Button type="button" size="sm" onClick={onPrimary}>
+            Jetzt verbinden
+          </Button>
+        }
+      >
+        <p>Ausführliche Beschreibung</p>
+      </AlertBanner>
+    );
+
+    const regionBanner = screen.getByTestId('banner-with-title');
+    expect(regionBanner).toHaveAttribute('role', 'region');
+    expect(screen.getByText('Hinweis-Titel')).toBeInTheDocument();
+    const titledBodyWrapper = screen.getByText('Ausführliche Beschreibung').parentElement as HTMLElement;
+    expect(titledBodyWrapper.className).toContain('font-normal');
+    expect(titledBodyWrapper.className).not.toContain('font-semibold');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Jetzt verbinden' }));
+    expect(onPrimary).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -521,6 +562,34 @@ describe('Button padding overrides', () => {
     expect(btn.className).not.toContain('px-6');
     expect(btn.className).toContain('py-2.5');
     expect(btn.className).toContain('px-2.5');
+  });
+});
+
+describe('Card default padding safeguard', () => {
+  it('applies default p-4 sm:p-5 without header, respects padding="none" and custom base padding, and keeps base padding when only sm:p-* is passed', () => {
+    const { rerender } = render(<Card data-testid="card">Inhalt</Card>);
+    let card = screen.getByTestId('card');
+    expect(card.className).toContain('p-4 sm:p-5');
+
+    rerender(<Card data-testid="card" padding="none">Vollflächig</Card>);
+    card = screen.getByTestId('card');
+    expect(card.className).not.toContain('p-4');
+    expect(card.className).not.toContain('sm:p-5');
+
+    rerender(<Card data-testid="card" className="p-2">Kompakt</Card>);
+    card = screen.getByTestId('card');
+    expect(card.className).toContain('p-2');
+    expect(card.className).not.toContain('p-4 sm:p-5');
+
+    rerender(<Card data-testid="card" className="px-4 py-2">Achsen</Card>);
+    card = screen.getByTestId('card');
+    expect(card.className).toContain('px-4 py-2');
+    expect(card.className).not.toContain('p-4 sm:p-5');
+
+    rerender(<Card data-testid="card" className="sm:p-6">Responsive only</Card>);
+    card = screen.getByTestId('card');
+    expect(card.className).toContain('p-4 sm:p-5');
+    expect(card.className).toContain('sm:p-6');
   });
 });
 
