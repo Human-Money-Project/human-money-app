@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+# Offline release signing helper for Human Money App.
+# 1. If an *-unsigned.apk is present in --artifacts-dir, aligns it to 16 KB page boundaries
+#    (Android 15+), signs it with apksigner, verifies alignment & signature, and removes the
+#    unsigned APK so it cannot be hashed into SHA256SUMS.txt.
+# 2. Signs humoco-release-manifest.json and writes SHA256SUMS.txt via scripts/release-manifest.mjs.
+# 3. Verifies the freshly signed manifest using the public key stored in --manifest-key.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+ARTIFACTS_DIR=""
+MANIFEST_KEY=""
+DRAFT_JSON=""
+MANIFEST_PW_ENV="HUMOCO_RELEASE_KEY_PASSPHRASE"
+KEYSTORE=""
+KS_ALIAS="${HUMOCO_ANDROID_KEY_ALIAS:-}"
+KS_PASS_ENV="HUMOCO_ANDROID_KEYSTORE_PASSWORD"
+KEY_PASS_ENV="HUMOCO_ANDROID_KEY_PASSWORD"
+
+usage() {
+    cat <<'EOF'
+Usage: sign-release-offline.sh --artifacts-dir <dir> --manifest-key <key.json> [options]
+
+Required:
+  --artifacts-dir <dir>           Directory containing downloaded release artifacts
+  --manifest-key <key.json>       Encrypted Ed25519 key JSON (from release-manifest.mjs generate-key)
+
+Options:
+  --draft <draft.json>            Manifest draft path (default: <artifacts-dir>/humoco-release-manifest.draft.json)
+  --manifest-passphrase-env <ENV> Env var holding manifest key passphrase (default: HUMOCO_RELEASE_KEY_PASSPHRASE)
+  --keystore <path>               Android release keystore (required if *-unsigned.apk is present)
+  --ks-alias <alias>              Android keystore key alias (default: $HUMOCO_ANDROID_KEY_ALIAS)
+  --ks-pass-env <ENV>             Env var holding Android keystore password (default: HUMOCO_ANDROID_KEYSTORE_PASSWORD)
+  --key-pass-env <ENV>            Env var holding Android key password (default: HUMOCO_ANDROID_KEY_PASSWORD)
+  -h, --help                      Show this help message
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --artifacts-dir)
+            ARTIFACTS_DIR="${2:-}"
+            shift 2
+            ;;
+        --manifest-key)
+            MANIFEST_KEY="${2:-}"
+            shift 2
+            ;;
+        --draft)
+            DRAFT_JSON="${2:-}"
+            shift 2
+            ;;
+        --manifest-passphrase-env)
+            MANIFEST_PW_ENV="${2:-}"
+            shift 2
+            ;;
+        --keystore)
+            KEYSTORE="${2:-}"
+            shift 2
+            ;;
+        --ks-alias)
+            KS_ALIAS="${2:-}"
+            shift 2
+            ;;
+        --ks-pass-env)
+            KS_PASS_ENV="${2:-}"
+            shift 2
+            ;;
+        --key-pass-env)
+            KEY_PASS_ENV="${2:-}"
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "ERROR: Unknown argument: $1" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+if [[ -z "$ARTIFACTS_DIR" || -z "$MANIFEST_KEY" ]]; then
+    echo "ERROR: --artifacts-dir and --manifest-key are required." >&2
+    usage >&2
+    exit 1
+fi
+
+if [[ ! -d "$ARTIFACTS_DIR" ]]; then
+    echo "ERROR: Artifacts directory not found: $ARTIFACTS_DIR" >&2
+    exit 1
+fi
+
+if [[ ! -f "$MANIFEST_KEY" ]]; then
+    echo "ERROR: Manifest key file not found: $MANIFEST_KEY" >&2
+    exit 1
+fi
+
+if [[ -z "$DRAFT_JSON" ]]; then
+    DRAFT_JSON="${ARTIFACTS_DIR}/humoco-release-manifest.draft.json"
+fi
+
+if [[ ! -f "$DRAFT_JSON" ]]; then
+    echo "ERROR: Manifest draft JSON not found: $DRAFT_JSON" >&2
+    exit 1
+fi
+
+if [[ -z "${!MANIFEST_PW_ENV:-}" ]]; then
+    echo "ERROR: Environment variable '${MANIFEST_PW_ENV}' is empty or unset." >&2
+    exit 1
+fi
+
+# Step 1: Align and sign unsigned APK if present.
+shopt -s nullglob
+UNSIGNED_APKS=("${ARTIFACTS_DIR}"/*-unsigned.apk)
+shopt -u nullglob
+
+SIGNED_APK=""
+if [[ "${#UNSIGNED_APKS[@]}" -gt 1 ]]; then
+    echo "ERROR: Expected at most one *-unsigned.apk in '${ARTIFACTS_DIR}', found ${#UNSIGNED_APKS[@]}:" >&2
+    printf '  %s\n' "${UNSIGNED_APKS[@]}" >&2
+    exit 1
+elif [[ "${#UNSIGNED_APKS[@]}" -eq 1 ]]; then
+    UNSIGNED_APK="${UNSIGNED_APKS[0]}"
+    if [[ -z "$KEYSTORE" || ! -f "$KEYSTORE" ]]; then
+        echo "ERROR: Found '${UNSIGNED_APK}', so --keystore <existing-file> is required." >&2
+        exit 1
+    fi
+    if [[ -z "$KS_ALIAS" ]]; then
+        echo "ERROR: --ks-alias (or HUMOCO_ANDROID_KEY_ALIAS) is required to sign '${UNSIGNED_APK}'." >&2
+        exit 1
+    fi
+    if [[ -z "${!KS_PASS_ENV:-}" ]]; then
+        echo "ERROR: Environment variable '${KS_PASS_ENV}' is empty or unset." >&2
+        exit 1
+    fi
+    if [[ -z "${!KEY_PASS_ENV:-}" ]]; then
+        echo "ERROR: Environment variable '${KEY_PASS_ENV}' is empty or unset." >&2
+        exit 1
+    fi
+
+    SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
+    BUILD_TOOLS_DIR="${SDK_ROOT}/build-tools"
+    if [[ ! -d "$BUILD_TOOLS_DIR" ]]; then
+        echo "ERROR: Android build-tools directory not found at '${BUILD_TOOLS_DIR}'. Set ANDROID_HOME or ANDROID_SDK_ROOT." >&2
+        exit 1
+    fi
+
+    SELECTED_TOOLS=""
+    while IFS= read -r candidate; do
+        if [[ -x "${candidate}/zipalign" && -x "${candidate}/apksigner" ]]; then
+            SELECTED_TOOLS="$candidate"
+            break
+        fi
+    done < <(find "$BUILD_TOOLS_DIR" -mindepth 1 -maxdepth 1 -type d | sort -V -r)
+
+    if [[ -z "$SELECTED_TOOLS" ]]; then
+        echo "ERROR: No Android build-tools version under '${BUILD_TOOLS_DIR}' contains both zipalign and apksigner." >&2
+        exit 1
+    fi
+
+    ZIPALIGN="${SELECTED_TOOLS}/zipalign"
+    APKSIGNER="${SELECTED_TOOLS}/apksigner"
+    SIGNED_APK="${UNSIGNED_APK%-unsigned.apk}.apk"
+
+    TMP_DIR="$(mktemp -d)"
+    trap 'rm -rf "$TMP_DIR"' EXIT
+
+    echo "Aligning APK (16 KB pages) with ${ZIPALIGN}..."
+    "$ZIPALIGN" -P 16 -f 4 "$UNSIGNED_APK" "${TMP_DIR}/aligned.apk"
+
+    echo "Signing APK with ${APKSIGNER}..."
+    "$APKSIGNER" sign \
+        --ks "$KEYSTORE" \
+        --ks-key-alias "$KS_ALIAS" \
+        --ks-pass "env:${KS_PASS_ENV}" \
+        --key-pass "env:${KEY_PASS_ENV}" \
+        --out "$SIGNED_APK" \
+        "${TMP_DIR}/aligned.apk"
+
+    echo "Verifying 16 KB page alignment and APK signature..."
+    "$ZIPALIGN" -c -P 16 4 "$SIGNED_APK"
+    "$APKSIGNER" verify --verbose --print-certs "$SIGNED_APK"
+
+    rm -f "$UNSIGNED_APK"
+    echo "Signed APK verified and unsigned copy removed: ${SIGNED_APK}"
+fi
+
+# Step 2: Sign manifest and generate SHA256SUMS.txt.
+MANIFEST_OUT="${ARTIFACTS_DIR}/humoco-release-manifest.json"
+SUMS_OUT="${ARTIFACTS_DIR}/SHA256SUMS.txt"
+
+node "${SCRIPT_DIR}/release-manifest.mjs" sign-manifest \
+    --key "$MANIFEST_KEY" \
+    --input "$DRAFT_JSON" \
+    --out "$MANIFEST_OUT" \
+    --artifacts-dir "$ARTIFACTS_DIR" \
+    --sums-out "$SUMS_OUT" \
+    --passphrase-env "$MANIFEST_PW_ENV"
+
+# Step 3: Verify the freshly signed manifest using the key's embedded public key.
+PUBKEY="$(node -e "const fs = require('node:fs'); const k = JSON.parse(fs.readFileSync(process.argv[1], 'utf8')); if (!k.public_key_hex) process.exit(1); console.log(k.public_key_hex);" "$MANIFEST_KEY")"
+node "${SCRIPT_DIR}/release-manifest.mjs" verify-manifest \
+    --manifest "$MANIFEST_OUT" \
+    --pubkey "$PUBKEY" \
+    --backup-pubkey "$PUBKEY"
+
+echo ""
+echo "Offline release signing complete:"
+if [[ -n "$SIGNED_APK" ]]; then
+    echo "  Signed APK:  ${SIGNED_APK}"
+fi
+echo "  Manifest:    ${MANIFEST_OUT}"
+echo "  Checksums:   ${SUMS_OUT}"
+echo ""
+echo "Before publishing the GitHub Draft Release:"
+echo "  - Remove any *-unsigned.apk and humoco-release-manifest.draft.json assets from the draft."
+echo "  - Upload humoco-release-manifest.json, SHA256SUMS.txt, and (if signed offline) the signed .apk."

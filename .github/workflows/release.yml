@@ -19,12 +19,12 @@ on:
       wot_ref:
         description: 'Pinned git ref/tag for humoco-web-of-trust'
         required: false
-        default: 'master'
+        default: 'dev'
         type: string
-      sync_ref:
-        description: 'Pinned git ref/tag for humoco-sync'
+      postbox_ref:
+        description: 'Pinned git ref/tag for human-money-postbox'
         required: false
-        default: 'master'
+        default: 'dev'
         type: string
       use_dev_channel:
         description: 'Build with HUMOCO_DIST_CHANNEL=dev for pre-launch CI smoke tests (skips Draft Release)'
@@ -91,16 +91,16 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Human-Money-Project/humoco-web-of-trust
-          ref: ${{ inputs.wot_ref || 'master' }}
+          ref: ${{ inputs.wot_ref || 'dev' }}
           path: humoco-web-of-trust
           token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
 
-      - name: Checkout sibling humoco-sync (for bundled PHP archive)
+      - name: Checkout sibling human-money-postbox (for bundled server archives)
         uses: actions/checkout@v4
         with:
-          repository: Human-Money-Project/humoco-sync
-          ref: ${{ inputs.sync_ref || 'master' }}
-          path: humoco-sync
+          repository: Human-Money-Project/human-money-postbox
+          ref: ${{ inputs.postbox_ref || 'dev' }}
+          path: human-money-postbox
           token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
 
       - name: Install Node.js
@@ -132,22 +132,77 @@ jobs:
 
       - name: Build Tauri Desktop Installer (--locked)
         working-directory: human-money-app
+        shell: bash
         env:
           MACOSX_DEPLOYMENT_TARGET: "10.15"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
           HUMOCO_DIST_CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.use_dev_channel && 'dev' || matrix.dist_channel }}
           AWS_LC_SYS_PREBUILT_NASM: ${{ matrix.platform == 'windows-latest' && '1' || '' }}
           RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/"
-        run: npx tauri build --bundles ${{ matrix.bundles }} ${{ matrix.args }} -- --locked
+          _APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          _APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          _APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          _APPLE_ID: ${{ secrets.APPLE_ID }}
+          _APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          _APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          _APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          _APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          _APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
+        run: |
+          for var in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_PATH; do
+            src="_${var}"
+            if [ -n "${!src:-}" ]; then
+              export "${var}=${!src}"
+            fi
+          done
+          npx tauri build --bundles ${{ matrix.bundles }} ${{ matrix.args }} -- --locked
+
+      - name: Stage normalized desktop artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./human-money-app/package.json').version")
+          BUNDLE_DIR="${{ matrix.bundle_path }}"
+          OUT_DIR="${RUNNER_TEMP}/dist-out"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+          case "${{ matrix.bundles }}" in
+            appimage)
+              SRC=$(find "$BUNDLE_DIR" -type f -name '*.AppImage' | head -n 1)
+              DEST="human-money-app_${VERSION}_linux-x86_64.AppImage"
+              ;;
+            deb)
+              SRC=$(find "$BUNDLE_DIR" -type f -name '*.deb' | head -n 1)
+              DEST="human-money-app_${VERSION}_linux-x86_64.deb"
+              ;;
+            dmg)
+              SRC=$(find "$BUNDLE_DIR" -type f -name '*.dmg' | head -n 1)
+              DEST="human-money-app_${VERSION}_macos-universal.dmg"
+              ;;
+            nsis)
+              SRC=$(find "$BUNDLE_DIR" -type f -name '*-setup.exe' | head -n 1)
+              if [ -z "$SRC" ]; then
+                SRC=$(find "$BUNDLE_DIR" -type f -name '*.exe' | head -n 1)
+              fi
+              DEST="human-money-app_${VERSION}_windows-x64-setup.exe"
+              ;;
+            *)
+              echo "ERROR: Unknown bundle type '${{ matrix.bundles }}'" >&2
+              exit 1
+              ;;
+          esac
+          if [ -z "$SRC" ] || [ ! -f "$SRC" ]; then
+            echo "ERROR: No built bundle found for '${{ matrix.bundles }}' in '$BUNDLE_DIR'" >&2
+            exit 1
+          fi
+          cp -f "$SRC" "${OUT_DIR}/${DEST}"
+          echo "Staged ${OUT_DIR}/${DEST}"
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: artifacts-${{ matrix.dist_channel }}
-          path: |
-            ${{ matrix.bundle_path }}/**/*.deb
-            ${{ matrix.bundle_path }}/**/*.AppImage
-            ${{ matrix.bundle_path }}/**/*.dmg
-            ${{ matrix.bundle_path }}/**/*.exe
+          path: ${{ runner.temp }}/dist-out/*
           if-no-files-found: error
           retention-days: 3
 
@@ -180,16 +235,16 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Human-Money-Project/humoco-web-of-trust
-          ref: ${{ inputs.wot_ref || 'master' }}
+          ref: ${{ inputs.wot_ref || 'dev' }}
           path: humoco-web-of-trust
           token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
 
-      - name: Checkout sibling humoco-sync
+      - name: Checkout sibling human-money-postbox (for bundled server archives)
         uses: actions/checkout@v4
         with:
-          repository: Human-Money-Project/humoco-sync
-          ref: ${{ inputs.sync_ref || 'master' }}
-          path: humoco-sync
+          repository: Human-Money-Project/human-money-postbox
+          ref: ${{ inputs.postbox_ref || 'dev' }}
+          path: human-money-postbox
           token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
 
       - name: Install Node.js
@@ -294,14 +349,37 @@ jobs:
         with:
           path: human-money-app
 
+      - name: Checkout human-money-postbox version metadata
+        uses: actions/checkout@v4
+        with:
+          repository: Human-Money-Project/human-money-postbox
+          ref: ${{ inputs.postbox_ref || 'dev' }}
+          path: human-money-postbox
+          sparse-checkout: rust/Cargo.toml
+          token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
+
       - name: Get Version and Date
         id: get_version
         shell: bash
         run: |
           VERSION=$(grep "^version" human-money-app/src-tauri/Cargo.toml | head -n 1 | cut -d '"' -f 2)
+          POSTBOX_VERSION=$(grep "^version" human-money-postbox/rust/Cargo.toml | head -n 1 | cut -d '"' -f 2)
           DATE=$(date -u +'%Y-%m-%d %H:%M UTC')
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          else
+            RELEASE_TAG="draft-v${VERSION}"
+          fi
+          if [[ "${RELEASE_TAG}" == *-* ]]; then
+            IS_PRERELEASE="true"
+          else
+            IS_PRERELEASE="false"
+          fi
           echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "POSTBOX_VERSION=$POSTBOX_VERSION" >> "$GITHUB_ENV"
           echo "date=$DATE" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
 
       - name: Download all artifacts
         uses: actions/download-artifact@v4
@@ -309,17 +387,28 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Generate release manifest draft
+        shell: bash
+        run: |
+          node human-money-app/scripts/release-manifest.mjs init-draft \
+            --artifacts-dir release-assets \
+            --version "$APP_VERSION" \
+            --tag "${{ steps.get_version.outputs.release_tag }}" \
+            --sync-version "$POSTBOX_VERSION" \
+            --out release-assets/humoco-release-manifest.draft.json
+
       - name: Create Draft GitHub Release (never live without offline signature)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('draft-v{0}', env.APP_VERSION) }}
+          tag_name: ${{ steps.get_version.outputs.release_tag }}
           name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('Draft v{0}', env.APP_VERSION) }}
           draft: true
           target_commitish: ${{ github.sha }}
           fail_on_unmatched_files: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ steps.get_version.outputs.is_prerelease == 'true' }}
           generate_release_notes: ${{ startsWith(github.ref, 'refs/tags/') }}
-          files: release-assets/**/*
+          files: release-assets/*
           body: |
             Draft build artifacts for Human Money App `${{ env.APP_VERSION }}` (${{ steps.get_version.outputs.date }}).
-            Run `node scripts/release-manifest.mjs sign-manifest` offline to attach `humoco-release-manifest.json` and `SHA256SUMS.txt` before publishing.
+            Download all assets into a directory and run `bash scripts/sign-release-offline.sh --artifacts-dir <dir> --manifest-key <release-v1.key.json> [--keystore <release.keystore> --ks-alias <alias>]` offline to align/sign any unsigned APK and produce `humoco-release-manifest.json` + `SHA256SUMS.txt`.
+            Remove `humoco-release-manifest.draft.json` and any `*-unsigned.apk` from the draft, upload the signed APK + `humoco-release-manifest.json` + `SHA256SUMS.txt`, then publish.

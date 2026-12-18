@@ -4,6 +4,7 @@
  *
  * Subcommands:
  *   generate-key    --out <key.json> --key-id <release-v1|backup-v1> [--passphrase <pw> | --passphrase-env ENV] [--force]
+ *   init-draft      --artifacts-dir <dir> --version <semver> --tag <tag> --out <draft.json> [--manifest-seq <n>] [--sync-version <semver>]
  *   sign-manifest   --key <key.json> --input <draft.json> --out <manifest.json> [--artifacts-dir <dir>] [--sums-out <SHA256SUMS.txt>] [--passphrase <pw> | --passphrase-env ENV]
  *   verify-manifest --manifest <manifest.json> --pubkey <64-hex> [--backup-pubkey <64-hex>]
  */
@@ -93,7 +94,13 @@ export function sha256AndBytes(filePath) {
 
 export function computeSha256Sums(artifactsDir) {
     const entries = fs.readdirSync(artifactsDir, { withFileTypes: true })
-        .filter((d) => d.isFile() && d.name !== 'SHA256SUMS.txt' && d.name !== 'humoco-release-manifest.json')
+        .filter(
+            (d) =>
+                d.isFile() &&
+                d.name !== 'SHA256SUMS.txt' &&
+                d.name !== 'humoco-release-manifest.json' &&
+                d.name !== 'humoco-release-manifest.draft.json',
+        )
         .map((d) => d.name)
         .sort();
 
@@ -124,6 +131,11 @@ function validateManifestPayload(payload) {
         throw new Error('Manifest payload app.release_url must start with https://.');
     }
     for (const [key, artifact] of Object.entries(payload.app.artifacts || {})) {
+        if (/-unsigned\.apk$/i.test(String(artifact.filename || ''))) {
+            throw new Error(
+                `Artifact ${key} refuses unsigned APK filename '${artifact.filename}'. Sign the APK first.`,
+            );
+        }
         if (!String(artifact.url || '').startsWith('https://')) {
             throw new Error(`Artifact ${key} url must start with https://.`);
         }
@@ -148,6 +160,89 @@ function validateManifestPayload(payload) {
             }
         }
     }
+}
+
+export function buildDraftManifest({
+    version,
+    tag,
+    artifactsDir,
+    manifestSeq = 1,
+    syncVersion = '0.4.2',
+    publishedAt,
+}) {
+    if (typeof version !== 'string' || !version.trim()) {
+        throw new Error('version must be a non-empty string.');
+    }
+    if (typeof tag !== 'string' || !tag.trim()) {
+        throw new Error('tag must be a non-empty string.');
+    }
+    if (!artifactsDir) {
+        throw new Error('artifactsDir is required.');
+    }
+    const seq = Number(manifestSeq);
+    if (!Number.isInteger(seq) || seq < 1) {
+        throw new Error('manifestSeq must be a positive integer.');
+    }
+    if (typeof syncVersion !== 'string' || !syncVersion.trim()) {
+        throw new Error('syncVersion must be a non-empty string.');
+    }
+
+    const baseUrl = `https://github.com/Human-Money-Project/human-money-app/releases/download/${tag}`;
+    const { byName } = computeSha256Sums(artifactsDir);
+
+    const artifactMap = [
+        [`human-money-app_${version}_windows-x64-setup.exe`, 'windows-x86_64-nsis'],
+        [`human-money-app_${version}_macos-universal.dmg`, 'darwin-universal-dmg'],
+        [`human-money-app_${version}_linux-x86_64.AppImage`, 'linux-x86_64-appimage'],
+        [`human-money-app_${version}_android-universal.apk`, 'android-universal-apk'],
+    ];
+
+    const artifacts = {};
+    for (const [filename, key] of artifactMap) {
+        const match = byName.get(filename);
+        if (match) {
+            artifacts[key] = {
+                url: `${baseUrl}/${filename}`,
+                sha256: match.sha256,
+                bytes: match.bytes,
+                filename,
+            };
+        }
+    }
+
+    const signedApkName = `human-money-app_${version}_android-universal.apk`;
+    const unsignedApkName = `human-money-app_${version}_android-universal-unsigned.apk`;
+    if (!artifacts['android-universal-apk'] && byName.has(unsignedApkName)) {
+        artifacts['android-universal-apk'] = {
+            url: `${baseUrl}/${signedApkName}`,
+            sha256: '00'.repeat(32),
+            bytes: 0,
+            filename: signedApkName,
+        };
+    }
+
+    return {
+        schema_version: 1,
+        manifest_seq: seq,
+        published_at: publishedAt || new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+        app: {
+            version,
+            security: false,
+            min_safe_version: null,
+            requires_backup_notice: false,
+            notes_i18n: { en: `Human Money App ${version}`, de: `Human Money App ${version}` },
+            release_url: `https://github.com/Human-Money-Project/human-money-app/releases/tag/${tag}`,
+            artifacts,
+        },
+        sync: {
+            latest_version: syncVersion,
+            min_protocol_version: 1,
+            security: false,
+            php_zip_url: `https://github.com/Human-Money-Project/human-money-postbox/releases/download/v${syncVersion}/human-money-postbox-php.zip`,
+            php_zip_sha256: '00'.repeat(32),
+            release_url: `https://github.com/Human-Money-Project/human-money-postbox/releases/tag/v${syncVersion}`,
+        },
+    };
 }
 
 export function signReleaseManifest({ payload, keyData, privateKey }) {
@@ -251,6 +346,23 @@ function main() {
         return;
     }
 
+    if (cmd === 'init-draft') {
+        if (!args['artifacts-dir'] || !args.version || !args.tag || !args.out) {
+            throw new Error('--artifacts-dir, --version, --tag, and --out are required.');
+        }
+        const draft = buildDraftManifest({
+            version: args.version,
+            tag: args.tag,
+            artifactsDir: args['artifacts-dir'],
+            manifestSeq: args['manifest-seq'] ?? 1,
+            syncVersion: args['sync-version'] ?? '0.4.2',
+        });
+        fs.mkdirSync(path.dirname(path.resolve(args.out)), { recursive: true });
+        fs.writeFileSync(args.out, `${JSON.stringify(draft, null, 2)}\n`, 'utf8');
+        console.log(`Draft manifest written to ${args.out}`);
+        return;
+    }
+
     if (cmd === 'sign-manifest') {
         if (!args.key || !args.input || !args.out) {
             throw new Error('--key, --input, and --out are required.');
@@ -262,12 +374,15 @@ function main() {
 
         if (args['artifacts-dir']) {
             const { byName, text } = computeSha256Sums(args['artifacts-dir']);
-            for (const artifact of Object.values(payload.app?.artifacts || {})) {
+            for (const [key, artifact] of Object.entries(payload.app?.artifacts || {})) {
                 const match = byName.get(artifact.filename);
-                if (match) {
-                    artifact.sha256 = match.sha256;
-                    artifact.bytes = match.bytes;
+                if (!match) {
+                    throw new Error(
+                        `Artifact file '${artifact.filename}' (key '${key}') not found in --artifacts-dir '${args['artifacts-dir']}'.`,
+                    );
                 }
+                artifact.sha256 = match.sha256;
+                artifact.bytes = match.bytes;
             }
             if (payload.sync?.php_zip_url) {
                 const zipName = path.basename(payload.sync.php_zip_url.split('?')[0]);
@@ -304,7 +419,7 @@ function main() {
         return;
     }
 
-    throw new Error('Usage: release-manifest.mjs <generate-key|sign-manifest|verify-manifest> ...');
+    throw new Error('Usage: release-manifest.mjs <generate-key|init-draft|sign-manifest|verify-manifest> ...');
 }
 
 const isCliEntry = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

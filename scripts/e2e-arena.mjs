@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // scripts/e2e-arena.mjs
-// Reusable multi-instance E2E Arena Manager for human-money-app + local PHP/Rust humoco-sync servers.
+// Reusable multi-instance E2E Arena Manager for human-money-app + local PHP/Rust human-money-postbox servers.
 // Owns 1 shared Xvfb display (unless --headed), N isolated app processes, and M local sync servers
 // inside the same process tree / network namespace, controlled via <dir>/arena.sock.
 
@@ -17,8 +17,8 @@ const __dirname = path.dirname(__filename);
 const APP_ROOT = path.resolve(__dirname, '..');
 const ECOSYSTEM_ROOT = path.resolve(APP_ROOT, '..');
 const APP_BIN = path.join(APP_ROOT, 'src-tauri/target/debug/human_money_app');
-const PHP_SYNC_SRC = path.join(ECOSYSTEM_ROOT, 'humoco-sync/php');
-const RUST_SYNC_BIN = path.join(ECOSYSTEM_ROOT, 'humoco-sync/rust/target/debug/humoco-sync-server');
+const PHP_SYNC_SRC = path.join(ECOSYSTEM_ROOT, 'human-money-postbox/php');
+const RUST_SYNC_BIN = path.join(ECOSYSTEM_ROOT, 'human-money-postbox/rust/target/debug/human-money-postbox');
 const DEFAULT_DIR = '/tmp/humoco-sim';
 
 function parseArgs(argv) {
@@ -119,7 +119,7 @@ function patchRustConfigToml(rawToml, port) {
     const replacements = {
         bind: `"127.0.0.1:${port}"`,
         public_base_url: `"http://127.0.0.1:${port}"`,
-        db_path: '"./data/humoco-sync.redb"',
+        db_path: '"./data/postbox.redb"',
         trusted_proxy_hops: '0',
         ip_requests_per_minute: '10000',
         pubkey_requests_per_minute: '5000',
@@ -440,7 +440,7 @@ async function runDaemon(baseDir, initialAgents, headed) {
             throw new Error(`Invalid port: ${port}`);
         }
         if (!fs.existsSync(RUST_SYNC_BIN)) {
-            throw new Error(`humoco-sync-server binary not found at ${RUST_SYNC_BIN}`);
+            throw new Error(`human-money-postbox binary not found at ${RUST_SYNC_BIN}`);
         }
         const absToml = path.resolve(configTomlPath);
         if (!fs.existsSync(absToml)) {

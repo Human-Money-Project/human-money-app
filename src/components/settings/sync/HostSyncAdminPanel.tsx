@@ -31,7 +31,7 @@ import { PolicyEditor, QuotaEditor } from './QuotaPolicyEditors';
 import { SyncShareModal } from './SyncShareModal';
 import { HostQuotasState } from './syncHelpers';
 
-const DEFAULT_SYNC_RELEASES_URL = 'https://github.com/Human-Money-Project/humoco-sync/releases';
+const DEFAULT_SYNC_RELEASES_URL = 'https://github.com/Human-Money-Project/human-money-postbox/releases';
 
 function parseSemver3(raw?: string | null): [number, number, number] | null {
     if (!raw) return null;
