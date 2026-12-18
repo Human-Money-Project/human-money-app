@@ -35,6 +35,7 @@ import type {
     PublicProfile,
     VoucherSummary,
     FrontendPendingSignRequest,
+    FrontendAutoBackupStatusDto,
     FrontendPendingNonContactPayment,
     FrontendPendingTolerancePayment,
     FrontendPendingWotHandshake,
@@ -77,6 +78,7 @@ export function useDashboardData() {
     const [voucherCountsByStandard, setVoucherCountsByStandard] = useState<Record<string, number>>({});
     const [hasProtectionRisk, setHasProtectionRisk] = useState(false);
     const [hasAnyVouchers, setHasAnyVouchers] = useState(false);
+    const [backupStatus, setBackupStatus] = useState<FrontendAutoBackupStatusDto | null>(null);
     const [isBackupOutdated, setIsBackupOutdated] = useState(false);
     const [rehearsalSnoozed, setRehearsalSnoozed] = useState(false);
     const [isReconcilingSyncAlert, setIsReconcilingSyncAlert] = useState(false);
@@ -108,6 +110,7 @@ export function useDashboardData() {
                 userSettings,
                 syncOverview,
                 recoveryProtection,
+                fetchedBackupStatus,
                 endorsementOverview,
                 userProfileDto,
                 pinStatus,
@@ -123,6 +126,9 @@ export function useDashboardData() {
                 settingsService.getConfig().catch(() => null),
                 marketService.getSyncOverviewStatus().catch(() => null),
                 recoveryService.getRecoveryProtectionStatus().catch(() => null),
+                typeof backupService?.getBackupStatus === 'function'
+                    ? Promise.resolve(backupService.getBackupStatus()).catch(() => null)
+                    : Promise.resolve(null),
                 typeof voucherService?.getEndorsementOverview === 'function'
                     ? Promise.resolve(voucherService.getEndorsementOverview()).catch(() => null)
                     : Promise.resolve(null),
@@ -216,23 +222,21 @@ export function useDashboardData() {
                     safeContacts.length > 0 ||
                     hasActiveEndorsements,
             );
-            const effectiveBackupAt =
-                [userSettings?.lifecycle.lastBackupAt, userSettings?.lifecycle.lastSyncBackupAt]
-                    .filter((d): d is string => Boolean(d) && !isNaN(new Date(d as string).getTime()))
-                    .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0] ?? null;
-            const isBackupOutdatedOrMissing =
-                !effectiveBackupAt ||
-                (() => {
-                    const backupDate = new Date(effectiveBackupAt);
-                    if (isNaN(backupDate.getTime())) return true;
-                    const fourteenDaysAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
-                    return backupDate < fourteenDaysAgo;
-                })();
-            setIsBackupOutdated(
-                hasRealActiveVouchers &&
-                    !userSettings?.securityPolicy.backupSyncFolder &&
-                    isBackupOutdatedOrMissing,
-            );
+            setBackupStatus(fetchedBackupStatus ?? null);
+            const backupNeedsAttention = fetchedBackupStatus
+                ? fetchedBackupStatus.status === 'outdated' ||
+                  fetchedBackupStatus.status === 'warning' ||
+                  fetchedBackupStatus.status === 'disconnected' ||
+                  fetchedBackupStatus.status === 'folderDisconnected' ||
+                  fetchedBackupStatus.status === 'notConfigured' ||
+                  ((fetchedBackupStatus.backupMode === 'manualOnly' ||
+                      fetchedBackupStatus.backupMode === 'localFolder') &&
+                      (fetchedBackupStatus.status === 'pending' ||
+                          Boolean(fetchedBackupStatus.hasUnsavedChanges) ||
+                          fetchedBackupStatus.backupDirty))
+                : !userSettings?.lifecycle.lastBackupAt &&
+                  !userSettings?.securityPolicy.backupSyncFolder;
+            setIsBackupOutdated(hasRealActiveVouchers && backupNeedsAttention);
         } catch (e) {
             if (!mountedRef.current || seq !== fetchSeqRef.current) return;
             void logger.error('Failed to fetch dashboard data', e);
@@ -622,6 +626,7 @@ export function useDashboardData() {
         voucherCountsByStandard,
         hasProtectionRisk,
         hasAnyVouchers,
+        backupStatus,
         isBackupOutdated,
         rehearsalSnoozed,
         setRehearsalSnoozed,

@@ -289,8 +289,9 @@ pub fn get_recovery_protection_status_impl(
         || emergency_sheet_confirmed_at.is_some();
 
     let sync_backup_count = candidate_syncs.len();
-    let has_sync_backup =
-        security_policy.sync_backup_enabled && lifecycle.last_sync_backup_at.is_some();
+    let has_sync_backup = security_policy.sync_backup_enabled
+        && sync_backup_count > 0
+        && lifecycle.last_sync_backup_at.is_some();
     let has_local_backup = lifecycle.last_backup_at.is_some()
         && security_policy
             .backup_sync_folder

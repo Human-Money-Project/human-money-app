@@ -46,11 +46,8 @@ export function RecentActivitySection({
     onNavigate,
 }: RecentActivitySectionProps) {
     const { t } = useTranslation();
-    const [nowMs, setNowMs] = useState(() => Date.now());
-
-    useEffect(() => {
-        setNowMs(Date.now());
-    }, [recentActivities]);
+    const [, setClockTick] = useState(0);
+    const nowMs = Date.now();
 
     const hasSubHourActivity = recentActivities.some((item) => {
         const ms = new Date(item.timestamp).getTime();
@@ -62,7 +59,7 @@ export function RecentActivitySection({
     useEffect(() => {
         if (!hasSubHourActivity) return;
         const timer = window.setInterval(() => {
-            setNowMs(Date.now());
+            setClockTick((tick) => tick + 1);
         }, 60_000);
         return () => window.clearInterval(timer);
     }, [hasSubHourActivity]);

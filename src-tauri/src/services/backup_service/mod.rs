@@ -26,7 +26,7 @@ pub(crate) use probe::parse_sync_inputs;
 #[cfg(test)]
 pub(crate) use local_io::{
     build_portable_backup_container_impl, export_wallet_backup_file_with_standards_impl,
-    preview_mnemonic_identity_impl,
+    preview_mnemonic_identity_impl, sync_wallet_backup_folder_with_standards_impl,
 };
 pub(crate) use local_io::{
     export_wallet_backup_file_impl, find_local_profile_collision_impl,
@@ -49,8 +49,8 @@ pub(crate) use restore::{
 use restore::{reset_local_password_via_backup_impl, restore_backup_impl};
 pub use sync_upload::{compute_backup_status_dto, sync_backup_impl};
 pub(crate) use sync_upload::{
-    fetch_and_merge_backup_slot_strict, get_backup_status_impl, run_auto_backup_sync_impl,
-    RemoteBackupFetchOutcome,
+    fetch_and_merge_backup_slot_strict, get_backup_status_impl,
+    has_authorized_sync_backup_target, run_auto_backup_sync_impl, RemoteBackupFetchOutcome,
 };
 #[cfg(test)]
 pub(crate) use sync_upload::{

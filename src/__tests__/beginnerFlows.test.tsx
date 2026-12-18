@@ -206,14 +206,16 @@ describe('Beginner User Tasks (Integration Flows)', () => {
         const mockConfig = createBeginnerConfig('/home/user/Backups');
 
         vi.mocked(backupService.getBackupStatus).mockResolvedValue({
-            status: 'ok',
+            status: 'pending',
+            backupMode: 'localFolder',
+            hasUnsavedChanges: true,
             lastBackupAt: null,
             backupDirty: true,
             syncFolder: '/home/user/Backups',
             changedBlobs: 2,
-            syncBackupEnabled: true,
+            syncBackupEnabled: false,
             lastSyncBackupAt: null,
-            hasAuthorizedSyncBackupTarget: true,
+            hasAuthorizedSyncBackupTarget: false,
         });
         vi.mocked(backupService.syncBackupFolder).mockResolvedValue({
             totalBlobs: 2,

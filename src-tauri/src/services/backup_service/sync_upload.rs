@@ -20,16 +20,11 @@ pub(crate) fn is_older_than_14_days(last_backup_at: &Option<String>) -> bool {
     now.signed_duration_since(ts.with_timezone(&Utc)).num_days() >= 14
 }
 
-pub fn compute_backup_status_dto(
+pub(crate) fn has_authorized_sync_backup_target(
     security_policy: &crate::settings::SecurityPolicy,
-    lifecycle: &crate::settings::InternalLifecycleState,
     has_own_sync: bool,
-    seal_pending_upload: bool,
     all_sync_targets_unauthorized: bool,
-) -> FrontendAutoBackupStatusDto {
-    let sync_backup_enabled = security_policy.sync_backup_enabled;
-    let last_sync_backup_at = lifecycle.last_sync_backup_at.clone();
-
+) -> bool {
     let disabled_set: std::collections::HashSet<String> = security_policy
         .disabled_sync_urls
         .iter()
@@ -53,8 +48,25 @@ pub fn compute_backup_status_dto(
             && (d.authorized_channels.is_empty()
                 || d.authorized_channels.iter().any(|c| c == "backup"))
     });
-    let has_authorized_sync_backup_target = !all_sync_targets_unauthorized
-        && (has_friend_syncs || has_public_syncs || has_own_sync || last_sync_backup_at.is_some());
+    !all_sync_targets_unauthorized && (has_friend_syncs || has_public_syncs || has_own_sync)
+}
+
+pub fn compute_backup_status_dto(
+    security_policy: &crate::settings::SecurityPolicy,
+    lifecycle: &crate::settings::InternalLifecycleState,
+    has_own_sync: bool,
+    seal_pending_upload: bool,
+    all_sync_targets_unauthorized: bool,
+    current_seal_hash: Option<&str>,
+) -> FrontendAutoBackupStatusDto {
+    let sync_backup_enabled = security_policy.sync_backup_enabled;
+    let last_sync_backup_at = lifecycle.last_sync_backup_at.clone();
+
+    let has_authorized_sync_backup_target = has_authorized_sync_backup_target(
+        security_policy,
+        has_own_sync,
+        all_sync_targets_unauthorized,
+    );
 
     let folder_str_opt = security_policy
         .backup_sync_folder
@@ -69,31 +81,67 @@ pub fn compute_backup_status_dto(
         false
     };
 
+    let has_sync_target = sync_backup_enabled && has_authorized_sync_backup_target;
+    let backup_mode = if has_sync_target {
+        "onlinePostbox"
+    } else if local_configured {
+        "localFolder"
+    } else if lifecycle.last_backup_at.is_some() {
+        "manualOnly"
+    } else {
+        "none"
+    };
+
+    let local_up_to_date = matches!(
+        (
+            current_seal_hash,
+            lifecycle.last_local_backup_seal_hash.as_deref()
+        ),
+        (Some(cur), Some(saved)) if !cur.is_empty() && cur == saved
+    );
     let local_current = local_configured
         && local_connected
         && !lifecycle.backup_dirty
+        && local_up_to_date
         && !is_older_than_14_days(&lifecycle.last_backup_at);
-    let has_sync_target = sync_backup_enabled && has_authorized_sync_backup_target;
     let sync_current = has_sync_target
         && !lifecycle.backup_dirty
         && !seal_pending_upload
         && last_sync_backup_at.is_some()
         && !is_older_than_14_days(&last_sync_backup_at);
+    let manual_current = !local_configured
+        && !has_sync_target
+        && lifecycle.last_backup_at.is_some()
+        && !lifecycle.backup_dirty
+        && local_up_to_date
+        && !is_older_than_14_days(&lifecycle.last_backup_at);
 
-    let status = if !local_configured && !has_sync_target {
+    let has_unsaved_changes = match backup_mode {
+        "onlinePostbox" => lifecycle.backup_dirty || seal_pending_upload,
+        "localFolder" | "manualOnly" => lifecycle.backup_dirty || !local_up_to_date,
+        _ => false,
+    };
+
+    let status = if backup_mode == "none" {
         "notConfigured"
-    } else if local_current || sync_current {
+    } else if local_current || sync_current || manual_current {
         "ok"
     } else if local_configured && !local_connected && !sync_current {
         "disconnected"
-    } else if lifecycle.backup_dirty || (has_sync_target && seal_pending_upload) {
+    } else if has_unsaved_changes {
         "pending"
+    } else if (backup_mode == "onlinePostbox" && last_sync_backup_at.is_some())
+        || (backup_mode != "onlinePostbox" && lifecycle.last_backup_at.is_some())
+    {
+        "outdated"
     } else {
         "warning"
     };
 
     FrontendAutoBackupStatusDto {
         status: status.to_string(),
+        backup_mode: backup_mode.to_string(),
+        has_unsaved_changes,
         last_backup_at: lifecycle.last_backup_at.clone(),
         backup_dirty: lifecycle.backup_dirty,
         sync_folder: folder_str,
@@ -121,6 +169,7 @@ pub(crate) fn get_backup_status_impl(
         service.get_seal_sync_status(),
         Ok(human_money_core::SyncStatus::PendingUpload)
     );
+    let current_seal_hash = super::local_io::current_seal_hash(&service);
     let all_sync_targets_unauthorized = state.is_sync_backup_all_targets_unauthorized();
     Ok(compute_backup_status_dto(
         &security_policy,
@@ -128,6 +177,7 @@ pub(crate) fn get_backup_status_impl(
         has_own_sync,
         seal_pending_upload,
         all_sync_targets_unauthorized,
+        current_seal_hash.as_deref(),
     ))
 }
 
@@ -146,7 +196,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
         state.authorize_and_begin_session_secret(crate::state::RequiredAccess::DailyPay, None)?;
     let pw = resolved_pw.as_deref().map(String::as_str);
     let all_sync_targets_unauthorized = state.is_sync_backup_all_targets_unauthorized();
-    let (security_policy, mut lifecycle, has_own_sync, mut seal_pending_upload) = state
+    let (security_policy, mut lifecycle, has_own_sync, mut seal_pending_upload, mut current_seal_hash) = state
         .with_session_required(
             &session,
             "Active wallet session changed before auto-backup sync",
@@ -164,7 +214,8 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
                     service.get_seal_sync_status(),
                     Ok(human_money_core::SyncStatus::PendingUpload)
                 );
-                Ok((sp, lc, has_own, pending))
+                let cur_hash = super::local_io::current_seal_hash(service);
+                Ok((sp, lc, has_own, pending, cur_hash))
             },
         )?;
 
@@ -177,6 +228,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
                 has_own_sync,
                 seal_pending_upload,
                 all_sync_targets_unauthorized,
+                current_seal_hash.as_deref(),
             ));
         }
     };
@@ -190,6 +242,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
             has_own_sync,
             seal_pending_upload,
             all_sync_targets_unauthorized,
+            current_seal_hash.as_deref(),
         ));
     }
 
@@ -212,6 +265,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
             has_own_sync,
             seal_pending_upload,
             all_sync_targets_unauthorized,
+            current_seal_hash.as_deref(),
         ));
     }
 
@@ -233,9 +287,11 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
         );
         match outcome {
             Ok(summary) => {
+                let synced_hash = super::local_io::current_seal_hash(service);
                 let updated_lc = state
                     .mutate_internal_lifecycle(service, pw, |lc| {
                         lc.last_backup_at = Some(summary.timestamp.clone());
+                        lc.last_local_backup_seal_hash = synced_hash.clone();
                         lc.backup_dirty = false;
                     })
                     .ok();
@@ -243,7 +299,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
                     service.get_seal_sync_status(),
                     Ok(human_money_core::SyncStatus::PendingUpload)
                 );
-                Ok(Ok((summary, updated_lc, updated_pending)))
+                Ok(Ok((summary, updated_lc, updated_pending, synced_hash)))
             }
             Err(e) => {
                 let is_locked = e.code == "error.wallet.locked"
@@ -267,23 +323,26 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
             has_own_sync,
             seal_pending_upload,
             all_sync_targets_unauthorized,
+            current_seal_hash.as_deref(),
         );
         dto.status = "locked".to_string();
         return Ok(dto);
     };
 
     match inner_res {
-        Ok((summary, updated_lc, updated_pending)) => {
+        Ok((summary, updated_lc, updated_pending, synced_hash)) => {
             if let Some(updated) = updated_lc {
                 lifecycle = updated;
             }
             seal_pending_upload = updated_pending;
+            current_seal_hash = synced_hash;
             let mut dto = compute_backup_status_dto(
                 &security_policy,
                 &lifecycle,
                 has_own_sync,
                 seal_pending_upload,
                 all_sync_targets_unauthorized,
+                current_seal_hash.as_deref(),
             );
             dto.changed_blobs = Some(summary.changed_blobs);
             Ok(dto)
@@ -300,6 +359,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
                     has_own_sync,
                     seal_pending_upload,
                     all_sync_targets_unauthorized,
+                    current_seal_hash.as_deref(),
                 );
                 dto.status = "locked".to_string();
                 Ok(dto)

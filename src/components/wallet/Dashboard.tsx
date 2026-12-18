@@ -55,6 +55,7 @@ export function Dashboard() {
                     isReconcilingSyncAlert={data.isReconcilingSyncAlert}
                     hasProtectionRisk={data.hasProtectionRisk}
                     hasAnyVouchers={data.hasAnyVouchers}
+                    backupStatus={data.backupStatus}
                     isBackupOutdated={data.isBackupOutdated}
                     soleDeprecatingSunsetAt={data.syncOverview?.soleDeprecatingSunsetAt ?? null}
                     rehearsalSnoozed={data.rehearsalSnoozed}
@@ -79,7 +80,11 @@ export function Dashboard() {
                 <FirstStepsChecklist
                     isLoading={data.isLoading}
                     profile={data.userProfile}
-                    hasBackup={deriveHasBackup(data.appConfig, data.protectionStatus)}
+                    hasBackup={deriveHasBackup(
+                        data.appConfig,
+                        data.protectionStatus,
+                        data.backupStatus,
+                    )}
                     hasIdentityRecovery={Boolean(data.protectionStatus?.hasIdentityRecovery)}
                     hasQuickPin={data.hasQuickPin}
                     contactsCount={data.contactsCount}

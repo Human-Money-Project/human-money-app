@@ -87,9 +87,13 @@ export const backupService = {
         });
     },
 
-    markBackupExported: async (password?: string | null): Promise<void> => {
+    markBackupExported: async (
+        password?: string | null,
+        exportedSealHash?: string | null,
+    ): Promise<void> => {
         await invoke("mark_wallet_backup_exported", {
             password: password ?? null,
+            exportedSealHash: exportedSealHash ?? null,
         });
     },
 

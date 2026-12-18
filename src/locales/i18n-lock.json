@@ -8012,14 +8012,15 @@
     }
   },
   "dashboard.backupReminderDesc": {
-    "source_text": "You hold active vouchers on this device. Create a backup of your profile now to prevent loss in case of hardware failure.",
+    "source_text": "You have active vouchers whose backup is out of date. Back up now (ideally via a Postbox) so nothing is lost if your device is gone and you never accidentally double-spend from an outdated backup.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "dashboard.balanceBreakdownTitle": {
     "source_text": "Balance Breakdown",
@@ -8281,6 +8282,28 @@
       "it": "ai-translated"
     }
   },
+  "dashboard.manualBackupTipDesc": {
+    "source_text": "A Postbox backs up automatically and protects you from accidentally double-spending with an outdated backup.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
+  },
+  "dashboard.manualBackupTipTitle": {
+    "source_text": "Manual backup only",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
+  },
   "dashboard.modeNet": {
     "source_text": "Net Balance",
     "status": {
@@ -8522,14 +8545,15 @@
     }
   },
   "dashboard.protectionWarningSyncOnly": {
-    "source_text": "Your profile is secured via your contacts/emergency sheet, but no postbox is active for your vouchers yet!",
+    "source_text": "Your profile access is protected via contacts or emergency sheet. Also set up a Postbox (ideally two independent ones) so your vouchers stay up to date and protected from stale backups.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "dashboard.protectionWarningSyncOnlyProfileOnly": {
     "source_text": "Your profile is secured via your contacts/emergency sheet, but no postbox is active yet to back up future profile data.",
@@ -8900,6 +8924,17 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "dashboard.setupPostboxButton": {
+    "source_text": "Set up Postbox",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "dashboard.showAllSignRequests": {
     "source_text": "View requests",
@@ -19199,6 +19234,17 @@
       "it": "ai-translated"
     }
   },
+  "settings.addSecondPostboxBtn": {
+    "source_text": "Add second Postbox",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
+  },
   "settings.appAccessTitle": {
     "source_text": "App Access & Lock",
     "status": {
@@ -19327,7 +19373,8 @@
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "settings.backupBannerUnprotected": {
     "source_text": "No backup yet – your vouchers are unprotected",
@@ -19347,7 +19394,8 @@
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "settings.backupDisabled": {
     "source_text": "Disabled",
@@ -19367,17 +19415,19 @@
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "settings.backupNowButton": {
-    "source_text": "Create Backup Now",
+    "source_text": "Back up now",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "settings.backupPasswordConfirmLabel": {
     "source_text": "Confirm Backup Password",
@@ -19428,6 +19478,28 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "settings.backupStaleRiskDesc": {
+    "source_text": "A Postbox automatically backs up your vouchers off-device a few seconds after every payment and protects you from outdated backups. Restoring an old copy by mistake and spending a voucher again can make fraud protection flag you as a cheater. Strongly recommended: connect at least 2 independent Postboxes.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
+  },
+  "settings.backupStaleRiskTitle": {
+    "source_text": "Why a Postbox is strongly recommended",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "settings.backupWhichHelpHint": {
     "source_text": "Which backup do I need? The 12 words restore your identity — for vouchers and contacts you also need a backup.",
@@ -19701,35 +19773,49 @@
       "it": "ai-translated"
     }
   },
-  "settings.exportFileButton": {
-    "source_text": "Export Backup File",
+  "settings.emergencyReserveTitle": {
+    "source_text": "Emergency Reserve & More Options",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
+  },
+  "settings.exportFileButton": {
+    "source_text": "Export emergency backup file",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "settings.exportFileDesc": {
-    "source_text": "For manual point-in-time snapshots (e.g. archiving or moving your profile directly to a new device).",
+    "source_text": "Strictly as a last-resort emergency reserve for pure offline use, archiving, or moving directly to a new device.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "settings.exportFileTitle": {
-    "source_text": "Export Single File (.hmcbackup)",
+    "source_text": "Last-Resort Emergency Reserve (Single File)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "settings.exportSuccess": {
     "source_text": "Backup exported successfully to {{path}} ({{count}} data blobs).",
@@ -19991,6 +20077,50 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "settings.manualReservePointDevice": {
+    "source_text": "Store the file on a second device or USB drive (if this device is lost, a copy kept on it is lost too).",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
+  },
+  "settings.manualReservePointRenew": {
+    "source_text": "Create a new backup file right after every important payment.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
+  },
+  "settings.manualReservePointStale": {
+    "source_text": "Never restore an older backup file after making new payments — otherwise you could accidentally double-spend and appear fraudulent.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
+  },
+  "settings.manualReserveWarningTitle": {
+    "source_text": "Important notes for the emergency backup file",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "settings.marketPollWifiOnly": {
     "source_text": "Postboxes on WiFi only",
@@ -20722,6 +20852,17 @@
     },
     "ai_hint": "Error message in settings view. Contains variables: {{error}}."
   },
+  "settings.setupPostboxRecommendedBtn": {
+    "source_text": "Set up Postbox",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
+  },
   "settings.starterOnlyNotice": {
     "source_text": "Only public starter sync active — backups are deleted after {{days}} days without use. Please set up or join a community server via friends or a local group soon.",
     "status": {
@@ -21101,24 +21242,26 @@
     }
   },
   "settings.syncBackupTitle": {
-    "source_text": "Online Backup (Postbox)",
+    "source_text": "Postbox Backup (Recommended)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "settings.syncBackupToggleDesc": {
-    "source_text": "When changes occur, an encrypted backup is uploaded automatically.",
+    "source_text": "Automatically uploads an encrypted backup to your Postbox a few seconds after every change.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "settings.syncBackupToggleLabel": {
     "source_text": "Automatically back up to postboxes",
@@ -21309,6 +21452,17 @@
       "it": "ai-translated"
     }
   },
+  "settings.syncFolderNoStaleProtectionHint": {
+    "source_text": "Note: A synced folder (e.g. Dropbox or Nextcloud) does not replace online stale-backup protection. For best safety, also connect at least one Postbox.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
+  },
   "settings.syncFolderNowButton": {
     "source_text": "Sync Folder Now",
     "status": {
@@ -21320,14 +21474,15 @@
     }
   },
   "settings.syncFolderTitle": {
-    "source_text": "Local Backup Folder (Automatic Sync)",
+    "source_text": "PC Backup Folder (Alternative)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "settings.syncHostAccessRulesTitle": {
     "source_text": "Access Rules (Who may use this service?)",
@@ -22551,14 +22706,15 @@
     }
   },
   "settings.syncRedundancyTip": {
-    "source_text": "Tip: Connect at least 2 independent postboxes so your vouchers remain protected even if one postbox fails or is deleted.",
+    "source_text": "Strongly recommended: Connect at least 2 independent Postboxes so your backup and stale-state protection survive even if one Postbox goes offline or is deleted.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "settings.syncResumeBtn": {
     "source_text": "Resume",
@@ -23715,24 +23871,26 @@
     }
   },
   "statusChip.backupDue": {
-    "source_text": "Backup due or changes unsaved.",
+    "source_text": "Backup due or new changes waiting.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "statusChip.backupFailed": {
-    "source_text": "Backup creation failed.",
+    "source_text": "Backup failed.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "statusChip.backupFolderDisconnected": {
     "source_text": "Backup folder is unreachable.",
@@ -23742,7 +23900,30 @@
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
+  },
+  "statusChip.backupManualDue": {
+    "source_text": "New changes are not backed up yet — back up again or set up a Postbox.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
+  },
+  "statusChip.backupManualOk": {
+    "source_text": "Manually backed up — back up again after every payment or set up a Postbox.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "statusChip.backupNone": {
     "source_text": "No backup exists yet.",
@@ -23752,7 +23933,8 @@
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "statusChip.backupOk": {
     "source_text": "Profile is backed up.",
@@ -23764,6 +23946,17 @@
       "it": "ai-translated"
     }
   },
+  "statusChip.backupSyncPending": {
+    "source_text": "Changes are being backed up to your Postbox or waiting for a connection.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
+  },
   "statusChip.backupTitle": {
     "source_text": "Backup",
     "status": {
@@ -23772,7 +23965,8 @@
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "statusChip.checkConflictsBtn": {
     "source_text": "Review conflicts",

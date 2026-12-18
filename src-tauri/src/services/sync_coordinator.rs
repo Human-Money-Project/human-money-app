@@ -23,7 +23,7 @@ pub const LOCAL_BACKUP_DEBOUNCE: Duration = Duration::from_secs(2);
 
 pub const SYNC_BACKUP_INITIAL_DELAY: Duration = Duration::from_secs(3);
 pub const SYNC_BACKUP_DAILY_INTERVAL: Duration = Duration::from_secs(86_400);
-pub const SYNC_BACKUP_DEBOUNCE: Duration = Duration::from_secs(30);
+pub const SYNC_BACKUP_DEBOUNCE: Duration = Duration::from_secs(5);
 
 pub const POST_INITIAL_DELAY: Duration = Duration::from_secs(1);
 pub const POST_PERIODIC_INTERVAL: Duration = Duration::from_secs(90);
@@ -197,6 +197,9 @@ impl CoordinatorSchedule {
         let became_hidden = self.was_visible && !is_visible;
         self.was_visible = is_visible;
         if became_hidden {
+            if self.next_sync_backup_forced {
+                self.next_sync_backup_at = Some(now);
+            }
             if !has_pending_outbox {
                 let min_bg_post = now + POST_BACKGROUND_INTERVAL;
                 if let Some(prev) = self.next_post_at {
@@ -435,7 +438,13 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
             now,
         );
         if !pending_wake.is_empty() {
+            let backup_woken = pending_wake.local_backup
+                || pending_wake.sync_backup
+                || pending_wake.sync_backup_force;
             schedule.apply_wake(pending_wake, now);
+            if backup_woken {
+                let _ = app.emit("humoco://backup-updated", serde_json::Value::Null);
+            }
         }
         schedule.promote_wifi_deferred(ctrl.is_online, ctrl.is_wifi, now);
 
@@ -1208,6 +1217,33 @@ mod tests {
         assert_eq!(
             m_sched.next_market_at,
             Some(t_late + MARKET_PERIODIC_INTERVAL)
+        );
+    }
+
+    #[test]
+    fn plan10_sync_backup_debounce_is_5s_and_hidden_flushes_forced_backup() {
+        assert_eq!(SYNC_BACKUP_DEBOUNCE, Duration::from_secs(5));
+        let now = Instant::now();
+        let mut sched = CoordinatorSchedule {
+            was_visible: true,
+            next_sync_backup_forced: true,
+            next_sync_backup_at: Some(now + SYNC_BACKUP_DEBOUNCE),
+            ..Default::default()
+        };
+        assert!(!sched.update_visibility(false, false, false, now));
+        assert_eq!(sched.next_sync_backup_at, Some(now));
+
+        // When no forced backup is pending, hiding must not schedule an immediate backup
+        let mut idle_sched = CoordinatorSchedule {
+            was_visible: true,
+            next_sync_backup_forced: false,
+            next_sync_backup_at: Some(now + SYNC_BACKUP_DAILY_INTERVAL),
+            ..Default::default()
+        };
+        assert!(!idle_sched.update_visibility(false, false, false, now));
+        assert_eq!(
+            idle_sched.next_sync_backup_at,
+            Some(now + SYNC_BACKUP_DAILY_INTERVAL)
         );
     }
 

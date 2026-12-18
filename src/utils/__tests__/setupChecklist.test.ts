@@ -287,6 +287,7 @@ describe('setupChecklist evaluation', () => {
 
     it('derives hasBackup and hasVoucher consistently for config, summaries, and balances', async () => {
         expect(deriveHasBackup(null, null)).toBe(false);
+        // Ghost-postbox fix: stale lastSyncBackupAt alone without active target must NOT count as done
         expect(
             deriveHasBackup(
                 {
@@ -309,7 +310,29 @@ describe('setupChecklist evaluation', () => {
                 },
                 null,
             ),
+        ).toBe(false);
+        expect(
+            deriveHasBackup(null, null, {
+                status: 'ok',
+                backupMode: 'manualOnly',
+                hasUnsavedChanges: false,
+                lastBackupAt: '2026-12-18T10:00:00Z',
+                backupDirty: false,
+                syncBackupEnabled: false,
+                hasAuthorizedSyncBackupTarget: false,
+            }),
         ).toBe(true);
+        expect(
+            deriveHasBackup(null, null, {
+                status: 'pending',
+                backupMode: 'manualOnly',
+                hasUnsavedChanges: true,
+                lastBackupAt: '2026-12-18T10:00:00Z',
+                backupDirty: true,
+                syncBackupEnabled: false,
+                hasAuthorizedSyncBackupTarget: false,
+            }),
+        ).toBe(false);
         expect(
             deriveHasBackup(
                 {

@@ -2,6 +2,7 @@ import {
     AppConfigDto,
     AppState,
     Contact,
+    FrontendAutoBackupStatusDto,
     PublicProfile,
     RecoveryProtectionStatusDto,
     VoucherSummary,
@@ -10,6 +11,7 @@ import { normalizeGeoList } from './geoUtils';
 import { profileService } from '../services/profileService';
 import { settingsService } from '../services/settingsService';
 import { recoveryService } from '../services/recoveryService';
+import { backupService } from '../services/backupService';
 import { contactService } from '../services/contactService';
 import { voucherService } from '../services/voucherService';
 import { marketService } from '../services/marketService';
@@ -79,10 +81,22 @@ export function hasRatedContacts(contacts: ReadonlyArray<Pick<Contact, 'trustLev
 export function deriveHasBackup(
     config?: AppConfigDto | null,
     protectionStatus?: RecoveryProtectionStatusDto | null,
+    backupStatus?: FrontendAutoBackupStatusDto | null,
 ): boolean {
+    if (backupStatus) {
+        if (backupStatus.backupMode === 'none' || backupStatus.status === 'notConfigured') {
+            return false;
+        }
+        if (
+            backupStatus.backupMode === 'manualOnly' &&
+            (backupStatus.status === 'outdated' || backupStatus.hasUnsavedChanges)
+        ) {
+            return false;
+        }
+        return true;
+    }
     return Boolean(
         config?.lifecycle.lastBackupAt ||
-            config?.lifecycle.lastSyncBackupAt ||
             config?.securityPolicy.backupSyncFolder ||
             protectionStatus?.hasVoucherBackup,
     );
@@ -227,6 +241,7 @@ export async function loadSetupChecklistInput(
         profile,
         config,
         protectionStatus,
+        backupStatus,
         contacts,
         summaries,
         balances,
@@ -241,6 +256,9 @@ export async function loadSetupChecklistInput(
             : Promise.resolve(null),
         typeof recoveryService?.getRecoveryProtectionStatus === 'function'
             ? Promise.resolve(recoveryService.getRecoveryProtectionStatus()).catch(() => null)
+            : Promise.resolve(null),
+        typeof backupService?.getBackupStatus === 'function'
+            ? Promise.resolve(backupService.getBackupStatus()).catch(() => null)
             : Promise.resolve(null),
         typeof contactService?.getContacts === 'function'
             ? Promise.resolve(contactService.getContacts()).catch(() => [])
@@ -263,7 +281,7 @@ export async function loadSetupChecklistInput(
     const safeSummaries = Array.isArray(summaries) ? summaries : [];
     const safeBalances = Array.isArray(balances) ? balances : [];
 
-    const hasBackup = deriveHasBackup(config, protectionStatus);
+    const hasBackup = deriveHasBackup(config, protectionStatus, backupStatus);
     const hasVoucher = deriveHasVoucher(safeSummaries, safeBalances);
 
     return {

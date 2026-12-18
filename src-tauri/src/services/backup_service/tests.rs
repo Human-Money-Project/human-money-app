@@ -599,47 +599,71 @@ fn test_compute_backup_status_dto_combined() {
     let mut lifecycle = crate::settings::InternalLifecycleState::default();
 
     // 1. Not configured
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, Some("h1"));
     assert_eq!(dto.status, "notConfigured");
+    assert_eq!(dto.backup_mode, "none");
+    assert!(!dto.has_unsaved_changes);
     assert!(!dto.has_authorized_sync_backup_target);
 
-    // 2. Sync backup only, up to date (< 14 days)
+    // 2. Sync backup only, up to date (< 14 days) — requires an actual active target (no ghost postbox!)
     policy.sync_backup_enabled = true;
     lifecycle.last_sync_backup_at = Some(chrono::Utc::now().to_rfc3339());
     lifecycle.backup_dirty = false;
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
+    let dto_ghost =
+        super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, Some("h1"));
+    assert!(!dto_ghost.has_authorized_sync_backup_target);
+    assert_eq!(dto_ghost.backup_mode, "none");
+    assert_eq!(dto_ghost.status, "notConfigured");
+
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, true, false, false, Some("h1"));
     assert_eq!(dto.status, "ok");
+    assert_eq!(dto.backup_mode, "onlinePostbox");
+    assert!(!dto.has_unsaved_changes);
     assert!(dto.sync_backup_enabled);
     assert!(dto.has_authorized_sync_backup_target);
 
     // 2b. Sync backup pending seal upload overrides clean backup_dirty
     let dto_pending_seal =
-        super::compute_backup_status_dto(&policy, &lifecycle, false, true, false);
+        super::compute_backup_status_dto(&policy, &lifecycle, true, true, false, Some("h1"));
     assert_eq!(dto_pending_seal.status, "pending");
+    assert!(dto_pending_seal.has_unsaved_changes);
 
     // 3. Pending dirty changes
     lifecycle.backup_dirty = true;
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, true, false, false, Some("h1"));
     assert_eq!(dto.status, "pending");
+    assert!(dto.has_unsaved_changes);
 
-    // 4. Warning: outdated (> 14 days)
+    // 4. Outdated (> 14 days)
     lifecycle.backup_dirty = false;
     lifecycle.last_sync_backup_at = Some("2020-01-01T00:00:00Z".to_string());
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, true, false, false);
-    assert_eq!(dto.status, "warning");
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, true, false, false, Some("h1"));
+    assert_eq!(dto.status, "outdated");
+    assert!(!dto.has_unsaved_changes);
 
     // 5. Local folder disconnected
     policy.backup_sync_folder = Some("/non/existent/path/for/humoco/test".to_string());
     policy.sync_backup_enabled = false;
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, Some("h1"));
     assert_eq!(dto.status, "disconnected");
+    assert_eq!(dto.backup_mode, "localFolder");
 
-    // 6. Local folder healthy stays "ok" even when seal_pending_upload == true
+    // 6. Local folder healthy stays "ok" even when seal_pending_upload == true, when seal hash matches
     let temp_dir = temp_test_dir("backup_status_local_ok");
     policy.backup_sync_folder = Some(temp_dir.0.to_string_lossy().into_owned());
     lifecycle.last_backup_at = Some(chrono::Utc::now().to_rfc3339());
-    let dto_local = super::compute_backup_status_dto(&policy, &lifecycle, false, true, false);
+    lifecycle.last_local_backup_seal_hash = Some("h1".to_string());
+    let dto_local =
+        super::compute_backup_status_dto(&policy, &lifecycle, false, true, false, Some("h1"));
     assert_eq!(dto_local.status, "ok");
+    assert_eq!(dto_local.backup_mode, "localFolder");
+    assert!(!dto_local.has_unsaved_changes);
+
+    // 6b. Local folder becomes pending immediately after seal hash advances
+    let dto_local_dirty =
+        super::compute_backup_status_dto(&policy, &lifecycle, false, true, false, Some("h2"));
+    assert_eq!(dto_local_dirty.status, "pending");
+    assert!(dto_local_dirty.has_unsaved_changes);
 }
 
 #[test]
@@ -670,7 +694,7 @@ fn test_s07_2_compute_backup_status_dto_excludes_revoked_sync_targets() {
         ..Default::default()
     };
 
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
+    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, None);
     assert!(
         !dto.has_authorized_sync_backup_target,
         "S07-2: revoked friend/public syncs must not count as authorized backup targets"
@@ -687,12 +711,14 @@ fn test_s07_2_compute_backup_status_dto_excludes_revoked_sync_targets() {
         status: "active".to_string(),
         ..Default::default()
     });
-    let dto_active = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
+    let dto_active =
+        super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, None);
     assert!(dto_active.has_authorized_sync_backup_target);
 
     // Public sync with known channels excluding "backup" must NOT count
     policy.public_syncs[1].authorized_channels = vec!["card".to_string(), "wot".to_string()];
-    let dto_no_bkp = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
+    let dto_no_bkp =
+        super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, None);
     assert!(!dto_no_bkp.has_authorized_sync_backup_target);
     assert_eq!(dto_no_bkp.status, "notConfigured");
 
@@ -706,7 +732,8 @@ fn test_s07_2_compute_backup_status_dto_excludes_revoked_sync_targets() {
             status: "pending_auth".to_string(),
             ..Default::default()
         });
-    let dto_pending = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
+    let dto_pending =
+        super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, None);
     assert!(!dto_pending.has_authorized_sync_backup_target);
     assert_eq!(dto_pending.status, "notConfigured");
 
@@ -715,18 +742,72 @@ fn test_s07_2_compute_backup_status_dto_excludes_revoked_sync_targets() {
     policy
         .disabled_sync_urls
         .insert("https://pending-friend.example.org/sync.php".to_string());
-    let dto_disabled = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
+    let dto_disabled =
+        super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, None);
     assert!(!dto_disabled.has_authorized_sync_backup_target);
     assert_eq!(dto_disabled.status, "notConfigured");
 
     // Re-enabling friend sync makes it authorized, until runtime probe reports all unauthorized
     policy.disabled_sync_urls.clear();
-    let dto_ok = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false);
+    let dto_ok = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, None);
     assert!(dto_ok.has_authorized_sync_backup_target);
     let dto_runtime_unauth =
-        super::compute_backup_status_dto(&policy, &lifecycle, false, false, true);
+        super::compute_backup_status_dto(&policy, &lifecycle, false, false, true, None);
     assert!(!dto_runtime_unauth.has_authorized_sync_backup_target);
     assert_eq!(dto_runtime_unauth.status, "notConfigured");
+}
+
+#[test]
+fn plan10_manual_only_status_tracks_seal_hash_age_and_fails_safe_without_hash() {
+    let policy = crate::settings::SecurityPolicy {
+        backup_sync_folder: None,
+        sync_backup_enabled: false,
+        ..Default::default()
+    };
+    let fresh_ts = chrono::Utc::now().to_rfc3339();
+
+    // Fail-safe zero-compat: legacy timestamp without stored seal hash must be pending
+    let lc_no_hash = crate::settings::InternalLifecycleState {
+        last_backup_at: Some(fresh_ts.clone()),
+        last_local_backup_seal_hash: None,
+        ..Default::default()
+    };
+    let dto_no_hash =
+        super::compute_backup_status_dto(&policy, &lc_no_hash, false, false, false, Some("seal-1"));
+    assert_eq!(dto_no_hash.backup_mode, "manualOnly");
+    assert_eq!(dto_no_hash.status, "pending");
+    assert!(dto_no_hash.has_unsaved_changes);
+
+    // Fresh manual export matching current seal hash -> ok (Option 1A)
+    let lc_fresh = crate::settings::InternalLifecycleState {
+        last_backup_at: Some(fresh_ts),
+        last_local_backup_seal_hash: Some("seal-1".to_string()),
+        ..Default::default()
+    };
+    let dto_fresh =
+        super::compute_backup_status_dto(&policy, &lc_fresh, false, false, false, Some("seal-1"));
+    assert_eq!(dto_fresh.backup_mode, "manualOnly");
+    assert_eq!(dto_fresh.status, "ok");
+    assert!(!dto_fresh.has_unsaved_changes);
+
+    // After a transaction advances the seal hash -> immediately pending
+    let dto_after_tx =
+        super::compute_backup_status_dto(&policy, &lc_fresh, false, false, false, Some("seal-2"));
+    assert_eq!(dto_after_tx.backup_mode, "manualOnly");
+    assert_eq!(dto_after_tx.status, "pending");
+    assert!(dto_after_tx.has_unsaved_changes);
+
+    // Older than 14 days with matching seal hash -> outdated
+    let lc_old = crate::settings::InternalLifecycleState {
+        last_backup_at: Some("2020-01-01T00:00:00Z".to_string()),
+        last_local_backup_seal_hash: Some("seal-1".to_string()),
+        ..Default::default()
+    };
+    let dto_old =
+        super::compute_backup_status_dto(&policy, &lc_old, false, false, false, Some("seal-1"));
+    assert_eq!(dto_old.backup_mode, "manualOnly");
+    assert_eq!(dto_old.status, "outdated");
+    assert!(!dto_old.has_unsaved_changes);
 }
 
 #[test]
@@ -3256,7 +3337,7 @@ fn mark_wallet_backup_exported_requires_full_access_and_clears_dirty_flag() {
         assert_eq!(mode, human_money_core::AccessMode::DailyPay);
     }
 
-    let daily_err = mark_wallet_backup_exported_impl(Some("123456"), &state).unwrap_err();
+    let daily_err = mark_wallet_backup_exported_impl(Some("123456"), None, &state).unwrap_err();
     assert_eq!(daily_err.code, "error.auth.insufficientAccessMode");
 
     {
@@ -3268,7 +3349,7 @@ fn mark_wallet_backup_exported_requires_full_access_and_clears_dirty_flag() {
         assert_eq!(lc_before.last_backup_at, None);
     }
 
-    mark_wallet_backup_exported_impl(Some(password), &state).unwrap();
+    mark_wallet_backup_exported_impl(Some(password), None, &state).unwrap();
 
     let mut s = state.service.lock().unwrap();
     let lc_after = state
@@ -3279,6 +3360,177 @@ fn mark_wallet_backup_exported_requires_full_access_and_clears_dirty_flag() {
         lc_after.last_backup_at.is_some(),
         "mark_wallet_backup_exported_impl must set last_backup_at after Full elevation"
     );
+    assert!(
+        lc_after.last_local_backup_seal_hash.is_some(),
+        "mark_wallet_backup_exported_impl must persist the exported seal hash"
+    );
+}
+
+#[test]
+fn plan10_export_window_race_keeps_backup_pending_when_seal_advances() {
+    let base_dir = temp_test_dir("export_window_race");
+    let password = "TestPassword123!";
+    let mut service = setup_test_app(&base_dir.join("wallet"), "Alice", password);
+    service.unlock_session(password, 600).unwrap();
+    let state = crate::test_support::create_test_state(service);
+
+    let exported = export_wallet_backup_file_with_standards_impl(
+        crate::models::BackupProtectionMode::MnemonicOnly,
+        None,
+        Some(password),
+        &state,
+        HashMap::new(),
+    )
+    .unwrap();
+    let exported_hash = exported
+        .exported_seal_hash
+        .clone()
+        .expect("exported backup must carry exported_seal_hash");
+
+    // Simulate a wallet mutation arriving while the OS save dialog is open
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_ui_preferences(&mut s, Some(password), |prefs| {
+                prefs.balance_view_mode = "net".to_string();
+            })
+            .unwrap();
+    }
+
+    // Confirming the export must record the OLD exported hash and keep backup_dirty = true
+    mark_wallet_backup_exported_impl(Some(password), Some(&exported_hash), &state).unwrap();
+
+    let mut s = state.service.lock().unwrap();
+    let lc = state
+        .get_or_load_internal_lifecycle(&mut s, Some(password))
+        .unwrap();
+    assert_eq!(lc.last_local_backup_seal_hash.as_deref(), Some(exported_hash.as_str()));
+    assert!(lc.backup_dirty, "mutation during save dialog must leave backup dirty");
+    drop(s);
+
+    let status = super::get_backup_status_impl(&state).unwrap();
+    assert_eq!(status.backup_mode, "manualOnly");
+    assert_eq!(status.status, "pending");
+    assert!(status.has_unsaved_changes);
+}
+
+#[test]
+fn plan10_cosmetic_ui_pref_preserves_clean_manual_backup_without_masking_dirty_tx() {
+    let base_dir = temp_test_dir("cosmetic_ui_pref_seal");
+    let password = "TestPassword123!";
+    let mut service = setup_test_app(&base_dir.join("wallet"), "Alice", password);
+    service.unlock_session(password, 600).unwrap();
+    let state = crate::test_support::create_test_state(service);
+
+    // 1. Start from a fresh manual export
+    let exported = export_wallet_backup_file_with_standards_impl(
+        crate::models::BackupProtectionMode::MnemonicOnly,
+        None,
+        Some(password),
+        &state,
+        HashMap::new(),
+    )
+    .unwrap();
+    assert!(
+        exported.exported_seal_hash.as_deref().is_some_and(|h| !h.is_empty()),
+        "exported_seal_hash must be non-empty"
+    );
+    mark_wallet_backup_exported_impl(
+        Some(password),
+        exported.exported_seal_hash.as_deref(),
+        &state,
+    )
+    .unwrap();
+    let clean_status = super::get_backup_status_impl(&state).unwrap();
+    assert_eq!(clean_status.backup_mode, "manualOnly");
+    assert_eq!(clean_status.status, "ok");
+    assert!(!clean_status.has_unsaved_changes);
+
+    // 2. Cosmetic UI preference change preserves clean manual status
+    crate::services::settings_service::patch_ui_preferences_impl(
+        crate::settings::UiPreferencesPatch {
+            balance_view_mode: Some("net".to_string()),
+            ..Default::default()
+        },
+        Some(password.to_string()),
+        &state,
+    )
+    .unwrap();
+    let after_cosmetic = super::get_backup_status_impl(&state).unwrap();
+    assert_eq!(after_cosmetic.status, "ok");
+    assert!(!after_cosmetic.has_unsaved_changes);
+
+    // 3. Real mutation advances seal without updating last_local_backup_seal_hash -> pending
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_ui_preferences(&mut s, Some(password), |prefs| {
+                prefs.market_show_unknown = false;
+            })
+            .unwrap();
+    }
+    let after_real_change = super::get_backup_status_impl(&state).unwrap();
+    assert_eq!(after_real_change.status, "pending");
+
+    // 4. Subsequent cosmetic UI change MUST NOT mask the unsaved real change
+    crate::services::settings_service::patch_ui_preferences_impl(
+        crate::settings::UiPreferencesPatch {
+            balance_view_mode: Some("spendable".to_string()),
+            ..Default::default()
+        },
+        Some(password.to_string()),
+        &state,
+    )
+    .unwrap();
+    let after_second_cosmetic = super::get_backup_status_impl(&state).unwrap();
+    assert_eq!(after_second_cosmetic.status, "pending");
+    assert!(after_second_cosmetic.has_unsaved_changes);
+}
+
+#[test]
+fn plan10_sync_wallet_backup_folder_leaves_status_ok_on_first_and_repeat_sync() {
+    let base_dir = temp_test_dir("folder_sync_seal_ok");
+    let backup_folder = base_dir.join("cloud_folder");
+    fs::create_dir_all(&backup_folder).unwrap();
+    let password = "TestPassword123!";
+    let mut service = setup_test_app(&base_dir.join("wallet"), "Alice", password);
+    service.unlock_session(password, 600).unwrap();
+    let state = crate::test_support::create_test_state(service);
+
+    // 1. First sync changes security_policy (backup_sync_folder + mode) -> must follow-up sync
+    //    and record the post-policy seal hash so status immediately reports "ok".
+    super::sync_wallet_backup_folder_with_standards_impl(
+        backup_folder.to_string_lossy().to_string(),
+        crate::models::BackupProtectionMode::MnemonicOnly,
+        None,
+        Some(password),
+        false,
+        &state,
+        HashMap::new(),
+    )
+    .unwrap();
+    let after_first = super::get_backup_status_impl(&state).unwrap();
+    assert_eq!(after_first.backup_mode, "localFolder");
+    assert_eq!(after_first.status, "ok");
+    assert!(!after_first.has_unsaved_changes);
+    assert!(!after_first.backup_dirty);
+
+    // 2. Repeat sync with unchanged policy must stay "ok" without unnecessary policy bump.
+    super::sync_wallet_backup_folder_with_standards_impl(
+        backup_folder.to_string_lossy().to_string(),
+        crate::models::BackupProtectionMode::MnemonicOnly,
+        None,
+        Some(password),
+        false,
+        &state,
+        HashMap::new(),
+    )
+    .unwrap();
+    let after_repeat = super::get_backup_status_impl(&state).unwrap();
+    assert_eq!(after_repeat.backup_mode, "localFolder");
+    assert_eq!(after_repeat.status, "ok");
+    assert!(!after_repeat.has_unsaved_changes);
+    assert!(!after_repeat.backup_dirty);
 }
 
 #[tokio::test]

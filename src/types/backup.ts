@@ -57,6 +57,7 @@ export interface BackupSummaryDto {
 export interface ExportedBackupFileDto {
     containerJson: string;
     summary: BackupSummaryDto;
+    exportedSealHash?: string | null;
 }
 
 export interface RestoreOutcomeDto {

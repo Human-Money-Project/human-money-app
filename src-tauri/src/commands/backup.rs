@@ -34,9 +34,14 @@ pub fn export_wallet_backup_file(
 #[tauri::command]
 pub fn mark_wallet_backup_exported(
     password: Option<String>,
+    exported_seal_hash: Option<String>,
     state: tauri::State<AppState>,
 ) -> Result<(), FrontendError> {
-    backup_service::mark_wallet_backup_exported_impl(password.as_deref(), &state)
+    backup_service::mark_wallet_backup_exported_impl(
+        password.as_deref(),
+        exported_seal_hash.as_deref(),
+        &state,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

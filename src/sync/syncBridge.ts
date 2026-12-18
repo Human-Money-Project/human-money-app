@@ -87,6 +87,8 @@ export function afterWalletMutation(
         ...(options?.syncMembers ? { syncMembers: true } : {}),
     });
 
+    dispatchBackupUpdated();
+
     if (options?.contactsUpdated) {
         emitAppEvent(APP_EVENTS.CONTACTS_UPDATED);
     }

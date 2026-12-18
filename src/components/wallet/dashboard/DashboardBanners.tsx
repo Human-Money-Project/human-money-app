@@ -27,6 +27,7 @@ import { formatAmount, formatUtcCalendarDate } from '../../../utils/format';
 import { evaluateWalletSyncAlert } from '../../../utils/walletSyncAlert';
 import type { useNavigation } from '../../../context/NavigationContext';
 import type {
+    FrontendAutoBackupStatusDto,
     FrontendPendingNonContactPayment,
     FrontendPendingSignRequest,
     FrontendPendingTolerancePayment,
@@ -54,6 +55,7 @@ interface DashboardBannersProps {
     protectionStatus: RecoveryProtectionStatusDto | null;
     hasProtectionRisk: boolean;
     hasAnyVouchers?: boolean;
+    backupStatus?: FrontendAutoBackupStatusDto | null;
     isBackupOutdated: boolean;
     soleDeprecatingSunsetAt?: number | null;
     rehearsalSnoozed: boolean;
@@ -92,6 +94,7 @@ export function DashboardBanners({
     protectionStatus,
     hasProtectionRisk,
     hasAnyVouchers = true,
+    backupStatus = null,
     isBackupOutdated,
     soleDeprecatingSunsetAt = null,
     rehearsalSnoozed,
@@ -1060,69 +1063,127 @@ export function DashboardBanners({
             )}
 
             {hasProtectionRisk &&
-                (!protectionStatus?.hasIdentityRecovery ||
-                    !protectionStatus?.hasVoucherBackup ||
-                    isBackupOutdated) && (
-                    <Card
-                        variant="glass"
-                        className="py-3 px-4 flex flex-wrap gap-3 items-center justify-between border-l-4 border-l-amber-500 bg-amber-50/40"
-                        hover
-                        onClick={() =>
-                            onNavigate({
-                                view: 'settings',
-                                initialSection:
-                                    !protectionStatus?.hasIdentityRecovery &&
-                                    protectionStatus?.hasVoucherBackup &&
-                                    !isBackupOutdated
-                                        ? 'security'
-                                        : 'backup',
-                            })
-                        }
-                        data-testid="protection-warning-banner"
-                    >
-                        <div className="flex items-center gap-4 min-w-0">
-                            <div className="p-2 rounded-xl bg-amber-500 text-white shrink-0">
-                                <ShieldAlert size={20} />
-                            </div>
-                            <div className="min-w-0">
-                                <p className="font-bold text-sm text-theme-secondary truncate">
-                                    {t('dashboard.protectionWarningTitle')}
-                                </p>
-                                <p className="text-xs text-theme-light line-clamp-2">
-                                    {!protectionStatus?.hasIdentityRecovery &&
-                                    !protectionStatus?.hasVoucherBackup
-                                        ? t(
-                                              hasAnyVouchers
-                                                  ? 'dashboard.protectionWarningBoth'
-                                                  : 'dashboard.protectionWarningBothProfileOnly',
-                                          )
-                                        : protectionStatus?.hasIdentityRecovery &&
-                                            !protectionStatus?.hasVoucherBackup
-                                          ? t(
-                                                hasAnyVouchers
-                                                    ? 'dashboard.protectionWarningSyncOnly'
-                                                    : 'dashboard.protectionWarningSyncOnlyProfileOnly',
-                                            )
-                                          : !protectionStatus?.hasIdentityRecovery &&
-                                              protectionStatus?.hasVoucherBackup
+                (() => {
+                    const hasIdentity = Boolean(protectionStatus?.hasIdentityRecovery);
+                    const isFreshManualOnly =
+                        hasIdentity &&
+                        backupStatus?.backupMode === 'manualOnly' &&
+                        backupStatus.status === 'ok';
+                    const isMissingOrStaleBackup =
+                        !protectionStatus?.hasVoucherBackup && !isFreshManualOnly;
+                    const showWarning =
+                        !hasIdentity || isMissingOrStaleBackup || isBackupOutdated;
+
+                    if (isFreshManualOnly && !isBackupOutdated) {
+                        return (
+                            <Card
+                                variant="glass"
+                                className="py-3 px-4 flex flex-wrap gap-3 items-center justify-between border-l-4 border-l-sky-500 bg-sky-50/40"
+                                hover
+                                onClick={() =>
+                                    onNavigate({
+                                        view: 'settings',
+                                        initialSection: 'sync',
+                                    })
+                                }
+                                data-testid="manual-backup-postbox-tip-banner"
+                            >
+                                <div className="flex items-center gap-4 min-w-0">
+                                    <div className="p-2 rounded-xl bg-sky-600 text-white shrink-0">
+                                        <ShieldCheck size={20} />
+                                    </div>
+                                    <div className="min-w-0">
+                                        <p className="font-bold text-sm text-theme-secondary truncate">
+                                            {t(
+                                                'dashboard.manualBackupTipTitle',
+                                                'Nur manuelle Sicherung aktiv',
+                                            )}
+                                        </p>
+                                        <p className="text-xs text-theme-light line-clamp-2">
+                                            {t(
+                                                'dashboard.manualBackupTipDesc',
+                                                'Ein Online-Postfach sichert automatisch und schützt dich davor, mit einer veralteten Sicherung aus Versehen doppelt auszugeben.',
+                                            )}
+                                        </p>
+                                    </div>
+                                </div>
+                                <Button
+                                    variant="secondary"
+                                    size="xs"
+                                    className="shadow-none shrink-0"
+                                >
+                                    {t(
+                                        'dashboard.setupPostboxButton',
+                                        'Online-Postfach einrichten',
+                                    )}
+                                </Button>
+                            </Card>
+                        );
+                    }
+
+                    if (!showWarning) {
+                        return null;
+                    }
+
+                    return (
+                        <Card
+                            variant="glass"
+                            className="py-3 px-4 flex flex-wrap gap-3 items-center justify-between border-l-4 border-l-amber-500 bg-amber-50/40"
+                            hover
+                            onClick={() =>
+                                onNavigate({
+                                    view: 'settings',
+                                    initialSection:
+                                        !hasIdentity &&
+                                        protectionStatus?.hasVoucherBackup &&
+                                        !isBackupOutdated
+                                            ? 'security'
+                                            : 'backup',
+                                })
+                            }
+                            data-testid="protection-warning-banner"
+                        >
+                            <div className="flex items-center gap-4 min-w-0">
+                                <div className="p-2 rounded-xl bg-amber-500 text-white shrink-0">
+                                    <ShieldAlert size={20} />
+                                </div>
+                                <div className="min-w-0">
+                                    <p className="font-bold text-sm text-theme-secondary truncate">
+                                        {t('dashboard.protectionWarningTitle')}
+                                    </p>
+                                    <p className="text-xs text-theme-light line-clamp-2">
+                                        {!hasIdentity && !protectionStatus?.hasVoucherBackup
                                             ? t(
                                                   hasAnyVouchers
-                                                      ? 'dashboard.protectionWarningIdentityOnly'
-                                                      : 'dashboard.protectionWarningIdentityOnlyProfileOnly',
+                                                      ? 'dashboard.protectionWarningBoth'
+                                                      : 'dashboard.protectionWarningBothProfileOnly',
                                               )
-                                            : t('dashboard.backupReminderDesc')}
-                                </p>
+                                            : hasIdentity && !protectionStatus?.hasVoucherBackup
+                                              ? t(
+                                                    hasAnyVouchers
+                                                        ? 'dashboard.protectionWarningSyncOnly'
+                                                        : 'dashboard.protectionWarningSyncOnlyProfileOnly',
+                                                )
+                                              : !hasIdentity && protectionStatus?.hasVoucherBackup
+                                                ? t(
+                                                      hasAnyVouchers
+                                                          ? 'dashboard.protectionWarningIdentityOnly'
+                                                          : 'dashboard.protectionWarningIdentityOnlyProfileOnly',
+                                                  )
+                                                : t('dashboard.backupReminderDesc')}
+                                    </p>
+                                </div>
                             </div>
-                        </div>
-                        <Button
-                            variant="primary"
-                            size="xs"
-                            className="shadow-none shrink-0 bg-amber-500 hover:bg-amber-600 border-amber-600 text-white"
-                        >
-                            {t('dashboard.protectionWarningButton')}
-                        </Button>
-                    </Card>
-                )}
+                            <Button
+                                variant="primary"
+                                size="xs"
+                                className="shadow-none shrink-0 bg-amber-500 hover:bg-amber-600 border-amber-600 text-white"
+                            >
+                                {t('dashboard.protectionWarningButton')}
+                            </Button>
+                        </Card>
+                    );
+                })()}
 
             {soleDeprecatingSunsetAt != null && soleDeprecatingSunsetAt > 0 && (
                 <Card

@@ -981,4 +981,57 @@ describe('Dashboard Component', () => {
             dateNowSpy.mockRestore();
         }
     });
+
+    it('PLAN-10 Option 2.1: shows calm Postbox tip for fresh manual backup and warning once unsaved changes exist', async () => {
+        const { backupService } = await import('../../../services/backupService');
+        vi.mocked(recoveryService.getRecoveryProtectionStatus).mockResolvedValue({
+            hasVoucher: true,
+            confirmedGuardiansCount: 0,
+            requiredThreshold: 0,
+            guardians: [],
+            emergencySheetConfirmedAt: Math.floor(Date.now() / 1000),
+            hasIdentityRecovery: true,
+            syncBackupCount: 0,
+            hasSyncBackup: false,
+            hasLocalBackup: false,
+            hasVoucherBackup: false,
+            guardianWards: [],
+            rehearsalDue: false,
+        });
+        const statusSpy = vi.spyOn(backupService, 'getBackupStatus').mockResolvedValue({
+            status: 'ok',
+            backupMode: 'manualOnly',
+            hasUnsavedChanges: false,
+            lastBackupAt: new Date().toISOString(),
+            backupDirty: false,
+            syncFolder: null,
+            changedBlobs: null,
+            syncBackupEnabled: false,
+            lastSyncBackupAt: null,
+            hasAuthorizedSyncBackupTarget: false,
+        });
+        try {
+            const first = render(<Dashboard />);
+            expect(await screen.findByTestId('manual-backup-postbox-tip-banner')).toBeInTheDocument();
+            expect(screen.queryByTestId('protection-warning-banner')).not.toBeInTheDocument();
+            first.unmount();
+
+            statusSpy.mockResolvedValue({
+                status: 'pending',
+                backupMode: 'manualOnly',
+                hasUnsavedChanges: true,
+                lastBackupAt: new Date().toISOString(),
+                backupDirty: true,
+                syncFolder: null,
+                changedBlobs: null,
+                syncBackupEnabled: false,
+                lastSyncBackupAt: null,
+                hasAuthorizedSyncBackupTarget: false,
+            });
+            render(<Dashboard />);
+            expect(await screen.findByTestId('protection-warning-banner')).toBeInTheDocument();
+        } finally {
+            statusSpy.mockRestore();
+        }
+    });
 });

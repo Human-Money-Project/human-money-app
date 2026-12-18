@@ -121,6 +121,8 @@ pub struct FrontendBackupSummaryDto {
 pub struct FrontendExportedBackupDto {
     pub container_json: String,
     pub summary: FrontendBackupSummaryDto,
+    #[serde(default)]
+    pub exported_seal_hash: Option<String>,
 }
 
 /// Outcome of a staged restore, including local state and post-restore L2 reconciliation.
@@ -141,7 +143,9 @@ pub struct FrontendRestoreOutcomeDto {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FrontendAutoBackupStatusDto {
-    pub status: String, // "ok" | "pending" | "warning" | "disconnected" | "notConfigured" | "locked"
+    pub status: String, // "ok" | "pending" | "outdated" | "warning" | "disconnected" | "notConfigured" | "locked"
+    pub backup_mode: String, // "onlinePostbox" | "localFolder" | "manualOnly" | "none"
+    pub has_unsaved_changes: bool,
     pub last_backup_at: Option<String>,
     pub backup_dirty: bool,
     pub sync_folder: Option<String>,

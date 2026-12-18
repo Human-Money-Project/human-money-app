@@ -36,6 +36,14 @@ pub(super) fn pin_current_seal_for_backup(
     Ok(())
 }
 
+pub(super) fn current_seal_hash(service: &AppService) -> Option<String> {
+    service
+        .get_current_seal()
+        .ok()
+        .flatten()
+        .and_then(|s| s.compute_hash().ok())
+}
+
 pub(crate) fn build_portable_backup_container_impl(
     protection: BackupProtection<'_>,
     password: Option<&str>,
@@ -43,6 +51,7 @@ pub(crate) fn build_portable_backup_container_impl(
     custom_standards: HashMap<String, String>,
 ) -> Result<FrontendExportedBackupDto, FrontendError> {
     pin_current_seal_for_backup(service, password)?;
+    let exported_seal_hash = current_seal_hash(service);
     let diff = service
         .create_differential_backup(None, protection, password)
         .map_err(FrontendError::from)?;
@@ -72,6 +81,7 @@ pub(crate) fn build_portable_backup_container_impl(
             destination_path: String::new(),
             custom_standard_count,
         },
+        exported_seal_hash,
     })
 }
 
@@ -117,15 +127,27 @@ pub(crate) fn export_wallet_backup_file_impl(
 
 pub(crate) fn mark_wallet_backup_exported_impl(
     password: Option<&str>,
+    exported_seal_hash: Option<&str>,
     state: &AppState,
 ) -> Result<(), FrontendError> {
     let (mut service, resolved_pw) =
         state.authorize_and_lock_secret(crate::state::RequiredAccess::Full, password)?;
     let pw = resolved_pw.as_deref().map(String::as_str);
+    let current_hash = current_seal_hash(&service);
+    let recorded_hash = exported_seal_hash
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(str::to_string)
+        .or_else(|| current_hash.clone());
+    let still_dirty = match (&recorded_hash, &current_hash) {
+        (Some(recorded), Some(current)) => recorded != current,
+        _ => false,
+    };
     state
         .mutate_internal_lifecycle(&mut service, pw, |lc| {
             lc.last_backup_at = Some(Utc::now().to_rfc3339());
-            lc.backup_dirty = false;
+            lc.last_local_backup_seal_hash = recorded_hash.clone();
+            lc.backup_dirty = still_dirty;
         })
         .map_err(FrontendError::from)?;
     Ok(())
@@ -227,21 +249,29 @@ pub(crate) fn sync_backup_folder_impl(
     })
 }
 
-pub(crate) fn sync_wallet_backup_folder_impl(
+pub(crate) fn sync_wallet_backup_folder_with_standards_impl(
     folder_path: String,
     protection_mode: BackupProtectionMode,
     backup_password: Option<&str>,
     password: Option<&str>,
     force_full: bool,
     state: &AppState,
-    app: &tauri::AppHandle,
+    custom_standards: HashMap<String, String>,
 ) -> Result<FrontendBackupSummaryDto, FrontendError> {
     let (expected_mode, protection) = parse_protection_mode(protection_mode, backup_password)?;
-    let custom_standards = collect_custom_standards(app);
     // H2: Changing backup destination folder / policy requires Full access even for encrypted_wallet mode.
     let mut service = state.authorize_and_lock(crate::state::RequiredAccess::Full, password)?;
     let target_dir = resolve_profile_backup_subdir(Path::new(&folder_path), &service)?;
-    let summary = sync_backup_folder_impl(
+    let current_policy = state
+        .get_or_load_security_policy(&mut service, password)
+        .map_err(FrontendError::from)?;
+    let policy_changed = current_policy.backup_sync_folder.as_deref()
+        != Some(folder_path.as_str())
+        || current_policy.backup_protection_mode.as_deref()
+            != Some(protection_mode.as_str());
+
+    let follow_up_standards = policy_changed.then(|| custom_standards.clone());
+    let mut summary = sync_backup_folder_impl(
         &target_dir,
         expected_mode,
         protection,
@@ -251,20 +281,60 @@ pub(crate) fn sync_wallet_backup_folder_impl(
         custom_standards,
     )?;
 
-    state
-        .mutate_security_policy(&mut service, password, |policy| {
-            policy.backup_sync_folder = Some(folder_path);
-            policy.backup_protection_mode = Some(protection_mode.as_str().to_string());
-        })
-        .map_err(FrontendError::from)?;
+    if let Some(follow_up_standards) = follow_up_standards {
+        state
+            .mutate_security_policy(&mut service, password, |policy| {
+                policy.backup_sync_folder = Some(folder_path);
+                policy.backup_protection_mode = Some(protection_mode.as_str().to_string());
+            })
+            .map_err(FrontendError::from)?;
+        let follow_up = sync_backup_folder_impl(
+            &target_dir,
+            expected_mode,
+            protection,
+            password,
+            false,
+            &mut service,
+            follow_up_standards,
+        )?;
+        summary.timestamp = follow_up.timestamp;
+        summary.total_blobs = follow_up.total_blobs;
+        summary.changed_blobs += follow_up.changed_blobs;
+        summary.deleted_blobs += follow_up.deleted_blobs;
+        summary.upload_bytes += follow_up.upload_bytes;
+    }
+
+    let synced_seal_hash = current_seal_hash(&service);
     state
         .mutate_internal_lifecycle(&mut service, password, |lc| {
-            lc.last_backup_at = Some(Utc::now().to_rfc3339());
+            lc.last_backup_at = Some(summary.timestamp.clone());
+            lc.last_local_backup_seal_hash = synced_seal_hash.clone();
             lc.backup_dirty = false;
         })
         .map_err(FrontendError::from)?;
 
     Ok(summary)
+}
+
+pub(crate) fn sync_wallet_backup_folder_impl(
+    folder_path: String,
+    protection_mode: BackupProtectionMode,
+    backup_password: Option<&str>,
+    password: Option<&str>,
+    force_full: bool,
+    state: &AppState,
+    app: &tauri::AppHandle,
+) -> Result<FrontendBackupSummaryDto, FrontendError> {
+    let custom_standards = collect_custom_standards(app);
+    sync_wallet_backup_folder_with_standards_impl(
+        folder_path,
+        protection_mode,
+        backup_password,
+        password,
+        force_full,
+        state,
+        custom_standards,
+    )
 }
 
 pub(crate) fn find_local_profile_collision_impl(

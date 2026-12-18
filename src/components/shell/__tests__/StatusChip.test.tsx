@@ -521,7 +521,7 @@ describe('StatusChip Component', () => {
         });
 
         fireEvent.click(screen.getByTestId('status-chip-button'));
-        expect(screen.getByText('Backup-Ordner ist nicht erreichbar.')).toBeInTheDocument();
+        expect(screen.getByText('Sicherungsordner ist nicht erreichbar.')).toBeInTheDocument();
         expect(screen.getByText('Sync wartet auf Freigabe.')).toBeInTheDocument();
         expect(screen.queryByTestId('status-chip-row-ads')).not.toBeInTheDocument();
 
@@ -938,5 +938,115 @@ describe('StatusChip Component', () => {
                 rateLimitManager.clearCooldown();
             });
         }
+    });
+
+    it('PLAN-10 Option 1A: shows healthy pill for fresh manual backup and switches to warning immediately after unsaved change or pending postbox sync', async () => {
+        vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValue({
+            connectedCount: 0,
+            pendingCount: 0,
+            failingCount: 0,
+            friendSyncs: 0,
+            publicSyncs: 0,
+            hasOwnSync: false,
+            lastSyncAt: null,
+        });
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue({
+            status: 'ok',
+            backupMode: 'manualOnly',
+            hasUnsavedChanges: false,
+            lastBackupAt: new Date().toISOString(),
+            backupDirty: false,
+            syncFolder: null,
+            changedBlobs: null,
+            syncBackupEnabled: false,
+            lastSyncBackupAt: null,
+            hasAuthorizedSyncBackupTarget: false,
+        });
+
+        render(<StatusChip />);
+        await waitFor(() => {
+            expect(screen.getByTestId('status-chip-button')).toHaveTextContent('Alles in Ordnung');
+        });
+        fireEvent.click(screen.getByTestId('status-chip-button'));
+        expect(screen.getByTestId('status-chip-row-backup')).toHaveTextContent(
+            /Manuell gesichert/i,
+        );
+
+        // Transaction invalidates manual backup -> orange warning immediately
+        await act(async () => {
+            emitAppEvent(APP_EVENTS.BACKUP_UPDATED, {
+                status: 'pending',
+                backupMode: 'manualOnly',
+                hasUnsavedChanges: true,
+                lastBackupAt: new Date().toISOString(),
+                backupDirty: false,
+                syncFolder: null,
+                changedBlobs: null,
+                syncBackupEnabled: false,
+                lastSyncBackupAt: null,
+                hasAuthorizedSyncBackupTarget: false,
+            });
+        });
+        await waitFor(() => {
+            expect(screen.getByTestId('status-chip-button')).toHaveTextContent('1 Empfehlung');
+        });
+        expect(screen.getByTestId('status-chip-row-backup')).toHaveTextContent(
+            /Neue Änderungen noch nicht gesichert/i,
+        );
+
+        // Online-Postfach pending upload -> orange warning with postbox-specific message
+        await act(async () => {
+            emitAppEvent(APP_EVENTS.BACKUP_UPDATED, {
+                status: 'pending',
+                backupMode: 'onlinePostbox',
+                hasUnsavedChanges: true,
+                lastBackupAt: null,
+                backupDirty: false,
+                syncFolder: null,
+                changedBlobs: null,
+                syncBackupEnabled: true,
+                lastSyncBackupAt: new Date().toISOString(),
+                hasAuthorizedSyncBackupTarget: true,
+            });
+        });
+        await waitFor(() => {
+            expect(screen.getByTestId('status-chip-row-backup')).toHaveTextContent(
+                /Online-Postfach gesichert/i,
+            );
+        });
+    });
+
+    it('PLAN-10 regression: treats ghost postbox (stale lastSyncBackupAt with backupMode none) as warning, never healthy', async () => {
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue({
+            status: 'notConfigured',
+            backupMode: 'none',
+            hasUnsavedChanges: false,
+            lastBackupAt: null,
+            backupDirty: false,
+            syncFolder: null,
+            changedBlobs: null,
+            syncBackupEnabled: true,
+            lastSyncBackupAt: '2026-12-18T10:00:00Z',
+            hasAuthorizedSyncBackupTarget: false,
+        });
+        vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValue({
+            connectedCount: 0,
+            pendingCount: 0,
+            friendSyncs: 0,
+            publicSyncs: 0,
+            hasOwnSync: false,
+            lastSyncAt: null,
+        });
+
+        render(<StatusChip />);
+        await waitFor(() => {
+            expect(screen.getByTestId('status-chip-button')).toHaveTextContent('1 Empfehlung');
+        });
+        expect(screen.getByTestId('status-chip-button')).not.toHaveTextContent('Alles in Ordnung');
+
+        fireEvent.click(screen.getByTestId('status-chip-button'));
+        expect(screen.getByTestId('status-chip-row-backup')).toHaveTextContent(
+            /Noch keine Sicherung vorhanden\./i,
+        );
     });
 });

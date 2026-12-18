@@ -216,8 +216,12 @@ export type AutoBackupStatus =
     | 'manualOnly'
     | 'locked';
 
+export type BackupMode = 'onlinePostbox' | 'localFolder' | 'manualOnly' | 'none';
+
 export interface FrontendAutoBackupStatusDto {
     status: AutoBackupStatus;
+    backupMode?: BackupMode;
+    hasUnsavedChanges?: boolean;
     lastBackupAt?: string | null;
     backupDirty: boolean;
     syncFolder?: string | null;

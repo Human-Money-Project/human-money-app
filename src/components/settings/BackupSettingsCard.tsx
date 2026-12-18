@@ -25,22 +25,23 @@ import { translateError, translateErrorList, stringifyError } from '../../utils/
 import { logger } from '../../utils/log';
 import { BACKUP_UPDATED_EVENT, dispatchBackupUpdated } from '../../sync/syncBridge';
 import { notifySyncStatusUpdated, SYNC_STATUS_UPDATED_EVENT } from '../../utils/syncEvents';
-import { canRevealInDir, pickDirectoryPath, saveBytesToFile } from '../../utils/fileIo';
+import { canRevealInDir, pickDirectoryPath, saveBytesToFile, shareOrSaveBytes } from '../../utils/fileIo';
 import { isAndroidPlatform } from '../../utils/platform';
-import { 
-    Archive, 
-    KeyRound, 
-    FolderSync, 
-    FileArchive, 
-    CheckCircle2, 
-    AlertCircle, 
-    Clock, 
-    ShieldCheck, 
+import {
+    Archive,
+    KeyRound,
+    FolderSync,
+    FileArchive,
+    CheckCircle2,
+    AlertCircle,
+    AlertTriangle,
+    Clock,
+    ShieldCheck,
     Folder,
     RefreshCw,
     Cloud,
     Info,
-    X
+    X,
 } from 'lucide-react';
 
 interface BackupSettingsCardProps {
@@ -88,10 +89,13 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                 if (active) setBackupStatus(st);
             })?.catch(() => {});
         };
+        const refreshProtection = () => {
+            recoveryService.getRecoveryProtectionStatus().then((prot) => {
+                if (active) setRecoveryProtectionStatus(prot);
+            })?.catch(() => {});
+        };
         refreshBackupStatus();
-        recoveryService.getRecoveryProtectionStatus().then((prot) => {
-            if (active) setRecoveryProtectionStatus(prot);
-        })?.catch(() => {});
+        refreshProtection();
 
         const refreshOverview = () => {
             if (typeof marketService?.getSyncOverviewStatus === 'function') {
@@ -104,6 +108,11 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
         };
         refreshOverview();
 
+        const handleSyncStatusUpdated = () => {
+            refreshOverview();
+            refreshProtection();
+        };
+
         const handleBackupUpdated = (event: Event) => {
             const detail = (event as CustomEvent<FrontendAutoBackupStatusDto | undefined>).detail;
             if (detail) {
@@ -113,11 +122,11 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
             }
         };
         window.addEventListener(BACKUP_UPDATED_EVENT, handleBackupUpdated);
-        window.addEventListener(SYNC_STATUS_UPDATED_EVENT, refreshOverview);
+        window.addEventListener(SYNC_STATUS_UPDATED_EVENT, handleSyncStatusUpdated);
         return () => {
             active = false;
             window.removeEventListener(BACKUP_UPDATED_EVENT, handleBackupUpdated);
-            window.removeEventListener(SYNC_STATUS_UPDATED_EVENT, refreshOverview);
+            window.removeEventListener(SYNC_STATUS_UPDATED_EVENT, handleSyncStatusUpdated);
         };
     }, []);
 
@@ -160,6 +169,16 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
         return true;
     };
 
+    const refreshAndDispatchBackupStatus = async () => {
+        const updatedStatus = await backupService.getBackupStatus?.()?.catch(() => null);
+        if (updatedStatus) {
+            setBackupStatus(updatedStatus);
+            dispatchBackupUpdated(updatedStatus);
+        } else {
+            dispatchBackupUpdated();
+        }
+    };
+
     const handleToggleAutoBackup = async (enabled: boolean) => {
         const prev = autoBackupEnabled;
         setAutoBackupEnabled(enabled);
@@ -188,6 +207,7 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                     },
                 });
             }
+            await refreshAndDispatchBackupStatus();
         } catch (err) {
             setAutoBackupEnabled(prev);
             setFeedback({ type: 'error', message: translateError(err, t) });
@@ -222,6 +242,7 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                     },
                 });
             }
+            await refreshAndDispatchBackupStatus();
         } catch (err) {
             setSyncBackupEnabled(prev);
             setFeedback({ type: 'error', message: translateError(err, t) });
@@ -259,13 +280,7 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                         },
                     });
                 }
-                const updatedStatus = await backupService.getBackupStatus().catch(() => null);
-                if (updatedStatus) {
-                    setBackupStatus(updatedStatus);
-                    dispatchBackupUpdated(updatedStatus);
-                } else {
-                    dispatchBackupUpdated();
-                }
+                await refreshAndDispatchBackupStatus();
             } else if (res.authorizedTargets === 0) {
                 setFeedback({
                     type: 'error',
@@ -336,6 +351,7 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                     },
                 });
             }
+            await refreshAndDispatchBackupStatus();
         } catch (err) {
             setSyncFolder(prevFolder);
             logger.error(`Clear backup folder failed: ${stringifyError(err)}`);
@@ -364,28 +380,45 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
             if (!prepared) return;
 
             const defaultName = `humoco-backup-${new Date().toISOString().slice(0, 10)}.hmcbackup`;
-            const saved = await saveBytesToFile(
-                new TextEncoder().encode(prepared.exported.containerJson),
-                {
-                    defaultFilename: defaultName,
-                    filters: [{ name: 'HuMoCo Backup', extensions: ['hmcbackup'] }],
-                    uiPreferences: config?.uiPreferences,
-                    protectAction,
-                    mimeType: 'application/json',
-                },
-            );
+            const saved = isAndroid
+                ? await shareOrSaveBytes(
+                      new TextEncoder().encode(prepared.exported.containerJson),
+                      {
+                          defaultFilename: defaultName,
+                          filters: [{ name: 'HuMoCo Backup', extensions: ['hmcbackup'] }],
+                          uiPreferences: config?.uiPreferences,
+                          protectAction,
+                          mimeType: 'application/json',
+                          preferShare: true,
+                          shareTitle: t('settings.exportFileButton'),
+                      },
+                  )
+                : await saveBytesToFile(
+                      new TextEncoder().encode(prepared.exported.containerJson),
+                      {
+                          defaultFilename: defaultName,
+                          filters: [{ name: 'HuMoCo Backup', extensions: ['hmcbackup'] }],
+                          uiPreferences: config?.uiPreferences,
+                          protectAction,
+                          mimeType: 'application/json',
+                      },
+                  );
             if (!saved) return;
 
             let markedExported = false;
             const explicitWalletPassword = prepared.walletPassword;
+            const exportedSealHash = prepared.exported.exportedSealHash ?? null;
             try {
                 if (explicitWalletPassword) {
-                    await backupService.markBackupExported(explicitWalletPassword);
+                    await backupService.markBackupExported(
+                        explicitWalletPassword,
+                        exportedSealHash,
+                    );
                     markedExported = true;
                 } else {
                     const marked = await protectAction(
                         async (pw) => {
-                            await backupService.markBackupExported(pw || null);
+                            await backupService.markBackupExported(pw || null, exportedSealHash);
                             return true;
                         },
                         { requireFullAccess: true },
@@ -421,13 +454,7 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                 });
             }
 
-            const updatedStatus = await backupService.getBackupStatus().catch(() => null);
-            if (updatedStatus) {
-                setBackupStatus(updatedStatus);
-                dispatchBackupUpdated(updatedStatus);
-            } else {
-                dispatchBackupUpdated();
-            }
+            await refreshAndDispatchBackupStatus();
 
             setFeedback({
                 type: 'success',
@@ -480,6 +507,7 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                             },
                         });
                     }
+                    await refreshAndDispatchBackupStatus();
                 } catch (patchErr) {
                     setSyncFolder(prevFolder);
                     logger.error(`Save backup folder failed: ${stringifyError(patchErr)}`);
@@ -539,13 +567,7 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                     });
                 }
 
-                const updatedStatus = await backupService.getBackupStatus().catch(() => null);
-                if (updatedStatus) {
-                    setBackupStatus(updatedStatus);
-                    dispatchBackupUpdated(updatedStatus);
-                } else {
-                    dispatchBackupUpdated();
-                }
+                await refreshAndDispatchBackupStatus();
 
                 const reused = Math.max(0, summary.totalBlobs - summary.changedBlobs);
                 setFeedback({
@@ -565,26 +587,111 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
         }
     };
 
-    const handleCreateBackupNow = async () => {
-        if (syncFolder) {
-            await handleSyncFolder();
-        } else if (syncBackupEnabled && backupStatus?.hasAuthorizedSyncBackupTarget) {
+    const hasAuthorizedPostbox = Boolean(backupStatus?.hasAuthorizedSyncBackupTarget);
+    const derivedMode =
+        backupStatus?.backupMode ??
+        (syncBackupEnabled && hasAuthorizedPostbox
+            ? 'onlinePostbox'
+            : syncFolder
+            ? 'localFolder'
+            : config?.lifecycle.lastBackupAt
+            ? 'manualOnly'
+            : 'none');
+    const rawModeBackupAt =
+        derivedMode === 'onlinePostbox'
+            ? backupStatus?.lastSyncBackupAt ?? config?.lifecycle.lastSyncBackupAt ?? null
+            : derivedMode === 'localFolder' || derivedMode === 'manualOnly'
+            ? backupStatus?.lastBackupAt ?? config?.lifecycle.lastBackupAt ?? null
+            : null;
+    const effectiveBackupAt =
+        rawModeBackupAt && !isNaN(new Date(rawModeBackupAt).getTime())
+            ? rawModeBackupAt
+            : null;
+
+    const lastBackupDisplay = effectiveBackupAt
+        ? new Date(effectiveBackupAt).toLocaleString()
+        : t('settings.backupNever');
+
+    const isCriticalStatus =
+        syncAlertEval.isCriticalLock ||
+        backupStatus?.status === 'disconnected' ||
+        backupStatus?.status === 'folderDisconnected' ||
+        derivedMode === 'none';
+    const isWarningStatus =
+        !isCriticalStatus &&
+        (backupStatus?.status === 'pending' ||
+            backupStatus?.status === 'outdated' ||
+            backupStatus?.status === 'warning' ||
+            Boolean(backupStatus?.hasUnsavedChanges) ||
+            Boolean(backupStatus?.backupDirty));
+    const isHealthyStatus = backupStatus
+        ? !isCriticalStatus && !isWarningStatus && backupStatus.status === 'ok'
+        : !isCriticalStatus && !isWarningStatus && Boolean(effectiveBackupAt);
+
+    const canNavigateToSync = Boolean(
+        optionalNav && (optionalNav.navigateToSettingsSection || optionalNav.navigate),
+    );
+    const navigateToSyncSection = () => {
+        if (optionalNav?.navigateToSettingsSection) {
+            optionalNav.navigateToSettingsSection('sync');
+        } else if (optionalNav?.navigate) {
+            optionalNav.navigate({ view: 'settings', initialSection: 'sync' });
+        }
+    };
+
+    const handlePrimaryAction = async () => {
+        if (hasAuthorizedPostbox && syncBackupEnabled) {
             await handleManualSyncBackup();
+        } else if (syncFolder) {
+            await handleSyncFolder();
+        } else if (canNavigateToSync) {
+            navigateToSyncSection();
         } else {
             await handleExportFile();
         }
     };
 
-    const effectiveBackupAt = [
-        config?.lifecycle.lastBackupAt,
-        config?.lifecycle.lastSyncBackupAt,
-    ]
-        .filter((d): d is string => Boolean(d) && !isNaN(new Date(d as string).getTime()))
-        .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0] ?? null;
+    const bannerTitle = (() => {
+        if (syncAlertEval.isCriticalLock) {
+            return t('settings.syncBackupLockedStatus', 'Sicherheitssperre aktiv');
+        }
+        if (
+            backupStatus?.status === 'disconnected' ||
+            backupStatus?.status === 'folderDisconnected'
+        ) {
+            return t('statusChip.backupFolderDisconnected', 'Sicherungsordner ist nicht erreichbar.');
+        }
+        if (derivedMode === 'none' || (!isHealthyStatus && !effectiveBackupAt)) {
+            return t('settings.backupBannerUnprotected');
+        }
+        if (isWarningStatus) {
+            if (derivedMode === 'onlinePostbox') {
+                return t(
+                    'statusChip.backupSyncPending',
+                    'Änderungen werden im Online-Postfach gesichert oder warten auf Verbindung.',
+                );
+            }
+            if (derivedMode === 'manualOnly') {
+                return t(
+                    'statusChip.backupManualDue',
+                    'Neue Änderungen noch nicht gesichert – bitte neu sichern oder Online-Postfach einrichten.',
+                );
+            }
+            return t('statusChip.backupDue', 'Sicherung fällig oder neue Änderungen vorhanden.');
+        }
+        return effectiveBackupAt
+            ? t('settings.backupBannerProtected', {
+                  time: new Date(effectiveBackupAt).toLocaleString(),
+              })
+            : t('statusChip.backupOk', 'Profil ist gesichert.');
+    })();
 
-    const lastBackupDisplay = effectiveBackupAt
-        ? new Date(effectiveBackupAt).toLocaleString()
-        : t('settings.backupNever');
+    const primaryButtonLabel =
+        hasAuthorizedPostbox && syncBackupEnabled
+            ? t('settings.syncBackupNowButton')
+            : syncFolder
+            ? t('settings.syncFolderNowButton')
+            : t('settings.setupPostboxRecommendedBtn', 'Online-Postfach einrichten');
 
     return (
         <Card
@@ -603,167 +710,297 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                 </div>
             }
         >
-            <div className="space-y-6">
-                {/* Prominent Status Banner */}
+            <div className="space-y-5">
+                {/* Honest Top Status Banner */}
                 <div
+                    data-testid="backup-status-banner"
                     className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
-                        effectiveBackupAt
+                        isHealthyStatus
                             ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-950'
+                            : isWarningStatus
+                            ? 'bg-amber-500/10 border-amber-500/30 text-amber-950'
                             : 'bg-rose-500/10 border-rose-500/20 text-rose-950'
                     }`}
                 >
                     <div className="flex items-start gap-3">
-                        {effectiveBackupAt ? (
+                        {isHealthyStatus ? (
                             <CheckCircle2 size={22} className="text-emerald-600 shrink-0 mt-0.5" />
+                        ) : isWarningStatus ? (
+                            <AlertTriangle size={22} className="text-amber-600 shrink-0 mt-0.5" />
                         ) : (
                             <AlertCircle size={22} className="text-rose-600 shrink-0 mt-0.5" />
                         )}
                         <div className="space-y-1">
-                            <span className="text-sm font-bold block">
-                                {effectiveBackupAt
-                                    ? t('settings.backupBannerProtected', { time: new Date(effectiveBackupAt).toLocaleString() })
-                                    : t('settings.backupBannerUnprotected')}
-                            </span>
+                            <span className="text-sm font-bold block">{bannerTitle}</span>
                         </div>
                     </div>
                     <Button
                         type="button"
                         variant="primary"
                         data-testid="backup-now-button"
-                        onClick={handleCreateBackupNow}
+                        onClick={handlePrimaryAction}
                         disabled={isExporting || isSyncing || isSyncingBackup}
                         className="shrink-0 gap-2 text-xs"
                     >
                         {isExporting || isSyncing || isSyncingBackup ? (
                             <RefreshCw size={14} className="animate-spin" />
+                        ) : hasAuthorizedPostbox && syncBackupEnabled ? (
+                            <Cloud size={14} />
+                        ) : syncFolder ? (
+                            <FolderSync size={14} />
                         ) : (
-                            <Archive size={14} />
+                            <Cloud size={14} />
                         )}
-                        <span>{t('settings.backupNowButton')}</span>
+                        <span>{primaryButtonLabel}</span>
                     </Button>
                 </div>
 
-                <p className="text-xs text-theme-secondary/90 leading-relaxed" data-testid="backup-which-help-hint">
-                    {t('settings.backupWhichHelpHint')}
-                </p>
-
-                <Disclosure
-                    title={t('common.moreOptions')}
-                    open={optionsOpen}
-                    onOpenChange={setOptionsOpen}
-                    badge={
-                        protectionMode !== 'mnemonic_only' ||
-                        Boolean(syncFolder) ||
-                        !autoBackupEnabled ||
-                        !syncBackupEnabled ? (
-                            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-theme-primary/10 text-theme-primary border border-theme-primary/20">
-                                {t('common.customized', 'Angepasst')}
-                            </span>
-                        ) : undefined
-                    }
-                    toggleTestId="backup-more-options-toggle"
-                    contentTestId="backup-more-options-content"
-                    className="border border-theme-subtle rounded-2xl overflow-hidden bg-white/50"
-                    buttonClassName="w-full flex items-center justify-between gap-3 p-4 bg-slate-50/70 hover:bg-slate-100/70 transition-colors text-left cursor-pointer"
-                    contentClassName="p-4 border-t border-theme-subtle bg-white space-y-6"
+                {/* Tier 1: Online-Postfach (always visible at top, strongly recommended) */}
+                <div
+                    data-testid="backup-tier1-postbox"
+                    className="p-4 rounded-2xl bg-white border border-theme-subtle flex flex-col justify-between space-y-4 shadow-sm"
                 >
-                {/* Protection Mode Section */}
-                <div className="space-y-3 p-4 bg-slate-50/70 rounded-2xl border border-theme-subtle/60">
-                    <label className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1.5">
-                        <ShieldCheck size={13} className="text-theme-primary" />
-                        {t('settings.protectionModeTitle')}
-                    </label>
+                    <div className="space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                                <Cloud size={16} className="text-theme-primary" />
+                                <h4 className="font-bold text-xs text-theme-secondary uppercase tracking-wider">
+                                    {t('settings.syncBackupTitle')}
+                                </h4>
+                            </div>
+                            {config?.lifecycle.lastSyncBackupAt && (
+                                <span className="text-[10px] text-theme-light flex items-center gap-1 font-mono">
+                                    <Clock size={12} />
+                                    {new Date(config.lifecycle.lastSyncBackupAt).toLocaleString()}
+                                </span>
+                            )}
+                        </div>
+                        <p className="text-[11px] text-theme-light leading-relaxed">
+                            {t('settings.syncBackupDesc')}
+                        </p>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        <label
-                            className={`p-3.5 rounded-xl border-2 cursor-pointer transition-all flex flex-col gap-1.5 ${
-                                protectionMode === 'mnemonic_only'
-                                    ? 'bg-white border-theme-primary shadow-sm'
-                                    : 'bg-white/50 border-theme-subtle/60 hover:border-theme-primary/30'
+                        {/* Stale backup / accidental double-spend risk explanation */}
+                        {(!hasAuthorizedPostbox || !syncBackupEnabled) && (
+                            <div
+                                data-testid="backup-stale-risk-warning"
+                                className="p-3 bg-amber-50/90 border border-amber-300/80 rounded-xl text-xs text-amber-950 flex items-start gap-2.5 leading-relaxed"
+                            >
+                                <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
+                                <div className="space-y-1">
+                                    <p className="font-bold">
+                                        {t(
+                                            'settings.backupStaleRiskTitle',
+                                            'Warum ein Online-Postfach dringend empfohlen wird',
+                                        )}
+                                    </p>
+                                    <p className="text-[11px]">
+                                        {t(
+                                            'settings.backupStaleRiskDesc',
+                                            'Ein Online-Postfach sichert deine Gutscheine automatisch nach jeder Zahlung außerhalb dieses Geräts und schützt dich vor veralteten Sicherungen. Wer aus Versehen einen alten Stand einspielt und einen bezahlten Gutschein erneut ausgibt, kann durch den Fälschungsschutz wie ein Betrüger dastehen. Verbinde idealerweise 2 unabhängige Online-Postfächer.',
+                                        )}
+                                    </p>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Live Status Indicator */}
+                        <div
+                            data-testid="sync-backup-status-row"
+                            className={`p-3 rounded-xl border text-xs flex items-center justify-between ${
+                                syncAlertEval.isCriticalLock
+                                    ? 'bg-rose-50/80 border-rose-200'
+                                    : 'bg-bg-app border-theme-subtle/70'
                             }`}
                         >
-                            <div className="flex items-center gap-2">
-                                <input
-                                    type="radio"
-                                    name="protectionMode"
-                                    value="mnemonic_only"
-                                    checked={protectionMode === 'mnemonic_only'}
-                                    onChange={() => setProtectionMode('mnemonic_only')}
-                                    className="h-4 w-4 shrink-0 accent-theme-primary cursor-pointer"
+                            <span
+                                className={`font-medium flex items-center gap-1.5 ${
+                                    syncAlertEval.isCriticalLock ? 'text-rose-800' : 'text-theme-light'
+                                }`}
+                            >
+                                <span
+                                    className={`w-2 h-2 rounded-full ${
+                                        syncAlertEval.isCriticalLock
+                                            ? 'bg-rose-500'
+                                            : syncBackupEnabled && hasAuthorizedPostbox
+                                            ? 'bg-emerald-500'
+                                            : 'bg-slate-400'
+                                    }`}
                                 />
-                                <span className="font-bold text-xs text-theme-secondary flex items-center gap-1.5">
-                                    <KeyRound size={14} className={protectionMode === 'mnemonic_only' ? 'text-theme-primary' : 'text-theme-light'} />
-                                    {t('settings.protectionModeMnemonic')}
-                                </span>
-                            </div>
-                            <p className="text-[10px] text-theme-light leading-relaxed">
-                                {t('settings.protectionModeMnemonicDesc')}
-                            </p>
-                        </label>
+                                {t('settings.syncServiceStatusLabel')}
+                            </span>
+                            <span
+                                className={`font-bold ${
+                                    syncAlertEval.isCriticalLock ? 'text-rose-700' : 'text-theme-primary'
+                                }`}
+                            >
+                                {syncAlertEval.isCriticalLock
+                                    ? t('settings.syncBackupLockedStatus', 'Sicherheitssperre aktiv')
+                                    : !syncBackupEnabled
+                                    ? t('settings.backupDisabled')
+                                    : !hasAuthorizedPostbox
+                                    ? t('settings.noSyncBackupTargetWarning')
+                                    : t('settings.syncBackupActive')}
+                            </span>
+                        </div>
 
-                        <label
-                            className={`p-3.5 rounded-xl border-2 cursor-pointer transition-all flex flex-col gap-1.5 ${
-                                protectionMode === 'custom_password'
-                                    ? 'bg-white border-theme-primary shadow-sm'
-                                    : 'bg-white/50 border-theme-subtle/60 hover:border-theme-primary/30'
-                            }`}
-                        >
-                            <div className="flex items-center gap-2">
-                                <input
-                                    type="radio"
-                                    name="protectionMode"
-                                    value="custom_password"
-                                    checked={protectionMode === 'custom_password'}
-                                    onChange={() => setProtectionMode('custom_password')}
-                                    className="h-4 w-4 shrink-0 accent-theme-primary cursor-pointer"
-                                />
-                                <span className="font-bold text-xs text-theme-secondary flex items-center gap-1.5">
-                                    <ShieldCheck size={14} className={protectionMode === 'custom_password' ? 'text-theme-primary' : 'text-theme-light'} />
-                                    {t('settings.protectionModeCustomPassword')}
+                        {syncAlertEval.isCriticalLock && (
+                            <div
+                                data-testid="sync-backup-fork-recovery-box"
+                                className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-950 space-y-2.5"
+                            >
+                                <div className="flex items-start gap-2">
+                                    <AlertCircle size={15} className="text-rose-600 shrink-0 mt-0.5" />
+                                    <p className="leading-relaxed">{syncAlertEval.description}</p>
+                                </div>
+                                <Button
+                                    type="button"
+                                    variant="danger"
+                                    size="sm"
+                                    data-testid="sync-backup-logout-restore-btn"
+                                    onClick={async () => {
+                                        await profileService.logout().catch((err) => {
+                                            void logger.error('Logout before restore failed', err);
+                                        });
+                                        notifyLogout?.();
+                                        optionalNav?.navigate({ view: 'restore_backup' });
+                                    }}
+                                    className="w-full justify-center text-xs font-semibold"
+                                >
+                                    {t(
+                                        'settings.syncBackupLogoutAndRestoreBtn',
+                                        'Abmelden & aus Sicherung wiederherstellen',
+                                    )}
+                                </Button>
+                            </div>
+                        )}
+
+                        {recoveryProtectionStatus?.syncBackupCount === 1 && (
+                            <div
+                                data-testid="backup-redundancy-warning"
+                                className="p-3 bg-blue-50/70 border border-blue-200/80 rounded-xl text-xs text-blue-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                            >
+                                <div className="flex items-start gap-2">
+                                    <Info size={15} className="text-blue-600 shrink-0 mt-0.5" />
+                                    <span className="leading-relaxed">
+                                        {t('settings.syncRedundancyTip')}
+                                    </span>
+                                </div>
+                                {canNavigateToSync && (
+                                    <Button
+                                        type="button"
+                                        size="xs"
+                                        variant="outline"
+                                        data-testid="backup-add-second-postbox-btn"
+                                        onClick={navigateToSyncSection}
+                                        className="shrink-0"
+                                    >
+                                        {t(
+                                            'settings.addSecondPostboxBtn',
+                                            'Zweites Online-Postfach hinzufügen',
+                                        )}
+                                    </Button>
+                                )}
+                            </div>
+                        )}
+
+                        {syncBackupEnabled && syncOverview?.isStarterOnly && (
+                            <div
+                                data-testid="backup-starter-only-notice"
+                                className="p-3 bg-amber-50/80 border border-amber-200 rounded-xl text-xs text-amber-950 flex items-start gap-2"
+                            >
+                                <AlertCircle size={14} className="text-amber-600 shrink-0 mt-0.5" />
+                                <span>
+                                    {t('settings.starterOnlyNotice', {
+                                        days: syncOverview.starterBackupTtlDays ?? 90,
+                                        defaultValue:
+                                            'Nur öffentliches Starthilfe-Postfach aktiv – Sicherungen werden nach {{days}} Tagen ohne Nutzung gelöscht. Bitte verbinde bald ein Online-Postfach über Freunde oder eine lokale Gruppe.',
+                                    })}
                                 </span>
                             </div>
-                            <p className="text-[10px] text-theme-light leading-relaxed">
-                                {t('settings.protectionModeCustomPasswordDesc')}
-                            </p>
+                        )}
+
+                        {syncBackupEnabled && (syncOverview?.quotaExceededHosts?.length ?? 0) > 0 && (
+                            <div
+                                data-testid="backup-quota-exceeded-notice"
+                                className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-950 flex items-start gap-2"
+                            >
+                                <AlertCircle size={14} className="text-amber-600 shrink-0 mt-0.5" />
+                                <span>
+                                    {t('settings.syncQuotaExceededNotice', {
+                                        hosts: syncOverview!.quotaExceededHosts!.join(', '),
+                                        defaultValue:
+                                            'Speicherplatz beim Online-Postfach voll ({{hosts}}). Bitte nutze oder ergänze ein weiteres Online-Postfach.',
+                                    })}
+                                </span>
+                            </div>
+                        )}
+
+                        <label className="flex items-start gap-2.5 cursor-pointer select-none pt-1">
+                            <input
+                                type="checkbox"
+                                aria-label={t('settings.syncBackupToggleLabel')}
+                                checked={syncBackupEnabled}
+                                onChange={(e) => handleToggleSyncBackup(e.target.checked)}
+                                className="mt-0.5 rounded text-theme-primary focus:ring-theme-accent"
+                            />
+                            <div className="text-xs">
+                                <span className="font-bold text-theme-secondary block">
+                                    {t('settings.syncBackupToggleLabel')}
+                                </span>
+                                <span className="text-[11px] text-theme-light block leading-relaxed">
+                                    {t('settings.syncBackupToggleDesc')}
+                                </span>
+                            </div>
                         </label>
                     </div>
 
-                    {/* Custom Password Fields */}
-                    {protectionMode === 'custom_password' && (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 animate-in fade-in duration-300">
-                            <div className="space-y-1">
-                                <label className="text-[10px] font-bold text-theme-light uppercase tracking-wider">
-                                    {t('settings.backupPasswordLabel')}
-                                </label>
-                                <Input
-                                    type="password"
-                                    value={backupPassword}
-                                    onChange={(e) => setBackupPassword(e.target.value)}
-                                    placeholder={t('settings.backupPasswordPlaceholder')}
-                                    className="text-xs"
-                                />
-                            </div>
-                            <div className="space-y-1">
-                                <label className="text-[10px] font-bold text-theme-light uppercase tracking-wider">
-                                    {t('settings.backupPasswordConfirmLabel')}
-                                </label>
-                                <Input
-                                    type="password"
-                                    value={confirmBackupPassword}
-                                    onChange={(e) => setConfirmBackupPassword(e.target.value)}
-                                    placeholder={t('settings.backupPasswordPlaceholder')}
-                                    className="text-xs"
-                                />
-                            </div>
-                        </div>
+                    {hasAuthorizedPostbox ? (
+                        <Button
+                            type="button"
+                            onClick={handleManualSyncBackup}
+                            disabled={isSyncingBackup || !syncBackupEnabled}
+                            variant="secondary"
+                            className="w-full flex items-center justify-center gap-2 text-xs py-2.5"
+                        >
+                            {isSyncingBackup ? (
+                                <>
+                                    <RefreshCw size={14} className="animate-spin mr-2" />
+                                    {t('settings.syncing')}
+                                </>
+                            ) : (
+                                <>
+                                    <Cloud size={14} className="mr-2" />
+                                    {t('settings.syncBackupNowButton')}
+                                </>
+                            )}
+                        </Button>
+                    ) : (
+                        canNavigateToSync && (
+                            <Button
+                                type="button"
+                                variant="secondary"
+                                data-testid="backup-setup-postbox-btn"
+                                onClick={navigateToSyncSection}
+                                className="w-full flex items-center justify-center gap-2 text-xs py-2.5"
+                            >
+                                <Cloud size={14} />
+                                <span>
+                                    {t(
+                                        'settings.setupPostboxRecommendedBtn',
+                                        'Online-Postfach einrichten',
+                                    )}
+                                </span>
+                            </Button>
+                        )
                     )}
                 </div>
 
-                {/* 3. Action Panels (Sync Folder & Single File) */}
-                <div className={`grid grid-cols-1 ${isAndroid ? '' : 'md:grid-cols-2'} gap-5`}>
-                    {!isAndroid && (
-                        /* Action Panel 1: Local Backup Folder */
-                        <div className="p-4 rounded-2xl bg-white border border-theme-subtle flex flex-col justify-between space-y-4 shadow-sm">
+                {/* Tier 2: PC-only visible automatic backup folder (Dropbox, Nextcloud, Syncthing, USB) */}
+                {!isAndroid && (
+                    <div
+                        data-testid="backup-tier2-local-folder"
+                        className="p-4 rounded-2xl bg-white border border-theme-subtle flex flex-col justify-between space-y-4 shadow-sm"
+                    >
                         <div className="space-y-3">
                             <div className="flex items-center gap-2">
                                 <FolderSync size={16} className="text-theme-primary" />
@@ -778,6 +1015,15 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                             <div className="p-2.5 rounded-xl bg-blue-50/60 border border-blue-200/50 text-[11px] text-blue-900 leading-relaxed">
                                 {t('settings.syncFolderCloudTip')}
                             </div>
+
+                            {!hasAuthorizedPostbox && (
+                                <p className="text-[11px] text-amber-800 bg-amber-50/70 border border-amber-200/70 rounded-xl p-2.5 leading-relaxed">
+                                    {t(
+                                        'settings.syncFolderNoStaleProtectionHint',
+                                        'Hinweis: Ein synchronisierter Ordner (z. B. Dropbox oder Nextcloud) ersetzt keinen Online-Abgleich gegen veraltete Stände. Für besten Schutz zusätzlich ein Online-Postfach verbinden.',
+                                    )}
+                                </p>
+                            )}
 
                             <div className="flex items-center gap-2 pt-1">
                                 <div className="flex-1 min-w-0 px-3 py-2 bg-slate-50 rounded-xl border border-theme-subtle/50 text-[10px] font-mono text-theme-secondary truncate">
@@ -806,7 +1052,6 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                                 )}
                             </div>
 
-                            {/* Schalter: Automatisch im Hintergrund sichern */}
                             <div className="pt-2 border-t border-theme-subtle/60 space-y-1.5">
                                 <label className="flex items-start gap-2.5 cursor-pointer select-none">
                                     <input
@@ -834,7 +1079,7 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                             type="button"
                             onClick={handleSyncFolder}
                             disabled={isSyncing || !syncFolder}
-                            variant="primary"
+                            variant="outline"
                             className="w-full flex items-center justify-center gap-2 text-xs py-2.5"
                         >
                             {isSyncing ? (
@@ -850,11 +1095,36 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                             )}
                         </Button>
                     </div>
-                    )}
+                )}
 
-                    {/* Action Panel 2: Export Single File */}
-                    <div className="p-4 rounded-2xl bg-white border border-theme-subtle flex flex-col justify-between space-y-4 shadow-sm">
-                        <div className="space-y-1.5">
+                <p className="text-xs text-theme-secondary/90 leading-relaxed" data-testid="backup-which-help-hint">
+                    {t('settings.backupWhichHelpHint')}
+                </p>
+
+                {/* Tier 3: Collapsed absolute emergency reserve & encryption options */}
+                <Disclosure
+                    title={t('settings.emergencyReserveTitle', 'Absolute Notfall-Reserve & weitere Optionen')}
+                    open={optionsOpen}
+                    onOpenChange={setOptionsOpen}
+                    badge={
+                        protectionMode !== 'mnemonic_only' || !autoBackupEnabled || !syncBackupEnabled ? (
+                            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-theme-primary/10 text-theme-primary border border-theme-primary/20">
+                                {t('common.customized', 'Angepasst')}
+                            </span>
+                        ) : undefined
+                    }
+                    toggleTestId="backup-more-options-toggle"
+                    contentTestId="backup-more-options-content"
+                    className="border border-theme-subtle rounded-2xl overflow-hidden bg-white/50"
+                    buttonClassName="w-full flex items-center justify-between gap-3 p-4 bg-slate-50/70 hover:bg-slate-100/70 transition-colors text-left cursor-pointer"
+                    contentClassName="p-4 border-t border-theme-subtle bg-white space-y-6"
+                >
+                    {/* Manual File Export (Emergency Reserve Only) */}
+                    <div
+                        data-testid="backup-tier3-manual-reserve"
+                        className="p-4 rounded-2xl bg-white border border-theme-subtle flex flex-col justify-between space-y-4 shadow-sm"
+                    >
+                        <div className="space-y-3">
                             <div className="flex items-center gap-2">
                                 <FileArchive size={16} className="text-theme-primary" />
                                 <h4 className="font-bold text-xs text-theme-secondary uppercase tracking-wider">
@@ -864,12 +1134,47 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                             <p className="text-[11px] text-theme-light leading-relaxed">
                                 {t('settings.exportFileDesc')}
                             </p>
+                            <div
+                                data-testid="backup-manual-warning-box"
+                                className="p-3 rounded-xl bg-amber-50 border border-amber-300/80 text-[11px] text-amber-950 space-y-1.5 leading-relaxed"
+                            >
+                                <p className="font-bold flex items-center gap-1.5">
+                                    <AlertTriangle size={14} className="text-amber-600 shrink-0" />
+                                    <span>
+                                        {t(
+                                            'settings.manualReserveWarningTitle',
+                                            'Wichtige Hinweise zur Notfall-Sicherungsdatei',
+                                        )}
+                                    </span>
+                                </p>
+                                <ul className="list-disc pl-5 space-y-1">
+                                    <li>
+                                        {t(
+                                            'settings.manualReservePointDevice',
+                                            'Speichere die Datei auf einem zweiten Gerät oder USB-Stick (geht dieses Gerät verloren, ist eine Kopie darauf ebenfalls weg).',
+                                        )}
+                                    </li>
+                                    <li>
+                                        {t(
+                                            'settings.manualReservePointRenew',
+                                            'Erstelle nach jeder wichtigen Zahlung sofort eine neue Datei.',
+                                        )}
+                                    </li>
+                                    <li>
+                                        {t(
+                                            'settings.manualReservePointStale',
+                                            'Spiele niemals eine ältere Datei ein, nachdem du bereits neue Zahlungen gemacht hast – sonst kannst du aus Versehen doppelt ausgeben und wie ein Betrüger dastehen.',
+                                        )}
+                                    </li>
+                                </ul>
+                            </div>
                         </div>
 
                         <Button
                             type="button"
                             onClick={handleExportFile}
                             disabled={isExporting}
+                            data-testid="backup-export-file-button"
                             className="w-full flex items-center justify-center gap-2 text-xs py-2.5"
                         >
                             {isExporting ? (
@@ -886,173 +1191,96 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                         </Button>
                     </div>
 
-                    {/* Action Panel 3: Sync Service Online Backup */}
-                    <div className="p-4 rounded-2xl bg-white border border-theme-subtle flex flex-col justify-between space-y-4 shadow-sm md:col-span-2">
-                        <div className="space-y-3">
-                            <div className="flex items-center justify-between">
-                                <div className="flex items-center gap-2">
-                                    <Cloud size={16} className="text-theme-primary" />
-                                    <h4 className="font-bold text-xs text-theme-secondary uppercase tracking-wider">
-                                        {t('settings.syncBackupTitle')}
-                                    </h4>
-                                </div>
-                                {config?.lifecycle.lastSyncBackupAt && (
-                                    <span className="text-[10px] text-theme-light flex items-center gap-1 font-mono">
-                                        <Clock size={12} />
-                                        {new Date(config.lifecycle.lastSyncBackupAt).toLocaleString()}
-                                    </span>
-                                )}
-                            </div>
-                            <p className="text-[11px] text-theme-light leading-relaxed">
-                                {t('settings.syncBackupDesc')}
-                            </p>
+                    {/* Protection Mode Section */}
+                    <div className="space-y-3 p-4 bg-slate-50/70 rounded-2xl border border-theme-subtle/60">
+                        <label className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1.5">
+                            <ShieldCheck size={13} className="text-theme-primary" />
+                            {t('settings.protectionModeTitle')}
+                        </label>
 
-                            {/* Live Status Indicator */}
-                            <div
-                                data-testid="sync-backup-status-row"
-                                className={`p-3 rounded-xl border text-xs flex items-center justify-between ${
-                                    syncAlertEval.isCriticalLock
-                                        ? 'bg-rose-50/80 border-rose-200'
-                                        : 'bg-bg-app border-theme-subtle/70'
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            <label
+                                className={`p-3.5 rounded-xl border-2 cursor-pointer transition-all flex flex-col gap-1.5 ${
+                                    protectionMode === 'mnemonic_only'
+                                        ? 'bg-white border-theme-primary shadow-sm'
+                                        : 'bg-white/50 border-theme-subtle/60 hover:border-theme-primary/30'
                                 }`}
                             >
-                                <span className={`font-medium flex items-center gap-1.5 ${
-                                    syncAlertEval.isCriticalLock ? 'text-rose-800' : 'text-theme-light'
-                                }`}>
-                                    <span className={`w-2 h-2 rounded-full ${
-                                        syncAlertEval.isCriticalLock
-                                            ? 'bg-rose-500'
-                                            : syncBackupEnabled && backupStatus?.hasAuthorizedSyncBackupTarget
-                                            ? 'bg-emerald-500'
-                                            : 'bg-slate-400'
-                                    }`} />
-                                    {t('settings.syncServiceStatusLabel')}
-                                </span>
-                                <span className={`font-bold ${
-                                    syncAlertEval.isCriticalLock ? 'text-rose-700' : 'text-theme-primary'
-                                }`}>
-                                    {syncAlertEval.isCriticalLock
-                                        ? t('settings.syncBackupLockedStatus', 'Sicherheitssperre aktiv')
-                                        : !syncBackupEnabled
-                                        ? t('settings.backupDisabled')
-                                        : !backupStatus?.hasAuthorizedSyncBackupTarget
-                                        ? t('settings.noSyncBackupTargetWarning')
-                                        : t('settings.syncBackupActive')}
-                                </span>
-                            </div>
-
-                            {syncAlertEval.isCriticalLock && (
-                                <div
-                                    data-testid="sync-backup-fork-recovery-box"
-                                    className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-950 space-y-2.5"
-                                >
-                                    <div className="flex items-start gap-2">
-                                        <AlertCircle size={15} className="text-rose-600 shrink-0 mt-0.5" />
-                                        <p className="leading-relaxed">
-                                            {syncAlertEval.description}
-                                        </p>
-                                    </div>
-                                    <Button
-                                        type="button"
-                                        variant="danger"
-                                        size="sm"
-                                        data-testid="sync-backup-logout-restore-btn"
-                                        onClick={async () => {
-                                            await profileService.logout().catch((err) => {
-                                                void logger.error('Logout before restore failed', err);
-                                            });
-                                            notifyLogout?.();
-                                            optionalNav?.navigate({ view: 'restore_backup' });
-                                        }}
-                                        className="w-full justify-center text-xs font-semibold"
-                                    >
-                                        {t(
-                                            'settings.syncBackupLogoutAndRestoreBtn',
-                                            'Abmelden & aus Sicherung wiederherstellen',
-                                        )}
-                                    </Button>
-                                </div>
-                            )}
-
-                            {recoveryProtectionStatus?.syncBackupCount === 1 && (
-                                <div className="p-3 bg-blue-50/60 border border-blue-200/50 rounded-xl text-xs text-blue-800 flex items-start gap-2">
-                                    <Info size={14} className="text-blue-500 shrink-0 mt-0.5" />
-                                    <span>{t('settings.syncRedundancyTip')}</span>
-                                </div>
-                            )}
-
-                            {syncBackupEnabled && syncOverview?.isStarterOnly && (
-                                <div
-                                    data-testid="backup-starter-only-notice"
-                                    className="p-3 bg-amber-50/80 border border-amber-200 rounded-xl text-xs text-amber-950 flex items-start gap-2"
-                                >
-                                    <AlertCircle size={14} className="text-amber-600 shrink-0 mt-0.5" />
-                                    <span>
-                                        {t('settings.starterOnlyNotice', {
-                                            days: syncOverview.starterBackupTtlDays ?? 90,
-                                            defaultValue:
-                                                'Nur öffentlicher Starthilfe-Sync aktiv – Backups werden nach {{days}} Tagen ohne Nutzung gelöscht. Bitte besorge dir bald einen Gemeinschaftsserver über Freunde oder eine lokale Gruppe.',
-                                        })}
+                                <div className="flex items-center gap-2">
+                                    <input
+                                        type="radio"
+                                        name="protectionMode"
+                                        value="mnemonic_only"
+                                        checked={protectionMode === 'mnemonic_only'}
+                                        onChange={() => setProtectionMode('mnemonic_only')}
+                                        className="h-4 w-4 shrink-0 accent-theme-primary cursor-pointer"
+                                    />
+                                    <span className="font-bold text-xs text-theme-secondary flex items-center gap-1.5">
+                                        <KeyRound size={14} className={protectionMode === 'mnemonic_only' ? 'text-theme-primary' : 'text-theme-light'} />
+                                        {t('settings.protectionModeMnemonic')}
                                     </span>
                                 </div>
-                            )}
+                                <p className="text-[10px] text-theme-light leading-relaxed">
+                                    {t('settings.protectionModeMnemonicDesc')}
+                                </p>
+                            </label>
 
-                            {syncBackupEnabled && (syncOverview?.quotaExceededHosts?.length ?? 0) > 0 && (
-                                <div
-                                    data-testid="backup-quota-exceeded-notice"
-                                    className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-950 flex items-start gap-2"
-                                >
-                                    <AlertCircle size={14} className="text-amber-600 shrink-0 mt-0.5" />
-                                    <span>
-                                        {t('settings.syncQuotaExceededNotice', {
-                                            hosts: syncOverview!.quotaExceededHosts!.join(', '),
-                                            defaultValue:
-                                                'Speicherplatz beim Online-Postfach voll ({{hosts}}). Bitte nutze oder ergänze einen Gemeinschaftsserver.',
-                                        })}
+                            <label
+                                className={`p-3.5 rounded-xl border-2 cursor-pointer transition-all flex flex-col gap-1.5 ${
+                                    protectionMode === 'custom_password'
+                                        ? 'bg-white border-theme-primary shadow-sm'
+                                        : 'bg-white/50 border-theme-subtle/60 hover:border-theme-primary/30'
+                                }`}
+                            >
+                                <div className="flex items-center gap-2">
+                                    <input
+                                        type="radio"
+                                        name="protectionMode"
+                                        value="custom_password"
+                                        checked={protectionMode === 'custom_password'}
+                                        onChange={() => setProtectionMode('custom_password')}
+                                        className="h-4 w-4 shrink-0 accent-theme-primary cursor-pointer"
+                                    />
+                                    <span className="font-bold text-xs text-theme-secondary flex items-center gap-1.5">
+                                        <ShieldCheck size={14} className={protectionMode === 'custom_password' ? 'text-theme-primary' : 'text-theme-light'} />
+                                        {t('settings.protectionModeCustomPassword')}
                                     </span>
                                 </div>
-                            )}
-
-                            <label className="flex items-start gap-2.5 cursor-pointer select-none pt-1">
-                                <input
-                                    type="checkbox"
-                                    aria-label={t('settings.syncBackupToggleLabel')}
-                                    checked={syncBackupEnabled}
-                                    onChange={(e) => handleToggleSyncBackup(e.target.checked)}
-                                    className="mt-0.5 rounded text-theme-primary focus:ring-theme-accent"
-                                />
-                                <div className="text-xs">
-                                    <span className="font-bold text-theme-secondary block">
-                                        {t('settings.syncBackupToggleLabel')}
-                                    </span>
-                                    <span className="text-[11px] text-theme-light block leading-relaxed">
-                                        {t('settings.syncBackupToggleDesc')}
-                                    </span>
-                                </div>
+                                <p className="text-[10px] text-theme-light leading-relaxed">
+                                    {t('settings.protectionModeCustomPasswordDesc')}
+                                </p>
                             </label>
                         </div>
 
-                        <Button
-                            type="button"
-                            onClick={handleManualSyncBackup}
-                            disabled={isSyncingBackup || !syncBackupEnabled}
-                            variant="secondary"
-                            className="w-full flex items-center justify-center gap-2 text-xs py-2.5"
-                        >
-                            {isSyncingBackup ? (
-                                <>
-                                    <RefreshCw size={14} className="animate-spin mr-2" />
-                                    {t('settings.syncing')}
-                                </>
-                            ) : (
-                                <>
-                                    <Cloud size={14} className="mr-2" />
-                                    {t('settings.syncBackupNowButton')}
-                                </>
-                            )}
-                        </Button>
+                        {protectionMode === 'custom_password' && (
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 animate-in fade-in duration-300">
+                                <div className="space-y-1">
+                                    <label className="text-[10px] font-bold text-theme-light uppercase tracking-wider">
+                                        {t('settings.backupPasswordLabel')}
+                                    </label>
+                                    <Input
+                                        type="password"
+                                        value={backupPassword}
+                                        onChange={(e) => setBackupPassword(e.target.value)}
+                                        placeholder={t('settings.backupPasswordPlaceholder')}
+                                        className="text-xs"
+                                    />
+                                </div>
+                                <div className="space-y-1">
+                                    <label className="text-[10px] font-bold text-theme-light uppercase tracking-wider">
+                                        {t('settings.backupPasswordConfirmLabel')}
+                                    </label>
+                                    <Input
+                                        type="password"
+                                        value={confirmBackupPassword}
+                                        onChange={(e) => setConfirmBackupPassword(e.target.value)}
+                                        placeholder={t('settings.backupPasswordPlaceholder')}
+                                        className="text-xs"
+                                    />
+                                </div>
+                            </div>
+                        )}
                     </div>
-                </div>
                 </Disclosure>
 
                 {/* Feedback Notification */}

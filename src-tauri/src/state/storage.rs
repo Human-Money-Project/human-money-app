@@ -830,17 +830,7 @@ impl AppState {
     where
         T: serde::Serialize + serde::de::DeserializeOwned + Default + Clone,
     {
-        let value: T = match load_store_opt(service, spec, password)? {
-            Some(loaded) => loaded,
-            None => {
-                info!("No {} file found, creating default.", spec.key);
-                let default_value = T::default();
-                save_store(service, spec, &default_value, password).map_err(|e| {
-                    app_state_err(format!("Failed to save default {}: {}", spec.key, e))
-                })?;
-                default_value
-            }
-        };
+        let value: T = load_store_or_default(service, spec, password)?;
         self.write_cache_slot_for_service(service, field, Some(value.clone()));
         Ok(value)
     }

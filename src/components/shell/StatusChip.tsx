@@ -52,6 +52,8 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
     // 1. Backup state
     const [backupStatus, setBackupStatus] = useState<FrontendAutoBackupStatusDto>({
         status: "notConfigured",
+        backupMode: "none",
+        hasUnsavedChanges: false,
         lastBackupAt: null,
         backupDirty: false,
         syncFolder: null,
@@ -209,6 +211,8 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
             setLifecycleState(null);
             setBackupStatus({
                 status: "notConfigured",
+                backupMode: "none",
+                hasUnsavedChanges: false,
                 lastBackupAt: null,
                 backupDirty: false,
                 syncFolder: null,
@@ -240,6 +244,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
             } else {
                 void refreshSync();
             }
+            void refreshBackup();
             void refreshLifecycle();
         };
 
@@ -249,7 +254,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
             window.clearInterval(refreshInterval);
             window.removeEventListener(SYNC_STATUS_UPDATED_EVENT, onSyncUpdated);
         };
-    }, [isAuthenticated, refreshAll, refreshLifecycle, refreshSync]);
+    }, [isAuthenticated, refreshAll, refreshBackup, refreshLifecycle, refreshSync]);
 
     useAppEvent(
         APP_EVENTS.BACKUP_UPDATED,
@@ -320,8 +325,16 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
         };
     }, [isOpen]);
 
-    // Row 1: Backup
-    const hasAnyBackup = !!backupStatus.lastBackupAt || !!backupStatus.lastSyncBackupAt;
+    // Row 1: Backup (Option 1A: fresh manual backup shows healthy pill with honest popover hint)
+    const backupMode =
+        backupStatus.backupMode ??
+        (backupStatus.syncBackupEnabled && backupStatus.hasAuthorizedSyncBackupTarget
+            ? "onlinePostbox"
+            : backupStatus.syncFolder
+            ? "localFolder"
+            : backupStatus.lastBackupAt
+            ? "manualOnly"
+            : "none");
 
     const backupIsCritical =
         backupStatus.status === "disconnected" ||
@@ -329,8 +342,10 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
 
     const backupIsWarning =
         !backupIsCritical &&
-        ((!hasAnyBackup && backupStatus.status === "notConfigured") ||
+        (backupMode === "none" ||
+            backupStatus.status === "notConfigured" ||
             backupStatus.backupDirty ||
+            Boolean(backupStatus.hasUnsavedChanges) ||
             backupStatus.status === "outdated" ||
             backupStatus.status === "warning" ||
             (backupStatus.changedBlobs != null && backupStatus.changedBlobs > 0) ||
@@ -344,16 +359,34 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
 
     const getBackupSummary = (): string => {
         if (backupStatus.status === "folderDisconnected") {
-            return t("statusChip.backupFolderDisconnected", "Backup-Ordner ist nicht erreichbar.");
+            return t("statusChip.backupFolderDisconnected", "Sicherungsordner ist nicht erreichbar.");
         }
         if (backupStatus.status === "disconnected") {
-            return t("statusChip.backupFailed", "Backup-Erstellung fehlgeschlagen.");
+            return t("statusChip.backupFailed", "Sicherung fehlgeschlagen.");
         }
-        if (!hasAnyBackup && backupStatus.status === "notConfigured") {
-            return t("statusChip.backupNone", "Noch kein Backup vorhanden.");
+        if (backupMode === "none" || backupStatus.status === "notConfigured") {
+            return t("statusChip.backupNone", "Noch keine Sicherung vorhanden.");
+        }
+        if (backupMode === "onlinePostbox" && backupIsWarning) {
+            return t(
+                "statusChip.backupSyncPending",
+                "Änderungen werden im Online-Postfach gesichert oder warten auf Verbindung.",
+            );
+        }
+        if (backupMode === "manualOnly" && backupIsWarning) {
+            return t(
+                "statusChip.backupManualDue",
+                "Neue Änderungen noch nicht gesichert – bitte neu sichern oder Online-Postfach einrichten.",
+            );
         }
         if (backupIsWarning) {
-            return t("statusChip.backupDue", "Backup fällig oder neue Änderungen vorhanden.");
+            return t("statusChip.backupDue", "Sicherung fällig oder neue Änderungen vorhanden.");
+        }
+        if (backupMode === "manualOnly") {
+            return t(
+                "statusChip.backupManualOk",
+                "Manuell gesichert – nach jeder Zahlung neu sichern oder Online-Postfach einrichten.",
+            );
         }
         return t("statusChip.backupOk", "Profil ist gesichert.");
     };
@@ -572,7 +605,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                                 }}
                                 className="shrink-0"
                             >
-                                {backupStatus.status === "notConfigured" && !hasAnyBackup
+                                {backupMode === "none" || backupStatus.status === "notConfigured"
                                     ? t("statusChip.setup", "Einrichten")
                                     : t("statusChip.open", "Öffnen")}
                             </Button>

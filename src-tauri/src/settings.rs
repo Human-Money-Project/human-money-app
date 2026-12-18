@@ -260,6 +260,8 @@ pub struct InternalLifecycleState {
     #[serde(default)]
     pub last_backup_at: Option<String>,
     #[serde(default)]
+    pub last_local_backup_seal_hash: Option<String>,
+    #[serde(default)]
     pub last_sync_backup_at: Option<String>,
     #[serde(default)]
     pub l2_probe_cache: BTreeMap<String, crate::sync_client::FrontendLockServerProbeResult>,
@@ -278,6 +280,7 @@ impl Default for InternalLifecycleState {
             pending_restore_l2_reconciliation: false,
             backup_dirty: false,
             last_backup_at: None,
+            last_local_backup_seal_hash: None,
             last_sync_backup_at: None,
             l2_probe_cache: BTreeMap::new(),
             l2_last_tick_secs: 0,
@@ -792,6 +795,7 @@ mod tests {
             pending_restore_l2_reconciliation: true,
             backup_dirty: true,
             last_backup_at: Some("2026-11-25T09:00:00Z".to_string()),
+            last_local_backup_seal_hash: None,
             last_sync_backup_at: Some("2026-11-25T09:30:00Z".to_string()),
             l2_probe_cache: BTreeMap::new(),
             l2_last_tick_secs: 0,

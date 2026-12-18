@@ -2483,3 +2483,36 @@ async fn validate_guardians_rejects_known_offender_with_structured_i18n_code() {
     assert_eq!(err.code, "error.recovery.guardianKnownOffender");
     assert_eq!(err.details.get("name").map(String::as_str), Some("Bob"));
 }
+
+#[test]
+fn plan10_recovery_protection_status_ignores_ghost_postbox_when_no_targets_remain() {
+    let base_dir = TempDirGuard::new("ghost_postbox_recovery");
+    let pass = "TestPassword123!";
+    let (alice_state, _alice_did) = create_wallet_state(&base_dir, "Alice", ALICE_PHRASE, pass);
+
+    // Record a past sync backup timestamp while zero sync postboxes are configured
+    {
+        let mut s = alice_state.lock_service().unwrap();
+        alice_state
+            .mutate_security_policy(&mut s, Some(pass), |p| {
+                p.sync_backup_enabled = true;
+                p.backup_sync_folder = None;
+                p.market_selected_syncs.clear();
+                p.public_syncs.clear();
+            })
+            .unwrap();
+        alice_state
+            .mutate_internal_lifecycle(&mut s, Some(pass), |lc| {
+                lc.last_sync_backup_at = Some(chrono::Utc::now().to_rfc3339());
+            })
+            .unwrap();
+    }
+
+    let status = get_recovery_protection_status_impl(Some(pass), &alice_state).unwrap();
+    assert_eq!(status.sync_backup_count, 0);
+    assert!(
+        !status.has_sync_backup,
+        "stale last_sync_backup_at without any active postbox must not count as has_sync_backup"
+    );
+    assert!(!status.has_voucher_backup);
+}

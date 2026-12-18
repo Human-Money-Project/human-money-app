@@ -144,6 +144,37 @@ pub fn patch_ui_preferences_impl(
         }
         patch.muted_market_dids = Some(canonical_list);
     }
+    let old_seal_hash = service
+        .get_current_seal()
+        .ok()
+        .flatten()
+        .and_then(|s| s.compute_hash().ok());
+    let prev_lc = state
+        .get_or_load_internal_lifecycle(&mut service, pw)
+        .map_err(FrontendError::from)?;
+    let was_local_clean = old_seal_hash.is_some()
+        && !prev_lc.backup_dirty
+        && prev_lc.last_local_backup_seal_hash == old_seal_hash;
+    let security_policy = state
+        .get_or_load_security_policy(&mut service, pw)
+        .map_err(FrontendError::from)?;
+    let has_local_auto_backup = security_policy.auto_backup_enabled
+        && security_policy
+            .backup_sync_folder
+            .as_deref()
+            .is_some_and(|f| !f.trim().is_empty());
+    let has_own_sync = state
+        .get_or_load_own_sync_descriptor(&mut service, pw)
+        .ok()
+        .flatten()
+        .is_some_and(|d| !d.write_url.trim().is_empty());
+    let has_active_sync_backup = security_policy.sync_backup_enabled
+        && crate::services::backup_service::has_authorized_sync_backup_target(
+            &security_policy,
+            has_own_sync,
+            state.is_sync_backup_all_targets_unauthorized(),
+        );
+
     let mut wake = crate::state::SyncWakeRequest::default();
     let updated = state
         .mutate_ui_preferences(&mut service, pw, |prefs| {
@@ -157,7 +188,9 @@ pub fn patch_ui_preferences_impl(
             let muted_changed = prefs.muted_market_dids != prev_muted;
             wake = crate::state::SyncWakeRequest {
                 seal: wifi_unlocked,
-                sync_backup: wifi_unlocked,
+                local_backup: has_local_auto_backup,
+                sync_backup: wifi_unlocked || has_active_sync_backup,
+                sync_backup_force: has_active_sync_backup,
                 market: wifi_unlocked
                     || muted_changed
                     || (!was_market && prefs.market_sync_enabled)
@@ -167,6 +200,18 @@ pub fn patch_ui_preferences_impl(
             };
         })
         .map_err(FrontendError::from)?;
+    if was_local_clean {
+        if let Some(new_hash) = service
+            .get_current_seal()
+            .ok()
+            .flatten()
+            .and_then(|s| s.compute_hash().ok())
+        {
+            let _ = state.mutate_internal_lifecycle(&mut service, pw, |lc| {
+                lc.last_local_backup_seal_hash = Some(new_hash.clone());
+            });
+        }
+    }
     if !wake.is_empty() {
         state.wake_sync_coordinator(wake);
     }

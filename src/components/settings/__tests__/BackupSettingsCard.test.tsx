@@ -1,9 +1,10 @@
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { BackupSettingsCard } from '../BackupSettingsCard';
 import { UiModeProvider } from '../../../context/UiModeContext';
 import { backupService } from '../../../services/backupService';
 import { settingsService } from '../../../services/settingsService';
+import { recoveryService } from '../../../services/recoveryService';
 import { save, open } from '@tauri-apps/plugin-dialog';
 import { writeFile } from '@tauri-apps/plugin-fs';
 import { updateLastUsedDirectory } from '../../../utils/settingsUtils';
@@ -164,6 +165,7 @@ describe('BackupSettingsCard', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.mocked(writeFile).mockResolvedValue(undefined);
+        vi.mocked(backupService.syncBackup).mockReset();
         vi.mocked(backupService.markBackupExported).mockResolvedValue(undefined);
         const cfg = createDefaultConfig();
         mockProtectAction.mockImplementation(async (cb: (pw: string | null) => Promise<unknown>) => cb('mock-wallet-pw'));
@@ -188,8 +190,8 @@ describe('BackupSettingsCard', () => {
         renderCard(createDefaultConfig());
         expect(screen.getByText(/Encrypted (Profile|Wallet) Backups/i)).toBeInTheDocument();
         expect(screen.getByText('Protection Mode')).toBeInTheDocument();
-        expect(screen.getByText(/Local Backup Folder/i)).toBeInTheDocument();
-        expect(screen.getByText(/Export Single File/i)).toBeInTheDocument();
+        expect(screen.getByText(/PC Backup Folder/i)).toBeInTheDocument();
+        expect(screen.getByText(/Emergency Reserve \(Single File\)/i)).toBeInTheDocument();
         expect(screen.getByText(/No backup created yet/i)).toBeInTheDocument();
         await waitFor(() => {
             expect(backupService.getBackupStatus).toHaveBeenCalled();
@@ -221,8 +223,9 @@ describe('BackupSettingsCard', () => {
         const onConfigUpdated = vi.fn();
         renderCard(createDefaultConfig(), onConfigUpdated);
 
-        const checkboxes = screen.getAllByRole('checkbox');
-        const folderAutoBackupCheckbox = checkboxes[0];
+        const folderAutoBackupCheckbox = screen.getByRole('checkbox', {
+            name: /Automatically back up in the background/i,
+        });
         expect(folderAutoBackupCheckbox).toBeChecked();
 
         fireEvent.click(folderAutoBackupCheckbox);
@@ -248,8 +251,9 @@ describe('BackupSettingsCard', () => {
         const onConfigUpdated = vi.fn();
         renderCard(createDefaultConfig(), onConfigUpdated);
 
-        const checkboxes = screen.getAllByRole('checkbox');
-        const syncAutoBackupCheckbox = checkboxes[1];
+        const syncAutoBackupCheckbox = screen.getByRole('checkbox', {
+            name: /Automatically back up to postboxes/i,
+        });
         expect(syncAutoBackupCheckbox).toBeChecked();
 
         fireEvent.click(syncAutoBackupCheckbox);
@@ -276,7 +280,7 @@ describe('BackupSettingsCard', () => {
         fireEvent.change(inputs[0], { target: { value: 'short1!' } });
         fireEvent.change(inputs[1], { target: { value: 'short1!' } });
 
-        const exportBtn = screen.getByRole('button', { name: /Export Backup File/i });
+        const exportBtn = screen.getByTestId('backup-export-file-button');
         fireEvent.click(exportBtn);
 
         await waitFor(() => {
@@ -313,6 +317,7 @@ describe('BackupSettingsCard', () => {
                 destinationPath: '',
                 customStandardCount: 1,
             },
+            exportedSealHash: 'seal-hash-exported-1',
         });
         const refreshed = createDefaultConfig();
         refreshed.lifecycle.lastBackupAt = '2026-10-30T14:00:00Z';
@@ -320,7 +325,7 @@ describe('BackupSettingsCard', () => {
         vi.mocked(settingsService.getConfig).mockResolvedValue(refreshed);
 
         renderCard(createDefaultConfig(), onConfigUpdated);
-        const exportBtn = screen.getByRole('button', { name: /Export Backup File/i });
+        const exportBtn = screen.getByTestId('backup-export-file-button');
         fireEvent.click(exportBtn);
 
         await waitFor(() => {
@@ -331,7 +336,10 @@ describe('BackupSettingsCard', () => {
                 password: 'mock-wallet-pw',
             });
             expect(writeFile).toHaveBeenCalledTimes(1);
-            expect(backupService.markBackupExported).toHaveBeenCalledWith('mock-wallet-pw');
+            expect(backupService.markBackupExported).toHaveBeenCalledWith(
+                'mock-wallet-pw',
+                'seal-hash-exported-1',
+            );
             expect(onConfigUpdated).toHaveBeenCalledWith(
                 expect.objectContaining({
                     lifecycle: expect.objectContaining({ lastBackupAt: '2026-10-30T14:00:00Z' }),
@@ -369,14 +377,18 @@ describe('BackupSettingsCard', () => {
                 destinationPath: '',
                 customStandardCount: 0,
             },
+            exportedSealHash: 'seal-android-1',
         });
 
         renderCard(createDefaultConfig(), onConfigUpdated);
-        fireEvent.click(screen.getByRole('button', { name: /Export Backup File/i }));
+        fireEvent.click(screen.getByTestId('backup-export-file-button'));
 
         await waitFor(() => {
             expect(writeFile).toHaveBeenCalledTimes(1);
-            expect(backupService.markBackupExported).toHaveBeenCalledWith('mock-wallet-pw');
+            expect(backupService.markBackupExported).toHaveBeenCalledWith(
+                'mock-wallet-pw',
+                'seal-android-1',
+            );
             expect(screen.getByText(/Backup exported successfully to humoco-backup-\d{4}-\d{2}-\d{2}\.hmcbackup/i)).toBeInTheDocument();
         });
         const [savedPath, savedBytes] = vi.mocked(writeFile).mock.calls[0];
@@ -404,6 +416,7 @@ describe('BackupSettingsCard', () => {
                 destinationPath: '',
                 customStandardCount: 0,
             },
+            exportedSealHash: 'seal-cached-1',
         });
         vi.mocked(backupService.markBackupExported).mockRejectedValue(new Error('Session expired'));
         vi.mocked(settingsService.getConfig).mockRejectedValue(new Error('Config unavailable'));
@@ -411,7 +424,7 @@ describe('BackupSettingsCard', () => {
         const dirtyCfg = createDefaultConfig();
         dirtyCfg.lifecycle.backupDirty = true;
         renderCard(dirtyCfg, onConfigUpdated);
-        fireEvent.click(screen.getByRole('button', { name: /Export Backup File/i }));
+        fireEvent.click(screen.getByTestId('backup-export-file-button'));
 
         await waitFor(() => {
             expect(screen.getByText(/Backup exported successfully to \/tmp\/cached-session\.hmcbackup/i)).toBeInTheDocument();
@@ -419,7 +432,7 @@ describe('BackupSettingsCard', () => {
         expect(mockProtectAction).toHaveBeenCalledTimes(2);
         expect(mockProtectAction).toHaveBeenNthCalledWith(1, expect.any(Function), { requireFullAccess: true });
         expect(mockProtectAction).toHaveBeenNthCalledWith(2, expect.any(Function), { requireFullAccess: true });
-        expect(backupService.markBackupExported).toHaveBeenCalledWith(null);
+        expect(backupService.markBackupExported).toHaveBeenCalledWith(null, 'seal-cached-1');
         expect(onConfigUpdated).not.toHaveBeenCalled();
     });
 
@@ -440,7 +453,7 @@ describe('BackupSettingsCard', () => {
         });
 
         renderCard(createDefaultConfig(), onConfigUpdated);
-        fireEvent.click(screen.getByRole('button', { name: /Export Backup File/i }));
+        fireEvent.click(screen.getByTestId('backup-export-file-button'));
 
         await waitFor(() => {
             expect(save).toHaveBeenCalledTimes(1);
@@ -469,7 +482,7 @@ describe('BackupSettingsCard', () => {
         });
 
         renderCard(createDefaultConfig(), onConfigUpdated);
-        fireEvent.click(screen.getByRole('button', { name: /Export Backup File/i }));
+        fireEvent.click(screen.getByTestId('backup-export-file-button'));
 
         await waitFor(() => {
             expect(screen.getByText('Failed to save file.')).toBeInTheDocument();
@@ -565,7 +578,10 @@ describe('BackupSettingsCard', () => {
             cfg.securityPolicy.backupSyncFolder = '/media/usb/backups';
             renderCard(cfg, vi.fn());
 
-            const syncNowBtn = screen.getByRole('button', { name: /Sync Folder Now/i });
+            const syncNowBtn = within(screen.getByTestId('backup-tier2-local-folder')).getByRole(
+                'button',
+                { name: /Sync Folder Now/i },
+            );
             fireEvent.click(syncNowBtn);
 
             await waitFor(() => {
@@ -592,9 +608,10 @@ describe('BackupSettingsCard', () => {
         });
         simpleRender.unmount();
 
-        // Expert mode also starts collapsed and auto-opens when custom_password validation fails
+        // Expert mode also starts collapsed and auto-opens when custom_password validation fails on folder sync
         const customCfg = createDefaultConfig();
         customCfg.securityPolicy.backupProtectionMode = 'custom_password';
+        customCfg.securityPolicy.backupSyncFolder = '/media/usb/backups';
         customCfg.securityPolicy.syncBackupEnabled = false;
         renderCard(customCfg, vi.fn(), 'expert', false);
         expect(screen.queryByTestId('backup-more-options-content')).not.toBeInTheDocument();
@@ -726,7 +743,11 @@ describe('BackupSettingsCard', () => {
         fireEvent.change(inputs[0], { target: { value: 'short1!' } });
         fireEvent.change(inputs[1], { target: { value: 'short1!' } });
 
-        fireEvent.click(screen.getByRole('button', { name: /Sync Folder Now/i }));
+        fireEvent.click(
+            within(screen.getByTestId('backup-tier2-local-folder')).getByRole('button', {
+                name: /Sync Folder Now/i,
+            }),
+        );
 
         await waitFor(() => {
             expect(
@@ -748,7 +769,11 @@ describe('BackupSettingsCard', () => {
 
         renderCard(createDefaultConfig(), onConfigUpdated);
 
-        fireEvent.click(screen.getByRole('button', { name: 'Back up to postbox now' }));
+        fireEvent.click(
+            await within(screen.getByTestId('backup-tier1-postbox')).findByRole('button', {
+                name: 'Back up to postbox now',
+            }),
+        );
 
         await waitFor(() => {
             expect(backupService.syncBackup).toHaveBeenCalledWith('mock-wallet-pw');
@@ -779,7 +804,10 @@ describe('BackupSettingsCard', () => {
 
         renderCard(createDefaultConfig(), onConfigUpdated);
 
-        const syncBtn = screen.getByRole('button', { name: 'Back up to postbox now' });
+        const syncBtn = await within(screen.getByTestId('backup-tier1-postbox')).findByRole(
+            'button',
+            { name: 'Back up to postbox now' },
+        );
         fireEvent.click(syncBtn);
 
         await waitFor(() => {
@@ -801,9 +829,22 @@ describe('BackupSettingsCard', () => {
     });
 
     it('routes backup-now-button to folder sync, online sync, or file export based on active configuration', async () => {
-        // Case A: Configured sync folder -> routes to syncBackupFolder
+        // Case A: Configured sync folder with no postbox -> routes to syncBackupFolder
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue({
+            status: 'pending',
+            backupMode: 'localFolder',
+            hasUnsavedChanges: true,
+            lastBackupAt: null,
+            backupDirty: true,
+            syncFolder: '/media/usb',
+            changedBlobs: 0,
+            syncBackupEnabled: false,
+            lastSyncBackupAt: null,
+            hasAuthorizedSyncBackupTarget: false,
+        });
         const cfgFolder = createDefaultConfig();
         cfgFolder.securityPolicy.backupSyncFolder = '/media/usb';
+        cfgFolder.securityPolicy.syncBackupEnabled = false;
         vi.mocked(backupService.syncBackupFolder).mockResolvedValue({
             totalBlobs: 4,
             changedBlobs: 1,
@@ -815,6 +856,9 @@ describe('BackupSettingsCard', () => {
         });
 
         const { unmount: unmountA } = renderCard(cfgFolder, vi.fn(), 'expert', false);
+        await waitFor(() => {
+            expect(screen.getByTestId('backup-now-button')).toHaveTextContent(/Sync Folder Now/i);
+        });
         fireEvent.click(screen.getByTestId('backup-now-button'));
         await waitFor(() => {
             expect(backupService.syncBackupFolder).toHaveBeenCalledTimes(1);
@@ -827,6 +871,8 @@ describe('BackupSettingsCard', () => {
         mockProtectAction.mockImplementation(async (cb: (pw: string | null) => Promise<unknown>) => cb('mock-wallet-pw'));
         vi.mocked(backupService.getBackupStatus).mockResolvedValue({
             status: 'ok',
+            backupMode: 'onlinePostbox',
+            hasUnsavedChanges: false,
             lastBackupAt: null,
             backupDirty: false,
             syncFolder: null,
@@ -857,33 +903,36 @@ describe('BackupSettingsCard', () => {
         unmountB();
 
         vi.clearAllMocks();
-        vi.mocked(writeFile).mockResolvedValue(undefined);
-        vi.mocked(backupService.markBackupExported).mockResolvedValue(undefined);
         mockProtectAction.mockImplementation(async (cb: (pw: string | null) => Promise<unknown>) => cb('mock-wallet-pw'));
-        vi.mocked(save).mockResolvedValue('/tmp/manual-fallback.hmcbackup');
-        vi.mocked(backupService.exportBackupFile).mockResolvedValue({
-            containerJson: '{"container_format":"humoco-app-backup-v1"}',
-            summary: {
-                totalBlobs: 4,
-                changedBlobs: 4,
-                deletedBlobs: 0,
-                uploadBytes: 256,
-                timestamp: '2026-10-30T15:20:00Z',
-                destinationPath: '',
-                customStandardCount: 0,
-            },
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue({
+            status: 'notConfigured',
+            backupMode: 'none',
+            hasUnsavedChanges: false,
+            lastBackupAt: null,
+            backupDirty: false,
+            syncFolder: null,
+            changedBlobs: 0,
+            syncBackupEnabled: false,
+            lastSyncBackupAt: null,
+            hasAuthorizedSyncBackupTarget: false,
         });
 
-        // Case C: No folder & sync backup disabled -> routes to single file export
-        const cfgFile = createDefaultConfig();
-        cfgFile.securityPolicy.syncBackupEnabled = false;
-        renderCard(cfgFile, vi.fn(), 'expert', false);
+        // Case C: No folder & no postbox -> primary CTA guides user to Postbox setup (never silently exports local file)
+        const cfgNone = createDefaultConfig();
+        cfgNone.securityPolicy.syncBackupEnabled = false;
+        renderCard(cfgNone, vi.fn(), 'simple', false);
+        await waitFor(() => {
+            expect(screen.getByTestId('backup-stale-risk-warning')).toBeInTheDocument();
+        });
         fireEvent.click(screen.getByTestId('backup-now-button'));
         await waitFor(() => {
-            expect(save).toHaveBeenCalledTimes(1);
-            expect(backupService.exportBackupFile).toHaveBeenCalledTimes(1);
+            expect(mockNavigate).toHaveBeenCalledWith({
+                view: 'settings',
+                initialSection: 'sync',
+            });
         });
-        expect(backupService.syncBackup).not.toHaveBeenCalled();
+        expect(save).not.toHaveBeenCalled();
+        expect(backupService.exportBackupFile).not.toHaveBeenCalled();
     });
 
     it('refreshes config and maps FORK_DETECTED and STALE_LOCAL_BACKUP errors to localized messages', async () => {
@@ -951,7 +1000,15 @@ describe('BackupSettingsCard', () => {
         expect(screen.queryByText(/STALE_LOCAL_BACKUP:/i)).not.toBeInTheDocument();
     });
 
-    it('hides local backup folder panel on Android while keeping single-file export available', async () => {
+    it('PLAN-10: shows PC backup folder visibly on desktop, hides it on Android, and keeps manual reserve collapsed with stale-backup warning', async () => {
+        const desktop = renderCard(createDefaultConfig(), vi.fn(), 'simple', false);
+        await waitFor(() => expect(screen.getByTestId('backup-tier2-local-folder')).toBeInTheDocument());
+        expect(screen.queryByTestId('backup-tier3-manual-reserve')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('backup-more-options-toggle'));
+        expect(screen.getByTestId('backup-tier3-manual-reserve')).toBeInTheDocument();
+        expect(screen.getByTestId('backup-manual-warning-box')).toBeInTheDocument();
+        desktop.unmount();
+
         const originalUaDescriptor = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
         Object.defineProperty(navigator, 'userAgent', {
             configurable: true,
@@ -959,15 +1016,44 @@ describe('BackupSettingsCard', () => {
         });
 
         try {
-            renderCard(createDefaultConfig());
-            await waitFor(() => expect(screen.getByText(/Export Single File/i)).toBeInTheDocument());
-
-            expect(screen.queryByText(/Local Backup Folder/i)).not.toBeInTheDocument();
+            renderCard(createDefaultConfig(), vi.fn(), 'simple', true);
+            await waitFor(() =>
+                expect(screen.getByTestId('backup-tier3-manual-reserve')).toBeInTheDocument(),
+            );
+            expect(screen.queryByTestId('backup-tier2-local-folder')).not.toBeInTheDocument();
             expect(screen.queryByRole('button', { name: /Choose Folder/i })).not.toBeInTheDocument();
         } finally {
             if (originalUaDescriptor) {
                 Object.defineProperty(navigator, 'userAgent', originalUaDescriptor);
             }
+        }
+    });
+
+    it('PLAN-10: shows redundancy warning prominently without expanding disclosure when syncBackupCount === 1', async () => {
+        const spy = vi.spyOn(recoveryService, 'getRecoveryProtectionStatus').mockResolvedValueOnce({
+            hasVoucher: true,
+            confirmedGuardiansCount: 0,
+            requiredThreshold: 0,
+            guardians: [],
+            emergencySheetConfirmedAt: null,
+            hasIdentityRecovery: true,
+            syncBackupCount: 1,
+            hasSyncBackup: true,
+            hasLocalBackup: false,
+            hasVoucherBackup: true,
+            guardianWards: [],
+            rehearsalDue: false,
+        });
+        try {
+            renderCard(createDefaultConfig(), vi.fn(), 'simple', false);
+            await waitFor(() => {
+                expect(screen.getByTestId('backup-redundancy-warning')).toBeInTheDocument();
+            });
+            expect(screen.queryByTestId('backup-more-options-content')).not.toBeInTheDocument();
+            fireEvent.click(screen.getByTestId('backup-add-second-postbox-btn'));
+            expect(mockNavigate).toHaveBeenCalledWith({ view: 'settings', initialSection: 'sync' });
+        } finally {
+            spy.mockRestore();
         }
     });
 
@@ -1004,5 +1090,81 @@ describe('BackupSettingsCard', () => {
             expect(mockNotifyLogout).toHaveBeenCalledTimes(1);
             expect(mockNavigate).toHaveBeenCalledWith({ view: 'restore_backup' });
         });
+    });
+
+    it('PLAN-10 regression: does not show stale Postbox timestamp when backupMode is none', async () => {
+        const cfg = createDefaultConfig();
+        cfg.lifecycle = {
+            ...cfg.lifecycle,
+            lastBackupAt: null,
+            lastSyncBackupAt: '2026-12-18T10:00:00Z',
+        };
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue({
+            status: 'notConfigured',
+            backupMode: 'none',
+            hasUnsavedChanges: false,
+            lastBackupAt: null,
+            backupDirty: false,
+            syncFolder: null,
+            changedBlobs: null,
+            syncBackupEnabled: true,
+            lastSyncBackupAt: '2026-12-18T10:00:00Z',
+            hasAuthorizedSyncBackupTarget: false,
+        });
+
+        renderCard(cfg, vi.fn(), 'simple', false);
+        await waitFor(() => {
+            expect(screen.getByTestId('backup-status-banner')).toHaveTextContent(
+                /No backup yet|Noch keine Sicherung/i,
+            );
+        });
+        expect(screen.getByText(/Last backup|Letzte Sicherung/i)).toHaveTextContent(
+            /No backup created yet|Noch keine Sicherung/i,
+        );
+    });
+
+    it('PLAN-10 regression: toggling syncBackupEnabled refreshes backup status and dispatches backup-updated event', async () => {
+        const eventListener = vi.fn();
+        window.addEventListener('humoco:backup-updated', eventListener);
+        try {
+            const cfg = createDefaultConfig();
+            vi.mocked(settingsService.patchSecurityPolicy).mockResolvedValue({
+                ...cfg.securityPolicy,
+                syncBackupEnabled: false,
+            });
+            vi.mocked(backupService.getBackupStatus).mockResolvedValue({
+                status: 'notConfigured',
+                backupMode: 'none',
+                hasUnsavedChanges: false,
+                lastBackupAt: null,
+                backupDirty: false,
+                syncFolder: null,
+                changedBlobs: null,
+                syncBackupEnabled: false,
+                lastSyncBackupAt: null,
+                hasAuthorizedSyncBackupTarget: false,
+            });
+
+            renderCard(cfg, vi.fn(), 'simple', false);
+            await waitFor(() => {
+                expect(backupService.getBackupStatus).toHaveBeenCalledTimes(1);
+            });
+
+            const toggle = screen.getByRole('checkbox', {
+                name: /Automatically back up to postboxes/i,
+            });
+            fireEvent.click(toggle);
+
+            await waitFor(() => {
+                expect(settingsService.patchSecurityPolicy).toHaveBeenCalledWith(
+                    { syncBackupEnabled: false },
+                    'mock-wallet-pw',
+                );
+                expect(backupService.getBackupStatus).toHaveBeenCalledTimes(2);
+                expect(eventListener).toHaveBeenCalled();
+            });
+        } finally {
+            window.removeEventListener('humoco:backup-updated', eventListener);
+        }
     });
 });
