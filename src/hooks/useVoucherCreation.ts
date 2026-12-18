@@ -12,11 +12,11 @@ import {
     CreatorData, 
     CollateralData, 
     NewVoucherData,
+    ExpectedL2Committee,
     PublicProfile,
-    StoredAnchorTemplateMeta
+    LockProtectionOverviewDto
 } from "../types";
 import { normalizeCoordinates } from "../utils/geoUtils";
-import { estimateIsoDurationMs, quarterEndUtcMs, formatQuarter } from "../utils/retentionQuarter";
 import { APP_EVENTS, useAppEvent } from "../utils/appEvents";
 
 /**
@@ -101,6 +101,7 @@ export function useVoucherCreation() {
     const [validityValue, setValidityValue] = useState<number>(3);
     const [validityUnit, setValidityUnit] = useState<"Y" | "M" | "D">("Y");
     const [nonRedeemable, setNonRedeemable] = useState(true);
+    const [allowOfflineOnly, setAllowOfflineOnly] = useState(false);
 
     const [identity, setIdentity] = useState<CreatorData>({
         firstName: "",
@@ -117,18 +118,13 @@ export function useVoucherCreation() {
     });
 
     const [isLoading, setIsLoading] = useState(true);
+    const [isParsingStandard, setIsParsingStandard] = useState(false);
     const [coordWarning, setCoordWarning] = useState("");
     const [errors, setErrors] = useState<Record<string, boolean>>({});
-    const [anchorTemplates, setAnchorTemplates] = useState<StoredAnchorTemplateMeta[]>([]);
-    const [selectedAnchorId, setSelectedAnchorId] = useState<string | null>(null);
-    const hasUserSelectedAnchorRef = useRef(false);
+    const [lockOverview, setLockOverview] = useState<LockProtectionOverviewDto | null>(null);
     const isMountedRef = useRef(true);
     const standardParseSeqRef = useRef(0);
-
-    const handleSelectAnchor = useCallback((anchorId: string | null) => {
-        hasUserSelectedAnchorRef.current = true;
-        setSelectedAnchorId(anchorId);
-    }, []);
+    const overviewSeqRef = useRef(0);
 
     useEffect(() => {
         isMountedRef.current = true;
@@ -137,19 +133,23 @@ export function useVoucherCreation() {
         };
     }, []);
 
-    useEffect(() => {
-        let active = true;
-        settingsService
-            .getConfig()
-            .then((cfg) => {
-                if (!active || !cfg?.lifecycle?.l2AnchorTemplatesMeta) return;
-                setAnchorTemplates(cfg.lifecycle.l2AnchorTemplatesMeta);
-            })
-            .catch(() => {
-                // Keep offline-only default if config is unavailable in isolated tests
-            });
-        return () => { active = false; };
+    const refreshLockOverview = useCallback(async () => {
+        if (typeof settingsService?.getLockProtectionOverview !== 'function') return null;
+        const seq = ++overviewSeqRef.current;
+        try {
+            const res = await settingsService.getLockProtectionOverview();
+            if (!isMountedRef.current || seq !== overviewSeqRef.current || !res) return null;
+            setLockOverview(res);
+            return res;
+        } catch {
+            // Keep offline-only default if unavailable
+            return null;
+        }
     }, []);
+
+    useEffect(() => {
+        void refreshLockOverview();
+    }, [refreshLockOverview]);
 
     const refreshStandards = useCallback(async () => {
         try {
@@ -175,10 +175,12 @@ export function useVoucherCreation() {
     const handleStandardChange = useCallback(async (newId: string) => {
         const seq = ++standardParseSeqRef.current;
         setSelectedStandardId(newId);
+        setParsedStandard(null);
         setErrors(prev => ({ ...prev, standard: false }));
 
         const selectedStd = standards.find(s => s.id === newId);
         if (selectedStd) {
+            setIsParsingStandard(true);
             try {
                 const parsed = await standardsService.parseStandard(selectedStd.content);
                 if (!isMountedRef.current || standardParseSeqRef.current !== seq) return;
@@ -196,8 +198,13 @@ export function useVoucherCreation() {
                 if (!isMountedRef.current || standardParseSeqRef.current !== seq) return;
                 logger.error(`Failed to parse standard: ${stringifyError(e)}`);
                 setParsedStandard(null);
+            } finally {
+                if (isMountedRef.current && standardParseSeqRef.current === seq) {
+                    setIsParsingStandard(false);
+                }
             }
         } else {
+            setIsParsingStandard(false);
             setParsedStandard(null);
         }
     }, [standards]);
@@ -277,6 +284,23 @@ export function useVoucherCreation() {
         }
     }, [parsedStandard, identity.gender]);
 
+    const hasOnlineProtection =
+        (lockOverview?.readyTrustedCount ?? 0) > 0 || Boolean(lockOverview?.hasOfflineCachedAnchor);
+    const requiresOfflineOnlyConfirm = !nonRedeemable && !hasOnlineProtection;
+
+    useEffect(() => {
+        if (!requiresOfflineOnlyConfirm) {
+            setAllowOfflineOnly(false);
+            setErrors(prev => prev.offlineOnlyConfirm ? { ...prev, offlineOnlyConfirm: false } : prev);
+        }
+    }, [requiresOfflineOnlyConfirm]);
+
+    useEffect(() => {
+        if (allowOfflineOnly) {
+            setErrors(prev => prev.offlineOnlyConfirm ? { ...prev, offlineOnlyConfirm: false } : prev);
+        }
+    }, [allowOfflineOnly]);
+
     const validate = useCallback(() => {
         const newErrors: Record<string, boolean> = {};
         if (!selectedStandardId) newErrors.standard = true;
@@ -286,48 +310,56 @@ export function useVoucherCreation() {
         if (standardRequiresCreatorGender(parsedStandard) && identity.gender !== "1" && identity.gender !== "2") {
             newErrors.gender = true;
         }
+        if (requiresOfflineOnlyConfirm && !allowOfflineOnly) {
+            newErrors.offlineOnlyConfirm = true;
+        }
         
         setErrors(newErrors);
         return newErrors;
-    }, [selectedStandardId, amount, identity, parsedStandard]);
+    }, [selectedStandardId, amount, identity, parsedStandard, requiresOfflineOnlyConfirm, allowOfflineOnly]);
 
-    const validityDurationStr = validityValue > 0 ? `P${validityValue}${validityUnit}` : parsedStandard?.mutable?.appConfig?.defaultValidityDuration;
-    const historyRetentionIso = parsedStandard?.mutable?.appConfig?.serverHistoryRetention || "P1Y";
-    const estimatedDeletableAtMs =
-        Date.now() +
-        estimateIsoDurationMs(validityDurationStr) +
-        estimateIsoDurationMs(historyRetentionIso);
-
-    useEffect(() => {
-        if (hasUserSelectedAnchorRef.current) return;
-        if (anchorTemplates.length === 0) {
-            setSelectedAnchorId(null);
-            return;
+    const prepareVoucherData = useCallback((
+        allowOfflineOnlyOverride?: boolean,
+        options?: {
+            forceReprobe?: boolean;
+            explicitOfflineOnly?: boolean;
+            expectedCommitteeOverride?: ExpectedL2Committee | null;
         }
-        const compatible = anchorTemplates.find(
-            (tpl) => (quarterEndUtcMs(tpl.retainUntilQuarter) ?? 0) >= estimatedDeletableAtMs
-        );
-        setSelectedAnchorId(compatible ? compatible.anchorId : null);
-    }, [anchorTemplates, estimatedDeletableAtMs]);
-
-    const selectedAnchorTemplate =
-        anchorTemplates.find((tpl) => tpl.anchorId === selectedAnchorId) || null;
-    const retentionInsufficient = Boolean(
-        selectedAnchorTemplate &&
-            (quarterEndUtcMs(selectedAnchorTemplate.retainUntilQuarter) ?? 0) < estimatedDeletableAtMs
-    );
-    const selectedAnchorQuarterLabel = selectedAnchorTemplate
-        ? formatQuarter(selectedAnchorTemplate.retainUntilQuarter)
-        : null;
-
-    const prepareVoucherData = useCallback((): NewVoucherData => {
+    ): NewVoucherData => {
         const validityDuration = validityValue > 0 ? `P${validityValue}${validityUnit}` : null;
         const { street, houseNumber, zipCode, city, country } = identity.address;
         const fullAddress = `${street} ${houseNumber}, ${zipCode} ${city}, ${country}`.trim();
         const creatorGender = standardRequiresCreatorGender(parsedStandard) ? identity.gender : "0";
         const normalizedAmount = amount.trim().replace(',', '.');
         const normalizedCollateral = collateral.amount.trim().replace(',', '.');
-        
+        const effectiveOfflineOnly = allowOfflineOnlyOverride ?? allowOfflineOnly;
+        const readyTrustedServers = (lockOverview?.servers ?? []).filter(
+            (s) => s.trusted && s.status === 'ok' && Boolean(s.lockPub?.trim())
+        );
+        const derivedExpectedCommittee: ExpectedL2Committee | null =
+            !nonRedeemable && !effectiveOfflineOnly
+                ? lockOverview?.expectedLockPubs &&
+                  lockOverview.expectedLockPubs.length > 0 &&
+                  (lockOverview.expectedThreshold ?? 0) > 0 &&
+                  lockOverview.expectedSource !== 'none'
+                    ? {
+                          lockPubs: lockOverview.expectedLockPubs,
+                          threshold: lockOverview.expectedThreshold ?? 1,
+                          source: lockOverview.expectedSource ?? 'live',
+                      }
+                    : readyTrustedServers.length === 1
+                      ? {
+                            lockPubs: [readyTrustedServers[0].lockPub],
+                            threshold: 1,
+                            source: 'live',
+                        }
+                      : null
+                : null;
+        const expectedCommittee =
+            options?.expectedCommitteeOverride !== undefined
+                ? options.expectedCommitteeOverride
+                : derivedExpectedCommittee;
+
         return {
             validityDuration,
             nonRedeemableTestVoucher: nonRedeemable,
@@ -338,36 +370,40 @@ export function useVoucherCreation() {
                 gender: creatorGender,
                 address: { ...identity.address, fullAddress }
             },
-            layer2Anchor: selectedAnchorId || null,
+            layer2Anchor: null,
+            allowOfflineOnly: effectiveOfflineOnly,
+            expectedCommittee,
+            forceReprobe: Boolean(options?.forceReprobe),
+            explicitOfflineOnly: Boolean(options?.explicitOfflineOnly ?? effectiveOfflineOnly),
         };
-    }, [identity, collateral, amount, nonRedeemable, parsedStandard, validityValue, validityUnit, selectedAnchorId]);
+    }, [identity, collateral, amount, nonRedeemable, parsedStandard, validityValue, validityUnit, allowOfflineOnly, lockOverview]);
 
     return {
         standards,
         selectedStandardId,
         parsedStandard,
+        isParsingStandard,
         amount,
         validityValue,
         validityUnit,
         nonRedeemable,
+        allowOfflineOnly,
+        requiresOfflineOnlyConfirm,
         identity,
         collateral,
         isLoading,
         coordWarning,
         errors,
-        anchorTemplates,
-        selectedAnchorId,
-        selectedAnchorTemplate,
-        selectedAnchorQuarterLabel,
-        retentionInsufficient,
+        lockOverview,
+        refreshLockOverview,
         setAmount,
         setValidityValue,
         setValidityUnit,
         setNonRedeemable,
+        setAllowOfflineOnly,
         setIdentity,
         setCollateral,
         setErrors,
-        setSelectedAnchorId: handleSelectAnchor,
         handleStandardChange,
         handleLoadProfile,
         handleCoordBlur,

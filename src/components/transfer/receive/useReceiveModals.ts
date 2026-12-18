@@ -1,13 +1,14 @@
 // src/components/transfer/receive/useReceiveModals.ts
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { transferService } from '../../../services/transferService';
 import { translateError } from '../../../utils/errorHelper';
+import { commitPendingReceiveBundle } from './receiveImportService';
 import type { ProtectActionFn } from '../../../utils/fileIo';
 import type { ReceiveImportKind } from '../../../utils/humocoFileClassifier';
 import type {
     AppState,
     ReceiveSuccessPayload,
+    ToleranceReceiveConfirmation,
     VoucherDetails,
     VoucherStandardDefinition,
 } from '../../../types';
@@ -30,10 +31,9 @@ export interface PendingPasswordImportState {
 export function useReceiveModals({
     onBack,
     onReceiveSuccess,
+    onFinishPendingLaunchItem,
     navigate,
     protectAction,
-    ensureStandardsToml,
-    droppedFileContent,
     setFeedbackMsg,
     setIsProcessing,
     resetAllSelections,
@@ -41,10 +41,9 @@ export function useReceiveModals({
 }: {
     onBack: () => void;
     onReceiveSuccess: (payload: ReceiveSuccessPayload | VoucherDetails) => void;
+    onFinishPendingLaunchItem?: () => void;
     navigate?: (state: AppState) => void;
     protectAction: ProtectActionFn;
-    ensureStandardsToml: () => Promise<Record<string, string>>;
-    droppedFileContent: number[] | null;
     setFeedbackMsg: (msg: string) => void;
     setIsProcessing: (v: boolean) => void;
     resetAllSelections: () => void;
@@ -59,10 +58,7 @@ export function useReceiveModals({
     const [showConfirm, setShowConfirm] = useState(false);
     const [bundlePassword, setBundlePassword] = useState('');
     const [resultModal, setResultModal] = useState<ResultModalState | null>(null);
-    const [toleranceModal, setToleranceModal] = useState<{
-        type: 'Soft' | 'Critical';
-        message: string;
-    } | null>(null);
+    const [toleranceModal, setToleranceModal] = useState<ToleranceReceiveConfirmation | null>(null);
     const [confirmText, setConfirmText] = useState('');
     const [pendingPasswordImport, setPendingPasswordImport] =
         useState<PendingPasswordImportState | null>(null);
@@ -71,19 +67,26 @@ export function useReceiveModals({
         definition?: VoucherStandardDefinition;
     } | null>(null);
 
+    const actionInFlightRef = useRef(false);
+
     const clearModalSelections = useCallback(() => {
         setPendingPasswordImport(null);
         setImportStandardModalData(null);
     }, []);
 
     const handleConfirmPassword = async () => {
-        if (!pendingPasswordImport) return;
+        if (!pendingPasswordImport || actionInFlightRef.current) return;
+        actionInFlightRef.current = true;
         const { fileData, type, name } = pendingPasswordImport;
         setIsProcessing(true);
         setPendingPasswordImport(null);
         setShowConfirm(false);
-        await executeReceiveDirectly(fileData, type, name, bundlePassword);
-        setBundlePassword('');
+        try {
+            await executeReceiveDirectly(fileData, type, name, bundlePassword);
+            setBundlePassword('');
+        } finally {
+            actionInFlightRef.current = false;
+        }
     };
 
     const handleCancelPassword = () => {
@@ -92,28 +95,31 @@ export function useReceiveModals({
         setBundlePassword('');
         setIsProcessing(false);
         resetAllSelections();
+        onFinishPendingLaunchItem?.();
     };
 
     const confirmToleranceImport = async () => {
-        const bundleBytes = droppedFileContent;
-        if (!toleranceModal || !bundleBytes) return;
+        const modal = toleranceModal;
+        if (!modal || actionInFlightRef.current) return;
+        actionInFlightRef.current = true;
+        const { pendingCommit } = modal;
         setIsProcessing(true);
         try {
-            const standardDefinitionsToml = await ensureStandardsToml();
-            const payload = await protectAction(async (password) => {
-                return await transferService.receiveBundle({
-                    bundleData: bundleBytes,
-                    standardDefinitionsToml,
-                    password: password || undefined,
-                    forceAcceptToleranceBundle: true,
-                });
+            const payload = await commitPendingReceiveBundle({
+                pendingCommit,
+                forceAcceptToleranceBundle: true,
+                commitMode: 'forceTrustOffline',
+                protectAction,
             });
             if (payload) {
                 onReceiveSuccess(payload);
+                onFinishPendingLaunchItem?.();
             }
         } catch (e) {
             setFeedbackMsg(translateError(e, t));
+            onFinishPendingLaunchItem?.();
         } finally {
+            actionInFlightRef.current = false;
             setIsProcessing(false);
             setToleranceModal(null);
             setConfirmText('');
@@ -145,9 +151,11 @@ export function useReceiveModals({
             setConfirmText('');
             setIsProcessing(false);
             setShowConfirm(false);
+            onFinishPendingLaunchItem?.();
         },
         confirmResultModal: () => {
             if (!resultModal) return;
+            onFinishPendingLaunchItem?.();
             if (resultModal.proofId && navigate) {
                 navigate({
                     view: 'conflict_details',
@@ -167,6 +175,7 @@ export function useReceiveModals({
         },
         dismissResultModal: () => {
             setResultModal(null);
+            onFinishPendingLaunchItem?.();
             onBack();
         },
     };

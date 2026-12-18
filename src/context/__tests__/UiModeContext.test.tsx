@@ -44,7 +44,6 @@ function makeConfig(uiMode: 'simple' | 'expert'): AppConfigDto {
             syncBackupEnabled: true,
             backupSyncFolder: null,
             backupProtectionMode: null,
-            ownNominatedLockServer: null,
             marketSelectedSyncs: [],
             publicSyncs: [],
         },
@@ -53,8 +52,6 @@ function makeConfig(uiMode: 'simple' | 'expert'): AppConfigDto {
             backupDirty: false,
             lastBackupAt: null,
             lastSyncBackupAt: null,
-            l2ProbeCache: {},
-            l2AnchorTemplatesMeta: [],
         },
     };
 }

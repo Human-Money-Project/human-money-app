@@ -14,6 +14,7 @@ import {
 import type { VoucherStatus } from '../../types';
 import { useNavigation } from '../../context/NavigationContext';
 import { getMissingProfileHint } from '../../utils/signatureHints';
+import { isExactSameUserId, isSameRootIdentity } from '../../utils/userIdHelper';
 import { Card } from '../ui/Card';
 import { TrustBadge } from '../ui/TrustBadge';
 import { HelpIcon } from '../ui/HelpIcon';
@@ -27,7 +28,6 @@ import { CreatorSection } from '../voucher/CreatorSection';
 import { PolicySection } from '../voucher/PolicySection';
 import { TimelineSection } from '../voucher/TimelineSection';
 import { GuarantorClaimPanel } from './GuarantorClaimPanel';
-import { DeadQuorumSwapPanel } from './DeadQuorumSwapPanel';
 import {
     VoucherActionsPanel,
     VoucherHeaderActions,
@@ -213,11 +213,15 @@ export function VoucherDetailsView() {
                         <CreatorSection
                             creator={voucher.creator}
                             trustStatus={state.trustStatus}
-                            isContact={state.contacts.some((c) => c.did === voucher.creator.id)}
+                            isContact={state.contacts.some(
+                                (c) =>
+                                    isExactSameUserId(c.did, voucher.creator.id) ||
+                                    isSameRootIdentity(c.did, voucher.creator.id),
+                            )}
                             onManageContact={() => {
                                 state.setPendingContactDID(voucher.creator.id);
                                 state.setExistingContact(
-                                    state.contacts.find((c) => c.did === voucher.creator.id) || null,
+                                    state.contacts.find((c) => isExactSameUserId(c.did, voucher.creator.id)) || null,
                                 );
                                 state.setShowContactDialog(true);
                             }}
@@ -338,13 +342,61 @@ export function VoucherDetailsView() {
                             </div>
                         </Card>
 
-                        <DeadQuorumSwapPanel
-                            localInstanceId={details.localInstanceId}
-                            isActiveVoucher={statusInfo.id === 'active'}
-                            protectAction={state.protectAction}
-                            findMatchingStandardToml={state.findMatchingStandardToml}
-                            onRefreshDetails={state.refreshDetails}
-                        />
+                        {Boolean(voucher.layer2Anchor) &&
+                            (state.l2Status?.status === 'offline' ||
+                                state.l2Status?.status === 'no_servers' ||
+                                state.l2Status?.status === 'inconclusive') && (
+                                <AlertBanner
+                                    variant="warning"
+                                    data-testid="voucher-l2-unreachable-banner"
+                                    icon={<AlertCircle size={18} className="text-amber-600" />}
+                                    title={t(
+                                        'voucher.l2UnreachableTitle',
+                                        'Online-Absicherung derzeit nicht erreichbar'
+                                    )}
+                                >
+                                    <div className="space-y-2.5 text-xs leading-relaxed">
+                                        <p>{t('voucher.l2UnreachableDesc')}</p>
+                                        <ul className="list-disc pl-4 space-y-1">
+                                            <li>{t('voucher.l2UnreachableStepRetry')}</li>
+                                            <li>{t('voucher.l2UnreachableStepOffline')}</li>
+                                            <li>{t('voucher.l2UnreachableStepExchange')}</li>
+                                        </ul>
+                                        <div className="flex flex-wrap gap-2 pt-1">
+                                            <button
+                                                type="button"
+                                                data-testid="voucher-l2-recheck-btn"
+                                                disabled={state.isCheckingL2}
+                                                onClick={state.handleCheckL2Status}
+                                                className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white/90 hover:bg-white text-amber-900 border border-amber-300 transition-colors disabled:opacity-50 cursor-pointer"
+                                            >
+                                                {state.isCheckingL2
+                                                    ? t('voucher.checkingL2Status')
+                                                    : t('voucher.l2UnreachableRecheckBtn')}
+                                            </button>
+                                            {canRedeemAtIssuer && (
+                                                <button
+                                                    type="button"
+                                                    data-testid="voucher-l2-return-issuer-btn"
+                                                    onClick={() =>
+                                                        state.navigate({
+                                                            view: 'send_vouchers',
+                                                            initialRecipientId: voucher.creator.id,
+                                                            initialVoucherId: details.localInstanceId,
+                                                            initialNote: t('voucher.l2UnreachableReturnNote', {
+                                                                voucherId: voucher.voucherId.slice(0, 8),
+                                                            }),
+                                                        })
+                                                    }
+                                                    className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white transition-colors cursor-pointer"
+                                                >
+                                                    {t('voucher.l2UnreachableReturnIssuerBtn')}
+                                                </button>
+                                            )}
+                                        </div>
+                                    </div>
+                                </AlertBanner>
+                            )}
                     </div>
                 </div>
             </div>

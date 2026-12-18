@@ -1,5 +1,5 @@
 // src/components/settings/sync/ConnectedSyncsCard.tsx
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import {
@@ -57,6 +57,8 @@ export interface ConnectedSyncsCardProps {
     onFeedback: (feedback: SyncFeedback | null) => void;
     checkingPublicUrl: string | null;
     isDeletingPublicDrop: boolean;
+    deletePublicDropError?: string | null;
+    onClearDeletePublicDropError?: () => void;
 }
 
 /**
@@ -84,6 +86,8 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
     onFeedback,
     checkingPublicUrl,
     isDeletingPublicDrop,
+    deletePublicDropError = null,
+    onClearDeletePublicDropError,
 }) => {
     const { t } = useTranslation();
     const [pendingPublicDelete, setPendingPublicDelete] = useState<StoredPublicSync | null>(null);
@@ -116,8 +120,17 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
         }
     };
 
+    const clearDeleteErrorRef = useRef(onClearDeletePublicDropError);
+    clearDeleteErrorRef.current = onClearDeletePublicDropError;
+
+    useEffect(() => {
+        return () => {
+            clearDeleteErrorRef.current?.();
+        };
+    }, []);
+
     const handleConfirmDelete = async () => {
-        if (!pendingPublicDelete) return;
+        if (!pendingPublicDelete || isDeletingPublicDrop) return;
         const ok = await onRemovePublicSync(pendingPublicDelete.writeUrl, deletePublicRemoteData);
         if (ok) setPendingPublicDelete(null);
     };
@@ -335,6 +348,7 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                             <button
                                                 type="button"
                                                 onClick={() => {
+                                                    onClearDeletePublicDropError?.();
                                                     setDeletePublicRemoteData(true);
                                                     setPendingPublicDelete(drop);
                                                 }}
@@ -400,15 +414,28 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                 {pendingPublicDelete.writeUrl}
                             </p>
                         )}
-                        <label className="flex items-start gap-2 cursor-pointer text-xs text-theme-primary pt-1">
+                        <label className={`flex items-start gap-2 text-xs text-theme-primary pt-1 ${isDeletingPublicDrop ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
                             <input
                                 type="checkbox"
                                 checked={deletePublicRemoteData}
-                                onChange={(e) => setDeletePublicRemoteData(e.target.checked)}
-                                className="mt-0.5 rounded border-theme-subtle text-theme-primary focus:ring-theme-primary"
+                                disabled={isDeletingPublicDrop}
+                                onChange={(e) => {
+                                    onClearDeletePublicDropError?.();
+                                    setDeletePublicRemoteData(e.target.checked);
+                                }}
+                                className="mt-0.5 rounded border-theme-subtle text-theme-primary focus:ring-theme-primary disabled:opacity-50"
                             />
                             <span>{t('settings.syncPublicDeleteRemoteLabel')}</span>
                         </label>
+                        {deletePublicDropError && (
+                            <div
+                                data-testid="public-sync-delete-error"
+                                className="p-2.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-800 text-xs flex items-start gap-2"
+                            >
+                                <AlertTriangle size={14} className="shrink-0 mt-0.5 text-rose-600" />
+                                <span>{deletePublicDropError}</span>
+                            </div>
+                        )}
                     </div>
                 }
                 confirmVariant="danger"
@@ -416,7 +443,10 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                 isProcessing={isDeletingPublicDrop}
                 onConfirm={handleConfirmDelete}
                 onCancel={() => {
-                    if (!isDeletingPublicDrop) setPendingPublicDelete(null);
+                    if (!isDeletingPublicDrop) {
+                        onClearDeletePublicDropError?.();
+                        setPendingPublicDelete(null);
+                    }
                 }}
             />
         </div>

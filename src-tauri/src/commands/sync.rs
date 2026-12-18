@@ -11,14 +11,6 @@ use crate::services::sync_engine;
 use crate::AppState;
 
 #[tauri::command]
-pub async fn sync_channel_members(
-    password: Option<String>,
-    state: State<'_, AppState>,
-) -> Result<usize, FrontendError> {
-    sync_engine::sync_channel_members_impl(password.as_deref(), &state).await
-}
-
-#[tauri::command]
 pub fn prepare_sync_setup(
     policy: Option<FrontendMemberPolicyDto>,
     max_members: Option<usize>,
@@ -46,21 +38,17 @@ pub fn get_rust_sync_config(
 }
 
 #[tauri::command]
-pub fn save_sync_setup_zip(
-    file_path: String,
-    password: Option<String>,
-    state: State<'_, AppState>,
-) -> Result<(), FrontendError> {
-    sync_engine::save_sync_setup_zip_impl(file_path, password, &state)
-}
-
-#[tauri::command]
 pub async fn finalize_sync_setup(
     base_url: String,
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<FrontendSyncAdminStatus, FrontendError> {
-    sync_engine::finalize_sync_setup_impl(base_url, password, &state).await
+    let status = sync_engine::finalize_sync_setup_impl(base_url, password, &state).await?;
+    state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+        sync_backup: true,
+        ..Default::default()
+    });
+    Ok(status)
 }
 
 #[tauri::command]
@@ -88,15 +76,6 @@ pub async fn update_sync_admin_config(
     state: State<'_, AppState>,
 ) -> Result<FrontendSyncAdminStatus, FrontendError> {
     sync_engine::update_sync_admin_config_impl(update, push_now, password, &state).await
-}
-
-#[tauri::command]
-pub async fn block_sync_slot(
-    pubkey_hex64: String,
-    password: Option<String>,
-    state: State<'_, AppState>,
-) -> Result<FrontendSyncAdminStatus, FrontendError> {
-    sync_engine::block_sync_slot_impl(pubkey_hex64, password, &state).await
 }
 
 #[tauri::command]
@@ -148,7 +127,14 @@ pub async fn set_selected_upload_syncs(
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<FrontendSyncDescriptor>, FrontendError> {
-    sync_engine::set_selected_upload_syncs_impl(syncs, password, &state).await
+    let saved = sync_engine::set_selected_upload_syncs_impl(syncs, password, &state).await?;
+    if !saved.is_empty() {
+        state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+            sync_backup: true,
+            ..Default::default()
+        });
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -167,14 +153,6 @@ pub async fn sync_market_channels(
         &state,
     )
     .await
-}
-
-#[tauri::command]
-pub async fn delete_own_sync_slots(
-    password: Option<String>,
-    state: State<'_, AppState>,
-) -> Result<usize, FrontendError> {
-    sync_engine::delete_own_sync_slots_impl(password, &state).await
 }
 
 #[tauri::command]
@@ -206,7 +184,7 @@ pub async fn save_public_sync(
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<FrontendPublicSyncInfo, FrontendError> {
-    sync_engine::save_public_sync_impl(
+    let info = sync_engine::save_public_sync_impl(
         write_url,
         read_url,
         drop_pub,
@@ -215,7 +193,14 @@ pub async fn save_public_sync(
         password,
         &state,
     )
-    .await
+    .await?;
+    if enabled {
+        state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+            sync_backup: true,
+            ..Default::default()
+        });
+    }
+    Ok(info)
 }
 
 #[tauri::command]
@@ -234,4 +219,25 @@ pub fn get_sync_overview_status(
     state: State<'_, AppState>,
 ) -> Result<FrontendSyncOverviewStatus, FrontendError> {
     sync_engine::get_sync_overview_status_impl(password, &state)
+}
+
+#[tauri::command]
+pub fn update_network_status(
+    is_online: bool,
+    is_wifi: bool,
+    is_visible: bool,
+    state: State<'_, AppState>,
+) -> Result<(), FrontendError> {
+    state.update_network_status(is_online, is_wifi, is_visible);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn wake_sync_coordinator(
+    scopes: crate::state::SyncWakeRequest,
+    state: State<'_, AppState>,
+) -> Result<(), FrontendError> {
+    state.authorize(crate::state::RequiredAccess::Unlocked, None)?;
+    state.wake_sync_coordinator(scopes);
+    Ok(())
 }

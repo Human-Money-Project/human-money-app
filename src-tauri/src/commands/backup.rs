@@ -153,14 +153,6 @@ pub fn get_backup_status(
 }
 
 #[tauri::command]
-pub fn run_auto_backup_sync(
-    state: tauri::State<AppState>,
-    app: tauri::AppHandle,
-) -> Result<FrontendAutoBackupStatusDto, FrontendError> {
-    backup_service::run_auto_backup_sync_impl(&state, &app)
-}
-
-#[tauri::command]
 pub async fn sync_backup(
     password: Option<String>,
     is_wifi: Option<bool>,
@@ -225,4 +217,12 @@ pub async fn reconcile_restored_wallet_l2(
     state: tauri::State<'_, AppState>,
 ) -> Result<FrontendRestoreReconcileResultDto, FrontendError> {
     backup_service::reconcile_restored_wallet_l2_impl(password, &state).await
+}
+
+#[tauri::command]
+pub fn dismiss_wallet_sync_alert(
+    password: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), FrontendError> {
+    backup_service::dismiss_wallet_sync_alert_impl(password, &state)
 }

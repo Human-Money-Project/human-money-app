@@ -27,7 +27,11 @@ import { HelpCenterView } from '../support/HelpCenterView';
 import { MarketplaceView } from '../marketplace/MarketplaceView';
 import { useTranslation } from 'react-i18next';
 
-export const AppRouter: React.FC = () => {
+interface AppRouterProps {
+    onFinishLaunchItem?: (launchItem: string) => void;
+}
+
+export const AppRouter: React.FC<AppRouterProps> = ({ onFinishLaunchItem }) => {
     const { t } = useTranslation();
     const { notifyLogin, isAuthenticated } = useSession();
     const { appState, navigate, goBack } = useNavigation();
@@ -138,25 +142,40 @@ export const AppRouter: React.FC = () => {
                 initialNote={appState.initialNote}
                 initialPaymentUri={appState.initialPaymentUri}
             />;
-        case "receive_bundle":
+        case "receive_bundle": {
+            const droppedLaunchItem = appState.droppedFile?.launchItem;
             return <ReceiveView
                 droppedFile={appState.droppedFile}
+                onFinishLaunchItem={onFinishLaunchItem}
                 onBack={goBack}
-                onReceiveSuccess={(payload) => {
+                onReceiveSuccess={(payload, pendingCommit) => {
                     if ('localInstanceId' in payload) {
+                        if (droppedLaunchItem) {
+                            onFinishLaunchItem?.(droppedLaunchItem);
+                        }
                         const details = payload as VoucherDetails;
                         navigate({
                             view: "sign_request",
                             voucherData: details,
                             anchorManifestJson: details.anchorManifestJson,
+                            anchorDelegationsJson: details.anchorDelegationsJson,
                         });
                     } else if (payload.isSignatureAttached && payload.voucherId) {
+                        if (droppedLaunchItem) {
+                            onFinishLaunchItem?.(droppedLaunchItem);
+                        }
                         navigate({ view: "voucher_details", voucherId: payload.voucherId });
                     } else {
-                        navigate({ view: "receive_success", payload: payload as ReceiveSuccessPayload });
+                        navigate({
+                            view: "receive_success",
+                            payload: payload as ReceiveSuccessPayload,
+                            pendingCommit,
+                            launchItem: pendingCommit ? droppedLaunchItem : undefined,
+                        });
                     }
                 }}
             />;
+        }
         case "transaction_history":
             return <TransactionHistoryView />;
         case "transfer_success":
@@ -172,13 +191,20 @@ export const AppRouter: React.FC = () => {
                 onDone={() => navigate({ view: "logged_in" })}
             />;
         case "receive_success":
-            return <ReceiveSuccessView payload={appState.payload} onDone={() => navigate({ view: "logged_in" })} />;
+            return <ReceiveSuccessView
+                payload={appState.payload}
+                pendingCommit={appState.pendingCommit}
+                launchItem={appState.launchItem}
+                onFinishLaunchItem={onFinishLaunchItem}
+                onDone={() => navigate({ view: "logged_in" })}
+            />;
         case "sign_request":
             return <SignRequestView
                 voucherData={appState.voucherData}
                 requestMsgId={appState.requestMsgId}
                 senderDid={appState.senderDid}
                 anchorManifestJson={appState.anchorManifestJson}
+                anchorDelegationsJson={appState.anchorDelegationsJson}
                 onBack={goBack}
             />;
         case "conflict_details":

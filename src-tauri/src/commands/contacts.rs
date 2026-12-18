@@ -14,12 +14,14 @@ pub fn get_contacts(state: tauri::State<AppState>) -> Result<Vec<FrontendContact
 pub async fn save_contact(
     contact: FrontendContact,
     password: Option<String>,
+    preserve_manual_card: Option<bool>,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), FrontendError> {
     let mut contact = contact;
-    let validated_did = human_money_core::ValidatedUserId::parse(&contact.did)
-        .map_err(FrontendError::from)?;
+    let validated_did =
+        human_money_core::ValidatedUserId::parse(&contact.did).map_err(FrontendError::from)?;
     contact.did = validated_did.into_string();
+    crate::services::sync_endpoints::validate_contact_sync_descriptors(&contact.syncs)?;
     let contact_did = contact.did.clone();
     let trust_level = contact.trust_level;
     let needs_sync_probe = contact
@@ -27,9 +29,11 @@ pub async fn save_contact(
         .iter()
         .any(|d| d.drop_pub.trim().is_empty() || d.read_url.trim().is_empty());
     info!("Saving contact for DID: {}", contact_did);
-    let is_own_root = {
-        let mut service =
-            state.authorize_and_lock(RequiredAccess::DailyPay, password.as_deref())?;
+    let (session, is_own_root, resolved_pw) = {
+        let (mut service, resolved_pw) =
+            state.authorize_and_lock_secret(RequiredAccess::DailyPay, password.as_deref())?;
+        let session = state.session_token_for_service(&service)?;
+        let pw = resolved_pw.as_deref().map(String::as_str);
         let own_can = service
             .with_wallet(|w| crate::state::canonicalize_did(w.get_user_id()).ok())
             .ok()
@@ -37,28 +41,33 @@ pub async fn save_contact(
         let contact_can = crate::state::canonicalize_did(&contact.did).ok();
         let same_root = own_can.is_some() && own_can == contact_can;
         state
-            .save_contact(&mut service, contact, password.as_deref())
+            .save_contact_with_options(
+                &mut service,
+                contact,
+                pw,
+                preserve_manual_card.unwrap_or(false),
+            )
             .map_err(FrontendError::from)?;
-        same_root
+        (session, same_root, resolved_pw)
     };
+    let follow_pw = resolved_pw.as_deref().map(String::as_str);
 
     // Probe unverified contact syncs if needed, then send initial WoT handshake (never to own root).
-    if !is_own_root {
+    if !is_own_root && state.is_generation_current(session.generation) {
         if needs_sync_probe {
-            let _ = crate::services::sync_engine::probe_contact_syncs_impl(
-                false,
-                password.clone(),
-                &state,
+            let _ = crate::services::sync_engine::probe_contact_syncs_with_session(
+                &session, false, follow_pw, &state,
             )
             .await;
         }
         if let Some(lvl) = trust_level {
-            if lvl <= 3 {
-                let _ = crate::services::post_service::send_wot_handshake_via_post_impl(
+            if lvl <= 3 && state.is_generation_current(session.generation) {
+                let _ = crate::services::post_service::send_wot_handshake_via_post_with_session(
+                    &session,
                     contact_did,
                     lvl.min(1),
                     true,
-                    password,
+                    follow_pw,
                     &state,
                 )
                 .await;
@@ -73,13 +82,21 @@ pub async fn save_contact(
 pub fn delete_contact(
     did: String,
     password: Option<String>,
+    preserve_manual_card: Option<bool>,
     state: tauri::State<AppState>,
 ) -> Result<(), FrontendError> {
     let did = did.trim().to_string();
     info!("Deleting contact for DID: {}", did);
-    let mut service = state.authorize_and_lock(RequiredAccess::DailyPay, password.as_deref())?;
+    let (mut service, resolved_pw) =
+        state.authorize_and_lock_secret(RequiredAccess::DailyPay, password.as_deref())?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
     state
-        .delete_contact(&mut service, &did, password.as_deref())
+        .delete_contact_with_options(
+            &mut service,
+            &did,
+            pw,
+            preserve_manual_card.unwrap_or(false),
+        )
         .map_err(FrontendError::from)
 }
 
@@ -215,7 +232,6 @@ mod tests {
         use chrono::Utc;
         use human_money_core::app_service::AppService;
         use std::path::PathBuf;
-        use std::sync::Mutex;
 
         // Mock AppState with cached contacts
         let service = AppService::new(&PathBuf::from("/tmp")).unwrap();
@@ -241,25 +257,10 @@ mod tests {
             },
         );
 
-        let state_raw = AppState {
-            service: Mutex::new(service),
-            history: Mutex::new(None),
-            events: Mutex::new(None),
-            contacts: Mutex::new(Some(book)),
-            ui_preferences: Mutex::new(None),
-            security_policy: Mutex::new(None),
-            internal_lifecycle: Mutex::new(None),
-            own_market_profile: Mutex::new(None),
-            wot: Mutex::new(None),
-            recovery_owner: Mutex::new(None),
-            guardian_vault: Mutex::new(None),
-            app_notices: Mutex::new(None),
-            post_op_lock: tokio::sync::Mutex::new(()),
-            media_negative_cache: Mutex::new(std::collections::HashMap::new()),
-            startup_launch_items: Mutex::new(Vec::new()),
-        };
+        let state_raw = AppState::new(service);
+        state_raw.set_cached_contacts(Some(book));
 
-        let cache = state_raw.contacts.lock().unwrap();
+        let cache = state_raw.cache_contacts();
         assert!(cache.is_some());
         assert_eq!(cache.as_ref().unwrap().contacts.len(), 1);
         assert_eq!(
@@ -306,7 +307,7 @@ mod tests {
         let sync1 = FrontendSyncDescriptor {
             read_url: "https://alice-drop.com/sync.php".to_string(),
             write_url: "https://alice-drop.com/sync.php".to_string(),
-            drop_pub: "pubkey12345".to_string(),
+            drop_pub: crate::test_support::test_ed25519_pub_hex(0x11),
             slot_id: None,
             last_seen_at: None,
             last_error_at: None,
@@ -378,5 +379,69 @@ mod tests {
             0,
             "Sync endpoints must be deleted when saving with empty syncs"
         );
+    }
+
+    #[test]
+    fn s11_f2_validate_contact_sync_descriptors_rules() {
+        use crate::models::{FrontendSyncDescriptor, FrontendSyncReplacementTarget};
+        use crate::services::sync_endpoints::validate_contact_sync_descriptors;
+        use crate::test_support::test_ed25519_pub_hex;
+
+        let unprobed = FrontendSyncDescriptor {
+            write_url: "https://sync.example.com/sync.php".to_string(),
+            read_url: String::new(),
+            drop_pub: String::new(),
+            slot_id: None,
+            ..Default::default()
+        };
+        assert!(validate_contact_sync_descriptors(&[unprobed]).is_ok());
+
+        let empty_both = FrontendSyncDescriptor::default();
+        assert!(validate_contact_sync_descriptors(&[empty_both]).is_err());
+
+        let query_read = FrontendSyncDescriptor {
+            write_url: "https://sync.example.com/sync.php".to_string(),
+            read_url: "https://sync.example.com/data?leak=1".to_string(),
+            ..Default::default()
+        };
+        assert!(validate_contact_sync_descriptors(&[query_read]).is_err());
+
+        let ssrf_write = FrontendSyncDescriptor {
+            write_url: "http://169.254.169.254/latest/meta-data".to_string(),
+            ..Default::default()
+        };
+        assert!(validate_contact_sync_descriptors(&[ssrf_write]).is_err());
+
+        let bad_pub = FrontendSyncDescriptor {
+            write_url: "https://sync.example.com/sync.php".to_string(),
+            drop_pub: "not-hex".to_string(),
+            ..Default::default()
+        };
+        assert!(validate_contact_sync_descriptors(&[bad_pub]).is_err());
+
+        let weak_pub = FrontendSyncDescriptor {
+            write_url: "https://sync.example.com/sync.php".to_string(),
+            drop_pub: "00".repeat(32),
+            ..Default::default()
+        };
+        assert!(validate_contact_sync_descriptors(&[weak_pub]).is_err());
+
+        let bad_slot = FrontendSyncDescriptor {
+            write_url: "https://sync.example.com/sync.php".to_string(),
+            slot_id: Some("bad slot with spaces".to_string()),
+            ..Default::default()
+        };
+        assert!(validate_contact_sync_descriptors(&[bad_slot]).is_err());
+
+        let bad_rep = FrontendSyncDescriptor {
+            write_url: "https://sync.example.com/sync.php".to_string(),
+            replacement: Some(FrontendSyncReplacementTarget {
+                write_url: "ftp://bad.example.com/sync.php".to_string(),
+                read_url: "https://new.example.com/data".to_string(),
+                drop_pub: test_ed25519_pub_hex(0x11),
+            }),
+            ..Default::default()
+        };
+        assert!(validate_contact_sync_descriptors(&[bad_rep]).is_err());
     }
 }

@@ -2,15 +2,23 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import ContactDialog from '../ContactDialog';
 import { UiModeProvider } from '../../../context/UiModeContext';
+import { contactService } from '../../../services/contactService';
 import { marketService } from '../../../services/marketService';
 import { profileService } from '../../../services/profileService';
 import { Contact } from '../../../types';
+
+vi.mock('../../../services/contactService', () => ({
+  contactService: {
+    getContacts: vi.fn().mockResolvedValue([]),
+  },
+}));
 
 vi.mock('../../../services/marketService', () => ({
   marketService: {
     previewContactTrustChange: vi.fn().mockResolvedValue(null),
     probePublicSync: vi.fn(),
     probeContactSyncs: vi.fn().mockResolvedValue([]),
+    resolveCardRecipient: vi.fn(),
   },
 }));
 
@@ -35,6 +43,7 @@ describe('ContactDialog Component', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    vi.mocked(contactService.getContacts).mockResolvedValue([]);
   });
 
   it('hides sync endpoints and edit-mode DID input in Simple mode while keeping new-contact DID input visible', () => {
@@ -358,5 +367,97 @@ describe('ContactDialog Component', () => {
       target: { value: '„ALICE:3K4@DID:KEY:z6MkuT52y5aBqB9R5e6v18c8P4h5M8Z7v“' },
     });
     expect(didInput).toHaveValue('alice:3K4@did:key:z6MkuT52y5aBqB9R5e6v18c8P4h5M8Z7v');
+  });
+
+  it('detects sibling prefix, shows shared-trust notice, and prefills trustLevel on save', async () => {
+    const sibling: Contact = {
+      did: 'laden:abc@did:key:zSiblingKey999',
+      profile: {
+        id: 'laden:abc@did:key:zSiblingKey999',
+        firstName: 'Lisa',
+        lastName: 'Laden',
+      },
+      tags: [],
+      trustLevel: 2,
+      addedAt: '2026-01-01',
+      syncs: [],
+    };
+    vi.mocked(contactService.getContacts).mockResolvedValue([sibling]);
+
+    render(
+      <ContactDialog
+        isOpen={true}
+        onClose={mockOnClose}
+        onSave={mockOnSave}
+      />
+    );
+
+    const didInput = screen.getByTestId('contact-did-input');
+    fireEvent.change(didInput, { target: { value: 'privat:def@did:key:zSiblingKey999' } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('sibling-prefix-trust-notice')).toHaveTextContent('Lisa Laden');
+    });
+
+    const saveBtn = screen.getByRole('button', { name: /contacts\.saveContact|Kontakt speichern|Save Contact/i });
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(mockOnSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          did: 'privat:def@did:key:zSiblingKey999',
+          trustLevel: 2,
+        })
+      );
+    });
+  });
+
+  it('H12: disables Save while resolving card URI and discards stale resolve result after newer edit', async () => {
+    let resolveCard!: (val: { recipientId: string; did: string; displayName?: string }) => void;
+    vi.mocked(marketService.resolveCardRecipient).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveCard = resolve;
+        }),
+    );
+
+    render(
+      <ContactDialog
+        isOpen={true}
+        onClose={mockOnClose}
+        onSave={mockOnSave}
+      />
+    );
+
+    const didInput = screen.getByTestId('contact-did-input') as HTMLInputElement;
+    const firstNameInput = screen.getByTestId('contact-firstname-input') as HTMLInputElement;
+    const saveBtn = screen.getByRole('button', { name: /contacts\.saveContact|Kontakt speichern|Save Contact/i });
+
+    fireEvent.change(didInput, {
+      target: { value: 'humoco://card?env=eyJ0ZXN0IjoxfQ' },
+    });
+
+    await waitFor(() => {
+      expect(marketService.resolveCardRecipient).toHaveBeenCalledTimes(1);
+    });
+    expect(saveBtn).toBeDisabled();
+
+    // User overwrites with a fresh valid DID before the async card lookup finishes
+    fireEvent.change(didInput, {
+      target: { value: 'did:key:z6MkNewerDirectDid111' },
+    });
+    expect(saveBtn).not.toBeDisabled();
+
+    // Stale resolution finishes afterwards -> must be completely ignored
+    resolveCard({
+      recipientId: 'did:key:z6MkStaleCardDid999',
+      did: 'did:key:z6MkStaleCardDid999',
+      displayName: 'Stale Name',
+    });
+
+    await waitFor(() => {
+      expect(didInput.value).toBe('did:key:z6MkNewerDirectDid111');
+      expect(firstNameInput.value).toBe('');
+    });
   });
 });

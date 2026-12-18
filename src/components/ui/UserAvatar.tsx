@@ -16,6 +16,14 @@ const ROUNDED_CLASSES: Record<NonNullable<UserAvatarProps["rounded"]>, string> =
     "2xl": "rounded-2xl",
 };
 
+export const SAFE_AVATAR_DATA_URI_RE = /^data:image\/(?:webp|jpeg|jpg|png);base64,[A-Za-z0-9+/]+=*$/i;
+
+export function isSafeAvatarDataUri(url?: string | null): url is string {
+    if (typeof url !== "string") return false;
+    const trimmed = url.trim();
+    return trimmed.length > 0 && SAFE_AVATAR_DATA_URI_RE.test(trimmed);
+}
+
 export const UserAvatar: React.FC<UserAvatarProps> = ({
     pictureUrl,
     name,
@@ -29,7 +37,8 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
         setImgError(false);
     }, [pictureUrl]);
 
-    const trimmedPic = pictureUrl?.trim();
+    const rawPic = pictureUrl?.trim();
+    const trimmedPic = isSafeAvatarDataUri(rawPic) ? rawPic : undefined;
     const showImg = Boolean(trimmedPic) && !imgError;
     const roundedCls = ROUNDED_CLASSES[rounded];
     const iconSize = Math.max(10, Math.round(size * 0.52));

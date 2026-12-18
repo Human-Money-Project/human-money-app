@@ -43,9 +43,9 @@ export interface ParsedPaymentRequest {
   isTest?: boolean;
 }
 
-const CONTACT_URI_REGEX = /humoco:\/\/contact\?([^\s<>"'`„“”‚‘’«»‹›]+)/i;
-const PAY_URI_REGEX = /humoco:\/\/pay\?([^\s<>"'`„“”‚‘’«»‹›]+)/i;
-const CARD_URI_REGEX = /humoco:\/\/card\?([^\s<>"'`„“”‚‘’«»‹›]+)/i;
+const CONTACT_URI_REGEX = /(?<![A-Za-z0-9/._-])humoco:\/\/contact\?([^\s<>"'`„“”‚‘’«»‹›#]+)/i;
+const PAY_URI_REGEX = /(?<![A-Za-z0-9/._-])humoco:\/\/pay\?([^\s<>"'`„“”‚‘’«»‹›#]+)/i;
+const CARD_URI_REGEX = /(?<![A-Za-z0-9/._-])humoco:\/\/card\?([^\s<>"'`„“”‚‘’«»‹›#]+)/i;
 
 const TRAILING_PUNCT_REGEX = /[.,;:!?)\]"'>`„“”‚‘’«»‹›]+$/;
 const CONTINUATION_LINE_REGEX = /^[A-Za-z0-9\-_=+&%.:/@]+$/;
@@ -63,6 +63,12 @@ const GREETING_WORDS = new Set([
   'gruesse',
   'grüße',
 ]);
+
+function normalizeCopiedText(raw: string): string {
+  return raw
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ');
+}
 
 export function isWrappedUriContinuationLine(line: string, prevLineLength: number): boolean {
   if (!line) return false;
@@ -90,10 +96,13 @@ function stripTrailingPunctuation(query: string): string {
 }
 
 export function unwrapHumocoUriLines(input: string, schemePrefix: string): string {
-  const lower = input.toLowerCase();
-  const idx = lower.indexOf(schemePrefix.toLowerCase());
-  if (idx === -1) return input;
-  const slice = input.slice(idx);
+  const cleaned = normalizeCopiedText(input);
+  const escapedScheme = schemePrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const startRegex = new RegExp(`(?<![A-Za-z0-9/._-])(${escapedScheme})`, 'i');
+  const startMatch = cleaned.match(startRegex);
+  if (!startMatch || startMatch.index === undefined) return cleaned;
+  const idx = startMatch.index;
+  const slice = cleaned.slice(idx);
   const lines = slice.split(/\r?\n/);
   let joined = (lines[0] || '').trim();
   let prevLineLen = joined.length;
@@ -116,12 +125,12 @@ export interface ParsedCardUri {
 
 export type ParsedHumocoInput =
   | { kind: 'payment'; payment: ParsedPaymentRequest; uri: string }
-  | { kind: 'card'; card: ParsedCardUri; payload: string; did?: string }
+  | { kind: 'card'; card: ParsedCardUri; payload: string }
   | { kind: 'contact'; contact: ParsedContactCard }
   | { kind: 'did'; did: string };
 
 const DEEPLINK_PATTERN =
-  /humoco:\/\/(recovery-reply|kit|recovery-req|card|pay|contact)[^\s"'`<>„“”‚‘’«»‹›)]+/i;
+  /(?<![A-Za-z0-9/._-])(humoco:\/\/(?:recovery-reply|kit|recovery-req|card|pay|contact)[^\s"'`<>„“”‚‘’«»‹›)#]+)/i;
 
 function compactSyncUrlForUri(raw: string): string {
   const trimmed = raw.trim();
@@ -159,7 +168,7 @@ export function buildContactUri({ did, name, syncUrls }: ContactCardParams): str
 function stripSurroundingWrappers(value: string): string {
   return value
     .trim()
-    .replace(/^["'`„“”‚‘’«»‹›<(\[]+/, '')
+    .replace(/^["'`„“”‚‘’«»‹›<([]+/, '')
     .replace(/["'`„“”‚‘’«»‹›>)\],.;:!?]+$/, '')
     .trim();
 }
@@ -189,12 +198,12 @@ function canonicalizeUserIdCandidate(value: string): string {
 }
 
 export function isValidUserIdFormat(id: string): boolean {
-  if (/^did:key:z[a-zA-Z0-9]+$/.test(id)) return true;
+  if (/^did:key:z[1-9A-HJ-NP-Za-km-z]{32,64}$/.test(id)) return true;
   const atIdx = id.indexOf('@');
   if (atIdx <= 0) return false;
   const hrp = id.slice(0, atIdx);
   const didPart = id.slice(atIdx + 1);
-  if (!/^did:key:z[a-zA-Z0-9]+$/.test(didPart)) return false;
+  if (!/^did:key:z[1-9A-HJ-NP-Za-km-z]{32,64}$/.test(didPart)) return false;
   return /^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,62}:[1-9A-HJ-NP-Za-km-z]{2,8}$/.test(hrp);
 }
 
@@ -232,24 +241,38 @@ export function parseContactCard(input: string): ParsedContactCard | null {
         };
       }
     } catch {
-      // Fall through if URL parsing fails
+      // Malformed humoco://contact URI fails closed below
     }
+    return null;
   }
 
-  const standalone = canonicalizeUserIdCandidate(input);
+  // Normalize accidental line wraps before/after '@' and mid-DID without ever stripping broken prefixes.
+  const normalizedInput = normalizeCopiedText(input)
+    .replace(/([a-z0-9:-])[ \t]*\r?\n[ \t]*@/gi, '$1@')
+    .replace(/@[ \t]*\r?\n[ \t]*(?=did:key:)/gi, '@')
+    .replace(/(did:key:z[1-9A-HJ-NP-Za-km-z]{6,})\r?\n[ \t]*([1-9A-HJ-NP-Za-km-z]{4,})/gi, '$1$2');
+  const standalone = canonicalizeUserIdCandidate(normalizedInput);
   // Check if the trimmed/unwrapped input is a standalone DID or subaccount ID
   if (standalone && !/\s/.test(standalone) && (standalone.startsWith('did:') || standalone.includes('@did:'))) {
     return isValidUserIdFormat(standalone) ? { did: standalone } : null;
   }
 
   // Fallback: extract embedded user ID (including any prefix before @did:key:) from chat/email text.
-  // Never strip an invalid prefix and fall back to the root DID.
-  const embeddedDidMatch = input.trim().match(
-    /(?:[^\s"'`„“”‚‘’«»‹›<(\[\]]+@)?did:key:[a-zA-Z0-9]+/i
+  // Never strip an invalid prefix or whitespace-separated '@' prefix and fall back to the root DID.
+  const trimmedNormalized = normalizedInput.trim();
+  const embeddedDidMatch = trimmedNormalized.match(
+    /(?:^|[\s"'`„“”‚‘’«»‹›<([])((?:[^\s"'`„“”‚‘’«»‹›<([\]]+@)?did:key:[a-zA-Z0-9]+)/i
   );
-  if (embeddedDidMatch) {
-    const candidate = canonicalizeUserIdCandidate(embeddedDidMatch[0]);
-    return candidate && isValidUserIdFormat(candidate) ? { did: candidate } : null;
+  if (embeddedDidMatch?.[1]) {
+    const candidate = canonicalizeUserIdCandidate(embeddedDidMatch[1]);
+    if (!candidate) return null;
+    const tokenStart =
+      (embeddedDidMatch.index ?? 0) + (embeddedDidMatch[0].length - embeddedDidMatch[1].length);
+    const beforeToken = trimmedNormalized.slice(0, tokenStart);
+    if (!candidate.includes('@') && /@[ \t\r\n]*$/.test(beforeToken)) {
+      return null;
+    }
+    return isValidUserIdFormat(candidate) ? { did: candidate } : null;
   }
 
   return null;
@@ -397,18 +420,19 @@ function decodeBase64UrlToUtf8(rawBase64: string): string | undefined {
  */
 export function extractHumocoDeepLink(rawText?: string | null): string | null {
   if (!rawText || typeof rawText !== 'string') return null;
-  const trimmed = rawText.trim();
+  const trimmed = normalizeCopiedText(rawText).trim();
   if (!trimmed) return null;
 
-  const lower = trimmed.toLowerCase();
-  const schemeMatch = lower.match(/humoco:\/\/(recovery-reply|kit|recovery-req|card|pay|contact)\b/);
-  const candidate = schemeMatch
-    ? unwrapHumocoUriLines(trimmed, schemeMatch[0])
+  const schemeMatch = trimmed.match(
+    /(?<![A-Za-z0-9/._-])(humoco:\/\/(?:recovery-reply|kit|recovery-req|card|pay|contact)(?=[?#\s]|$))/i
+  );
+  const candidate = schemeMatch?.[1]
+    ? unwrapHumocoUriLines(trimmed, schemeMatch[1])
     : trimmed;
 
   const match = candidate.match(DEEPLINK_PATTERN);
-  if (match?.[0]) {
-    return stripTrailingPunctuation(match[0]);
+  if (match?.[1]) {
+    return stripTrailingPunctuation(match[1]);
   }
   return null;
 }
@@ -464,41 +488,15 @@ export function extractCardPayload(raw: string): string | null {
       if (
         typeof parsed === 'object' &&
         parsed !== null &&
-        ('card_wire' in parsed || ('card' in parsed && 'sig' in parsed) || 'envelope' in parsed)
+        'card_wire' in parsed &&
+        typeof parsed.card_wire === 'string' &&
+        parsed.card_wire.trim().length > 0
       ) {
         return candidate;
       }
     } catch {
       return null;
     }
-  }
-  return null;
-}
-
-/**
- * Extracts and validates the subject DID from a decoded CardEnvelope JSON string.
- */
-export function extractDidFromCardEnvelopeJson(envelopeJson: string): string | null {
-  try {
-    const env = JSON.parse(envelopeJson) as Record<string, unknown>;
-    let candidate = typeof env.did === 'string' ? canonicalizeUserIdCandidate(env.did) : '';
-    if (!candidate && typeof env.card_wire === 'string') {
-      const seg = env.card_wire.split('.')[1];
-      if (seg) {
-        const payloadText = decodeBase64UrlToUtf8(seg);
-        if (payloadText) {
-          const payload = JSON.parse(payloadText) as { did?: unknown };
-          if (typeof payload.did === 'string') {
-            candidate = canonicalizeUserIdCandidate(payload.did);
-          }
-        }
-      }
-    }
-    if (candidate && isValidUserIdFormat(candidate)) {
-      return candidate;
-    }
-  } catch {
-    // Malformed envelope JSON
   }
   return null;
 }
@@ -521,20 +519,15 @@ export function parseHumocoInput(raw: string): ParsedHumocoInput | null {
   const parsedCardUri = parseCardUri(trimmed);
   if (parsedCardUri) {
     const payload = `humoco://card?env=${parsedCardUri.envBase64}`;
-    const did = parsedCardUri.envelopeJson
-      ? extractDidFromCardEnvelopeJson(parsedCardUri.envelopeJson) ?? undefined
-      : undefined;
-    return { kind: 'card', card: parsedCardUri, payload, did };
+    return { kind: 'card', card: parsedCardUri, payload };
   }
 
   const cardJsonPayload = extractCardPayload(trimmed);
   if (cardJsonPayload && cardJsonPayload.startsWith('{')) {
-    const did = extractDidFromCardEnvelopeJson(cardJsonPayload) ?? undefined;
     return {
       kind: 'card',
       card: { envBase64: '', envelopeJson: cardJsonPayload },
       payload: cardJsonPayload,
-      did,
     };
   }
 
@@ -552,7 +545,8 @@ export function parseHumocoInput(raw: string): ParsedHumocoInput | null {
 
 /**
  * Extracts and validates a canonical User ID (`did:key:z...` or `prefix:checksum@did:key:z...`)
- * from any supported Humoco URI, card envelope, or chat/email paste.
+ * from URIs, contact links, or chat/email paste.
+ * Signed card envelopes require canonical Ed25519 verification via `marketService.resolveCardRecipient`.
  */
 export function normalizeUserIdInput(raw: string): string | null {
   const parsed = parseHumocoInput(raw);
@@ -563,7 +557,7 @@ export function normalizeUserIdInput(raw: string): string | null {
     case 'contact':
       return parsed.contact.did;
     case 'card':
-      return parsed.did ?? null;
+      return null;
     case 'did':
       return parsed.did;
   }
@@ -584,10 +578,13 @@ export function normalizeSyncUrlInput(raw: string): string {
     s = 'https://' + s;
   } else if (s.toLowerCase().startsWith('http://')) {
     const after = s.slice(7);
-    const host = after.split(/[/:]/)[0].toLowerCase();
+    const ipv6Match = after.match(/^(\[[^\]]+\])/);
+    const host = (ipv6Match ? ipv6Match[1] : after.split(/[/:]/)[0]).toLowerCase();
     if (host !== 'localhost' && host !== '127.0.0.1' && host !== '[::1]') {
       s = 'https://' + after;
     }
+  } else if (!s.toLowerCase().startsWith('https://')) {
+    return '';
   }
 
   s = s.replace(/[#?].*$/, '');

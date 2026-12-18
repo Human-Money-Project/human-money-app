@@ -19,6 +19,7 @@ import { ProfileCardMediaSection } from './ProfileCardMediaSection';
 import { ProfileCardContactSection } from './ProfileCardContactSection';
 import { ProfileCardBioSkillsSection } from './ProfileCardBioSkillsSection';
 import { ProfileCardPreview } from './ProfileCardPreview';
+import { extractUserIdPrefix } from '../../utils/userIdHelper';
 
 export type { CardPresetId };
 export { CARD_VISIBILITY_PRESETS, detectCardPreset };
@@ -58,6 +59,7 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
         handlePrecisionChange,
         handleFetchGps,
         handleGeocodeAddress,
+        handleHideCityAndZip,
         handleAvatarFile,
         handleAddSkill,
         handleRemoveSkill,
@@ -65,6 +67,8 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
         handleSkillChange,
         handleSubmit,
     } = useProfileCardEditor({ isOpen, myProfile, onSave, onClose });
+
+    const activePrefix = extractUserIdPrefix(myProfile.profile.id || '');
 
     return (
         <ModalShell
@@ -100,6 +104,7 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
                     onPublishedChange={setPublished}
                     visibility={visibility}
                     onApplyPreset={applyPreset}
+                    activePrefix={activePrefix}
                 />
 
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
@@ -124,6 +129,7 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
                             onPrecisionChange={handlePrecisionChange}
                             onFetchGps={handleFetchGps}
                             onGeocodeAddress={handleGeocodeAddress}
+                            onHideCityAndZip={handleHideCityAndZip}
                             onAllowInquiriesChange={setAllowInquiries}
                         />
 

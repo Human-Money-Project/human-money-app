@@ -8,13 +8,12 @@ import {
     FrontendMarketInquiryItem,
     FrontendSyncDescriptor,
     InquiryTarget,
+    ReceiveSuccessPayload,
 } from "../types";
-import { afterWalletMutation, triggerAutoBackup } from "../sync/autoBackup";
-import { APP_EVENTS, emitAppEvent, POST_INBOX_UPDATED_EVENT } from "../utils/appEvents";
+import { afterWalletMutation, triggerAutoBackup } from "../sync/syncBridge";
+import { APP_EVENTS, emitAppEvent } from "../utils/appEvents";
 import { detectIsWifiConnection } from "../utils/networkStatus";
 import { notifyAppNoticesUpdated } from "../utils/syncEvents";
-
-export { POST_INBOX_UPDATED_EVENT };
 
 export function notifyPostInboxUpdated(): void {
     emitAppEvent(APP_EVENTS.POST_INBOX_UPDATED);
@@ -36,14 +35,12 @@ export const postService = {
     sendSigningRequestViaPost: async (
         recipientDid: string,
         containerBytes: number[] | Uint8Array,
-        password?: string,
-        localInstanceId?: string
+        password?: string
     ): Promise<FrontendPostDepositResult> => {
         const bytes = Array.isArray(containerBytes) ? containerBytes : Array.from(containerBytes);
         const res = await invoke<FrontendPostDepositResult>("send_signing_request_via_post", {
             recipientDid,
             containerBytes: bytes,
-            localInstanceId: localInstanceId || undefined,
             password: password || undefined,
         });
         notifyPostInboxUpdated();
@@ -61,22 +58,6 @@ export const postService = {
             requestMsgId: requestMsgId || undefined,
             recipientDid,
             containerBytes: bytes,
-            password: password || undefined,
-        });
-        notifyPostInboxUpdated();
-        return res;
-    },
-
-    sendWotHandshakeViaPost: async (
-        recipientDid: string,
-        proposedLevel: number,
-        replyRequested: boolean = true,
-        password?: string
-    ): Promise<FrontendPostDepositResult> => {
-        const res = await invoke<FrontendPostDepositResult>("send_wot_handshake_via_post", {
-            recipientDid,
-            proposedLevel,
-            replyRequested,
             password: password || undefined,
         });
         notifyPostInboxUpdated();
@@ -159,7 +140,7 @@ export const postService = {
     },
 
     dismissPendingPostItem: async (
-        itemKind: 'sign_request' | 'wot_handshake' | 'inquiry',
+        itemKind: 'sign_request' | 'wot_handshake' | 'inquiry' | 'unsupported' | 'tolerance_payment',
         id: string,
         password?: string
     ): Promise<void> => {
@@ -169,6 +150,21 @@ export const postService = {
             password: password || undefined,
         });
         notifyPostInboxUpdated();
+    },
+
+    confirmPendingPostPayment: async (
+        msgId: string,
+        password?: string
+    ): Promise<ReceiveSuccessPayload> => {
+        const res = await invoke<ReceiveSuccessPayload>("confirm_pending_post_payment", {
+            msgId,
+            password: password || undefined,
+        });
+        if (res?.newlyCommitted !== false) {
+            afterWalletMutation(password);
+        }
+        notifyPostInboxUpdated();
+        return res;
     },
 
     getPostInboxSummary: async (
@@ -195,8 +191,10 @@ export const postService = {
             res.importedSignatures > 0 ||
             res.newSignRequests > 0 ||
             res.newWotHandshakes > 0 ||
+            (res.importedWotLists ?? 0) > 0 ||
             res.newInquiries > 0 ||
-            res.newInquiryMessages > 0;
+            res.newInquiryMessages > 0 ||
+            (res.newTolerancePayments ?? 0) > 0;
         const hasInboxChanges = hasBackupChanges || res.prunedBoxes > 0;
 
         if (hasBackupChanges) {
@@ -206,7 +204,7 @@ export const postService = {
             notifyPostInboxUpdated();
             emitAppEvent(APP_EVENTS.SYNC_COMPLETED, { source: 'post' });
         }
-        if (res.newWotHandshakes > 0) {
+        if (res.newWotHandshakes > 0 || (res.importedWotLists ?? 0) > 0) {
             emitAppEvent(APP_EVENTS.WOT_UPDATED);
         }
         if (hasInboxChanges || res.polledSyncs > 0) {

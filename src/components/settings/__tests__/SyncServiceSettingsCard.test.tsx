@@ -5,6 +5,7 @@ import { SyncServiceSettingsCard, normalizeSyncUrlInput } from '../SyncServiceSe
 import { marketService } from '../../../services/marketService';
 import { settingsService } from '../../../services/settingsService';
 import { save } from '@tauri-apps/plugin-dialog';
+import { writeFile } from '@tauri-apps/plugin-fs';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { copyToClipboard } from '../../../utils/clipboard';
 import { AppConfigDto, FrontendSyncAdminStatus } from '../../../types';
@@ -63,7 +64,6 @@ vi.mock('../../../services/marketService', () => ({
         removePublicSync: vi.fn(),
         prepareSyncSetup: vi.fn(),
         getRustSyncConfig: vi.fn(),
-        saveSyncSetupZip: vi.fn(),
         testSyncConnection: vi.fn(),
         finalizeSyncSetup: vi.fn(),
         updateSyncAdminConfig: vi.fn(),
@@ -112,7 +112,6 @@ describe('SyncServiceSettingsCard Component', () => {
             syncBackupEnabled: true,
             backupSyncFolder: null,
             backupProtectionMode: null,
-            ownNominatedLockServer: null,
             marketSelectedSyncs: [],
             publicSyncs: [],
         },
@@ -121,8 +120,6 @@ describe('SyncServiceSettingsCard Component', () => {
             backupDirty: false,
             lastBackupAt: null,
             lastSyncBackupAt: null,
-            l2ProbeCache: {},
-            l2AnchorTemplatesMeta: [],
         },
     });
 
@@ -217,8 +214,27 @@ describe('SyncServiceSettingsCard Component', () => {
 
     it('switches to host tab and triggers setup ZIP generation', async () => {
         vi.mocked(save).mockResolvedValue('/tmp/humoco-sync-setup.zip');
-        vi.mocked(marketService.prepareSyncSetup).mockResolvedValue(undefined as any);
-        vi.mocked(marketService.saveSyncSetupZip).mockResolvedValue(undefined as any);
+        vi.mocked(writeFile).mockResolvedValue(undefined);
+        vi.mocked(marketService.prepareSyncSetup).mockResolvedValue({
+            descriptor: {
+                writeUrl: '',
+                readUrl: '',
+                dropPub: 'abcd',
+            },
+            dataDir: 'd-1234',
+            adminPubkey: 'abcd',
+            maxMembers: 300,
+            maxTotalStorageMb: 2048,
+            maxUserStorageMb: 25,
+            policy: {
+                directMin: 2,
+                hop2Enabled: true,
+                bridgeMin: 2,
+                hop2Min: 2,
+            },
+            zipBase64: globalThis.btoa('PK\x03\x04test'),
+            rustConfigToml: '',
+        });
 
         render(
             <SyncServiceSettingsCard
@@ -242,7 +258,6 @@ describe('SyncServiceSettingsCard Component', () => {
         fireEvent.click(downloadBtn);
 
         await waitFor(() => {
-            expect(save).toHaveBeenCalled();
             expect(marketService.prepareSyncSetup).toHaveBeenCalledWith(
                 expect.objectContaining({
                     maxMembers: 300,
@@ -251,7 +266,11 @@ describe('SyncServiceSettingsCard Component', () => {
                 }),
                 'mock-wallet-pw'
             );
-            expect(marketService.saveSyncSetupZip).toHaveBeenCalledWith('/tmp/humoco-sync-setup.zip', 'mock-wallet-pw');
+            expect(save).toHaveBeenCalled();
+            expect(writeFile).toHaveBeenCalledWith(
+                '/tmp/humoco-sync-setup.zip',
+                Uint8Array.from('PK\x03\x04test', (c) => c.charCodeAt(0))
+            );
         });
     });
 
@@ -276,12 +295,7 @@ describe('SyncServiceSettingsCard Component', () => {
                 hop2Min: 2,
             },
             allow: [],
-            deny: [],
-            blockedPubkeys: [],
-            directMemberCount: 10,
-            hop2MemberCount: 5,
             totalMemberCount: 15,
-            activeSlotIds: [],
         };
 
         vi.mocked(marketService.getSyncAdminStatus).mockResolvedValue(mockAdmin);
@@ -326,12 +340,7 @@ describe('SyncServiceSettingsCard Component', () => {
                 hop2Min: 2,
             },
             allow: [],
-            deny: [],
-            blockedPubkeys: [],
-            directMemberCount: 10,
-            hop2MemberCount: 5,
             totalMemberCount: 15,
-            activeSlotIds: [],
         };
 
         vi.mocked(marketService.getSyncAdminStatus).mockResolvedValue(mockAdmin);
@@ -694,5 +703,136 @@ describe('SyncServiceSettingsCard Component', () => {
         expect(await screen.findByText(/Next steps before entering the URL below:/i)).toBeInTheDocument();
         expect(screen.getByText(/PHP webspace \(humoco-sync-setup\.zip\)/i)).toBeInTheDocument();
         expect(screen.getByText(/Rust server \(config\.toml\)/i)).toBeInTheDocument();
+    });
+
+    it('H13: keeps delete confirmation dialog open and renders remote error when remote delete fails', async () => {
+        const publicConfig = createDefaultConfig();
+        publicConfig.securityPolicy.publicSyncs = [
+            {
+                writeUrl: 'https://community.example.org/sync.php',
+                readUrl: 'https://community.example.org/data',
+                dropPub: 'a'.repeat(64),
+                accessPubkey: 'b'.repeat(64),
+                enabled: true,
+                authorizedChannels: ['card', 'post'],
+                status: 'active',
+            },
+        ];
+        vi.mocked(settingsService.getConfig).mockResolvedValue(publicConfig);
+        vi.mocked(marketService.removePublicSync).mockRejectedValue({
+            code: 'error.sync.remoteDeleteFailed',
+            message: 'Remote cleanup HTTP 500',
+        });
+
+        render(
+            <SyncServiceSettingsCard
+                config={publicConfig}
+                onConfigUpdated={vi.fn()}
+            />
+        );
+
+        const deleteTrigger = await screen.findByRole('button', { name: 'Delete' });
+        fireEvent.click(deleteTrigger);
+
+        const dialog = await screen.findByRole('dialog');
+        const confirmBtn = within(dialog).getByRole('button', { name: /^Delete$/i });
+        fireEvent.click(confirmBtn);
+
+        await waitFor(() => {
+            expect(marketService.removePublicSync).toHaveBeenCalledWith(
+                'https://community.example.org/sync.php',
+                true,
+                'mock-wallet-pw'
+            );
+        });
+
+        const errBanner = await within(dialog).findByTestId('public-sync-delete-error');
+        expect(errBanner).toBeInTheDocument();
+        expect(screen.getByRole('dialog')).toBeInTheDocument();
+    });
+
+    it('S11-F1: renders camelCase SyncRevocationNotice fields on host admin panel', async () => {
+        const mockAdmin: FrontendSyncAdminStatus = {
+            descriptor: {
+                readUrl: 'https://my-space.org/sync.php',
+                writeUrl: 'https://my-space.org/sync.php',
+                dropPub: 'ed25519-public-key',
+            },
+            adminPubkey: 'admin-pubkey',
+            dataDir: 'data',
+            maxMembers: 300,
+            maxTotalStorageMb: 50,
+            maxUserStorageMb: 25,
+            usedBytes: 10 * 1024 * 1024,
+            softWarning: false,
+            cardPolicy: {
+                directMin: 2,
+                hop2Enabled: true,
+                bridgeMin: 2,
+                hop2Min: 2,
+            },
+            allow: [],
+            totalMemberCount: 15,
+            revocation: {
+                dropPub: 'ed25519-public-key',
+                issuedAt: 1700000000,
+                effectiveAt: 1700100000,
+                reason: 'Server migration to new host',
+                replacement: {
+                    writeUrl: 'https://replacement.example/sync.php',
+                    readUrl: 'https://replacement.example/data',
+                    dropPub: 'replacement-drop-pub',
+                },
+                signature: 'sig-hex',
+            },
+        };
+
+        vi.mocked(marketService.getSyncAdminStatus).mockResolvedValue(mockAdmin);
+
+        render(
+            <SyncServiceSettingsCard
+                config={createDefaultConfig()}
+                onConfigUpdated={vi.fn()}
+            />
+        );
+
+        const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
+        fireEvent.click(hostTabBtn);
+
+        expect(await screen.findByText('Server migration to new host')).toBeInTheDocument();
+        expect(screen.getByText(/→ https:\/\/replacement\.example\/sync\.php/)).toBeInTheDocument();
+    });
+
+    it('probes contact syncs at most once on mount even when discovered drops are unverified', async () => {
+        vi.mocked(marketService.discoverAvailableSyncs).mockResolvedValue([
+            {
+                descriptor: {
+                    readUrl: 'https://friend.example/data',
+                    writeUrl: 'https://friend.example/sync.php',
+                    dropPub: 'c'.repeat(64),
+                    status: 'unverified',
+                    failCount: 0,
+                },
+                status: 'unverified',
+                contactName: 'Bob',
+                contactDid: 'did:key:z6MkBob',
+                isSelected: false,
+                isAuthorized: false,
+            } as any,
+        ]);
+
+        render(
+            <SyncServiceSettingsCard
+                config={createDefaultConfig()}
+                onConfigUpdated={vi.fn()}
+            />
+        );
+
+        await waitFor(() => {
+            expect(marketService.probeContactSyncs).toHaveBeenCalledTimes(1);
+        });
+        // Give any secondary effects a tick to run and assert no duplicate call occurred.
+        await new Promise((r) => setTimeout(r, 20));
+        expect(marketService.probeContactSyncs).toHaveBeenCalledTimes(1);
     });
 });

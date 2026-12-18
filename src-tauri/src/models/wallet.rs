@@ -1,5 +1,13 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ReceiveCommitMode {
+    #[default]
+    OnlineVerify,
+    ForceTrustOffline,
+}
+
 // Enum for mnemonic language selection (BIP-39)
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +42,28 @@ impl From<MnemonicLanguage> for human_money_core::MnemonicLanguage {
             }
             MnemonicLanguage::ChineseTraditional => {
                 human_money_core::MnemonicLanguage::ChineseTraditional
+            }
+        }
+    }
+}
+
+impl From<human_money_core::MnemonicLanguage> for MnemonicLanguage {
+    fn from(lang: human_money_core::MnemonicLanguage) -> Self {
+        match lang {
+            human_money_core::MnemonicLanguage::English => MnemonicLanguage::English,
+            human_money_core::MnemonicLanguage::German => MnemonicLanguage::German,
+            human_money_core::MnemonicLanguage::Spanish => MnemonicLanguage::Spanish,
+            human_money_core::MnemonicLanguage::French => MnemonicLanguage::French,
+            human_money_core::MnemonicLanguage::Italian => MnemonicLanguage::Italian,
+            human_money_core::MnemonicLanguage::Japanese => MnemonicLanguage::Japanese,
+            human_money_core::MnemonicLanguage::Korean => MnemonicLanguage::Korean,
+            human_money_core::MnemonicLanguage::Portuguese => MnemonicLanguage::Portuguese,
+            human_money_core::MnemonicLanguage::Czech => MnemonicLanguage::Czech,
+            human_money_core::MnemonicLanguage::ChineseSimplified => {
+                MnemonicLanguage::ChineseSimplified
+            }
+            human_money_core::MnemonicLanguage::ChineseTraditional => {
+                MnemonicLanguage::ChineseTraditional
             }
         }
     }
@@ -120,24 +150,6 @@ impl From<human_money_core::wallet::types::InvolvedVoucherInfo> for FrontendInvo
     }
 }
 
-impl From<FrontendInvolvedVoucherInfo> for human_money_core::wallet::types::InvolvedVoucherInfo {
-    fn from(i: FrontendInvolvedVoucherInfo) -> Self {
-        Self {
-            local_instance_id: i.local_instance_id,
-            voucher_id: i.voucher_id,
-            standard_name: i.standard_name,
-            unit: i.unit,
-            amount: i.amount,
-            allow_partial_transfers: i.allow_partial_transfers,
-            is_test_voucher: i.is_test_voucher,
-            display_currency: i.display_currency,
-            display_standard_name: i.display_standard_name,
-            counterparty_id: i.counterparty_id,
-            counterparty_name: i.counterparty_name,
-        }
-    }
-}
-
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 #[serde(tag = "type", content = "items", rename_all = "camelCase")]
 pub enum IntegrityReport {
@@ -179,10 +191,29 @@ pub struct TransactionRecord {
     pub involved_vouchers: Vec<String>, // local_instance_ids
     pub involved_sources_details: Option<Vec<FrontendInvolvedVoucherInfo>>,
 
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bundle_data: Vec<u8>,
     pub bundle_id: String,
     pub notes: Option<String>,
     pub sender_profile_name: Option<String>,
+}
+
+/// Canonical persisted outgoing transfer bundle bytes keyed by `bundle_id`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredOutgoingBundle {
+    pub bundle_id: String,
+    pub recipient_id: String,
+    pub created_at: String,
+    pub bundle_bytes: Vec<u8>,
+}
+
+/// Encrypted store holding canonical outgoing transfer bundles for retry/download (`OUTGOING_BUNDLES_KEY`).
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredOutgoingBundles {
+    #[serde(default)]
+    pub bundles: std::collections::BTreeMap<String, StoredOutgoingBundle>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -276,6 +307,10 @@ pub struct CreateBundleResult {
     pub bundle_id: String,
     pub involved_sources_details: Vec<crate::models::FrontendInvolvedVoucherInfo>,
     pub l2_dispatch: Vec<crate::gateway_resolver::IntentDispatchObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_deposit: Option<crate::models::FrontendPostDepositResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_deposit_error: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

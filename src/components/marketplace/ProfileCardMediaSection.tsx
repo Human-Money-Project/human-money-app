@@ -5,6 +5,7 @@ import { Upload, User } from 'lucide-react';
 import { CardFieldVisibility, FrontendUserProfile } from '../../types';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
+import { isSafeAvatarDataUri } from '../ui/UserAvatar';
 import { VisibilityCycleButton } from './ProfileCardVisibilitySection';
 
 export interface ProfileCardMediaSectionProps {
@@ -27,6 +28,7 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
 }) => {
     const { t } = useTranslation();
     const avatarInputRef = useRef<HTMLInputElement | null>(null);
+    const safeAvatarUri = isSafeAvatarDataUri(profile.pictureUrl) ? profile.pictureUrl.trim() : undefined;
 
     const handleAvatarFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
@@ -58,11 +60,13 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
                     <Input
                         placeholder={t('profile.firstName', 'Vorname')}
                         value={profile.firstName || ''}
+                        maxLength={80}
                         onChange={(e) => onProfileChange({ ...profile, firstName: e.target.value })}
                     />
                     <Input
                         placeholder={t('profile.lastName', 'Nachname')}
                         value={profile.lastName || ''}
+                        maxLength={80}
                         onChange={(e) => onProfileChange({ ...profile, lastName: e.target.value })}
                     />
                 </div>
@@ -78,6 +82,7 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
                 <Input
                     placeholder={t('profile.organizationPlaceholder', 'z. B. Naturwerkstatt')}
                     value={profile.organization || ''}
+                    maxLength={100}
                     onChange={(e) => onProfileChange({ ...profile, organization: e.target.value })}
                 />
             </div>
@@ -92,6 +97,7 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
                 <Input
                     placeholder={t('profile.communityPlaceholder', 'z. B. Tauschring Alztal')}
                     value={profile.community || ''}
+                    maxLength={100}
                     onChange={(e) => onProfileChange({ ...profile, community: e.target.value })}
                 />
             </div>
@@ -105,9 +111,9 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
                 </div>
                 <div className="flex items-center gap-4">
                     <div className="w-24 h-24 rounded-full overflow-hidden border border-theme-subtle bg-theme-primary/10 text-theme-primary flex items-center justify-center shrink-0 shadow-xs">
-                        {profile.pictureUrl ? (
+                        {safeAvatarUri ? (
                             <img
-                                src={profile.pictureUrl}
+                                src={safeAvatarUri}
                                 alt="Avatar"
                                 className="w-full h-full object-cover rounded-full"
                             />
@@ -164,6 +170,7 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
                 <Input
                     placeholder={t('profile.genderPlaceholder', 'z. B. weiblich / männlich')}
                     value={profile.gender || ''}
+                    maxLength={20}
                     onChange={(e) => onProfileChange({ ...profile, gender: e.target.value })}
                 />
             </div>

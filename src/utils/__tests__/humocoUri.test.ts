@@ -9,7 +9,6 @@ import {
   parseHumocoInput,
   normalizeUserIdInput,
   extractCardPayload,
-  extractDidFromCardEnvelopeJson,
   isValidUserIdFormat,
   extractHumocoDeepLink,
 } from '../humocoUri';
@@ -104,6 +103,19 @@ describe('humocoUri Utilities', () => {
         did: `kasse:7x9@${sampleDid}`,
       });
       expect(parseContactCard(`Bitte zahle an kasse@${sampleDid}`)).toBeNull();
+      expect(parseContactCard(`kasse:7x9@\n${sampleDid}`)).toEqual({
+        did: `kasse:7x9@${sampleDid}`,
+      });
+      expect(parseContactCard(`kasse:7x9@ \r\n  ${sampleDid}`)).toEqual({
+        did: `kasse:7x9@${sampleDid}`,
+      });
+      expect(parseContactCard(`kasse@\n${sampleDid}`)).toBeNull();
+      expect(parseContactCard(`kasse:7x9@ ${sampleDid}`)).toBeNull();
+      expect(parseContactCard(`Bitte zahle an kasse:7x9@\n${sampleDid} danke`)).toEqual({
+        did: `kasse:7x9@${sampleDid}`,
+      });
+      expect(parseContactCard(`Bitte zahle an bad@\n${sampleDid}`)).toBeNull();
+      expect(parseContactCard(`Bitte zahle an kasse:7x9@ ${sampleDid}`)).toBeNull();
       expect(parseContactCard(`"${sampleDid}"`)).toEqual({ did: sampleDid });
     });
 
@@ -304,19 +316,6 @@ describe('humocoUri Utilities', () => {
       expect(extractHumocoDeepLink(null)).toBeNull();
     });
 
-    it('extractDidFromCardEnvelopeJson extracts DID from direct did and card_wire JWT payload', () => {
-      expect(extractDidFromCardEnvelopeJson(JSON.stringify({ did: sampleDid }))).toBe(sampleDid);
-
-      const header = toBase64Url({ alg: 'EdDSA' });
-      const payload = toBase64Url({ did: sampleSai });
-      const envelopeJson = JSON.stringify({ card_wire: `${header}.${payload}.sig` });
-      expect(extractDidFromCardEnvelopeJson(envelopeJson)).toBe(sampleSai);
-
-      const invalidPrefixEnvelope = JSON.stringify({ did: `badprefix@${sampleDid}` });
-      expect(extractDidFromCardEnvelopeJson(invalidPrefixEnvelope)).toBeNull();
-      expect(extractDidFromCardEnvelopeJson('{not-json')).toBeNull();
-    });
-
     it('extractCardPayload extracts card URIs and JSON envelopes while rejecting arbitrary HTTP env links', () => {
       const envJson = JSON.stringify({ card_wire: 'hdr.payload.sig', did: sampleDid });
       const envB64Url = toBase64Url(JSON.parse(envJson));
@@ -354,22 +353,22 @@ describe('humocoUri Utilities', () => {
       const cardUriRes = parseHumocoInput(`humoco://card?env=${cardB64}`);
       expect(cardUriRes?.kind).toBe('card');
       if (cardUriRes?.kind === 'card') {
-        expect(cardUriRes.did).toBe(sampleDid);
         expect(cardUriRes.payload).toBe(`humoco://card?env=${cardB64}`);
+        expect('did' in cardUriRes).toBe(false);
       }
 
       const cardJsonRes = parseHumocoInput(cardJson);
       expect(cardJsonRes?.kind).toBe('card');
       if (cardJsonRes?.kind === 'card') {
-        expect(cardJsonRes.did).toBe(sampleDid);
         expect(cardJsonRes.payload).toBe(cardJson);
+        expect('did' in cardJsonRes).toBe(false);
       }
 
       expect(parseHumocoInput('plain text without humoco uri')).toBeNull();
       expect(parseHumocoInput(`invalid@${sampleDid}`)).toBeNull();
     });
 
-    it('normalizeUserIdInput extracts canonical user IDs across all input formats', () => {
+    it('normalizeUserIdInput extracts canonical user IDs and leaves signed card envelopes to backend verification', () => {
       const header = toBase64Url({ alg: 'EdDSA' });
       const payload = toBase64Url({ did: sampleDid });
       const cardJson = JSON.stringify({ card_wire: `${header}.${payload}.sig` });
@@ -377,8 +376,8 @@ describe('humocoUri Utilities', () => {
 
       expect(normalizeUserIdInput(`humoco://pay?to=${encodeURIComponent(sampleDid)}&amount=5`)).toBe(sampleDid);
       expect(normalizeUserIdInput(`humoco://contact?did=${encodeURIComponent(sampleSai)}`)).toBe(sampleSai);
-      expect(normalizeUserIdInput(`humoco://card?env=${cardB64}`)).toBe(sampleDid);
-      expect(normalizeUserIdInput(cardJson)).toBe(sampleDid);
+      expect(normalizeUserIdInput(`humoco://card?env=${cardB64}`)).toBeNull();
+      expect(normalizeUserIdInput(cardJson)).toBeNull();
       expect(normalizeUserIdInput(`Sende an ${sampleDid}!`)).toBe(sampleDid);
       expect(normalizeUserIdInput(`kasse@${sampleDid}`)).toBeNull();
     });
@@ -406,6 +405,20 @@ describe('humocoUri Utilities', () => {
 
       // Shortened prefix without checksum must remain rejected (fail-closed)
       expect(parseContactCard(`„kasse@${sampleDid}“`)).toBeNull();
+    });
+
+    it('H8/F6: rejects malformed humoco://contact URIs without falling back and rejects legacy card envelopes', () => {
+      // Invalid prefix inside humoco://contact URI must fail closed (never fall through to embedded did:key)
+      expect(parseContactCard(`humoco://contact?did=bad!prefix@${sampleDid}&name=Evil`)).toBeNull();
+      expect(parseContactCard(`humoco://contact?name=NoDid`)).toBeNull();
+      // Embedded chat text with punctuation prefix must never fall back to bare root did:key
+      expect(parseContactCard(`Bitte an bad!prefix@${sampleDid} zahlen`)).toBeNull();
+
+      // F6: Legacy card+sig or envelope without card_wire must be rejected
+      expect(extractCardPayload(JSON.stringify({ card: { name: 'Legacy' }, sig: 'abc' }))).toBeNull();
+      expect(extractCardPayload(JSON.stringify({ envelope: { did: sampleDid } }))).toBeNull();
+      expect(extractCardPayload(JSON.stringify({ did: sampleDid }))).toBeNull();
+      expect(parseHumocoInput(JSON.stringify({ card: { name: 'Legacy' }, sig: 'abc' }))).toBeNull();
     });
   });
 });

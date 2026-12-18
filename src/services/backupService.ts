@@ -160,10 +160,6 @@ export const backupService = {
         return await invoke<FrontendAutoBackupStatusDto>("get_backup_status");
     },
 
-    runAutoBackupSync: async (): Promise<FrontendAutoBackupStatusDto> => {
-        return await invoke<FrontendAutoBackupStatusDto>("run_auto_backup_sync");
-    },
-
     syncBackup: async (
         password?: string | null,
         isWifi?: boolean,
@@ -186,6 +182,12 @@ export const backupService = {
 
     reconcileRestoredWalletL2: async (password?: string | null): Promise<FrontendRestoreReconcileResultDto> => {
         return await invoke<FrontendRestoreReconcileResultDto>("reconcile_restored_wallet_l2", {
+            password: password ?? null,
+        });
+    },
+
+    dismissWalletSyncAlert: async (password?: string | null): Promise<void> => {
+        await invoke("dismiss_wallet_sync_alert", {
             password: password ?? null,
         });
     },

@@ -75,22 +75,17 @@ vi.mock('../../../services/settingsService', () => ({
     getConfig: vi.fn(),
     patchUiPreferences: vi.fn(),
     patchSecurityPolicy: vi.fn(),
-    probeLockServer: vi.fn(),
-    setOwnNominatedLockServer: vi.fn(),
-    assembleAnchorTemplate: vi.fn(),
-    prewarmL2Checkout: vi.fn().mockResolvedValue(undefined),
-    checkL2LockStatus: vi.fn().mockResolvedValue({
-      status: 'NoServers',
+    getLockProtectionOverview: vi.fn().mockResolvedValue({
+      status: 'none',
+      readyTrustedCount: 0,
+      servers: [],
+      hasOfflineCachedAnchor: false,
       unresolvedIntentsCount: 0,
       pendingRestoreReconciliation: false,
-      templatesCount: 0,
-      hasOwnNominatedServer: false,
-      staleServersCount: 0,
-      maxProbeAgeSecs: null,
     }),
-    getL2LifecycleStatus: vi.fn().mockResolvedValue(null),
-    runL2LifecycleTick: vi.fn().mockResolvedValue(null),
-    registerGuarantorAnchorRole: vi.fn(),
+    setLockServerTrust: vi.fn(),
+    refreshLockServers: vi.fn(),
+    prewarmL2Checkout: vi.fn().mockResolvedValue(undefined),
     getReachPreset: vi.fn().mockResolvedValue('medium'),
     applyReachPreset: vi.fn().mockResolvedValue({}),
   },
@@ -146,16 +141,22 @@ vi.mock('../../../services/backupService', () => ({
 }));
 
 const mockProtectAction = vi.fn((callback: any) => callback('test-password'));
+const mockLockSession = vi.fn().mockResolvedValue(undefined);
+const mockRefreshSessionStatus = vi.fn().mockResolvedValue(undefined);
 
 vi.mock('../../../context/SessionContext', () => ({
   useSession: vi.fn(() => ({
     protectAction: mockProtectAction,
+    lockSession: mockLockSession,
+    refreshSessionStatus: mockRefreshSessionStatus,
     profileName: 'Alice',
     notifyLogout: vi.fn(),
     clearLocks: vi.fn(),
   })),
   useOptionalSession: vi.fn(() => ({
     protectAction: mockProtectAction,
+    lockSession: mockLockSession,
+    refreshSessionStatus: mockRefreshSessionStatus,
     profileName: 'Alice',
     notifyLogout: vi.fn(),
     clearLocks: vi.fn(),
@@ -197,7 +198,6 @@ describe('SettingsView Component', () => {
       syncBackupEnabled: true,
       backupSyncFolder: null,
       backupProtectionMode: null,
-      ownNominatedLockServer: null,
       marketSelectedSyncs: [],
       publicSyncs: [],
     },
@@ -206,8 +206,6 @@ describe('SettingsView Component', () => {
       backupDirty: false,
       lastBackupAt: null,
       lastSyncBackupAt: null,
-      l2ProbeCache: {},
-      l2AnchorTemplatesMeta: [],
     },
   });
 
@@ -461,12 +459,14 @@ describe('SettingsView Component', () => {
     const deleteButton = screen.getByRole('button', { name: /Delete Profile on this Device/i });
     await user.click(deleteButton);
 
-    // Confirmation modal is open
+    // Confirmation modal is open; confirm stays disabled until explicit password is entered
     expect(screen.getByText('Delete Profile Permanently?')).toBeInTheDocument();
     expect(screen.getByText(/All local keys, vouchers, and settings for this profile will be permanently deleted/i)).toBeInTheDocument();
 
-    // Confirm deletion
     const confirmBtn = screen.getByRole('button', { name: /^Delete$/i });
+    expect(confirmBtn).toBeDisabled();
+    await user.type(screen.getByPlaceholderText(/Enter password/i), 'test-password');
+    expect(confirmBtn).not.toBeDisabled();
     await user.click(confirmBtn);
 
     await waitFor(() => {
@@ -576,5 +576,34 @@ describe('SettingsView Component', () => {
         'test-password'
       );
     });
+  });
+
+  it('H3: requires master password for deleteProfile, skips protectAction, and keeps modal open on wrong password', async () => {
+    const user = userEvent.setup();
+    (authService.deleteProfile as Mock).mockRejectedValueOnce(new Error('Incorrect password'));
+    mockAppState = { view: 'settings', initialSection: 'security' };
+    renderSettingsView('simple');
+
+    const deleteButton = await screen.findByRole('button', { name: /Delete Profile on this Device/i });
+    await user.click(deleteButton);
+
+    expect(screen.getByText('Delete Profile Permanently?')).toBeInTheDocument();
+    const confirmBtn = screen.getByRole('button', { name: /^Delete$/i });
+    expect(confirmBtn).toBeDisabled();
+
+    const pwInput = screen.getByPlaceholderText(/Enter password/i);
+    await user.type(pwInput, 'wrong-secret');
+    expect(confirmBtn).not.toBeDisabled();
+    await user.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(authService.deleteProfile).toHaveBeenCalledWith({
+        folderName: 'alice-folder',
+        password: 'wrong-secret',
+      });
+    });
+    expect(mockProtectAction).not.toHaveBeenCalled();
+    expect(screen.getByText('Delete Profile Permanently?')).toBeInTheDocument();
+    expect(screen.getByText(/Incorrect password/i)).toBeInTheDocument();
   });
 });

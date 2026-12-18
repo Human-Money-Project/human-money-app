@@ -1,14 +1,15 @@
 use tauri::State;
 
 use crate::models::{
-    FrontendError, FrontendMarketInquiryItem, FrontendPostDepositResult, FrontendPostInboxSummary,
-    FrontendPostSyncResult, FrontendSyncDescriptor,
+    FrontendError, FrontendInquiryTarget, FrontendMarketInquiryItem, FrontendPostDepositResult,
+    FrontendPostInboxSummary, FrontendPostSyncResult, FrontendSyncDescriptor,
+    ReceiveSuccessPayload,
 };
 use crate::services::post_service::{
-    accept_wot_handshake_impl, deposit_transfer_to_post_impl, dismiss_pending_post_item_impl,
-    get_post_inbox_summary_impl, mark_inquiry_read_impl, reply_detached_signature_via_post_impl,
-    send_market_inquiry_message_via_post_impl, send_market_inquiry_via_post_impl,
-    send_signing_request_via_post_impl, send_wot_handshake_via_post_impl, sync_post_channels_impl,
+    accept_wot_handshake_impl, confirm_pending_post_payment_impl, deposit_transfer_to_post_impl,
+    dismiss_pending_post_item_impl, get_post_inbox_summary_impl, mark_inquiry_read_impl,
+    reply_detached_signature_via_post_impl, send_market_inquiry_message_via_post_impl,
+    send_market_inquiry_via_post_impl, send_signing_request_via_post_impl, sync_post_channels_impl,
 };
 use crate::state::AppState;
 
@@ -25,18 +26,10 @@ pub async fn deposit_transfer_to_post(
 pub async fn send_signing_request_via_post(
     recipient_did: String,
     container_bytes: Vec<u8>,
-    local_instance_id: Option<String>,
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<FrontendPostDepositResult, FrontendError> {
-    send_signing_request_via_post_impl(
-        recipient_did,
-        container_bytes,
-        local_instance_id,
-        password,
-        &state,
-    )
-    .await
+    send_signing_request_via_post_impl(recipient_did, container_bytes, password, &state).await
 }
 
 #[tauri::command]
@@ -58,24 +51,6 @@ pub async fn reply_detached_signature_via_post(
 }
 
 #[tauri::command]
-pub async fn send_wot_handshake_via_post(
-    recipient_did: String,
-    proposed_level: u8,
-    reply_requested: bool,
-    password: Option<String>,
-    state: State<'_, AppState>,
-) -> Result<FrontendPostDepositResult, FrontendError> {
-    send_wot_handshake_via_post_impl(
-        recipient_did,
-        proposed_level,
-        reply_requested,
-        password,
-        &state,
-    )
-    .await
-}
-
-#[tauri::command]
 pub async fn accept_wot_handshake(
     msg_id: String,
     trust_level: u8,
@@ -89,7 +64,7 @@ pub async fn accept_wot_handshake(
 #[tauri::command]
 pub async fn send_market_inquiry_via_post(
     recipient_did: String,
-    target: humoco_market::InquiryTarget,
+    target: FrontendInquiryTarget,
     message: String,
     recipient_syncs: Vec<FrontendSyncDescriptor>,
     password: Option<String>,
@@ -148,6 +123,16 @@ pub fn dismiss_pending_post_item(
     state: State<'_, AppState>,
 ) -> Result<(), FrontendError> {
     dismiss_pending_post_item_impl(item_kind, id, password, &state)
+}
+
+#[tauri::command]
+pub async fn confirm_pending_post_payment(
+    app: tauri::AppHandle,
+    msg_id: String,
+    password: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<ReceiveSuccessPayload, FrontendError> {
+    confirm_pending_post_payment_impl(Some(&app), msg_id, password, &state).await
 }
 
 #[tauri::command]

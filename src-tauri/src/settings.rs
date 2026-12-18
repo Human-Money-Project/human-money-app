@@ -24,48 +24,6 @@ where
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct StoredAnchorServerMeta {
-    pub write_url: String,
-    pub read_url: String,
-    pub drop_pub: String,
-    pub admin_pub: String,
-    pub lock_pub: String,
-    pub nominated_by: String,
-    #[serde(default)]
-    pub operator_domain: Option<String>,
-    #[serde(default)]
-    pub asn: Option<String>,
-    pub info_fetched_at_secs: u64,
-    pub max_retention_quarter: u16,
-    pub pow_base_bits: u32,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct StoredAnchorTemplateMeta {
-    pub anchor_id: String,
-    pub label: String,
-    pub threshold: u8,
-    pub retain_until_quarter: u16,
-    pub created_at_secs: u64,
-    pub servers: Vec<StoredAnchorServerMeta>,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct NominatedLockServerMeta {
-    pub write_url: String,
-    pub read_url: String,
-    pub drop_pub: String,
-    pub admin_pub: String,
-    pub lock_pub: String,
-    #[serde(default)]
-    pub asn: Option<String>,
-    pub probed_at_secs: u64,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
 pub struct StoredPublicSync {
     pub write_url: String,
     pub read_url: String,
@@ -191,7 +149,7 @@ pub struct SecurityPolicy {
     #[serde(default)]
     pub backup_protection_mode: Option<String>,
     #[serde(default)]
-    pub own_nominated_lock_server: Option<NominatedLockServerMeta>,
+    pub lock_trust_by_admin_pub: BTreeMap<String, bool>,
     #[serde(default)]
     pub market_selected_syncs: Vec<crate::models::FrontendSyncDescriptor>,
     #[serde(default)]
@@ -208,11 +166,43 @@ impl Default for SecurityPolicy {
             sync_backup_enabled: true,
             backup_sync_folder: None,
             backup_protection_mode: None,
-            own_nominated_lock_server: None,
+            lock_trust_by_admin_pub: BTreeMap::new(),
             market_selected_syncs: Vec::new(),
             public_syncs: Vec::new(),
         }
     }
+}
+
+/// Returns whether a sync server identified by `admin_pub_hex` is trusted for Sync-Locks
+/// (trusted by default unless explicitly opted out via `false`).
+pub fn is_lock_admin_trusted(policy: &SecurityPolicy, admin_pub_hex: &str) -> bool {
+    let key = admin_pub_hex.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return false;
+    }
+    policy
+        .lock_trust_by_admin_pub
+        .get(&key)
+        .copied()
+        .unwrap_or(true)
+}
+
+/// Warning surfaced in the UI when backup sync detects a stale local copy, fork,
+/// server rollback, or unexpected backup data loss within channel TTL.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WalletSyncAlert {
+    pub kind: String, // "stale_local_backup" | "fork_detected" | "server_rollback" | "unexpected_data_loss"
+    pub mirror_write_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_epoch: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_tx_nonce: Option<u64>,
+    pub local_epoch: u32,
+    pub local_tx_nonce: u64,
+    pub detected_at: String,
+    #[serde(default)]
+    pub has_signed_ack_proof: bool,
 }
 
 /// Backend-managed lifecycle flags and L2 probe/template metadata; never writable via patch commands.
@@ -229,8 +219,36 @@ pub struct InternalLifecycleState {
     pub last_sync_backup_at: Option<String>,
     #[serde(default)]
     pub l2_probe_cache: BTreeMap<String, crate::sync_client::FrontendLockServerProbeResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallet_sync_alert: Option<WalletSyncAlert>,
+}
+
+/// Public subset of `InternalLifecycleState` exposed to the React frontend via `AppConfigDto`.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FrontendLifecycleStateDto {
     #[serde(default)]
-    pub l2_anchor_templates_meta: Vec<StoredAnchorTemplateMeta>,
+    pub pending_restore_l2_reconciliation: bool,
+    #[serde(default)]
+    pub backup_dirty: bool,
+    #[serde(default)]
+    pub last_backup_at: Option<String>,
+    #[serde(default)]
+    pub last_sync_backup_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallet_sync_alert: Option<WalletSyncAlert>,
+}
+
+impl From<InternalLifecycleState> for FrontendLifecycleStateDto {
+    fn from(value: InternalLifecycleState) -> Self {
+        Self {
+            pending_restore_l2_reconciliation: value.pending_restore_l2_reconciliation,
+            backup_dirty: value.backup_dirty,
+            last_backup_at: value.last_backup_at,
+            last_sync_backup_at: value.last_sync_backup_at,
+            wallet_sync_alert: value.wallet_sync_alert,
+        }
+    }
 }
 
 /// Read-only composite view of all three stores exposed to the UI via `get_app_config`.
@@ -239,12 +257,12 @@ pub struct InternalLifecycleState {
 pub struct AppConfigDto {
     pub ui_preferences: UiPreferences,
     pub security_policy: SecurityPolicy,
-    pub lifecycle: InternalLifecycleState,
+    pub lifecycle: FrontendLifecycleStateDto,
 }
 
 /// Partial update for `UiPreferences` (authorized with `RequiredAccess::DailyPay`).
-#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
-#[serde(default, rename_all = "camelCase")]
+#[derive(Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct UiPreferencesPatch {
     pub ui_mode: Option<String>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
@@ -262,6 +280,18 @@ pub struct UiPreferencesPatch {
 }
 
 impl UiPreferencesPatch {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(Some(ref dir)) = self.last_used_directory {
+            let trimmed = dir.trim();
+            if !trimmed.is_empty() && trimmed.chars().any(char::is_control) {
+                return Err(
+                    "Invalid last_used_directory value: contains control characters".to_string(),
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub fn apply_to(&self, target: &mut UiPreferences) {
         if let Some(ref mode) = self.ui_mode {
             target.ui_mode = if mode.trim().eq_ignore_ascii_case("expert") {
@@ -271,7 +301,11 @@ impl UiPreferencesPatch {
             };
         }
         if let Some(ref dir_opt) = self.last_used_directory {
-            target.last_used_directory = dir_opt.clone();
+            target.last_used_directory = dir_opt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
         }
         if let Some(ref view_mode) = self.balance_view_mode {
             target.balance_view_mode = if view_mode.trim().eq_ignore_ascii_case("net") {
@@ -284,7 +318,7 @@ impl UiPreferencesPatch {
             target.market_show_unknown = v;
         }
         if let Some(v) = self.max_stored_cards {
-            target.max_stored_cards = v;
+            target.max_stored_cards = v.clamp(100, 10_000);
         }
         if let Some(v) = self.market_send_card_on_payment {
             target.market_send_card_on_payment = v;
@@ -312,8 +346,8 @@ impl UiPreferencesPatch {
 
 /// Partial update for `SecurityPolicy` scalar/backup policy fields (`RequiredAccess::Full`).
 /// Lock server nominations and sync endpoints use dedicated validated commands.
-#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
-#[serde(default, rename_all = "camelCase")]
+#[derive(Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct SecurityPolicyPatch {
     pub session_timeout_seconds: Option<u64>,
     pub privacy_default: Option<String>,
@@ -327,12 +361,57 @@ pub struct SecurityPolicyPatch {
 }
 
 impl SecurityPolicyPatch {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(ref v) = self.privacy_default {
+            let trimmed = v.trim();
+            if !matches!(trimmed, "ask" | "stealth" | "public") {
+                return Err(format!("Invalid privacy_default value: {}", v));
+            }
+        }
+        if let Some(Some(ref v)) = self.backup_sync_folder {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                if trimmed.chars().any(char::is_control) {
+                    return Err(
+                        "Invalid backup_sync_folder: contains control characters".to_string()
+                    );
+                }
+                let path = std::path::Path::new(trimmed);
+                if !path.is_absolute() {
+                    return Err(format!(
+                        "Invalid backup_sync_folder (must be absolute): {}",
+                        trimmed
+                    ));
+                }
+                if path
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+                {
+                    return Err(format!(
+                        "Invalid backup_sync_folder (parent directory traversal forbidden): {}",
+                        trimmed
+                    ));
+                }
+            }
+        }
+        if let Some(Some(ref v)) = self.backup_protection_mode {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() && !matches!(trimmed, "mnemonic_only" | "custom_password") {
+                return Err(format!("Invalid backup_protection_mode value: {}", v));
+            }
+        }
+        Ok(())
+    }
+
     pub fn apply_to(&self, target: &mut SecurityPolicy) {
         if let Some(v) = self.session_timeout_seconds {
             target.session_timeout_seconds = v;
         }
         if let Some(ref v) = self.privacy_default {
-            target.privacy_default = v.clone();
+            let trimmed = v.trim();
+            if matches!(trimmed, "ask" | "stealth" | "public") {
+                target.privacy_default = trimmed.to_string();
+            }
         }
         if let Some(v) = self.dev_mode_unlocked {
             target.dev_mode_unlocked = v;
@@ -344,10 +423,19 @@ impl SecurityPolicyPatch {
             target.sync_backup_enabled = v;
         }
         if let Some(ref v) = self.backup_sync_folder {
-            target.backup_sync_folder = v.clone();
+            target.backup_sync_folder = v
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
         }
         if let Some(ref v) = self.backup_protection_mode {
-            target.backup_protection_mode = v.clone();
+            target.backup_protection_mode = v
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .filter(|s| matches!(*s, "mnemonic_only" | "custom_password"))
+                .map(str::to_string);
         }
     }
 }
@@ -453,5 +541,52 @@ mod tests {
         assert_eq!(prefs.share_min_level, 3);
         assert_eq!(prefs.media_auto_load_max_hops, 3);
         assert_eq!(prefs.last_used_directory.as_deref(), Some("/tmp/exports"));
+    }
+
+    #[test]
+    fn s11_f1_f3_patch_deny_unknown_fields_and_validation() {
+        assert!(
+            serde_json::from_str::<UiPreferencesPatch>(r#"{"autoBackupEnabled":true}"#).is_err()
+        );
+        assert!(serde_json::from_str::<SecurityPolicyPatch>(r#"{"uiMode":"expert"}"#).is_err());
+
+        let mut prefs = UiPreferences::default();
+        let clamp_low: UiPreferencesPatch =
+            serde_json::from_str(r#"{"maxStoredCards":0}"#).unwrap();
+        clamp_low.apply_to(&mut prefs);
+        assert_eq!(prefs.max_stored_cards, 100);
+        let clamp_high: UiPreferencesPatch =
+            serde_json::from_str(r#"{"maxStoredCards":999999}"#).unwrap();
+        clamp_high.apply_to(&mut prefs);
+        assert_eq!(prefs.max_stored_cards, 10_000);
+
+        let bad_dir_patch = UiPreferencesPatch {
+            last_used_directory: Some(Some("/tmp/bad\ndir".to_string())),
+            ..Default::default()
+        };
+        assert!(bad_dir_patch.validate().is_err());
+
+        for bad_folder in [
+            "relative/path",
+            "../escape",
+            "/tmp/../escape",
+            "/tmp/bad\0folder",
+        ] {
+            let p = SecurityPolicyPatch {
+                backup_sync_folder: Some(Some(bad_folder.to_string())),
+                ..Default::default()
+            };
+            assert!(
+                p.validate().is_err(),
+                "expected invalid backup_sync_folder: {}",
+                bad_folder
+            );
+        }
+
+        let valid_folder = SecurityPolicyPatch {
+            backup_sync_folder: Some(Some("/tmp/valid-backups".to_string())),
+            ..Default::default()
+        };
+        assert!(valid_folder.validate().is_ok());
     }
 }

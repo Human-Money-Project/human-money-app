@@ -1,5 +1,5 @@
 // src/components/settings/AutoSyncSummaryCard.tsx
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Cloud, RefreshCw, CheckCircle2, AlertTriangle, Wifi, Image, ExternalLink, Copy } from 'lucide-react';
 import { openUrl } from '@tauri-apps/plugin-opener';
@@ -11,11 +11,12 @@ import {
 } from '../../types';
 import { marketService } from '../../services/marketService';
 import { settingsService } from '../../services/settingsService';
+import { protectCommandOptions } from '../../services/commandPolicy';
 import { useOptionalSession } from '../../context/SessionContext';
 import { notifySyncStatusUpdated, SYNC_STATUS_UPDATED_EVENT } from '../../utils/syncEvents';
 import { copyToClipboard } from '../../utils/clipboard';
 import { translateError } from '../../utils/errorHelper';
-import { collectRevokedNotices } from './sync/syncHelpers';
+import { collectRevokedNotices, isSafeExternalSyncUrl } from './sync/syncHelpers';
 import { Card } from '../ui/Card';
 import { Button } from '../ui/Button';
 
@@ -47,7 +48,17 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
     const session = useOptionalSession();
     const [discoveredSyncs, setDiscoveredSyncs] = useState<FrontendDiscoveredSync[]>([]);
     const [isConnecting, setIsConnecting] = useState(false);
+    const [isTogglingMaster, setIsTogglingMaster] = useState(false);
     const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
+    const isMountedRef = useRef(true);
+    const isTogglingMasterRef = useRef(false);
+
+    useEffect(() => {
+        isMountedRef.current = true;
+        return () => {
+            isMountedRef.current = false;
+        };
+    }, []);
 
     const loadDiscovered = useCallback(async () => {
         if (typeof marketService?.discoverAvailableSyncs !== 'function') return;
@@ -128,6 +139,9 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
     };
 
     const handleMasterToggle = async (enabled: boolean) => {
+        if (isTogglingMasterRef.current) return;
+        isTogglingMasterRef.current = true;
+        setIsTogglingMaster(true);
         setFeedback(null);
         try {
             const runToggle = async (pwd?: string | null) => {
@@ -146,8 +160,12 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
                 return { updatedSec, updatedUi };
             };
             const result = session?.protectAction
-                ? await session.protectAction((pwd) => runToggle(pwd), { requireFullAccess: true })
+                ? await session.protectAction(
+                      (pwd) => runToggle(pwd),
+                      protectCommandOptions('patch_security_policy'),
+                  )
                 : await runToggle();
+            if (!isMountedRef.current) return;
             if (result && onConfigUpdated) {
                 if (config) {
                     onConfigUpdated({
@@ -157,12 +175,22 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
                     });
                 } else {
                     const fresh = await settingsService.getConfig().catch(() => null);
-                    if (fresh) onConfigUpdated(fresh);
+                    if (isMountedRef.current && fresh) onConfigUpdated(fresh);
                 }
             }
             notifySyncStatusUpdated();
         } catch (err) {
+            if (!isMountedRef.current) return;
             setFeedback({ type: 'error', message: translateError(err, t) });
+            if (onConfigUpdated) {
+                const fresh = await settingsService.getConfig().catch(() => null);
+                if (isMountedRef.current && fresh) onConfigUpdated(fresh);
+            }
+        } finally {
+            isTogglingMasterRef.current = false;
+            if (isMountedRef.current) {
+                setIsTogglingMaster(false);
+            }
         }
     };
 
@@ -201,7 +229,10 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
                 return hasAuth;
             };
             const hasAuth = session?.protectAction
-                ? await session.protectAction((pwd) => runSave(pwd))
+                ? await session.protectAction(
+                      (pwd) => runSave(pwd),
+                      protectCommandOptions('save_public_sync'),
+                  )
                 : await runSave();
             if (hasAuth !== null && hasAuth !== undefined) {
                 const fresh = await settingsService.getConfig().catch(() => null);
@@ -223,7 +254,7 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
     };
 
     const handleOpenPendingRegister = async (drop: StoredPublicSync) => {
-        if (!drop.registerUrl || (!drop.registerUrl.startsWith('https://') && !drop.registerUrl.startsWith('http://'))) {
+        if (!isSafeExternalSyncUrl(drop.registerUrl) || !drop.registerUrl) {
             return;
         }
         const sep = drop.registerUrl.includes('?') ? '&' : '?';
@@ -249,26 +280,26 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
         setIsConnecting(true);
         setFeedback(null);
         try {
-            const info = await marketService.probePublicSync(drop.writeUrl);
-            if (info) {
+            const action = async (pwd: string | null) => {
+                const info = await marketService.probePublicSync(drop.writeUrl, pwd || undefined);
+                if (!info) return null;
                 const hasAuth = (info.authorizedChannels || []).length > 0;
-                const saveAction = async (pwd: string | null) => {
-                    await marketService.savePublicSync(
-                        {
-                            writeUrl: info.writeUrl,
-                            readUrl: info.readUrl,
-                            dropPub: info.dropPub,
-                            registerUrl: info.registerUrl,
-                            enabled: hasAuth,
-                        },
-                        pwd || undefined,
-                    );
-                };
-                if (session?.protectAction) {
-                    await session.protectAction(saveAction);
-                } else {
-                    await saveAction(null);
-                }
+                await marketService.savePublicSync(
+                    {
+                        writeUrl: info.writeUrl,
+                        readUrl: info.readUrl,
+                        dropPub: info.dropPub,
+                        registerUrl: info.registerUrl,
+                        enabled: hasAuth,
+                    },
+                    pwd || undefined,
+                );
+                return { info, hasAuth };
+            };
+            const res = session?.protectAction
+                ? await session.protectAction(action, protectCommandOptions('save_public_sync'))
+                : await action(null);
+            if (res) {
                 const fresh = await settingsService.getConfig().catch(() => null);
                 if (fresh) {
                     onConfigUpdated?.(fresh);
@@ -276,8 +307,8 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
                 await loadDiscovered();
                 notifySyncStatusUpdated();
                 setFeedback({
-                    type: hasAuth ? 'success' : 'info',
-                    message: hasAuth ? t('settings.syncProbeSuccess') : t('settings.syncProbeUnauthorized'),
+                    type: res.hasAuth ? 'success' : 'info',
+                    message: res.hasAuth ? t('settings.syncProbeSuccess') : t('settings.syncProbeUnauthorized'),
                 });
             }
         } catch (err) {
@@ -292,26 +323,26 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
         setIsConnecting(true);
         setFeedback(null);
         try {
-            const info = await marketService.probePublicSync(COMMUNITY_SYNC_PRESET_URL);
-            if (info) {
+            const action = async (pwd: string | null) => {
+                const info = await marketService.probePublicSync(COMMUNITY_SYNC_PRESET_URL, pwd || undefined);
+                if (!info) return null;
                 const hasAuth = info.authorizedChannels.length > 0;
-                const saveAction = async (pwd: string | null) => {
-                    await marketService.savePublicSync(
-                        {
-                            writeUrl: info.writeUrl,
-                            readUrl: info.readUrl,
-                            dropPub: info.dropPub,
-                            registerUrl: info.registerUrl,
-                            enabled: hasAuth,
-                        },
-                        pwd || undefined,
-                    );
-                };
-                if (session?.protectAction) {
-                    await session.protectAction(saveAction);
-                } else {
-                    await saveAction(null);
-                }
+                await marketService.savePublicSync(
+                    {
+                        writeUrl: info.writeUrl,
+                        readUrl: info.readUrl,
+                        dropPub: info.dropPub,
+                        registerUrl: info.registerUrl,
+                        enabled: hasAuth,
+                    },
+                    pwd || undefined,
+                );
+                return { info, hasAuth };
+            };
+            const res = session?.protectAction
+                ? await session.protectAction(action, protectCommandOptions('save_public_sync'))
+                : await action(null);
+            if (res) {
                 const fresh = await settingsService.getConfig().catch(() => null);
                 if (fresh) {
                     onConfigUpdated?.(fresh);
@@ -319,8 +350,8 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
                 await loadDiscovered();
                 notifySyncStatusUpdated();
                 setFeedback({
-                    type: hasAuth ? 'success' : 'info',
-                    message: hasAuth ? t('settings.syncProbeSuccess') : t('settings.syncProbeUnauthorized'),
+                    type: res.hasAuth ? 'success' : 'info',
+                    message: res.hasAuth ? t('settings.syncProbeSuccess') : t('settings.syncProbeUnauthorized'),
                 });
             }
         } catch (err) {
@@ -460,7 +491,7 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
                                     {t('settings.syncProbeUnauthorized')}
                                 </p>
                                 <div className="flex flex-wrap gap-2">
-                                    {drop.registerUrl && (
+                                    {isSafeExternalSyncUrl(drop.registerUrl) && (
                                         <Button
                                             type="button"
                                             size="xs"
@@ -503,13 +534,14 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
                 )}
 
                 {/* Master toggle for background sync */}
-                <label className="flex items-start gap-3 p-3.5 rounded-xl border border-theme-subtle bg-white dark:bg-slate-900 hover:border-theme-primary/40 transition-colors cursor-pointer">
+                <label className={`flex items-start gap-3 p-3.5 rounded-xl border border-theme-subtle bg-white dark:bg-slate-900 hover:border-theme-primary/40 transition-colors ${isTogglingMaster ? 'opacity-60 cursor-wait' : 'cursor-pointer'}`}>
                     <input
                         type="checkbox"
                         data-testid="auto-sync-master-toggle"
                         checked={allChannelsOn}
-                        onChange={(e) => handleMasterToggle(e.target.checked)}
-                        className="mt-0.5 rounded border-theme-subtle text-theme-primary focus:ring-theme-primary cursor-pointer"
+                        disabled={isTogglingMaster}
+                        onChange={(e) => void handleMasterToggle(e.target.checked)}
+                        className="mt-0.5 rounded border-theme-subtle text-theme-primary focus:ring-theme-primary cursor-pointer disabled:cursor-wait"
                     />
                     <div className="flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">

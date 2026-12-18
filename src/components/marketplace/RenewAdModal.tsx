@@ -1,11 +1,12 @@
 // src/components/marketplace/RenewAdModal.tsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Clock, RefreshCw } from 'lucide-react';
 import { FrontendMyAd } from '../../types';
 import { ModalShell } from '../ui/ModalShell';
 import { Button } from '../ui/Button';
 import { SegmentedTabs } from '../ui/SegmentedTabs';
+import { translateError } from '../../utils/errorHelper';
 
 export interface RenewAdModalProps {
     isOpen: boolean;
@@ -24,32 +25,43 @@ export const RenewAdModal: React.FC<RenewAdModalProps> = ({
     const [durationDays, setDurationDays] = useState<number>(90);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const isMountedRef = useRef(true);
+    const modalGenRef = useRef(0);
 
     useEffect(() => {
-        if (!isOpen) {
-            setError(null);
-        }
-    }, [isOpen]);
+        isMountedRef.current = true;
+        return () => {
+            isMountedRef.current = false;
+        };
+    }, []);
+
+    useEffect(() => {
+        modalGenRef.current += 1;
+        setDurationDays(90);
+        setError(null);
+        setIsSubmitting(false);
+    }, [isOpen, ad?.id]);
 
     if (!ad) return null;
 
     const targetExpiryDate = new Date(Date.now() + durationDays * 86_400 * 1000).toLocaleDateString();
 
     const handleConfirm = async () => {
+        if (isSubmitting) return;
+        const gen = modalGenRef.current;
         setIsSubmitting(true);
         setError(null);
         try {
             await onRenew(ad.id, durationDays);
+            if (!isMountedRef.current || modalGenRef.current !== gen) return;
             onClose();
         } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            if (msg.includes('market.adLimitReached')) {
-                setError(t('marketplace.adLimitReached', 'Das Limit von 5 aktiven Inseraten ist erreicht.'));
-            } else {
-                setError(msg);
-            }
+            if (!isMountedRef.current || modalGenRef.current !== gen) return;
+            setError(translateError(err, t));
         } finally {
-            setIsSubmitting(false);
+            if (isMountedRef.current && modalGenRef.current === gen) {
+                setIsSubmitting(false);
+            }
         }
     };
 
@@ -111,8 +123,9 @@ export const RenewAdModal: React.FC<RenewAdModalProps> = ({
                 <div className="p-3.5 rounded-xl bg-theme-primary/5 border border-theme-primary/15 flex items-center gap-2.5 text-xs text-theme-secondary">
                     <Clock size={16} className="text-theme-primary shrink-0" />
                     <span>
-                        {t('marketplace.renewLivePreview', 'Läuft dann bis {{date}}', {
+                        {t('marketplace.renewLivePreview', 'Neues Ablaufdatum: {{date}} (noch {{days}} Tage)', {
                             date: targetExpiryDate,
+                            days: durationDays,
                         })}
                     </span>
                 </div>

@@ -69,7 +69,7 @@ interface NavGroup {
 
 export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
   const { t } = useTranslation();
-  const { hasCachedSession, isAuthenticated, profileName, displayProfileName, userAvatarUrl, notifyLogout, protectAction, lockSession, accessMode = 'full', requireFullAccess } = useSession();
+  const { hasCachedSession, isAuthenticated, profileName, displayProfileName, userAvatarUrl, notifyLogout, protectAction, lockSession, accessMode = 'full', requireFullAccess, sessionTimeoutSeconds } = useSession();
   const { appState, navigate, appVersion, isSidebarOpen, setSidebarOpen } = useNavigation();
   const { isExpert } = useUiMode();
   const currentView = appState.view;
@@ -89,7 +89,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
         .then((conflicts) => {
           if (!isMounted) return;
           const unresolved = (conflicts || []).filter(
-            (c) => !c.isResolved && !c.localOverride && (!c.conflictRole || c.conflictRole === 'victim')
+            (c) => !c.localOverride && (!c.conflictRole || c.conflictRole === 'victim')
           ).length;
           setFetchedClaimsCount(unresolved);
         })
@@ -178,7 +178,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
         <div className="p-3 border-b border-theme-subtle bg-bg-app/30 flex items-center justify-between gap-2 shrink-0">
           <div
             onClick={() => {
-              if (!hasCachedSession && !isAuthenticated) {
+              if (!hasCachedSession && sessionTimeoutSeconds !== 0) {
                 protectAction(async () => {}).catch(() => {});
                 return;
               }
@@ -187,7 +187,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
-                if (!hasCachedSession && !isAuthenticated) {
+                if (!hasCachedSession && sessionTimeoutSeconds !== 0) {
                   protectAction(async () => {}).catch(() => {});
                   return;
                 }
@@ -198,12 +198,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
             tabIndex={0}
             data-testid="sidebar-profile-button"
             title={
-              !hasCachedSession
+              !hasCachedSession && sessionTimeoutSeconds !== 0
                 ? t('auth.sessionLocked')
                 : t('profile.editProfileAndCardTooltip', 'Profil & Visitenkarte bearbeiten')
             }
             className={`flex items-center gap-3 min-w-0 flex-1 transition-colors cursor-pointer rounded-xl p-1 -m-1 ${
-              !hasCachedSession
+              !hasCachedSession && sessionTimeoutSeconds !== 0
                 ? "hover:bg-theme-warning/10"
                 : "hover:bg-theme-primary/5"
             }`}
@@ -228,7 +228,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
                 <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${hasCachedSession ? "bg-theme-success animate-pulse" : "bg-theme-warning"}`}></span>
                 {hasCachedSession ? t('common.activeWallet') : t('auth.sessionLocked')}
               </span>
-              {isAuthenticated && accessMode !== 'full' && (
+              {isAuthenticated && accessMode !== 'full' && sessionTimeoutSeconds !== 0 && (
                 <div className="mt-1 flex items-center gap-1.5 flex-wrap">
                   <span
                     data-testid="sidebar-access-mode-badge"

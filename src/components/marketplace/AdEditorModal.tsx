@@ -11,6 +11,15 @@ import { Advanced } from '../ui/Advanced';
 import { AdvancedDisclosure } from '../ui/AdvancedDisclosure';
 import { marketService } from '../../services/marketService';
 import { compressAdImageToWebpDataUri } from '../../utils/imageCompression';
+import { translateError } from '../../utils/errorHelper';
+import {
+    MAX_ADS_PER_CARD,
+    MAX_AD_TEXT_CHARS,
+    offsetDaysDateInputValue,
+    parseEventInputsToTimestamp,
+    toEventDateInputValue,
+    toEventTimeInputValue,
+} from '../../utils/adEventFormat';
 
 type PriceMode = 'none' | 'free' | 'negotiable' | 'minuto' | 'freetaler' | 'freetext';
 
@@ -53,6 +62,7 @@ export interface AdEditorModalProps {
     mediaMaxBytes?: number;
     mediaMaxCount?: number;
     mediaUsedCount?: number;
+    cardPublished?: boolean;
 }
 
 export const AdEditorModal: React.FC<AdEditorModalProps> = ({
@@ -60,13 +70,14 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
     onClose,
     editingAd,
     activeAdsCount,
-    maxAds = 5,
+    maxAds = MAX_ADS_PER_CARD,
     allowInquiries: allowInquiriesProp,
     onSave,
     ownerDid,
     mediaMaxBytes,
     mediaMaxCount,
     mediaUsedCount,
+    cardPublished = true,
 }) => {
     const { t } = useTranslation();
 
@@ -81,7 +92,10 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
     const [priceMode, setPriceMode] = useState<PriceMode>('none');
     const [priceAmount, setPriceAmount] = useState('');
     const [durationDays, setDurationDays] = useState<number>(90);
+    const [eventDate, setEventDate] = useState('');
+    const [eventTime, setEventTime] = useState('');
     const [isRemote, setIsRemote] = useState<boolean>(false);
+    const [publishNow, setPublishNow] = useState<boolean>(false);
     const [isSaving, setIsSaving] = useState(false);
     const [isCompressingImage, setIsCompressingImage] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -120,6 +134,13 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
             setPriceMode(parsed.mode);
             setPriceAmount(parsed.amount);
             setDurationDays(90);
+            if (targetAd.kind === 'event' && targetAd.eventAt) {
+                setEventDate(toEventDateInputValue(targetAd.eventAt, targetAd.eventAllDay));
+                setEventTime(toEventTimeInputValue(targetAd.eventAt, targetAd.eventAllDay));
+            } else {
+                setEventDate('');
+                setEventTime('');
+            }
             setIsRemote(targetAd.isRemote ?? false);
 
             if (targetAd.imageToken) {
@@ -144,8 +165,11 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
             setPriceMode('none');
             setPriceAmount('');
             setDurationDays(90);
+            setEventDate('');
+            setEventTime('');
             setIsRemote(false);
         }
+        setPublishNow(false);
     }, [sessionKey, isOpen, targetAd, ownerDid]);
 
     const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -194,19 +218,57 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
             return;
         }
         if (trimmedTitle.length > 80) {
-            setError(t('marketplace.errorTitleTooLong', 'Titel darf maximal 80 Zeichen lang sein'));
+            setError(t('marketplace.errorTitleTooLong', 'Maximal {{max}} Zeichen erlaubt', { max: 80 }));
             return;
         }
-        if (text.trim().length > 280) {
-            setError(t('marketplace.errorTextTooLong', 'Text darf maximal 280 Zeichen lang sein'));
+        if (text.trim().length > MAX_AD_TEXT_CHARS) {
+            setError(
+                t('marketplace.errorTextTooLong', 'Maximal {{max}} Zeichen erlaubt', {
+                    max: MAX_AD_TEXT_CHARS,
+                }),
+            );
             return;
         }
         if (pricing.trim().length > 40) {
-            setError(t('marketplace.errorPricingTooLong', 'Preisangabe darf maximal 40 Zeichen lang sein'));
+            setError(t('marketplace.errorPricingTooLong', 'Maximal {{max}} Zeichen erlaubt', { max: 40 }));
             return;
         }
 
+        let eventFields: { eventAt?: number; eventAllDay?: boolean } | undefined;
+        if (kind === 'event') {
+            const parsedEvent = parseEventInputsToTimestamp(eventDate, eventTime);
+            if (!parsedEvent) {
+                setError(t('marketplace.errorEventDateRequired', 'Bitte wähle ein gültiges Termindatum.'));
+                return;
+            }
+            const nowSecs = Math.floor(Date.now() / 1000);
+            const maxEventSecs = nowSecs + 180 * 86_400;
+            if (parsedEvent.eventAt > maxEventSecs) {
+                setError(t('marketplace.errorEventDateTooFar', 'Der Termin darf maximal 180 Tage in der Zukunft liegen.'));
+                return;
+            }
+            const isUnchangedEventTimestamp =
+                isEditMode &&
+                targetAd?.kind === 'event' &&
+                targetAd.eventAt === parsedEvent.eventAt &&
+                Boolean(targetAd.eventAllDay) === parsedEvent.eventAllDay;
+            const effectiveExpiry = parsedEvent.eventAllDay
+                ? parsedEvent.eventAt + 64_800
+                : isUnchangedEventTimestamp
+                    ? parsedEvent.eventAt + 6 * 3_600
+                    : parsedEvent.eventAt;
+            if (effectiveExpiry <= nowSecs) {
+                setError(t('marketplace.errorEventDatePast', 'Der Termin muss in der Zukunft liegen.'));
+                return;
+            }
+            eventFields = {
+                eventAt: parsedEvent.eventAt,
+                eventAllDay: parsedEvent.eventAllDay,
+            };
+        }
+
         const submitSession = sessionSeqRef.current;
+        const shouldPublishOnCreate = !isEditMode && publishNow && cardPublished && !isLimitReached;
         setIsSaving(true);
         try {
             await onSave({
@@ -218,6 +280,8 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                 durationDays,
                 allowInquiries: targetAd ? (allowInquiriesProp ?? targetAd.allowInquiries) : (allowInquiriesProp ?? true),
                 isRemote,
+                ...(!isEditMode ? { published: shouldPublishOnCreate } : {}),
+                ...(eventFields ?? {}),
                 ...(imageWebpDataUri !== undefined ? { imageWebpDataUri } : {}),
             });
             if (sessionSeqRef.current === submitSession) {
@@ -225,12 +289,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
             }
         } catch (err) {
             if (sessionSeqRef.current !== submitSession) return;
-            const msg = err instanceof Error ? err.message : String(err);
-            if (msg.includes('market.adLimitReached')) {
-                setError(t('marketplace.adLimitReached', 'Das Limit von 5 aktiven Inseraten ist erreicht.'));
-            } else {
-                setError(msg);
-            }
+            setError(translateError(err, t));
         } finally {
             if (sessionSeqRef.current === submitSession) {
                 setIsSaving(false);
@@ -278,16 +337,16 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                     </div>
                 )}
 
-                {/* 1. Kind selection: two large tiles */}
+                {/* 1. Kind selection: three tiles */}
                 <div className="space-y-1.5">
                     <label className="text-[11px] font-black text-theme-light uppercase tracking-wider block">
                         {t('marketplace.adKindLabel', 'Art des Inserats')}
                     </label>
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                         <button
                             type="button"
                             onClick={() => setKind('offer')}
-                            className={`p-3.5 rounded-2xl border text-left transition-all flex items-start gap-3 ${
+                            className={`p-3 rounded-2xl border text-left transition-all flex items-start gap-2.5 ${
                                 kind === 'offer'
                                     ? 'bg-emerald-50/70 border-emerald-400 text-emerald-950 ring-2 ring-emerald-500/20'
                                     : 'bg-white border-theme-subtle text-theme-secondary hover:border-theme-primary/30'
@@ -295,7 +354,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                             data-testid="ad-kind-offer-btn"
                         >
                             <div className={`p-2 rounded-xl shrink-0 ${kind === 'offer' ? 'bg-emerald-200/60 text-emerald-800' : 'bg-bg-app text-theme-light'}`}>
-                                <HandHeart size={18} />
+                                <HandHeart size={17} />
                             </div>
                             <div className="min-w-0">
                                 <div className="text-xs font-bold">{t('marketplace.adKindOffer', 'Angebot')}</div>
@@ -308,7 +367,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                         <button
                             type="button"
                             onClick={() => setKind('request')}
-                            className={`p-3.5 rounded-2xl border text-left transition-all flex items-start gap-3 ${
+                            className={`p-3 rounded-2xl border text-left transition-all flex items-start gap-2.5 ${
                                 kind === 'request'
                                     ? 'bg-sky-50/70 border-sky-400 text-sky-950 ring-2 ring-sky-500/20'
                                     : 'bg-white border-theme-subtle text-theme-secondary hover:border-theme-primary/30'
@@ -316,7 +375,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                             data-testid="ad-kind-request-btn"
                         >
                             <div className={`p-2 rounded-xl shrink-0 ${kind === 'request' ? 'bg-sky-200/60 text-sky-800' : 'bg-bg-app text-theme-light'}`}>
-                                <Search size={18} />
+                                <Search size={17} />
                             </div>
                             <div className="min-w-0">
                                 <div className="text-xs font-bold">{t('marketplace.adKindRequest', 'Gesuch')}</div>
@@ -325,8 +384,73 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                                 </div>
                             </div>
                         </button>
+
+                        <button
+                            type="button"
+                            onClick={() => setKind('event')}
+                            className={`p-3 rounded-2xl border text-left transition-all flex items-start gap-2.5 ${
+                                kind === 'event'
+                                    ? 'bg-violet-50/70 border-violet-400 text-violet-950 ring-2 ring-violet-500/20'
+                                    : 'bg-white border-theme-subtle text-theme-secondary hover:border-theme-primary/30'
+                            }`}
+                            data-testid="ad-kind-event-btn"
+                        >
+                            <div className={`p-2 rounded-xl shrink-0 ${kind === 'event' ? 'bg-violet-200/60 text-violet-800' : 'bg-bg-app text-theme-light'}`}>
+                                <Calendar size={17} />
+                            </div>
+                            <div className="min-w-0">
+                                <div className="text-xs font-bold">{t('marketplace.adKindEvent', 'Termin')}</div>
+                                <div className="text-[10px] text-theme-light mt-0.5 leading-snug">
+                                    {t('marketplace.adKindEventDesc', 'Treffen, Markt oder Veranstaltung')}
+                                </div>
+                            </div>
+                        </button>
                     </div>
                 </div>
+
+                {/* 1b. Event date & optional time */}
+                {kind === 'event' && (
+                    <div className="p-3.5 rounded-2xl bg-violet-50/40 border border-violet-200/80 space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div className="space-y-1">
+                                <label
+                                    htmlFor="ad-event-date"
+                                    className="text-[11px] font-black text-theme-light uppercase tracking-wider block"
+                                >
+                                    {t('marketplace.adEventDateLabel', 'Datum')}
+                                </label>
+                                <Input
+                                    id="ad-event-date"
+                                    type="date"
+                                    value={eventDate}
+                                    min={offsetDaysDateInputValue(0)}
+                                    max={offsetDaysDateInputValue(180)}
+                                    onChange={(e) => setEventDate(e.target.value)}
+                                    required
+                                    data-testid="ad-event-date-input"
+                                />
+                            </div>
+                            <div className="space-y-1">
+                                <label
+                                    htmlFor="ad-event-time"
+                                    className="text-[11px] font-black text-theme-light uppercase tracking-wider block"
+                                >
+                                    {t('marketplace.adEventTimeLabel', 'Uhrzeit (optional)')}
+                                </label>
+                                <Input
+                                    id="ad-event-time"
+                                    type="time"
+                                    value={eventTime}
+                                    onChange={(e) => setEventTime(e.target.value)}
+                                    data-testid="ad-event-time-input"
+                                />
+                            </div>
+                        </div>
+                        <p className="text-[11px] text-theme-light leading-snug">
+                            {t('marketplace.adEventAutoExpiryHint', 'Der Termin wird nach dem Veranstaltungstag automatisch von der Pinnwand entfernt.')}
+                        </p>
+                    </div>
+                )}
 
                 {/* 2. Title with counter */}
                 <div className="space-y-1.5">
@@ -343,7 +467,9 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                         onChange={(e) => setTitle(e.target.value)}
                         placeholder={kind === 'offer'
                             ? t('marketplace.adTitlePlaceholderOffer', 'z. B. Frischer Honig aus eigenem Garten')
-                            : t('marketplace.adTitlePlaceholderRequest', 'z. B. Suche Leiter für Samstag')}
+                            : kind === 'request'
+                                ? t('marketplace.adTitlePlaceholderRequest', 'z. B. Suche Leiter für Samstag')
+                                : t('marketplace.adTitlePlaceholderEvent', 'z. B. Minuto-Stammtisch im Café')}
                         maxLength={80}
                         required
                         data-testid="ad-title-input"
@@ -356,8 +482,8 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                         <label className="text-[11px] font-black text-theme-light uppercase tracking-wider block">
                             {t('marketplace.adTextLabel', 'Beschreibung (optional)')}
                         </label>
-                        <span className={`text-[10px] ${textCharCount > 280 ? 'text-rose-600 font-bold' : 'text-theme-light'}`}>
-                            {textCharCount} / 280
+                        <span className={`text-[10px] ${textCharCount > MAX_AD_TEXT_CHARS ? 'text-rose-600 font-bold' : 'text-theme-light'}`}>
+                            {textCharCount} / {MAX_AD_TEXT_CHARS}
                         </span>
                     </div>
                     <textarea
@@ -365,7 +491,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                         onChange={(e) => setText(e.target.value)}
                         placeholder={t('marketplace.adTextPlaceholder', 'Beschreibe kurz und verständlich, worum es geht...')}
                         className="w-full bg-white border border-theme-subtle rounded-2xl px-4 py-3 text-xs font-medium text-theme-secondary focus:ring-2 focus:ring-theme-primary/10 outline-none shadow-inner-soft transition-all min-h-[90px] resize-y"
-                        maxLength={280}
+                        maxLength={MAX_AD_TEXT_CHARS}
                         data-testid="ad-text-input"
                     />
                 </div>
@@ -539,8 +665,9 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                     </Advanced>
                 </div>
 
-                {/* 5. Duration: Expert mode only (Simple defaults cleanly to 90 days) */}
-                <Advanced>
+                {/* 5. Duration: Expert mode only for Offer/Request (Events expire automatically after event date) */}
+                {kind !== 'event' && (
+                    <Advanced>
                     <div className="space-y-1.5">
                         <label className="text-[11px] font-black text-theme-light uppercase tracking-wider block">
                             {t('marketplace.adDurationLabel', 'Laufzeit')}
@@ -565,14 +692,26 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                             <div className="p-3 rounded-xl bg-bg-app border border-theme-subtle flex items-center gap-2 text-xs text-theme-secondary">
                                 <Calendar size={15} className="text-theme-primary shrink-0" />
                                 <span>
-                                    {t('marketplace.adEditingDurationInfo', 'Läuft bis {{date}} (Verlängern über „Verlängern“)', {
-                                        date: formatExpiryDate(targetAd?.expiresAt || 0),
-                                    })}
+                                    {t(
+                                        'marketplace.adEditingDurationInfo',
+                                        'Restlaufzeit: noch {{days}} Tage (bis {{date}}). Eine Verlängerung ist nach dem Speichern per Klick auf „Verlängern“ möglich.',
+                                        {
+                                            days: Math.max(
+                                                0,
+                                                Math.ceil(
+                                                    ((targetAd?.expiresAt || 0) * 1000 - Date.now()) /
+                                                        86_400_000,
+                                                ),
+                                            ),
+                                            date: formatExpiryDate(targetAd?.expiresAt || 0),
+                                        },
+                                    )}
                                 </span>
                             </div>
                         )}
                     </div>
-                </Advanced>
+                    </Advanced>
+                )}
 
                 {/* 6. More details (Image Upload + Is Remote) */}
                 <AdvancedDisclosure
@@ -591,7 +730,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                                 <span className="text-[10px] font-semibold text-theme-light" data-testid="media-quota-badge">
                                     {t('marketplace.mediaQuotaStatus', '{{used}} von {{max}} Bildern belegt', {
                                         used: mediaUsedCount ?? 0,
-                                        max: mediaMaxCount ?? 5,
+                                        max: mediaMaxCount ?? MAX_ADS_PER_CARD,
                                     })}
                                 </span>
                             </div>
@@ -682,13 +821,73 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                     </div>
                 </AdvancedDisclosure>
 
+                {/* 7. Publish immediately toggle (on create only; defaults to local draft) */}
+                {!isEditMode && (
+                    <label
+                        className={`flex items-start gap-3 p-3.5 rounded-2xl border transition-colors ${
+                            !cardPublished || isLimitReached
+                                ? 'bg-slate-50/80 border-slate-200 cursor-not-allowed opacity-80'
+                                : publishNow
+                                    ? 'bg-emerald-50/60 border-emerald-300 cursor-pointer'
+                                    : 'bg-slate-50/80 border-theme-subtle cursor-pointer hover:bg-bg-app'
+                        }`}
+                    >
+                        <input
+                            type="checkbox"
+                            checked={publishNow && cardPublished && !isLimitReached}
+                            disabled={!cardPublished || isLimitReached}
+                            onChange={(e) => setPublishNow(e.target.checked)}
+                            className="mt-0.5 rounded accent-theme-primary"
+                            data-testid="ad-publish-now-checkbox"
+                        />
+                        <div className="min-w-0">
+                            <span className="text-xs font-bold text-theme-secondary block">
+                                {t('marketplace.adPublishNowLabel', 'Direkt veröffentlichen')}
+                            </span>
+                            <span className="text-[11px] text-theme-light block mt-0.5 leading-snug">
+                                {!cardPublished
+                                    ? t(
+                                          'marketplace.adPublishNowCardUnpublishedHint',
+                                          'Wird zunächst lokal als Entwurf gespeichert. Anschließend kannst du es zusammen mit deiner Visitenkarte veröffentlichen.',
+                                      )
+                                    : isLimitReached
+                                        ? t(
+                                              'marketplace.adPublishNowLimitHint',
+                                              'Das Limit von {{limit}} veröffentlichten Inseraten ist erreicht. Du kannst dieses Inserat aber als Entwurf speichern.',
+                                              { limit: maxAds },
+                                          )
+                                        : publishNow
+                                            ? t(
+                                                  'marketplace.adPublishNowActiveHint',
+                                                  'Das Inserat wird direkt auf der Pinnwand veröffentlicht.',
+                                              )
+                                            : t(
+                                                  'marketplace.adPublishNowHint',
+                                                  'Standardmäßig wird das Inserat erst einmal lokal als Entwurf gespeichert.',
+                                              )}
+                            </span>
+                        </div>
+                    </label>
+                )}
+
                 {/* Footer buttons */}
                 <div className="flex items-center justify-end gap-2 pt-3 border-t border-theme-subtle/50">
                     <Button variant="secondary" type="button" onClick={onClose} disabled={isSaving}>
                         {t('common.cancel', 'Abbrechen')}
                     </Button>
-                    <Button variant="primary" type="submit" data-testid="ad-submit-button" disabled={isSaving || isCompressingImage || !title.trim() || isLimitReached}>
-                        {isSaving ? t('common.saving', 'Speichern...') : t('common.save', 'Speichern')}
+                    <Button
+                        variant="primary"
+                        type="submit"
+                        data-testid="ad-submit-button"
+                        disabled={isSaving || isCompressingImage || !title.trim() || (publishNow && isLimitReached)}
+                    >
+                        {isSaving
+                            ? t('common.saving', 'Speichern...')
+                            : isEditMode
+                                ? t('common.save', 'Speichern')
+                                : publishNow && cardPublished && !isLimitReached
+                                    ? t('marketplace.saveAndPublishBtn', 'Speichern & Veröffentlichen')
+                                    : t('marketplace.saveAsDraftBtn', 'Als Entwurf speichern')}
                     </Button>
                 </div>
             </form>

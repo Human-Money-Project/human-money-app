@@ -4,10 +4,11 @@ import { useTranslation } from 'react-i18next';
 import { Server, Shield, FileArchive, FileCode, RefreshCw } from 'lucide-react';
 import { FrontendMemberPolicyDto, FrontendSyncAdminStatus } from '../../../types';
 import { marketService } from '../../../services/marketService';
+import { protectCommandOptions } from '../../../services/commandPolicy';
 import { useSession } from '../../../context/SessionContext';
 import { normalizeSyncUrlInput } from '../../../utils/humocoUri';
-import { pickSaveFilePath } from '../../../utils/fileIo';
-import { runSyncBackupPass } from '../../../sync/autoBackup';
+import { saveBytesToFile } from '../../../utils/fileIo';
+import { runSyncBackupPass } from '../../../sync/syncBridge';
 import { notifySyncStatusUpdated } from '../../../utils/syncEvents';
 import { translateError } from '../../../utils/errorHelper';
 import { Button } from '../../ui/Button';
@@ -59,19 +60,26 @@ export const HostSyncSetupWizard: React.FC<HostSyncSetupWizardProps> = ({
         setIsDownloadingZip(true);
         onFeedback(null);
         try {
-            const filePath = await pickSaveFilePath({
-                defaultFilename: 'humoco-sync-setup.zip',
-                filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
-            });
-            if (filePath) {
-                await protectAction(async (pwd) => {
-                    await marketService.prepareSyncSetup(
-                        { policy: hostPolicy, ...normalizeHostQuotas(hostQuotas) },
-                        pwd || undefined
-                    );
-                    await marketService.saveSyncSetupZip(filePath, pwd || undefined);
+            const draft = await protectAction(async (pwd) => {
+                return await marketService.prepareSyncSetup(
+                    { policy: hostPolicy, ...normalizeHostQuotas(hostQuotas) },
+                    pwd || undefined
+                );
+            }, protectCommandOptions('prepare_sync_setup'));
+            if (draft) {
+                if (!draft.zipBase64) {
+                    throw new Error('Failed to generate setup ZIP archive.');
+                }
+                const binary = globalThis.atob(draft.zipBase64);
+                const zipBytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+                const saved = await saveBytesToFile(zipBytes, {
+                    defaultFilename: 'humoco-sync-setup.zip',
+                    filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+                    mimeType: 'application/zip',
                 });
-                onFeedback({ type: 'success', message: t('settings.syncZipSaved') });
+                if (saved) {
+                    onFeedback({ type: 'success', message: t('settings.syncZipSaved') });
+                }
             }
         } catch (err) {
             onFeedback({ type: 'error', message: translateError(err, t) });
@@ -99,7 +107,7 @@ export const HostSyncSetupWizard: React.FC<HostSyncSetupWizardProps> = ({
                     runSyncBackupPass(true).catch(() => {});
                 }, 1000);
                 onFeedback({ type: 'success', message: t('settings.syncHostActivatedSuccess') });
-            });
+            }, protectCommandOptions('finalize_sync_setup'));
         } catch (err) {
             onFeedback({ type: 'error', message: translateError(err, t) });
         } finally {

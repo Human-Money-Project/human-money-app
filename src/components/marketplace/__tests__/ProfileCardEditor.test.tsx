@@ -5,7 +5,7 @@ import { UiModeProvider } from '../../../context/UiModeContext';
 import { FrontendMyMarketProfile } from '../../../types';
 
 vi.mock('../../../utils/geoUtils', async () => {
-  const actual = await vi.importActual<any>('../../../utils/geoUtils');
+  const actual = await vi.importActual<typeof import('../../../utils/geoUtils')>('../../../utils/geoUtils');
   return {
     ...actual,
     getCurrentLocation: vi.fn().mockResolvedValue('52.520008, 13.404954'),
@@ -320,5 +320,221 @@ describe('ProfileCardEditor Component', () => {
         }),
       }));
     });
+  });
+
+  it('shows prefix card limit notice only when active profile ID has a prefix', () => {
+    const { rerender } = render(
+      <ProfileCardEditor
+        isOpen={true}
+        onClose={vi.fn()}
+        myProfile={mockMyProfile}
+        onSave={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByTestId('prefix-card-limit-notice')).not.toBeInTheDocument();
+
+    rerender(
+      <ProfileCardEditor
+        isOpen={true}
+        onClose={vi.fn()}
+        myProfile={{
+          ...mockMyProfile,
+          profile: {
+            ...mockMyProfile.profile,
+            id: 'laden:abc@did:key:z6MkuSelf',
+          },
+        }}
+        onSave={vi.fn()}
+      />
+    );
+
+    const notice = screen.getByTestId('prefix-card-limit-notice');
+    expect(notice).toBeInTheDocument();
+    expect(notice).toHaveTextContent('laden');
+  });
+
+  it('distinguishes ~1 km coarse geocoding privacy, 1-click hide city/ZIP, and precise OSM notice', async () => {
+    const geoModule = await import('../../../utils/geoUtils');
+    const geocodeMock = vi.mocked(geoModule.geocodeAddress);
+    geocodeMock.mockClear();
+
+    const onSave = vi.fn();
+    render(
+      <UiModeProvider initialMode="expert">
+        <ProfileCardEditor
+          isOpen={true}
+          onClose={vi.fn()}
+          myProfile={mockMyProfile}
+          onSave={onSave}
+        />
+      </UiModeProvider>
+    );
+
+    // ~1 km mode shows coarse inaccuracy hint and coarse OSM note
+    expect(screen.getByTestId('coord-coarse-osm-note')).toBeInTheDocument();
+    expect(screen.getByTestId('coord-coarse-hint')).toBeInTheDocument();
+    expect(screen.queryByTestId('coord-osm-precise-notice')).not.toBeInTheDocument();
+
+    // Clicking geocode in ~1 km mode must NOT send street or houseNumber
+    fireEvent.click(screen.getByTestId('geocode-address-btn'));
+    await waitFor(() => {
+      expect(geocodeMock).toHaveBeenCalledWith(
+        { zipCode: '12345', city: 'Holzhausen', country: 'DE' },
+        2,
+        { coarseOnly: true },
+      );
+    });
+
+    // Once coordinates are set, 1-click button hides PLZ & Ort (visibility.city = 'nobody')
+    const hideBtn = await screen.findByTestId('hide-city-zip-btn');
+    fireEvent.click(hideBtn);
+
+    // Switching to ~100 m precision shows OpenStreetMap street transfer notice and passes full address
+    geocodeMock.mockClear();
+    fireEvent.change(screen.getByTestId('coord-precision-select'), { target: { value: '3' } });
+    expect(screen.getByTestId('coord-osm-precise-notice')).toBeInTheDocument();
+    expect(screen.queryByTestId('coord-coarse-hint')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('geocode-address-btn'));
+    await waitFor(() => {
+      expect(geocodeMock).toHaveBeenCalledWith(
+        mockMyProfile.profile.address,
+        6,
+        { coarseOnly: false },
+      );
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Speichern$|^Save$/i }));
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          visibility: expect.objectContaining({ city: 'nobody' }),
+        }),
+      );
+    });
+  });
+
+  it('background auto-geocode on save never sends street and skips when coordinates visibility is nobody', async () => {
+    const geoModule = await import('../../../utils/geoUtils');
+    const geocodeMock = vi.mocked(geoModule.geocodeAddress);
+    geocodeMock.mockClear();
+
+    const onSave = vi.fn();
+    const { unmount } = render(
+      <ProfileCardEditor
+        isOpen={true}
+        onClose={vi.fn()}
+        myProfile={{
+          ...mockMyProfile,
+          visibility: { ...mockMyProfile.visibility, coordinates: 'nobody' },
+        }}
+        onSave={onSave}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^Speichern$|^Save$/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(geocodeMock).not.toHaveBeenCalled();
+
+    unmount();
+    render(
+      <ProfileCardEditor
+        isOpen={true}
+        onClose={vi.fn()}
+        myProfile={mockMyProfile}
+        onSave={onSave}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Speichern$|^Save$/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
+    expect(geocodeMock).toHaveBeenCalledWith(
+      { zipCode: '12345', city: 'Holzhausen', country: 'DE' },
+      2,
+      { coarseOnly: true },
+    );
+  });
+
+  it('S11-X1: blocks unsafe avatar URIs in ProfileCardMediaSection and ProfileCardPreview while rendering valid base64 image data URIs', () => {
+    const { unmount: unmountHttps } = render(
+      <ProfileCardEditor
+        isOpen={true}
+        onClose={vi.fn()}
+        myProfile={{
+          ...mockMyProfile,
+          profile: {
+            ...mockMyProfile.profile,
+            pictureUrl: 'https://tracker.evil/avatar.png',
+          },
+        }}
+        onSave={vi.fn()}
+      />
+    );
+    expect(screen.queryAllByAltText('Avatar')).toHaveLength(0);
+    unmountHttps();
+
+    const { unmount: unmountSvg } = render(
+      <ProfileCardEditor
+        isOpen={true}
+        onClose={vi.fn()}
+        myProfile={{
+          ...mockMyProfile,
+          profile: {
+            ...mockMyProfile.profile,
+            pictureUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+          },
+        }}
+        onSave={vi.fn()}
+      />
+    );
+    expect(screen.queryAllByAltText('Avatar')).toHaveLength(0);
+    unmountSvg();
+
+    render(
+      <ProfileCardEditor
+        isOpen={true}
+        onClose={vi.fn()}
+        myProfile={{
+          ...mockMyProfile,
+          profile: {
+            ...mockMyProfile.profile,
+            pictureUrl: 'data:image/webp;base64,UklGRkAAAABXRUJQ',
+          },
+        }}
+        onSave={vi.fn()}
+      />
+    );
+    expect(screen.getAllByAltText('Avatar')).toHaveLength(2);
+  });
+
+  it('S11-X2: profileService.saveProfile preserves validityYears and published state', async () => {
+    const { marketService } = await import('../../../services/marketService');
+    const { profileService } = await import('../../../services/profileService');
+
+    const getSpy = vi.spyOn(marketService, 'getMyMarketProfile').mockResolvedValue({
+      ...mockMyProfile,
+      validityYears: 3,
+      published: true,
+    });
+    const saveSpy = vi.spyOn(marketService, 'saveMyMarketProfile').mockResolvedValue({
+      ...mockMyProfile,
+      validityYears: 3,
+      published: true,
+    });
+
+    try {
+      await profileService.saveProfile({ id: 'did:key:z6MkuSelf', firstName: 'Moritz' }, 'pw123');
+      expect(saveSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          validityYears: 3,
+          published: true,
+          profile: expect.objectContaining({ firstName: 'Moritz' }),
+        }),
+        'pw123',
+      );
+    } finally {
+      getSpy.mockRestore();
+      saveSpy.mockRestore();
+    }
   });
 });

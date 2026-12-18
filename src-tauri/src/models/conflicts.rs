@@ -1,4 +1,5 @@
 use super::voucher::FrontendTransaction;
+use super::wot::FrontendVoucherTrustDto;
 use human_money_core::models::conflict::ConflictRole;
 use serde::{Deserialize, Serialize};
 
@@ -9,8 +10,8 @@ pub struct FrontendProofOfDoubleSpendSummary {
     pub offender_id: String,
     pub fork_point_prev_hash: String,
     pub report_timestamp: String,
-    pub is_resolved: bool,
     pub local_override: bool,
+    pub endorsement_count: usize,
     pub local_note: Option<String>,
     pub conflict_role: String,
     pub affected_voucher_name: Option<String>,
@@ -31,12 +32,15 @@ impl From<human_money_core::wallet::types::ProofOfDoubleSpendSummary>
 
         Self {
             proof_id: s.proof_id,
-            is_cryptographically_attributed: s.offender_id.contains("did:key:"),
+            is_cryptographically_attributed: human_money_core::ValidatedUserId::parse(
+                &s.offender_id,
+            )
+            .is_ok(),
             offender_id: s.offender_id,
             fork_point_prev_hash: s.fork_point_prev_hash,
             report_timestamp: s.report_timestamp,
-            is_resolved: s.is_resolved,
             local_override: s.local_override,
+            endorsement_count: s.endorsement_count,
             local_note: s.local_note,
             conflict_role: role_str.to_string(),
             affected_voucher_name: s.affected_voucher_name,
@@ -61,7 +65,6 @@ pub struct FrontendProofOfDoubleSpend {
     pub resolutions: Option<Vec<FrontendResolutionEndorsement>>,
     pub affected_voucher_name: Option<String>,
     pub voucher_standard_uuid: Option<String>,
-    pub is_resolved: Option<bool>,
     pub non_redeemable_test_voucher: bool,
     pub is_cryptographically_attributed: bool,
     pub has_victim_witness: bool,
@@ -87,7 +90,8 @@ impl From<human_money_core::models::conflict::ProofOfDoubleSpend> for FrontendPr
             }
         });
 
-        let is_cryptographically_attributed = p.offender_id.contains("did:key:");
+        let is_cryptographically_attributed =
+            human_money_core::ValidatedUserId::parse(&p.offender_id).is_ok();
         let has_victim_witness = !p.victim_witnesses.is_empty();
         let victim_witness_count = p.victim_witnesses.len();
         let suspected_identity = p.suspected_identity.clone();
@@ -106,7 +110,6 @@ impl From<human_money_core::models::conflict::ProofOfDoubleSpend> for FrontendPr
                 .map(|res| res.into_iter().map(|r| r.into()).collect()),
             affected_voucher_name: None,
             voucher_standard_uuid: None,
-            is_resolved: None,
             non_redeemable_test_voucher: false,
             is_cryptographically_attributed,
             has_victim_witness,
@@ -121,10 +124,13 @@ impl From<human_money_core::models::conflict::ProofOfDoubleSpend> for FrontendPr
 pub struct FrontendResolutionEndorsement {
     pub endorsement_id: String,
     pub proof_id: String,
-    pub victim_id: String,
+    pub endorser_id: String,
     pub resolution_timestamp: String,
     pub notes: Option<String>,
-    pub victim_signature: String,
+    pub endorser_signature: String,
+    pub endorser_name: Option<String>,
+    pub is_own_identity: bool,
+    pub wot_trust: FrontendVoucherTrustDto,
 }
 
 impl From<human_money_core::models::conflict::ResolutionEndorsement>
@@ -134,10 +140,13 @@ impl From<human_money_core::models::conflict::ResolutionEndorsement>
         Self {
             endorsement_id: r.endorsement_id,
             proof_id: r.proof_id,
-            victim_id: r.victim_id,
+            endorser_id: r.endorser_id,
             resolution_timestamp: r.resolution_timestamp,
             notes: r.notes,
-            victim_signature: r.victim_signature,
+            endorser_signature: r.endorser_signature,
+            endorser_name: None,
+            is_own_identity: false,
+            wot_trust: FrontendVoucherTrustDto::default(),
         }
     }
 }
@@ -147,7 +156,7 @@ impl From<human_money_core::models::conflict::ResolutionEndorsement>
 pub enum FrontendTrustStatus {
     Clean,
     KnownOffender(String),
-    Resolved(String, bool),
+    Resolved(String),
 }
 
 impl From<human_money_core::models::conflict::TrustStatus> for FrontendTrustStatus {
@@ -157,20 +166,79 @@ impl From<human_money_core::models::conflict::TrustStatus> for FrontendTrustStat
             human_money_core::models::conflict::TrustStatus::KnownOffender(id) => {
                 Self::KnownOffender(id)
             }
-            human_money_core::models::conflict::TrustStatus::Resolved {
-                proof_id,
-                is_local,
-                ..
-            } => Self::Resolved(proof_id, is_local),
+            human_money_core::models::conflict::TrustStatus::Resolved { proof_id, .. } => {
+                Self::Resolved(proof_id)
+            }
         }
     }
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct FullProofDetails {
     pub proof: FrontendProofOfDoubleSpend,
     pub local_override: bool,
     pub local_note: Option<String>,
     pub conflict_role: String,
+    pub can_endorse: bool,
+    pub has_own_endorsement: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendProofImportResult {
+    pub proof_id: String,
+    pub already_known: bool,
+    pub added_endorsements: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn s06_f15_conflict_attribution_requires_valid_user_id() {
+        let spoofed_summary = human_money_core::wallet::types::ProofOfDoubleSpendSummary {
+            proof_id: "p1".into(),
+            offender_id: "not-a-did:key:fake".into(),
+            fork_point_prev_hash: "h".into(),
+            report_timestamp: "2026-01-01T00:00:00Z".into(),
+            local_override: false,
+            endorsement_count: 0,
+            local_note: None,
+            conflict_role: ConflictRole::Victim,
+            affected_voucher_name: None,
+            display_affected_voucher_name: None,
+            voucher_standard_uuid: None,
+            is_test_voucher: false,
+        };
+        let fe_summary = FrontendProofOfDoubleSpendSummary::from(spoofed_summary);
+        assert!(
+            !fe_summary.is_cryptographically_attributed,
+            "Spoofed offender_id containing substring 'did:key:' must NOT be marked attributed"
+        );
+
+        let spoofed_proof = human_money_core::models::conflict::ProofOfDoubleSpend {
+            proof_id: "p1".into(),
+            offender_id: "evil:did:key:notvalid".into(),
+            fork_point_prev_hash: "h".into(),
+            conflicting_transactions: vec![],
+            deletable_at: "2030-01-01T00:00:00Z".into(),
+            reporter_id: "r".into(),
+            report_timestamp: "2026-01-01T00:00:00Z".into(),
+            reporter_signature: "sig".into(),
+            resolutions: None,
+            fingerprints: vec![],
+            victim_witnesses: vec![],
+            suspected_identity: None,
+            affected_voucher_name: None,
+            voucher_standard_uuid: None,
+            non_redeemable_test_voucher: false,
+        };
+        let fe_proof = FrontendProofOfDoubleSpend::from(spoofed_proof);
+        assert!(
+            !fe_proof.is_cryptographically_attributed,
+            "ProofOfDoubleSpend with spoofed offender_id must NOT be marked attributed"
+        );
+    }
 }

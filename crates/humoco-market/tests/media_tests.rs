@@ -7,9 +7,8 @@ use humoco_market::media::{
     compute_image_token, derive_media_blob_id, derive_media_key_and_nonce,
     detect_media_data_uri_prefix, extract_media_bytes, is_supported_media_data_uri,
     is_valid_image_token, open_media_blob, parse_image_dimensions, parse_jpeg_dimensions,
-    parse_png_dimensions, parse_webp_dimensions, seal_media_blob, sign_media_request,
-    validate_ad_media, validate_avatar_data_uri, JPEG_DATA_URI_PREFIX, MEDIA_DATA_URI_PREFIX,
-    PNG_DATA_URI_PREFIX,
+    parse_png_dimensions, parse_webp_dimensions, seal_media_blob, validate_ad_media,
+    validate_avatar_data_uri, JPEG_DATA_URI_PREFIX, MEDIA_DATA_URI_PREFIX, PNG_DATA_URI_PREFIX,
 };
 use humoco_market::model::{
     Ad, AdKind, CardPayloadInput, DropDescriptor, WireFilter, AVATAR_IMAGE_DIM, MAX_AD_IMAGE_DIM,
@@ -400,7 +399,7 @@ fn test_seal_open_media_blob_roundtrip_and_tampering() {
     assert!(!ciphertext.is_empty());
 
     // Successful decrypt
-    let decrypted = open_media_blob(&token, &ciphertext).unwrap();
+    let decrypted = open_media_blob(&did, &token, &ciphertext).unwrap();
     assert_eq!(decrypted, webp_bytes);
 
     // Tampered ciphertext fails
@@ -408,27 +407,34 @@ fn test_seal_open_media_blob_roundtrip_and_tampering() {
     let len = tampered.len();
     tampered[len - 1] ^= 0xff;
     assert!(matches!(
-        open_media_blob(&token, &tampered),
+        open_media_blob(&did, &token, &tampered),
+        Err(MarketError::Crypto(_))
+    ));
+
+    // Wrong owner DID fails content-owner token binding
+    let other_did = create_user_id(&make_key(43).verifying_key(), None).unwrap();
+    assert!(matches!(
+        open_media_blob(&other_did, &token, &ciphertext),
         Err(MarketError::Crypto(_))
     ));
 
     // Wrong token fails
     let wrong_token = "00000000000000000000000000000000";
     assert!(matches!(
-        open_media_blob(wrong_token, &ciphertext),
+        open_media_blob(&did, wrong_token, &ciphertext),
         Err(MarketError::Crypto(_))
     ));
 
     // Empty ciphertext fails
     assert!(matches!(
-        open_media_blob(&token, &[]),
+        open_media_blob(&did, &token, &[]),
         Err(MarketError::Validation(_))
     ));
 
     // Oversized ciphertext fails
     let oversized = vec![0u8; MAX_AD_MEDIA_BYTES + 65];
     assert!(matches!(
-        open_media_blob(&token, &oversized),
+        open_media_blob(&did, &token, &oversized),
         Err(MarketError::Validation(_))
     ));
 }
@@ -453,6 +459,8 @@ fn test_resigning_card_preserves_image_token_and_decryptability() {
         allow_inquiries: true,
         is_remote: false,
         image_token: Some(token.clone()),
+        event_at: None,
+        event_all_day: false,
     };
 
     let payload1 = CardPayloadInput {
@@ -501,7 +509,7 @@ fn test_resigning_card_preserves_image_token_and_decryptability() {
     assert_eq!(decoded_token2, &token);
 
     // The previously sealed blob is still 100% decryptable with the token from wire2!
-    let decrypted = open_media_blob(decoded_token2, &ciphertext).unwrap();
+    let decrypted = open_media_blob(&did, decoded_token2, &ciphertext).unwrap();
     assert_eq!(decrypted, webp_bytes);
     assert_eq!(derive_media_blob_id(decoded_token2).unwrap(), blob_id);
 }
@@ -526,6 +534,8 @@ fn test_fit_bytes_wire_filter_excludes_picture_and_ad() {
         allow_inquiries: false,
         is_remote: false,
         image_token: None,
+        event_at: None,
+        event_all_day: false,
     };
 
     let payload = CardPayloadInput {
@@ -590,30 +600,24 @@ fn test_fit_bytes_wire_filter_excludes_picture_and_ad() {
 }
 
 #[test]
-fn test_sign_media_request() {
-    let sk = make_key(88);
-    let blob_id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    let timestamp = 1700000000;
-    let nonce = "a1b2c3d4";
-    let body = b"test payload";
+fn s11_x5_extract_media_bytes_rejects_oversized_base64_before_decode() {
+    use humoco_market::MAX_AD_MEDIA_BYTES;
 
-    let signed = sign_media_request(sk.as_bytes(), "PUT", blob_id, timestamp, nonce, body).unwrap();
+    let max_b64_chars = (MAX_AD_MEDIA_BYTES * 4).div_ceil(3) + 64;
+    // Deliberately use invalid base64 characters ('!') beyond max_b64_chars so we prove
+    // the length guard rejects with PayloadTooLarge BEFORE invoking the Base64 decoder.
+    let oversized_invalid_b64 = "!".repeat(max_b64_chars + 1);
+    let oversized_uri = format!("{}{}", MEDIA_DATA_URI_PREFIX, oversized_invalid_b64);
+    assert!(matches!(
+        extract_media_bytes(&oversized_uri),
+        Err(MarketError::PayloadTooLarge(_))
+    ));
+
+    // Within limit (exact MAX_AD_MEDIA_BYTES encoded) still succeeds cleanly.
+    let exact_bytes = vec![0xABu8; MAX_AD_MEDIA_BYTES];
+    let exact_uri = format!("{}{}", MEDIA_DATA_URI_PREFIX, STANDARD.encode(&exact_bytes));
     assert_eq!(
-        signed.pubkey_hex,
-        hex::encode(sk.verifying_key().as_bytes())
+        extract_media_bytes(&exact_uri).unwrap().len(),
+        MAX_AD_MEDIA_BYTES
     );
-    assert_eq!(signed.timestamp, timestamp);
-    assert_eq!(signed.nonce_hex, nonce);
-    assert_eq!(signed.signature_hex.len(), 128);
-
-    // Invalid blob_id length or uppercase rejected
-    assert!(matches!(
-        sign_media_request(sk.as_bytes(), "PUT", "too_short", timestamp, nonce, body),
-        Err(MarketError::Validation(_))
-    ));
-    let uppercase_blob = "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef";
-    assert!(matches!(
-        sign_media_request(sk.as_bytes(), "PUT", uppercase_blob, timestamp, nonce, body),
-        Err(MarketError::Validation(_))
-    ));
 }

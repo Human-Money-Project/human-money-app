@@ -5,6 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+pub(crate) static WRITE_FAULT_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 pub(crate) const ALICE_PHRASE: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 pub(crate) const BOB_PHRASE: &str = "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong";
@@ -14,6 +16,14 @@ pub(crate) const READER1_PHRASE: &str =
     "letter advice cage absurd amount doctor acoustic avoid letter advice cage above";
 pub(crate) const READER2_PHRASE: &str =
     "vessel ladder alter error federal sibling chat ability sun glass valve picture";
+
+pub(crate) fn test_ed25519_pub_hex(seed: u8) -> String {
+    hex::encode(
+        ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
+            .verifying_key()
+            .as_bytes(),
+    )
+}
 
 pub(crate) fn temp_test_dir(name: &str) -> PathBuf {
     let p = std::env::temp_dir().join(format!(
@@ -52,46 +62,140 @@ pub(crate) fn create_test_state(service: AppService) -> AppState {
 }
 
 #[allow(dead_code)]
+pub(crate) struct HttpPauseGate {
+    pub path_substr: String,
+    pub hit_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    pub release_rx: tokio::sync::watch::Receiver<bool>,
+}
+
+#[allow(dead_code)]
 pub(crate) struct MockSyncServer {
     pub base_url: String,
     pub data_dir: String,
+    pub lock_pubkey: String,
+    pub lock_signing_key: ed25519_dalek::SigningKey,
     pub admin_pubkey: Arc<Mutex<String>>,
     pub members: Arc<Mutex<Vec<String>>>,
     pub channel_members: Arc<Mutex<HashMap<String, Vec<String>>>>,
     pub slots: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    pub media_owners: Arc<Mutex<HashMap<String, String>>>,
     pub etags: Arc<Mutex<HashMap<String, String>>>,
-    pub rotation_cert: Arc<Mutex<Option<String>>>,
+    pub ttl_days: Arc<Mutex<u32>>,
     pub put_members_count: Arc<Mutex<usize>>,
     pub admin_config: Arc<Mutex<(u64, usize, u64)>>,
+    pub pause_gate: Arc<Mutex<Option<Arc<HttpPauseGate>>>>,
     pub _shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
+fn strip_etag_quotes(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let no_weak = trimmed
+        .strip_prefix("W/")
+        .or_else(|| trimmed.strip_prefix("w/"))
+        .unwrap_or(trimmed);
+    no_weak.trim_matches('"')
+}
+
+fn authorized_channels_for_pubkey(
+    channel_members: &HashMap<String, Vec<String>>,
+    members: &[String],
+    pubkey: &str,
+) -> Vec<&'static str> {
+    if channel_members.is_empty() {
+        if members.iter().any(|m| m == pubkey) {
+            vec!["card", "wot", "backup", "post"]
+        } else {
+            Vec::new()
+        }
+    } else {
+        ["card", "wot", "backup", "post"]
+            .into_iter()
+            .filter(|ch| {
+                channel_members
+                    .get(*ch)
+                    .is_some_and(|pks| pks.iter().any(|m| m == pubkey))
+            })
+            .collect()
+    }
+}
+
+fn is_pubkey_authorized_for_channel(
+    channel_members: &HashMap<String, Vec<String>>,
+    members: &[String],
+    pubkey: &str,
+    channel: &str,
+) -> bool {
+    if channel_members.is_empty() {
+        return members.iter().any(|m| m == pubkey);
+    }
+    if channel == "media" {
+        if let Some(pks) = channel_members.get("media") {
+            return pks.iter().any(|m| m == pubkey);
+        }
+        return channel_members
+            .get("card")
+            .is_some_and(|pks| pks.iter().any(|m| m == pubkey));
+    }
+    channel_members
+        .get(channel)
+        .is_some_and(|pks| pks.iter().any(|m| m == pubkey))
+}
+
 impl MockSyncServer {
+    /// Arms a one-shot pause before responding to the next request whose path contains `path_substr`.
+    #[allow(dead_code)]
+    pub fn arm_pause_gate(
+        &self,
+        path_substr: &str,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::watch::Sender<bool>,
+    ) {
+        let (hit_tx, hit_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+        *self.pause_gate.lock().unwrap() = Some(Arc::new(HttpPauseGate {
+            path_substr: path_substr.to_string(),
+            hit_tx: Mutex::new(Some(hit_tx)),
+            release_rx,
+        }));
+        (hit_rx, release_tx)
+    }
+
     pub async fn start(data_dir: String, admin_pubkey: String) -> Self {
+        use ed25519_dalek::{Signer, SigningKey};
+
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let base_url = format!("http://127.0.0.1:{}", port);
 
+        let lock_signing_key = SigningKey::from_bytes(&[0x77u8; 32]);
+        let lock_pubkey = hex::encode(lock_signing_key.verifying_key().as_bytes());
         let admin_pub = Arc::new(Mutex::new(admin_pubkey));
         let members = Arc::new(Mutex::new(Vec::<String>::new()));
         let channel_members = Arc::new(Mutex::new(HashMap::<String, Vec<String>>::new()));
         let slots = Arc::new(Mutex::new(HashMap::<String, Vec<u8>>::new()));
+        let media_owners = Arc::new(Mutex::new(HashMap::<String, String>::new()));
         let etags = Arc::new(Mutex::new(HashMap::<String, String>::new()));
-        let rotation_cert = Arc::new(Mutex::new(None));
+        let ttl_days = Arc::new(Mutex::new(30u32));
         let put_members_count = Arc::new(Mutex::new(0));
         let admin_config = Arc::new(Mutex::new((2048u64, 300usize, 25u64)));
+        let pause_gate: Arc<Mutex<Option<Arc<HttpPauseGate>>>> = Arc::new(Mutex::new(None));
         let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
         let s_data_dir = data_dir.clone();
         let s_base_url = base_url.clone();
+        let s_lock_sk = lock_signing_key.clone();
+        let s_lock_pub = lock_pubkey.clone();
         let s_admin_pub = Arc::clone(&admin_pub);
         let s_members = Arc::clone(&members);
         let s_channel_members = Arc::clone(&channel_members);
         let s_slots = Arc::clone(&slots);
+        let s_media_owners = Arc::clone(&media_owners);
         let s_etags = Arc::clone(&etags);
-        let s_rotation = Arc::clone(&rotation_cert);
+        let s_ttl_days = Arc::clone(&ttl_days);
         let s_put_members = Arc::clone(&put_members_count);
         let s_admin_config = Arc::clone(&admin_config);
+        let s_pause_gate = Arc::clone(&pause_gate);
 
         tokio::spawn(async move {
             loop {
@@ -102,14 +206,18 @@ impl MockSyncServer {
                     Ok((mut stream, _)) = listener.accept() => {
                         let data_dir = s_data_dir.clone();
                         let base_url = s_base_url.clone();
+                        let lock_sk = s_lock_sk.clone();
+                        let lock_pub_hex = s_lock_pub.clone();
                         let admin_pub = Arc::clone(&s_admin_pub);
                         let members = Arc::clone(&s_members);
                         let channel_members = Arc::clone(&s_channel_members);
                         let slots = Arc::clone(&s_slots);
+                        let media_owners = Arc::clone(&s_media_owners);
                         let etags = Arc::clone(&s_etags);
-                        let rotation = Arc::clone(&s_rotation);
+                        let ttl_days_arc = Arc::clone(&s_ttl_days);
                         let put_members = Arc::clone(&s_put_members);
                         let admin_config = Arc::clone(&s_admin_config);
+                        let pause_gate = Arc::clone(&s_pause_gate);
 
                         tokio::spawn(async move {
                             use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -143,6 +251,29 @@ impl MockSyncServer {
                             let method = parts.next().unwrap_or("");
                             let path = parts.next().unwrap_or("");
 
+                            let matched_gate = {
+                                let mut guard = pause_gate.lock().unwrap();
+                                if guard
+                                    .as_ref()
+                                    .is_some_and(|g| path.contains(&g.path_substr))
+                                {
+                                    guard.take()
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some(gate) = matched_gate {
+                                if let Some(tx) = gate.hit_tx.lock().unwrap().take() {
+                                    let _ = tx.send(());
+                                }
+                                let mut rx = gate.release_rx.clone();
+                                while !*rx.borrow() {
+                                    if rx.changed().await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+
                             let mut headers = HashMap::new();
                             for l in lines {
                                 if let Some((k, v)) = l.split_once(':') {
@@ -168,25 +299,29 @@ impl MockSyncServer {
                                 }
                             }
 
-                            let rot_header_opt = rotation.lock().unwrap().clone();
-                            let rot_hdr_line = if let Some(ref r) = rot_header_opt {
-                                format!("X-Humoco-Sync-Rotation: {}\r\n", r)
-                            } else {
-                                String::new()
-                            };
-
                             let response: Vec<u8> = if method == "GET" && path.contains("info") {
                                 let cur_admin = admin_pub.lock().unwrap().clone();
                                 let info_json = serde_json::json!({
                                     "drop_pub": cur_admin,
                                     "read_url": format!("{}/{}", base_url, data_dir),
                                     "register_url": null,
-                                    "channels": ["card", "wot", "backup", "post"]
+                                    "channels": ["card", "wot", "backup", "post"],
+                                    "lock": {
+                                        "lock_pub": lock_pub_hex,
+                                        "delegation": null,
+                                        "max_retention_quarter": 8159,
+                                        "max_inodes": 50000,
+                                        "used_inodes": 0,
+                                        "inode_warning": false,
+                                        "pow_base_bits": 8,
+                                        "allow_pow_tickets": false,
+                                        "ticket_pow_bits": 16
+                                    }
                                 });
                                 let body_str = serde_json::to_string(&info_json).unwrap();
                                 format!(
-                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{}Content-Length: {}\r\n\r\n{}",
-                                    rot_hdr_line, body_str.len(), body_str
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                                    body_str.len(), body_str
                                 ).into_bytes()
                             } else if method == "HEAD" && path.starts_with("/sync.php") {
                                 let req_pub = headers.get("x-drop-pubkey").cloned().unwrap_or_default();
@@ -196,7 +331,12 @@ impl MockSyncServer {
                                     Some(ref pfx) => format!("{}_{}.{}", req_pub, pfx, ch),
                                     None => format!("{}.{}", req_pub, ch),
                                 };
-                                let is_auth = members.lock().unwrap().contains(&req_pub);
+                                let auth_chs = {
+                                    let cm = channel_members.lock().unwrap();
+                                    let m = members.lock().unwrap();
+                                    authorized_channels_for_pubkey(&cm, &m, &req_pub)
+                                };
+                                let is_auth = !auth_chs.is_empty();
                                 let occupied = slots.lock().unwrap().contains_key(&key);
                                 let etag_hdr = if is_auth && occupied {
                                     etags
@@ -208,12 +348,19 @@ impl MockSyncServer {
                                 } else {
                                     String::new()
                                 };
+                                let cur_ttl = *ttl_days_arc.lock().unwrap();
+                                let ttl_hdr = if cur_ttl > 0 {
+                                    format!("X-Channel-Ttl-Days: {}\r\n", cur_ttl)
+                                } else {
+                                    String::new()
+                                };
                                 format!(
-                                    "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nX-Drop-Authorized: {}\r\nX-Drop-Channels: card,wot,backup,post\r\nX-Channel-Max-Bytes: 524288\r\nX-Channel-Ttl-Days: 30\r\nX-Slot-Occupied: {}\r\n{}{}Content-Length: 0\r\n\r\n",
+                                    "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nX-Drop-Authorized: {}\r\nX-Drop-Channels: {}\r\nX-Channel-Max-Bytes: 524288\r\n{}X-Slot-Occupied: {}\r\n{}Content-Length: 0\r\n\r\n",
                                     if is_auth { "true" } else { "false" },
+                                    auth_chs.join(","),
+                                    ttl_hdr,
                                     if occupied { "true" } else { "false" },
-                                    etag_hdr,
-                                    rot_hdr_line
+                                    etag_hdr
                                 ).into_bytes()
                             } else if method == "PUT" && path.starts_with("/sync.php") && path.contains("members") {
                                 *put_members.lock().unwrap() += 1;
@@ -228,24 +375,45 @@ impl MockSyncServer {
                                         "card"
                                     };
                                     channel_members.lock().unwrap().insert(ch.to_string(), mj.pubkeys);
+                                    let cm_guard = channel_members.lock().unwrap();
                                     let mut m = members.lock().unwrap();
                                     let mut union_members = HashSet::new();
-                                    for pks in channel_members.lock().unwrap().values() {
+                                    for pks in cm_guard.values() {
                                         for pk in pks {
                                             union_members.insert(pk.clone());
                                         }
                                     }
                                     *m = union_members.into_iter().collect();
                                     let mut s = slots.lock().unwrap();
+                                    let mut mo = media_owners.lock().unwrap();
                                     s.retain(|k, _| {
-                                        if let Some((id_part, _)) = k.split_once('.') {
+                                        if k.ends_with(".media") {
+                                            if let Some(owner_pk) = mo.get(k) {
+                                                return cm_guard.get("media").or_else(|| cm_guard.get("card")).map_or_else(
+                                                    || m.iter().any(|id| id == owner_pk),
+                                                    |pks| pks.iter().any(|id| id == owner_pk),
+                                                );
+                                            }
+                                            if let Some(base_pk) = k.strip_suffix(".media") {
+                                                return cm_guard.get("media").or_else(|| cm_guard.get("card")).map_or_else(
+                                                    || m.iter().any(|id| id == base_pk),
+                                                    |pks| pks.iter().any(|id| id == base_pk),
+                                                );
+                                            }
+                                            return false;
+                                        }
+                                        if let Some((id_part, slot_ch)) = k.split_once('.') {
                                             let base_pk = id_part.split_once('_').map(|(pk, _)| pk).unwrap_or(id_part);
-                                            m.iter().any(|id| id == base_pk)
+                                            cm_guard.get(slot_ch).map_or_else(
+                                                || m.iter().any(|id| id == base_pk),
+                                                |pks| pks.iter().any(|id| id == base_pk),
+                                            )
                                         } else {
                                             false
                                         }
                                     });
-                                    format!("HTTP/1.1 204 No Content\r\n{}Content-Length: 0\r\n\r\n", rot_hdr_line).into_bytes()
+                                    mo.retain(|k, _| s.contains_key(k));
+                                    b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n".to_vec()
                                 } else {
                                     b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".to_vec()
                                 }
@@ -263,13 +431,12 @@ impl MockSyncServer {
                                     "max_user_bytes": max_user_mb * 1024 * 1024,
                                     "slot_count": s_map.len(),
                                     "channel_counts": {"card": s_map.len()},
-                                    "admin_pubkey": cur_admin,
-                                    "rotation": null
+                                    "admin_pubkey": cur_admin
                                 });
                                 let body_str = serde_json::to_string(&status_json).unwrap();
                                 format!(
-                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{}Content-Length: {}\r\n\r\n{}",
-                                    rot_hdr_line, body_str.len(), body_str
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                                    body_str.len(), body_str
                                 ).into_bytes()
                             } else if method == "PUT" && path.starts_with("/sync.php") && path.contains("admin_config") {
                                 #[derive(serde::Deserialize)]
@@ -301,13 +468,12 @@ impl MockSyncServer {
                                             "max_user_bytes": cfg_in.max_user_storage_mb * 1024 * 1024,
                                             "slot_count": s_map.len(),
                                             "channel_counts": {"card": s_map.len()},
-                                            "admin_pubkey": cur_admin,
-                                            "rotation": null
+                                            "admin_pubkey": cur_admin
                                         });
                                         let body_str = serde_json::to_string(&status_json).unwrap();
                                         format!(
-                                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{}Content-Length: {}\r\n\r\n{}",
-                                            rot_hdr_line, body_str.len(), body_str
+                                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                                            body_str.len(), body_str
                                         ).into_bytes()
                                     }
                                     _ => b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".to_vec(),
@@ -317,11 +483,15 @@ impl MockSyncServer {
                                 let channel = headers.get("x-channel").cloned().unwrap_or_else(|| "card".to_string());
                                 let prefix_opt = headers.get("x-drop-prefix").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
                                 let media_id_opt = headers.get("x-media-id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-                                let is_member = members.lock().unwrap().contains(&pubkey);
+                                let is_member = {
+                                    let cm = channel_members.lock().unwrap();
+                                    let m = members.lock().unwrap();
+                                    is_pubkey_authorized_for_channel(&cm, &m, &pubkey, &channel)
+                                };
                                 if is_member {
                                     let key = if channel == "media" {
                                         match media_id_opt {
-                                            Some(ref mid) => format!("{}_{}.media", pubkey, mid),
+                                            Some(ref mid) => format!("{}.media", mid),
                                             None => format!("{}.media", pubkey),
                                         }
                                     } else {
@@ -331,60 +501,139 @@ impl MockSyncServer {
                                         }
                                     };
                                     let if_match_hdr = headers.get("if-match").cloned();
-                                    let cur_etag = etags.lock().unwrap().get(&key).cloned().unwrap_or_else(|| "\"etag123\"".to_string());
-                                    if let Some(ref im) = if_match_hdr {
-                                        let im_trim = im.trim_matches('"');
-                                        let cur_trim = cur_etag.trim_matches('"');
-                                        if im != "none" && im_trim != cur_trim {
-                                            format!(
-                                                "HTTP/1.1 412 Precondition Failed\r\nETag: {}\r\nContent-Length: 0\r\n\r\n",
-                                                cur_etag
-                                            ).into_bytes()
+                                    let slot_exists = slots.lock().unwrap().contains_key(&key);
+                                    let cur_etag_opt = etags.lock().unwrap().get(&key).cloned();
+                                    let precondition_failed = if let Some(ref im) = if_match_hdr {
+                                        let im_trim = strip_etag_quotes(im);
+                                        if im_trim == "none" || im_trim.is_empty() {
+                                            slot_exists
                                         } else {
-                                            slots.lock().unwrap().insert(key.clone(), body);
-                                            let new_etag = format!("\"etag_{}\"", rand::random::<u32>());
-                                            etags.lock().unwrap().insert(key, new_etag.clone());
-                                            format!("HTTP/1.1 204 No Content\r\n{}ETag: {}\r\nContent-Length: 0\r\n\r\n", rot_hdr_line, new_etag).into_bytes()
+                                            match cur_etag_opt.as_deref() {
+                                                Some(cur) => strip_etag_quotes(cur) != im_trim,
+                                                None => true,
+                                            }
                                         }
                                     } else {
+                                        false
+                                    };
+                                    if precondition_failed {
+                                        let hdr_etag = cur_etag_opt.unwrap_or_else(|| "\"\"".to_string());
+                                        format!(
+                                            "HTTP/1.1 412 Precondition Failed\r\nETag: {}\r\nContent-Length: 0\r\n\r\n",
+                                            hdr_etag
+                                        ).into_bytes()
+                                    } else {
+                                        let new_len = body.len();
+                                        let etag_hex = hex::encode(sha2::Sha256::digest(&body));
+                                        let new_etag = format!("\"{}\"", etag_hex);
                                         slots.lock().unwrap().insert(key.clone(), body);
-                                        let new_etag = format!("\"etag_{}\"", rand::random::<u32>());
+                                        if channel == "media" {
+                                            media_owners.lock().unwrap().insert(key.clone(), pubkey.clone());
+                                        }
                                         etags.lock().unwrap().insert(key, new_etag.clone());
-                                        format!("HTTP/1.1 204 No Content\r\n{}ETag: {}\r\nContent-Length: 0\r\n\r\n", rot_hdr_line, new_etag).into_bytes()
+                                        if channel == "media" {
+                                            format!(
+                                                "HTTP/1.1 200 OK\r\nETag: {}\r\nContent-Length: 0\r\n\r\n",
+                                                new_etag
+                                            ).into_bytes()
+                                        } else {
+                                            let ts_now = crate::sync_client::current_unix_timestamp();
+                                            let pfx_str = prefix_opt.as_deref().unwrap_or("");
+                                            let ack_msg = format!(
+                                                "HUMOCO-SLOT-ACK-V1\n{}\n{}\n{}\n{}\n{}\n{}",
+                                                lock_pub_hex, pubkey, pfx_str, channel, etag_hex, ts_now
+                                            );
+                                            let ack_sig = hex::encode(lock_sk.sign(ack_msg.as_bytes()).to_bytes());
+                                            let resp_json = serde_json::json!({
+                                                "status": "ok",
+                                                "channel": channel,
+                                                "bytes": new_len,
+                                                "etag": etag_hex,
+                                                "slot_ack": {
+                                                    "lock_pub": lock_pub_hex,
+                                                    "pubkey": pubkey,
+                                                    "prefix": prefix_opt,
+                                                    "channel": channel,
+                                                    "etag": etag_hex,
+                                                    "timestamp": ts_now,
+                                                    "sig": ack_sig,
+                                                }
+                                            })
+                                            .to_string();
+                                            format!(
+                                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: {}\r\nContent-Length: {}\r\n\r\n{}",
+                                                new_etag, resp_json.len(), resp_json
+                                            ).into_bytes()
+                                        }
                                     }
                                 } else {
-                                    format!("HTTP/1.1 403 Forbidden\r\n{}Content-Length: 0\r\n\r\n", rot_hdr_line).into_bytes()
+                                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_vec()
                                 }
                             } else if method == "DELETE" && path.starts_with("/sync.php") {
                                 let pubkey = headers.get("x-drop-pubkey").cloned().unwrap_or_default();
                                 if path.contains("account") {
                                     let dot_prefix = format!("{}.", pubkey);
                                     let under_prefix = format!("{}_", pubkey);
-                                    slots.lock().unwrap().retain(|k, _| !k.starts_with(&dot_prefix) && !k.starts_with(&under_prefix));
-                                    etags.lock().unwrap().retain(|k, _| !k.starts_with(&dot_prefix) && !k.starts_with(&under_prefix));
+                                    let owned_media: HashSet<String> = {
+                                        let mut mo = media_owners.lock().unwrap();
+                                        let owned: HashSet<String> = mo
+                                            .iter()
+                                            .filter(|(_, owner)| owner.as_str() == pubkey.as_str())
+                                            .map(|(k, _)| k.clone())
+                                            .collect();
+                                        mo.retain(|k, _| !owned.contains(k));
+                                        owned
+                                    };
+                                    slots.lock().unwrap().retain(|k, _| {
+                                        !k.starts_with(&dot_prefix)
+                                            && !k.starts_with(&under_prefix)
+                                            && !owned_media.contains(k)
+                                    });
+                                    etags.lock().unwrap().retain(|k, _| {
+                                        !k.starts_with(&dot_prefix)
+                                            && !k.starts_with(&under_prefix)
+                                            && !owned_media.contains(k)
+                                    });
                                 } else {
                                     let channel = headers.get("x-channel").cloned().unwrap_or_else(|| "card".to_string());
                                     let prefix_opt = headers.get("x-drop-prefix").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
                                     let media_id_opt = headers.get("x-media-id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
                                     if channel == "media" && media_id_opt.is_none() {
                                         let media_dot = format!("{}.media", pubkey);
-                                        let media_under = format!("{}_", pubkey);
-                                        slots.lock().unwrap().retain(|k, _| k != &media_dot && !(k.starts_with(&media_under) && k.ends_with(".media")));
-                                        etags.lock().unwrap().retain(|k, _| k != &media_dot && !(k.starts_with(&media_under) && k.ends_with(".media")));
+                                        let owned_media: HashSet<String> = {
+                                            let mut mo = media_owners.lock().unwrap();
+                                            let owned: HashSet<String> = mo
+                                                .iter()
+                                                .filter(|(_, owner)| owner.as_str() == pubkey.as_str())
+                                                .map(|(k, _)| k.clone())
+                                                .collect();
+                                            mo.retain(|k, _| !owned.contains(k));
+                                            owned
+                                        };
+                                        slots.lock().unwrap().retain(|k, _| k != &media_dot && !owned_media.contains(k));
+                                        etags.lock().unwrap().retain(|k, _| k != &media_dot && !owned_media.contains(k));
+                                    } else if channel == "media" {
+                                        let key = format!("{}.media", media_id_opt.unwrap());
+                                        let is_owner = media_owners
+                                            .lock()
+                                            .unwrap()
+                                            .get(&key)
+                                            .is_none_or(|o| o == &pubkey);
+                                        if is_owner {
+                                            media_owners.lock().unwrap().remove(&key);
+                                            slots.lock().unwrap().remove(&key);
+                                            etags.lock().unwrap().remove(&key);
+                                        }
                                     } else {
-                                        let key = if channel == "media" {
-                                            format!("{}_{}.media", pubkey, media_id_opt.unwrap())
-                                        } else {
-                                            match prefix_opt {
-                                                Some(ref pfx) => format!("{}_{}.{}", pubkey, pfx, channel),
-                                                None => format!("{}.{}", pubkey, channel),
-                                            }
+                                        let key = match prefix_opt {
+                                            Some(ref pfx) => format!("{}_{}.{}", pubkey, pfx, channel),
+                                            None => format!("{}.{}", pubkey, channel),
                                         };
                                         slots.lock().unwrap().remove(&key);
                                         etags.lock().unwrap().remove(&key);
                                     }
                                 }
-                                format!("HTTP/1.1 204 No Content\r\n{}Content-Length: 0\r\n\r\n", rot_hdr_line).into_bytes()
+                                b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n".to_vec()
                             } else if method == "GET" && path.contains("index.json") {
                                 let s_map = slots.lock().unwrap();
                                 let e_map = etags.lock().unwrap();
@@ -420,7 +669,7 @@ impl MockSyncServer {
                                 let idx_etag = format!("\"{}\"", idx_hash);
                                 let not_modified = headers
                                     .get("if-none-match")
-                                    .is_some_and(|inm| inm.trim().trim_matches('"') == idx_hash || inm.trim() == "*");
+                                    .is_some_and(|inm| strip_etag_quotes(inm) == idx_hash || inm.trim() == "*");
                                 if not_modified {
                                     format!("HTTP/1.1 304 Not Modified\r\nETag: {}\r\nContent-Length: 0\r\n\r\n", idx_etag).into_bytes()
                                 } else {
@@ -440,10 +689,10 @@ impl MockSyncServer {
                                         .get(slot_key)
                                         .cloned()
                                         .unwrap_or_else(|| format!("\"{}\"", hex::encode(&sha2::Sha256::digest(data)[..16])));
-                                    let clean_etag = cur_etag.trim_matches('"');
+                                    let clean_etag = strip_etag_quotes(&cur_etag);
                                     let not_modified = headers
                                         .get("if-none-match")
-                                        .is_some_and(|inm| inm.trim().trim_matches('"') == clean_etag || inm.trim() == "*");
+                                        .is_some_and(|inm| strip_etag_quotes(inm) == clean_etag || inm.trim() == "*");
                                     if not_modified {
                                         format!("HTTP/1.1 304 Not Modified\r\nETag: {}\r\nContent-Length: 0\r\n\r\n", cur_etag).into_bytes()
                                     } else {
@@ -481,15 +730,125 @@ impl MockSyncServer {
         Self {
             base_url,
             data_dir,
+            lock_pubkey,
+            lock_signing_key,
             admin_pubkey: admin_pub,
             members,
             channel_members,
             slots,
+            media_owners,
             etags,
-            rotation_cert,
+            ttl_days,
             put_members_count,
             admin_config,
+            pause_gate,
             _shutdown_tx: Some(shutdown_tx),
         }
+    }
+}
+
+#[cfg(test)]
+mod s11_tests {
+    use super::MockSyncServer;
+
+    #[tokio::test]
+    async fn s11_f8_mock_sync_server_media_roundtrip_channel_auth_and_weak_etag() {
+        let admin_pub = "11".repeat(32);
+        let alice_pub = "22".repeat(32);
+        let server = MockSyncServer::start("data".to_string(), admin_pub).await;
+        server
+            .channel_members
+            .lock()
+            .unwrap()
+            .insert("card".to_string(), vec![alice_pub.clone()]);
+
+        let client = crate::sync_client::create_sync_http_client();
+        let write_url = format!("{}/sync.php", server.base_url);
+        let read_url = format!("{}/{}", server.base_url, server.data_dir);
+        let signed = humoco_market::SignedDropHeaders {
+            pubkey_hex: alice_pub.clone(),
+            prefix: None,
+            timestamp: 1_700_000_000,
+            nonce_hex: "aa".repeat(16),
+            signature_hex: "bb".repeat(64),
+        };
+
+        // 1. Media roundtrip works under <blob_id>.media
+        let blob_id = "cc".repeat(32);
+        let payload = vec![0x42u8; 128];
+        crate::sync_client::put_media_blob(&client, &write_url, &signed, &blob_id, &payload)
+            .await
+            .unwrap();
+        let fetched_media = crate::sync_client::get_media_blob(&client, &read_url, &blob_id)
+            .await
+            .unwrap();
+        assert_eq!(fetched_media, Some(payload));
+
+        // 2. Per-channel enforcement on HEAD and PUT
+        let head_resp = client
+            .head(&write_url)
+            .header("X-Drop-Pubkey", &alice_pub)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            head_resp
+                .headers()
+                .get("x-drop-channels")
+                .and_then(|v| v.to_str().ok()),
+            Some("card")
+        );
+
+        assert!(
+            crate::sync_client::put_slot(&client, &write_url, &signed, "post", b"no", None)
+                .await
+                .is_err(),
+            "Alice is not in channel_members['post'] -> must return 403"
+        );
+        crate::sync_client::put_slot(
+            &client,
+            &write_url,
+            &signed,
+            "card",
+            b"card-slot-bytes",
+            None,
+        )
+        .await
+        .unwrap();
+
+        // 3. Weak W/ ETags trigger 304 Not Modified on index.json and .bin
+        let idx_url = format!("{}/index.json", read_url);
+        let idx_resp = client.get(&idx_url).send().await.unwrap();
+        let idx_etag = idx_resp
+            .headers()
+            .get("etag")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let idx_304 = client
+            .get(&idx_url)
+            .header("If-None-Match", format!("W/{}", idx_etag))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(idx_304.status().as_u16(), 304);
+
+        let slot_url = format!("{}/{}.card.bin", read_url, alice_pub);
+        let slot_resp = client.get(&slot_url).send().await.unwrap();
+        let slot_etag = slot_resp
+            .headers()
+            .get("etag")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let slot_304 = client
+            .get(&slot_url)
+            .header("If-None-Match", format!("W/{}", slot_etag))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(slot_304.status().as_u16(), 304);
     }
 }

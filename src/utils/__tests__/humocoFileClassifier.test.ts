@@ -29,4 +29,45 @@ describe('humocoFileClassifier', () => {
         const res = classifyHumocoFile({ fileName: 'minuto.toml', bytes });
         expect(res.kind).toBe('standard');
     });
+
+    it('F6: classifies canonical snake_case proof JSON and rejects camelCase legacy proof JSON', () => {
+        const canonicalProof = JSON.stringify({
+            proof_id: 'proof-1',
+            conflicting_transactions: [],
+        });
+        const camelProof = JSON.stringify({
+            proofId: 'proof-1',
+            conflictingTransactions: [],
+        });
+
+        expect(
+            classifyHumocoFile({
+                fileName: 'conflict.proof',
+                bytes: Array.from(new TextEncoder().encode(canonicalProof)),
+            }).kind,
+        ).toBe('proof');
+
+        expect(
+            classifyHumocoFile({
+                fileName: 'legacy.json',
+                bytes: Array.from(new TextEncoder().encode(camelProof)),
+            }).kind,
+        ).toBe('unknown');
+    });
+
+    it('F6: classifies .sig detached signature containers by filename/payload', () => {
+        const toB64Url = (obj: unknown) => {
+            const bytes = new TextEncoder().encode(JSON.stringify(obj));
+            const bin = Array.from(bytes, (b) => String.fromCharCode(b)).join('');
+            return window.btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        };
+        const canonicalContainer = JSON.stringify({
+            ciphertext: toB64Url({ Signature: { voucher_id: 'v-123' } }),
+        });
+        const canonicalBytes = Array.from(new TextEncoder().encode(canonicalContainer));
+
+        expect(classifyHumocoFile({ fileName: 'reply.sig', bytes: canonicalBytes }).kind).toBe(
+            'sig',
+        );
+    });
 });

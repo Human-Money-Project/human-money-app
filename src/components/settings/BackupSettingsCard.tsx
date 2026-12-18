@@ -18,7 +18,7 @@ import { InfoHint } from '../ui/InfoHint';
 import { AdvancedDisclosure } from '../ui/AdvancedDisclosure';
 import { translateError, stringifyError } from '../../utils/errorHelper';
 import { logger } from '../../utils/log';
-import { dispatchBackupUpdated } from '../../sync/autoBackup';
+import { BACKUP_UPDATED_EVENT, dispatchBackupUpdated } from '../../sync/syncBridge';
 import { pickDirectoryPath, pickSaveFilePath } from '../../utils/fileIo';
 import { 
     Archive, 
@@ -46,16 +46,7 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
     onConfigUpdated,
 }) => {
     const { t } = useTranslation();
-    const { protectAction, accessMode = 'full', requireFullAccess } = useSession();
-
-    const ensureFullAccess = async (): Promise<boolean> => {
-        if (accessMode === 'full') return true;
-        if (requireFullAccess) {
-            const ok = await requireFullAccess(async () => true);
-            return ok === true;
-        }
-        return false;
-    };
+    const { protectAction } = useSession();
 
     const [protectionMode, setProtectionMode] = useState<'mnemonic_only' | 'custom_password'>(
         config?.securityPolicy.backupProtectionMode === 'custom_password'
@@ -76,14 +67,28 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
 
     useEffect(() => {
         let active = true;
-        backupService.getBackupStatus?.()?.then((st) => {
-            if (active) setBackupStatus(st);
-        })?.catch(() => {});
+        const refreshBackupStatus = () => {
+            backupService.getBackupStatus?.()?.then((st) => {
+                if (active) setBackupStatus(st);
+            })?.catch(() => {});
+        };
+        refreshBackupStatus();
         recoveryService.getRecoveryProtectionStatus().then((prot) => {
             if (active) setRecoveryProtectionStatus(prot);
         })?.catch(() => {});
+
+        const handleBackupUpdated = (event: Event) => {
+            const detail = (event as CustomEvent<FrontendAutoBackupStatusDto | undefined>).detail;
+            if (detail) {
+                setBackupStatus(detail);
+            } else {
+                refreshBackupStatus();
+            }
+        };
+        window.addEventListener(BACKUP_UPDATED_EVENT, handleBackupUpdated);
         return () => {
             active = false;
+            window.removeEventListener(BACKUP_UPDATED_EVENT, handleBackupUpdated);
         };
     }, []);
 
@@ -94,7 +99,22 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
         if (config?.securityPolicy.syncBackupEnabled !== undefined) {
             setSyncBackupEnabled(config.securityPolicy.syncBackupEnabled);
         }
-    }, [config?.securityPolicy.autoBackupEnabled, config?.securityPolicy.syncBackupEnabled]);
+        if (config?.securityPolicy.backupSyncFolder !== undefined) {
+            setSyncFolder(config.securityPolicy.backupSyncFolder ?? '');
+        }
+        if (config?.securityPolicy.backupProtectionMode !== undefined) {
+            setProtectionMode(
+                config.securityPolicy.backupProtectionMode === 'custom_password'
+                    ? 'custom_password'
+                    : 'mnemonic_only',
+            );
+        }
+    }, [
+        config?.securityPolicy.autoBackupEnabled,
+        config?.securityPolicy.syncBackupEnabled,
+        config?.securityPolicy.backupSyncFolder,
+        config?.securityPolicy.backupProtectionMode,
+    ]);
 
     const [isExporting, setIsExporting] = useState(false);
     const [isSyncing, setIsSyncing] = useState(false);
@@ -115,15 +135,13 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
     };
 
     const handleToggleAutoBackup = async (enabled: boolean) => {
-        if (accessMode !== 'full') {
-            const ok = await ensureFullAccess();
-            if (!ok) return;
-        }
         const prev = autoBackupEnabled;
         setAutoBackupEnabled(enabled);
+        let executed = false;
         try {
             const updatedSec = await protectAction(
                 async (walletPassword) => {
+                    executed = true;
                     return await settingsService.patchSecurityPolicy(
                         { autoBackupEnabled: enabled },
                         walletPassword || undefined,
@@ -131,6 +149,10 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                 },
                 { requireFullAccess: true },
             );
+            if (!executed) {
+                setAutoBackupEnabled(prev);
+                return;
+            }
             if (config && onConfigUpdated) {
                 onConfigUpdated({
                     ...config,
@@ -147,15 +169,13 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
     };
 
     const handleToggleSyncBackup = async (enabled: boolean) => {
-        if (accessMode !== 'full') {
-            const ok = await ensureFullAccess();
-            if (!ok) return;
-        }
         const prev = syncBackupEnabled;
         setSyncBackupEnabled(enabled);
+        let executed = false;
         try {
             const updatedSec = await protectAction(
                 async (walletPassword) => {
+                    executed = true;
                     return await settingsService.patchSecurityPolicy(
                         { syncBackupEnabled: enabled },
                         walletPassword || undefined,
@@ -163,6 +183,10 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                 },
                 { requireFullAccess: true },
             );
+            if (!executed) {
+                setSyncBackupEnabled(prev);
+                return;
+            }
             if (config && onConfigUpdated) {
                 onConfigUpdated({
                     ...config,
@@ -179,7 +203,6 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
     };
 
     const handleManualSyncBackup = async () => {
-        if (!(await ensureFullAccess())) return;
         setIsSyncingBackup(true);
         setFeedback(null);
         try {
@@ -236,12 +259,14 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
     };
 
     const handleClearFolder = async () => {
-        if (!(await ensureFullAccess())) return;
         setFeedback(null);
+        const prevFolder = syncFolder;
         setSyncFolder('');
+        let executed = false;
         try {
             const updatedSec = await protectAction(
                 async (walletPassword) => {
+                    executed = true;
                     return await settingsService.patchSecurityPolicy(
                         { backupSyncFolder: null },
                         walletPassword || undefined,
@@ -249,6 +274,10 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                 },
                 { requireFullAccess: true },
             );
+            if (!executed) {
+                setSyncFolder(prevFolder);
+                return;
+            }
             if (config && onConfigUpdated) {
                 onConfigUpdated({
                     ...config,
@@ -259,13 +288,14 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                 });
             }
         } catch (err) {
+            setSyncFolder(prevFolder);
             logger.error(`Clear backup folder failed: ${stringifyError(err)}`);
+            setFeedback({ type: 'error', message: translateError(err, t) });
         }
     };
 
     const handleExportFile = async () => {
         setFeedback(null);
-        if (!(await ensureFullAccess())) return;
         if (!validateCustomPassword()) return;
 
         try {
@@ -336,15 +366,17 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
 
     const handleChooseFolder = async () => {
         setFeedback(null);
-        if (!(await ensureFullAccess())) return;
         try {
             const selected = await pickDirectoryPath(syncFolder || undefined);
 
             if (selected) {
+                const prevFolder = syncFolder;
                 setSyncFolder(selected);
+                let executed = false;
                 try {
                     const updatedSec = await protectAction(
                         async (walletPassword) => {
+                            executed = true;
                             return await settingsService.patchSecurityPolicy(
                                 {
                                     backupSyncFolder: selected,
@@ -356,6 +388,10 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                         },
                         { requireFullAccess: true },
                     );
+                    if (!executed) {
+                        setSyncFolder(prevFolder);
+                        return;
+                    }
                     if (config && onConfigUpdated) {
                         onConfigUpdated({
                             ...config,
@@ -367,8 +403,10 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                             },
                         });
                     }
-                } catch {
-                    // ignore
+                } catch (patchErr) {
+                    setSyncFolder(prevFolder);
+                    logger.error(`Save backup folder failed: ${stringifyError(patchErr)}`);
+                    setFeedback({ type: 'error', message: translateError(patchErr, t) });
                 }
             }
         } catch (err) {
@@ -379,7 +417,6 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
 
     const handleSyncFolder = async () => {
         setFeedback(null);
-        if (!(await ensureFullAccess())) return;
         if (!syncFolder) {
             setFeedback({ type: 'error', message: t('settings.noFolderSelected') });
             return;

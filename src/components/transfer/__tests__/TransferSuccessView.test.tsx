@@ -48,7 +48,6 @@ vi.mock('../../../services/settingsService', () => ({
         syncBackupEnabled: true,
         backupSyncFolder: null,
         backupProtectionMode: null,
-        ownNominatedLockServer: null,
         marketSelectedSyncs: [],
         publicSyncs: [],
       },
@@ -57,8 +56,6 @@ vi.mock('../../../services/settingsService', () => ({
         backupDirty: false,
         lastBackupAt: null,
         lastSyncBackupAt: null,
-        l2ProbeCache: {},
-        l2AnchorTemplatesMeta: [],
       },
     } satisfies AppConfigDto),
   },
@@ -75,7 +72,6 @@ vi.mock('../../../services/postService', () => ({
   postService: {
     depositTransferToPost: vi.fn(),
   },
-  POST_INBOX_UPDATED_EVENT: 'humoco://post-inbox-updated',
 }));
 
 describe('TransferSuccessView Component (Dual-Delivery & SST-V4 Retry)', () => {

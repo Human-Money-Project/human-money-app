@@ -134,8 +134,8 @@ pub fn build_market_view<'a>(
 ) -> Vec<MarketPerson> {
     let own_pk = get_pubkey_from_user_id(own_did.trim()).ok();
 
-    let mut merged: HashMap<[u8; 32], MergedEntry> = HashMap::new();
-    let mut key_order: Vec<[u8; 32]> = Vec::new();
+    let mut merged: HashMap<String, MergedEntry> = HashMap::new();
+    let mut key_order: Vec<String> = Vec::new();
 
     // 1. Process vouchers
     for voucher in vouchers {
@@ -165,6 +165,8 @@ pub fn build_market_view<'a>(
             Ok(did) => did,
             Err(_) => continue,
         };
+        let account_key = crate::recovery::canonicalize_owner_account_id(creator_id)
+            .unwrap_or_else(|_| canonical_did.clone());
 
         let as_of = DateTime::parse_from_rfc3339(&voucher.creation_date)
             .map(|dt| dt.timestamp().max(0) as u64)
@@ -175,7 +177,7 @@ pub fn build_market_view<'a>(
             uuid: voucher.voucher_standard.uuid.clone(),
         };
 
-        if let Some(entry) = merged.get_mut(&pk_bytes) {
+        if let Some(entry) = merged.get_mut(&account_key) {
             if let Some(ref mut vd) = entry.voucher_data {
                 if !vd.standards.iter().any(|s| s.uuid == standard.uuid) {
                     vd.standards.push(standard);
@@ -192,9 +194,9 @@ pub fn build_market_view<'a>(
                 });
             }
         } else {
-            key_order.push(pk_bytes);
+            key_order.push(account_key.clone());
             merged.insert(
-                pk_bytes,
+                account_key,
                 MergedEntry {
                     canonical_did,
                     voucher_data: Some(VoucherData {
@@ -210,8 +212,7 @@ pub fn build_market_view<'a>(
 
     // 2. Process stored cards
     for stored in cards {
-        // Ignore empty `<jws>~` redacted/tombstone cards for UI rendering while keeping them in CardStore.
-        if stored.card.disclosures.is_empty() {
+        if stored.card.payload.valid_until <= now {
             continue;
         }
         let card_pk = match get_pubkey_from_user_id(&stored.card.payload.did) {
@@ -230,19 +231,24 @@ pub fn build_market_view<'a>(
             Ok(did) => did,
             Err(_) => continue,
         };
+        let account_key = stored.card.payload.recipient_id().to_string();
 
-        if let Some(entry) = merged.get_mut(&pk_bytes) {
+        if let Some(entry) = merged.get_mut(&account_key) {
             if let Some(ref existing_card) = entry.card_data {
-                if stored.card.payload.v > existing_card.card.payload.v {
+                if stored.card.payload.v > existing_card.card.payload.v
+                    || (stored.card.payload.v == existing_card.card.payload.v
+                        && existing_card.card.disclosures.is_empty()
+                        && !stored.card.disclosures.is_empty())
+                {
                     entry.card_data = Some(stored.clone());
                 }
             } else {
                 entry.card_data = Some(stored.clone());
             }
         } else {
-            key_order.push(pk_bytes);
+            key_order.push(account_key.clone());
             merged.insert(
-                pk_bytes,
+                account_key,
                 MergedEntry {
                     canonical_did,
                     voucher_data: None,
@@ -266,6 +272,13 @@ pub fn build_market_view<'a>(
             continue;
         }
 
+        // Ignore empty `<jws>~` redacted/tombstone cards for UI rendering while still letting
+        // a higher-version tombstone supersede any stale active card in the input slice.
+        let active_card = entry
+            .card_data
+            .as_ref()
+            .filter(|c| !c.card.disclosures.is_empty());
+
         let mut skills = Vec::new();
         let mut sources = Vec::new();
         let mut standards = Vec::new();
@@ -276,7 +289,7 @@ pub fn build_market_view<'a>(
         let mut allow_inquiries = false;
 
         // Card skills appear first
-        if let Some(ref stored) = entry.card_data {
+        if let Some(stored) = active_card {
             for s in extract_skills(&stored.card) {
                 skills.push(MarketSkill {
                     title: s.title,
@@ -322,7 +335,7 @@ pub fn build_market_view<'a>(
         // Profile selection:
         // Card profile wins if card.payload.v >= voucher_as_of.
         // Maintainer decision 7: Preserve voucher `needs` on `profile.needs`.
-        let (profile, as_of) = match (&entry.card_data, &entry.voucher_data) {
+        let (profile, as_of) = match (active_card, &entry.voucher_data) {
             (Some(c), Some(v)) => {
                 let max_as_of = c.card.payload.v.max(v.newest_as_of);
                 let mut prof = if c.card.payload.v >= v.newest_as_of {
@@ -340,7 +353,7 @@ pub fn build_market_view<'a>(
             (None, None) => continue,
         };
 
-        let recipient_did = if let Some(ref c) = entry.card_data {
+        let recipient_did = if let Some(c) = active_card {
             c.card.payload.recipient_id().to_string()
         } else if let Some(ref v) = entry.voucher_data {
             v.newest_profile
@@ -381,6 +394,7 @@ pub fn build_market_view<'a>(
             .cmp(&tier_rank(b.trust))
             .then_with(|| b.as_of.cmp(&a.as_of))
             .then_with(|| a.did.cmp(&b.did))
+            .then_with(|| a.recipient_did.cmp(&b.recipient_did))
     });
 
     persons

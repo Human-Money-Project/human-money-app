@@ -6,11 +6,7 @@ import { settingsService } from '../../services/settingsService';
 import { NavigationProvider, useNavigation } from '../NavigationContext';
 import { Sidebar } from '../../components/shell/Sidebar';
 import App from '../../App';
-import { startSealSyncLoop, stopSealSyncLoop } from '../../sync/sealSync';
-import { startAutoBackupLoop, stopAutoBackupLoop } from '../../sync/autoBackup';
-import { startPostSyncLoop, stopPostSyncLoop } from '../../sync/postSync';
-import { startMarketSyncLoop, stopMarketSyncLoop } from '../../sync/marketSync';
-import { channelMembersSyncManager } from '../../sync/channelMembersSyncManager';
+import { updateNetworkStatus } from '../../sync/syncBridge';
 import { rateLimitManager } from '../../sync/rateLimitManager';
 import { AppConfigDto, AppState } from '../../types';
 
@@ -41,7 +37,6 @@ function makeAppConfig(
       syncBackupEnabled: true,
       backupSyncFolder: null,
       backupProtectionMode: null,
-      ownNominatedLockServer: null,
       marketSelectedSyncs: [],
       publicSyncs: [],
     },
@@ -50,8 +45,6 @@ function makeAppConfig(
       backupDirty: false,
       lastBackupAt: null,
       lastSyncBackupAt: null,
-      l2ProbeCache: {},
-      l2AnchorTemplatesMeta: [],
     },
   };
 }
@@ -89,32 +82,14 @@ vi.mock('../../services/settingsService', () => ({
   },
 }));
 
-vi.mock('../../sync/sealSync', () => ({
-  startSealSyncLoop: vi.fn(),
-  stopSealSyncLoop: vi.fn(),
-}));
-
-vi.mock('../../sync/autoBackup', () => ({
-  startAutoBackupLoop: vi.fn(),
-  stopAutoBackupLoop: vi.fn(),
+vi.mock('../../sync/syncBridge', () => ({
+  updateNetworkStatus: vi.fn().mockResolvedValue(undefined),
+  wakeSyncCoordinator: vi.fn().mockResolvedValue(undefined),
   triggerAutoBackup: vi.fn(),
   dispatchBackupUpdated: vi.fn(),
   afterWalletMutation: vi.fn(),
-  BACKUP_UPDATED_EVENT: 'humoco:backup-updated',
-}));
-
-vi.mock('../../sync/postSync', () => ({
-  startPostSyncLoop: vi.fn(),
-  stopPostSyncLoop: vi.fn(),
+  runSyncBackupPass: vi.fn().mockResolvedValue(null),
   runPostSyncPass: vi.fn().mockResolvedValue(undefined),
-}));
-
-vi.mock('../../sync/marketSync', () => ({
-  startMarketSyncLoop: vi.fn(),
-  stopMarketSyncLoop: vi.fn(),
-  runMarketSyncPass: vi.fn().mockResolvedValue(undefined),
-  scheduleContactOnboardingMarketSync: vi.fn(),
-  DEFAULT_ONBOARDING_DELAY_MS: 3000,
 }));
 
 vi.mock('../../hooks/useWindowTitleSync', () => ({
@@ -122,11 +97,13 @@ vi.mock('../../hooks/useWindowTitleSync', () => ({
 }));
 
 const mockCheckIntegrity = vi.fn().mockResolvedValue(undefined);
+const mockResetIntegrity = vi.fn();
 
 vi.mock('../../hooks/useIntegrityCheck', () => ({
   useIntegrityCheck: () => ({
     integrityReport: null,
     checkIntegrity: mockCheckIntegrity,
+    resetIntegrity: mockResetIntegrity,
   }),
 }));
 
@@ -365,10 +342,7 @@ describe('SessionContext and Session Timeout UX (APP-017)', () => {
       expect(screen.getByTestId('is-authenticated').textContent).toBe('true');
     });
 
-    vi.mocked(startSealSyncLoop).mockClear();
-    vi.mocked(startAutoBackupLoop).mockClear();
-    vi.mocked(startPostSyncLoop).mockClear();
-    vi.mocked(startMarketSyncLoop).mockClear();
+    vi.mocked(updateNetworkStatus).mockClear();
 
     let actionPromise!: Promise<unknown>;
     await act(async () => {
@@ -384,7 +358,7 @@ describe('SessionContext and Session Timeout UX (APP-017)', () => {
 
     expect(screen.getByText('Authentication Required')).toBeInTheDocument();
     expect(screen.getByText('Invalid password')).toBeInTheDocument();
-    expect(authService.unlockSession).toHaveBeenCalledWith('wrong-pass', 300);
+    expect(authService.unlockSession).toHaveBeenCalledWith('wrong-pass');
 
     fireEvent.change(screen.getByPlaceholderText('Profile Password'), {
       target: { value: 'right-pass' },
@@ -397,10 +371,7 @@ describe('SessionContext and Session Timeout UX (APP-017)', () => {
     await waitFor(() => {
       expect(screen.queryByText('Authentication Required')).not.toBeInTheDocument();
     });
-    expect(startSealSyncLoop).toHaveBeenCalled();
-    expect(startAutoBackupLoop).toHaveBeenCalled();
-    expect(startPostSyncLoop).toHaveBeenCalled();
-    expect(startMarketSyncLoop).toHaveBeenCalled();
+    expect(updateNetworkStatus).toHaveBeenCalled();
   });
 
   it('queues concurrent protectAction callers without dropping earlier promises', async () => {
@@ -430,10 +401,12 @@ describe('SessionContext and Session Timeout UX (APP-017)', () => {
     await expect(Promise.all([p1, p2])).resolves.toEqual(['first', 'second']);
   });
 
-  it('stops all sync loops on lockSession and heartbeat expiry (demoting elevated accessMode back to dailyPay)', async () => {
+  it('demotes elevated accessMode back to dailyPay on lockSession and heartbeat expiry', async () => {
     vi.useFakeTimers();
     try {
       (authService.getSessionStatus as Mock).mockResolvedValue(dailyPayStatus(true, true));
+      const lockedSpy = vi.fn();
+      window.addEventListener('humoco:session-locked', lockedSpy);
 
       const { unmount } = render(
         <SessionProvider>
@@ -448,14 +421,10 @@ describe('SessionContext and Session Timeout UX (APP-017)', () => {
       expect(screen.getByTestId('has-cached-session').textContent).toBe('true');
       expect(screen.getByTestId('access-mode').textContent).toBe('full');
       expect(screen.getByTestId('base-access-mode').textContent).toBe('dailyPay');
-      expect(startSealSyncLoop).toHaveBeenCalledTimes(1);
 
-      vi.mocked(stopSealSyncLoop).mockClear();
-      vi.mocked(stopAutoBackupLoop).mockClear();
-      vi.mocked(stopPostSyncLoop).mockClear();
-      vi.mocked(stopMarketSyncLoop).mockClear();
+      lockedSpy.mockClear();
 
-      // 1. Explicit lockSession stops loops and demotes accessMode back to dailyPay
+      // 1. Explicit lockSession demotes accessMode back to dailyPay and emits SESSION_LOCKED
       await act(async () => {
         screen.getByText('Lock Session').click();
       });
@@ -463,7 +432,7 @@ describe('SessionContext and Session Timeout UX (APP-017)', () => {
       expect(authService.lockSession).toHaveBeenCalledTimes(1);
       expect(screen.getByTestId('access-mode').textContent).toBe('dailyPay');
       expect(screen.getByTestId('has-cached-session').textContent).toBe('false');
-      expect(stopSealSyncLoop).toHaveBeenCalledTimes(1);
+      expect(lockedSpy).toHaveBeenCalledTimes(1);
 
       // Re-login in elevated dailyPay state and trigger heartbeat expiry
       await act(async () => {
@@ -471,10 +440,7 @@ describe('SessionContext and Session Timeout UX (APP-017)', () => {
       });
       expect(screen.getByTestId('access-mode').textContent).toBe('full');
 
-      vi.mocked(stopSealSyncLoop).mockClear();
-      vi.mocked(stopAutoBackupLoop).mockClear();
-      vi.mocked(stopPostSyncLoop).mockClear();
-      vi.mocked(stopMarketSyncLoop).mockClear();
+      lockedSpy.mockClear();
 
       (authService.getSessionStatus as Mock).mockResolvedValue(dailyPayStatus(false, false));
       await act(async () => {
@@ -484,23 +450,20 @@ describe('SessionContext and Session Timeout UX (APP-017)', () => {
       expect(screen.getByTestId('has-cached-session').textContent).toBe('false');
       expect(screen.getByTestId('access-mode').textContent).toBe('dailyPay');
       expect(screen.getByTestId('is-authenticated').textContent).toBe('true');
-      expect(stopSealSyncLoop).toHaveBeenCalledTimes(1);
-      expect(stopAutoBackupLoop).toHaveBeenCalledTimes(1);
-      expect(stopPostSyncLoop).toHaveBeenCalledTimes(1);
-      expect(stopMarketSyncLoop).toHaveBeenCalledTimes(1);
+      expect(lockedSpy).toHaveBeenCalledTimes(1);
 
-      vi.mocked(stopSealSyncLoop).mockClear();
+      window.removeEventListener('humoco:session-locked', lockedSpy);
       unmount();
-      expect(stopSealSyncLoop).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('notifyLogout stops sync loops and resets channelMembersSyncManager and rateLimitManager', async () => {
+  it('notifyLogout resets integrity, rateLimitManager and emits session lock', async () => {
     (authService.getSessionStatus as Mock).mockResolvedValue(fullStatus(true));
-    const membersResetSpy = vi.spyOn(channelMembersSyncManager, 'reset');
     const cooldownClearSpy = vi.spyOn(rateLimitManager, 'clearCooldown');
+    const lockedSpy = vi.fn();
+    window.addEventListener('humoco:session-locked', lockedSpy);
 
     render(
       <SessionProvider>
@@ -512,25 +475,19 @@ describe('SessionContext and Session Timeout UX (APP-017)', () => {
       screen.getByText('Login Alice').click();
     });
 
-    vi.mocked(stopSealSyncLoop).mockClear();
-    vi.mocked(stopAutoBackupLoop).mockClear();
-    vi.mocked(stopPostSyncLoop).mockClear();
-    vi.mocked(stopMarketSyncLoop).mockClear();
-    membersResetSpy.mockClear();
+    mockResetIntegrity.mockClear();
     cooldownClearSpy.mockClear();
+    lockedSpy.mockClear();
 
     await act(async () => {
       screen.getByText('Logout').click();
     });
 
-    expect(stopSealSyncLoop).toHaveBeenCalledTimes(1);
-    expect(stopAutoBackupLoop).toHaveBeenCalledTimes(1);
-    expect(stopPostSyncLoop).toHaveBeenCalledTimes(1);
-    expect(stopMarketSyncLoop).toHaveBeenCalledTimes(1);
-    expect(membersResetSpy).toHaveBeenCalledTimes(1);
+    expect(mockResetIntegrity).toHaveBeenCalledTimes(1);
     expect(cooldownClearSpy).toHaveBeenCalledTimes(1);
+    expect(lockedSpy).toHaveBeenCalledTimes(1);
 
-    membersResetSpy.mockRestore();
+    window.removeEventListener('humoco:session-locked', lockedSpy);
     cooldownClearSpy.mockRestore();
   });
 
@@ -578,7 +535,7 @@ describe('SessionContext and Session Timeout UX (APP-017)', () => {
     });
 
     await expect(actionPromise).resolves.toBe('pin-reunlocked-ok');
-    expect(authService.unlockSessionWithPin).toHaveBeenLastCalledWith('246810', 300, 'alice_folder');
+    expect(authService.unlockSessionWithPin).toHaveBeenLastCalledWith('246810', 'alice_folder');
     expect(authService.unlockSession).not.toHaveBeenCalled();
     expect(screen.getByTestId('has-cached-session').textContent).toBe('true');
   });
@@ -630,10 +587,14 @@ describe('SessionContext and Session Timeout UX (APP-017)', () => {
     expect(authService.elevateSessionWithPassword).toHaveBeenCalledWith('master-pw');
   });
 
-  it('handles timeout=0 dailyPay action via ephemeral PIN unlock+lock and passes null instead of raw PIN', async () => {
+  it('handles timeout=0 dailyPay action via single-use backend grant and passes grant instead of raw PIN', async () => {
+    const mockGrant = 'hmc_grant_0123456789abcdef0123456789abcdef';
     (authService.getSessionStatus as Mock).mockResolvedValue(dailyPayStatus(false));
     (settingsService.getConfig as Mock).mockResolvedValue(makeAppConfig(0));
-    (authService.unlockSessionWithPin as Mock).mockResolvedValue(dailyPayStatus(false));
+    (authService.unlockSessionWithPin as Mock).mockResolvedValue({
+      ...dailyPayStatus(false),
+      oneShotGrant: mockGrant,
+    });
 
     let sessionCtx!: ReturnType<typeof useSession>;
     render(
@@ -665,9 +626,9 @@ describe('SessionContext and Session Timeout UX (APP-017)', () => {
     });
 
     await expect(actionPromise).resolves.toBe('ephemeral-pin-ok');
-    expect(seenPwd).toBeNull();
-    expect(authService.unlockSessionWithPin).toHaveBeenCalledWith('246810', 30, 'alice_folder');
-    expect(authService.lockSession).toHaveBeenCalled();
+    expect(seenPwd).toBe(mockGrant);
+    expect(authService.unlockSessionWithPin).toHaveBeenCalledWith('246810', 'alice_folder');
+    expect(authService.lockSession).not.toHaveBeenCalled();
     expect(screen.getByTestId('has-cached-session').textContent).toBe('false');
   });
 
@@ -709,7 +670,7 @@ describe('SessionContext and Session Timeout UX (APP-017)', () => {
 
     expect(screen.getByText('Invalid password')).toBeInTheDocument();
     expect(actionCalls).toBe(0);
-    expect(authService.unlockSession).toHaveBeenCalledWith('wrong-secret', 0);
+    expect(authService.unlockSession).toHaveBeenCalledWith('wrong-secret');
 
     fireEvent.change(await screen.findByPlaceholderText('Profile Password'), {
       target: { value: 'full-secret' },
@@ -721,7 +682,7 @@ describe('SessionContext and Session Timeout UX (APP-017)', () => {
     await expect(actionPromise).resolves.toBe('t0-full-ok');
     expect(actionCalls).toBe(1);
     expect(seenPwd).toBe('full-secret');
-    expect(authService.unlockSession).toHaveBeenLastCalledWith('full-secret', 0);
+    expect(authService.unlockSession).toHaveBeenLastCalledWith('full-secret');
     expect(screen.getByTestId('has-cached-session').textContent).toBe('false');
   });
 
@@ -855,5 +816,112 @@ describe('SessionContext and Session Timeout UX (APP-017)', () => {
     await expect(actionPromise).resolves.toBe('switched-master-ok');
     expect(authService.elevateSessionWithPassword).toHaveBeenCalledWith('master-pw');
     expect(screen.getByTestId('has-cached-session').textContent).toBe('true');
+  });
+
+  it('does not coalesce queued stepUp actions when timeout=0', async () => {
+    (authService.getSessionStatus as Mock).mockResolvedValue(dailyPayStatus(false));
+    (settingsService.getConfig as Mock).mockResolvedValue(makeAppConfig(0));
+    (authService.elevateSessionWithPassword as Mock).mockResolvedValue(dailyPayStatus(false, true));
+
+    let sessionCtx!: ReturnType<typeof useSession>;
+    render(
+      <SessionProvider>
+        <SessionConsumer onContextReady={(ctx) => { sessionCtx = ctx; }} />
+      </SessionProvider>
+    );
+
+    await act(async () => {
+      screen.getByText('Login Alice').click();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('base-access-mode').textContent).toBe('dailyPay');
+    });
+
+    let p1!: Promise<unknown>;
+    let p2!: Promise<unknown>;
+    await act(async () => {
+      p1 = sessionCtx.requireFullAccess(async (pwd) => `first:${pwd}`);
+      p2 = sessionCtx.requireFullAccess(async (pwd) => `second:${pwd}`);
+    });
+
+    fireEvent.change(await screen.findByPlaceholderText('Profile Password'), {
+      target: { value: 'pw-1' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    });
+    await expect(p1).resolves.toBe('first:pw-1');
+
+    // Second queued stepUp must prompt independently when timeout === 0
+    fireEvent.change(await screen.findByPlaceholderText('Profile Password'), {
+      target: { value: 'pw-2' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    });
+    await expect(p2).resolves.toBe('second:pw-2');
+    expect(authService.elevateSessionWithPassword).toHaveBeenCalledTimes(2);
+  });
+
+  it('K2: discards in-flight auth callback if logout/cancel happens before elevate resolves', async () => {
+    (authService.getSessionStatus as Mock).mockResolvedValue(dailyPayStatus(false));
+    (settingsService.getConfig as Mock).mockResolvedValue(makeAppConfig(300));
+
+    let resolveElevate!: (status: ReturnType<typeof dailyPayStatus>) => void;
+    (authService.elevateSessionWithPassword as Mock).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveElevate = resolve;
+        }),
+    );
+
+    let sessionCtx!: ReturnType<typeof useSession>;
+    render(
+      <SessionProvider>
+        <SessionConsumer onContextReady={(ctx) => { sessionCtx = ctx; }} />
+      </SessionProvider>
+    );
+
+    await act(async () => {
+      screen.getByText('Login Alice').click();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('base-access-mode').textContent).toBe('dailyPay');
+    });
+
+    const staleCallback = vi.fn().mockResolvedValue('should-never-run');
+    let pendingPromise!: Promise<unknown>;
+    await act(async () => {
+      pendingPromise = sessionCtx.requireFullAccess(staleCallback);
+    });
+    const handledRejection = pendingPromise.catch((err) => err);
+
+    fireEvent.change(await screen.findByPlaceholderText('Profile Password'), {
+      target: { value: 'master-pw' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    });
+
+    expect(authService.elevateSessionWithPassword).toHaveBeenCalledWith('master-pw');
+
+    // Cancel / log out before the backend call resolves
+    await act(async () => {
+      sessionCtx.notifyLogout();
+    });
+
+    const rejection = await handledRejection;
+    expect(rejection).toBeInstanceOf(Error);
+    expect((rejection as Error).message).toMatch(/logged out|cancelled/i);
+
+    // Late resolution of the superseded unlock attempt must NOT run the callback or elevate state
+    await act(async () => {
+      resolveElevate(dailyPayStatus(true, true));
+      await Promise.resolve();
+    });
+
+    expect(staleCallback).not.toHaveBeenCalled();
+    expect(screen.getByTestId('is-authenticated').textContent).toBe('false');
+    expect(screen.getByTestId('has-cached-session').textContent).toBe('false');
   });
 });

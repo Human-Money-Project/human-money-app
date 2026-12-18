@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Contact, PublicProfile, FrontendTrustChangeImpact } from '../../types';
 import { FrontendSyncDescriptor } from '../../types/market';
+import { contactService } from '../../services/contactService';
 import { marketService } from '../../services/marketService';
 import { profileService } from '../../services/profileService';
 import { useOptionalSession } from '../../context/SessionContext';
@@ -14,7 +15,7 @@ import { ModalShell } from '../ui/ModalShell';
 import { TrustLevelRadioCards } from './TrustLevelRadioCards';
 import { readFromClipboard } from '../../utils/clipboard';
 import { parseContactCard, parseHumocoInput, normalizeSyncUrlInput } from '../../utils/humocoUri';
-import { isExactSameUserId, isSameRootIdentity } from '../../utils/userIdHelper';
+import { isExactSameUserId, isSameRootIdentity, truncateUserId } from '../../utils/userIdHelper';
 import { notifySyncStatusUpdated } from '../../utils/syncEvents';
 import { Clipboard, CheckCircle2, AlertCircle, Server, Trash2 } from 'lucide-react';
 
@@ -54,13 +55,35 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
     const [syncError, setSyncError] = useState<string | null>(null);
     const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
     const [isSaving, setIsSaving] = useState(false);
+    const [isResolvingCard, setIsResolvingCard] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [ownUserId, setOwnUserId] = useState<string>('');
     const [ownUserIdLoaded, setOwnUserIdLoaded] = useState<boolean>(false);
+    const [allContacts, setAllContacts] = useState<Contact[]>([]);
+    const [hasManualTrustOverride, setHasManualTrustOverride] = useState<boolean>(false);
+    const isMountedRef = useRef(true);
+    const cardResolveGenRef = useRef(0);
+    const probeGenRef = useRef(0);
+    const firstNameRef = useRef(firstName);
+    firstNameRef.current = firstName;
+    const lastNameRef = useRef(lastName);
+    lastNameRef.current = lastName;
+    const organizationRef = useRef(organization);
+    organizationRef.current = organization;
+
+    useEffect(() => {
+        isMountedRef.current = true;
+        return () => {
+            isMountedRef.current = false;
+            cardResolveGenRef.current += 1;
+            probeGenRef.current += 1;
+        };
+    }, []);
 
     useEffect(() => {
         if (!isOpen) {
             setOwnUserIdLoaded(false);
+            setAllContacts([]);
             return;
         }
         let cancelled = false;
@@ -75,13 +98,40 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
             .finally(() => {
                 if (!cancelled) setOwnUserIdLoaded(true);
             });
+        if (!existingContact) {
+            Promise.resolve(contactService.getContacts?.())
+                .then((list) => {
+                    if (!cancelled && Array.isArray(list)) {
+                        setAllContacts(list);
+                    }
+                })
+                .catch(() => {});
+        }
         return () => {
             cancelled = true;
         };
-    }, [isOpen]);
+    }, [isOpen, existingContact]);
 
     const isExactSelf = isExactSameUserId(did, ownUserId);
     const isOwnSubaccount = !isExactSelf && isSameRootIdentity(did, ownUserId);
+    const siblingContact =
+        !existingContact && !isExactSelf && !isOwnSubaccount && did.trim()
+            ? allContacts.find(
+                  (c) => !isExactSameUserId(c.did, did) && isSameRootIdentity(c.did, did),
+              ) || null
+            : null;
+
+    useEffect(() => {
+        probeGenRef.current += 1;
+        setHasManualTrustOverride(false);
+        setIsProbingSync(false);
+        setSyncError(null);
+    }, [did, existingContact, isOpen]);
+
+    const displayedTrustLevel =
+        !existingContact && siblingContact && !hasManualTrustOverride
+            ? (siblingContact.trustLevel ?? null)
+            : trustLevel;
 
     useEffect(() => {
         let cancelled = false;
@@ -92,7 +142,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
             }
             return;
         }
-        const targetLvl = trustLevel ?? 0;
+        const targetLvl = displayedTrustLevel ?? 0;
         marketService.previewContactTrustChange(did.trim(), targetLvl)
             .then((impact) => {
                 if (!cancelled) {
@@ -105,7 +155,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
         return () => {
             cancelled = true;
         };
-    }, [did, trustLevel, ownUserIdLoaded, isExactSelf, isOwnSubaccount]);
+    }, [did, trustLevel, displayedTrustLevel, ownUserIdLoaded, isExactSelf, isOwnSubaccount]);
 
     const predefinedTags = ["Friends", "Business", "Favorites"];
     const availableTags = Array.from(new Set([...predefinedTags, ...tags]));
@@ -149,6 +199,8 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                 setSyncs(initSyncs);
             }
         }
+        cardResolveGenRef.current += 1;
+        setIsResolvingCard(false);
         setError(null);
         setSyncInputUrl('');
         setSyncError(null);
@@ -156,10 +208,53 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
     }, [existingContact, initialProfile, initialDid, initialSyncUrls, isOpen]);
 
     const applyContactCard = async (rawText: string) => {
+        const parsedInput = parseHumocoInput(rawText);
+        if (parsedInput?.kind === 'card') {
+            const resolveGen = ++cardResolveGenRef.current;
+            setIsResolvingCard(true);
+            try {
+                const resolved = await marketService.resolveCardRecipient(parsedInput.payload);
+                if (!isMountedRef.current || cardResolveGenRef.current !== resolveGen) {
+                    return;
+                }
+                setDid(resolved.recipientId);
+                if (
+                    resolved.displayName &&
+                    !firstNameRef.current &&
+                    !lastNameRef.current &&
+                    !organizationRef.current
+                ) {
+                    const parts = resolved.displayName.trim().split(/\s+/);
+                    if (parts.length === 1) {
+                        setFirstName(parts[0]);
+                    } else {
+                        setFirstName(parts[0]);
+                        setLastName(parts.slice(1).join(' '));
+                    }
+                }
+            } catch (e) {
+                if (!isMountedRef.current || cardResolveGenRef.current !== resolveGen) {
+                    return;
+                }
+                setError(translateError(e, t));
+            } finally {
+                if (isMountedRef.current && cardResolveGenRef.current === resolveGen) {
+                    setIsResolvingCard(false);
+                }
+            }
+            return;
+        }
+        cardResolveGenRef.current += 1;
+        setIsResolvingCard(false);
         const parsed = parseContactCard(rawText);
         if (parsed) {
             setDid(parsed.did);
-            if (parsed.name && !firstName && !lastName && !organization) {
+            if (
+                parsed.name &&
+                !firstNameRef.current &&
+                !lastNameRef.current &&
+                !organizationRef.current
+            ) {
                 const parts = parsed.name.trim().split(/\s+/);
                 if (parts.length === 1) {
                     setFirstName(parts[0]);
@@ -200,8 +295,9 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                 setError(t('contacts.emptyClipboard'));
                 return;
             }
+            const parsedInput = parseHumocoInput(text);
             const parsed = parseContactCard(text);
-            if (!parsed) {
+            if (!parsed && parsedInput?.kind !== 'card') {
                 setError(t('contacts.invalidClipboardContent'));
                 return;
             }
@@ -226,10 +322,12 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
             setSyncError(t('contacts.syncAlreadyAdded'));
             return;
         }
+        const gen = ++probeGenRef.current;
         setIsProbingSync(true);
         setSyncError(null);
         try {
             const info = await marketService.probePublicSync(normalized);
+            if (!isMountedRef.current || probeGenRef.current !== gen) return;
             if (!info || !info.dropPub) {
                 setSyncError(t('contacts.syncProbeFailed'));
                 return;
@@ -246,10 +344,13 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
             setSyncs(prev => [...prev, newSync].slice(0, 2));
             setSyncInputUrl('');
         } catch (err) {
+            if (!isMountedRef.current || probeGenRef.current !== gen) return;
             console.error("Failed to probe sync service:", err);
             setSyncError(t('contacts.syncProbeFailed'));
         } finally {
-            setIsProbingSync(false);
+            if (isMountedRef.current && probeGenRef.current === gen) {
+                setIsProbingSync(false);
+            }
         }
     };
 
@@ -261,7 +362,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
     if (!isOpen) return null;
 
     const handleSave = async () => {
-        if (!did.trim()) return;
+        if (isResolvingCard || !did.trim()) return;
         if (isExactSelf) {
             setError(t('contacts.selfActiveProfileHint'));
             return;
@@ -270,7 +371,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
         setIsSaving(true);
         setError(null);
         try {
-            const effectiveTrustLevel = isOwnSubaccount ? null : trustLevel;
+            const effectiveTrustLevel = isOwnSubaccount ? null : displayedTrustLevel;
             const contact: Contact = {
                 ...(existingContact || {}),
                 did: did.trim(),
@@ -357,7 +458,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                     <button
                         type="button"
                         onClick={handleSave}
-                        disabled={isSaving || !did.trim() || isExactSelf}
+                        disabled={isSaving || isResolvingCard || !did.trim() || isExactSelf}
                         className="flex-[2] py-3 px-4 rounded-xl bg-theme-primary text-white font-bold hover:bg-theme-accent disabled:opacity-50 disabled:hover:bg-theme-primary transition-all shadow-lg shadow-theme-primary/20 active:scale-[0.98]"
                     >
                         {isSaving ? t('contacts.saving') : (existingContact ? t('contacts.updateContact') : t('contacts.saveContact'))}
@@ -392,14 +493,18 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                                             applyContactCard(rawVal);
                                             return;
                                         }
-                                        if (parsed?.kind === 'card' && parsed.did) {
-                                            setDid(parsed.did);
+                                        if (parsed?.kind === 'card') {
+                                            void applyContactCard(rawVal);
                                             return;
                                         }
                                         if (parsed?.kind === 'did') {
+                                            cardResolveGenRef.current += 1;
+                                            setIsResolvingCard(false);
                                             setDid(parsed.did);
                                             return;
                                         }
+                                        cardResolveGenRef.current += 1;
+                                        setIsResolvingCard(false);
                                         const val = rawVal.replace(/\s+/g, '');
                                         setDid(val);
                                     }}
@@ -631,7 +736,28 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                         <p className="text-[11px] text-theme-light leading-tight">
                             {t('contacts.trustNetworkHint')}
                         </p>
-                        <div className="pt-1">
+                        <div className="pt-1 space-y-2">
+                            {siblingContact && (
+                                <div
+                                    data-testid="sibling-prefix-trust-notice"
+                                    className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-xs font-medium text-sky-900 flex items-start gap-2"
+                                >
+                                    <AlertCircle size={15} className="shrink-0 mt-0.5 text-sky-600" />
+                                    <span>
+                                        {t('contacts.siblingPrefixTrustHint', {
+                                            name:
+                                                [
+                                                    siblingContact.profile.firstName,
+                                                    siblingContact.profile.lastName,
+                                                ]
+                                                    .filter(Boolean)
+                                                    .join(' ') ||
+                                                siblingContact.profile.organization ||
+                                                truncateUserId(siblingContact.did),
+                                        })}
+                                    </span>
+                                </div>
+                            )}
                             {isOwnSubaccount ? (
                                 <div
                                     data-testid="own-subaccount-trust-notice"
@@ -642,8 +768,11 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                                 </div>
                             ) : (
                                 <TrustLevelRadioCards
-                                    value={trustLevel}
-                                    onChange={(lvl) => setTrustLevel(lvl)}
+                                    value={displayedTrustLevel}
+                                    onChange={(lvl) => {
+                                        setHasManualTrustOverride(true);
+                                        setTrustLevel(lvl);
+                                    }}
                                     allowUnrated={true}
                                 />
                             )}

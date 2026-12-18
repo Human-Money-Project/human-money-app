@@ -1,10 +1,9 @@
 use crate::models::{
     FieldAudience, FrontendAdInput, FrontendBoardItem, FrontendError, FrontendForwardCardExport,
     FrontendImportCardResult, FrontendMarketPerson, FrontendMarketSnapshot,
-    FrontendMyMarketProfile, FrontendSaveMyMarketProfileRequest, FrontendSyncDescriptor,
-    FrontendTrustTier, StoredAppNotices, StoredOwnMarketProfile,
+    FrontendMyMarketProfile, FrontendResolvedCardRecipient, FrontendSaveMyMarketProfileRequest,
+    FrontendSyncDescriptor, FrontendTrustTier, StoredAppNotices, StoredOwnMarketProfile,
 };
-use crate::services::common::DropChannelSigner;
 use crate::settings::StoredPublicSync;
 use crate::state::{AppState, CONTACTS_DATA_NAME, MARKET_CARD_STORE_KEY, MARKET_OWN_PROFILE_KEY};
 use crate::sync_client;
@@ -61,25 +60,83 @@ pub(crate) fn build_card_drops(
     public_syncs: &[StoredPublicSync],
     my_prefix: Option<&str>,
 ) -> Vec<humoco_market::DropDescriptor> {
-    let mut drops: Vec<humoco_market::DropDescriptor> =
-        selected_syncs.iter().cloned().map(Into::into).collect();
+    use crate::services::sync_endpoints::{
+        canonical_drop_pub_hex, is_endpoint_revoked, normalize_sync_url,
+    };
+
+    let mut seen_urls = std::collections::HashSet::new();
+    let mut drops: Vec<humoco_market::DropDescriptor> = Vec::new();
+
+    for d in selected_syncs {
+        if is_endpoint_revoked(&d.status) {
+            continue;
+        }
+        let write_trimmed = d.write_url.trim();
+        let read_trimmed = d.read_url.trim();
+        if sync_client::validate_sync_url(write_trimmed).is_err()
+            || sync_client::validate_sync_read_url(read_trimmed).is_err()
+        {
+            continue;
+        }
+        let Ok(clean_drop_pub) = canonical_drop_pub_hex(&d.drop_pub) else {
+            continue;
+        };
+        let slot_id = match d
+            .slot_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(sid) => {
+                if humoco_market::parse_slot_id(sid).is_err() {
+                    continue;
+                }
+                Some(sid.to_string())
+            }
+            None => None,
+        };
+        let norm = normalize_sync_url(write_trimmed);
+        if norm.is_empty() || !seen_urls.insert(norm) {
+            continue;
+        }
+        drops.push(humoco_market::DropDescriptor {
+            write_url: write_trimmed.to_string(),
+            read_url: read_trimmed.to_string(),
+            slot_id,
+            drop_pub: clean_drop_pub,
+        });
+    }
 
     for pd in public_syncs {
-        if pd.enabled
-            && !pd.write_url.is_empty()
-            && !pd.read_url.is_empty()
-            && !pd.drop_pub.is_empty()
-            && !drops.iter().any(|d| d.write_url == pd.write_url)
-        {
-            let slot_id = humoco_market::format_slot_id(&pd.access_pubkey, my_prefix)
-                .unwrap_or_else(|_| pd.access_pubkey.clone());
-            drops.push(humoco_market::DropDescriptor {
-                write_url: pd.write_url.clone(),
-                read_url: pd.read_url.clone(),
-                slot_id: Some(slot_id),
-                drop_pub: pd.drop_pub.clone(),
-            });
+        if !pd.enabled || is_endpoint_revoked(&pd.status) {
+            continue;
         }
+        let write_trimmed = pd.write_url.trim();
+        let read_trimmed = pd.read_url.trim();
+        if sync_client::validate_sync_url(write_trimmed).is_err()
+            || sync_client::validate_sync_read_url(read_trimmed).is_err()
+        {
+            continue;
+        }
+        let Ok(clean_drop_pub) = canonical_drop_pub_hex(&pd.drop_pub) else {
+            continue;
+        };
+        let Ok(clean_access_pk) = canonical_drop_pub_hex(&pd.access_pubkey) else {
+            continue;
+        };
+        let Ok(slot_id) = humoco_market::format_slot_id(&clean_access_pk, my_prefix) else {
+            continue;
+        };
+        let norm = normalize_sync_url(write_trimmed);
+        if norm.is_empty() || !seen_urls.insert(norm) {
+            continue;
+        }
+        drops.push(humoco_market::DropDescriptor {
+            write_url: write_trimmed.to_string(),
+            read_url: read_trimmed.to_string(),
+            slot_id: Some(slot_id),
+            drop_pub: clean_drop_pub,
+        });
     }
 
     drops.truncate(humoco_market::MAX_CARD_DROPS);
@@ -120,7 +177,7 @@ pub(crate) fn load_own_market_profile_state(
         password,
     ) {
         Ok(stored) => {
-            *state.own_market_profile.lock().unwrap() = Some(stored.clone());
+            state.set_cached_own_market_profile_for_service(service, Some(stored.clone()));
             Ok(stored)
         }
         Err(
@@ -131,7 +188,7 @@ pub(crate) fn load_own_market_profile_state(
                 | human_money_core::error::AppError::SessionExpired { .. },
             ),
         ) if password.is_none() => {
-            if let Some(cached) = state.own_market_profile.lock().unwrap().clone() {
+            if let Some(cached) = state.cache_own_market_profile() {
                 return Ok(cached);
             }
             Err(FrontendError::from(
@@ -166,19 +223,19 @@ fn save_own_market_profile_state(
 ) -> Result<(), FrontendError> {
     crate::state::save_encrypted_json(service, MARKET_OWN_PROFILE_KEY, stored, password)
         .map_err(FrontendError::from)?;
-    *state.own_market_profile.lock().unwrap() = Some(stored.clone());
+    state.set_cached_own_market_profile_for_service(service, Some(stored.clone()));
     Ok(())
 }
 
 fn cleanup_unused_own_media(
     service: &mut AppService,
-    ads: &[humoco_market::Ad],
+    ads: &[crate::models::StoredOwnAd],
     old_token: &str,
     password: Option<&str>,
 ) {
     let is_used = ads
         .iter()
-        .any(|a| a.image_token.as_deref() == Some(old_token));
+        .any(|a| a.ad.image_token.as_deref() == Some(old_token));
     if !is_used {
         let _ = crate::state::save_encrypted_bytes(
             service,
@@ -196,30 +253,33 @@ fn encode_media_data_uri(media_bytes: &[u8]) -> String {
     format!("{}{}", prefix, STANDARD.encode(media_bytes))
 }
 
-fn try_load_cached_media(
+fn try_load_cached_media_bytes(
     service: &mut AppService,
     storage_key: &str,
+    is_local_sidecar: bool,
     password: Option<&str>,
-) -> Result<Option<String>, FrontendError> {
-    let Some(media_bytes) = crate::state::load_encrypted_bytes_opt(service, storage_key, password)
-        .map_err(FrontendError::from)?
-    else {
+) -> Result<Option<Vec<u8>>, FrontendError> {
+    let media_bytes_opt = if is_local_sidecar {
+        crate::state::load_local_sidecar_bytes_opt(service, storage_key, password)
+    } else {
+        crate::state::load_encrypted_bytes_opt(service, storage_key, password)
+    }
+    .map_err(FrontendError::from)?;
+    let Some(media_bytes) = media_bytes_opt else {
         return Ok(None);
     };
     if media_bytes.is_empty() || humoco_market::validate_ad_media(&media_bytes).is_err() {
         return Ok(None);
     }
-    Ok(Some(encode_media_data_uri(&media_bytes)))
+    Ok(Some(media_bytes))
 }
 
 pub(crate) fn get_own_card_max_hops_inner(
     state: &AppState,
     service: &mut AppService,
     password: Option<&str>,
-) -> u8 {
-    load_own_market_profile_state(state, service, password)
-        .map(|s| s.max_hops.clamp(1, 3))
-        .unwrap_or(1)
+) -> Result<u8, FrontendError> {
+    load_own_market_profile_state(state, service, password).map(|s| s.max_hops.clamp(1, 3))
 }
 
 pub(crate) fn update_shrink_window(
@@ -258,8 +318,7 @@ pub(crate) fn sign_unpublish_tombstone_card(
     let my_signing_key = service
         .with_wallet_and_identity(|_w, id| id.signing_key.clone())
         .map_err(FrontendError::from)?;
-    let root_did = human_money_core::crypto::create_user_id(&my_signing_key.verifying_key(), None)
-        .map_err(|e| FrontendError::from(format!("Failed to create user ID: {}", e)))?;
+    let card_did = prev.payload.recipient_id().to_string();
 
     let prev_hops = prev.payload.max_hops.clamp(1, 3);
     let active_hops = if now < stored.shrink_until {
@@ -273,7 +332,7 @@ pub(crate) fn sign_unpublish_tombstone_card(
     let v = humoco_market::next_card_version(Some(prev.payload.v), now);
     let valid_until = now.saturating_add(30 * 86_400);
     let payload_input = humoco_market::CardPayloadInput {
-        did: root_did,
+        did: card_did,
         v,
         valid_until,
         max_hops: active_hops,
@@ -315,12 +374,13 @@ pub(crate) fn bump_own_card_version_for_eviction(
     }
 }
 
-pub(crate) fn set_own_card_max_hops_inner(
+pub(crate) fn prepare_own_card_max_hops_for_write(
     state: &AppState,
     service: &mut AppService,
     max_hops: u8,
+    bump_for_eviction: bool,
     password: Option<&str>,
-) -> Result<u8, FrontendError> {
+) -> Result<StoredOwnMarketProfile, FrontendError> {
     service
         .require_access_mode(human_money_core::AccessMode::DailyPay, password)
         .map_err(FrontendError::from)?;
@@ -333,11 +393,24 @@ pub(crate) fn set_own_card_max_hops_inner(
     if stored.published {
         let drops = load_drops_from_settings(state, service, None, password)?;
         rebuild_and_sign_own_card_with_drops(service, &mut stored, now, Some(drops))?;
+    } else if bump_for_eviction && stored.last_card.is_some() {
+        sign_unpublish_tombstone_card(service, &mut stored, now)?;
     }
 
-    save_own_market_profile_state(state, service, &stored, password)?;
+    Ok(stored)
+}
 
-    Ok(clamped)
+#[allow(dead_code)]
+pub(crate) fn set_own_card_max_hops_inner(
+    state: &AppState,
+    service: &mut AppService,
+    max_hops: u8,
+    password: Option<&str>,
+) -> Result<u8, FrontendError> {
+    let stored = prepare_own_card_max_hops_for_write(state, service, max_hops, false, password)?;
+    let max_hops_out = stored.max_hops;
+    save_own_market_profile_state(state, service, &stored, password)?;
+    Ok(max_hops_out)
 }
 
 pub fn sync_own_card_drops_on_settings_change(
@@ -373,15 +446,28 @@ pub fn rebuild_and_sign_own_card_with_drops(
     now: u64,
     override_drops: Option<Vec<humoco_market::DropDescriptor>>,
 ) -> Result<(), FrontendError> {
+    rebuild_and_sign_own_card_with_drops_and_profile(service, stored, now, override_drops, None)
+}
+
+pub(crate) fn rebuild_and_sign_own_card_with_drops_and_profile(
+    service: &mut AppService,
+    stored: &mut StoredOwnMarketProfile,
+    now: u64,
+    override_drops: Option<Vec<humoco_market::DropDescriptor>>,
+    draft_profile: Option<&human_money_core::models::profile::PublicProfile>,
+) -> Result<(), FrontendError> {
     let (my_identity, my_signing_key) = service
         .with_wallet_and_identity(|_w, id| (id.clone(), id.signing_key.clone()))
         .map_err(FrontendError::from)?;
     let my_account_id = humoco_market::canonicalize_owner_account_id(&my_identity.user_id)
         .map_err(FrontendError::from)?;
 
-    let profile = service
-        .with_wallet(|w| w.profile.to_public_profile())
-        .map_err(FrontendError::from)?;
+    let profile = match draft_profile {
+        Some(p) => p.clone(),
+        None => service
+            .with_wallet(|w| w.profile.to_public_profile())
+            .map_err(FrontendError::from)?,
+    };
 
     let max_hops = stored.max_hops.clamp(1, 3);
     let envelope_max_hops = if now < stored.shrink_until {
@@ -570,11 +656,11 @@ pub fn rebuild_and_sign_own_card_with_drops(
         items.push((humoco_market::CardItem::Skill(skill.clone()), max_hops));
     }
 
-    // Active Ads
+    // Active published Ads (local drafts remain excluded from signed card)
     let mut active_ad_count = 0u8;
-    for ad in &stored.ads {
-        if ad.expires_at > now {
-            items.push((humoco_market::CardItem::Ad(ad.clone()), max_hops));
+    for entry in &stored.ads {
+        if entry.is_published_active(now) {
+            items.push((humoco_market::CardItem::Ad(entry.ad.clone()), max_hops));
             active_ad_count += 1;
         }
     }
@@ -609,87 +695,25 @@ pub fn rebuild_and_sign_own_card_with_drops(
     Ok(())
 }
 
-async fn delete_remote_card_slots(state: &AppState, password: Option<&str>) {
-    let (my_ed_sk, master_seed, my_prefix, drops) = {
-        let mut service = match state.service.lock() {
-            Ok(s) => s,
-            Err(_) => return,
-        };
-        let (my_ed_sk, my_prefix) = match service.with_wallet_and_identity(|_w, id| {
-            let pfx = human_money_core::crypto::get_prefix_from_user_id(&id.user_id)
-                .map(|s| s.to_string());
-            (id.signing_key.clone(), pfx)
-        }) {
-            Ok(k) => k,
-            Err(_) => return,
-        };
-        let master_seed = my_ed_sk.to_bytes();
-        let security_policy = match state.get_or_load_security_policy(&mut service, password) {
-            Ok(p) => p,
-            Err(_) => return,
-        };
-        let mut drops = security_policy.market_selected_syncs;
-        for pd in security_policy.public_syncs {
-            if pd.enabled {
-                drops.push(FrontendSyncDescriptor {
-                    write_url: pd.write_url,
-                    read_url: pd.read_url,
-                    slot_id: Some(pd.access_pubkey),
-                    drop_pub: pd.drop_pub,
-                    last_seen_at: None,
-                    last_error_at: None,
-                    fail_count: 0,
-                    status: "active".to_string(),
-                    last_probed_at: None,
-                    ..Default::default()
-                });
-            }
-        }
-        (my_ed_sk, master_seed, my_prefix, drops)
-    };
-    let client = sync_client::create_sync_http_client();
-    let now = sync_client::current_unix_timestamp();
-    let delta_prefix = humoco_market::derive_delta_prefix(my_prefix.as_deref());
-    for drop_desc in drops {
-        let dd: humoco_market::DropDescriptor = drop_desc.into();
-        let signer = DropChannelSigner {
-            is_public: false,
-            master_seed: &master_seed,
-            my_ed_sk: &my_ed_sk,
-            drop_desc: &dd,
-        };
-        for prefix in [my_prefix.as_deref(), Some(delta_prefix.as_str())] {
-            let nonce = sync_client::generate_sync_nonce();
-            if let Ok(signed) = signer.sign_request("DELETE", "card", prefix, now, &nonce, b"") {
-                let _ = sync_client::delete_slot(&client, &dd.write_url, &signed, "card").await;
-            }
-        }
-    }
-}
-
-pub fn get_my_market_profile_impl(
-    password: Option<String>,
-    state: &AppState,
+fn build_my_market_profile_dto(
+    service: &AppService,
+    stored: StoredOwnMarketProfile,
+    now: u64,
 ) -> Result<FrontendMyMarketProfile, FrontendError> {
-    let mut service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
-    let stored = load_own_market_profile_state(state, &mut service, password.as_deref())?;
-
     let core_profile = service
         .with_wallet(|w| w.profile.to_public_profile())
         .map_err(FrontendError::from)?;
 
-    let now = chrono::Utc::now().timestamp().max(0) as u64;
-
     let media_used_count = stored
         .ads
         .iter()
-        .filter(|a| a.expires_at > now && a.image_token.is_some())
+        .filter(|a| a.is_published_active(now) && a.ad.image_token.is_some())
         .count();
 
     let ads = stored
         .ads
         .iter()
-        .map(|a| crate::models::FrontendMyAd::from_ad(a, now))
+        .map(|a| crate::models::FrontendMyAd::from_own_ad(a, now))
         .collect();
 
     let (share_uri, file_wire, qr_svg, qr_is_partial) = if stored.published {
@@ -731,6 +755,18 @@ pub fn get_my_market_profile_impl(
     })
 }
 
+pub fn get_my_market_profile_impl(
+    password: Option<String>,
+    state: &AppState,
+) -> Result<FrontendMyMarketProfile, FrontendError> {
+    let (mut service, resolved_pw) = state
+        .authorize_and_lock_secret(crate::state::RequiredAccess::Unlocked, password.as_deref())?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    let stored = load_own_market_profile_state(state, &mut service, pw)?;
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    build_my_market_profile_dto(&service, stored, now)
+}
+
 fn coarsen_public_coordinates(raw: &str) -> String {
     let parts: Vec<&str> = raw.split(',').collect();
     if parts.len() == 2 {
@@ -755,11 +791,77 @@ pub fn save_my_market_profile_impl(
     password: Option<String>,
     state: &AppState,
 ) -> Result<FrontendMyMarketProfile, FrontendError> {
-    if let Some(ref pic) = request.profile.picture_url {
-        let pic_trimmed = pic.trim();
-        if !pic_trimmed.is_empty() && humoco_market::is_supported_media_data_uri(pic_trimmed) {
-            humoco_market::validate_avatar_data_uri(pic_trimmed)
-                .map_err(|e| FrontendError::from(e.to_string()))?;
+    let sanitized_picture_url = match request.profile.picture_url.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(pic_trimmed) => {
+            if pic_trimmed.chars().any(char::is_control) {
+                return Err(FrontendError::from(
+                    "Profile picture URL must not contain control characters".to_string(),
+                ));
+            }
+            if pic_trimmed
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+            {
+                humoco_market::validate_avatar_data_uri(pic_trimmed)
+                    .map_err(|e| FrontendError::from(e.to_string()))?;
+            } else {
+                if pic_trimmed.len() > 200 || pic_trimmed.chars().any(char::is_whitespace) {
+                    return Err(FrontendError::from(
+                        "Profile picture URL must be <= 200 chars without whitespace".to_string(),
+                    ));
+                }
+                let parsed = reqwest::Url::parse(pic_trimmed).map_err(|e| {
+                    FrontendError::from(format!("Invalid profile picture URL: {}", e))
+                })?;
+                if parsed.scheme() != "https"
+                    || parsed.host_str().is_none()
+                    || !parsed.username().is_empty()
+                    || parsed.password().is_some()
+                {
+                    return Err(FrontendError::from(
+                        "Profile picture URL must use https:// without userinfo".to_string(),
+                    ));
+                }
+            }
+            Some(pic_trimmed.to_string())
+        }
+    };
+
+    if request.skills.len() > humoco_market::MAX_SKILLS_PER_CARD {
+        return Err(FrontendError::from(format!(
+            "Skill count {} exceeds maximum {}",
+            request.skills.len(),
+            humoco_market::MAX_SKILLS_PER_CARD
+        )));
+    }
+    for skill in &request.skills {
+        let title_count = skill.title.trim().chars().count();
+        if title_count == 0 || skill.title.chars().count() > humoco_market::MAX_SKILL_TITLE_CHARS {
+            return Err(FrontendError::from(format!(
+                "Skill title length must be between 1 and {}",
+                humoco_market::MAX_SKILL_TITLE_CHARS
+            )));
+        }
+        if let Some(ref text) = skill.text {
+            let text_count = text.chars().count();
+            if text_count > humoco_market::MAX_SKILL_TEXT_CHARS {
+                return Err(FrontendError::from(format!(
+                    "Skill text length {} exceeds maximum {}",
+                    text_count,
+                    humoco_market::MAX_SKILL_TEXT_CHARS
+                )));
+            }
+        }
+        if let Some(ref pricing) = skill.pricing {
+            let pricing_count = pricing.chars().count();
+            if pricing_count > humoco_market::MAX_PRICING_CHARS {
+                return Err(FrontendError::from(format!(
+                    "Skill pricing length {} exceeds maximum {}",
+                    pricing_count,
+                    humoco_market::MAX_PRICING_CHARS
+                )));
+            }
         }
     }
 
@@ -793,7 +895,7 @@ pub fn save_my_market_profile_impl(
         request.profile.coordinates
     };
     core_profile.url = request.profile.url;
-    core_profile.picture_url = request.profile.picture_url.clone();
+    core_profile.picture_url = sanitized_picture_url;
 
     // Maintainer Decision 7: service_offer is derived from joined skill titles; needs is preserved!
     let service_offer = request
@@ -809,10 +911,8 @@ pub fn save_my_market_profile_impl(
         Some(service_offer)
     };
 
-    service
-        .update_public_profile(core_profile, password.as_deref())
-        .map_err(|e| FrontendError::from(format!("Failed to update Core public profile: {}", e)))?;
-
+    // Build and sign the draft Market profile BEFORE committing Core profile so validation
+    // errors fail cleanly and both stores commit inside one WalletTransaction.
     let mut stored = load_own_market_profile_for_write(&mut service, password.as_deref())?;
 
     let now = chrono::Utc::now().timestamp().max(0) as u64;
@@ -823,14 +923,14 @@ pub fn save_my_market_profile_impl(
     stored.max_hops = new_max_hops;
     stored.validity_years = request.validity_years.clamp(1, 3);
     stored.allow_inquiries = request.allow_inquiries;
-    for ad in &mut stored.ads {
-        ad.allow_inquiries = request.allow_inquiries;
+    for entry in &mut stored.ads {
+        entry.ad.allow_inquiries = request.allow_inquiries;
     }
 
     if let Some(pub_flag) = request.published {
         if pub_flag {
             stored.published = true;
-        } else {
+        } else if stored.published {
             stored.published = false;
             sign_unpublish_tombstone_card(&mut service, &mut stored, now)?;
         }
@@ -838,50 +938,97 @@ pub fn save_my_market_profile_impl(
 
     if stored.published {
         let drops = load_drops_from_settings(state, &mut service, None, password.as_deref())?;
-        rebuild_and_sign_own_card_with_drops(&mut service, &mut stored, now, Some(drops))?;
+        rebuild_and_sign_own_card_with_drops_and_profile(
+            &mut service,
+            &mut stored,
+            now,
+            Some(drops),
+            Some(&core_profile),
+        )?;
     }
 
-    save_own_market_profile_state(state, &mut service, &stored, password.as_deref())?;
+    let stored_bytes = serde_json::to_vec(&stored).map_err(|e| {
+        FrontendError::from(format!("Failed to serialize own market profile: {}", e))
+    })?;
+    service
+        .update_public_profile_with_companions(
+            core_profile,
+            vec![(
+                crate::state::MARKET_OWN_PROFILE_KEY.to_string(),
+                stored_bytes,
+            )],
+            password.as_deref(),
+        )
+        .map_err(|e| {
+            FrontendError::from(format!("Failed to update Core & market profile: {}", e))
+        })?;
+    state.set_cached_own_market_profile_for_service(&service, Some(stored.clone()));
 
-    drop(service);
-    get_my_market_profile_impl(password, state)
+    build_my_market_profile_dto(&service, stored, now)
 }
 
 pub async fn set_card_published_impl(
     published: bool,
-    delete_remote: bool,
     password: Option<String>,
     state: &AppState,
 ) -> Result<FrontendMyMarketProfile, FrontendError> {
     let now = chrono::Utc::now().timestamp().max(0) as u64;
-    {
-        let mut service = state
-            .authorize_and_lock(crate::state::RequiredAccess::DailyPay, password.as_deref())?;
-        let mut stored = load_own_market_profile_for_write(&mut service, password.as_deref())?;
+    let (mut service, resolved_pw) = state
+        .authorize_and_lock_secret(crate::state::RequiredAccess::DailyPay, password.as_deref())?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    let mut stored = load_own_market_profile_for_write(&mut service, pw)?;
 
-        if published {
-            stored.published = true;
-            let drops = load_drops_from_settings(state, &mut service, None, password.as_deref())?;
-            rebuild_and_sign_own_card_with_drops(&mut service, &mut stored, now, Some(drops))?;
-        } else {
-            stored.published = false;
-            if delete_remote {
-                stored.last_card = None;
-                stored.shrink_hops = 0;
-                stored.shrink_until = 0;
-            } else {
-                sign_unpublish_tombstone_card(&mut service, &mut stored, now)?;
-            }
-        }
-
-        save_own_market_profile_state(state, &mut service, &stored, password.as_deref())?;
+    if published {
+        stored.published = true;
+        let drops = load_drops_from_settings(state, &mut service, None, pw)?;
+        rebuild_and_sign_own_card_with_drops(&mut service, &mut stored, now, Some(drops))?;
+    } else if stored.published {
+        stored.published = false;
+        sign_unpublish_tombstone_card(&mut service, &mut stored, now)?;
     }
 
-    if !published && delete_remote {
-        delete_remote_card_slots(state, password.as_deref()).await;
-    }
+    save_own_market_profile_state(state, &mut service, &stored, pw)?;
+    build_my_market_profile_dto(&service, stored, now)
+}
 
-    get_my_market_profile_impl(password, state)
+const MAX_LOCAL_DRAFT_ADS: usize = 30;
+
+fn compute_event_expiry(
+    event_at: u64,
+    event_all_day: bool,
+    now: u64,
+    allow_ongoing_start: bool,
+) -> Result<u64, FrontendError> {
+    if event_at == 0 {
+        return Err(FrontendError::from(
+            "Event date must be a valid positive timestamp".to_string(),
+        ));
+    }
+    let max_expiry = now.saturating_add(humoco_market::AD_MAX_DURATION_SECS);
+    if event_at > max_expiry {
+        return Err(FrontendError::from(
+            "Event date cannot be more than 180 days in the future".to_string(),
+        ));
+    }
+    if !event_all_day && !allow_ongoing_start && event_at < now {
+        return Err(FrontendError::from(
+            "Event start time must be in the future".to_string(),
+        ));
+    }
+    let raw_expiry = if event_all_day {
+        // All-day events store noon UTC of the selected calendar date;
+        // +18h (06:00 UTC next day) keeps the event active until end-of-day across timezones.
+        event_at.saturating_add(64_800)
+    } else {
+        event_at.saturating_add(6 * 3_600)
+    };
+    let expires_at = raw_expiry.min(max_expiry);
+    if expires_at <= now || event_at > expires_at {
+        return Err(FrontendError::from(
+            "Event date must not already be in the past".to_string(),
+        ));
+    }
+    Ok(expires_at)
 }
 
 pub fn upsert_ad_impl(
@@ -889,7 +1036,9 @@ pub fn upsert_ad_impl(
     password: Option<String>,
     state: &AppState,
 ) -> Result<FrontendMyMarketProfile, FrontendError> {
-    if !humoco_market::AD_DURATION_CHOICES_DAYS.contains(&ad_input.duration_days) {
+    if ad_input.kind != humoco_market::AdKind::Event
+        && !humoco_market::AD_DURATION_CHOICES_DAYS.contains(&ad_input.duration_days)
+    {
         return Err(FrontendError::from(
             "duration_days must be 30, 90, or 180".to_string(),
         ));
@@ -928,20 +1077,57 @@ pub fn upsert_ad_impl(
     }
 
     let now = chrono::Utc::now().timestamp().max(0) as u64;
-    let mut service =
-        state.authorize_and_lock(crate::state::RequiredAccess::DailyPay, password.as_deref())?;
-    let mut stored = load_own_market_profile_for_write(&mut service, password.as_deref())?;
+    let (mut service, resolved_pw) = state
+        .authorize_and_lock_secret(crate::state::RequiredAccess::DailyPay, password.as_deref())?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    let mut stored = load_own_market_profile_for_write(&mut service, pw)?;
 
     let existing_idx = ad_input
         .id
         .as_ref()
-        .and_then(|id| stored.ads.iter().position(|a| &a.id == id));
+        .and_then(|id| stored.ads.iter().position(|a| &a.ad.id == id));
 
-    let new_image_token: Option<String> = match ad_input.image_webp_data_uri {
+    let computed_event_expiry = match ad_input.kind {
+        humoco_market::AdKind::Event => {
+            let ev_at = ad_input.event_at.ok_or_else(|| {
+                FrontendError::from("Event ads require an event date".to_string())
+            })?;
+            let allow_ongoing_start = existing_idx
+                .map(|idx| {
+                    let existing = &stored.ads[idx].ad;
+                    existing.kind == humoco_market::AdKind::Event
+                        && existing.event_at == Some(ev_at)
+                        && existing.event_all_day == ad_input.event_all_day
+                })
+                .unwrap_or(false);
+            Some(compute_event_expiry(
+                ev_at,
+                ad_input.event_all_day,
+                now,
+                allow_ongoing_start,
+            )?)
+        }
+        humoco_market::AdKind::Offer | humoco_market::AdKind::Request => {
+            if ad_input.event_at.is_some() || ad_input.event_all_day {
+                return Err(FrontendError::from(
+                    "Offer/Request ads must not specify an event date".to_string(),
+                ));
+            }
+            None
+        }
+    };
+
+    let new_media: Option<(String, Vec<u8>)> = match ad_input.image_webp_data_uri {
         Some(None) => None,
         Some(Some(ref uri)) if uri.trim().is_empty() => None,
         Some(Some(ref uri)) => {
             let uri_trimmed = uri.trim();
+            if uri_trimmed.len() > 140_000 || uri_trimmed.chars().any(char::is_control) {
+                return Err(FrontendError::from(
+                    "Ad image data URI exceeds maximum length or contains control characters"
+                        .to_string(),
+                ));
+            }
             if !humoco_market::is_supported_media_data_uri(uri_trimmed) {
                 return Err(FrontendError::from(format!(
                     "Ad image data URI must start with '{}', '{}', or '{}'",
@@ -966,29 +1152,64 @@ pub fn upsert_ad_impl(
                 humoco_market::seal_media_blob(&root_did, &media_bytes)
                     .map_err(|e| FrontendError::from(e.to_string()))?;
 
-            crate::state::save_encrypted_bytes(
-                &mut service,
-                &crate::state::own_media_storage_key(&token),
-                &media_bytes,
-                password.as_deref(),
-            )
-            .map_err(FrontendError::from)?;
-
-            Some(token)
+            Some((token, media_bytes))
         }
         None => {
             if let Some(idx) = existing_idx {
-                stored.ads[idx].image_token.clone()
+                stored.ads[idx]
+                    .ad
+                    .image_token
+                    .clone()
+                    .map(|t| (t, Vec::new()))
             } else {
                 None
             }
         }
     };
+    let new_image_token = new_media.as_ref().map(|(t, _)| t.clone());
+    let pending_media_blob: Option<(String, Vec<u8>)> = new_media
+        .filter(|(_, bytes)| !bytes.is_empty())
+        .map(|(t, bytes)| (crate::state::own_media_storage_key(&t), bytes));
 
     let mut old_token_to_clean: Option<String> = None;
+    let needs_card_rebuild: bool;
     if let Some(idx) = existing_idx {
-        // Edit existing ad: MUST keep published_at, renewed_at, and expires_at unchanged!
-        let existing = &mut stored.ads[idx];
+        let was_expired = stored.ads[idx].ad.expires_at <= now;
+        let was_published_active = stored.ads[idx].is_published_active(now);
+        let existing_id = stored.ads[idx].ad.id.clone();
+        let was_draft = !stored.ads[idx].published;
+        let target_published = ad_input.published.unwrap_or(!was_draft);
+        let will_be_active = match computed_event_expiry {
+            Some(exp) => exp > now,
+            None => !was_expired || stored.ads[idx].ad.kind == humoco_market::AdKind::Event,
+        };
+        if target_published && will_be_active && !was_published_active {
+            let other_active = stored
+                .ads
+                .iter()
+                .filter(|a| a.ad.id != existing_id && a.is_published_active(now))
+                .count();
+            if other_active >= humoco_market::MAX_ADS_PER_CARD {
+                return Err(FrontendError::with_code(
+                    "error.market.adLimitReached",
+                    "Maximum number of active ads reached.",
+                ));
+            }
+        }
+        let draft_count = stored.ads.iter().filter(|a| !a.published).count();
+        if !target_published && !was_draft && draft_count >= MAX_LOCAL_DRAFT_ADS {
+            return Err(FrontendError::from(format!(
+                "Maximum number of {} local draft ads reached.",
+                MAX_LOCAL_DRAFT_ADS
+            )));
+        }
+
+        // Edit existing Offer/Request: preserve published_at, renewed_at, and expires_at.
+        // For Events (or kind transitions involving Event), sync expires_at with event_at.
+        let entry = &mut stored.ads[idx];
+        entry.published = target_published;
+        let existing = &mut entry.ad;
+        let old_kind = existing.kind;
         let old_token = existing.image_token.clone();
         existing.kind = ad_input.kind;
         existing.title = title_trimmed.to_string();
@@ -998,48 +1219,189 @@ pub fn upsert_ad_impl(
         existing.is_remote = ad_input.is_remote;
         existing.image_token = new_image_token.clone();
 
+        if let Some(new_event_expiry) = computed_event_expiry {
+            existing.event_at = ad_input.event_at;
+            existing.event_all_day = ad_input.event_all_day;
+            if existing.expires_at != new_event_expiry || old_kind != humoco_market::AdKind::Event {
+                existing.expires_at = new_event_expiry;
+                existing.renewed_at = Some(now.max(existing.published_at));
+            }
+        } else {
+            existing.event_at = None;
+            existing.event_all_day = false;
+            if old_kind == humoco_market::AdKind::Event {
+                existing.renewed_at = Some(now.max(existing.published_at));
+                existing.expires_at =
+                    now.saturating_add(ad_input.duration_days.saturating_mul(86_400));
+            }
+        }
+
+        let now_published_active = entry.is_published_active(now);
+        needs_card_rebuild = was_published_active || now_published_active;
+
         if let Some(ref old_t) = old_token {
             if Some(old_t) != new_image_token.as_ref() {
                 old_token_to_clean = Some(old_t.clone());
             }
         }
     } else {
-        // Create new ad: enforce active ads limit (max 5)
-        let active_count = stored.ads.iter().filter(|a| a.expires_at > now).count();
-        if active_count >= humoco_market::MAX_ADS_PER_CARD {
-            return Err(FrontendError::from("market.adLimitReached".to_string()));
+        let publish = ad_input.published.unwrap_or(false);
+        if publish {
+            let active_count = stored
+                .ads
+                .iter()
+                .filter(|a| a.is_published_active(now))
+                .count();
+            if active_count >= humoco_market::MAX_ADS_PER_CARD {
+                return Err(FrontendError::with_code(
+                    "error.market.adLimitReached",
+                    "Maximum number of active ads reached.",
+                ));
+            }
+        } else if stored.ads.iter().filter(|a| !a.published).count() >= MAX_LOCAL_DRAFT_ADS {
+            return Err(FrontendError::from(format!(
+                "Maximum number of {} local draft ads reached.",
+                MAX_LOCAL_DRAFT_ADS
+            )));
         }
 
-        let id = ad_input.id.unwrap_or_else(humoco_market::new_ad_id);
+        if ad_input.id.is_some() {
+            return Err(FrontendError::from("Ad not found".to_string()));
+        }
+        let id = humoco_market::new_ad_id();
         let published_at = now;
-        let expires_at = now.saturating_add(ad_input.duration_days.saturating_mul(86_400));
-        stored.ads.push(humoco_market::Ad {
-            id,
-            kind: ad_input.kind,
-            title: title_trimmed.to_string(),
-            text: ad_input.text,
-            pricing: ad_input.pricing,
-            published_at,
-            renewed_at: None,
-            expires_at,
-            allow_inquiries: ad_input.allow_inquiries,
-            is_remote: ad_input.is_remote,
-            image_token: new_image_token,
+        let expires_at = computed_event_expiry
+            .unwrap_or_else(|| now.saturating_add(ad_input.duration_days.saturating_mul(86_400)));
+        stored.ads.push(crate::models::StoredOwnAd {
+            ad: humoco_market::Ad {
+                id,
+                kind: ad_input.kind,
+                title: title_trimmed.to_string(),
+                text: ad_input.text,
+                pricing: ad_input.pricing,
+                published_at,
+                renewed_at: None,
+                expires_at,
+                allow_inquiries: ad_input.allow_inquiries,
+                is_remote: ad_input.is_remote,
+                image_token: new_image_token,
+                event_at: ad_input.event_at,
+                event_all_day: ad_input.event_all_day,
+            },
+            published: publish,
         });
+        needs_card_rebuild = publish;
     }
 
-    if stored.published {
+    if stored.published && needs_card_rebuild {
         rebuild_and_sign_own_card(&mut service, &mut stored, now)?;
     }
 
-    save_own_market_profile_state(state, &mut service, &stored, password.as_deref())?;
+    let mut batch = crate::state::EncryptedBatchCommit::new();
+    if let Some((media_key, media_bytes)) = pending_media_blob {
+        batch.own_media_blob(media_key, media_bytes);
+    }
+    batch.own_market_profile(stored.clone());
+    batch
+        .commit(state, &mut service, pw)
+        .map_err(FrontendError::from)?;
 
     if let Some(ref old_t) = old_token_to_clean {
-        cleanup_unused_own_media(&mut service, &stored.ads, old_t, password.as_deref());
+        cleanup_unused_own_media(&mut service, &stored.ads, old_t, pw);
     }
 
-    drop(service);
-    get_my_market_profile_impl(password, state)
+    build_my_market_profile_dto(&service, stored, now)
+}
+
+pub fn set_ad_published_impl(
+    id: String,
+    published: bool,
+    also_publish_card: Option<bool>,
+    password: Option<String>,
+    state: &AppState,
+) -> Result<FrontendMyMarketProfile, FrontendError> {
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let (mut service, resolved_pw) = state
+        .authorize_and_lock_secret(crate::state::RequiredAccess::DailyPay, password.as_deref())?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    let mut stored = load_own_market_profile_for_write(&mut service, pw)?;
+
+    let ad_idx = stored
+        .ads
+        .iter()
+        .position(|a| a.ad.id == id)
+        .ok_or_else(|| FrontendError::from("Ad not found".to_string()))?;
+
+    let was_published_active = stored.ads[ad_idx].is_published_active(now);
+    let was_draft = !stored.ads[ad_idx].published;
+    let needs_card_rebuild;
+    let mut card_just_published = false;
+
+    if published {
+        if !was_published_active {
+            let other_active = stored
+                .ads
+                .iter()
+                .filter(|a| a.ad.id != id && a.is_published_active(now))
+                .count();
+            if other_active >= humoco_market::MAX_ADS_PER_CARD {
+                return Err(FrontendError::with_code(
+                    "error.market.adLimitReached",
+                    "Maximum number of active ads reached.",
+                ));
+            }
+        }
+
+        let entry = &mut stored.ads[ad_idx];
+        let ad = &mut entry.ad;
+        if ad.kind == humoco_market::AdKind::Event {
+            if ad.expires_at <= now {
+                return Err(FrontendError::with_code(
+                    "error.market.eventDatePast",
+                    "Event date is in the past; edit the event date before publishing.",
+                ));
+            }
+        } else if ad.expires_at <= now {
+            ad.renewed_at = Some(now.max(ad.published_at));
+            ad.expires_at = now.saturating_add(90 * 86_400);
+        } else if was_draft && ad.renewed_at.is_none() {
+            let dur = ad
+                .expires_at
+                .saturating_sub(ad.published_at)
+                .clamp(30 * 86_400, humoco_market::AD_MAX_DURATION_SECS);
+            ad.published_at = now;
+            ad.expires_at = now.saturating_add(dur);
+        }
+
+        entry.published = true;
+        if also_publish_card.unwrap_or(false) && !stored.published {
+            stored.published = true;
+            card_just_published = true;
+        }
+        needs_card_rebuild = !was_published_active || card_just_published;
+    } else {
+        let draft_count = stored.ads.iter().filter(|a| !a.published).count();
+        if !was_draft && draft_count >= MAX_LOCAL_DRAFT_ADS {
+            return Err(FrontendError::from(format!(
+                "Maximum number of {} local draft ads reached.",
+                MAX_LOCAL_DRAFT_ADS
+            )));
+        }
+        stored.ads[ad_idx].published = false;
+        needs_card_rebuild = was_published_active;
+    }
+
+    if stored.published && needs_card_rebuild {
+        if card_just_published {
+            let drops = load_drops_from_settings(state, &mut service, None, pw)?;
+            rebuild_and_sign_own_card_with_drops(&mut service, &mut stored, now, Some(drops))?;
+        } else {
+            rebuild_and_sign_own_card(&mut service, &mut stored, now)?;
+        }
+    }
+
+    save_own_market_profile_state(state, &mut service, &stored, pw)?;
+    build_my_market_profile_dto(&service, stored, now)
 }
 
 pub fn renew_ad_impl(
@@ -1055,29 +1417,45 @@ pub fn renew_ad_impl(
     }
 
     let now = chrono::Utc::now().timestamp().max(0) as u64;
-    let mut service =
-        state.authorize_and_lock(crate::state::RequiredAccess::DailyPay, password.as_deref())?;
-    let mut stored = load_own_market_profile_for_write(&mut service, password.as_deref())?;
+    let (mut service, resolved_pw) = state
+        .authorize_and_lock_secret(crate::state::RequiredAccess::DailyPay, password.as_deref())?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    let mut stored = load_own_market_profile_for_write(&mut service, pw)?;
 
     let ad_idx = stored
         .ads
         .iter()
-        .position(|a| a.id == id)
+        .position(|a| a.ad.id == id)
         .ok_or_else(|| FrontendError::from("Ad not found".to_string()))?;
 
-    // If the ad was expired, renewing it will make it active -> enforce limit of 5 active ads
-    if stored.ads[ad_idx].expires_at <= now {
+    if !stored.ads[ad_idx].published {
+        return Err(FrontendError::from(
+            "Draft ads cannot be renewed; publish the draft instead.".to_string(),
+        ));
+    }
+
+    if stored.ads[ad_idx].ad.kind == humoco_market::AdKind::Event {
+        return Err(FrontendError::from(
+            "Event ads cannot be renewed by duration; edit the event date instead.".to_string(),
+        ));
+    }
+
+    // If the ad was expired, renewing it will make it active -> enforce active ads limit
+    if stored.ads[ad_idx].ad.expires_at <= now {
         let other_active = stored
             .ads
             .iter()
-            .filter(|a| a.id != id && a.expires_at > now)
+            .filter(|a| a.ad.id != id && a.is_published_active(now))
             .count();
         if other_active >= humoco_market::MAX_ADS_PER_CARD {
-            return Err(FrontendError::from("market.adLimitReached".to_string()));
+            return Err(FrontendError::with_code(
+                "error.market.adLimitReached",
+                "Maximum number of active ads reached.",
+            ));
         }
     }
 
-    let ad = &mut stored.ads[ad_idx];
+    let ad = &mut stored.ads[ad_idx].ad;
     ad.renewed_at = Some(now);
     ad.expires_at = now.saturating_add(duration_days.saturating_mul(86_400));
 
@@ -1085,10 +1463,9 @@ pub fn renew_ad_impl(
         rebuild_and_sign_own_card(&mut service, &mut stored, now)?;
     }
 
-    save_own_market_profile_state(state, &mut service, &stored, password.as_deref())?;
+    save_own_market_profile_state(state, &mut service, &stored, pw)?;
 
-    drop(service);
-    get_my_market_profile_impl(password, state)
+    build_my_market_profile_dto(&service, stored, now)
 }
 
 pub fn delete_ad_impl(
@@ -1097,30 +1474,40 @@ pub fn delete_ad_impl(
     state: &AppState,
 ) -> Result<FrontendMyMarketProfile, FrontendError> {
     let now = chrono::Utc::now().timestamp().max(0) as u64;
-    let mut service =
-        state.authorize_and_lock(crate::state::RequiredAccess::DailyPay, password.as_deref())?;
-    let mut stored = load_own_market_profile_for_write(&mut service, password.as_deref())?;
+    let (mut service, resolved_pw) = state
+        .authorize_and_lock_secret(crate::state::RequiredAccess::DailyPay, password.as_deref())?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    let mut stored = load_own_market_profile_for_write(&mut service, pw)?;
 
-    let old_token_opt = stored
+    let ad_idx = stored
         .ads
         .iter()
-        .find(|a| a.id == id)
-        .and_then(|a| a.image_token.clone());
-    stored.ads.retain(|a| a.id != id);
+        .position(|a| a.ad.id == id)
+        .ok_or_else(|| FrontendError::from("Ad not found".to_string()))?;
+    let was_published_active = stored.ads[ad_idx].is_published_active(now);
+    let old_token_opt = stored.ads[ad_idx].ad.image_token.clone();
+    stored.ads.remove(ad_idx);
 
-    if let Some(ref old_t) = old_token_opt {
-        cleanup_unused_own_media(&mut service, &stored.ads, old_t, password.as_deref());
-    }
-
-    if stored.published {
+    if stored.published && was_published_active {
         rebuild_and_sign_own_card(&mut service, &mut stored, now)?;
     }
 
-    save_own_market_profile_state(state, &mut service, &stored, password.as_deref())?;
+    save_own_market_profile_state(state, &mut service, &stored, pw)?;
 
-    drop(service);
-    get_my_market_profile_impl(password, state)
+    if let Some(ref old_t) = old_token_opt {
+        cleanup_unused_own_media(&mut service, &stored.ads, old_t, pw);
+    }
+
+    build_my_market_profile_dto(&service, stored, now)
 }
+
+enum AdImageLookup {
+    Cached(String),
+    RemoteUrls(Vec<String>),
+}
+
+const MEDIA_NEG_CACHE_PERMANENT_TTL_SECS: u64 = 86_400;
+const MEDIA_NEG_CACHE_TRANSIENT_TTL_SECS: u64 = 60;
 
 pub async fn get_ad_image_impl(
     owner_did: String,
@@ -1128,7 +1515,11 @@ pub async fn get_ad_image_impl(
     password: Option<String>,
     state: &AppState,
 ) -> Result<Option<String>, FrontendError> {
-    state.authorize(crate::state::RequiredAccess::Unlocked, None)?;
+    let (session, resolved_pw) = state.authorize_and_begin_session_secret(
+        crate::state::RequiredAccess::Unlocked,
+        password.as_deref(),
+    )?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
     if !humoco_market::is_valid_image_token(&image_token) {
         return Ok(None);
     }
@@ -1138,42 +1529,66 @@ pub async fn get_ad_image_impl(
         Err(_) => return Ok(None),
     };
 
-    let read_urls = {
-        let mut service = match state.service.lock() {
-            Ok(s) => s,
-            Err(_) => return Ok(None),
-        };
-
-        let own_key = crate::state::own_media_storage_key(&image_token);
-        if let Some(uri) = try_load_cached_media(&mut service, &own_key, password.as_deref())? {
-            return Ok(Some(uri));
+    let own_hit = state.with_session(&session, |service| {
+        if !(service.is_session_active() || pw.is_some()) {
+            return Ok(None);
         }
+        let own_key = crate::state::own_media_storage_key(&image_token);
+        try_load_cached_media_bytes(service, &own_key, false, pw)
+            .map(|opt| opt.map(|bytes| encode_media_data_uri(&bytes)))
+    })?;
+    if let Some(Some(uri)) = own_hit {
+        return Ok(Some(uri));
+    }
 
-        let cache_key = crate::state::cached_media_storage_key(&blob_id);
-        if let Some(uri) = try_load_cached_media(&mut service, &cache_key, password.as_deref())? {
-            return Ok(Some(uri));
+    let validated_owner = human_money_core::ValidatedUserId::parse(&owner_did)
+        .map_err(|e| FrontendError::from(format!("Invalid owner DID: {}", e)))?;
+    let canonical_owner = validated_owner.into_string();
+
+    let lookup = match state.with_session(&session, |service| {
+        let can_decrypt_storage = service.is_session_active() || pw.is_some();
+        if can_decrypt_storage {
+            let cache_key = crate::state::cached_media_storage_key(&blob_id);
+            if let Some(bytes) = try_load_cached_media_bytes(service, &cache_key, true, pw)? {
+                if humoco_market::compute_image_token(&canonical_owner, &bytes)
+                    .ok()
+                    .as_deref()
+                    == Some(image_token.as_str())
+                {
+                    return Ok(AdImageLookup::Cached(encode_media_data_uri(&bytes)));
+                }
+            }
         }
 
         let mut candidate_urls = Vec::new();
 
-        let card_store: humoco_market::CardStore = crate::state::load_encrypted_json_or_default(
-            &mut service,
-            MARKET_CARD_STORE_KEY,
-            password.as_deref(),
-        )
-        .map_err(FrontendError::from)?;
-        if let Ok(pk) = human_money_core::crypto::get_pubkey_from_user_id(&owner_did) {
-            if let Some(stored_card) = card_store.cards.get(&pk.to_bytes()) {
-                for d in &stored_card.card.payload.drops {
-                    if !d.read_url.trim().is_empty() {
-                        candidate_urls.push(d.read_url.clone());
+        let card_store = state
+            .load_card_store_or_cached(service, pw)
+            .map_err(FrontendError::from)?;
+        if let Some(stored_card) = card_store.cards.get(canonical_owner.as_str()) {
+            for d in &stored_card.card.payload.drops {
+                if !d.read_url.trim().is_empty() {
+                    candidate_urls.push(d.read_url.clone());
+                }
+            }
+        } else if let Ok(pk) = human_money_core::crypto::get_pubkey_from_user_id(&canonical_owner) {
+            for stored_card in card_store.cards.values() {
+                if human_money_core::crypto::get_pubkey_from_user_id(&stored_card.card.payload.did)
+                    .ok()
+                    .as_ref()
+                    == Some(&pk)
+                {
+                    for d in &stored_card.card.payload.drops {
+                        if !d.read_url.trim().is_empty() {
+                            candidate_urls.push(d.read_url.clone());
+                        }
                     }
                 }
             }
         }
 
         let security_policy = state
-            .get_or_load_security_policy(&mut service, password.as_deref())
+            .get_or_load_security_policy(service, pw)
             .map_err(FrontendError::from)?;
 
         for s in &security_policy.market_selected_syncs {
@@ -1189,46 +1604,63 @@ pub async fn get_ad_image_impl(
 
         let mut seen = std::collections::HashSet::new();
         candidate_urls.retain(|u| seen.insert(u.clone()));
-        candidate_urls
+        Ok(AdImageLookup::RemoteUrls(candidate_urls))
+    })? {
+        Some(res) => res,
+        None => return Ok(None),
     };
 
-    let now = chrono::Utc::now().timestamp().max(0) as u64;
-
-    {
-        if let Ok(neg_cache) = state.media_negative_cache.lock() {
-            if let Some(&ts) = neg_cache.get(&blob_id) {
-                if now.saturating_sub(ts) < 86_400 {
-                    return Ok(None);
-                }
-            }
-        }
-    }
+    let read_urls = match lookup {
+        AdImageLookup::Cached(uri) => return Ok(Some(uri)),
+        AdImageLookup::RemoteUrls(urls) => urls,
+    };
 
     if read_urls.is_empty() {
         return Ok(None);
     }
 
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
     let client = sync_client::create_sync_http_client();
     for read_url in &read_urls {
-        if let Ok(Some(ciphertext)) = sync_client::get_media_blob(&client, read_url, &blob_id).await
-        {
-            if let Ok(media_bytes) = humoco_market::open_media_blob(&image_token, &ciphertext) {
-                let cache_key = crate::state::cached_media_storage_key(&blob_id);
-                if let Ok(mut service) = state.service.lock() {
-                    let _ = crate::state::save_encrypted_bytes(
-                        &mut service,
-                        &cache_key,
-                        &media_bytes,
-                        password.as_deref(),
-                    );
-                }
-                return Ok(Some(encode_media_data_uri(&media_bytes)));
-            }
+        if state.is_media_negatively_cached(&session, &blob_id, read_url, now) {
+            continue;
         }
-    }
-
-    if let Ok(mut neg_cache) = state.media_negative_cache.lock() {
-        neg_cache.insert(blob_id, now);
+        let ttl_secs = match sync_client::get_media_blob(&client, read_url, &blob_id).await {
+            Ok(Some(ciphertext)) => {
+                if let Ok(media_bytes) =
+                    humoco_market::open_media_blob(&canonical_owner, &image_token, &ciphertext)
+                {
+                    let cache_key = crate::state::cached_media_storage_key(&blob_id);
+                    let session_valid = state
+                        .with_session(&session, |service| {
+                            if service.is_session_active() || pw.is_some() {
+                                let _ = crate::state::save_local_sidecar_bytes(
+                                    service,
+                                    &cache_key,
+                                    &media_bytes,
+                                    pw,
+                                );
+                            }
+                            Ok(())
+                        })?
+                        .is_some();
+                    if !session_valid {
+                        return Ok(None);
+                    }
+                    return Ok(Some(encode_media_data_uri(&media_bytes)));
+                }
+                MEDIA_NEG_CACHE_PERMANENT_TTL_SECS
+            }
+            Ok(None) => MEDIA_NEG_CACHE_PERMANENT_TTL_SECS,
+            Err(_) => MEDIA_NEG_CACHE_TRANSIENT_TTL_SECS,
+        };
+        state.record_media_negative_cache(
+            &session,
+            blob_id.clone(),
+            read_url.clone(),
+            now,
+            ttl_secs,
+        );
     }
 
     Ok(None)
@@ -1239,34 +1671,40 @@ pub fn get_market_view_impl(
     state: &AppState,
 ) -> Result<FrontendMarketSnapshot, FrontendError> {
     let now = chrono::Utc::now().timestamp().max(0) as u64;
-    let mut service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
+    let (mut service, resolved_pw) = state
+        .authorize_and_lock_secret(crate::state::RequiredAccess::Unlocked, password.as_deref())?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    let can_persist = matches!(
+        service.get_access_mode(),
+        Ok(human_money_core::AccessMode::Full | human_money_core::AccessMode::DailyPay)
+    ) && (service.is_session_active() || pw.is_some());
 
     // Auto-renew own card if published and (validity < 30 days OR active ads count changed)
-    let mut stored_opt = load_own_market_profile_state(state, &mut service, password.as_deref()).ok();
+    let mut stored_opt = load_own_market_profile_state(state, &mut service, pw).ok();
 
-    if let Some(ref mut stored) = stored_opt {
-        if stored.published {
-            let active_user_id = service
-                .with_wallet(|w| w.get_user_id().to_string())
-                .ok()
-                .unwrap_or_default();
-            if let Some(ref last_card) = stored.last_card {
-                let active_ads_count =
-                    stored.ads.iter().filter(|a| a.expires_at > now).count() as u8;
-                let time_left = last_card.payload.valid_until.saturating_sub(now);
-                let recipient_changed = !active_user_id.trim().is_empty()
-                    && last_card.payload.recipient_id() != active_user_id.trim();
-                if time_left < humoco_market::CARD_AUTO_RENEW_THRESHOLD_SECS
-                    || last_card.payload.ad_count != active_ads_count
-                    || recipient_changed
-                {
-                    if let Ok(()) = rebuild_and_sign_own_card(&mut service, stored, now) {
-                        let _ = save_own_market_profile_state(
-                            state,
-                            &mut service,
-                            stored,
-                            password.as_deref(),
-                        );
+    if can_persist {
+        if let Some(ref mut stored) = stored_opt {
+            if stored.published {
+                let active_user_id = service
+                    .with_wallet(|w| w.get_user_id().to_string())
+                    .ok()
+                    .unwrap_or_default();
+                if let Some(ref last_card) = stored.last_card {
+                    let active_ads_count = stored
+                        .ads
+                        .iter()
+                        .filter(|a| a.is_published_active(now))
+                        .count() as u8;
+                    let time_left = last_card.payload.valid_until.saturating_sub(now);
+                    let recipient_changed = !active_user_id.trim().is_empty()
+                        && last_card.payload.recipient_id() != active_user_id.trim();
+                    if time_left < humoco_market::CARD_AUTO_RENEW_THRESHOLD_SECS
+                        || last_card.payload.ad_count != active_ads_count
+                        || recipient_changed
+                    {
+                        if let Ok(()) = rebuild_and_sign_own_card(&mut service, stored, now) {
+                            let _ = save_own_market_profile_state(state, &mut service, stored, pw);
+                        }
                     }
                 }
             }
@@ -1274,50 +1712,36 @@ pub fn get_market_view_impl(
     }
 
     let ui_prefs = state
-        .get_or_load_ui_preferences(&mut service, password.as_deref())
+        .get_or_load_ui_preferences(&mut service, pw)
         .map_err(FrontendError::from)?;
 
-    let reg = state
-        .get_or_load_wot_register(&mut service, password.as_deref())
-        .ok();
+    let reg = state.get_or_load_wot_register(&mut service, pw).ok();
 
-    let mut store: humoco_market::CardStore = crate::state::load_encrypted_json_or_default(
-        &mut service,
-        MARKET_CARD_STORE_KEY,
-        password.as_deref(),
-    )
-    .map_err(FrontendError::from)?;
+    let mut store = state
+        .load_card_store_or_cached(&mut service, pw)
+        .map_err(FrontendError::from)?;
 
     let before_count = store.cards.len();
     store.cards.retain(|_, c| c.card.payload.valid_until > now);
-    if store.cards.len() != before_count {
-        crate::state::save_encrypted_json(
-            &mut service,
-            MARKET_CARD_STORE_KEY,
-            &store,
-            password.as_deref(),
-        )
-        .map_err(FrontendError::from)?;
+    if store.cards.len() != before_count && can_persist {
+        if let Err(e) = state.save_card_store(&mut service, &store, pw) {
+            log::warn!("Failed to persist pruned expired market cards: {}", e);
+        }
     }
 
     let cards_vec: Vec<humoco_market::StoredCard> = store.cards.values().cloned().collect();
 
-    let sync_state: crate::state::StoredSyncState = crate::state::load_encrypted_json_or_default(
-        &mut service,
-        crate::state::MARKET_SYNC_KEY,
-        password.as_deref(),
-    )
-    .map_err(FrontendError::from)?;
+    let sync_state = state
+        .load_sync_state_or_cached(&mut service, pw)
+        .map_err(FrontendError::from)?;
 
     let known_contact_dids: std::collections::HashSet<String> = {
-        let cached = state.contacts.lock().unwrap().clone();
+        let cached = state.cache_contacts();
         let ab = match cached {
             Some(ab) => ab,
-            None => crate::state::load_encrypted_json_or_default::<crate::models::FrontendAddressBook>(
-                &mut service,
-                CONTACTS_DATA_NAME,
-                password.as_deref(),
-            )
+            None => crate::state::load_encrypted_json_or_default::<
+                crate::models::FrontendAddressBook,
+            >(&mut service, CONTACTS_DATA_NAME, pw)
             .map_err(FrontendError::from)?,
         };
         ab.contacts
@@ -1380,7 +1804,8 @@ pub fn get_market_view_impl(
         })
         .map_err(FrontendError::from)?;
 
-    let canonical_own_did = crate::state::canonicalize_did(&own_did).unwrap_or_else(|_| own_did.clone());
+    let canonical_own_did =
+        crate::state::canonicalize_did(&own_did).unwrap_or_else(|_| own_did.clone());
 
     let raw_board = humoco_market::build_ad_board(&raw_persons);
 
@@ -1392,15 +1817,15 @@ pub fn get_market_view_impl(
 
     if let Some(ref stored) = stored_opt {
         if stored.published {
-            for ad in &stored.ads {
-                if ad.expires_at > now {
-                    let days_left = ad.expires_at.saturating_sub(now).div_ceil(86_400);
+            for entry in &stored.ads {
+                if entry.is_published_active(now) {
+                    let days_left = entry.ad.expires_at.saturating_sub(now).div_ceil(86_400);
                     board.push(FrontendBoardItem {
                         owner_did: canonical_own_did.clone(),
                         recipient_did: own_did.clone(),
                         owner_name: wallet_owner_name.clone(),
                         trust: FrontendTrustTier::Trusted,
-                        ad: ad.clone(),
+                        ad: entry.ad.clone(),
                         days_left,
                         is_own: true,
                     });
@@ -1436,7 +1861,8 @@ pub fn get_market_view_impl(
             crate::state::canonicalize_did(&person.did).unwrap_or_else(|_| person.did.clone());
         if let Some(read_url) = sync_state
             .sync_sources_by_did
-            .get(&person.did)
+            .get(&person.recipient_did)
+            .or_else(|| sync_state.sync_sources_by_did.get(&person.did))
             .or_else(|| sync_state.sync_sources_by_did.get(&can_did))
         {
             let sync_src = crate::models::FrontendEntrySource::Sync {
@@ -1461,21 +1887,20 @@ pub fn export_forward_card_impl(
     password: Option<String>,
     state: &AppState,
 ) -> Result<FrontendForwardCardExport, FrontendError> {
-    let mut service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
+    let (mut service, resolved_pw) = state
+        .authorize_and_lock_secret(crate::state::RequiredAccess::Unlocked, password.as_deref())?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
 
-    let store: humoco_market::CardStore = crate::state::load_encrypted_json_or_default(
-        &mut service,
-        MARKET_CARD_STORE_KEY,
-        password.as_deref(),
-    )
-    .map_err(FrontendError::from)?;
+    let store: humoco_market::CardStore =
+        crate::state::load_encrypted_json_or_default(&mut service, MARKET_CARD_STORE_KEY, pw)
+            .map_err(FrontendError::from)?;
 
     let validated_did = human_money_core::ValidatedUserId::parse(&did)
         .map_err(|e| FrontendError::from(format!("Invalid DID: {}", e)))?;
 
     let stored = store
         .cards
-        .get(&validated_did.public_key_bytes())
+        .get(validated_did.as_str())
         .ok_or_else(|| FrontendError::from("Card not found in store".to_string()))?;
 
     let env = humoco_market::forward_envelope(stored)
@@ -1495,37 +1920,80 @@ pub fn export_forward_card_impl(
     };
 
     Ok(FrontendForwardCardExport {
-        did: stored.card.payload.did.clone(),
+        did: stored.card.payload.recipient_id().to_string(),
         envelope_json,
         share_uri,
         qr_svg,
     })
 }
 
-pub fn import_contact_card_impl(
-    payload: String,
-    password: Option<String>,
-    state: &AppState,
-) -> Result<FrontendImportCardResult, FrontendError> {
-    let mut service =
-        state.authorize_and_lock(crate::state::RequiredAccess::DailyPay, password.as_deref())?;
-
-    let trimmed_payload = payload.trim();
-    let lower_payload = trimmed_payload.to_ascii_lowercase();
-    let json_str = if let Some(pos) = lower_payload.find("?env=") {
-        let query_part = &trimmed_payload[pos + 5..];
-        let raw_b64 = query_part
-            .split(|c: char| c == '&' || c.is_whitespace() || matches!(c, '"' | '\'' | '>' | '<'))
+fn parse_card_envelope_payload(
+    payload: &str,
+) -> Result<humoco_market::CardEnvelope, FrontendError> {
+    if payload.len() > 64 * 1024 {
+        return Err(FrontendError::from(
+            "Card envelope payload exceeds 64 KiB limit".to_string(),
+        ));
+    }
+    const CARD_URI_PREFIX: &str = "humoco://card?";
+    fn clean_wrappers(s: &str) -> &str {
+        s.trim_matches(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '<' | '>' | '"' | '\'' | '(' | ')' | '[' | ']' | '“' | '”' | '„' | '’' | '‘'
+                )
+        })
+    }
+    let unwrapped = clean_wrappers(payload);
+    // Unwrap accidental line breaks/whitespace inside pasted card share URIs
+    let compact: String = unwrapped.split_whitespace().collect();
+    let card_token = if compact
+        .get(..CARD_URI_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(CARD_URI_PREFIX))
+    {
+        Some(compact.as_str())
+    } else {
+        unwrapped
+            .split_whitespace()
+            .map(clean_wrappers)
+            .find(|tok| {
+                tok.get(..CARD_URI_PREFIX.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(CARD_URI_PREFIX))
+            })
+    };
+    let json_str = if let Some(uri_token) = card_token {
+        let after_scheme = &uri_token[CARD_URI_PREFIX.len()..];
+        let query_slice = after_scheme
+            .split(['#', '"', '\'', '>', '<', '”', '’'])
             .next()
-            .unwrap_or(query_part);
-        let b64 = raw_b64.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']']);
-        let bytes = human_money_core::crypto::decode_base64(b64).map_err(|e| {
+            .unwrap_or(after_scheme);
+        let raw_b64 = query_slice
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(k, _)| k.eq_ignore_ascii_case("env"))
+            .map(|(_, v)| {
+                v.trim_end_matches([
+                    '.', ',', ';', ':', '!', '?', ')', ']', '”', '’', '"', '\'', '>',
+                ])
+            })
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| {
+                FrontendError::from("Card share URI is missing env query parameter".to_string())
+            })?;
+        // Normalize both standard and URL-safe Base64 without padding before decoding.
+        let norm_b64 = raw_b64
+            .replace('+', "-")
+            .replace('/', "_")
+            .trim_end_matches('=')
+            .to_string();
+        let bytes = human_money_core::crypto::decode_base64(&norm_b64).map_err(|e| {
             FrontendError::from(format!("Failed to decode card share URI base64: {}", e))
         })?;
         String::from_utf8(bytes)
             .map_err(|e| FrontendError::from(format!("Invalid UTF-8 in card share URI: {}", e)))?
     } else {
-        payload
+        unwrapped.to_string()
     };
 
     let json_trimmed = json_str.trim();
@@ -1535,21 +2003,69 @@ pub fn import_contact_card_impl(
         ));
     }
 
-    let env: humoco_market::CardEnvelope = serde_json::from_str(json_trimmed)
-        .map_err(|e| FrontendError::from(format!("Failed to parse CardEnvelope: {}", e)))?;
+    serde_json::from_str(json_trimmed)
+        .map_err(|e| FrontendError::from(format!("Failed to parse CardEnvelope: {}", e)))
+}
+
+fn format_card_display_name(
+    profile: &human_money_core::models::profile::PublicProfile,
+) -> Option<String> {
+    let full = [
+        profile.first_name.as_deref().map(str::trim),
+        profile.last_name.as_deref().map(str::trim),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ");
+    if !full.is_empty() {
+        return Some(full);
+    }
+    profile
+        .organization
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+pub fn resolve_card_recipient_impl(
+    payload: String,
+    state: &AppState,
+) -> Result<FrontendResolvedCardRecipient, FrontendError> {
+    state.authorize(crate::state::RequiredAccess::Unlocked, None)?;
+    let env = parse_card_envelope_payload(&payload)?;
+    let card = humoco_market::verify_sd_card(&env.card_wire)
+        .map_err(|e| FrontendError::from(format!("Invalid contact card: {}", e)))?;
+    let profile = humoco_market::extract_public_profile(&card);
+    Ok(FrontendResolvedCardRecipient {
+        recipient_id: card.payload.recipient_id().to_string(),
+        did: card.payload.did,
+        display_name: format_card_display_name(&profile),
+    })
+}
+
+pub fn import_contact_card_impl(
+    payload: String,
+    password: Option<String>,
+    state: &AppState,
+) -> Result<FrontendImportCardResult, FrontendError> {
+    let (mut service, resolved_pw) = state
+        .authorize_and_lock_secret(crate::state::RequiredAccess::DailyPay, password.as_deref())?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+
+    let env = parse_card_envelope_payload(&payload)?;
 
     let ui_prefs = state
-        .get_or_load_ui_preferences(&mut service, password.as_deref())
+        .get_or_load_ui_preferences(&mut service, pw)
         .map_err(FrontendError::from)?;
     let max_stored_cards = ui_prefs.max_stored_cards.clamp(100, 10_000);
     let now = chrono::Utc::now().timestamp().max(0) as u64;
 
-    let mut store: humoco_market::CardStore = crate::state::load_encrypted_json_or_default(
-        &mut service,
-        MARKET_CARD_STORE_KEY,
-        password.as_deref(),
-    )
-    .map_err(FrontendError::from)?;
+    let mut store: humoco_market::CardStore =
+        crate::state::load_encrypted_json_or_default(&mut service, MARKET_CARD_STORE_KEY, pw)
+            .map_err(FrontendError::from)?;
 
     let outcome = service
         .with_wallet(|wallet| {
@@ -1562,7 +2078,7 @@ pub fn import_contact_card_impl(
                 .coordinates
                 .as_deref()
                 .and_then(humoco_market::parse_coordinates_pair);
-            humoco_market::accept_envelope(
+            humoco_market::accept_envelope_manual(
                 &mut store,
                 &env,
                 now,
@@ -1575,105 +2091,51 @@ pub fn import_contact_card_impl(
 
     match outcome {
         humoco_market::AcceptOutcome::Accepted { did, replaced } => {
-            crate::state::save_encrypted_json(
-                &mut service,
-                MARKET_CARD_STORE_KEY,
-                &store,
-                password.as_deref(),
-            )
-            .map_err(FrontendError::from)?;
-            if let Some(stored) = store.cards.values().find(|sc| sc.card.payload.did == did) {
-                let card_syncs: Vec<FrontendSyncDescriptor> = stored
-                    .card
-                    .payload
-                    .drops
-                    .iter()
-                    .cloned()
-                    .map(Into::into)
-                    .collect();
+            let mut updated_address_book: Option<crate::models::FrontendAddressBook> = None;
 
-                let can_card_did =
-                    crate::state::canonicalize_did(&did).unwrap_or_else(|_| did.clone());
-                let own_ids: Option<(String, String)> = service
-                    .with_wallet(|w| {
-                        let uid = w.get_user_id().trim().to_string();
-                        let can =
-                            crate::state::canonicalize_did(&uid).unwrap_or_else(|_| uid.clone());
-                        (uid, can)
-                    })
-                    .ok();
-                let is_exact_own_profile = own_ids
-                    .as_ref()
-                    .is_some_and(|(own_uid, _)| own_uid == did.trim());
+            if let Some(stored) = store.cards.get(&did) {
+                let card_syncs =
+                    crate::services::sync_endpoints::sanitize_untrusted_sync_descriptors(
+                        &stored.card.payload.drops,
+                        humoco_market::MAX_CARD_DROPS,
+                    );
+
+                let is_exact_own_profile = service
+                    .with_wallet(|w| w.get_user_id().trim() == did.trim())
+                    .unwrap_or(false);
 
                 if !is_exact_own_profile {
-                    let is_own_root = own_ids
-                        .as_ref()
-                        .is_some_and(|(_, own_can)| *own_can == can_card_did);
                     let mut address_book: crate::models::FrontendAddressBook =
                         crate::state::load_encrypted_json_or_default(
                             &mut service,
                             CONTACTS_DATA_NAME,
-                            password.as_deref(),
+                            pw,
                         )
                         .map_err(FrontendError::from)?;
 
-                    let exists = if is_own_root {
-                        address_book.contacts.keys().any(|k| k.trim() == did.trim())
-                    } else {
-                        address_book.contacts.iter().any(|(k, _)| {
-                            k == &did
-                                || crate::state::canonicalize_did(k).ok().as_deref()
-                                    == Some(&can_card_did)
-                        })
-                    };
-
-                    if exists {
+                    if address_book.contacts.keys().any(|k| k.trim() == did.trim()) {
                         let card_profile = humoco_market::extract_public_profile(&stored.card);
-                        if is_own_root {
-                            if let Some(existing_contact) = address_book
-                                .contacts
-                                .values_mut()
-                                .find(|c| c.did.trim() == did.trim())
-                            {
-                                let merged = crate::state::merge_contact_syncs(
-                                    &existing_contact.syncs,
-                                    &card_syncs,
-                                );
-                                let mut changed = false;
-                                if existing_contact.syncs != merged {
-                                    existing_contact.syncs = merged;
-                                    changed = true;
-                                }
-                                if crate::state::apply_card_profile_to_contact(
-                                    existing_contact,
-                                    &card_profile,
-                                ) {
-                                    changed = true;
-                                }
-                                if changed {
-                                    crate::state::save_encrypted_json(
-                                        &mut service,
-                                        CONTACTS_DATA_NAME,
-                                        &address_book,
-                                        password.as_deref(),
-                                    )
-                                    .map_err(FrontendError::from)?;
-                                    *state.contacts.lock().unwrap() = Some(address_book);
-                                }
-                            }
-                        } else {
-                            state.update_contact_from_card(
-                                &mut service,
-                                &did,
-                                &card_syncs,
-                                Some(&card_profile),
-                                password.as_deref(),
-                            );
+                        if crate::state::apply_contact_update_from_card(
+                            &mut address_book,
+                            &did,
+                            &card_syncs,
+                            Some(&card_profile),
+                        ) {
+                            updated_address_book = Some(address_book);
                         }
                     }
                 }
             }
+
+            let mut batch = crate::state::EncryptedBatchCommit::new();
+            batch.card_store(store);
+            if let Some(ab) = updated_address_book {
+                batch.contacts(ab);
+            }
+            batch
+                .commit(state, &mut service, pw)
+                .map_err(FrontendError::from)?;
+
             Ok(FrontendImportCardResult {
                 status: "accepted".to_string(),
                 did: Some(did),
@@ -1708,32 +2170,55 @@ pub fn import_contact_card_impl(
     }
 }
 
+#[cfg(test)]
 pub fn delete_foreign_contact_card_impl(
     did: String,
     password: Option<String>,
     state: &AppState,
 ) -> Result<(), FrontendError> {
-    let mut service =
-        state.authorize_and_lock(crate::state::RequiredAccess::DailyPay, password.as_deref())?;
+    let (mut service, resolved_pw) = state
+        .authorize_and_lock_secret(crate::state::RequiredAccess::DailyPay, password.as_deref())?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
 
-    let mut store: humoco_market::CardStore = crate::state::load_encrypted_json_or_default(
-        &mut service,
-        MARKET_CARD_STORE_KEY,
-        password.as_deref(),
-    )
-    .map_err(FrontendError::from)?;
+    let mut store = state
+        .load_card_store_or_cached(&mut service, pw)
+        .map_err(FrontendError::from)?;
 
     let validated_did = human_money_core::ValidatedUserId::parse(&did)
         .map_err(|e| FrontendError::from(format!("Invalid DID: {}", e)))?;
 
-    if store.cards.remove(&validated_did.public_key_bytes()).is_some() {
-        crate::state::save_encrypted_json(
-            &mut service,
-            MARKET_CARD_STORE_KEY,
-            &store,
-            password.as_deref(),
-        )
-        .map_err(FrontendError::from)?;
+    let mut removed_tombstones: Vec<(String, u64)> = Vec::new();
+    if let Some(sc) = store.cards.remove(validated_did.as_str()) {
+        removed_tombstones.push((
+            sc.card.payload.recipient_id().to_string(),
+            sc.card.payload.v,
+        ));
+    }
+    if removed_tombstones.is_empty() && validated_did.as_str() == validated_did.canonical_did() {
+        let target_pk = validated_did.public_key_bytes();
+        store.cards.retain(|_, sc| {
+            let matches_pk =
+                human_money_core::crypto::get_pubkey_from_user_id(&sc.card.payload.did)
+                    .ok()
+                    .map(|k| k.to_bytes())
+                    == Some(target_pk);
+            if matches_pk {
+                removed_tombstones.push((
+                    sc.card.payload.recipient_id().to_string(),
+                    sc.card.payload.v,
+                ));
+            }
+            !matches_pk
+        });
+    }
+
+    if !removed_tombstones.is_empty() {
+        for (card_key, version) in removed_tombstones {
+            humoco_market::mark_card_deleted(&mut store, &card_key, version);
+        }
+        state
+            .save_card_store(&mut service, &store, pw)
+            .map_err(FrontendError::from)?;
     }
 
     Ok(())
@@ -1743,8 +2228,9 @@ pub fn get_app_notices_impl(
     password: Option<String>,
     state: &AppState,
 ) -> Result<StoredAppNotices, FrontendError> {
-    let mut service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
-    Ok(state.load_app_notices(&mut service, password.as_deref()))
+    let (mut service, resolved_pw) = state
+        .authorize_and_lock_secret(crate::state::RequiredAccess::Unlocked, password.as_deref())?;
+    Ok(state.load_app_notices(&mut service, resolved_pw.as_deref().map(String::as_str)))
 }
 
 pub fn mark_app_notices_read_impl(
@@ -1752,12 +2238,13 @@ pub fn mark_app_notices_read_impl(
     password: Option<String>,
     state: &AppState,
 ) -> Result<StoredAppNotices, FrontendError> {
-    let mut service =
-        state.authorize_and_lock(crate::state::RequiredAccess::DailyPay, password.as_deref())?;
+    let (mut service, resolved_pw) = state
+        .authorize_and_lock_secret(crate::state::RequiredAccess::DailyPay, password.as_deref())?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
     let mut store: StoredAppNotices = crate::state::load_encrypted_json_or_default(
         &mut service,
         crate::state::APP_NOTICES_KEY,
-        password.as_deref(),
+        pw,
     )
     .map_err(FrontendError::from)?;
     let mut changed = false;
@@ -1772,7 +2259,7 @@ pub fn mark_app_notices_read_impl(
         }
     }
     if changed {
-        state.save_app_notices(&mut service, &store, password.as_deref())?;
+        state.save_app_notices(&mut service, &store, pw)?;
     }
     Ok(store)
 }
@@ -1781,17 +2268,18 @@ pub fn clear_app_notices_impl(
     password: Option<String>,
     state: &AppState,
 ) -> Result<StoredAppNotices, FrontendError> {
-    let mut service =
-        state.authorize_and_lock(crate::state::RequiredAccess::DailyPay, password.as_deref())?;
+    let (mut service, resolved_pw) = state
+        .authorize_and_lock_secret(crate::state::RequiredAccess::DailyPay, password.as_deref())?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
     let mut store: StoredAppNotices = crate::state::load_encrypted_json_or_default(
         &mut service,
         crate::state::APP_NOTICES_KEY,
-        password.as_deref(),
+        pw,
     )
     .map_err(FrontendError::from)?;
     if !store.notices.is_empty() {
         store.notices.clear();
-        state.save_app_notices(&mut service, &store, password.as_deref())?;
+        state.save_app_notices(&mut service, &store, pw)?;
     }
     Ok(store)
 }
@@ -1807,6 +2295,7 @@ mod tests {
         CardFieldVisibility, FieldAudience, FrontendAdInput, FrontendSaveMyMarketProfileRequest,
         FrontendUserProfile,
     };
+    use ed25519_dalek::SigningKey;
     use human_money_core::app_service::AppService;
     use std::path::{Path, PathBuf};
 
@@ -1865,6 +2354,9 @@ mod tests {
             allow_inquiries: true,
             is_remote: false,
             image_webp_data_uri: None,
+            event_at: None,
+            event_all_day: false,
+            published: Some(true),
         };
         assert!(upsert_ad_impl(bad_ad, Some(password.to_string()), &alice_state).is_err());
 
@@ -1879,6 +2371,9 @@ mod tests {
             allow_inquiries: true,
             is_remote: false,
             image_webp_data_uri: None,
+            event_at: None,
+            event_all_day: false,
+            published: Some(true),
         };
         let p1 = upsert_ad_impl(ad_30, Some(password.to_string()), &alice_state).unwrap();
         assert_eq!(p1.ads.len(), 1);
@@ -1916,9 +2411,9 @@ mod tests {
             setup_test_app(&base_dir.join("alice"), "Alice", ALICE_PHRASE, password);
         let alice_state = create_test_state(alice_service);
 
-        // Create 5 active ads
+        // Create 10 active ads
         let mut ad_ids = Vec::new();
-        for i in 1..=5 {
+        for i in 1..=10 {
             let ad_input = FrontendAdInput {
                 id: None,
                 kind: humoco_market::AdKind::Offer,
@@ -1929,27 +2424,33 @@ mod tests {
                 allow_inquiries: true,
                 is_remote: false,
                 image_webp_data_uri: None,
+                event_at: None,
+                event_all_day: false,
+                published: Some(true),
             };
             let p = upsert_ad_impl(ad_input, Some(password.to_string()), &alice_state).unwrap();
             ad_ids.push(p.ads.last().unwrap().id.clone());
         }
 
-        // 6th active ad fails with market.adLimitReached
-        let ad_6 = FrontendAdInput {
+        // 11th active ad fails with market.adLimitReached
+        let ad_11 = FrontendAdInput {
             id: None,
             kind: humoco_market::AdKind::Offer,
-            title: "Service 6".to_string(),
+            title: "Service 11".to_string(),
             text: None,
             pricing: None,
             duration_days: 90,
             allow_inquiries: true,
             is_remote: false,
             image_webp_data_uri: None,
+            event_at: None,
+            event_all_day: false,
+            published: Some(true),
         };
-        let err = upsert_ad_impl(ad_6, Some(password.to_string()), &alice_state).unwrap_err();
-        assert!(err.message.contains("market.adLimitReached"));
+        let err = upsert_ad_impl(ad_11, Some(password.to_string()), &alice_state).unwrap_err();
+        assert_eq!(err.code, "error.market.adLimitReached");
 
-        // Editing an existing ad succeeds even when 5 ads are active
+        // Editing an existing ad succeeds even when 10 ads are active
         let target_id = ad_ids[0].clone();
         let p_before =
             get_my_market_profile_impl(Some(password.to_string()), &alice_state).unwrap();
@@ -1970,6 +2471,9 @@ mod tests {
             allow_inquiries: false,
             is_remote: false,
             image_webp_data_uri: None,
+            event_at: None,
+            event_all_day: false,
+            published: Some(true),
         };
         let p_after = upsert_ad_impl(edit_input, Some(password.to_string()), &alice_state).unwrap();
         let ad_after = p_after.ads.iter().find(|a| a.id == target_id).unwrap();
@@ -1987,7 +2491,7 @@ mod tests {
 
         // Deleting 1 ad allows creating another
         let p_del = delete_ad_impl(target_id, Some(password.to_string()), &alice_state).unwrap();
-        assert_eq!(p_del.ads.len(), 4);
+        assert_eq!(p_del.ads.len(), 9);
 
         let ad_new = FrontendAdInput {
             id: None,
@@ -1999,9 +2503,419 @@ mod tests {
             allow_inquiries: true,
             is_remote: false,
             image_webp_data_uri: None,
+            event_at: None,
+            event_all_day: false,
+            published: Some(true),
         };
         let p_new = upsert_ad_impl(ad_new, Some(password.to_string()), &alice_state).unwrap();
-        assert_eq!(p_new.ads.len(), 5);
+        assert_eq!(p_new.ads.len(), 10);
+    }
+
+    #[test]
+    fn test_event_ad_lifecycle_and_validation() {
+        let base_dir = temp_test_dir("event_ad_lifecycle");
+        let password = "TestPassword123!";
+        let alice_service =
+            setup_test_app(&base_dir.join("alice"), "Alice", ALICE_PHRASE, password);
+        let alice_state = create_test_state(alice_service);
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+
+        // 1. Event without event_at rejected
+        let missing_date = FrontendAdInput {
+            id: None,
+            kind: humoco_market::AdKind::Event,
+            title: "Stammtisch".to_string(),
+            text: None,
+            pricing: None,
+            duration_days: 90,
+            allow_inquiries: true,
+            is_remote: false,
+            image_webp_data_uri: None,
+            event_at: None,
+            event_all_day: false,
+            published: Some(true),
+        };
+        assert!(upsert_ad_impl(missing_date, Some(password.to_string()), &alice_state).is_err());
+
+        // 2. Offer with event_at rejected
+        let offer_with_date = FrontendAdInput {
+            id: None,
+            kind: humoco_market::AdKind::Offer,
+            title: "Honig".to_string(),
+            text: None,
+            pricing: None,
+            duration_days: 90,
+            allow_inquiries: true,
+            is_remote: false,
+            image_webp_data_uri: None,
+            event_at: Some(now + 86_400),
+            event_all_day: false,
+            published: Some(true),
+        };
+        assert!(upsert_ad_impl(offer_with_date, Some(password.to_string()), &alice_state).is_err());
+
+        // 3. Timed event > 180 days in future rejected
+        let too_far = FrontendAdInput {
+            id: None,
+            kind: humoco_market::AdKind::Event,
+            title: "Far future".to_string(),
+            text: None,
+            pricing: None,
+            duration_days: 90,
+            allow_inquiries: true,
+            is_remote: false,
+            image_webp_data_uri: None,
+            event_at: Some(now + 185 * 86_400),
+            event_all_day: false,
+            published: Some(true),
+        };
+        assert!(upsert_ad_impl(too_far, Some(password.to_string()), &alice_state).is_err());
+
+        // 4. Valid timed event with 500 chars text succeeds and sets expires_at = event_at + 6h
+        let ev_ts = now + 7 * 86_400;
+        let valid_event = FrontendAdInput {
+            id: None,
+            kind: humoco_market::AdKind::Event,
+            title: "Minuto Stammtisch".to_string(),
+            text: Some("T".repeat(500)),
+            pricing: Some("Kostenlos".to_string()),
+            duration_days: 90,
+            allow_inquiries: true,
+            is_remote: false,
+            image_webp_data_uri: None,
+            event_at: Some(ev_ts),
+            event_all_day: false,
+            published: Some(true),
+        };
+        let p1 = upsert_ad_impl(valid_event, Some(password.to_string()), &alice_state).unwrap();
+        assert_eq!(p1.ads.len(), 1);
+        assert_eq!(p1.ads[0].kind, humoco_market::AdKind::Event);
+        assert_eq!(p1.ads[0].event_at, Some(ev_ts));
+        assert!(!p1.ads[0].event_all_day);
+        assert_eq!(p1.ads[0].expires_at, ev_ts + 6 * 3_600);
+
+        // 5. Renewing an Event ad by duration is rejected
+        let ev_id = p1.ads[0].id.clone();
+        assert!(renew_ad_impl(ev_id.clone(), 90, Some(password.to_string()), &alice_state).is_err());
+
+        // 6. Editing the event date updates event_at & expires_at
+        let new_ev_ts = now + 14 * 86_400;
+        let edit_event = FrontendAdInput {
+            id: Some(ev_id.clone()),
+            kind: humoco_market::AdKind::Event,
+            title: "Minuto Stammtisch (Verschoben)".to_string(),
+            text: None,
+            pricing: None,
+            duration_days: 90,
+            allow_inquiries: true,
+            is_remote: false,
+            image_webp_data_uri: None,
+            event_at: Some(new_ev_ts),
+            event_all_day: true,
+            published: None,
+        };
+        let p2 = upsert_ad_impl(edit_event, Some(password.to_string()), &alice_state).unwrap();
+        assert_eq!(p2.ads[0].event_at, Some(new_ev_ts));
+        assert!(p2.ads[0].event_all_day);
+        assert_eq!(p2.ads[0].expires_at, new_ev_ts + 64_800);
+    }
+
+    #[tokio::test]
+    async fn test_ad_draft_lifecycle_no_card_sign_publish_pause_and_delete() {
+        let base_dir = temp_test_dir("ad_draft_lifecycle");
+        let password = "TestPassword123!";
+        let alice_service =
+            setup_test_app(&base_dir.join("alice"), "Alice", ALICE_PHRASE, password);
+        let alice_state = create_test_state(alice_service);
+
+        // 1. Create a draft ad while card is unpublished -> saved locally as draft
+        let draft_input = FrontendAdInput {
+            id: None,
+            kind: humoco_market::AdKind::Offer,
+            title: "Draft Bread".to_string(),
+            text: Some("Testing draft".to_string()),
+            pricing: None,
+            duration_days: 90,
+            allow_inquiries: true,
+            is_remote: false,
+            image_webp_data_uri: None,
+            event_at: None,
+            event_all_day: false,
+            published: None,
+        };
+        let p1 = upsert_ad_impl(draft_input, Some(password.to_string()), &alice_state).unwrap();
+        assert!(!p1.published);
+        assert_eq!(p1.ads.len(), 1);
+        assert!(!p1.ads[0].published);
+        let draft_id = p1.ads[0].id.clone();
+
+        // Publish card -> signed card has ad_count == 0 (draft is excluded!)
+        let p_pub_card =
+            set_card_published_impl(true, Some(password.to_string()), &alice_state)
+                .await
+                .unwrap();
+        assert!(p_pub_card.published);
+        let stored_after_pub_card = alice_state.cache_own_market_profile().unwrap();
+        let v_before_draft_edit = stored_after_pub_card.last_card.as_ref().unwrap().payload.v;
+        assert_eq!(
+            stored_after_pub_card.last_card.as_ref().unwrap().payload.ad_count,
+            0
+        );
+
+        // Board must NOT contain the draft
+        let snap1 = get_market_view_impl(Some(password.to_string()), &alice_state).unwrap();
+        assert!(snap1.board.is_empty());
+
+        // 2. Editing a draft must NOT bump card version v
+        let edit_draft = FrontendAdInput {
+            id: Some(draft_id.clone()),
+            kind: humoco_market::AdKind::Offer,
+            title: "Draft Bread Updated".to_string(),
+            text: None,
+            pricing: None,
+            duration_days: 90,
+            allow_inquiries: true,
+            is_remote: false,
+            image_webp_data_uri: None,
+            event_at: None,
+            event_all_day: false,
+            published: None,
+        };
+        let p_edit = upsert_ad_impl(edit_draft, Some(password.to_string()), &alice_state).unwrap();
+        assert!(!p_edit.ads[0].published);
+        let stored_after_edit = alice_state.cache_own_market_profile().unwrap();
+        assert_eq!(
+            stored_after_edit.last_card.as_ref().unwrap().payload.v,
+            v_before_draft_edit
+        );
+
+        // 3. Publish draft via set_ad_published_impl(true) -> bumps v & appears on board
+        let p_pub_ad = set_ad_published_impl(
+            draft_id.clone(),
+            true,
+            None,
+            Some(password.to_string()),
+            &alice_state,
+        )
+        .unwrap();
+        assert!(p_pub_ad.ads[0].published);
+        let stored_after_pub_ad = alice_state.cache_own_market_profile().unwrap();
+        let v_after_pub_ad = stored_after_pub_ad.last_card.as_ref().unwrap().payload.v;
+        assert!(v_after_pub_ad > v_before_draft_edit);
+        assert_eq!(
+            stored_after_pub_ad.last_card.as_ref().unwrap().payload.ad_count,
+            1
+        );
+        let snap2 = get_market_view_impl(Some(password.to_string()), &alice_state).unwrap();
+        assert_eq!(snap2.board.len(), 1);
+        assert_eq!(snap2.board[0].ad.title, "Draft Bread Updated");
+
+        // 4. Pausing ad via set_ad_published_impl(false) -> bumps v, removes from card & board
+        let p_paused = set_ad_published_impl(
+            draft_id.clone(),
+            false,
+            None,
+            Some(password.to_string()),
+            &alice_state,
+        )
+        .unwrap();
+        assert!(!p_paused.ads[0].published);
+        let stored_after_pause = alice_state.cache_own_market_profile().unwrap();
+        let v_after_pause = stored_after_pause.last_card.as_ref().unwrap().payload.v;
+        assert!(v_after_pause > v_after_pub_ad);
+        assert_eq!(
+            stored_after_pause.last_card.as_ref().unwrap().payload.ad_count,
+            0
+        );
+        let snap3 = get_market_view_impl(Some(password.to_string()), &alice_state).unwrap();
+        assert!(snap3.board.is_empty());
+
+        // 5. Deleting a draft does NOT bump card version v
+        let p_del =
+            delete_ad_impl(draft_id, Some(password.to_string()), &alice_state).unwrap();
+        assert!(p_del.ads.is_empty());
+        let stored_after_del = alice_state.cache_own_market_profile().unwrap();
+        assert_eq!(
+            stored_after_del.last_card.as_ref().unwrap().payload.v,
+            v_after_pause
+        );
+
+        // 6. Publishing 10 active ads succeeds, 11th published fails with adLimitReached,
+        //    yet saving an 11th ad as a draft succeeds!
+        for i in 1..=10 {
+            let input = FrontendAdInput {
+                id: None,
+                kind: humoco_market::AdKind::Offer,
+                title: format!("Pub {}", i),
+                text: None,
+                pricing: None,
+                duration_days: 90,
+                allow_inquiries: true,
+                is_remote: false,
+                image_webp_data_uri: None,
+                event_at: None,
+                event_all_day: false,
+                published: Some(true),
+            };
+            upsert_ad_impl(input, Some(password.to_string()), &alice_state).unwrap();
+        }
+        let extra_draft = FrontendAdInput {
+            id: None,
+            kind: humoco_market::AdKind::Offer,
+            title: "Extra Draft 11".to_string(),
+            text: None,
+            pricing: None,
+            duration_days: 90,
+            allow_inquiries: true,
+            is_remote: false,
+            image_webp_data_uri: None,
+            event_at: None,
+            event_all_day: false,
+            published: Some(false),
+        };
+        let p_extra = upsert_ad_impl(extra_draft, Some(password.to_string()), &alice_state).unwrap();
+        assert_eq!(p_extra.ads.len(), 11);
+        let extra_id = p_extra.ads.last().unwrap().id.clone();
+        let err = set_ad_published_impl(
+            extra_id,
+            true,
+            None,
+            Some(password.to_string()),
+            &alice_state,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "error.market.adLimitReached");
+    }
+
+    #[test]
+    fn test_atomic_also_publish_card_publishes_card_and_draft_together() {
+        let base_dir = temp_test_dir("atomic_also_publish_card");
+        let password = "TestPassword123!";
+        let alice_service =
+            setup_test_app(&base_dir.join("alice"), "Alice", ALICE_PHRASE, password);
+        let alice_state = create_test_state(alice_service);
+
+        let draft = upsert_ad_impl(
+            FrontendAdInput {
+                id: None,
+                kind: humoco_market::AdKind::Offer,
+                title: "Atomic Draft".to_string(),
+                text: None,
+                pricing: None,
+                duration_days: 90,
+                allow_inquiries: true,
+                is_remote: false,
+                image_webp_data_uri: None,
+                event_at: None,
+                event_all_day: false,
+                published: Some(false),
+            },
+            Some(password.to_string()),
+            &alice_state,
+        )
+        .unwrap();
+        assert!(!draft.published);
+        assert!(!draft.ads[0].published);
+
+        let res = set_ad_published_impl(
+            draft.ads[0].id.clone(),
+            true,
+            Some(true),
+            Some(password.to_string()),
+            &alice_state,
+        )
+        .unwrap();
+        assert!(res.published);
+        assert!(res.ads[0].published);
+        let stored = alice_state.cache_own_market_profile().unwrap();
+        assert_eq!(stored.last_card.unwrap().payload.ad_count, 1);
+    }
+
+    #[tokio::test]
+    async fn test_unpublish_tombstone_only_signed_on_true_to_false_transition() {
+        let base_dir = temp_test_dir("unpublish_tombstone_guard");
+        let password = "TestPassword123!";
+        let alice_service =
+            setup_test_app(&base_dir.join("alice"), "Alice", ALICE_PHRASE, password);
+        let alice_state = create_test_state(alice_service);
+
+        // Never published -> unpublishing leaves last_card == None
+        let p0 = set_card_published_impl(false, Some(password.to_string()), &alice_state)
+            .await
+            .unwrap();
+        assert!(!p0.published);
+        assert!(alice_state
+            .cache_own_market_profile()
+            .unwrap()
+            .last_card
+            .is_none());
+
+        // Publish -> signs card (v1)
+        set_card_published_impl(true, Some(password.to_string()), &alice_state)
+            .await
+            .unwrap();
+        let v1 = alice_state
+            .cache_own_market_profile()
+            .unwrap()
+            .last_card
+            .unwrap()
+            .payload
+            .v;
+
+        // Unpublish (true -> false) -> signs tombstone (v2 > v1)
+        set_card_published_impl(false, Some(password.to_string()), &alice_state)
+            .await
+            .unwrap();
+        let v2 = alice_state
+            .cache_own_market_profile()
+            .unwrap()
+            .last_card
+            .unwrap()
+            .payload
+            .v;
+        assert!(v2 > v1);
+
+        // Repeated unpublish (false -> false) or local save with published: Some(false) must NOT re-sign tombstone
+        set_card_published_impl(false, Some(password.to_string()), &alice_state)
+            .await
+            .unwrap();
+        assert_eq!(
+            alice_state
+                .cache_own_market_profile()
+                .unwrap()
+                .last_card
+                .unwrap()
+                .payload
+                .v,
+            v2
+        );
+        save_my_market_profile_impl(
+            FrontendSaveMyMarketProfileRequest {
+                profile: FrontendUserProfile {
+                    first_name: Some("Alice".to_string()),
+                    ..Default::default()
+                },
+                visibility: CardFieldVisibility::default(),
+                skills: Vec::new(),
+                max_hops: 2,
+                validity_years: 2,
+                allow_inquiries: true,
+                published: Some(false),
+            },
+            Some(password.to_string()),
+            &alice_state,
+        )
+        .unwrap();
+        assert_eq!(
+            alice_state
+                .cache_own_market_profile()
+                .unwrap()
+                .last_card
+                .unwrap()
+                .payload
+                .v,
+            v2
+        );
     }
 
     #[tokio::test]
@@ -2039,7 +2953,7 @@ mod tests {
         };
 
         save_my_market_profile_impl(save_req, Some(password.to_string()), &alice_state).unwrap();
-        set_card_published_impl(true, false, Some(password.to_string()), &alice_state)
+        set_card_published_impl(true, Some(password.to_string()), &alice_state)
             .await
             .unwrap();
 
@@ -2204,12 +3118,14 @@ mod tests {
             allow_inquiries: true,
             is_remote: false,
             image_webp_data_uri: None,
+            event_at: None,
+            event_all_day: false,
+            published: Some(true),
         };
         upsert_ad_impl(ad_req, Some(password.to_string()), &alice_state).unwrap();
-        let alice_profile =
-            set_card_published_impl(true, false, Some(password.to_string()), &alice_state)
-                .await
-                .unwrap();
+        let alice_profile = set_card_published_impl(true, Some(password.to_string()), &alice_state)
+            .await
+            .unwrap();
 
         assert!(alice_profile.published);
         assert!(alice_profile.share_uri.is_some());
@@ -2242,10 +3158,14 @@ mod tests {
         assert_eq!(bob_view.board[0].ad.title, "Fresh Baguettes");
         assert!(!bob_view.board[0].is_own);
 
-        // 3. Bob forwards Alice's card to Charlie (hops = 2)
-        let bob_export =
-            export_forward_card_impl(alice_did.clone(), Some(password.to_string()), &bob_state)
-                .unwrap();
+        // 3. Bob forwards Alice's card to Charlie (hops = 2) using exact subaccount recipient DID
+        let alice_recipient_did = bob_view.people[0].recipient_did.clone();
+        let bob_export = export_forward_card_impl(
+            alice_recipient_did.clone(),
+            Some(password.to_string()),
+            &bob_state,
+        )
+        .unwrap();
         let charlie_import = import_contact_card_impl(
             bob_export.envelope_json,
             Some(password.to_string()),
@@ -2265,7 +3185,7 @@ mod tests {
         // Since max_hops = 2, Charlie cannot forward further
         assert!(!charlie_view.people[0].can_forward);
         assert!(export_forward_card_impl(
-            alice_did.clone(),
+            alice_recipient_did.clone(),
             Some(password.to_string()),
             &charlie_state
         )
@@ -2417,6 +3337,9 @@ mod tests {
             allow_inquiries: true,
             is_remote: false,
             image_webp_data_uri: Some(Some(ad_data_uri.clone())),
+            event_at: None,
+            event_all_day: false,
+            published: Some(true),
         };
         let p_after_ad =
             upsert_ad_impl(ad_with_img, Some(password.to_string()), &alice_state).unwrap();
@@ -2454,6 +3377,9 @@ mod tests {
             allow_inquiries: true,
             is_remote: false,
             image_webp_data_uri: None,
+            event_at: None,
+            event_all_day: false,
+            published: Some(true),
         };
         let p_edit =
             upsert_ad_impl(edit_no_img_change, Some(password.to_string()), &alice_state).unwrap();
@@ -2491,6 +3417,9 @@ mod tests {
             allow_inquiries: true,
             is_remote: true,
             image_webp_data_uri: Some(Some(jpeg_ad_data_uri.clone())),
+            event_at: None,
+            event_all_day: false,
+            published: Some(true),
         };
         let p_after_jpeg_ad =
             upsert_ad_impl(ad_with_jpeg, Some(password.to_string()), &alice_state).unwrap();
@@ -2521,24 +3450,21 @@ mod tests {
         assert_eq!(invalid_token_res, None);
 
         // Valid syntax token but unknown and drops configured -> tries network, fails, inserts into negative cache
-        {
-            let mut s = alice_state.security_policy.lock().unwrap();
-            *s = Some(crate::settings::SecurityPolicy {
-                market_selected_syncs: vec![FrontendSyncDescriptor {
-                    write_url: "http://127.0.0.1:9999".to_string(),
-                    read_url: "http://127.0.0.1:9999".to_string(),
-                    slot_id: None,
-                    drop_pub: "0".repeat(64),
-                    last_seen_at: None,
-                    last_error_at: None,
-                    fail_count: 0,
-                    status: "active".to_string(),
-                    last_probed_at: None,
-                    ..Default::default()
-                }],
+        alice_state.set_cached_security_policy(Some(crate::settings::SecurityPolicy {
+            market_selected_syncs: vec![FrontendSyncDescriptor {
+                write_url: "http://127.0.0.1:9999".to_string(),
+                read_url: "http://127.0.0.1:9999".to_string(),
+                slot_id: None,
+                drop_pub: "0".repeat(64),
+                last_seen_at: None,
+                last_error_at: None,
+                fail_count: 0,
+                status: "active".to_string(),
+                last_probed_at: None,
                 ..Default::default()
-            });
-        }
+            }],
+            ..Default::default()
+        }));
 
         let unknown_token = "0123456789abcdef0123456789abcdef".to_string();
         let unknown_res = get_ad_image_impl(
@@ -2551,13 +3477,16 @@ mod tests {
         .unwrap();
         assert_eq!(unknown_res, None);
 
-        // Negative cache must contain blob_id
+        // Negative cache must contain (blob_id, mirror_url) inside session-scoped ActiveProfileCaches
         let blob_id = humoco_market::derive_media_blob_id(&unknown_token).unwrap();
         assert!(alice_state
-            .media_negative_cache
+            .profile_caches
             .lock()
             .unwrap()
-            .contains_key(&blob_id));
+            .as_ref()
+            .unwrap()
+            .media_negative_cache
+            .contains_key(&(blob_id, "http://127.0.0.1:9999".to_string())));
 
         // Subsequent call hits negative cache immediately
         let hit_neg_cache = get_ad_image_impl(
@@ -2594,8 +3523,7 @@ mod tests {
 
         let alice_state = crate::test_support::create_test_state(alice_service);
 
-        let res =
-            set_card_published_impl(true, false, Some(password.to_string()), &alice_state).await;
+        let res = set_card_published_impl(true, Some(password.to_string()), &alice_state).await;
         assert!(
             res.is_ok(),
             "Expected success publishing card with empty name, got: {:?}",
@@ -2624,6 +3552,9 @@ mod tests {
             allow_inquiries: true,
             is_remote: false,
             image_webp_data_uri: None,
+            event_at: None,
+            event_all_day: false,
+            published: Some(true),
         };
         let p_with_ad = upsert_ad_impl(ad_input, Some(password.to_string()), &alice_state).unwrap();
         assert_eq!(p_with_ad.ads.len(), 1);
@@ -2734,9 +3665,15 @@ mod tests {
         let mut alice_service =
             setup_test_app(&base_dir.join("alice"), "Alice", ALICE_PHRASE, password);
         alice_service
-            .enable_secondary_auth(password, daily_pin, human_money_core::SecondaryScope::DailyPay)
+            .enable_secondary_auth(
+                password,
+                daily_pin,
+                human_money_core::SecondaryScope::DailyPay,
+            )
             .unwrap();
-        let folder = alice_service.list_profiles().unwrap()[0].folder_name.clone();
+        let folder = alice_service.list_profiles().unwrap()[0]
+            .folder_name
+            .clone();
         let alice_state = create_test_state(alice_service);
 
         // Populate market profile with a skill and published card
@@ -2773,6 +3710,9 @@ mod tests {
                 allow_inquiries: true,
                 is_remote: false,
                 image_webp_data_uri: None,
+                event_at: None,
+                event_all_day: false,
+                published: Some(true),
             },
             Some(password.to_string()),
             &alice_state,
@@ -2840,10 +3780,1227 @@ mod tests {
                 allow_inquiries: true,
                 is_remote: false,
                 image_webp_data_uri: None,
+                event_at: None,
+                event_all_day: false,
+                published: Some(true),
             },
             None,
             &alice_state,
         )
         .is_ok());
+    }
+
+    #[test]
+    fn h6_save_my_market_profile_rejects_oversized_card_field_without_mutating_core_profile() {
+        let dir = crate::test_support::temp_test_dir("h6_atomic_profile_save");
+        let pw = "pw-h6-test";
+        let state = crate::test_support::create_test_state(crate::test_support::setup_test_app(
+            &dir.join("alice"),
+            "Alice Initial",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        ));
+
+        let initial_ok = save_my_market_profile_impl(
+            FrontendSaveMyMarketProfileRequest {
+                profile: FrontendUserProfile {
+                    first_name: Some("Alice".to_string()),
+                    organization: Some("Clean Org".to_string()),
+                    ..Default::default()
+                },
+                visibility: CardFieldVisibility::default(),
+                skills: vec![],
+                max_hops: 2,
+                validity_years: 2,
+                allow_inquiries: true,
+                published: Some(true),
+            },
+            Some(pw.to_string()),
+            &state,
+        )
+        .expect("Initial valid profile save should succeed");
+        assert_eq!(initial_ok.profile.first_name.as_deref(), Some("Alice"));
+        assert_eq!(
+            initial_ok.profile.organization.as_deref(),
+            Some("Clean Org")
+        );
+
+        // Attempt an update whose first_name exceeds sd_card's 80-char limit while published = true.
+        // Validation/signing MUST fail BEFORE mutating Core's UserProfile on disk or in RAM.
+        let too_long_name = "X".repeat(120);
+        let err = save_my_market_profile_impl(
+            FrontendSaveMyMarketProfileRequest {
+                profile: FrontendUserProfile {
+                    first_name: Some(too_long_name),
+                    organization: Some("Partially Mutated Org".to_string()),
+                    ..Default::default()
+                },
+                visibility: CardFieldVisibility::default(),
+                skills: vec![],
+                max_hops: 2,
+                validity_years: 2,
+                allow_inquiries: true,
+                published: Some(true),
+            },
+            Some(pw.to_string()),
+            &state,
+        )
+        .unwrap_err();
+        assert!(!err.message.is_empty());
+
+        let after = get_my_market_profile_impl(Some(pw.to_string()), &state).unwrap();
+        assert_eq!(
+            after.profile.first_name.as_deref(),
+            Some("Alice"),
+            "Core profile first_name must stay untouched when card signing fails"
+        );
+        assert_eq!(
+            after.profile.organization.as_deref(),
+            Some("Clean Org"),
+            "Core profile organization must stay untouched when card signing fails"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn h3_h4_negative_cache_clears_on_logout_and_foreign_media_skips_wallet_seal() {
+        let dir = crate::test_support::temp_test_dir("h3_h4_cache_and_seal");
+        let pw = "pw-h3h4-test";
+        let state = crate::test_support::create_test_state(crate::test_support::setup_test_app(
+            &dir.join("alice"),
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        ));
+
+        let session = {
+            let s = state.service.lock().unwrap();
+            state.session_token_for_service(&s).unwrap()
+        };
+
+        // H3: Negative cache entry lives inside ActiveProfileCaches and is evicted on clear_all_caches()
+        let blob_id = "ab".repeat(32);
+        let url = "http://127.0.0.1:9999/sync.php".to_string();
+        state.record_media_negative_cache(
+            &session,
+            blob_id.clone(),
+            url.clone(),
+            1_760_000_000,
+            86_400,
+        );
+        assert!(state.is_media_negatively_cached(&session, &blob_id, &url, 1_760_000_010));
+
+        state.clear_all_caches();
+        assert!(state.profile_caches.lock().unwrap().is_none());
+
+        // H4: Caching foreign ad media in .local_* sidecar MUST NOT advance WalletSeal
+        let seal_before = state.service.lock().unwrap().get_current_seal().unwrap();
+        let cache_key = crate::state::cached_media_storage_key(&blob_id);
+        {
+            let mut s = state.service.lock().unwrap();
+            crate::state::save_local_sidecar_bytes(&mut s, &cache_key, b"webp-payload", Some(pw))
+                .unwrap();
+        }
+        let seal_after = state.service.lock().unwrap().get_current_seal().unwrap();
+        assert_eq!(seal_before, seal_after);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn h5_resolve_card_recipient_preserves_subaccount_and_rejects_tamper() {
+        use human_money_core::app_service::AppService;
+        use human_money_core::services::mnemonic::MnemonicLanguage;
+
+        let dir = crate::test_support::temp_test_dir("h5_resolve_subaccount");
+        let pw = "pw-h5-test";
+        let mut service = AppService::new(&dir).unwrap();
+        let mnemonic = AppService::generate_mnemonic(12, MnemonicLanguage::English).unwrap();
+        service
+            .create_profile(
+                "Alice Shop",
+                &mnemonic,
+                None,
+                Some("shop"),
+                pw,
+                MnemonicLanguage::English,
+                "dev-h5".into(),
+                true,
+            )
+            .unwrap();
+        let expected_uid = service
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        assert!(expected_uid.starts_with("shop:"));
+
+        let state = crate::test_support::create_test_state(service);
+        let profile = save_my_market_profile_impl(
+            FrontendSaveMyMarketProfileRequest {
+                profile: FrontendUserProfile {
+                    first_name: Some("Alice".to_string()),
+                    last_name: Some("Shop".to_string()),
+                    ..Default::default()
+                },
+                visibility: CardFieldVisibility::default(),
+                skills: vec![],
+                max_hops: 2,
+                validity_years: 2,
+                allow_inquiries: true,
+                published: Some(true),
+            },
+            Some(pw.to_string()),
+            &state,
+        )
+        .unwrap();
+        let share_uri = profile
+            .share_uri
+            .expect("published card must have share_uri");
+
+        let resolved = resolve_card_recipient_impl(share_uri.clone(), &state).unwrap();
+        assert_eq!(resolved.recipient_id, expected_uid);
+        assert_eq!(resolved.display_name.as_deref(), Some("Alice Shop"));
+
+        // Tampering the JWT payload inside card_wire MUST fail signature verification
+        let b64_part = share_uri.split("env=").nth(1).unwrap();
+        let env_bytes = human_money_core::crypto::decode_base64(b64_part).unwrap();
+        let mut env: humoco_market::CardEnvelope = serde_json::from_slice(&env_bytes).unwrap();
+        let mut parts: Vec<String> = env.card_wire.split('.').map(str::to_string).collect();
+        let payload_bytes = human_money_core::crypto::decode_base64(&parts[1]).unwrap();
+        let mut payload_val: serde_json::Value = serde_json::from_slice(&payload_bytes).unwrap();
+        payload_val["did"] = serde_json::json!(format!("evil:999@{}", resolved.did));
+        parts[1] =
+            human_money_core::crypto::encode_base64(&serde_json::to_vec(&payload_val).unwrap());
+        env.card_wire = parts.join(".");
+        let tampered_json = serde_json::to_string(&env).unwrap();
+        assert!(resolve_card_recipient_impl(tampered_json, &state).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn h10_import_contact_card_updates_contacts_atomically_and_rolls_back_cache_on_write_fault() {
+        use human_money_core::app_service::AppService;
+        use human_money_core::services::mnemonic::MnemonicLanguage;
+
+        let dir_alice = crate::test_support::temp_test_dir("h10_alice");
+        let dir_bob = crate::test_support::temp_test_dir("h10_bob");
+        let pw = "StrongPw-H10-2026!";
+
+        let alice_svc = crate::test_support::setup_test_app(
+            &dir_alice,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let alice_state = crate::test_support::create_test_state(alice_svc);
+        let alice_did = alice_state
+            .service
+            .lock()
+            .unwrap()
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let alice_prof = save_my_market_profile_impl(
+            FrontendSaveMyMarketProfileRequest {
+                profile: FrontendUserProfile {
+                    first_name: Some("Alice Updated".to_string()),
+                    ..Default::default()
+                },
+                visibility: CardFieldVisibility::default(),
+                skills: vec![],
+                max_hops: 2,
+                validity_years: 2,
+                allow_inquiries: true,
+                published: Some(true),
+            },
+            Some(pw.to_string()),
+            &alice_state,
+        )
+        .unwrap();
+        let share_uri = alice_prof.share_uri.unwrap();
+
+        let bob_svc = AppService::new(&dir_bob).unwrap();
+        let bob_state =
+            crate::test_support::create_test_state(crate::test_support::setup_test_app(
+                &dir_bob.join("w"),
+                "Bob",
+                crate::test_support::BOB_PHRASE,
+                pw,
+            ));
+        drop(bob_svc);
+        {
+            let mut s = bob_state.service.lock().unwrap();
+            bob_state
+                .save_contact(
+                    &mut s,
+                    crate::models::FrontendContact {
+                        did: alice_did.clone(),
+                        profile: FrontendUserProfile::default(),
+                        tags: vec![],
+                        added_at: chrono::Utc::now().to_rfc3339(),
+                        notes: None,
+                        trust_level: Some(1),
+                        desired_hops: None,
+                        has_peer_list: false,
+                        peer_list_updated_at: None,
+                        syncs: vec![],
+                    },
+                    Some(pw),
+                )
+                .unwrap();
+            // Warm cache
+            assert_eq!(
+                bob_state.load_contacts(&mut s, Some(pw)).unwrap()[0]
+                    .profile
+                    .first_name,
+                None
+            );
+        }
+
+        // Inject write fault on batch save -> card + contact update must abort together AND cache stay untouched!
+        {
+            let _fault_guard = crate::test_support::WRITE_FAULT_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            human_money_core::storage::file_storage::inject_write_fault_once("seal.enc");
+            assert!(
+                import_contact_card_impl(share_uri.clone(), Some(pw.to_string()), &bob_state)
+                    .is_err()
+            );
+        }
+        {
+            let mut s = bob_state.service.lock().unwrap();
+            assert_eq!(
+                bob_state.load_contacts(&mut s, Some(pw)).unwrap()[0]
+                    .profile
+                    .first_name,
+                None,
+                "H10: Contacts cache must NOT reflect unpersisted card update after batch failure"
+            );
+            assert!(
+                crate::state::load_encrypted_json_opt::<humoco_market::CardStore>(
+                    &mut s,
+                    crate::state::MARKET_CARD_STORE_KEY,
+                    Some(pw),
+                )
+                .unwrap()
+                .is_none(),
+                "H10: CardStore must roll back when batch commit fails"
+            );
+        }
+
+        // Clean retry -> both CardStore & Contact cache commit atomically!
+        let ok = import_contact_card_impl(share_uri, Some(pw.to_string()), &bob_state).unwrap();
+        assert_eq!(ok.status, "accepted");
+        {
+            let mut s = bob_state.service.lock().unwrap();
+            assert_eq!(
+                bob_state.load_contacts(&mut s, Some(pw)).unwrap()[0]
+                    .profile
+                    .first_name
+                    .as_deref(),
+                Some("Alice Updated")
+            );
+            assert!(
+                crate::state::load_encrypted_json_opt::<humoco_market::CardStore>(
+                    &mut s,
+                    crate::state::MARKET_CARD_STORE_KEY,
+                    Some(pw),
+                )
+                .unwrap()
+                .is_some()
+            );
+        }
+
+        let _ = (
+            MnemonicLanguage::English,
+            std::fs::remove_dir_all(&dir_alice),
+        );
+        let _ = std::fs::remove_dir_all(&dir_bob);
+    }
+
+    #[test]
+    fn test_f2_f3_strict_card_envelope_and_no_subaccount_sibling_fallback() {
+        let dir = temp_test_dir("f2_f3_strict_adapters");
+        let pw = "StrongPassword123!";
+        let alice_svc = setup_test_app(&dir.join("alice"), "Alice", ALICE_PHRASE, pw);
+        let state = create_test_state(alice_svc);
+
+        let sample_env = serde_json::json!({
+            "card_wire": "hdr.payload.sig",
+            "hops": 1
+        });
+        let b64 = human_money_core::crypto::encode_base64(sample_env.to_string().as_bytes());
+        assert!(parse_card_envelope_payload(&format!("humoco://card?env={}", b64)).is_ok());
+        assert!(parse_card_envelope_payload(&format!("HUMOCO://CARD?foo=bar&env={}", b64)).is_ok());
+
+        // F2: arbitrary URL prefixes must NOT be accepted just for containing ?env=
+        assert!(
+            parse_card_envelope_payload(&format!("https://evil.example/path?env={}", b64)).is_err()
+        );
+        assert!(parse_card_envelope_payload(&format!("humoco://pay?env={}", b64)).is_err());
+
+        // F2: unknown JSON fields on CardEnvelope must be rejected (#[serde(deny_unknown_fields)])
+        let unknown_json = r#"{"card_wire":"hdr.payload.sig","hops":1,"extra":true}"#;
+        assert!(parse_card_envelope_payload(unknown_json).is_err());
+
+        // F3: export_forward_card_impl for missing subaccount does not fall back to sibling card
+        let sib_sk = SigningKey::from_bytes(&[77u8; 32]);
+        let sib_vk = sib_sk.verifying_key();
+        let sib_a = human_money_core::crypto::create_user_id(&sib_vk, Some("shop")).unwrap();
+        let sib_missing = human_money_core::crypto::create_user_id(&sib_vk, Some("work")).unwrap();
+        let card = humoco_market::sign_sd_card(
+            humoco_market::CardPayloadInput {
+                did: sib_a.clone(),
+                v: 1,
+                valid_until: 2_000_000_000,
+                max_hops: 2,
+                ad_count: 0,
+                allow_inquiries: true,
+                drops: vec![humoco_market::DropDescriptor {
+                    write_url: "https://sync.example/sync.php".into(),
+                    read_url: "https://sync.example/d".into(),
+                    slot_id: None,
+                    drop_pub: "11".repeat(32),
+                }],
+            },
+            Vec::new(),
+            &sib_sk,
+        )
+        .unwrap();
+        let wire = humoco_market::render_wire(&card, 1, humoco_market::WireFilter::Full).unwrap();
+        let mut store = humoco_market::CardStore::default();
+        store.cards.insert(
+            sib_a.clone(),
+            humoco_market::StoredCard {
+                card,
+                card_wire: wire,
+                hops: 1,
+                received_at: 1_760_000_000,
+            },
+        );
+        {
+            let mut s = state.lock_service().unwrap();
+            crate::state::save_encrypted_json(&mut s, MARKET_CARD_STORE_KEY, &store, Some(pw))
+                .unwrap();
+        }
+        assert!(export_forward_card_impl(sib_a, Some(pw.into()), &state).is_ok());
+        assert!(
+            export_forward_card_impl(sib_missing, Some(pw.into()), &state).is_err(),
+            "F3: missing subaccount must not fall back to sibling card under same root DID"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn f8_parse_card_envelope_payload_accepts_quotes_linebreaks_and_standard_base64() {
+        use base64::Engine;
+        let (_, sib_sk) = human_money_core::services::crypto::derive_ed25519_keypair(
+            ALICE_PHRASE,
+            None,
+            human_money_core::MnemonicLanguage::English,
+        )
+        .unwrap();
+        let did = human_money_core::crypto::create_user_id(&sib_sk.verifying_key(), None).unwrap();
+        let card = humoco_market::sign_sd_card(
+            humoco_market::CardPayloadInput {
+                did,
+                v: 1,
+                valid_until: 2_000_000_000,
+                max_hops: 2,
+                ad_count: 0,
+                allow_inquiries: true,
+                drops: vec![humoco_market::DropDescriptor {
+                    write_url: "https://sync.example/sync.php".into(),
+                    read_url: "https://sync.example/d".into(),
+                    slot_id: None,
+                    drop_pub: "11".repeat(32),
+                }],
+            },
+            Vec::new(),
+            &sib_sk,
+        )
+        .unwrap();
+        let card_wire =
+            humoco_market::render_wire(&card, 1, humoco_market::WireFilter::Full).unwrap();
+        let env = humoco_market::CardEnvelope { card_wire, hops: 0 };
+        let json = serde_json::to_string(&env).unwrap();
+        let std_b64 = base64::engine::general_purpose::STANDARD.encode(json.as_bytes());
+        let split_at = std_b64.len() / 2;
+        let wrapped = format!(
+            "“humoco://card?env={}\n{}#frag”",
+            &std_b64[..split_at],
+            &std_b64[split_at..]
+        );
+        let parsed = parse_card_envelope_payload(&wrapped).expect("wrapped standard base64 URI");
+        assert_eq!(parsed.card_wire, env.card_wire);
+        assert!(parse_card_envelope_payload("humoco://card?other=1").is_err());
+    }
+
+    #[tokio::test]
+    async fn s11_f2_f4_validation_delete_atomicity_and_card_drops() {
+        use crate::models::{
+            CardFieldVisibility, FrontendSaveMyMarketProfileRequest, FrontendUserProfile,
+        };
+        use crate::test_support::test_ed25519_pub_hex;
+        use base64::{engine::general_purpose::STANDARD, Engine};
+
+        let pub1 = test_ed25519_pub_hex(0x11);
+        let pub2 = test_ed25519_pub_hex(0x22);
+        let pub3 = test_ed25519_pub_hex(0x33);
+        let pub4 = test_ed25519_pub_hex(0x44);
+        let pub5 = test_ed25519_pub_hex(0x55);
+        let pub6 = test_ed25519_pub_hex(0x66);
+
+        let revoked_selected = FrontendSyncDescriptor {
+            write_url: "https://revoked.example/sync.php".to_string(),
+            read_url: "https://revoked.example/data".to_string(),
+            drop_pub: pub1,
+            status: "revoked".to_string(),
+            ..Default::default()
+        };
+        let active_selected = FrontendSyncDescriptor {
+            write_url: "https://s1.example/sync.php/".to_string(),
+            read_url: "https://s1.example/data".to_string(),
+            drop_pub: pub2.clone(),
+            status: "active".to_string(),
+            ..Default::default()
+        };
+        let bad_drop_pub_selected = FrontendSyncDescriptor {
+            write_url: "https://weak.example/sync.php".to_string(),
+            read_url: "https://weak.example/data".to_string(),
+            drop_pub: "00".repeat(32),
+            status: "active".to_string(),
+            ..Default::default()
+        };
+        let public_syncs = vec![
+            crate::settings::StoredPublicSync {
+                write_url: "https://s1.example/sync.php".to_string(),
+                read_url: "https://s1.example/data".to_string(),
+                drop_pub: pub2,
+                access_pubkey: pub3,
+                enabled: true,
+                status: "active".to_string(),
+                ..Default::default()
+            },
+            crate::settings::StoredPublicSync {
+                write_url: "https://badpk.example/sync.php".to_string(),
+                read_url: "https://badpk.example/data".to_string(),
+                drop_pub: pub4,
+                access_pubkey: "invalid-pubkey".to_string(),
+                enabled: true,
+                status: "active".to_string(),
+                ..Default::default()
+            },
+            crate::settings::StoredPublicSync {
+                write_url: "https://goodpub.example/sync.php".to_string(),
+                read_url: "https://goodpub.example/data".to_string(),
+                drop_pub: pub5,
+                access_pubkey: pub6,
+                enabled: true,
+                status: "active".to_string(),
+                ..Default::default()
+            },
+        ];
+        let drops = build_card_drops(
+            &[revoked_selected, bad_drop_pub_selected, active_selected],
+            &public_syncs,
+            Some("laden"),
+        );
+        assert_eq!(drops.len(), 2);
+        assert_eq!(drops[0].write_url, "https://s1.example/sync.php/");
+        assert_eq!(drops[1].write_url, "https://goodpub.example/sync.php");
+        assert!(drops[1].slot_id.as_deref().unwrap().ends_with("_laden"));
+
+        let dir = crate::test_support::temp_test_dir("s11_f4_market");
+        let pw = "pw-s11-f4";
+        let service =
+            crate::test_support::setup_test_app(&dir.join("alice"), "Alice S11", ALICE_PHRASE, pw);
+        let state = crate::test_support::create_test_state(service);
+
+        for bad_pic in [
+            "data:image/svg+xml;base64,PHN2Zy8+",
+            "javascript:alert(1)",
+            "http://insecure.example/avatar.png",
+            "https://user:pass@example.com/avatar.png",
+        ] {
+            let req = FrontendSaveMyMarketProfileRequest {
+                profile: FrontendUserProfile {
+                    picture_url: Some(bad_pic.to_string()),
+                    ..Default::default()
+                },
+                visibility: CardFieldVisibility::default(),
+                skills: vec![],
+                max_hops: 2,
+                validity_years: 2,
+                allow_inquiries: true,
+                published: Some(false),
+            };
+            assert!(
+                save_my_market_profile_impl(req, Some(pw.to_string()), &state).is_err(),
+                "expected invalid picture_url rejection: {}",
+                bad_pic
+            );
+        }
+
+        let too_many_skills = (0..=humoco_market::MAX_SKILLS_PER_CARD)
+            .map(|i| humoco_market::Skill {
+                title: format!("Skill {}", i),
+                text: None,
+                pricing: None,
+                is_remote: false,
+            })
+            .collect();
+        let skills_err_req = FrontendSaveMyMarketProfileRequest {
+            profile: FrontendUserProfile::default(),
+            visibility: CardFieldVisibility::default(),
+            skills: too_many_skills,
+            max_hops: 2,
+            validity_years: 2,
+            allow_inquiries: true,
+            published: Some(false),
+        };
+        assert!(save_my_market_profile_impl(skills_err_req, Some(pw.to_string()), &state).is_err());
+
+        let valid_https_req = FrontendSaveMyMarketProfileRequest {
+            profile: FrontendUserProfile {
+                picture_url: Some("  https://example.com/avatar.png  ".to_string()),
+                ..Default::default()
+            },
+            visibility: CardFieldVisibility::default(),
+            skills: vec![humoco_market::Skill {
+                title: "Gardening".to_string(),
+                text: None,
+                pricing: None,
+                is_remote: false,
+            }],
+            max_hops: 2,
+            validity_years: 2,
+            allow_inquiries: true,
+            published: Some(false),
+        };
+        let saved =
+            save_my_market_profile_impl(valid_https_req, Some(pw.to_string()), &state).unwrap();
+        assert_eq!(
+            saved.profile.picture_url.as_deref(),
+            Some("https://example.com/avatar.png")
+        );
+
+        let oversized_uri = format!("data:image/webp;base64,{}", "A".repeat(140_005));
+        assert!(upsert_ad_impl(
+            FrontendAdInput {
+                id: None,
+                kind: humoco_market::AdKind::Offer,
+                title: "Too big".to_string(),
+                text: None,
+                pricing: None,
+                duration_days: 30,
+                allow_inquiries: true,
+                is_remote: false,
+                image_webp_data_uri: Some(Some(oversized_uri)),
+                event_at: None,
+                event_all_day: false,
+                published: Some(true),
+            },
+            Some(pw.to_string()),
+            &state,
+        )
+        .is_err());
+
+        assert!(upsert_ad_impl(
+            FrontendAdInput {
+                id: Some("0011223344556677".to_string()),
+                kind: humoco_market::AdKind::Offer,
+                title: "Unknown ID".to_string(),
+                text: None,
+                pricing: None,
+                duration_days: 30,
+                allow_inquiries: true,
+                is_remote: false,
+                image_webp_data_uri: None,
+                event_at: None,
+                event_all_day: false,
+                published: Some(true),
+            },
+            Some(pw.to_string()),
+            &state,
+        )
+        .is_err());
+
+        let valid_webp = format!(
+            "data:image/webp;base64,{}",
+            STANDARD.encode(make_test_vp8_webp(64, 64))
+        );
+        let after_ad = upsert_ad_impl(
+            FrontendAdInput {
+                id: None,
+                kind: humoco_market::AdKind::Offer,
+                title: "Bike".to_string(),
+                text: None,
+                pricing: None,
+                duration_days: 30,
+                allow_inquiries: true,
+                is_remote: false,
+                image_webp_data_uri: Some(Some(valid_webp.clone())),
+                event_at: None,
+                event_all_day: false,
+                published: Some(true),
+            },
+            Some(pw.to_string()),
+            &state,
+        )
+        .unwrap();
+        let ad_id = after_ad.ads[0].id.clone();
+        let ad_token = after_ad.ads[0].image_token.clone().unwrap();
+
+        assert!(delete_ad_impl("nonexistent".to_string(), Some(pw.to_string()), &state).is_err());
+
+        {
+            let _fault_guard = crate::test_support::WRITE_FAULT_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            human_money_core::storage::file_storage::inject_write_fault_once("seal.enc");
+            assert!(delete_ad_impl(ad_id.clone(), Some(pw.to_string()), &state).is_err());
+        }
+        let media_survived =
+            get_ad_image_impl(String::new(), ad_token, Some(pw.to_string()), &state)
+                .await
+                .unwrap();
+        assert_eq!(media_survived, Some(valid_webp));
+
+        assert!(parse_card_envelope_payload(&"x".repeat(64 * 1024 + 1)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn s11_f5_receive_only_isolation_one_shot_pin_and_media_binding() {
+        use crate::models::{
+            CardFieldVisibility, FrontendSaveMyMarketProfileRequest, FrontendUserProfile,
+        };
+        use base64::{engine::general_purpose::STANDARD, Engine};
+
+        let dir = crate::test_support::temp_test_dir("s11_f5_market");
+        let pw = "MasterPass-S11-F5!";
+        let cashier_pin = "112233";
+        let wallet_dir = dir.join("alice");
+        let mut svc =
+            crate::test_support::setup_test_app(&wallet_dir, "Alice F5", ALICE_PHRASE, pw);
+        let folder_name = svc.list_profiles().unwrap()[0].folder_name.clone();
+
+        svc.enable_secondary_auth(
+            pw,
+            cashier_pin,
+            human_money_core::SecondaryScope::ReceiveOnly,
+        )
+        .unwrap();
+        drop(svc);
+
+        // Open fresh handle via secondary login -> wrap in AppState? Wait: seed expiring card & foreign card first!
+        let svc2 = crate::test_support::setup_test_app(&dir.join("bob"), "Bob", BOB_PHRASE, pw);
+        let (bob_did, bob_sk) = svc2
+            .with_wallet_and_identity(|w, id| (w.get_user_id().to_string(), id.signing_key.clone()))
+            .unwrap();
+        drop(svc2);
+
+        let charlie_svc = crate::test_support::setup_test_app(
+            &dir.join("charlie"),
+            "Charlie",
+            crate::test_support::CHARLIE_PHRASE,
+            pw,
+        );
+        let charlie_did = charlie_svc
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        drop(charlie_svc);
+
+        let mut master_svc = human_money_core::app_service::AppService::new(&wallet_dir).unwrap();
+        master_svc
+            .login(&folder_name, pw, false, "device-drops-test".into())
+            .unwrap();
+        let master_state = crate::test_support::create_test_state(master_svc);
+
+        let valid_webp = make_test_vp8_webp(64, 64);
+        let own_res = upsert_ad_impl(
+            FrontendAdInput {
+                id: None,
+                kind: humoco_market::AdKind::Offer,
+                title: "Own".to_string(),
+                text: None,
+                pricing: None,
+                duration_days: 30,
+                allow_inquiries: true,
+                is_remote: false,
+                image_webp_data_uri: Some(Some(format!(
+                    "data:image/webp;base64,{}",
+                    STANDARD.encode(&valid_webp)
+                ))),
+                event_at: None,
+                event_all_day: false,
+                published: Some(true),
+            },
+            Some(pw.to_string()),
+            &master_state,
+        )
+        .unwrap();
+        let own_token = own_res.ads[0].image_token.clone().unwrap();
+
+        save_my_market_profile_impl(
+            FrontendSaveMyMarketProfileRequest {
+                profile: FrontendUserProfile::default(),
+                visibility: CardFieldVisibility::default(),
+                skills: vec![],
+                max_hops: 2,
+                validity_years: 2,
+                allow_inquiries: true,
+                published: Some(true),
+            },
+            Some(pw.to_string()),
+            &master_state,
+        )
+        .unwrap();
+
+        // Force own card close to expiry (< 30d) + add expired Bob card + cache Bob media sidecar
+        let (bob_token, bob_blob_id, _ct) =
+            humoco_market::seal_media_blob(&bob_did, &valid_webp).unwrap();
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        {
+            let mut s = master_state.service.lock().unwrap();
+            let (own_did, own_sk) = s
+                .with_wallet_and_identity(|w, id| {
+                    (w.get_user_id().to_string(), id.signing_key.clone())
+                })
+                .unwrap();
+            let mut stored = load_own_market_profile_for_write(&mut s, Some(pw)).unwrap();
+            let near_exp = humoco_market::sign_sd_card(
+                humoco_market::CardPayloadInput {
+                    did: own_did,
+                    v: 1,
+                    valid_until: now + 60,
+                    max_hops: 2,
+                    ad_count: 1,
+                    allow_inquiries: true,
+                    drops: vec![humoco_market::DropDescriptor {
+                        write_url: "https://sync.example/sync.php".into(),
+                        read_url: "https://sync.example/d".into(),
+                        slot_id: None,
+                        drop_pub: "11".repeat(32),
+                    }],
+                },
+                vec![],
+                &own_sk,
+            )
+            .unwrap();
+            stored.last_card = Some(near_exp);
+            save_own_market_profile_state(&master_state, &mut s, &stored, Some(pw)).unwrap();
+
+            let expired_bob = humoco_market::sign_sd_card(
+                humoco_market::CardPayloadInput {
+                    did: bob_did.clone(),
+                    v: 1,
+                    valid_until: 100,
+                    max_hops: 2,
+                    ad_count: 0,
+                    allow_inquiries: true,
+                    drops: vec![humoco_market::DropDescriptor {
+                        write_url: "https://sync.example/sync.php".into(),
+                        read_url: "https://sync.example/d".into(),
+                        slot_id: None,
+                        drop_pub: "11".repeat(32),
+                    }],
+                },
+                vec![],
+                &bob_sk,
+            )
+            .unwrap();
+            let expired_wire =
+                humoco_market::render_wire(&expired_bob, 1, humoco_market::WireFilter::Full)
+                    .unwrap();
+            let mut card_store = humoco_market::CardStore::default();
+            card_store.cards.insert(
+                bob_did.clone(),
+                humoco_market::StoredCard {
+                    card: expired_bob,
+                    card_wire: expired_wire,
+                    hops: 1,
+                    received_at: 100,
+                },
+            );
+            crate::state::save_encrypted_json(&mut s, MARKET_CARD_STORE_KEY, &card_store, Some(pw))
+                .unwrap();
+            crate::state::save_local_sidecar_bytes(
+                &mut s,
+                &crate::state::cached_media_storage_key(&bob_blob_id),
+                &valid_webp,
+                Some(pw),
+            )
+            .unwrap();
+        }
+        drop(master_state);
+
+        // Log in as ReceiveOnly (Cashier)
+        let mut ro_svc = human_money_core::app_service::AppService::new(&wallet_dir).unwrap();
+        let granted = ro_svc
+            .login_with_secondary(&folder_name, cashier_pin, true, "device-drops-test".into())
+            .unwrap();
+        assert_eq!(granted, human_money_core::AccessMode::ReceiveOnly);
+        ro_svc.unlock_secondary_session(cashier_pin, 600).unwrap();
+        let ro_state = crate::test_support::create_test_state(ro_svc);
+
+        let snap = get_market_view_impl(None, &ro_state).unwrap();
+        assert_eq!(snap.stored_card_count, 0);
+
+        {
+            let mut s = ro_state.service.lock().unwrap();
+            let stored_after = load_own_market_profile_for_write(&mut s, None).unwrap();
+            assert_eq!(
+                stored_after.last_card.unwrap().payload.v,
+                1,
+                "ReceiveOnly must NOT auto-renew/re-sign own card"
+            );
+            let disk_store: humoco_market::CardStore =
+                crate::state::load_encrypted_json_or_default(&mut s, MARKET_CARD_STORE_KEY, None)
+                    .unwrap();
+            assert_eq!(
+                disk_store.cards.len(),
+                1,
+                "ReceiveOnly must NOT persist expired-card prune to disk"
+            );
+        }
+        drop(ro_state);
+
+        // Log back in with master password to verify OneShotPinGrant + foreign media token binding
+        let mut m_svc = human_money_core::app_service::AppService::new(&wallet_dir).unwrap();
+        m_svc
+            .login(&folder_name, pw, false, "device-drops-test".into())
+            .unwrap();
+        let m_state = crate::test_support::create_test_state(m_svc);
+        let issue_fresh_grant = |st: &AppState| -> String {
+            let s = st.service.lock().unwrap();
+            st.issue_one_shot_pin_grant(&s, zeroize::Zeroizing::new(pw.to_string()))
+                .unwrap()
+        };
+        {
+            let mut s = m_state.service.lock().unwrap();
+            s.lock_session();
+        }
+
+        assert!(get_app_notices_impl(Some(issue_fresh_grant(&m_state)), &m_state).is_ok());
+        assert!(get_market_view_impl(Some(issue_fresh_grant(&m_state)), &m_state).is_ok());
+        assert!(
+            get_ad_image_impl(
+                String::new(),
+                own_token.clone(),
+                Some(issue_fresh_grant(&m_state)),
+                &m_state
+            )
+            .await
+            .unwrap()
+            .is_some(),
+            "AdEditorModal empty ownerDid own-media preview must work via OneShotPinGrant"
+        );
+        assert!(get_ad_image_impl(
+            "bad-did".to_string(),
+            bob_token.clone(),
+            Some(issue_fresh_grant(&m_state)),
+            &m_state
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            get_ad_image_impl(
+                charlie_did,
+                bob_token.clone(),
+                Some(issue_fresh_grant(&m_state)),
+                &m_state
+            )
+            .await
+            .unwrap(),
+            None,
+            "Foreign cached media must not be served under wrong owner_did"
+        );
+        assert!(get_ad_image_impl(
+            bob_did,
+            bob_token,
+            Some(issue_fresh_grant(&m_state)),
+            &m_state
+        )
+        .await
+        .unwrap()
+        .is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn s11_q1_media_negative_cache_differentiated_ttls() {
+        let dir = crate::test_support::temp_test_dir("s11_q1_neg_cache");
+        let pw = "MasterPass-S11-Q1!";
+        let alice_svc = crate::test_support::setup_test_app(&dir, "Alice Q1", ALICE_PHRASE, pw);
+        let state = crate::test_support::create_test_state(alice_svc);
+        let alice_did = state
+            .service
+            .lock()
+            .unwrap()
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let session = {
+            let s = state.service.lock().unwrap();
+            state.session_token_for_service(&s).unwrap()
+        };
+
+        let server =
+            crate::test_support::MockSyncServer::start("d-q1".to_string(), "a1".repeat(32)).await;
+        let read_url_404 = format!("{}/d-q1", server.base_url);
+        let read_url_corrupt = format!("{}/d-q1", server.base_url);
+
+        // Start a one-shot closed port for deterministic transient error without touching real network
+        let dead_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        drop(dead_listener);
+        let dead_url = format!("http://127.0.0.1:{}/d-dead", dead_port);
+
+        // 1. Transient failure -> ~60s expiry (cached at +30s, expired at +60s)
+        let webp_transient = make_test_vp8_webp(64, 64);
+        let (tok_transient, blob_transient, _) =
+            humoco_market::seal_media_blob(&alice_did, &webp_transient).unwrap();
+        state.set_cached_security_policy(Some(crate::settings::SecurityPolicy {
+            market_selected_syncs: vec![crate::models::FrontendSyncDescriptor {
+                write_url: format!("{}/sync.php", dead_url),
+                read_url: dead_url.clone(),
+                slot_id: None,
+                drop_pub: "11".repeat(32),
+                status: "active".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        let before = chrono::Utc::now().timestamp().max(0) as u64;
+        assert_eq!(
+            get_ad_image_impl(
+                alice_did.clone(),
+                tok_transient,
+                Some(pw.to_string()),
+                &state
+            )
+            .await
+            .unwrap(),
+            None
+        );
+        assert!(state.is_media_negatively_cached(
+            &session,
+            &blob_transient,
+            &dead_url,
+            before + 30
+        ));
+        assert!(!state.is_media_negatively_cached(
+            &session,
+            &blob_transient,
+            &dead_url,
+            before + MEDIA_NEG_CACHE_TRANSIENT_TTL_SECS + 5
+        ));
+
+        // 2. Permanent 404 -> 24h expiry (still cached at +3600s, expired after 24h)
+        let tok_404 = "fedcba9876543210fedcba9876543210".to_string();
+        let blob_404 = humoco_market::derive_media_blob_id(&tok_404).unwrap();
+        state.set_cached_security_policy(Some(crate::settings::SecurityPolicy {
+            market_selected_syncs: vec![crate::models::FrontendSyncDescriptor {
+                write_url: format!("{}/sync.php", server.base_url),
+                read_url: read_url_404.clone(),
+                slot_id: None,
+                drop_pub: "22".repeat(32),
+                status: "active".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        let before_perm = chrono::Utc::now().timestamp().max(0) as u64;
+        assert_eq!(
+            get_ad_image_impl(alice_did.clone(), tok_404, Some(pw.to_string()), &state)
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(state.is_media_negatively_cached(
+            &session,
+            &blob_404,
+            &read_url_404,
+            before_perm + 3600
+        ));
+        assert!(!state.is_media_negatively_cached(
+            &session,
+            &blob_404,
+            &read_url_404,
+            before_perm + MEDIA_NEG_CACHE_PERMANENT_TTL_SECS + 5
+        ));
+
+        // 3. Corrupt ciphertext -> 24h expiry
+        let tok_corrupt = "11223344556677889900aabbccddeeff".to_string();
+        let blob_corrupt = humoco_market::derive_media_blob_id(&tok_corrupt).unwrap();
+        server.slots.lock().unwrap().insert(
+            format!("{}.media", blob_corrupt),
+            b"not-valid-aead".to_vec(),
+        );
+        let before_corrupt = chrono::Utc::now().timestamp().max(0) as u64;
+        assert_eq!(
+            get_ad_image_impl(alice_did, tok_corrupt, Some(pw.to_string()), &state)
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(state.is_media_negatively_cached(
+            &session,
+            &blob_corrupt,
+            &read_url_corrupt,
+            before_corrupt + 3600
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn s11_q2_timeout_zero_marketplace_view_and_ad_image_from_caches() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+
+        let dir = crate::test_support::temp_test_dir("s11_q2_timeout_zero");
+        let pw = "MasterPass-S11-Q2!";
+        let wallet_dir = dir.join("alice");
+
+        let server =
+            crate::test_support::MockSyncServer::start("d-q2".to_string(), "a1".repeat(32)).await;
+        let read_url = format!("{}/d-q2", server.base_url);
+
+        let alice_svc =
+            crate::test_support::setup_test_app(&wallet_dir, "Alice Q2", ALICE_PHRASE, pw);
+        let folder_name = alice_svc.list_profiles().unwrap()[0].folder_name.clone();
+        let alice_state = crate::test_support::create_test_state(alice_svc);
+
+        let bob_svc =
+            crate::test_support::setup_test_app(&dir.join("bob"), "Bob Q2", BOB_PHRASE, pw);
+        let (bob_did, bob_sk) = bob_svc
+            .with_wallet_and_identity(|w, id| (w.get_user_id().to_string(), id.signing_key.clone()))
+            .unwrap();
+        drop(bob_svc);
+
+        let ad_bytes = make_test_vp8_webp(128, 96);
+        let ad_data_uri = format!("data:image/webp;base64,{}", STANDARD.encode(&ad_bytes));
+        let (image_token, blob_id, sealed_media) =
+            humoco_market::seal_media_blob(&bob_did, &ad_bytes).unwrap();
+        server
+            .slots
+            .lock()
+            .unwrap()
+            .insert(format!("{}.media", blob_id), sealed_media);
+
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        let bob_card = humoco_market::sign_sd_card(
+            humoco_market::CardPayloadInput {
+                did: bob_did.clone(),
+                v: 1,
+                valid_until: now + 86_400 * 60,
+                max_hops: 2,
+                ad_count: 1,
+                allow_inquiries: true,
+                drops: vec![humoco_market::DropDescriptor {
+                    write_url: format!("{}/sync.php", server.base_url),
+                    read_url: read_url.clone(),
+                    slot_id: None,
+                    drop_pub: "11".repeat(32),
+                }],
+            },
+            vec![(
+                humoco_market::CardItem::Ad(humoco_market::Ad {
+                    id: "ad01020304050607".to_string(),
+                    kind: humoco_market::AdKind::Offer,
+                    title: "Cached Pottery".to_string(),
+                    text: None,
+                    pricing: None,
+                    published_at: now.saturating_sub(60),
+                    renewed_at: None,
+                    expires_at: now + 86_400 * 30,
+                    allow_inquiries: true,
+                    is_remote: false,
+                    image_token: Some(image_token.clone()),
+                    event_at: None,
+                    event_all_day: false,
+                }),
+                1,
+            )],
+            &bob_sk,
+        )
+        .unwrap();
+        let bob_wire =
+            humoco_market::render_wire(&bob_card, 1, humoco_market::WireFilter::Full).unwrap();
+        let mut card_store = humoco_market::CardStore::default();
+        card_store.cards.insert(
+            bob_did.clone(),
+            humoco_market::StoredCard {
+                card: bob_card,
+                card_wire: bob_wire,
+                hops: 1,
+                received_at: now,
+            },
+        );
+
+        let sync_state = crate::state::StoredSyncState {
+            last_upload_at: Some(now.saturating_sub(120)),
+            ..Default::default()
+        };
+
+        {
+            let mut s = alice_state.service.lock().unwrap();
+            alice_state
+                .save_card_store(&mut s, &card_store, Some(pw))
+                .unwrap();
+            alice_state
+                .save_sync_state(&mut s, &sync_state, Some(pw))
+                .unwrap();
+            alice_state
+                .mutate_security_policy(&mut s, Some(pw), |p| {
+                    p.session_timeout_seconds = 0;
+                })
+                .unwrap();
+        }
+        drop(alice_state);
+
+        // Reload fresh AppService under session_timeout_seconds == 0 (!is_session_active())
+        let mut reloaded_svc = human_money_core::app_service::AppService::new(&wallet_dir).unwrap();
+        reloaded_svc
+            .login(&folder_name, pw, false, "device-drops-test".to_string())
+            .unwrap();
+        let reloaded_state = crate::test_support::create_test_state(
+            human_money_core::app_service::AppService::new(&wallet_dir).unwrap(),
+        );
+        reloaded_state
+            .initialize_profile_session(&mut reloaded_svc, pw)
+            .unwrap();
+        *reloaded_state.service.lock().unwrap() = reloaded_svc;
+        assert!(!reloaded_state.service.lock().unwrap().is_session_active());
+
+        // 1. Marketplace snapshot + sync state work without password via pre-cached CardStore + StoredSyncState
+        let snap = get_market_view_impl(None, &reloaded_state)
+            .expect("get_market_view_impl must succeed under timeout == 0 using pre-caches");
+        assert_eq!(snap.stored_card_count, 1);
+        assert_eq!(snap.board.len(), 1);
+        assert_eq!(snap.board[0].ad.title, "Cached Pottery");
+        {
+            let mut s = reloaded_state.service.lock().unwrap();
+            let cached_sync = reloaded_state
+                .load_sync_state_or_cached(&mut s, None)
+                .unwrap();
+            assert_eq!(cached_sync.last_upload_at, Some(now.saturating_sub(120)));
+        }
+        assert!(
+            crate::services::sync_engine::get_sync_overview_status_impl(None, &reloaded_state)
+                .is_ok()
+        );
+
+        // 2. Remote ad image fetch & AEAD open works without password under timeout == 0
+        let loaded_img = get_ad_image_impl(bob_did, image_token, None, &reloaded_state)
+            .await
+            .expect("get_ad_image_impl must succeed under timeout == 0");
+        assert_eq!(loaded_img, Some(ad_data_uri));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

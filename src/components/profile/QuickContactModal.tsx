@@ -16,7 +16,7 @@ import { marketService } from '../../services/marketService';
 import { useOptionalSession } from '../../context/SessionContext';
 import { buildContactUri } from '../../utils/humocoUri';
 import { logger } from '../../utils/log';
-import { stringifyError } from '../../utils/errorHelper';
+import { stringifyError, translateError } from '../../utils/errorHelper';
 
 export interface QuickContactModalProps {
     isOpen: boolean;
@@ -61,7 +61,9 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
             })
             .catch(err => {
                 if (active) {
-                    setError(typeof err === 'string' ? err : err?.message || t('contacts.quickContactLoadError', 'Fehler beim Laden des Schnellkontakts'));
+                    setError(
+                        translateError(err, t) || t('contacts.quickContactLoadError', 'Fehler beim Laden des Schnellkontakts')
+                    );
                 }
             })
             .finally(() => {
@@ -79,15 +81,15 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
         setPublishError(null);
         try {
             const updated = session
-                ? await session.protectAction(async (pwd) => marketService.setCardPublished(true, false, pwd || undefined))
-                : await marketService.setCardPublished(true, false);
+                ? await session.protectAction(async (pwd) => marketService.setCardPublished(true, pwd || undefined))
+                : await marketService.setCardPublished(true);
             if (updated) {
                 setMarketProfile(updated);
             }
         } catch (err) {
             logger.error(`Failed to publish market card from share dialog: ${stringifyError(err)}`);
             setPublishError(
-                stringifyError(err) || t('contacts.publishCardFailed', 'Veröffentlichen der Visitenkarte fehlgeschlagen.')
+                translateError(err, t) || t('contacts.publishCardFailed', 'Veröffentlichen der Visitenkarte fehlgeschlagen.')
             );
         } finally {
             setIsPublishingCard(false);

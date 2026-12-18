@@ -1,92 +1,53 @@
 use chrono::Utc;
-use human_money_core::humoco_proto::{
-    decode_hex_fixed, types::QuorumCertificate, DEAD_QUORUM_CLAIM_WINDOW_SECS,
-};
-use human_money_core::models::voucher::Voucher;
-use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
-use human_money_core::services::{
-    crypto::derive_ed25519_keypair,
-    dead_quorum_swap::{solve_swap_ticket_pow, DeadQuorumClaimSubmission, DeadQuorumSwapOffer},
-    l2_rotation,
-};
-use humoco_wot::{KeyRotationReason, KeySuccessorAttestation};
+use human_money_core::humoco_proto::decode_hex_fixed;
 use uuid::Uuid;
 
 use crate::l2_lifecycle::{
-    build_status_dto, discover_anchor_manifest, lifecycle_err, load_key_successor_attestations,
-    load_lifecycle_state, run_lifecycle_tick_with_now, save_key_successor_attestations,
-    save_lifecycle_state, FrontendAnchorDiscoveryDto, FrontendApprovedSwapClaimDto,
-    FrontendClaimBundleDto, FrontendDeadQuorumAdjudicationDto, FrontendL2LifecycleStatusDto,
-    FrontendRejectedSwapClaimDto, StoredGuarantorRole,
+    discover_anchor_manifest, lifecycle_err, FrontendAnchorDiscoveryDto, FrontendClaimBundleDto,
 };
 use crate::models::{
-    AnchorServerInputDto, FrontendError, FrontendL2LockStatusDto, FrontendVoucherL2StatusDto,
-    MnemonicLanguage, TransactionRecord,
+    FrontendError, FrontendLockProtectionOverviewDto, FrontendVoucherL2StatusDto, TransactionRecord,
 };
 use crate::services::l2_anchor_service;
-use crate::settings::{NominatedLockServerMeta, StoredAnchorTemplateMeta};
-use crate::state::{AppState, DidWotSigner, RequiredAccess};
-use crate::sync_client::{self, FrontendLockServerProbeResult};
+use crate::state::{AppState, RequiredAccess};
+use crate::sync_client;
+
+const MAX_DISCOVERY_GUARANTOR_DIDS: usize = 20;
 
 #[tauri::command]
-pub fn get_seal_sync_status(state: tauri::State<AppState>) -> Result<String, FrontendError> {
-    l2_anchor_service::get_seal_sync_status_impl(&state)
-}
-
-#[tauri::command]
-pub async fn probe_lock_server_cmd(
-    write_url: String,
-    expected_admin_pub: Option<String>,
-    password: Option<String>,
-    state: tauri::State<'_, AppState>,
-) -> Result<FrontendLockServerProbeResult, FrontendError> {
-    l2_anchor_service::probe_lock_server_cmd_impl(write_url, expected_admin_pub, password, &state)
-        .await
-}
-
-#[tauri::command]
-pub fn set_own_nominated_lock_server(
-    write_url: Option<String>,
-    asn: Option<String>,
-    password: Option<String>,
+pub fn get_lock_protection_overview(
+    standard_toml: Option<String>,
+    validity_duration: Option<String>,
     state: tauri::State<AppState>,
-) -> Result<Option<NominatedLockServerMeta>, FrontendError> {
-    l2_anchor_service::set_own_nominated_lock_server_impl(write_url, asn, password, &state)
-}
-
-#[allow(clippy::too_many_arguments)]
-#[tauri::command]
-pub async fn assemble_anchor_template(
-    label: String,
-    retain_until_quarter_str: String,
-    servers: Vec<AnchorServerInputDto>,
-    guarantor_mig_pubs_hex: Vec<String>,
-    threshold: Option<u16>,
-    password: Option<String>,
-    state: tauri::State<'_, AppState>,
-) -> Result<StoredAnchorTemplateMeta, FrontendError> {
-    l2_anchor_service::assemble_anchor_template_impl(
-        label,
-        retain_until_quarter_str,
-        servers,
-        guarantor_mig_pubs_hex,
-        threshold,
-        password,
+) -> Result<FrontendLockProtectionOverviewDto, FrontendError> {
+    l2_anchor_service::get_lock_protection_overview_impl(
+        standard_toml.as_deref(),
+        validity_duration.as_deref(),
         &state,
     )
-    .await
+}
+
+#[tauri::command]
+pub fn set_lock_server_trust(
+    admin_pub: String,
+    trusted: bool,
+    password: Option<String>,
+    state: tauri::State<AppState>,
+) -> Result<FrontendLockProtectionOverviewDto, FrontendError> {
+    l2_anchor_service::set_lock_server_trust_impl(admin_pub, trusted, password, &state)
+}
+
+#[tauri::command]
+pub async fn refresh_lock_servers(
+    password: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<FrontendLockProtectionOverviewDto, FrontendError> {
+    l2_anchor_service::refresh_lock_servers_impl(password, &state).await
 }
 
 #[tauri::command]
 pub async fn prewarm_l2_checkout(state: tauri::State<'_, AppState>) -> Result<(), FrontendError> {
     l2_anchor_service::prewarm_l2_checkout_impl(&state).await
-}
-
-#[tauri::command]
-pub fn check_l2_lock_status(
-    state: tauri::State<AppState>,
-) -> Result<FrontendL2LockStatusDto, FrontendError> {
-    l2_anchor_service::check_l2_lock_status_impl(&state)
 }
 
 #[tauri::command]
@@ -98,46 +59,31 @@ pub async fn check_voucher_l2_status(
     l2_anchor_service::check_voucher_l2_status_impl(local_instance_id, password, &state).await
 }
 
-#[tauri::command]
-pub fn get_l2_lifecycle_status(
-    password: Option<String>,
-    state: tauri::State<AppState>,
-) -> Result<FrontendL2LifecycleStatusDto, FrontendError> {
-    let mut service = state.authorize_and_lock(RequiredAccess::Unlocked, None)?;
-    let lc = load_lifecycle_state(&mut service, password.as_deref())?;
-    build_status_dto(&mut service, &lc, password.as_deref())
-}
-
-#[tauri::command]
-pub async fn run_l2_lifecycle_tick(
-    force: bool,
-    password: Option<String>,
-    state: tauri::State<'_, AppState>,
-) -> Result<FrontendL2LifecycleStatusDto, FrontendError> {
-    state.authorize(RequiredAccess::DailyPay, password.as_deref())?;
-    let client = sync_client::create_sync_probe_client();
-    let now_secs = sync_client::current_unix_timestamp();
-    run_lifecycle_tick_with_now(state.inner(), &client, now_secs, force, password.as_deref()).await
-}
-
-#[tauri::command]
-pub async fn discover_anchor_manifest_cmd(
+pub(crate) async fn discover_anchor_manifest_cmd_impl(
     anchor_id_hex: String,
     creator_did: Option<String>,
     guarantor_dids: Vec<String>,
     password: Option<String>,
-    state: tauri::State<'_, AppState>,
+    state: &AppState,
 ) -> Result<Option<FrontendAnchorDiscoveryDto>, FrontendError> {
-    state.authorize(RequiredAccess::Unlocked, None)?;
+    let (session, resolved_pw) =
+        state.authorize_and_begin_session_secret(RequiredAccess::Unlocked, password.as_deref())?;
+    if guarantor_dids.len() > MAX_DISCOVERY_GUARANTOR_DIDS {
+        return Err(lifecycle_err(format!(
+            "Too many guarantor DIDs for discovery (max {})",
+            MAX_DISCOVERY_GUARANTOR_DIDS
+        )));
+    }
     let anchor_id = decode_hex_fixed::<32>(anchor_id_hex.trim()).map_err(lifecycle_err)?;
     let client = sync_client::create_sync_probe_client();
     let found = discover_anchor_manifest(
-        state.inner(),
+        state,
+        &session,
         &client,
         &anchor_id,
         creator_did.as_deref(),
         &guarantor_dids,
-        password.as_deref(),
+        resolved_pw.as_deref().map(String::as_str),
     )
     .await?;
 
@@ -152,203 +98,94 @@ pub async fn discover_anchor_manifest_cmd(
 }
 
 #[tauri::command]
-pub fn register_guarantor_anchor_role(
+pub async fn discover_anchor_manifest_cmd(
     anchor_id_hex: String,
-    guarantor_index: u8,
-    context_nonce_hex: Option<String>,
+    creator_did: Option<String>,
+    guarantor_dids: Vec<String>,
     password: Option<String>,
-    state: tauri::State<AppState>,
-) -> Result<String, FrontendError> {
-    let mut service = state.authorize_and_lock(RequiredAccess::Full, password.as_deref())?;
-
-    let trimmed_anchor = anchor_id_hex.trim().to_ascii_lowercase();
-    let key = if trimmed_anchor.is_empty() {
-        format!("pending:{}", guarantor_index)
-    } else {
-        decode_hex_fixed::<32>(&trimmed_anchor).map_err(lifecycle_err)?;
-        trimmed_anchor
-    };
-
-    let nonce_bytes = match context_nonce_hex
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(h) => hex::decode(h).map_err(|e| lifecycle_err(e.to_string()))?,
-        None => {
-            let mut buf = [0u8; 32];
-            rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut buf);
-            buf.to_vec()
-        }
-    };
-
-    let pub_hex = service
-        .with_wallet_and_identity(|_, id| {
-            let sk = l2_rotation::derive_guarantor_mig_signing_key(id, &nonce_bytes)?;
-            Ok::<_, human_money_core::Error>(hex::encode(sk.verifying_key().to_bytes()))
-        })
-        .map_err(FrontendError::from)?
-        .map_err(FrontendError::from)?;
-
-    let mut lc = load_lifecycle_state(&mut service, password.as_deref())?;
-    lc.guarantor_roles.insert(
-        key.clone(),
-        StoredGuarantorRole {
-            anchor_id: key,
-            guarantor_index,
-            context_nonce_hex: hex::encode(&nonce_bytes),
-        },
-    );
-    save_lifecycle_state(&mut service, &lc, password.as_deref())?;
-    Ok(pub_hex)
-}
-
-#[tauri::command]
-pub fn create_key_successor_attestation_cmd(
-    new_mnemonic: String,
-    language: Option<MnemonicLanguage>,
-    passphrase: Option<String>,
-    reason: String,
-    new_creator_mig_pub_hex: Option<String>,
-    password: Option<String>,
-    state: tauri::State<AppState>,
-) -> Result<String, FrontendError> {
-    let rot_reason = match reason.trim().to_ascii_lowercase().as_str() {
-        "compromise" => KeyRotationReason::Compromise,
-        "device_migration" | "devicemigration" => KeyRotationReason::DeviceMigration,
-        _ => KeyRotationReason::Routine,
-    };
-    let core_lang: human_money_core::MnemonicLanguage =
-        language.unwrap_or(MnemonicLanguage::English).into();
-    let (new_vk, new_sk) = derive_ed25519_keypair(
-        new_mnemonic.trim(),
-        passphrase.as_deref().filter(|s| !s.is_empty()),
-        core_lang,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<FrontendAnchorDiscoveryDto>, FrontendError> {
+    discover_anchor_manifest_cmd_impl(
+        anchor_id_hex,
+        creator_did,
+        guarantor_dids,
+        password,
+        state.inner(),
     )
-    .map_err(FrontendError::from)?;
-    let new_did = human_money_core::services::crypto::create_user_id(&new_vk, None)
-        .map_err(|e| lifecycle_err(e.to_string()))?;
-    let new_mig_pub = match new_creator_mig_pub_hex
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(h) => Some(decode_hex_fixed::<32>(h).map_err(lifecycle_err)?),
-        None => None,
-    };
-
-    let new_can_did = crate::state::canonicalize_did(&new_did)
-        .map_err(|e| lifecycle_err(format!("Invalid new_did: {}", e)))?;
-
-    let now_secs = sync_client::current_unix_timestamp().max(1);
-    let mut service = state.authorize_and_lock(RequiredAccess::Full, password.as_deref())?;
-
-    let att = service
-        .with_wallet_and_identity(|w, id| {
-            let old_can_did = crate::state::canonicalize_did(w.get_user_id())
-                .map_err(|e| lifecycle_err(format!("Invalid wallet user_id: {}", e)))?;
-            let old_signer = DidWotSigner {
-                did: old_can_did,
-                signing_key: id.signing_key.clone(),
-            };
-            let new_signer = DidWotSigner {
-                did: new_can_did,
-                signing_key: new_sk.clone(),
-            };
-            KeySuccessorAttestation::sign_dual(
-                &old_signer,
-                &new_signer,
-                rot_reason,
-                new_mig_pub,
-                now_secs,
-            )
-            .map_err(|e| lifecycle_err(e.to_string()))
-        })
-        .map_err(FrontendError::from)??;
-
-    let mut store = load_key_successor_attestations(&mut service, password.as_deref())?;
-    if !store.contains(&att) {
-        store.push(att.clone());
-        save_key_successor_attestations(&mut service, &store, password.as_deref())?;
-    }
-
-    serde_json::to_string_pretty(&att).map_err(|e| lifecycle_err(e.to_string()))
+    .await
 }
 
-#[tauri::command]
-pub fn import_key_successor_attestation_cmd(
-    attestation_json: String,
-    password: Option<String>,
-    state: tauri::State<AppState>,
-) -> Result<String, FrontendError> {
-    let att: KeySuccessorAttestation = serde_json::from_str(attestation_json.trim())
-        .map_err(|e| lifecycle_err(format!("Invalid KeySuccessorAttestation JSON: {}", e)))?;
-    let now_secs = sync_client::current_unix_timestamp();
-    att.verify(now_secs)
-        .map_err(|e| lifecycle_err(format!("Attestation verification failed: {}", e)))?;
-
-    let mut service = state.authorize_and_lock(RequiredAccess::Full, password.as_deref())?;
-    let mut store = load_key_successor_attestations(&mut service, password.as_deref())?;
-    if !store.contains(&att) {
-        store.push(att.clone());
-        save_key_successor_attestations(&mut service, &store, password.as_deref())?;
-    }
-    Ok(att.new_did)
-}
-
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn create_guarantor_claim_bundle_impl(
+    app: Option<&tauri::AppHandle>,
     local_instance_id: String,
     guarantor_id: String,
     amount: String,
     standard_toml: String,
     notes: Option<String>,
+    deposit_to_post: Option<bool>,
     password: Option<String>,
     state: &AppState,
 ) -> Result<FrontendClaimBundleDto, FrontendError> {
-    let validated_guarantor = human_money_core::ValidatedUserId::parse(&guarantor_id)
-        .map_err(FrontendError::from)?;
+    let validated_guarantor =
+        human_money_core::ValidatedUserId::parse(&guarantor_id).map_err(FrontendError::from)?;
     let guarantor_id = validated_guarantor.into_string();
     let normalized_amount = amount.trim().replace(',', ".");
-    let (res, intents, pow_bits) = {
-        let mut service =
-            state.authorize_and_lock(RequiredAccess::DailyPay, password.as_deref())?;
+    let balances_are_summable =
+        human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(
+            &standard_toml,
+        )
+        .map(|(def, _)| def.immutable.features.balances_are_summable)
+        .unwrap_or(true);
+    let (res, intents, pow_bits, session, resolved_pw) = {
+        let (mut service, resolved_pw) =
+            state.authorize_and_lock_secret(RequiredAccess::DailyPay, password.as_deref())?;
+        let pw = resolved_pw.as_deref().map(String::as_str);
+        let session = state.session_token_for_service(&service)?;
 
         let preflight = crate::services::preflight::ValueOutflowPreflight {
             require_restore_reconciled: true,
-            check_known_offender_dids: &[],
+            check_known_offender_dids: &[guarantor_id.as_str()],
             check_blocking_intent_local_ids: &[local_instance_id.as_str()],
             check_anchor_id_quorum_health: None,
+            preverified_anchor_manifest: None,
         };
         crate::services::preflight::run_value_outflow_preflight(
             state,
             &mut service,
-            password.as_deref(),
+            pw,
             &preflight,
         )?;
 
         let lifecycle = state
-            .get_or_load_internal_lifecycle(&mut service, password.as_deref())
+            .get_or_load_internal_lifecycle(&mut service, pw)
             .map_err(FrontendError::from)?;
 
-        let (sender_id, pow_bits) = service
+        let pow_bits = service
             .with_wallet(|w| {
-                let bits = w
-                    .get_voucher_instance(&local_instance_id)
+                w.get_voucher_instance(&local_instance_id)
                     .and_then(|inst| inst.voucher.layer2_anchor)
                     .and_then(|aid| w.profile.l2_anchor_manifests.get(&hex::encode(aid)))
                     .map(|m| {
                         crate::services::common::max_pow_base_bits_for_servers(
                             &lifecycle,
-                            m.servers.iter().map(|s| s.write_url.as_str()),
+                            m.servers.iter().map(|s| s.lock_pub),
                         )
                     })
-                    .unwrap_or(human_money_core::humoco_proto::crypto::DEFAULT_LOCK_POW_BASE_BITS);
-                (w.get_user_id().to_string(), bits)
+                    .unwrap_or(human_money_core::humoco_proto::crypto::DEFAULT_LOCK_POW_BASE_BITS)
             })
             .map_err(FrontendError::from)?;
 
+        let baseline_history = state
+            .load_history_from_disk(&mut service, pw)
+            .map_err(FrontendError::from)?;
+        let baseline_outgoing = crate::state::load_outgoing_bundles(&mut service, pw)?;
+        let next_history_cell = std::cell::RefCell::new(None::<Vec<TransactionRecord>>);
+        let next_outgoing_cell =
+            std::cell::RefCell::new(None::<crate::models::StoredOutgoingBundles>);
+
         let (res, intent_opt) = service
-            .create_guarantor_claim_bundle(
+            .create_guarantor_claim_bundle_with_companions(
                 &local_instance_id,
                 &guarantor_id,
                 &normalized_amount,
@@ -356,404 +193,220 @@ pub(crate) async fn create_guarantor_claim_bundle_impl(
                 None,
                 notes.clone(),
                 human_money_core::L2TransferMode::DurableIntent(pow_bits),
-                password.as_deref(),
+                pw,
+                |(claim_res, _intent_opt), wallet| {
+                    use crate::services::balance_service::{format_fixed_point, parse_fixed_point};
+                    let mut summable_sums: std::collections::HashMap<String, i128> =
+                        std::collections::HashMap::new();
+                    let mut countable_items = std::collections::HashMap::new();
+                    if claim_res.involved_sources_details.is_empty() {
+                        countable_items.insert("Claim".to_string(), 1);
+                    } else {
+                        for detail in &claim_res.involved_sources_details {
+                            if balances_are_summable {
+                                if let Some(amt) = parse_fixed_point(&detail.amount) {
+                                    *summable_sums
+                                        .entry(detail.display_currency.clone())
+                                        .or_default() += amt;
+                                }
+                            } else {
+                                *countable_items
+                                    .entry(detail.display_currency.clone())
+                                    .or_default() += 1;
+                            }
+                        }
+                    }
+                    let summable_amounts = summable_sums
+                        .into_iter()
+                        .map(|(k, v)| (k, format_fixed_point(v)))
+                        .collect();
+
+                    let record = TransactionRecord {
+                        id: Uuid::new_v4().to_string(),
+                        direction: "sent".to_string(),
+                        recipient_id: guarantor_id.clone(),
+                        sender_id: wallet.get_user_id().to_string(),
+                        timestamp: Utc::now().to_rfc3339(),
+                        summable_amounts,
+                        countable_items,
+                        involved_vouchers: vec![local_instance_id.clone()],
+                        involved_sources_details: Some(
+                            claim_res
+                                .involved_sources_details
+                                .iter()
+                                .cloned()
+                                .map(Into::into)
+                                .collect(),
+                        ),
+                        bundle_data: Vec::new(),
+                        bundle_id: claim_res.bundle_id.clone(),
+                        notes: notes.clone(),
+                        sender_profile_name: None,
+                    };
+                    let batch = crate::state::prepare_outgoing_history_and_bundle_companions(
+                        &baseline_history,
+                        &baseline_outgoing,
+                        vec![(record, claim_res.bundle_bytes.clone())],
+                    )
+                    .map_err(|e| {
+                        human_money_core::Error::Storage(
+                            human_money_core::StorageError::InvalidFormat(e.message),
+                        )
+                    })?;
+                    *next_history_cell.borrow_mut() = Some(batch.history);
+                    *next_outgoing_cell.borrow_mut() = Some(batch.outgoing);
+                    Ok(batch.blobs)
+                },
             )
             .map_err(FrontendError::from)?;
 
-        let mut summable_amounts = std::collections::HashMap::new();
-        let mut countable_items = std::collections::HashMap::new();
-        if let Some(first) = res.involved_sources_details.first() {
-            summable_amounts.insert(first.display_currency.clone(), first.amount.clone());
-        } else {
-            countable_items.insert("Claim".to_string(), 1);
+        if let Some(archive) =
+            app.and_then(|a| crate::services::common::open_wallet_archive(a, &service))
+        {
+            if let Ok((std_def, _)) =
+                human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(
+                    &standard_toml,
+                )
+            {
+                let _ = service.with_wallet(|w| {
+                    let user_id = w.get_user_id().to_string();
+                    let claimed_voucher_ids: std::collections::HashSet<&str> = res
+                        .involved_sources_details
+                        .iter()
+                        .map(|d| d.voucher_id.as_str())
+                        .collect();
+                    for inst in w.voucher_store.vouchers.values() {
+                        if claimed_voucher_ids.contains(inst.voucher.voucher_id.as_str())
+                            && inst
+                                .voucher
+                                .transactions
+                                .last()
+                                .is_some_and(|t| t.t_type == "claim")
+                        {
+                            if let Err(err) =
+                                human_money_core::archive::FileVoucherArchive::archive_voucher(
+                                    &archive,
+                                    &inst.voucher,
+                                    &user_id,
+                                    &std_def,
+                                )
+                            {
+                                log::warn!(
+                                    "Forensic archiving failed for claimed voucher {} (best effort): {}",
+                                    inst.voucher.voucher_id,
+                                    err
+                                );
+                            }
+                        }
+                    }
+                });
+            }
         }
 
-        let record = TransactionRecord {
-            id: Uuid::new_v4().to_string(),
-            direction: "sent".to_string(),
-            recipient_id: guarantor_id.clone(),
-            sender_id,
-            timestamp: Utc::now().to_rfc3339(),
-            summable_amounts,
-            countable_items,
-            involved_vouchers: vec![local_instance_id.clone()],
-            involved_sources_details: Some(
-                res.involved_sources_details
-                    .iter()
-                    .cloned()
-                    .map(Into::into)
-                    .collect(),
-            ),
-            bundle_data: res.bundle_bytes.clone(),
-            bundle_id: res.bundle_id.clone(),
-            notes,
-            sender_profile_name: None,
-        };
-        let _ = state.append_to_history(&mut service, record, password.as_deref());
-        let _ = state.refresh_events_cache(&mut service, password.as_deref());
+        if let Some(next_hist) = next_history_cell.into_inner() {
+            state.write_cache_slot_for_service(&service, |c| &mut c.history, Some(next_hist));
+        }
+        if let Some(next_out) = next_outgoing_cell.into_inner() {
+            state.write_cache_slot_for_service(
+                &service,
+                |c| &mut c.outgoing_bundles,
+                Some(next_out),
+            );
+        }
+        if let Err(e) = state.refresh_events_cache(&mut service, pw) {
+            log::warn!(
+                "Guarantor claim committed; event cache refresh failed: {}",
+                e
+            );
+        }
 
         let intents = intent_opt.into_iter().collect::<Vec<_>>();
-        (res, intents, pow_bits)
+        (res, intents, pow_bits, session, resolved_pw)
     };
 
     if !intents.is_empty() {
-        let _ = crate::services::preflight::dispatch_l2_send_intents(
+        if let Err(err) = crate::services::preflight::dispatch_l2_send_intents(
             state,
+            &session,
             &intents,
             pow_bits,
-            password.as_deref(),
+            resolved_pw.as_deref().map(String::as_str),
         )
-        .await?;
+        .await
+        {
+            log::warn!(
+                "Guarantor claim L1 committed ({}); L2 intent dispatch pending: {}",
+                res.bundle_id,
+                err.message
+            );
+        }
     }
+
+    let (post_deposit, post_deposit_error) = if deposit_to_post.unwrap_or(false) {
+        match crate::services::post_service::deposit_transfer_to_post_with_session(
+            &session,
+            res.bundle_id.clone(),
+            resolved_pw.as_deref().map(String::as_str),
+            state,
+        )
+        .await
+        {
+            Ok(dep) => (Some(dep), None),
+            Err(err) => (None, Some(err.message)),
+        }
+    } else {
+        (None, None)
+    };
 
     Ok(FrontendClaimBundleDto {
         bundle_data: res.bundle_bytes,
         bundle_id: res.bundle_id,
         guarantor_id,
         claimed_amount: normalized_amount,
+        post_deposit,
+        post_deposit_error,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn create_guarantor_claim_bundle(
+    app: tauri::AppHandle,
     local_instance_id: String,
     guarantor_id: String,
     amount: String,
     standard_toml: String,
     notes: Option<String>,
+    deposit_to_post: Option<bool>,
     password: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<FrontendClaimBundleDto, FrontendError> {
     create_guarantor_claim_bundle_impl(
+        Some(&app),
         local_instance_id,
         guarantor_id,
         amount,
         standard_toml,
         notes,
+        deposit_to_post,
         password,
         &state,
     )
     .await
 }
 
-#[allow(unused_variables)]
-#[tauri::command]
-pub fn create_dead_quorum_swap_offer_cmd(
-    dead_anchor_id_hex: String,
-    replacement_anchor_id_hex: String,
-    claim_window_secs: Option<u64>,
-    pow_bits: Option<u32>,
-    password: Option<String>,
-    state: tauri::State<AppState>,
-) -> Result<String, FrontendError> {
-    let dead_id = decode_hex_fixed::<32>(dead_anchor_id_hex.trim()).map_err(lifecycle_err)?;
-    let repl_id =
-        decode_hex_fixed::<32>(replacement_anchor_id_hex.trim()).map_err(lifecycle_err)?;
-    let window = claim_window_secs
-        .unwrap_or(DEAD_QUORUM_CLAIM_WINDOW_SECS)
-        .max(DEAD_QUORUM_CLAIM_WINDOW_SECS);
-    let bits = pow_bits.unwrap_or(10);
-    let now_secs = sync_client::current_unix_timestamp().max(1);
-
-    let service = state.authorize_and_lock(RequiredAccess::Full, password.as_deref())?;
-
-    let offer = service
-        .with_wallet_and_identity(|_, id| {
-            DeadQuorumSwapOffer::create_and_sign(id, dead_id, repl_id, now_secs, window, bits)
-        })
-        .map_err(FrontendError::from)?
-        .map_err(FrontendError::from)?;
-
-    serde_json::to_string_pretty(&offer).map_err(|e| lifecycle_err(e.to_string()))
-}
-
-#[tauri::command]
-pub async fn create_dead_quorum_swap_claim_cmd(
-    offer_json: String,
-    local_instance_id: String,
-    password: Option<String>,
-    state: tauri::State<'_, AppState>,
-) -> Result<String, FrontendError> {
-    let offer: DeadQuorumSwapOffer = serde_json::from_str(offer_json.trim())
-        .map_err(|e| lifecycle_err(format!("Invalid DeadQuorumSwapOffer JSON: {}", e)))?;
-    let offer_digest = offer.verify().map_err(FrontendError::from)?;
-
-    let (voucher, claimant_did, qcs): (Voucher, String, Vec<QuorumCertificate>) = {
-        let service = state.authorize_and_lock(RequiredAccess::DailyPay, password.as_deref())?;
-        let _ = password;
-
-        service
-            .with_wallet(|w| {
-                let inst = w.get_voucher_instance(&local_instance_id).ok_or_else(|| {
-                    human_money_core::Error::VoucherNotFound(local_instance_id.clone())
-                })?;
-                let init_t_id = inst
-                    .voucher
-                    .transactions
-                    .first()
-                    .map(|t| t.t_id.as_str())
-                    .unwrap_or("");
-                let qcs = w
-                    .profile
-                    .l2_quorum_certificates
-                    .get(init_t_id)
-                    .cloned()
-                    .unwrap_or_default();
-                Ok::<_, human_money_core::Error>((
-                    inst.voucher.clone(),
-                    w.get_user_id().to_string(),
-                    qcs,
-                ))
-            })
-            .map_err(FrontendError::from)?
-            .map_err(FrontendError::from)?
-    };
-
-    if voucher.layer2_anchor != Some(offer.dead_anchor_id) {
-        return Err(lifecycle_err(
-            "Selected voucher does not belong to the dead_anchor_id in this swap offer",
-        ));
-    }
-    let tip_t_id = voucher
-        .transactions
-        .last()
-        .map(|t| t.t_id.clone())
-        .unwrap_or_default();
-    let voucher_id_for_pow = voucher.voucher_id.clone();
-    let claimant_for_pow = claimant_did.clone();
-    let pow_bits = offer.swap_ticket_pow_bits;
-
-    let pow_nonce = tokio::task::spawn_blocking(move || {
-        solve_swap_ticket_pow(
-            &offer_digest,
-            &voucher_id_for_pow,
-            &tip_t_id,
-            &claimant_for_pow,
-            pow_bits,
-            0,
-            5_000_000,
-        )
-    })
-    .await
-    .map_err(|e| lifecycle_err(format!("Swap PoW task failed: {}", e)))?
-    .map_err(FrontendError::from)?;
-
-    let submission = DeadQuorumClaimSubmission {
-        voucher,
-        claimant_did,
-        quorum_certificates: qcs,
-        swap_pow_nonce: pow_nonce,
-    };
-    serde_json::to_string_pretty(&submission).map_err(|e| lifecycle_err(e.to_string()))
-}
-
-fn swap_status_to_str(status: human_money_core::DeadQuorumSwapStatus) -> String {
-    match status {
-        human_money_core::DeadQuorumSwapStatus::AwaitingGuarantorSignatures => {
-            "awaiting_guarantor_signatures".to_string()
-        }
-        human_money_core::DeadQuorumSwapStatus::PendingL2Lock => "pending_l2_lock".to_string(),
-        human_money_core::DeadQuorumSwapStatus::Completed => "completed".to_string(),
-    }
-}
-
-pub(crate) async fn adjudicate_dead_quorum_swap_impl(
-    offer_json: String,
-    submissions_json: Vec<String>,
-    standard_toml: String,
-    password: Option<String>,
-    state: &AppState,
-) -> Result<FrontendDeadQuorumAdjudicationDto, FrontendError> {
-    let offer: DeadQuorumSwapOffer = serde_json::from_str(offer_json.trim())
-        .map_err(|e| lifecycle_err(format!("Invalid DeadQuorumSwapOffer JSON: {}", e)))?;
-    let (std_def, _) =
-        VoucherStandardDefinition::from_toml(&standard_toml).map_err(FrontendError::from)?;
-
-    let mut submissions = Vec::with_capacity(submissions_json.len());
-    for raw in &submissions_json {
-        let sub: DeadQuorumClaimSubmission = serde_json::from_str(raw.trim())
-            .map_err(|e| lifecycle_err(format!("Invalid DeadQuorumClaimSubmission JSON: {}", e)))?;
-        submissions.push(sub);
-    }
-
-    let now_secs = sync_client::current_unix_timestamp();
-
-    let (mut adj, staged_intents, pow_bits, offer_digest_hex) = {
-        let mut service = state.authorize_and_lock(RequiredAccess::Full, password.as_deref())?;
-
-        let preflight = crate::services::preflight::ValueOutflowPreflight {
-            require_restore_reconciled: true,
-            check_known_offender_dids: &[],
-            check_blocking_intent_local_ids: &[],
-            check_anchor_id_quorum_health: Some(offer.replacement_anchor_id),
-        };
-        crate::services::preflight::run_value_outflow_preflight(
-            state,
-            &mut service,
-            password.as_deref(),
-            &preflight,
-        )?;
-
-        let lifecycle = state
-            .get_or_load_internal_lifecycle(&mut service, password.as_deref())
-            .map_err(FrontendError::from)?;
-        let repl_anchor_hex = hex::encode(offer.replacement_anchor_id);
-        let pow_bits = service
-            .with_wallet(|w| {
-                w.profile
-                    .l2_anchor_manifests
-                    .get(&repl_anchor_hex)
-                    .map(|m| {
-                        crate::services::common::max_pow_base_bits_for_servers(
-                            &lifecycle,
-                            m.servers.iter().map(|s| s.write_url.as_str()),
-                        )
-                    })
-                    .unwrap_or(human_money_core::humoco_proto::crypto::DEFAULT_LOCK_POW_BASE_BITS)
-            })
-            .map_err(FrontendError::from)?;
-
-        let sender_id = service
-            .with_wallet(|w| w.get_user_id().to_string())
-            .map_err(FrontendError::from)?;
-
-        let (adj, staged_intents) = service
-            .execute_dead_quorum_swap(
-                &offer,
-                &standard_toml,
-                &submissions,
-                now_secs,
-                human_money_core::L2TransferMode::DurableIntent(pow_bits),
-                password.as_deref(),
-            )
-            .map_err(FrontendError::from)?;
-
-        for proof in &adj.double_spend_proofs {
-            let _ = service.import_proof(proof.clone(), password.as_deref());
-        }
-
-        for approved in &adj.approved {
-            if let (Some(ref bundle_id), Some(ref bundle_bytes)) = (
-                &approved.replacement_bundle_id,
-                &approved.replacement_bundle_bytes,
-            ) {
-                let is_test = submissions
-                    .iter()
-                    .find(|s| {
-                        s.voucher.voucher_id == approved.voucher_id
-                            && s.claimant_did == approved.claimant_did
-                    })
-                    .is_some_and(|s| s.voucher.non_redeemable_test_voucher);
-                let raw_unit = &std_def.immutable.blueprint.unit;
-                let display_currency = if is_test && !raw_unit.starts_with("TEST-") {
-                    format!("TEST-{}", raw_unit)
-                } else {
-                    raw_unit.clone()
-                };
-                let mut summable_amounts = std::collections::HashMap::new();
-                summable_amounts.insert(display_currency, approved.approved_amount.clone());
-                let record = TransactionRecord {
-                    id: Uuid::new_v4().to_string(),
-                    direction: "sent".to_string(),
-                    recipient_id: approved.claimant_did.clone(),
-                    sender_id: sender_id.clone(),
-                    timestamp: Utc::now().to_rfc3339(),
-                    summable_amounts,
-                    countable_items: std::collections::HashMap::new(),
-                    involved_vouchers: approved.replacement_voucher_id.iter().cloned().collect(),
-                    involved_sources_details: None,
-                    bundle_data: bundle_bytes.clone(),
-                    bundle_id: bundle_id.clone(),
-                    notes: Some(format!("swap:{}", approved.voucher_id)),
-                    sender_profile_name: None,
-                };
-                // `append_to_history` deduplicates by `(bundle_id, direction)`.
-                let _ = state.append_to_history(&mut service, record, password.as_deref());
-            }
-        }
-        let _ = state.refresh_events_cache(&mut service, password.as_deref());
-
-        let offer_digest_hex = hex::encode(offer.digest());
-        (adj, staged_intents, pow_bits, offer_digest_hex)
-    };
-
-    if !staged_intents.is_empty() {
-        let _ = crate::services::preflight::dispatch_l2_send_intents(
-            state,
-            &staged_intents,
-            pow_bits,
-            password.as_deref(),
-        )
-        .await?;
-
-        let service = state.lock_service()?;
-        let _ = service.with_wallet(|w| {
-            for approved in &mut adj.approved {
-                let swap_key = format!(
-                    "{offer_digest_hex}:{}:{}:{}",
-                    approved.voucher_id, approved.tip_t_id, approved.claimant_did
-                );
-                if let Some(rec) = w.profile.l2_dead_quorum_swaps.get(&swap_key) {
-                    approved.status = rec.status;
-                }
-            }
-        });
-    }
-
-    let proofs_count = adj.double_spend_proofs.len();
-    Ok(FrontendDeadQuorumAdjudicationDto {
-        approved: adj
-            .approved
-            .into_iter()
-            .map(|a| FrontendApprovedSwapClaimDto {
-                claimant_did: a.claimant_did,
-                voucher_id: a.voucher_id,
-                tip_t_id: a.tip_t_id,
-                approved_amount: a.approved_amount,
-                replacement_voucher_id: a.replacement_voucher_id,
-                replacement_local_instance_id: a.replacement_local_instance_id,
-                replacement_bundle_id: a.replacement_bundle_id,
-                replacement_bundle_bytes: a.replacement_bundle_bytes,
-                replacement_intent_local_id: a.replacement_intent_local_id,
-                status: swap_status_to_str(a.status),
-            })
-            .collect(),
-        rejected: adj
-            .rejected
-            .into_iter()
-            .map(|r| FrontendRejectedSwapClaimDto {
-                claimant_did: r.claimant_did,
-                voucher_id: r.voucher_id,
-                tip_t_id: r.tip_t_id,
-                reason: r.reason,
-            })
-            .collect(),
-        double_spend_proofs_count: proofs_count,
-    })
-}
-
-#[tauri::command]
-pub async fn adjudicate_dead_quorum_swap_cmd(
-    offer_json: String,
-    submissions_json: Vec<String>,
-    standard_toml: String,
-    password: Option<String>,
-    state: tauri::State<'_, AppState>,
-) -> Result<FrontendDeadQuorumAdjudicationDto, FrontendError> {
-    adjudicate_dead_quorum_swap_impl(offer_json, submissions_json, standard_toml, password, &state)
-        .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::settings::{InternalLifecycleState, SecurityPolicy};
-    use crate::test_support::{create_test_state, setup_test_app, temp_test_dir, ALICE_PHRASE, BOB_PHRASE};
+    use crate::test_support::{
+        create_test_state, setup_test_app, temp_test_dir, ALICE_PHRASE, BOB_PHRASE,
+    };
     use human_money_core::{test_utils, MnemonicLanguage, SecondaryScope};
 
     #[tokio::test]
-    async fn test_restore_reconcile_blocks_claim_and_dead_quorum_swap() {
-        let base_dir = temp_test_dir("l2_preflight_blocks_claim_and_swap");
+    async fn test_restore_reconcile_blocks_claim_and_lock_trust_gates() {
+        let base_dir = temp_test_dir("l2_preflight_blocks_claim_and_trust");
         let pw = "TestPassword123!";
         let svc_alice = setup_test_app(&base_dir.join("alice"), "Alice", ALICE_PHRASE, pw);
         let alice_state = create_test_state(svc_alice);
@@ -766,10 +419,11 @@ mod tests {
             .unwrap()
             .with_wallet(|w| w.get_user_id().to_string())
             .unwrap();
-        let ft_toml =
-            test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+        let ft_toml = test_utils::generate_signed_standard_toml(
+            "voucher_standards/freetaler_v1/standard.toml",
+        );
 
-        let offer = {
+        {
             let mut s = alice_state.service.lock().unwrap();
             alice_state
                 .save_security_policy(
@@ -791,26 +445,15 @@ mod tests {
                     Some(pw),
                 )
                 .unwrap();
-            s.with_wallet_and_identity(|_, id| {
-                DeadQuorumSwapOffer::create_and_sign(
-                    id,
-                    [0x11; 32],
-                    [0x22; 32],
-                    1_795_000_000,
-                    DEAD_QUORUM_CLAIM_WINDOW_SECS,
-                    4,
-                )
-                .unwrap()
-            })
-            .unwrap()
-        };
-        let offer_json = serde_json::to_string(&offer).unwrap();
+        }
 
         let claim_err = create_guarantor_claim_bundle_impl(
+            None,
             "nonexistent-lid".into(),
             bob_did,
             "10.00".into(),
-            ft_toml.clone(),
+            ft_toml,
+            None,
             None,
             Some(pw.into()),
             &alice_state,
@@ -823,22 +466,7 @@ mod tests {
             claim_err
         );
 
-        let swap_err = adjudicate_dead_quorum_swap_impl(
-            offer_json.clone(),
-            Vec::new(),
-            ft_toml.clone(),
-            Some(pw.into()),
-            &alice_state,
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            swap_err.message.contains("Sicherheitsabgleich"),
-            "unexpected swap err: {:?}",
-            swap_err
-        );
-
-        // DailyPay secondary session MUST be rejected by adjudicate_dead_quorum_swap_impl (Full required)
+        // DailyPay secondary session MUST be rejected by set_lock_server_trust_impl (Full required)
         {
             let mut s = bob_state.service.lock().unwrap();
             let folder = s.list_profiles().unwrap()[0].folder_name.clone();
@@ -850,17 +478,192 @@ mod tests {
                 .unwrap();
             assert_eq!(mode, human_money_core::AccessMode::DailyPay);
         }
-        let daily_swap_err = adjudicate_dead_quorum_swap_impl(
-            offer_json,
-            Vec::new(),
-            ft_toml,
+        let daily_err = l2_anchor_service::set_lock_server_trust_impl(
+            "11".repeat(32),
+            false,
             Some("123456".into()),
             &bob_state,
         )
+        .unwrap_err();
+        assert_eq!(daily_err.code, "error.auth.insufficientAccessMode");
+
+        let _ = (
+            MnemonicLanguage::English,
+            std::fs::remove_dir_all(&base_dir),
+        );
+    }
+
+    #[test]
+    fn test_h2_ram_signing_commands_fail_closed_when_session_locked() {
+        let base_dir = std::env::temp_dir().join(format!("l2_h2_test_{}", uuid::Uuid::new_v4()));
+        let pw = "StrongTestPassword123!";
+        let mut bob_service = crate::test_support::setup_test_app(
+            &base_dir.join("bob"),
+            "Bob",
+            crate::test_support::BOB_PHRASE,
+            pw,
+        );
+        bob_service.lock_session();
+        let bob_state = crate::test_support::create_test_state(bob_service);
+
+        let trust_err =
+            l2_anchor_service::set_lock_server_trust_impl("11".repeat(32), false, None, &bob_state)
+                .unwrap_err();
+        assert_eq!(trust_err.code, "error.auth.sessionNotActive");
+
+        // Explicit valid master password authorizes while session stays locked.
+        let trust_ok = l2_anchor_service::set_lock_server_trust_impl(
+            "11".repeat(32),
+            false,
+            Some(pw.into()),
+            &bob_state,
+        );
+        assert!(trust_ok.is_ok(), "unexpected error: {:?}", trust_ok);
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn test_s04_f7_discover_anchor_manifest_rejects_excessive_guarantors() {
+        let base_dir = temp_test_dir("s04_f7_discover_limit");
+        let pw = "StrongTestPassword123!";
+        let svc = setup_test_app(&base_dir.join("alice"), "Alice", ALICE_PHRASE, pw);
+        let state = create_test_state(svc);
+
+        let too_many: Vec<String> = (0..21)
+            .map(|i| format!("did:key:z6MkgGuarantor{:02}", i))
+            .collect();
+        let err = discover_anchor_manifest_cmd_impl(
+            "aa".repeat(32),
+            None,
+            too_many,
+            Some(pw.to_string()),
+            &state,
+        )
         .await
         .unwrap_err();
-        assert_eq!(daily_swap_err.code, "error.auth.insufficientAccessMode");
+        assert!(
+            err.message.contains("Too many guarantor DIDs"),
+            "S04-F7: expected guarantor count cap error, got: {:?}",
+            err
+        );
 
-        let _ = (MnemonicLanguage::English, std::fs::remove_dir_all(&base_dir));
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn test_s04_f10_guarantor_claim_non_summable_standard_records_countable_items() {
+        use human_money_core::models::profile::PublicProfile;
+        use human_money_core::models::voucher::{NewVoucherData, ValueDefinition};
+        use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
+        use human_money_core::wallet::Wallet;
+
+        let base_dir = temp_test_dir("s04_f10_claim_countable");
+        let pw = "StrongTestPassword123!";
+        let mut svc_alice = setup_test_app(&base_dir.join("alice"), "Alice", ALICE_PHRASE, pw);
+        let mut svc_bob = setup_test_app(&base_dir.join("bob"), "Bob", BOB_PHRASE, pw);
+        let alice_id = svc_alice
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let bob_id = svc_bob
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+
+        let base_toml = test_utils::generate_signed_standard_toml(
+            "voucher_standards/freetaler_v1/standard.toml",
+        );
+        let (base_def, _) = VoucherStandardDefinition::from_toml(&base_toml).unwrap();
+        let (non_summable_def, _) = test_utils::create_custom_standard(&base_def, |s| {
+            s.immutable.features.balances_are_summable = false;
+        });
+        let old_sig = &base_def.signature.as_ref().unwrap().signature;
+        let new_sig = &non_summable_def.signature.as_ref().unwrap().signature;
+        let non_summable_toml = base_toml
+            .replace(
+                "balances_are_summable = true",
+                "balances_are_summable = false",
+            )
+            .replace(old_sig, new_sig);
+        let (parsed_check, _) = VoucherStandardDefinition::from_toml(&non_summable_toml).unwrap();
+        assert!(!parsed_check.immutable.features.balances_are_summable);
+
+        let voucher = svc_alice
+            .create_new_voucher(
+                &non_summable_toml,
+                NewVoucherData {
+                    creator_profile: PublicProfile {
+                        id: Some(alice_id.clone()),
+                        ..Default::default()
+                    },
+                    nominal_value: ValueDefinition {
+                        amount: "100".into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                Some(pw),
+            )
+            .unwrap();
+
+        // Bob signs as guarantor and Alice attaches the detached signature
+        let bob_sig_bundle = svc_bob
+            .create_detached_signature_response_bundle(
+                &voucher,
+                "guarantor",
+                false,
+                human_money_core::ContainerConfig::TargetDid(
+                    alice_id.clone(),
+                    human_money_core::PrivacyMode::TrialDecryption,
+                ),
+                Some(pw),
+            )
+            .unwrap();
+        let standards = std::collections::HashMap::from([(
+            parsed_check.immutable.identity.uuid.clone(),
+            non_summable_toml.clone(),
+        )]);
+        svc_alice
+            .process_and_attach_signature(&bob_sig_bundle, &standards, None, Some(pw))
+            .unwrap();
+
+        let local_id = Wallet::calculate_local_instance_id(&voucher, &alice_id).unwrap();
+        let alice_state = create_test_state(svc_alice);
+        let dto = create_guarantor_claim_bundle_impl(
+            None,
+            local_id,
+            bob_id,
+            "100".into(),
+            non_summable_toml,
+            None,
+            Some(false),
+            Some(pw.into()),
+            &alice_state,
+        )
+        .await
+        .unwrap();
+        assert!(!dto.bundle_data.is_empty());
+
+        let history = {
+            let mut s = alice_state.service.lock().unwrap();
+            alice_state
+                .load_history_from_disk(&mut s, Some(pw))
+                .unwrap()
+        };
+        let claim_rec = history
+            .iter()
+            .find(|r| r.bundle_id == dto.bundle_id)
+            .expect("claim history record must be persisted");
+        assert!(
+            claim_rec.summable_amounts.is_empty(),
+            "S04-F10: non-summable standard claim must NOT populate summable_amounts: {:?}",
+            claim_rec.summable_amounts
+        );
+        assert!(
+            !claim_rec.countable_items.is_empty(),
+            "S04-F10: non-summable standard claim MUST populate countable_items: {:?}",
+            claim_rec.countable_items
+        );
+
+        let _ = std::fs::remove_dir_all(&base_dir);
     }
 }

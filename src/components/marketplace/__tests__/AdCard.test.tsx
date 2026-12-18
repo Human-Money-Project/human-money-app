@@ -1,12 +1,12 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { AdCard, clearAdImageCacheForTests } from '../AdCard';
+import { AdCard, clearAdImageCache } from '../AdCard';
 import { Ad } from '../../../types';
 import { marketService } from '../../../services/marketService';
 
 describe('AdCard Component', () => {
   beforeEach(() => {
-    clearAdImageCacheForTests();
+    clearAdImageCache();
     vi.restoreAllMocks();
   });
   const nowSecs = Math.floor(Date.now() / 1000);
@@ -255,5 +255,73 @@ describe('AdCard Component', () => {
         delete (navigator as unknown as Record<string, unknown>).connection;
       }
     }
+  });
+
+  it('bounds adImageCache at 128 entries by evicting the oldest entry on overflow', async () => {
+    const getAdImageSpy = vi
+      .spyOn(marketService, 'getAdImage')
+      .mockImplementation(async (_owner, token) => `data:image/webp;base64,${token}`);
+
+    for (let i = 0; i < 129; i += 1) {
+      const { unmount } = render(
+        <AdCard
+          ad={{ ...mockAdOffer, id: `ad-${i}`, imageToken: `tok-${i}` }}
+          ownerDid="did:key:z6MkuAlice"
+          ownerName="Alice"
+        />
+      );
+      await screen.findByTestId('ad-card-image');
+      unmount();
+    }
+
+    expect(getAdImageSpy).toHaveBeenCalledTimes(129);
+
+    // Entry 1 should still be cached (no refetch); entry 0 was evicted and must refetch.
+    const { unmount: u1 } = render(
+      <AdCard
+        ad={{ ...mockAdOffer, id: 'ad-1', imageToken: 'tok-1' }}
+        ownerDid="did:key:z6MkuAlice"
+        ownerName="Alice"
+      />
+    );
+    await screen.findByTestId('ad-card-image');
+    u1();
+    expect(getAdImageSpy).toHaveBeenCalledTimes(129);
+
+    render(
+      <AdCard
+        ad={{ ...mockAdOffer, id: 'ad-0', imageToken: 'tok-0' }}
+        ownerDid="did:key:z6MkuAlice"
+        ownerName="Alice"
+      />
+    );
+    await screen.findByTestId('ad-card-image');
+    expect(getAdImageSpy).toHaveBeenCalledTimes(130);
+  });
+
+  it('renders Event badge and formatted event date instead of daysLeft', () => {
+    const eventAd: Ad = {
+      id: 'ad-event-1',
+      kind: 'event',
+      title: 'Tauschmarkt am Rathaus',
+      text: 'Mit Kaffee und Kuchen',
+      publishedAt: nowSecs - 100,
+      expiresAt: nowSecs + 86400 * 10,
+      allowInquiries: true,
+      eventAt: Date.UTC(2026, 11, 15, 12, 0, 0) / 1000,
+      eventAllDay: true,
+    };
+
+    render(
+      <AdCard
+        ad={eventAd}
+        ownerDid="did:key:z6MkuAlice"
+        ownerName="Alice"
+      />
+    );
+
+    expect(screen.getByTestId('ad-kind-badge')).toHaveTextContent(/Termin|Event/i);
+    expect(screen.getByTestId('ad-event-date-badge')).toBeInTheDocument();
+    expect(screen.queryByText(/noch \d+ Tage|days left/i)).not.toBeInTheDocument();
   });
 });

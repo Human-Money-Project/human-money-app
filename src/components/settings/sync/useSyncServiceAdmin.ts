@@ -1,5 +1,5 @@
 // src/components/settings/sync/useSyncServiceAdmin.ts
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     AppConfigDto,
@@ -11,9 +11,10 @@ import {
 } from '../../../types';
 import { marketService } from '../../../services/marketService';
 import { settingsService } from '../../../services/settingsService';
-import { useSession } from '../../../context/SessionContext';
+import { protectCommandOptions } from '../../../services/commandPolicy';
+import { useSession, type ProtectActionOptions } from '../../../context/SessionContext';
 import { copyToClipboard } from '../../../utils/clipboard';
-import { runSyncBackupPass } from '../../../sync/autoBackup';
+import { runSyncBackupPass } from '../../../sync/syncBridge';
 import { notifySyncStatusUpdated, SYNC_STATUS_UPDATED_EVENT } from '../../../utils/syncEvents';
 import { translateError } from '../../../utils/errorHelper';
 import { useRateLimitCooldown } from '../../../hooks/useRateLimitCooldown';
@@ -41,7 +42,7 @@ export interface UseSyncServiceAdminOptions {
  */
 export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceAdminOptions) {
     const { t } = useTranslation();
-    const { protectAction, accessMode = 'full', requireFullAccess } = useSession();
+    const { protectAction } = useSession();
 
     const [isLoading, setIsLoading] = useState(false);
     const [feedback, setFeedback] = useState<SyncFeedback | null>(null);
@@ -58,6 +59,7 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         buildChannelSettings(config?.uiPreferences)
     );
     const [isDeletingPublicDrop, setIsDeletingPublicDrop] = useState(false);
+    const [deletePublicDropError, setDeletePublicDropError] = useState<string | null>(null);
     const [checkingPublicUrl, setCheckingPublicUrl] = useState<string | null>(null);
 
     const [adminStatus, setAdminStatus] = useState<FrontendSyncAdminStatus | null>(null);
@@ -78,6 +80,41 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
     const [isDeletingAdmin, setIsDeletingAdmin] = useState(false);
     const [isRevokingServer, setIsRevokingServer] = useState(false);
 
+    const mountedRef = useRef(true);
+    const loadSeqRef = useRef(0);
+    const isHostDirtyRef = useRef(false);
+    const probeInFlightRef = useRef<Promise<unknown> | null>(null);
+    const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+
+    useEffect(() => {
+        mountedRef.current = true;
+        const timers = timersRef.current;
+        return () => {
+            mountedRef.current = false;
+            timers.forEach((id) => clearTimeout(id));
+            timers.clear();
+        };
+    }, []);
+
+    const scheduleBackupPass = useCallback(() => {
+        const timerId = setTimeout(() => {
+            timersRef.current.delete(timerId);
+            if (!mountedRef.current) return;
+            runSyncBackupPass(true).catch(() => {});
+        }, 1000);
+        timersRef.current.add(timerId);
+    }, []);
+
+    const setHostPolicyDraft: typeof setHostPolicy = useCallback((next) => {
+        isHostDirtyRef.current = true;
+        setHostPolicy(next);
+    }, []);
+
+    const setHostQuotasDraft: typeof setHostQuotas = useCallback((next) => {
+        isHostDirtyRef.current = true;
+        setHostQuotas(next);
+    }, []);
+
     useEffect(() => {
         if (!config) return;
         setChannelSettings(buildChannelSettings(config.uiPreferences));
@@ -86,7 +123,36 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         }
     }, [config]);
 
-    const loadData = useCallback(async () => {
+    const hasPublicSyncsRef = useRef(Boolean(config?.securityPolicy.publicSyncs?.length));
+    useEffect(() => {
+        hasPublicSyncsRef.current = Boolean(config?.securityPolicy.publicSyncs?.length);
+    }, [config]);
+
+    const runCoordinatedContactProbe = useCallback((expectedSeq: number) => {
+        if (probeInFlightRef.current || typeof marketService.probeContactSyncs !== 'function') {
+            return;
+        }
+        const probePromise = marketService
+            .probeContactSyncs(false)
+            .then(() => {
+                if (!mountedRef.current || expectedSeq !== loadSeqRef.current) return;
+                return marketService.discoverAvailableSyncs().then((refreshed) => {
+                    if (mountedRef.current && expectedSeq === loadSeqRef.current && Array.isArray(refreshed)) {
+                        setDiscoveredDrops(refreshed);
+                    }
+                });
+            })
+            .catch(() => {})
+            .finally(() => {
+                if (probeInFlightRef.current === probePromise) {
+                    probeInFlightRef.current = null;
+                }
+            });
+        probeInFlightRef.current = probePromise;
+    }, []);
+
+    const loadData = useCallback(async (allowMountProbe = false) => {
+        const seq = ++loadSeqRef.current;
         setIsLoading(true);
         try {
             const [discovered, admin, freshConfig] = await Promise.all([
@@ -94,11 +160,12 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
                 marketService.getSyncAdminStatus().catch(() => null),
                 settingsService.getConfig().catch(() => null),
             ]);
+            if (!mountedRef.current || seq !== loadSeqRef.current) return;
             const discList = Array.isArray(discovered) ? discovered : [];
             setDiscoveredDrops(discList);
             setAdminStatus(admin || null);
-            if (admin?.cardPolicy) setHostPolicy(admin.cardPolicy);
-            if (admin) {
+            if (admin && !isHostDirtyRef.current) {
+                if (admin.cardPolicy) setHostPolicy(admin.cardPolicy);
                 setHostQuotas({
                     maxMembers: admin.maxMembers || 300,
                     maxTotalStorageMb: admin.maxTotalStorageMb || 2048,
@@ -107,34 +174,26 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
             }
             if (Array.isArray(freshConfig?.securityPolicy.publicSyncs)) {
                 setConfiguredPublicDrops(freshConfig.securityPolicy.publicSyncs);
-            } else if (!config?.securityPolicy.publicSyncs) {
+            } else if (!hasPublicSyncsRef.current) {
                 setConfiguredPublicDrops([]);
             }
 
-            if (discList.some((d) => d.status === 'unverified') && typeof marketService.probeContactSyncs === 'function') {
-                marketService.probeContactSyncs(false).then(() => {
-                    marketService.discoverAvailableSyncs().then((refreshed) => {
-                        if (Array.isArray(refreshed)) setDiscoveredDrops(refreshed);
-                    }).catch(() => {});
-                }).catch(() => {});
+            if (allowMountProbe || discList.some((d) => d.status === 'unverified')) {
+                runCoordinatedContactProbe(seq);
             }
         } catch {
             // Silently retain last known data
         } finally {
-            setIsLoading(false);
+            if (mountedRef.current && seq === loadSeqRef.current) {
+                setIsLoading(false);
+            }
         }
-    }, [config]);
+    }, [runCoordinatedContactProbe]);
 
     useEffect(() => {
-        loadData();
-    }, [loadData]);
-
-    useEffect(() => {
-        if (typeof marketService.probeContactSyncs === 'function') {
-            marketService.probeContactSyncs(false).then(() => loadData()).catch(() => {});
-        }
+        void loadData(true);
         const handleSyncUpdated = () => {
-            loadData();
+            void loadData(false);
         };
         window.addEventListener(SYNC_STATUS_UPDATED_EVENT, handleSyncUpdated);
         return () => {
@@ -161,13 +220,14 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
 
     const runProtected = (
         setBusy: ((busy: boolean) => void) | null,
-        fn: (pwd: string | undefined) => Promise<boolean | void>
+        fn: (pwd: string | undefined) => Promise<boolean | void>,
+        options?: ProtectActionOptions,
     ) =>
         runAction(setBusy, async () => {
             let ok = false;
             await protectAction(async (pwd) => {
                 ok = (await fn(pwd || undefined)) !== false;
-            });
+            }, options);
             return ok;
         });
 
@@ -182,19 +242,36 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         key: K,
         value: ChannelSettingsState[K]
     ) => {
-        setChannelSettings((prev) => ({ ...prev, [key]: value }));
+        let prevValue: ChannelSettingsState[K] | undefined;
+        setChannelSettings((prev) => {
+            prevValue = prev[key];
+            return { ...prev, [key]: value };
+        });
+        let executed = false;
         try {
             const updatedUi = await protectAction(async (pwd) => {
+                executed = true;
                 return await settingsService.patchUiPreferences(
                     { [key]: value },
                     pwd || undefined,
                 );
             });
+            if (!mountedRef.current) return;
+            if (!executed) {
+                if (prevValue !== undefined) {
+                    setChannelSettings((prev) => ({ ...prev, [key]: prevValue! }));
+                }
+                return;
+            }
             if (updatedUi && config) {
                 onConfigUpdated?.({ ...config, uiPreferences: updatedUi });
             }
             notifySyncStatusUpdated();
         } catch (err) {
+            if (!mountedRef.current) return;
+            if (prevValue !== undefined) {
+                setChannelSettings((prev) => ({ ...prev, [key]: prevValue! }));
+            }
             setFeedback({ type: 'error', message: translateError(err, t) });
         }
     };
@@ -238,15 +315,13 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         try {
             const res = await protectAction(async (pwd) => {
                 return await probeAndSavePublicSync(targetUrl, undefined, pwd || undefined);
-            });
+            }, protectCommandOptions('save_public_sync'));
             if (res) {
                 setInputUrl('');
                 if (res.hasAuth) {
                     setProbeResult({ status: 'success', message: t('settings.syncProbeSuccess') });
                     if (res.info.authorizedChannels.includes('backup')) {
-                        setTimeout(() => {
-                            runSyncBackupPass(true).catch(() => {});
-                        }, 1000);
+                        scheduleBackupPass();
                     }
                 } else {
                     setProbeResult({ status: 'unauthorized', message: t('settings.syncProbeUnauthorized') });
@@ -276,18 +351,29 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
                 pwd
             );
             await refreshPublicSyncSettings();
-        });
+        }, protectCommandOptions('save_public_sync'));
 
     const handleRemovePublicSync = async (writeUrl: string, deleteRemoteSlots: boolean) => {
-        if (accessMode !== 'full' && requireFullAccess) {
-            const ok = await requireFullAccess(async () => true);
-            if (!ok) return false;
+        setDeletePublicDropError(null);
+        setIsDeletingPublicDrop(true);
+        setFeedback(null);
+        try {
+            let completed = false;
+            await protectAction(async (pwd) => {
+                await marketService.removePublicSync(writeUrl, deleteRemoteSlots, pwd || undefined);
+                await refreshPublicSyncSettings();
+                setFeedback({ type: 'success', message: t('settings.syncPublicRemovedSuccess') });
+                completed = true;
+            }, protectCommandOptions('remove_public_sync'));
+            return completed;
+        } catch (err) {
+            const msg = translateError(err, t);
+            setDeletePublicDropError(msg);
+            setFeedback({ type: 'error', message: msg });
+            return false;
+        } finally {
+            setIsDeletingPublicDrop(false);
         }
-        return await runProtected(setIsDeletingPublicDrop, async (pwd) => {
-            await marketService.removePublicSync(writeUrl, deleteRemoteSlots, pwd);
-            await refreshPublicSyncSettings();
-            setFeedback({ type: 'success', message: t('settings.syncPublicRemovedSuccess') });
-        });
     };
 
     const handleAdoptReplacementUrl = async (targetUrl: string) => {
@@ -298,7 +384,7 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         try {
             const res = await protectAction(async (pwd) => {
                 return await probeAndSavePublicSync(normalized, undefined, pwd || undefined);
-            });
+            }, protectCommandOptions('save_public_sync'));
             if (res) {
                 setFeedback({
                     type: res.hasAuth ? 'success' : 'info',
@@ -322,7 +408,7 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         try {
             const res = await protectAction(async (pwd) => {
                 return await probeAndSavePublicSync(drop.writeUrl, drop.registerUrl, pwd || undefined);
-            });
+            }, protectCommandOptions('save_public_sync'));
             if (res) {
                 setFeedback({
                     type: res.hasAuth ? 'success' : 'info',
@@ -383,12 +469,10 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
 
             await protectAction(async (pwd) => {
                 await marketService.setSelectedUploadSyncs(updatedList, pwd || undefined);
-            });
+            }, protectCommandOptions('set_selected_upload_syncs'));
             await refreshDiscoveredDrops();
             if (!isCurrentlySelected) {
-                setTimeout(() => {
-                    runSyncBackupPass(true).catch(() => {});
-                }, 1000);
+                scheduleBackupPass();
             }
         } catch (err) {
             setFeedback({ type: 'error', message: translateError(err, t) });
@@ -408,7 +492,7 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
             if (!toml) toml = await marketService.getRustSyncConfig(pwd);
             await copyToClipboard(toml);
             setFeedback({ type: 'success', message: t('settings.syncHostRustConfigCopied') });
-        });
+        }, protectCommandOptions('get_rust_sync_config'));
 
     const handleUpdateHostPolicy = () =>
         runProtected(setIsUpdatingPolicy, async (pwd) => {
@@ -417,6 +501,7 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
                 true,
                 pwd
             );
+            isHostDirtyRef.current = false;
             setAdminStatus(updated);
             setHostQuotas({
                 maxMembers: updated.maxMembers,
@@ -424,15 +509,16 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
                 maxUserStorageMb: updated.maxUserStorageMb,
             });
             setFeedback({ type: 'success', message: t('settings.syncHostPolicyUpdated') });
-        });
+        }, protectCommandOptions('update_sync_admin_config'));
 
     const handleDeleteHost = () =>
         runProtected(setIsDeletingAdmin, async (pwd) => {
             await marketService.deleteSyncAdmin(pwd);
+            isHostDirtyRef.current = false;
             setAdminStatus(null);
             notifySyncStatusUpdated();
             setFeedback({ type: 'success', message: t('settings.syncHostDeletedSuccess') });
-        });
+        }, protectCommandOptions('delete_sync_admin'));
 
     const handleRevokeServer = (opts: {
         clearRevocation: boolean;
@@ -458,7 +544,7 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
                     ? t('settings.syncHostRevokeCleared', 'Abkündigung für Sync-Dienst wurde aufgehoben.')
                     : t('settings.syncHostRevokeSaved', 'Abkündigung für Sync-Dienst wurde veröffentlicht.'),
             });
-        });
+        }, protectCommandOptions('revoke_own_sync_server'));
 
     return {
         isLoading, feedback, setFeedback,
@@ -466,9 +552,10 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         inputUrl, setInputUrl, isProbing, isProbingContacts, probeResult,
         cooldownSeconds, isCoolingDown,
         channelSettings, updateChannelSetting,
-        isDeletingPublicDrop, checkingPublicUrl,
+        isDeletingPublicDrop, deletePublicDropError, clearDeletePublicDropError: () => setDeletePublicDropError(null),
+        checkingPublicUrl,
         adminStatus, setAdminStatus,
-        hostPolicy, setHostPolicy, hostQuotas, setHostQuotas,
+        hostPolicy, setHostPolicy: setHostPolicyDraft, hostQuotas, setHostQuotas: setHostQuotasDraft,
         hostWebspaceUrl, setHostWebspaceUrl,
         isCopyingRustConfig, isUpdatingPolicy, isDeletingAdmin, isRevokingServer,
         handleProbeAndAdd, handleTogglePublicDrop, handleRemovePublicSync, handleAdoptReplacementUrl,

@@ -1,16 +1,49 @@
 import { useState, useCallback, useMemo, useRef } from 'react';
 import { VoucherSummary } from '../types';
 import { transferService, TransferPlan } from '../services/transferService';
+import {
+  formatScaledBigInt,
+  getDecimalFractionLength as getFracLength,
+  parseDecimalToScaledBigInt,
+  sumExactDecimalStrings,
+} from '../utils/format';
+
+export { parseDecimalToScaledBigInt };
+
+const STRICT_POSITIVE_DECIMAL_RE = /^\d+(?:[.,]\d+)?$/;
+
+export function parseStrictPositiveDecimal(
+  raw: string,
+  maxDecimals?: number,
+): { normalized: string; value: number } | null {
+  const trimmed = raw.trim();
+  if (!STRICT_POSITIVE_DECIMAL_RE.test(trimmed)) return null;
+  const normalized = trimmed.replace(',', '.');
+  const [, fracPart = ''] = normalized.split('.');
+  if (maxDecimals !== undefined && fracPart.length > maxDecimals) return null;
+  if (/^0+(?:\.0+)?$/.test(normalized)) return null;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return { normalized, value: parsed };
+}
 
 export function useVoucherSelection(vouchers: VoucherSummary[]) {
   const [selectedMap, setSelectedMap] = useState<Map<string, string>>(new Map());
   const [currentPlan, setCurrentPlan] = useState<TransferPlan | null>(null);
+  const [resolvedDraftKey, setResolvedDraftKey] = useState<string | null>(null);
   const latestRequestId = useRef(0);
   const vouchersRef = useRef(vouchers);
   vouchersRef.current = vouchers;
 
+  const invalidatePreview = useCallback(() => {
+    latestRequestId.current += 1;
+    setResolvedDraftKey(null);
+    setCurrentPlan(null);
+  }, []);
+
   const toggleVoucher = useCallback((localInstanceId: string, amount: string) => {
     latestRequestId.current += 1;
+    setResolvedDraftKey(null);
     setCurrentPlan(null);
     const currentVouchers = vouchersRef.current;
     const targetVoucher = currentVouchers.find(v => v.localInstanceId === localInstanceId);
@@ -36,6 +69,7 @@ export function useVoucherSelection(vouchers: VoucherSummary[]) {
 
   const setVoucherAmount = useCallback((localInstanceId: string, amount: string) => {
     latestRequestId.current += 1;
+    setResolvedDraftKey(null);
     setCurrentPlan(null);
     const normalized = amount.replace(',', '.');
     setSelectedMap(prev => {
@@ -51,10 +85,12 @@ export function useVoucherSelection(vouchers: VoucherSummary[]) {
     displayCurrency: string,
     precision: number = 4,
     isTest: boolean | null = null,
-    standardUuid: string | null = null
+    standardUuid: string | null = null,
+    draftKey?: string
   ) => {
     latestRequestId.current += 1;
     setCurrentPlan(null);
+    setResolvedDraftKey(draftKey ?? null);
     const matchingActive = vouchers.filter(v => {
       const statusName = typeof v.status === 'string' ? v.status : Object.keys(v.status)[0];
       if (statusName.toLowerCase() !== 'active') return false;
@@ -79,7 +115,9 @@ export function useVoucherSelection(vouchers: VoucherSummary[]) {
       });
 
     setSelectedMap(prev => {
-      let accumulated = 0;
+      const targetStr = targetAmount.toFixed(precision);
+      const targetScaled = parseDecimalToScaledBigInt(targetStr, precision);
+      let accumulatedScaled = 0n;
       const newSelection = new Map(prev);
 
       // Clear opposite test/real realm entries and existing entries for this currency/standard
@@ -93,20 +131,23 @@ export function useVoucherSelection(vouchers: VoucherSummary[]) {
         }
       }
 
+      if (targetScaled === null || targetScaled <= 0n) {
+        return newSelection;
+      }
+
       for (const v of relevantVouchers) {
-        if (accumulated >= targetAmount) break;
+        if (accumulatedScaled >= targetScaled) break;
 
-        const remainingNeeded = targetAmount - accumulated;
-        const voucherAmount = parseFloat(v.currentAmount);
+        const remainingScaled = targetScaled - accumulatedScaled;
+        const voucherScaled = parseDecimalToScaledBigInt(v.currentAmount, precision);
+        if (voucherScaled === null || voucherScaled <= 0n) continue;
 
-        if (v.allowPartialTransfers && voucherAmount > remainingNeeded) {
-          // Take only what's needed
-          newSelection.set(v.localInstanceId, remainingNeeded.toFixed(precision));
-          accumulated += remainingNeeded;
+        if (v.allowPartialTransfers && voucherScaled > remainingScaled) {
+          newSelection.set(v.localInstanceId, formatScaledBigInt(remainingScaled, precision));
+          accumulatedScaled += remainingScaled;
         } else {
-          // Take full voucher
           newSelection.set(v.localInstanceId, v.currentAmount);
-          accumulated += voucherAmount;
+          accumulatedScaled += voucherScaled;
         }
       }
 
@@ -116,12 +157,14 @@ export function useVoucherSelection(vouchers: VoucherSummary[]) {
 
   const selectSingleVoucher = useCallback((localInstanceId: string, amount: string) => {
     latestRequestId.current += 1;
+    setResolvedDraftKey(null);
     setCurrentPlan(null);
     setSelectedMap(new Map([[localInstanceId, amount]]));
   }, []);
 
   const clearSelection = useCallback(() => {
     latestRequestId.current += 1;
+    setResolvedDraftKey(null);
     setSelectedMap(new Map());
     setCurrentPlan(null);
   }, []);
@@ -131,13 +174,14 @@ export function useVoucherSelection(vouchers: VoucherSummary[]) {
     recipientId: string,
     standardUuid: string | null = null,
     precision: number = 4,
-    isTest: boolean | null = null
+    isTest: boolean | null = null,
+    draftKey?: string
   ) => {
-    const normalizedTarget = targetAmountStr.trim().replace(',', '.');
-    const target = parseFloat(normalizedTarget);
-    if (!target || target <= 0) {
+    const parsedTarget = parseStrictPositiveDecimal(targetAmountStr, precision);
+    if (!parsedTarget) {
       return null;
     }
+    const normalizedTarget = parsedTarget.normalized;
     const requestId = ++latestRequestId.current;
     try {
       const plan = await transferService.prepareTransferPlan({
@@ -166,23 +210,45 @@ export function useVoucherSelection(vouchers: VoucherSummary[]) {
 
       setCurrentPlan(plan);
 
-      // Map plan to selectedMap with correct split amount handling
+      // Map plan to selectedMap using exact integer-scaled decimal subtraction for splits
       const next = new Map<string, string>();
-      let accumulated = 0;
-      const targetNum = parseFloat(plan.target);
+      const splitScale = Math.max(
+        precision,
+        getFracLength(plan.target),
+        ...plan.selected.map(rv => getFracLength(rv.amount)),
+      );
+      const targetScaled = parseDecimalToScaledBigInt(plan.target, splitScale);
+      let accumulatedScaled = 0n;
       for (let i = 0; i < plan.selected.length; i++) {
         const rv = plan.selected[i];
         const isLast = i === plan.selected.length - 1;
         if (isLast && plan.needsSplit) {
-          const remaining = targetNum - accumulated;
-          const remStr = remaining.toFixed(precision);
+          if (targetScaled === null) {
+            throw new Error('Invalid target amount in transfer plan');
+          }
+          const remainingScaled = targetScaled - accumulatedScaled;
+          if (remainingScaled <= 0n) {
+            throw new Error('Invalid split calculation in transfer plan');
+          }
+          let remStr = formatScaledBigInt(remainingScaled, splitScale);
+          if (splitScale > precision && remStr.includes('.')) {
+            const [intPart, fracPart] = remStr.split('.');
+            const trimmedExtra = fracPart.slice(precision).replace(/0+$/, '');
+            const keptFrac = `${fracPart.slice(0, precision)}${trimmedExtra}`;
+            remStr = keptFrac.length > 0 ? `${intPart}.${keptFrac}` : intPart;
+          }
           next.set(rv.localInstanceId, remStr);
         } else {
           next.set(rv.localInstanceId, rv.amount);
-          accumulated += parseFloat(rv.amount);
+          const amtScaled = parseDecimalToScaledBigInt(rv.amount, splitScale);
+          if (amtScaled === null) {
+            throw new Error('Invalid selected amount in transfer plan');
+          }
+          accumulatedScaled += amtScaled;
         }
       }
       setSelectedMap(next);
+      setResolvedDraftKey(draftKey ?? null);
       return plan;
     } catch (e) {
       if (requestId !== latestRequestId.current) return null;
@@ -193,19 +259,28 @@ export function useVoucherSelection(vouchers: VoucherSummary[]) {
   }, []);
 
   const selectionStats = useMemo(() => {
-    const stats: Record<string, { total: number, count: number }> = {};
-    
+    const grouped: Record<string, { amounts: string[]; count: number }> = {};
+
     selectedMap.forEach((amount, id) => {
       const v = vouchers.find(v => v.localInstanceId === id);
       if (v) {
         const key = v.displayCurrency;
-        if (!stats[key]) {
-          stats[key] = { total: 0, count: 0 };
+        if (!grouped[key]) {
+          grouped[key] = { amounts: [], count: 0 };
         }
-        stats[key].total += parseFloat(String(amount).replace(',', '.')) || 0;
-        stats[key].count += 1;
+        grouped[key].amounts.push(String(amount));
+        grouped[key].count += 1;
       }
     });
+
+    const stats: Record<string, { totalExact: string; count: number }> = {};
+    for (const [key, entry] of Object.entries(grouped)) {
+      const { exact } = sumExactDecimalStrings(entry.amounts);
+      stats[key] = {
+        totalExact: exact,
+        count: entry.count,
+      };
+    }
 
     return stats;
   }, [selectedMap, vouchers]);
@@ -217,6 +292,8 @@ export function useVoucherSelection(vouchers: VoucherSummary[]) {
     setVoucherAmount,
     selectAmount,
     clearSelection,
+    invalidatePreview,
+    resolvedDraftKey,
     selectionStats,
     currentPlan,
     autoSelectGravitational

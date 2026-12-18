@@ -3,17 +3,19 @@ use std::io::{Read, Write};
 
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce, XChaCha20Poly1305, XNonce};
-use ed25519_dalek::VerifyingKey;
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use flate2::Compression;
 use hkdf::Hkdf;
-use human_money_core::crypto::ed25519_pub_to_x25519;
+use human_money_core::crypto::{ed25519_pub_to_x25519, get_pubkey_from_user_id};
+use human_money_core::ValidatedUserId;
 use rand::seq::SliceRandom;
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
+use zeroize::Zeroizing;
 
 use crate::card::forward_envelope;
 use crate::card_store::{haversine_km, parse_coordinates_pair};
@@ -28,12 +30,140 @@ pub const BACKUP_PAD_BLOCK_BYTES: usize = 65_536; // 64 KB
 pub const DROP_BACKUP_MAX_BYTES: usize = 5 * 1024 * 1024; // 5 MB, §2
 pub const MAX_DECOMPRESSED_SLOT_BYTES: usize = 8 * 1024 * 1024; // 8 MiB zip-bomb cap
 pub const MAX_DECOMPRESSED_BACKUP_BYTES: usize = 16 * 1024 * 1024; // 16 MiB zip-bomb cap
+pub const CARD_BUNDLE_WRITER_SIG_DOMAIN: &[u8] = b"HUMOCO-CARD-BUNDLE-WRITER-V1\n";
 const RECIPIENT_ENTRY_SIZE: usize = 92; // 32 (eph_pk) + 12 (nonce) + 48 (ct)
 const MAX_RECIPIENT_OVERHEAD: usize = 8 + 2 + 256 * RECIPIENT_ENTRY_SIZE + 24 + 16; // 23602 bytes
+const PLACEHOLDER_WRITER_SIG_HEX: &str = "a3f8c291e04b7d659281f4a0c3e7b6d2194857a0f3c6e2b8d194a7c5e3f082619d4b7a2c5e8f1036b9c4d7a2e5f801394c7b2a5e8d1f03692a5c8e1b4d7f0368";
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct CardBundle {
+    pub writer_did: String,
+    pub writer_sig: String,
     pub envelopes: Vec<CardEnvelope>,
+}
+
+/// Computes canonical, domain-separated signing bytes for a `CardBundle`:
+/// `b"HUMOCO-CARD-BUNDLE-WRITER-V1\n"`
+/// `|| (writer_did.len() as u64).to_be_bytes() || writer_did.as_bytes()`
+/// `|| (envelopes.len() as u64).to_be_bytes()`
+/// `|| for each env in envelopes: env.hops || (env.card_wire.len() as u64).to_be_bytes() || env.card_wire.as_bytes()`.
+pub fn card_bundle_signing_bytes(writer_did: &str, envelopes: &[CardEnvelope]) -> Vec<u8> {
+    let extra_bytes: usize = envelopes
+        .iter()
+        .map(|e| 1usize + 8 + e.card_wire.len())
+        .sum();
+    let mut buf = Vec::with_capacity(
+        CARD_BUNDLE_WRITER_SIG_DOMAIN.len() + 8 + writer_did.len() + 8 + extra_bytes,
+    );
+    buf.extend_from_slice(CARD_BUNDLE_WRITER_SIG_DOMAIN);
+    buf.extend_from_slice(&(writer_did.len() as u64).to_be_bytes());
+    buf.extend_from_slice(writer_did.as_bytes());
+    buf.extend_from_slice(&(envelopes.len() as u64).to_be_bytes());
+    for env in envelopes {
+        buf.push(env.hops);
+        buf.extend_from_slice(&(env.card_wire.len() as u64).to_be_bytes());
+        buf.extend_from_slice(env.card_wire.as_bytes());
+    }
+    buf
+}
+
+fn validate_writer_identity(
+    writer_did: &str,
+    signing_key: &SigningKey,
+) -> Result<String, MarketError> {
+    let validated = ValidatedUserId::parse(writer_did)
+        .map_err(|e| MarketError::Identity(format!("Invalid CardBundle writer_did: {}", e)))?;
+    if writer_did != validated.as_str() {
+        return Err(MarketError::Identity(
+            "CardBundle writer_did must be canonical without outer whitespace".to_string(),
+        ));
+    }
+    let vk = get_pubkey_from_user_id(validated.as_str()).map_err(|e| {
+        MarketError::Identity(format!("Invalid CardBundle writer_did pubkey: {}", e))
+    })?;
+    if vk.is_weak() {
+        return Err(MarketError::Crypto(
+            "CardBundle writer_did public key is weak".to_string(),
+        ));
+    }
+    if vk != signing_key.verifying_key() {
+        return Err(MarketError::Identity(
+            "CardBundle signing_key does not match writer_did public key".to_string(),
+        ));
+    }
+    Ok(validated.into_string())
+}
+
+/// Signs `envelopes` with the uploader's Ed25519 `signing_key` bound to canonical `writer_did`.
+pub fn sign_card_bundle(
+    envelopes: Vec<CardEnvelope>,
+    writer_did: &str,
+    signing_key: &SigningKey,
+) -> Result<CardBundle, MarketError> {
+    let canonical_did = validate_writer_identity(writer_did, signing_key)?;
+    let msg = card_bundle_signing_bytes(&canonical_did, &envelopes);
+    let sig = signing_key.sign(&msg);
+    Ok(CardBundle {
+        writer_did: canonical_did,
+        writer_sig: hex::encode(sig.to_bytes()),
+        envelopes,
+    })
+}
+
+/// Verifies fail-closed that a `CardBundle` carries a canonical `writer_did`, non-weak Ed25519 key,
+/// 128-lowercase-hex `writer_sig`, and valid strict Ed25519 signature over `(writer_did, envelopes)`.
+pub fn verify_card_bundle(bundle: &CardBundle) -> Result<(), MarketError> {
+    let validated = ValidatedUserId::parse(&bundle.writer_did)
+        .map_err(|e| MarketError::Identity(format!("Invalid CardBundle writer_did: {}", e)))?;
+    if bundle.writer_did != validated.as_str() {
+        return Err(MarketError::Identity(
+            "CardBundle writer_did must be canonical without outer whitespace".to_string(),
+        ));
+    }
+    let vk = get_pubkey_from_user_id(&bundle.writer_did).map_err(|e| {
+        MarketError::Identity(format!("Invalid CardBundle writer_did pubkey: {}", e))
+    })?;
+    if vk.is_weak() {
+        return Err(MarketError::Crypto(
+            "CardBundle writer_did public key is weak".to_string(),
+        ));
+    }
+    if bundle.writer_sig.len() != 128
+        || !bundle
+            .writer_sig
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(MarketError::Crypto(
+            "CardBundle writer_sig must be a 128-character lowercase hex string".to_string(),
+        ));
+    }
+    let mut sig_bytes = [0u8; 64];
+    hex::decode_to_slice(&bundle.writer_sig, &mut sig_bytes)
+        .map_err(|e| MarketError::Crypto(format!("Invalid CardBundle writer_sig hex: {}", e)))?;
+    let sig = Signature::from_bytes(&sig_bytes);
+    let msg = card_bundle_signing_bytes(&bundle.writer_did, &bundle.envelopes);
+    vk.verify_strict(&msg, &sig).map_err(|e| {
+        MarketError::Crypto(format!(
+            "CardBundle writer signature verification failed: {}",
+            e
+        ))
+    })
+}
+
+/// Verifies a signed `CardBundle` and encodes it to canonical JSON bytes for slot sealing.
+pub fn encode_signed_card_bundle(bundle: &CardBundle) -> Result<Vec<u8>, MarketError> {
+    verify_card_bundle(bundle)?;
+    serde_json::to_vec(bundle).map_err(|e| MarketError::Serialization(e.to_string()))
+}
+
+/// Decodes JSON bytes into a `CardBundle` (`#[serde(deny_unknown_fields)]`) and verifies its writer signature fail-closed.
+pub fn decode_and_verify_card_bundle(bytes: &[u8]) -> Result<CardBundle, MarketError> {
+    let bundle: CardBundle =
+        serde_json::from_slice(bytes).map_err(|e| MarketError::Serialization(e.to_string()))?;
+    verify_card_bundle(&bundle)?;
+    Ok(bundle)
 }
 
 /// Computes exact cryptographic envelope overhead for `recipient_count` padded into `{16, 32, 64, 128, 256}`.
@@ -42,7 +172,7 @@ pub fn slot_overhead_bytes(recipient_count: usize) -> Result<usize, MarketError>
     Ok(8 + 2 + bucket * RECIPIENT_ENTRY_SIZE + 24 + 16)
 }
 
-fn deflate_compress(data: &[u8]) -> Result<Vec<u8>, MarketError> {
+pub(crate) fn deflate_compress(data: &[u8]) -> Result<Vec<u8>, MarketError> {
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
     encoder
         .write_all(data)
@@ -52,7 +182,10 @@ fn deflate_compress(data: &[u8]) -> Result<Vec<u8>, MarketError> {
         .map_err(|e| MarketError::Serialization(format!("Deflate finish failed: {}", e)))
 }
 
-fn deflate_decompress_bounded(compressed: &[u8], max_bytes: usize) -> Result<Vec<u8>, MarketError> {
+pub(crate) fn deflate_decompress_bounded(
+    compressed: &[u8],
+    max_bytes: usize,
+) -> Result<Vec<u8>, MarketError> {
     let decoder = DeflateDecoder::new(compressed);
     let mut limited = decoder.take((max_bytes + 1) as u64);
     let mut out = Vec::new();
@@ -105,18 +238,26 @@ fn card_relevance_rank(stored: &StoredCard, own_coords: Option<(f64, f64)>, now_
     }
 }
 
-fn compressed_bundle_len(envelopes: &[CardEnvelope]) -> usize {
+fn compressed_bundle_len(writer_did: &str, envelopes: &[CardEnvelope]) -> usize {
     #[derive(Serialize)]
     struct BundleRef<'a> {
+        writer_did: &'a str,
+        writer_sig: &'a str,
         envelopes: &'a [CardEnvelope],
     }
-    let json = serde_json::to_vec(&BundleRef { envelopes }).unwrap_or_default();
+    let json = serde_json::to_vec(&BundleRef {
+        writer_did,
+        writer_sig: PLACEHOLDER_WRITER_SIG_HEX,
+        envelopes,
+    })
+    .unwrap_or_default();
     deflate_compress(&json)
         .map(|v| v.len())
         .unwrap_or(json.len())
 }
 
-/// Builds a prioritized, Deflate-budget-trimmed card bundle without hard card count limits.
+/// Builds a prioritized, Deflate-budget-trimmed, writer-signed card bundle without hard card count limits.
+#[allow(clippy::too_many_arguments)]
 pub fn build_card_bundle(
     own_card_wire: Option<&str>,
     cards: &[&StoredCard],
@@ -125,7 +266,10 @@ pub fn build_card_bundle(
     trust_level_of: &dyn Fn(&str) -> u8,
     recipient_count: usize,
     max_bytes: usize,
-) -> CardBundle {
+    writer_did: &str,
+    writer_signing_key: &SigningKey,
+) -> Result<CardBundle, MarketError> {
+    let canonical_writer_did = validate_writer_identity(writer_did, writer_signing_key)?;
     let mut envelopes = Vec::new();
 
     if let Some(wire) = own_card_wire {
@@ -161,7 +305,12 @@ pub fn build_card_bundle(
             .then_with(|| t2.cmp(&t1))
             .then_with(|| r1.cmp(r2))
             .then_with(|| s2.card.payload.v.cmp(&s1.card.payload.v))
-            .then_with(|| s1.card.payload.did.cmp(&s2.card.payload.did))
+            .then_with(|| {
+                s1.card
+                    .payload
+                    .recipient_id()
+                    .cmp(s2.card.payload.recipient_id())
+            })
     };
 
     hop1.sort_by(cmp_candidates);
@@ -184,14 +333,16 @@ pub fn build_card_bundle(
 
     let overhead = slot_overhead_bytes(recipient_count).unwrap_or(MAX_RECIPIENT_OVERHEAD);
     let payload_budget = max_bytes.saturating_sub(overhead);
+    let min_keep = usize::from(own_card_wire.is_some());
 
-    if !envelopes.is_empty() && compressed_bundle_len(&envelopes) > payload_budget {
-        let min_keep = usize::from(own_card_wire.is_some());
+    if !envelopes.is_empty()
+        && compressed_bundle_len(&canonical_writer_did, &envelopes) > payload_budget
+    {
         let mut low = min_keep;
         let mut high = envelopes.len();
         while low < high {
             let mid = (low + high).div_ceil(2);
-            if compressed_bundle_len(&envelopes[..mid]) <= payload_budget {
+            if compressed_bundle_len(&canonical_writer_did, &envelopes[..mid]) <= payload_budget {
                 low = mid;
             } else {
                 high = mid - 1;
@@ -200,7 +351,21 @@ pub fn build_card_bundle(
         envelopes.truncate(low);
     }
 
-    CardBundle { envelopes }
+    let mut bundle = sign_card_bundle(envelopes, &canonical_writer_did, writer_signing_key)?;
+    while bundle.envelopes.len() > min_keep {
+        let json =
+            serde_json::to_vec(&bundle).map_err(|e| MarketError::Serialization(e.to_string()))?;
+        let compressed_len = deflate_compress(&json)
+            .map(|v| v.len())
+            .unwrap_or(json.len());
+        if compressed_len <= payload_budget {
+            break;
+        }
+        bundle.envelopes.pop();
+        bundle = sign_card_bundle(bundle.envelopes, &canonical_writer_did, writer_signing_key)?;
+    }
+
+    Ok(bundle)
 }
 
 fn target_recipient_bucket(count: usize) -> Result<usize, MarketError> {
@@ -239,11 +404,11 @@ pub fn seal_slot_payload(
     let bucket_size = target_recipient_bucket(unique_readers.len())?;
 
     // 2. Deflate-compress plaintext before AEAD encryption
-    let compressed_plaintext = deflate_compress(plaintext)?;
+    let compressed_plaintext = Zeroizing::new(deflate_compress(plaintext)?);
 
     // 3. Random 32-byte content key k
-    let mut k = [0u8; 32];
-    OsRng.fill_bytes(&mut k);
+    let mut k = Zeroizing::new([0u8; 32]);
+    OsRng.fill_bytes(&mut *k);
 
     // 4. Encrypt compressed payload with XChaCha20Poly1305
     let mut payload_nonce_bytes = [0u8; 24];
@@ -251,7 +416,7 @@ pub fn seal_slot_payload(
     let payload_nonce = XNonce::from_slice(&payload_nonce_bytes);
 
     let payload_cipher =
-        XChaCha20Poly1305::new_from_slice(&k).map_err(|e| MarketError::Crypto(e.to_string()))?;
+        XChaCha20Poly1305::new_from_slice(&*k).map_err(|e| MarketError::Crypto(e.to_string()))?;
     let payload_ciphertext = payload_cipher
         .encrypt(payload_nonce, compressed_plaintext.as_slice())
         .map_err(|e| MarketError::Crypto(e.to_string()))?;
@@ -266,16 +431,21 @@ pub fn seal_slot_payload(
         let eph_pub = X25519PublicKey::from(&eph_secret);
 
         let shared = eph_secret.diffie_hellman(&reader_x_pub);
+        if !shared.was_contributory() || shared.as_bytes() == &[0u8; 32] {
+            return Err(MarketError::Crypto(
+                "Non-contributory Diffie-Hellman exchange".to_string(),
+            ));
+        }
         let hkdf = Hkdf::<Sha256>::new(None, shared.as_bytes());
-        let mut kek = [0u8; 32];
-        hkdf.expand(b"humoco-slot-recipient-kek", &mut kek)
-            .expect("32 bytes is valid length for HKDF");
+        let mut kek = Zeroizing::new([0u8; 32]);
+        hkdf.expand(b"humoco-slot-recipient-kek", &mut *kek)
+            .map_err(|e| MarketError::Crypto(format!("HKDF expand failed: {}", e)))?;
 
         let mut nonce_bytes = [0u8; 12];
         OsRng.fill_bytes(&mut nonce_bytes);
         let nonce = Nonce::from_slice(&nonce_bytes);
 
-        let kek_cipher = ChaCha20Poly1305::new_from_slice(&kek)
+        let kek_cipher = ChaCha20Poly1305::new_from_slice(&*kek)
             .map_err(|e| MarketError::Crypto(e.to_string()))?;
         let enc_k = kek_cipher
             .encrypt(nonce, k.as_ref())
@@ -339,21 +509,16 @@ pub fn seal_slot_blob(
     readers: &[VerifyingKey],
     max_bytes: usize,
 ) -> Result<Vec<u8>, MarketError> {
-    let payload_bytes =
-        serde_json::to_vec(bundle).map_err(|e| MarketError::Serialization(e.to_string()))?;
+    let payload_bytes = encode_signed_card_bundle(bundle)?;
     seal_slot_payload(&payload_bytes, readers, max_bytes)
 }
 
-pub fn open_slot_payload(
+fn open_single_class_slot_payload(
     blob: &[u8],
     my_x25519_secret: &StaticSecret,
 ) -> Result<Option<Vec<u8>>, MarketError> {
     if blob.len() < 10 {
         return Err(MarketError::Slot("SlotBlob too short".to_string()));
-    }
-
-    if &blob[0..8] == SLOT_MULTI_MAGIC {
-        return open_multi_class_slot_blob(blob, my_x25519_secret);
     }
 
     if &blob[0..8] != SLOT_MAGIC {
@@ -400,30 +565,34 @@ pub fn open_slot_payload(
         }
 
         let hkdf = Hkdf::<Sha256>::new(None, shared.as_bytes());
-        let mut kek = [0u8; 32];
-        if hkdf.expand(b"humoco-slot-recipient-kek", &mut kek).is_err() {
+        let mut kek = Zeroizing::new([0u8; 32]);
+        if hkdf
+            .expand(b"humoco-slot-recipient-kek", &mut *kek)
+            .is_err()
+        {
             continue;
         }
 
-        let kek_cipher = match ChaCha20Poly1305::new_from_slice(&kek) {
+        let kek_cipher = match ChaCha20Poly1305::new_from_slice(&*kek) {
             Ok(c) => c,
             Err(_) => continue,
         };
         let nonce = Nonce::from_slice(&nonce_bytes);
 
-        if let Ok(decrypted_k) = kek_cipher.decrypt(nonce, enc_k) {
+        if let Ok(decrypted_k) = kek_cipher.decrypt(nonce, enc_k).map(Zeroizing::new) {
             if decrypted_k.len() == 32 {
-                let payload_cipher = match XChaCha20Poly1305::new_from_slice(&decrypted_k) {
-                    Ok(c) => c,
-                    Err(_) => continue,
-                };
-                if let Ok(compressed_bytes) =
-                    payload_cipher.decrypt(payload_nonce, payload_ciphertext)
-                {
-                    let decompressed =
-                        deflate_decompress_bounded(&compressed_bytes, MAX_DECOMPRESSED_SLOT_BYTES)?;
-                    return Ok(Some(decompressed));
-                }
+                let payload_cipher = XChaCha20Poly1305::new_from_slice(&decrypted_k)
+                    .map_err(|e| MarketError::Crypto(e.to_string()))?;
+                let compressed_bytes = Zeroizing::new(
+                    payload_cipher
+                        .decrypt(payload_nonce, payload_ciphertext)
+                        .map_err(|_| {
+                            MarketError::Crypto("Slot payload authentication failed".to_string())
+                        })?,
+                );
+                let decompressed =
+                    deflate_decompress_bounded(&compressed_bytes, MAX_DECOMPRESSED_SLOT_BYTES)?;
+                return Ok(Some(decompressed));
             }
         }
     }
@@ -431,16 +600,27 @@ pub fn open_slot_payload(
     Ok(None)
 }
 
+pub fn open_slot_payload(
+    blob: &[u8],
+    my_x25519_secret: &StaticSecret,
+) -> Result<Option<Vec<u8>>, MarketError> {
+    if blob.len() < 10 {
+        return Err(MarketError::Slot("SlotBlob too short".to_string()));
+    }
+
+    if &blob[0..8] == SLOT_MULTI_MAGIC {
+        return open_multi_class_slot_blob(blob, my_x25519_secret);
+    }
+
+    open_single_class_slot_payload(blob, my_x25519_secret)
+}
+
 pub fn open_slot_blob(
     blob: &[u8],
     my_x25519_secret: &StaticSecret,
 ) -> Result<Option<CardBundle>, MarketError> {
     match open_slot_payload(blob, my_x25519_secret)? {
-        Some(bytes) => {
-            let bundle: CardBundle = serde_json::from_slice(&bytes)
-                .map_err(|e| MarketError::Serialization(e.to_string()))?;
-            Ok(Some(bundle))
-        }
+        Some(bytes) => Ok(Some(decode_and_verify_card_bundle(&bytes)?)),
         None => Ok(None),
     }
 }
@@ -487,8 +667,13 @@ pub fn seal_multi_class_slot_blob(
     encoded.push(classes.len() as u8);
 
     for sub_blob in &sub_blobs {
-        let len_bytes = (sub_blob.len() as u32).to_be_bytes();
-        encoded.extend_from_slice(&len_bytes);
+        let len_u32 = u32::try_from(sub_blob.len()).map_err(|_| {
+            MarketError::PayloadTooLarge(format!(
+                "Sub-blob length {} exceeds 32-bit limit",
+                sub_blob.len()
+            ))
+        })?;
+        encoded.extend_from_slice(&len_u32.to_be_bytes());
         encoded.extend_from_slice(sub_blob);
     }
 
@@ -524,9 +709,13 @@ pub fn open_multi_class_slot_blob(
         )));
     }
 
-    let mut offset = 9;
+    let mut offset = 9usize;
+    let mut sub_blobs: Vec<&[u8]> = Vec::with_capacity(count);
     for _ in 0..count {
-        if offset + 4 > blob.len() {
+        let len_end = offset.checked_add(4).ok_or_else(|| {
+            MarketError::Slot("Integer overflow in multi-class SlotBlob header".to_string())
+        })?;
+        if len_end > blob.len() {
             return Err(MarketError::Slot(
                 "Truncated class length in multi-class SlotBlob".to_string(),
             ));
@@ -537,18 +726,29 @@ pub fn open_multi_class_slot_blob(
             blob[offset + 2],
             blob[offset + 3],
         ]) as usize;
-        offset += 4;
+        offset = len_end;
 
-        if offset + sub_len > blob.len() {
+        let sub_end = offset.checked_add(sub_len).ok_or_else(|| {
+            MarketError::Slot("Integer overflow in multi-class SlotBlob length".to_string())
+        })?;
+        if sub_end > blob.len() {
             return Err(MarketError::Slot(
                 "Truncated sub-blob in multi-class SlotBlob".to_string(),
             ));
         }
 
-        let sub_blob = &blob[offset..offset + sub_len];
-        offset += sub_len;
+        sub_blobs.push(&blob[offset..sub_end]);
+        offset = sub_end;
+    }
 
-        if let Some(plaintext) = open_slot_payload(sub_blob, my_x25519_secret)? {
+    if offset != blob.len() {
+        return Err(MarketError::Slot(
+            "Trailing unexpected bytes in multi-class SlotBlob".to_string(),
+        ));
+    }
+
+    for sub_blob in sub_blobs {
+        if let Some(plaintext) = open_single_class_slot_payload(sub_blob, my_x25519_secret)? {
             return Ok(Some(plaintext));
         }
     }
@@ -636,7 +836,11 @@ pub fn unpad_backup_slot_bytes(slot_bytes: &[u8]) -> Result<Vec<u8>, MarketError
     let inner_len =
         u32::from_be_bytes([slot_bytes[8], slot_bytes[9], slot_bytes[10], slot_bytes[11]]) as usize;
 
-    if inner_len == 0 || 12 + inner_len > slot_bytes.len() {
+    if inner_len == 0
+        || 12usize
+            .checked_add(inner_len)
+            .is_none_or(|end| end > slot_bytes.len())
+    {
         return Err(MarketError::Slot(format!(
             "Invalid inner backup payload length: {} in slot size {}",
             inner_len,

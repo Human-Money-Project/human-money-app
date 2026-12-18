@@ -1,12 +1,42 @@
 ---
 project: human-money-app
-version: "0.5.9"
+version: "0.5.16"
 phase: "beta"
 health: "green"
-last_updated: "2026-11-18"
+last_updated: "2026-11-22"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "APP-076"
+    title: "Universal Audit Loop Consolidation (Phases 1–6) & 21/21 Clean Verification (`S01`–`S21` + `F1`–`F5`)"
+    status: "completed"
+    priority: "critical"
+    depends_on: ["APP-075"]
+    description: "Completed the multi-phase architectural consolidation, ReCheck remediation, and full cross-slice audit verification across `crates/humoco-market`, `src-tauri`, React/TS frontend, and `scripts/tour-catalog.mjs`: 1) Session & Batch Atomicity (`Knot 3`): introduced `AuthorizedSession` and atomic `EncryptedBatchCommit` multi-store/cache persistence with generation-pinned RAM caches and revoked own-sync exclusion (`active_own_sync_descriptor` / `get_or_load_own_sync_descriptor` also enforced in `card_sync::probe_contact_syncs_with_session` and `compute_backup_status_dto`); 2) Central Sync Validation & Card Integrity (`Knot 2`): consolidated SSRF/URL validation into `src-tauri/src/services/sync_endpoints.rs` and added signed `CardBundle` writer authentication (`writer_did`/`writer_sig`, `S02-X1`) plus precomputed DH `PreparedPostSender` (`S10-X2`); 3) Typed Network Errors & Bounded Fetches (`Knot 5`): introduced `SyncClientError` with bounded media/provider fetches and consistent HTTP 429 cooldown propagation; 4) State Modularization (`Knot 1`): split monolithic `state.rs` into focused `src-tauri/src/state/{mod,storage,session_auth,profile_cache,contacts_repo,wot_repo,tests}.rs` submodules (zero-drift 340 production files mapped 1:1 across `S01`–`S20`); 5) Cross-Slice & UX Hardening: applied `FrontendInquiryTarget` camelCase clean break (`S10-X1`), surfaced `importedWotLists` in PoST results (`S10-X4`), persisted verified `entry_hash`-only `EquivocationProof` records locally in `l2_lifecycle.rs` with error logging in `checkout.rs`/`intent_reconciliation.rs`, aligned `QuickContactModal` load/publish `translateError` handling, and updated `scripts/tour-catalog.mjs` mock `FrontendPostSyncResult` payloads; 6) Audit Closure: closed all `S01`–`S21` slices (`21/21 🟢 Clean`) and verified cross-slice flows `F1`–`F5` under `cargo fmt --check`, strict `cargo clippy --all-targets --offline -- -D warnings`, `npm run i18n:check`, `./run-tests.sh --quiet`, and `npm run build`."
+  - id: "APP-075"
+    title: "Universal Two-Mode Audit & Improvement Loop (prompts/AUDIT_LOOP.md, AUDIT_STATE.md & DESIGN_INTENT_TRIAGE.md)"
+    status: "completed"
+    priority: "medium"
+    depends_on: ["APP-074"]
+    description: "Introduced the self-orchestrating quality and security review loop (`prompts/AUDIT_LOOP.md`, `prompts/AUDIT_STATE.md`, `prompts/README.md`, `prompts/reports/.gitkeep`, and `docs/security/DESIGN_INTENT_TRIAGE.md`) mirroring `human-money-core`'s two-mode (`INTERACTIVE` / `AUTONOMOUS`) closed-loop architecture. Partitions 100% of all 333 app source and security config files (`crates/humoco-market/src/`, `src-tauri/src/`, production `src/`, `src-tauri/tauri.conf.json`, `src-tauri/capabilities/default.json`) across 20 balanced slices (`S01`–`S20`) with a bidirectional Coverage Drift Guard, plus cross-slice E2E & QS-blindspot flow rotation (`S21`: `F1`–`F5`), active false-positive filtering (`DESIGN_INTENT_TRIAGE.md`), Fail-First TDD, and `./run-tests.sh --quiet` verification."
+  - id: "APP-074"
+    title: "Deep-Audit Remediation (KISS + Zero-Compat), QS Guardrail Hardening & 5-Locale Cleanup (`v0.5.16`)"
+    status: "completed"
+    priority: "critical"
+    depends_on: ["APP-073", "PROTO-006", "SYNC-012", "CORE-024"]
+    description: "Completed the read-only Deep-Audit remediation across `crates/humoco-market` (`v0.2.6`), `src-tauri`, React/TS frontend, all 5 locales, and automated QS guardrails: 1) Auth, Session & Lifecycle: prevented `OneShotPinGrant` exhaustion and fixed `timeout = 0` session/step-up handling in `SessionContext`, `QuickPinCard`, `Sidebar`, `SettingsView`, and `SignRequestView`, wired explicit session-generation/cancellation guards (`App.tsx` launch-queue restart race, `GuardianReleaseModal`, `SocialRecoveryFlow`, `WalletRecovery`, `useRestoreBackupFlow`, `MarketplaceView`, `MarketPersonView`, `useDashboardData`, `useVoucherDetails`, `useSyncServiceAdmin`, `ContactDialog`, `useIntegrityCheck`, `useSessionHeartbeat`), and enforced `ImportStandardModal` `protectAction` parity; 2) Zero-Config Sync-Locks, Auto-Growth & SSRF: integrated `humoco-proto v0.1.2` (`is_pure_committee_growth`) preserving `N=1 -> 2/3` auto-growth without 0s non-growth shrink/replacement, added visible TOCTOU `l2CommitteeChanged` confirmation + `expectedCommittee`/`explicitOfflineOnly`/`forceReprobe` in `CreateVoucher` & `useVoucherCreation`, and hardened SSRF/relocation paths; 3) Atomicity, ClaimBearing, Market & Parsing: used `AppService::process_and_attach_signature_with_companions` in `src-tauri`, blocked `Quarantined` `pendingCommit` in `receiveImportService.ts`, replaced float voucher split math with `BigInt` scaled decimal arithmetic without rounding up and removed `selectAmount` fallback in `useSendTransfer.ts`, enforced exact DID matching in `ContactBadge` and strict image data-URI validation in `humoco-market` & `UserAvatar`, and hardened `humocoUri.ts` parsing (updated invalid short test DIDs in `SendView.test.tsx` & `AddContactModal.test.tsx`); 4) Zero-Compat Deletions & Live-i18n/Glossary Cleanup: removed 10 dead IPC wrappers & `commandPolicy.ts` entries (`sync_channel_members`, `run_auto_backup_sync`, `get_seal_sync_status`, `send_wot_handshake_via_post`, `delete_foreign_contact_card`, `block_sync_slot`, `delete_own_sync_slots`, `run_l2_lifecycle_tick`, `create_key_successor_attestation_cmd`, `import_key_successor_attestation_cmd`), `channelMembersSyncManager.ts`, `useAsyncAction.ts`, `retentionQuarter.ts`, `BACKUP_UPDATED_EVENT`/`POST_INBOX_UPDATED_EVENT` aliases, unused `FrontendSyncAdminStatus` fields, `'profile.age'` exception, and `eslint-plugin-import`; renamed `InternalLifecycleState` -> `FrontendLifecycleStateDto`; fixed `test_sync_connection` (`\"full\"`) and moved 4 pre-login/lifecycle commands to `\"public\"` in `commandPolicy.ts`; fixed `AdCard`/`AdEditorModal`/`RenewAdModal`/`useProfileCardEditor` placeholders & error mapping; added `error.market.adLimitReached`, `error.voucher.l2CommitteeChanged`, `error.post.duplicateReply`, `voucher.create.l2CommitteeChanged*` and cleaned localized wallet/hop/WoT-guarantor/untranslated short strings across all 5 locales (`2501` sorted keys); 5) Hardened QS Guardrails: tightened `commandAccessParity.test.ts` (reverse backend check, `require_access_mode`, removed `fileHasFullPrecheck`), `serviceReachability.test.ts` (AST `*Service` caller check), `scripts/i18n-check-keys.js` (TS-AST `{{placeholder}}` call-site check), `glossaryLint.test.ts` (`es`/`fr`/`it` rules + explicit per-language `COGNATES_BY_LANG`), `eventParity.test.ts` (Rust `.emit` vs TS `listen` parity), `uiModeLint.test.ts`, and `eslint src --max-warnings 0`. Verified with `humoco-market` (`115/115` tests, Clippy 0 warnings, `cargo fmt --check`), `src-tauri` (`214/214` tests, Clippy 0 warnings, `cargo fmt --check`), `npm run check-versions` (`2.11`), `npm run i18n:check` (`2501` keys + AST placeholder check), `npm run lint` (0 warnings), Vitest (`93/93` files, `702/702` tests), and `npm run build`."
+  - id: "APP-073"
+    title: "Architecture Audit Remediation (K1–K2, H1–H13, F1–F3), Strict 24-bit PoW Align & 554-Key i18n Cleanup"
+    status: "completed"
+    priority: "critical"
+    depends_on: ["APP-072", "CORE-023", "SYNC-011"]
+    description: "Completed systematic KISS + Zero-Compat remediation across all 5 architectural root causes (`K1`–`K2`, `H1`–`H13`, `F1`–`F3`) and hardened QS checks: 1) Identity, Delegation & Egress Security (`K1`, `H8`, `H9`, `H11`): required verified 5-field `HUMOCO-LOCK-DELEGATE-V1` + `admin_pub`/`lock_pub` binding before counting L2 static 404s or classifying `?info` revocations, decoupled signed delegation metadata from health/offender observations (`upsert_verified_lock_probe` + `password`-aware `load_server_offender_list` in `l2_anchor_service.rs`), and hardened `sync_client.rs` / `wot_service.rs` SSRF checks (IPv4-mapped IPv6, NAT64 `64:ff9b::/96`, CGNAT, DNS-pinning resolver); 2) Transactional Boundaries (`H2`, `H3`, `H4`, `H10`, `H13`): added Core logout/cache rollback in `state.rs::initialize_profile_session`, multi-standard exact-UUID `.sig` attachment without guessing, atomic PoST commit/baseline sync + deterministic `ack-<msg_id>`, visible Sync-Lock protection selector with explicit `N=0` opt-in & TOCTOU modal (`voucher.create.l2Unavailable*`) + `?info.ticket_pow_bits` (24-bit cap), and fail-closed `remove_public_sync_impl` retaining error feedback inside the open delete dialog; 3) Async Generation & Delta Merges (`K2`, `H1`, `H6`, `H7`, `H12`): added `modalAttemptGenRef` + `isSubmitting` cancellation guards in `SessionContext`/`AuthModal`, threaded `SessionToken` through async backend sync/PoST flows, treated `OutboxMessageClass::ClaimBearing` strictly with per-target flush checks, replaced whole-map `l2_probe_cache` overwrites with delta upserts, and added async `cardResolveGenRef`/`isMountedRef` guards in `ContactDialog` & `ExportSigningRequestModal`; 4) Unified Flows & Strict Adapters (`H5`, `F2`, `F3`): routed `ReceiveSuccessView` `pendingCommit` retries through shared `ToleranceConfirmationModal` (`forceAcceptToleranceBundle` + `purchaseId`), enforced delimiter-bounded `humoco://card?env=` + `#[serde(deny_unknown_fields)]`, and removed sibling root-DID card forwarding fallbacks; 5) QS & Zero-Compat Cleanup (`F1` + i18n): replaced `AppConfigDto.lifecycle` with trimmed `FrontendLifecycleStateDto`, removed unused `l2ProbeCache`/`deleteRemote`/`DeadQuorumSwap` remnants, fixed latent `error.auth.sessionExpired` -> `sessionTimeout` keys, purged 554 dead i18n keys (`2497` sorted keys across all 5 locales), and upgraded `scripts/i18n-check-keys.js` to hard-error on unused keys. Verified with `humoco-market` (`112/112` tests, Clippy `0` warnings), `src-tauri` (`208/208` tests incl. new `K1`/`H1`/`H2`/`H4`/`H6`–`H13`/`F2`/`F3` regression tests, Clippy `0` warnings), `npm run check-versions` (`2.11`), `npm run i18n:check` (`2497` keys), ESLint (`0` errors on modified/added TS/TSX files), Vitest (`95/95` files, `715/715` tests), and `npm run build` (`tsc && vite build`)."
+  - id: "APP-072"
+    title: "Zero-Config & Relocation-Safe Sync-Locks UX, Automatic Committee Assembly, N=1->2/3 Auto-Growth & Soft Guarantor Trust Flow"
+    status: "completed"
+    priority: "high"
+    depends_on: ["PROTO-005", "CORE-022", "SYNC-010", "WOT-014"]
+    description: "Replaced manual Sync-Lock probe/template/lifecycle/dead-quorum panels (`LockServerProbeSection`, `AnchorTemplateBuilder`, `L2LifecycleSection`, `DeadQuorumSwapPanel`) with automatic Sync-Lock protection across `humoco-market`, `src-tauri`, `src/`, and all 5 locales: 1) Aligned 5-field `HUMOCO-LOCK-DELEGATE-V1` and `"lock"` channel authorization/probing in `admin.rs`/`channel_reader.rs`; 2) Added `LockTicketAuth` (`Direct`/`Stealth`/`Pow` gated by `allow_pow_tickets`), `SecurityPolicy.lock_trust_by_admin_pub` (`get_lock_protection_overview`, `set_lock_server_trust`, `refresh_lock_servers`), and live endpoint resolution (`resolve_server_locator`, `upsert_verified_lock_probe`, and relocation notice following without key revocation); 3) Implemented automatic lock committee creation on voucher issuance with single-subset retry, offline cache reuse, `N=0` fallback, and safe creator-only auto-growth `N=1 -> 2/3` (`l2_lifecycle.rs` + `0s` timelock when `guarantor_mig_pubs` is empty); 4) Replaced blocking guarantor own-server errors with `untrustedServersCount` and 1-click trust-and-sign, plus calm offline/unreachable voucher status notices (`VoucherCard`, `VoucherDetailsView`, `VoucherBasicsForm`, `NetworkProtectionCard`). Verified with `humoco-market` (`112/112` tests, Clippy 0 warnings), `src-tauri` (`199/199` tests incl. 4 new regression tests, Clippy 0 warnings, `rustfmt --edition 2021 --check` on modified files), `npm run check-versions` (`2.11 / 0.5.14`), `npm run i18n:check` (`3042` keys across 5 locales), `eslint` (0 errors on modified TS files), `npm run build` (`tsc && vite build`), and Vitest (`94/94` files, `708/708` tests)."
   - id: "APP-UX-11"
     title: "Systematic End-to-End UX, Workflow & Wiring Audit & Re-Audit Fixes (Simple/Expert/Cashier Parity, .ask Offline L2 Anchors, PoS & Recovery Hardening)"
     status: "completed"
@@ -547,19 +577,17 @@ priority_tasks:
 
 ## Current Focus
 
-Tauri v2 desktop/mobile wallet (`v0.5.1` Beta). Core voucher workflows, switchable Spendable/Net balance views, silent mount-safe auto-backups, `humoco://` contact & payment request sharing, global drag-and-drop, bank-grade Account Statement with CSV export, guided guarantor/redemption/proof workflows, unified navigation history & shared UI primitives (`APP-051`), global 1–4 hops reach selector, passwordless multi-contact `.wot` sharing & progressive-disclosure `BinaryFuse64` provider seals (`APP-052`), L2 PoS checkout, full Offline-First Web of Trust (`humoco-wot`), multi-purpose 4-channel sync infrastructure (`APP-054`–`APP-062`), and full Sync Service & Address Book overhaul (`APP-063`, `APP-064`: 4-tab settings, z-index/opacity fixes, per-contact sync URLs, live probing, health pills, rate-limit cooldown, and debounced member auto-push) are fully integrated across 5 locales.
+Tauri v2 Desktop/Mobile wallet (`v0.5.16` Beta). Launch Sync-Lock double-spend protection (`APP-070`–`APP-072`), 4-channel `humoco-sync` comfort sync (`card`, `wot`, `backup`, `post` + `media` + revocation), GF(256) Shamir Social Recovery + Quick-PIN/Cashier `AccessMode` (`APP-065`–`APP-069`), Simple/Expert `uiMode` + `UX_GLOSSARY.md` (`APP-UX-01`–`APP-UX-11`), Offline-First `humoco-wot` (`BinaryFuse64` seals, Drop-Sync subpackages, `ServerOffenderList`), and full Universal Audit Loop consolidation (`APP-076`, `21/21` slices `🟢 Clean`) are completed across all 5 locales (`en`, `de`, `es`, `fr`, `it`).
 
 ## Architecture
 
-- **Frontend**: React 19 + TypeScript + Tailwind CSS v4
-- **Backend**: Rust (Tauri v2), thin bridge to `human_money_core` and `humoco_wot` via Tauri commands
-- **Core & WoT dependencies**: `human_money_core` and `humoco-wot` via git in `Cargo.toml`. Local development uses git-ignored `src-tauri/.cargo/config.toml` for `[patch]` to ensure CI compatibility.
-- **UI components**: Dashboard, CreateVoucher, SendView, ReceiveView, VoucherDetailsView, AddressBook, SignRequestView, ConflictDetailsView, TransactionHistory, Settings, Login, etc.
-- **Tauri command modules**: auth, backups, contacts, profile, queries, settings, standards, transfers, vouchers, wallet, wot
+- **Frontend (`src/`)**: React 19 + TypeScript + Tailwind CSS v4 (`@tailwindcss/vite`), 3 contexts (`SessionContext`, `NavigationContext`, `UiModeContext`), typed `src/services/` + `commandPolicy.ts`, 15 component subdirectories, and 5 locales (`2501` keys).
+- **Host Bridge (`src-tauri/src/`)**: Thin Tauri v2 adapter across 17 command modules (`auth`, `backup`, `contacts`, `integrity`, `l2`, `market`, `post`, `profile`, `queries`, `recovery`, `settings_cmd`, `standards`, `sync`, `transfers`, `utils`, `vouchers`, `wot`), 14 `camelCase` DTO modules in `models/`, `services/` (incl. `sync_engine/`, `post_service/`), modular `state/`, `l2_lifecycle.rs`, `sync_client.rs`, and `sync_zip.rs`.
+- **Rust Libraries**: `human_money_core` (L1 vouchers, SST V4, `FileStorage`), `humoco-wot` (subjective WoT), and local `#![forbid(unsafe_code)]` crate `crates/humoco-market` (SD-Cards, QR SVG, Shamir Social Recovery, `HMSLOT02`, PoST). Sibling `path` / `[patch]` overrides in `Cargo.toml` support local multi-repo development and must be converted to release tags/versions before tagged GitHub builds.
 
 ## Known Issues
 
-- Optional BLE/NFC face-to-face stranger discovery (`APP-003`) remains Post-MVP (standalone `.wot` files and transaction piggybacking cover offline/online MVP exchange).
+- Optional BLE/NFC face-to-face stranger discovery (`APP-003`) and production-scale L2 hardening (`APP-004`) remain Post-MVP (standalone `.wot` files, QR, and transaction piggybacking cover MVP offline/online exchange).
 
 ## Recent Milestones
 
@@ -670,65 +698,10 @@ Tauri v2 desktop/mobile wallet (`v0.5.1` Beta). Core voucher workflows, switchab
 - [x] Decoupled On-Demand Voucher Standard Management (.standard): Implemented container inspection, import preview with metadata, cleartext/password export, standard deletion with in-use safeguards, ReceiveView drag-and-drop integration, and a dedicated Standards Manager UI in Settings (APP-032).
 ## Next Milestones
 
-- [x] Core v0.3+ Breaking Changes & Archive Migration (`FileVoucherArchive::new_secure`) (APP-033)
-- [ ] Internationalization (i18n) - German/English (MVP)
-- [x] Improve Session Timeout UX (Activity Log visibility etc.) (APP-017)
-- [ ] L2 sync hardening (Post-MVP)
-- [ ] Trust level badges for contacts (Post-MVP)
-- [ ] BLE/NFC stranger discovery (Post-MVP)
+- [ ] **Real-World Everyday Testing (v1.0 Readiness):** Desktop + Mobile field testing across real PHP shared hosters (`humoco-sync`), offline payments, backups, and social recovery.
+- [ ] **Post-MVP (`APP-003`, `APP-004`):** Optional BLE/NFC stranger discovery and extended production-scale L2 sync hardening.
 
-### Core-Notes & Breaking Changes (human_money_core v0.3+)
-- **Breaking Changes in Core ab v0.3:** Bei auftretenden Fehlern oder Core-Synchronisationen muss `human_money_core` analysiert werden.
-- **Archive-Erstellung (Tauri Host):** Archive müssen künftig mit `FileVoucherArchive::new_secure(path, wallet_passwort)` gebaut werden.
-- **Offene Punkte Core (report-only, ohne deterministischen Test):** Fehlendes `fsync` in `save_wallet` und TOCTOU-Race im PID-Locking.
-
-
-### 2026-10-23 — Configured regional mesh verification
-
-Registered authenticated recipient source-policy configuration and required bounded
-signed regional views for live-checkout verification through Core. Missing views
-fail closed. Preserved the Z01 goods-release gate: caller-supplied context and a
-valid current quorum do not create a durable purchase authorization. Automatic
-view refresh/UI and the durable purchase producer remain open.
-Validation: `./run-tests.sh --backend-only --quiet` passed using locally resolved
-Core/Proto siblings. No frontend or published Git dependency claim is made.
-
-### 2026-10-23 — Exact-byte dispatch and backend purchase APIs
-
-Registered durable intent submission, retained-choice observation and transactional
-purchase/challenge commands. Gateway retries preserve signed bytes, isolate f2f
-credentials by exact origin, disable redirects and share one 800 ms budget.
-Login starts bounded public cold discovery; cached routing avoids ping probes in
-the new intent send command. Public discovery conveys URLs, never committee
-authority. Regional policy remains recipient configured and authenticated.
-Validation: backend test script and TypeScript type check passed. Complete
-productive UI orchestration, signed roster refresh, terminal resolution and full
-App/Core/Node/QUIC-to-PoS acceptance remain open.
-
-### 2026-10-24 — Fail-closed regional cache expiry and renewal (F05/R05)
-
-Regional mesh view caches now expire at the earliest signed-source validity
-boundary and reject expired entries before checkout use. Checkout and a
-host-owned 30-second renewal worker refresh missing or near-expiry caches while
-the wallet is unlocked; settings changes invalidate the old authority and
-trigger a proactive refresh. Two unit tests cover expired-cache rejection and
-impending-expiry detection.
-
-Validation: `./run-tests.sh --backend-only --quiet` and
-`cargo test checkout::tests -- --nocapture` passed.
-
-### 2026-10-24 — Host-owned L2 intent reconciliation supervisor
-
-Added a 15-second host supervisor that reconciles unresolved L2 send intents
-while the wallet is unlocked. Overdue intents are expired, intents younger than
-30 seconds are skipped, per-intent overlap is prevented by an in-flight set,
-retained originals are observed best-effort, and live quorum reconciliation is
-completed only after verifying that the wallet owner and cached regional views
-still match. Terminal intents are cleaned up after resolution, and the manual
-`submit_l2_send_intent` early-return paths now perform the same cleanup.
-
-Validation: `cargo test` in `src-tauri` passed (23 tests, including the three
-new intent reconciliation tests).
+*(Historical MVP milestones `APP-041`–`APP-076` are tracked in YAML `priority_tasks` above and summarized in `../MASTER_OVERVIEW.md`.)*
 
 ### 2026-10-30 — v0.3.0: Encrypted Backups, Serverless-Ready L2 UX & Session Stabilization
 

@@ -45,7 +45,6 @@ vi.mock('../../../services/postService', () => ({
   postService: {
     replyDetachedSignatureViaPost: vi.fn(),
   },
-  POST_INBOX_UPDATED_EVENT: 'humoco://post-inbox-updated',
 }));
 
 describe('SignRequestView Component (Minuto Standard)', () => {
@@ -113,7 +112,6 @@ uuid = "minuto-uuid-123"`,
       syncBackupEnabled: true,
       backupSyncFolder: null,
       backupProtectionMode: null,
-      ownNominatedLockServer: null,
       marketSelectedSyncs: [],
       publicSyncs: [],
     },
@@ -122,8 +120,6 @@ uuid = "minuto-uuid-123"`,
       backupDirty: false,
       lastBackupAt: null,
       lastSyncBackupAt: null,
-      l2ProbeCache: {},
-      l2AnchorTemplatesMeta: [],
     },
   };
 
@@ -151,15 +147,20 @@ uuid = "minuto-uuid-123"`,
       if (cmd === 'parse_standard_toml') {
         return Promise.resolve({
           immutable: {
-            identity: { uuid: 'minuto-uuid-123', name: 'Minuto Standard', abbreviation: 'MIN' },
+            identity: {
+              uuid: 'minuto-uuid-123',
+              name: 'Minuto Standard',
+              abbreviation: 'MIN',
+              issuerId: '0:is@did:key:z6MkexampleIssuerDidKeyForTest1234567890',
+            },
             blueprint: { unit: 'Minutos', primaryRedemptionType: 'goodsOrServices', collateralType: 'personalGuarantee' },
             features: { allowPartialTransfers: true, balancesAreSummable: true, amountDecimalPlaces: 0, privacyMode: 'flexible', allowedTTypes: ['init', 'transfer', 'split'] },
-            issuance: { validityDurationRange: ['P1Y', 'P10Y'], issuanceMinimumValidityDuration: 'P3Y', additionalSignaturesRange: [2, 2], allowedSignatureRoles: ['guarantor'] },
+            issuance: { validityDurationRange: ['P1Y', 'P10Y'], issuanceMinimumValidityDuration: 'P3Y', additionalSignaturesRange: [2, 2], allowedSignatureRoles: ['guarantor'], roundUpValidityTo: 'P1Y' },
             customRules: {},
           },
           mutable: {
             metadata: { issuerName: 'Human Money Project', keywords: [] },
-            appConfig: { defaultValidityDuration: 'P5Y', roundUpValidityTo: 'P1Y', serverHistoryRetention: 'P3M' },
+            appConfig: { defaultValidityDuration: 'P5Y', serverHistoryRetention: 'P3M' },
             i18n: { descriptions: {}, footnotes: {}, collateralDescriptions: {} },
           }
         });
@@ -175,6 +176,8 @@ uuid = "minuto-uuid-123"`,
           sybilIndependentCount: 0,
           threshold: 0,
           serverCount: 0,
+          untrustedServersCount: 0,
+          servers: [],
           issues: [],
         });
       }
@@ -366,11 +369,12 @@ uuid = "minuto-uuid-123"`,
           passed: false,
           hasLayer2Anchor: true,
           retentionOk: false,
-          ownServerPresent: false,
           sybilIndependentCount: 1,
           threshold: 2,
           serverCount: 3,
-          issues: ['own_nominated_server_missing', 'sybil_independent_servers_below_threshold'],
+          untrustedServersCount: 0,
+          servers: [],
+          issues: ['sybil_independent_servers_below_threshold'],
         });
       }
       return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
@@ -381,6 +385,65 @@ uuid = "minuto-uuid-123"`,
     const anchorCard = await screen.findByTestId('guarantor-anchor-check');
     expect(anchorCard).toHaveTextContent(/Sybil: 1\/2/);
     expect(screen.getByRole('button', { name: /Sign Now/i })).toBeDisabled();
+  });
+
+  it('offers 1-click trust-and-sign when anchor has untrusted protection services', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'evaluate_guarantor_anchor_check') {
+        return Promise.resolve({
+          required: true,
+          passed: true,
+          hasLayer2Anchor: true,
+          retentionOk: true,
+          sybilIndependentCount: 2,
+          threshold: 2,
+          serverCount: 2,
+          untrustedServersCount: 1,
+          servers: [
+            {
+              lockPub: '11'.repeat(32),
+              adminPub: 'aa'.repeat(32),
+              writeUrl: 'https://s1.example/sync.php',
+              trusted: true,
+            },
+            {
+              lockPub: '22'.repeat(32),
+              adminPub: 'bb'.repeat(32),
+              writeUrl: 'https://s2.example/sync.php',
+              trusted: false,
+            },
+          ],
+          issues: [],
+        });
+      }
+      if (cmd === 'set_lock_server_trust') {
+        return Promise.resolve({
+          status: 'ready',
+          readyTrustedCount: 2,
+          servers: [],
+          hasOfflineCachedAnchor: false,
+          unresolvedIntentsCount: 0,
+          pendingRestoreReconciliation: false,
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    (save as Mock).mockResolvedValue('/tmp/signature-trusted.sig');
+    render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
+
+    const trustBtn = await screen.findByRole('button', { name: /Trust these services & sign/i });
+    fireEvent.click(trustBtn);
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('set_lock_server_trust', {
+        adminPub: 'bb'.repeat(32),
+        trusted: true,
+        password: 'test-password',
+      });
+      expect(invoke).toHaveBeenCalledWith('create_detached_signature_response_bundle', expect.anything());
+    });
   });
 
   it('blocks guarantor signing while anchor check is pending or when anchor check rejects', async () => {
@@ -417,5 +480,65 @@ uuid = "minuto-uuid-123"`,
 
     await screen.findByTestId('guarantor-anchor-check-error');
     expect(screen.getByRole('button', { name: /Sign Now/i })).toBeDisabled();
+  });
+
+  it('forwards anchorDelegationsJson to evaluate_guarantor_anchor_check and create_detached_signature_response_bundle (S06-F7)', async () => {
+    const delegationsJson = JSON.stringify([{ lockPub: '11'.repeat(32), sig: 'aa'.repeat(64) }]);
+    const manifestJson = JSON.stringify({ revision: 1, threshold: 2, servers: [] });
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'evaluate_guarantor_anchor_check') {
+        return Promise.resolve({
+          required: true,
+          passed: true,
+          hasLayer2Anchor: true,
+          retentionOk: true,
+          sybilIndependentCount: 2,
+          threshold: 2,
+          serverCount: 2,
+          untrustedServersCount: 0,
+          unverifiedDelegationsCount: 0,
+          offenderCheckUnverified: false,
+          servers: [],
+          issues: [],
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+    (save as Mock).mockResolvedValue('/tmp/sig-delegations.sig');
+
+    render(
+      <SignRequestView
+        voucherData={{
+          ...mockVoucherDetails,
+          anchorManifestJson: manifestJson,
+          anchorDelegationsJson: delegationsJson,
+        }}
+        onBack={mockOnBack}
+      />
+    );
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'evaluate_guarantor_anchor_check',
+        expect.objectContaining({
+          manifestJson,
+          anchorDelegationsJson: delegationsJson,
+        })
+      );
+    });
+
+    const signBtn = await screen.findByRole('button', { name: /Sign Now/i });
+    fireEvent.click(signBtn);
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'create_detached_signature_response_bundle',
+        expect.objectContaining({
+          anchorManifestJson: manifestJson,
+          anchorDelegationsJson: delegationsJson,
+        })
+      );
+    });
   });
 });

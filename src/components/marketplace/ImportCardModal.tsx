@@ -13,7 +13,7 @@ import { useSession } from '../../context/SessionContext';
 import { openFileAsBytes } from '../../utils/fileIo';
 import { logger } from '../../utils/log';
 import { translateError, stringifyError } from '../../utils/errorHelper';
-import { isExactSameUserId, truncateUserId } from '../../utils/userIdHelper';
+import { isExactSameUserId, isSameRootIdentity, truncateUserId } from '../../utils/userIdHelper';
 import { parseHumocoInput } from '../../utils/humocoUri';
 import { notifySyncStatusUpdated } from '../../utils/syncEvents';
 import { Contact, FrontendMyMarketProfile } from '../../types';
@@ -39,24 +39,35 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
 
     const [myProfile, setMyProfile] = useState<FrontendMyMarketProfile | null>(null);
     const [partnerName, setPartnerName] = useState<string | null>(null);
+    const [siblingContactName, setSiblingContactName] = useState<string | null>(null);
     const [selectedTrustLevel, setSelectedTrustLevel] = useState<number | null>(null);
     const [isSavingTrust, setIsSavingTrust] = useState(false);
     const [isQrOpen, setIsQrOpen] = useState(false);
 
     const fileInputRef = useRef<HTMLInputElement>(null);
     const hadExistingContactRef = useRef<boolean>(false);
+    const hadSiblingContactRef = useRef<boolean>(false);
     const lastImportedPayloadRef = useRef<string | null>(null);
+    const isMountedRef = useRef<boolean>(true);
+    const modalGenRef = useRef<number>(0);
 
     useEffect(() => {
-        let active = true;
-        if (isOpen) {
-            marketService.getMyMarketProfile().then((profile) => {
-                if (active) setMyProfile(profile);
-            }).catch(() => {});
-        }
+        isMountedRef.current = true;
         return () => {
-            active = false;
+            isMountedRef.current = false;
         };
+    }, []);
+
+    useEffect(() => {
+        const gen = ++modalGenRef.current;
+        if (!isOpen) {
+            return;
+        }
+        marketService.getMyMarketProfile().then((profile) => {
+            if (isMountedRef.current && modalGenRef.current === gen) {
+                setMyProfile(profile);
+            }
+        }).catch(() => {});
     }, [isOpen]);
 
     const resetState = () => {
@@ -66,21 +77,27 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
         setSelectedTrustLevel(null);
         setIsSavingTrust(false);
         setPartnerName(null);
+        setSiblingContactName(null);
         hadExistingContactRef.current = false;
+        hadSiblingContactRef.current = false;
         lastImportedPayloadRef.current = null;
     };
 
     const handleClose = () => {
+        modalGenRef.current += 1;
         resetState();
         onClose();
     };
 
     const handleSetTrustLevel = async (level: number) => {
         if (!resultFeedback?.did) return;
+        const gen = modalGenRef.current;
+        const isStale = () => !isMountedRef.current || modalGenRef.current !== gen;
         setIsSavingTrust(true);
         try {
             const did = resultFeedback.did;
             const existingContacts = (await contactService.getContacts().catch(() => [])) || [];
+            if (isStale()) return;
             const existing = existingContacts.find(c => isExactSameUserId(c.did, did));
 
             if (level > 0) {
@@ -88,8 +105,9 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
                 let syncs = existing?.syncs;
                 if (!profile) {
                     const snap = await marketService.getMarketView().catch(() => null);
+                    if (isStale()) return;
                     const people = snap?.people ?? [];
-                    const p = people.find((x) => isExactSameUserId(x.did, did));
+                    const p = people.find((x) => isExactSameUserId(x.recipientDid || x.did, did) || isExactSameUserId(x.did, did));
                     profile = p?.profile;
                     syncs = p?.cardSyncs;
                 }
@@ -113,15 +131,16 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
                 await protectAction(async (pwd) => {
                     await contactService.saveContact(contactToSave, pwd || undefined);
                 });
+                if (isStale()) return;
 
                 marketService.syncMarketChannels().catch(() => {});
             } else if (existing) {
-                if (!hadExistingContactRef.current) {
+                const preserveManualCard = Boolean(lastImportedPayloadRef.current);
+                if (!hadExistingContactRef.current && !hadSiblingContactRef.current) {
                     await protectAction(async (pwd) => {
-                        await contactService.deleteContact(did, pwd || undefined);
-                        if (lastImportedPayloadRef.current) {
-                            await marketService.importContactCard(lastImportedPayloadRef.current, pwd || undefined);
-                        }
+                        await contactService.deleteContact(did, pwd || undefined, {
+                            preserveManualCard,
+                        });
                     });
                 } else {
                     const contactToSave: Contact = {
@@ -130,15 +149,16 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
                         desiredHops: null,
                     };
                     await protectAction(async (pwd) => {
-                        await contactService.saveContact(contactToSave, pwd || undefined);
-                        if (lastImportedPayloadRef.current) {
-                            await marketService.importContactCard(lastImportedPayloadRef.current, pwd || undefined);
-                        }
+                        await contactService.saveContact(contactToSave, pwd || undefined, {
+                            preserveManualCard,
+                        });
                     });
                 }
+                if (isStale()) return;
             }
             setSelectedTrustLevel(level);
         } catch (err) {
+            if (isStale()) return;
             logger.error(`Failed to set contact trust level: ${stringifyError(err)}`);
             setResultFeedback({
                 type: 'error',
@@ -146,13 +166,17 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
                 message: translateError(err, t),
             });
         } finally {
-            setIsSavingTrust(false);
+            if (isMountedRef.current && modalGenRef.current === gen) {
+                setIsSavingTrust(false);
+            }
         }
     };
 
     const processImportPayload = async (rawPayload: string) => {
         const trimmed = rawPayload.trim();
         if (!trimmed) return;
+        const gen = modalGenRef.current;
+        const isStale = () => !isMountedRef.current || modalGenRef.current !== gen;
 
         setIsImporting(true);
         setResultFeedback(null);
@@ -167,6 +191,7 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
                     parsedInput.kind === 'contact' ? parsedInput.contact : { did: parsedInput.did };
                 if (parsedContact.did) {
                     const ownUid = (await Promise.resolve(profileService.getUserId?.()).catch(() => '')) || '';
+                    if (isStale()) return;
                     if (isExactSameUserId(parsedContact.did, ownUid)) {
                         setResultFeedback({
                             type: 'error',
@@ -176,8 +201,21 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
                         return;
                     }
                     const existingContacts = (await contactService.getContacts().catch(() => [])) || [];
+                    if (isStale()) return;
                     const existing = existingContacts.find(c => isExactSameUserId(c.did, parsedContact.did));
+                    const sibling = !existing
+                        ? existingContacts.find(c => isSameRootIdentity(c.did, parsedContact.did!))
+                        : undefined;
                     hadExistingContactRef.current = Boolean(existing);
+                    hadSiblingContactRef.current = Boolean(sibling);
+                    setSiblingContactName(
+                        sibling
+                            ? [sibling.profile.firstName, sibling.profile.lastName].filter(Boolean).join(' ') ||
+                                  sibling.profile.organization ||
+                                  truncateUserId(sibling.did)
+                            : null,
+                    );
+                    setSelectedTrustLevel(existing?.trustLevel ?? sibling?.trustLevel ?? null);
                     lastImportedPayloadRef.current = null;
                     let firstName = existing?.profile.firstName;
                     let lastName = existing?.profile.lastName;
@@ -210,12 +248,13 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
                         tags: existing?.tags || [],
                         notes: existing?.notes,
                         addedAt: existing?.addedAt || new Date().toISOString(),
-                        trustLevel: existing?.trustLevel,
+                        trustLevel: existing?.trustLevel ?? sibling?.trustLevel ?? undefined,
                         syncs: mergedSyncs,
                     };
                     await protectAction(async (pwd) => {
                         await contactService.saveContact(contactToSave, pwd || undefined);
                     });
+                    if (isStale()) return;
                     marketService.probeContactSyncs?.(false)?.then(() => notifySyncStatusUpdated())?.catch(() => {});
                     setPartnerName([firstName, lastName].filter(Boolean).join(' ') || null);
                     setResultFeedback({
@@ -233,6 +272,7 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
             const res = await protectAction(async (pwd) => {
                 return await marketService.importContactCard(effectivePayload, pwd || undefined);
             });
+            if (isStale()) return;
 
             if (!res) {
                 return;
@@ -241,9 +281,25 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
             if (res.status === 'accepted') {
                 if (res.did) {
                     const existingContacts = (await contactService.getContacts().catch(() => [])) || [];
-                    hadExistingContactRef.current = existingContacts.some((c) => isExactSameUserId(c.did, res.did!));
+                    if (isStale()) return;
+                    const existing = existingContacts.find((c) => isExactSameUserId(c.did, res.did!));
+                    const sibling = !existing
+                        ? existingContacts.find((c) => isSameRootIdentity(c.did, res.did!))
+                        : undefined;
+                    hadExistingContactRef.current = Boolean(existing);
+                    hadSiblingContactRef.current = Boolean(sibling);
+                    setSiblingContactName(
+                        sibling
+                            ? [sibling.profile.firstName, sibling.profile.lastName].filter(Boolean).join(' ') ||
+                                  sibling.profile.organization ||
+                                  truncateUserId(sibling.did)
+                            : null,
+                    );
+                    setSelectedTrustLevel(existing?.trustLevel ?? sibling?.trustLevel ?? null);
                 } else {
                     hadExistingContactRef.current = false;
+                    hadSiblingContactRef.current = false;
+                    setSiblingContactName(null);
                 }
                 setResultFeedback({
                     type: 'success',
@@ -259,8 +315,9 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
 
                 if (res.did) {
                     marketService.getMarketView().then(snap => {
+                        if (isStale()) return;
                         const people = snap?.people ?? [];
-                        const p = people.find((x) => x.did === res.did);
+                        const p = people.find((x) => isExactSameUserId(x.recipientDid || x.did, res.did!) || isExactSameUserId(x.did, res.did!));
                         if (p) {
                             const name = [p.profile.firstName, p.profile.lastName].filter(Boolean).join(' ') || p.profile.organization || p.profile.community;
                             if (name) setPartnerName(name);
@@ -299,6 +356,7 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
                 });
             }
         } catch (err) {
+            if (isStale()) return;
             logger.error(`Error importing contact card: ${stringifyError(err)}`);
             setResultFeedback({
                 type: 'error',
@@ -306,11 +364,14 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
                 message: stringifyError(err),
             });
         } finally {
-            setIsImporting(false);
+            if (isMountedRef.current && modalGenRef.current === gen) {
+                setIsImporting(false);
+            }
         }
     };
 
     const handleFilePicker = async () => {
+        const gen = modalGenRef.current;
         try {
             const fileResult = await openFileAsBytes({
                 filters: [
@@ -318,6 +379,7 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
                     { name: t('common.allFiles', 'All Files'), extensions: ['*'] },
                 ],
             });
+            if (!isMountedRef.current || modalGenRef.current !== gen) return;
 
             if (fileResult) {
                 const text = new TextDecoder().decode(new Uint8Array(fileResult.bytes));
@@ -325,6 +387,7 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
                 await processImportPayload(text);
             }
         } catch (err) {
+            if (!isMountedRef.current || modalGenRef.current !== gen) return;
             logger.info(`Tauri file dialog not available, falling back to input: ${stringifyError(err)}`);
             fileInputRef.current?.click();
         }
@@ -333,11 +396,14 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
     const handleFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (!file) return;
+        const gen = modalGenRef.current;
         try {
             const text = await file.text();
+            if (!isMountedRef.current || modalGenRef.current !== gen) return;
             setPayloadText(text);
             await processImportPayload(text);
         } catch (err) {
+            if (!isMountedRef.current || modalGenRef.current !== gen) return;
             setResultFeedback({
                 type: 'error',
                 title: t('marketplace.importInvalidTitle'),
@@ -407,6 +473,15 @@ export function ImportCardModal({ isOpen, onClose, onImportSuccess }: ImportCard
 
                         {/* 1-Click Trust Level Selection */}
                         <div className="p-4 bg-bg-app rounded-2xl border border-theme-subtle space-y-2.5">
+                            {siblingContactName && (
+                                <div
+                                    data-testid="import-sibling-prefix-trust-notice"
+                                    className="p-2.5 rounded-xl bg-sky-50 border border-sky-200 text-xs font-medium text-sky-900 flex items-start gap-2"
+                                >
+                                    <AlertCircle size={15} className="shrink-0 mt-0.5 text-sky-600" />
+                                    <span>{t('contacts.siblingPrefixTrustHint', { name: siblingContactName })}</span>
+                                </div>
+                            )}
                             <span className="text-xs font-bold text-theme-secondary block">
                                 {t('marketplace.trustLevelSelectTitle', 'In mein Adressbuch aufnehmen als:')}
                             </span>

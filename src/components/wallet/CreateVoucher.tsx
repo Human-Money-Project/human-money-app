@@ -3,8 +3,10 @@ import { useTranslation } from "react-i18next";
 import { voucherService } from "../../services/voucherService";
 import { Button } from "../ui/Button";
 import { useSession } from "../../context/SessionContext";
+import { protectCommandOptions } from "../../services/commandPolicy";
 import { ConfirmationModal } from "../ui/ConfirmationModal";
-import { translateError } from "../../utils/errorHelper";
+import { ModalShell } from "../ui/ModalShell";
+import { isBackendError, translateError } from "../../utils/errorHelper";
 import { PageLayout } from "../ui/PageLayout";
 import { AlertBanner } from "../ui/AlertBanner";
 import { useOptionalNavigation } from "../../context/NavigationContext";
@@ -14,10 +16,11 @@ import {
     Clock,
     AlertCircle,
     Lock, 
-    PlusCircle
+    PlusCircle,
+    WifiOff
 } from "lucide-react";
 
-import type { VoucherDetails } from "../../types";
+import type { VoucherDetails, ExpectedL2Committee } from "../../types";
 import { useVoucherCreation, standardRequiresCreatorGender } from "../../hooks/useVoucherCreation";
 import { VoucherBasicsForm } from "../voucher/VoucherBasicsForm";
 import { CreatorIdentityForm } from "../voucher/CreatorIdentityForm";
@@ -35,23 +38,24 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
         standards,
         selectedStandardId,
         parsedStandard,
+        isParsingStandard,
         amount,
         validityValue,
         validityUnit,
         nonRedeemable,
+        allowOfflineOnly,
         identity,
         isLoading,
         coordWarning,
         errors,
-        anchorTemplates,
-        selectedAnchorId,
-        retentionInsufficient,
+        lockOverview,
+        refreshLockOverview,
         setAmount,
         setValidityValue,
         setValidityUnit,
         setNonRedeemable,
+        setAllowOfflineOnly,
         setIdentity,
-        setSelectedAnchorId,
         handleStandardChange,
         handleLoadProfile,
         handleCoordBlur,
@@ -63,6 +67,14 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
     const [feedback, setFeedback] = useState<{ type: 'error' | 'success', msg: string } | null>(null);
     const [showConfirm, setShowConfirm] = useState(false);
     const [showTestVoucherWarning, setShowTestVoucherWarning] = useState(false);
+    const [showL2UnavailableModal, setShowL2UnavailableModal] = useState(false);
+    const [l2CommitteeChangedInfo, setL2CommitteeChangedInfo] = useState<{
+        expectedThreshold: string;
+        expectedCount: string;
+        actualThreshold: string;
+        actualCount: string;
+        actualCommittee: ExpectedL2Committee;
+    } | null>(null);
 
     const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -80,6 +92,7 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
         firstName: t('voucher.create.firstName'),
         lastName: t('voucher.create.lastName'),
         gender: t('profile.gender'),
+        offlineOnlyConfirm: t('voucher.basics.l2ConfirmOfflineOnlyShort'),
     };
 
     // Helper to generate missing field names string
@@ -96,12 +109,13 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
     const firstNameRef = useRef<HTMLInputElement>(null);
     const lastNameRef = useRef<HTMLInputElement>(null);
     const genderRef = useRef<HTMLSelectElement>(null);
+    const offlineOnlyConfirmRef = useRef<HTMLInputElement>(null);
 
     const requiresGender = standardRequiresCreatorGender(parsedStandard);
 
     const handleCreateClick = (event: FormEvent) => {
         event.preventDefault();
-        if (isLoading) return;
+        if (isLoading || isParsingStandard) return;
         
         const currentErrors = validate();
         if (Object.keys(currentErrors).length > 0) {
@@ -112,6 +126,9 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
             } else if (currentErrors.amount) {
                 amountRef.current?.focus();
                 amountRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            } else if (currentErrors.offlineOnlyConfirm) {
+                offlineOnlyConfirmRef.current?.focus();
+                offlineOnlyConfirmRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
             } else if (currentErrors.firstName) {
                 firstNameRef.current?.focus();
                 firstNameRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -129,16 +146,32 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
         setShowConfirm(true);
     };
 
-    async function executeCreation() {
+    async function executeCreation(
+        forceAllowOfflineOnly = false,
+        forceReprobe = false,
+        expectedCommitteeOverride?: ExpectedL2Committee | null,
+    ) {
+        const selectedStandard = standards.find(s => s.id === selectedStandardId);
+        if (!selectedStandard || isParsingStandard) {
+            return;
+        }
         setIsLoading(true);
-        const selectedStandard = standards.find(s => s.id === selectedStandardId)!;
-        const voucherData = prepareVoucherData();
+        setShowL2UnavailableModal(false);
+        setL2CommitteeChangedInfo(null);
+        const voucherData = prepareVoucherData(
+            forceAllowOfflineOnly ? true : undefined,
+            {
+                forceReprobe,
+                explicitOfflineOnly: forceAllowOfflineOnly ? true : allowOfflineOnly,
+                expectedCommitteeOverride,
+            },
+        );
         
         try {
             let created: VoucherDetails | undefined;
             await protectAction(async (password) => {
                 created = await voucherService.create(selectedStandard.content, voucherData, password || undefined);
-            });
+            }, protectCommandOptions('create_new_voucher'));
             setFeedback({type: 'success', msg: t('voucher.create.success')});
             timerRef.current = setTimeout(() => {
                 if (created && String(created.status).toLowerCase() === 'incomplete' && navigation) {
@@ -148,8 +181,38 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                 }
             }, 800);
         } catch (e) {
-            setFeedback({type: 'error', msg: t('voucher.create.failed', { error: translateError(e, t) })});
-            setShowConfirm(false);
+            if (!forceAllowOfflineOnly && isBackendError(e) && e.code === 'error.voucher.l2AnchorUnavailable') {
+                setShowConfirm(false);
+                setShowL2UnavailableModal(true);
+            } else if (!forceAllowOfflineOnly && isBackendError(e) && e.code === 'error.voucher.l2CommitteeChanged') {
+                setShowConfirm(false);
+                void refreshLockOverview();
+                const details = e.details ?? {};
+                const actualPubs = String(details.actualLockPubs ?? '')
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+                const actualThreshold = Math.max(1, parseInt(String(details.actualThreshold ?? '1'), 10) || 1);
+                const actualSource = String(details.actualSource ?? 'live');
+                if (actualPubs.length === 0 || actualSource === 'none') {
+                    setShowL2UnavailableModal(true);
+                    return;
+                }
+                setL2CommitteeChangedInfo({
+                    expectedThreshold: String(details.expectedThreshold ?? '0'),
+                    expectedCount: String(details.expectedCount ?? '0'),
+                    actualThreshold: String(actualThreshold),
+                    actualCount: String(details.actualCount ?? actualPubs.length),
+                    actualCommittee: {
+                        lockPubs: actualPubs,
+                        threshold: actualThreshold,
+                        source: actualSource,
+                    },
+                });
+            } else {
+                setFeedback({type: 'error', msg: t('voucher.create.failed', { error: translateError(e, t) })});
+                setShowConfirm(false);
+            }
         } finally {
             setIsLoading(false);
         }
@@ -182,16 +245,16 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                             if (val) setNonRedeemable(true);
                             else setShowTestVoucherWarning(true);
                         }}
+                        allowOfflineOnly={allowOfflineOnly}
+                        onAllowOfflineOnlyChange={setAllowOfflineOnly}
+                        offlineOnlyConfirmRef={offlineOnlyConfirmRef}
                         isLoading={isLoading}
                         errors={errors}
                         standardRef={standardRef}
                         amountRef={amountRef}
                         parsedStandard={parsedStandard}
                         onManageStandards={navigation ? () => navigation.navigateToSettingsSection('standards') : undefined}
-                        anchorTemplates={anchorTemplates}
-                        selectedAnchorId={selectedAnchorId}
-                        onSelectedAnchorChange={setSelectedAnchorId}
-                        retentionInsufficient={retentionInsufficient}
+                        lockOverview={lockOverview}
                     />
 
                     <CreatorIdentityForm 
@@ -222,7 +285,7 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                                 <span className="text-xs font-bold">{t('voucher.create.missingPrefix')}{getMissingFieldNames(errors)}</span>
                             </div>
                         )}
-                        <Button type="submit" disabled={isLoading || retentionInsufficient} className="w-full sm:w-auto sm:min-w-[320px] py-5 rounded-3xl shadow-premium-lg text-lg gap-3">
+                        <Button type="submit" disabled={isLoading} className="w-full sm:w-auto sm:min-w-[320px] py-5 rounded-3xl shadow-premium-lg text-lg gap-3">
                             {isLoading ? <Clock className="animate-spin" size={24} /> : <PlusCircle size={24} />}
                             {isLoading ? t('voucher.create.creating') : t('voucher.create')}
                         </Button>
@@ -257,9 +320,86 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                     </div>
                 }
                 confirmText={t('voucher.create')}
-                onConfirm={executeCreation}
+                onConfirm={() => void executeCreation(false)}
                 onCancel={() => setShowConfirm(false)}
                 isProcessing={isLoading}
+            />
+
+            <ModalShell
+                isOpen={showL2UnavailableModal}
+                onClose={isLoading ? undefined : () => setShowL2UnavailableModal(false)}
+                closeOnBackdrop={false}
+                maxWidth="md"
+                title={
+                    <h2 className="text-xl font-bold text-theme-primary mb-2">
+                        {t('voucher.create.l2UnavailableTitle')}
+                    </h2>
+                }
+                description={
+                    <div className="space-y-3 pt-1">
+                        <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex items-start gap-3">
+                            <WifiOff size={20} className="text-amber-600 shrink-0 mt-0.5" />
+                            <p className="text-sm font-medium text-amber-900 leading-relaxed">
+                                {t('voucher.create.l2UnavailableDesc')}
+                            </p>
+                        </div>
+                    </div>
+                }
+                footer={
+                    <div className="flex flex-col sm:flex-row gap-2">
+                        <Button
+                            variant="secondary"
+                            onClick={() => setShowL2UnavailableModal(false)}
+                            disabled={isLoading}
+                            className="sm:flex-1"
+                        >
+                            {t('common.cancel')}
+                        </Button>
+                        <Button
+                            variant="primary"
+                            data-testid="l2-unavailable-retry-btn"
+                            onClick={() => void executeCreation(false, true)}
+                            disabled={isLoading}
+                            className="sm:flex-1"
+                        >
+                            {t('common.retry')}
+                        </Button>
+                        <Button
+                            variant="danger"
+                            data-testid="l2-unavailable-offline-btn"
+                            onClick={() => void executeCreation(true, false)}
+                            disabled={isLoading}
+                            className="sm:flex-1"
+                        >
+                            {t('voucher.create.issueOfflineOnly')}
+                        </Button>
+                    </div>
+                }
+            />
+
+            <ConfirmationModal
+                isOpen={l2CommitteeChangedInfo !== null}
+                title={t('voucher.create.l2CommitteeChangedTitle')}
+                description={
+                    l2CommitteeChangedInfo ? (
+                        <p className="text-sm font-medium text-theme-secondary leading-relaxed">
+                            {t('voucher.create.l2CommitteeChangedDesc', {
+                                expectedThreshold: l2CommitteeChangedInfo.expectedThreshold,
+                                expectedCount: l2CommitteeChangedInfo.expectedCount,
+                                actualThreshold: l2CommitteeChangedInfo.actualThreshold,
+                                actualCount: l2CommitteeChangedInfo.actualCount,
+                            })}
+                        </p>
+                    ) : null
+                }
+                confirmText={t('voucher.create.l2CommitteeChangedAccept')}
+                cancelText={t('common.cancel')}
+                isProcessing={isLoading}
+                onConfirm={() => {
+                    if (!l2CommitteeChangedInfo) return;
+                    void executeCreation(false, false, l2CommitteeChangedInfo.actualCommittee);
+                }}
+                onCancel={() => setL2CommitteeChangedInfo(null)}
             />
 
             <ConfirmationModal

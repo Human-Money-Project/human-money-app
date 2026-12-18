@@ -79,6 +79,47 @@ impl From<humoco_wot::WotError> for FrontendError {
     }
 }
 
+impl From<crate::sync_client::SyncClientError> for FrontendError {
+    fn from(error: crate::sync_client::SyncClientError) -> Self {
+        let message = error.to_string();
+        let mut details = HashMap::new();
+        let code = match &error {
+            crate::sync_client::SyncClientError::LocalValidation(_) => "error.sync.localValidation",
+            crate::sync_client::SyncClientError::Transport(_) => "error.sync.transport",
+            crate::sync_client::SyncClientError::RateLimited {
+                status,
+                retry_after_secs,
+                ..
+            } => {
+                details.insert("status".to_string(), status.to_string());
+                details.insert("retryAfterSecs".to_string(), retry_after_secs.to_string());
+                "error.sync.rateLimited"
+            }
+            crate::sync_client::SyncClientError::HttpStatus {
+                status,
+                retry_after_secs,
+                ..
+            } => {
+                details.insert("status".to_string(), status.to_string());
+                if let Some(secs) = retry_after_secs {
+                    details.insert("retryAfterSecs".to_string(), secs.to_string());
+                }
+                "error.sync.httpStatus"
+            }
+            crate::sync_client::SyncClientError::ResponseTooLarge { max_bytes, .. } => {
+                details.insert("maxBytes".to_string(), max_bytes.to_string());
+                "error.sync.responseTooLarge"
+            }
+            crate::sync_client::SyncClientError::InvalidPayload(_) => "error.sync.invalidPayload",
+        };
+        FrontendError {
+            code: code.to_string(),
+            message,
+            details,
+        }
+    }
+}
+
 impl From<human_money_core::app_service::AppFacadeError> for FrontendError {
     fn from(error: human_money_core::app_service::AppFacadeError) -> Self {
         let message = error.to_string();
@@ -88,12 +129,14 @@ impl From<human_money_core::app_service::AppFacadeError> for FrontendError {
             human_money_core::app_service::AppFacadeError::WalletLocked => {
                 "error.wallet.locked".to_string()
             }
-            human_money_core::app_service::AppFacadeError::SessionExpired(_) => {
-                "error.auth.sessionTimeout".to_string()
-            }
-            human_money_core::app_service::AppFacadeError::SessionNotActive(_) => {
-                "error.auth.sessionNotActive".to_string()
-            }
+            human_money_core::app_service::AppFacadeError::SessionExpired(_)
+            | human_money_core::app_service::AppFacadeError::App(
+                human_money_core::error::AppError::SessionExpired { .. },
+            ) => "error.auth.sessionTimeout".to_string(),
+            human_money_core::app_service::AppFacadeError::SessionNotActive(_)
+            | human_money_core::app_service::AppFacadeError::App(
+                human_money_core::error::AppError::SessionNotActive { .. },
+            ) => "error.auth.sessionNotActive".to_string(),
             human_money_core::app_service::AppFacadeError::DoubleSpendAttemptBlocked {
                 local_instance_id,
             } => {
@@ -136,6 +179,9 @@ impl From<human_money_core::app_service::AppFacadeError> for FrontendError {
                 } else {
                     "error.validation.voucherNotActive".to_string()
                 }
+            }
+            human_money_core::app_service::AppFacadeError::InvalidPayloadType => {
+                "error.validation.unsupportedPayloadType".to_string()
             }
             human_money_core::app_service::AppFacadeError::Validation(val_err) => {
                 let msg = val_err.to_string();
@@ -186,6 +232,9 @@ fn classify_validation_message(msg: &str) -> Option<(String, HashMap<String, Str
     }
     if msg.contains("Output has an unresolved durable L2 send intent") {
         return Some(("error.validation.intentPendingL2".into(), details));
+    }
+    if msg.contains("bundle missing AnchorManifest sidecar") {
+        return Some(("error.validation.anchorManifestMissing".into(), details));
     }
     None
 }
@@ -246,6 +295,9 @@ fn classify_error(msg: &str) -> (String, HashMap<String, String>) {
     }
 
     // --- Bundle Processing ---
+    if msg.contains("Invalid payload type in secure container") {
+        return ("error.validation.unsupportedPayloadType".into(), details);
+    }
     if msg.starts_with("Transaction Rejected:") {
         return ("error.transfer.bundleTooOld".into(), details);
     }
@@ -260,24 +312,7 @@ fn classify_error(msg: &str) -> (String, HashMap<String, String>) {
     if msg.contains("Recipient sync inbox unreachable") {
         return ("error.post.recipientUnreachable".into(), details);
     }
-    if msg.contains("Keine aktive Wiederherstellungssitzung") {
-        return ("error.recovery.noActiveSession".into(), details);
-    }
-    if msg.contains("gehört zu einem anderen Profil") {
-        return ("error.recovery.wrongProfile".into(), details);
-    }
-    if msg.contains("veralteten Wiederherstellungs-Stand") {
-        return ("error.recovery.staleEpoch".into(), details);
-    }
-    if msg.contains("Noch nicht genügend Sicherheitskontakte") {
-        return ("error.recovery.insufficientReplies".into(), details);
-    }
-    if msg.contains("Sicherheitsfrage stimmt nicht") {
-        return ("error.recovery.wrongSecurityAnswer".into(), details);
-    }
-    if msg.contains("Antworten auf die Sicherheitsfragen sind nicht korrekt")
-        || msg.contains("answers to the security questions")
-    {
+    if msg.contains("answers to the security questions") {
         return ("error.recovery.wrongAnswers".into(), details);
     }
     if msg.contains("BIP39_PASSPHRASE_REQUIRED") {
@@ -396,5 +431,34 @@ mod tests {
             "Validation Error: Security violation: Output has an unresolved durable L2 send intent",
         );
         assert_eq!(classified_intent, "error.validation.intentPendingL2");
+    }
+
+    #[test]
+    fn test_error_mapping_forward_compat_anchor_and_payload_type() {
+        let missing_anchor_err = AppFacadeError::Validation(
+            human_money_core::error::ValidationError::SecurityViolation(
+                "bundle missing AnchorManifest sidecar".into(),
+            ),
+        );
+        let mapped_anchor = FrontendError::from(missing_anchor_err);
+        assert_eq!(mapped_anchor.code, "error.validation.anchorManifestMissing");
+
+        let (classified_anchor, _) = classify_error(
+            "Validation Error: Security violation: bundle missing AnchorManifest sidecar",
+        );
+        assert_eq!(classified_anchor, "error.validation.anchorManifestMissing");
+
+        let payload_err = AppFacadeError::InvalidPayloadType;
+        let mapped_payload = FrontendError::from(payload_err);
+        assert_eq!(
+            mapped_payload.code,
+            "error.validation.unsupportedPayloadType"
+        );
+
+        let (classified_payload, _) = classify_error("Invalid payload type in secure container.");
+        assert_eq!(
+            classified_payload,
+            "error.validation.unsupportedPayloadType"
+        );
     }
 }

@@ -25,7 +25,7 @@ export interface Skill {
     isRemote?: boolean;
 }
 
-export type AdKind = 'offer' | 'request';
+export type AdKind = 'offer' | 'request' | 'event';
 
 export interface Ad {
     id: string;
@@ -39,11 +39,14 @@ export interface Ad {
     allowInquiries: boolean;
     isRemote?: boolean;
     imageToken?: string | null;
+    eventAt?: number | null;
+    eventAllDay?: boolean;
 }
 
 export interface FrontendMyAd extends Ad {
     status: 'active' | 'expired' | string;
     daysLeft: number;
+    published: boolean;
 }
 
 export interface FrontendMyMarketProfile {
@@ -84,6 +87,9 @@ export interface FrontendAdInput {
     allowInquiries: boolean;
     isRemote?: boolean;
     imageWebpDataUri?: string | null;
+    eventAt?: number | null;
+    eventAllDay?: boolean;
+    published?: boolean;
 }
 
 export type FrontendTrustTier = 'trusted' | 'unknown' | 'hidden';
@@ -127,15 +133,11 @@ export interface FrontendSyncReplacementTarget {
 }
 
 export interface SyncRevocationNotice {
-    drop_pub: string;
-    issued_at: number;
-    effective_at: number;
+    dropPub: string;
+    issuedAt: number;
+    effectiveAt: number;
     reason?: string | null;
-    replacement?: {
-        write_url: string;
-        read_url: string;
-        drop_pub: string;
-    } | null;
+    replacement?: FrontendSyncReplacementTarget | null;
     signature: string;
 }
 
@@ -221,21 +223,13 @@ export interface FrontendSyncAdminStatus {
     softWarning: boolean;
     cardPolicy: FrontendMemberPolicyDto;
     allow: string[];
-    deny: string[];
-    blockedPubkeys: string[];
-    directMemberCount: number;
-    hop2MemberCount: number;
     totalMemberCount: number;
-    activeSlotIds: string[];
-    channelCounts?: Record<string, number>;
     revocation?: SyncRevocationNotice | null;
 }
 
 export interface FrontendSyncAdminUpdateRequest {
     cardPolicy?: FrontendMemberPolicyDto | null;
     allow?: string[] | null;
-    deny?: string[] | null;
-    blockedPubkeys?: string[] | null;
     maxMembers?: number | null;
     maxTotalStorageMb?: number | null;
     maxUserStorageMb?: number | null;
@@ -290,8 +284,14 @@ export interface FrontendDiscoveredSync {
     status?: SyncEndpointStatus | string;
 }
 
+export type MarketSyncStatus =
+    | 'completed'
+    | 'skippedWifiOnly'
+    | 'skippedCooldown'
+    | 'sessionSuperseded';
+
 export interface FrontendMarketSyncResult {
-    skippedWifiOnly: boolean;
+    status: MarketSyncStatus;
     uploadedTo: number;
     polledSyncs: number;
     decryptedSlots: number;
@@ -353,7 +353,6 @@ export interface FrontendPendingSignRequest {
     createdAt: number;
     replySyncs: FrontendSyncDescriptor[];
     containerBytes: number[];
-    anchorManifestJson?: string | null;
 }
 
 export interface FrontendPendingWotHandshake {
@@ -366,8 +365,8 @@ export interface FrontendPendingWotHandshake {
 }
 
 export type InquiryTarget =
-    | { kind: 'ad'; ad_id: string; ad_title: string }
-    | { kind: 'person'; skill_title?: string };
+    | { kind: 'ad'; adId: string; adTitle: string }
+    | { kind: 'person'; skillTitle?: string };
 
 export interface FrontendInquiryChatMessage {
     msgId: string;
@@ -396,11 +395,37 @@ export interface FrontendMarketInquiryItem {
     messages: FrontendInquiryChatMessage[];
 }
 
+export interface FrontendResolvedCardRecipient {
+    recipientId: string;
+    did: string;
+    displayName?: string | null;
+}
+
+export interface FrontendUnsupportedPostItem {
+    msgId: string;
+    senderDid: string;
+    senderName?: string | null;
+    payloadType: string;
+    createdAt: number;
+}
+
+export interface FrontendPendingTolerancePayment {
+    msgId: string;
+    senderDid: string;
+    senderName?: string | null;
+    createdAt: number;
+    zone: 'soft' | 'critical';
+    errorMessage: string;
+    hasConflict: boolean;
+}
+
 export interface FrontendPostInboxSummary {
     pendingSignRequests: FrontendPendingSignRequest[];
     pendingWotHandshakes: FrontendPendingWotHandshake[];
     inquiries: FrontendMarketInquiryItem[];
     unacknowledgedPayments: string[];
+    unsupportedMessages?: FrontendUnsupportedPostItem[];
+    pendingTolerancePayments?: FrontendPendingTolerancePayment[];
 }
 
 export interface FrontendPostSyncResult {
@@ -411,8 +436,10 @@ export interface FrontendPostSyncResult {
     importedSignatures: number;
     newSignRequests: number;
     newWotHandshakes: number;
+    importedWotLists?: number;
     newInquiries: number;
     newInquiryMessages: number;
+    newTolerancePayments?: number;
     prunedBoxes: number;
     deferredOutboxBoxes?: number;
     skippedWifiOnly?: boolean;

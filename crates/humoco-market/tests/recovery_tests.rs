@@ -654,6 +654,119 @@ fn test_guardian_vault_store_capacity_and_lifecycle() {
     assert!(store.get_ward(&did_1).is_none());
 }
 
+#[test]
+fn h3_guardian_vault_blocks_replay_and_out_of_order_assign_after_revoke() {
+    let q_ids = [1, 2, 3];
+    let answers = ["Lindenstrasse", "Erna", "Schulzentrum"];
+    let kdf_params = RecoveryKdfParams::new_fast_test();
+
+    // Case A: Assign ep 1 -> Revoke ep 2 -> Replay ep 1 & ep 2 rejected; ep 3 accepted.
+    let mut store = GuardianVaultStore::new();
+    let sk_a = make_signing_key(71);
+    let did_a = create_user_id(&sk_a.verifying_key(), None).unwrap();
+    let payload_a = RecoveryMasterPayload::new(
+        &did_a,
+        vec![0x71; 16],
+        MnemonicLanguage::English,
+        None,
+        false,
+    );
+
+    let make_entry = |sk: &SigningKey, did: &str, payload: &RecoveryMasterPayload, epoch: u32| {
+        create_social_recovery_vault_bundle(
+            sk,
+            did,
+            "Alice",
+            epoch,
+            2,
+            3,
+            &q_ids,
+            &answers,
+            &kdf_params,
+            payload,
+            &[],
+            1_700_000_000 + u64::from(epoch),
+        )
+        .unwrap()[0]
+            .clone()
+    };
+
+    let ep1 = make_entry(&sk_a, &did_a, &payload_a, 1);
+    let ep2 = make_entry(&sk_a, &did_a, &payload_a, 2);
+    let ep3 = make_entry(&sk_a, &did_a, &payload_a, 3);
+
+    store.upsert_ward(ep1.clone()).unwrap();
+    // Idempotent re-upsert at active non-revoked epoch 1 remains allowed
+    store.upsert_ward(ep1.clone()).unwrap();
+
+    // Revoke at epoch 2 removes active ward and records monotonic revoke watermark
+    assert!(store
+        .revoke_ward(&GuardianRevoke {
+            owner_did: did_a.clone(),
+            rotation_epoch: 2,
+        })
+        .unwrap());
+    assert!(store.get_ward(&did_a).is_none());
+
+    // Replaying assign at epoch 1 or same revoked epoch 2 must fail
+    assert!(store.upsert_ward(ep1).is_err());
+    assert!(store.upsert_ward(ep2).is_err());
+    assert!(store.get_ward(&did_a).is_none());
+
+    // Stale locator update at epoch 2 after revoke is rejected
+    assert!(store
+        .update_locator(&GuardianLocatorUpdate {
+            owner_did: did_a.clone(),
+            rotation_epoch: 2,
+            backup_sync_descriptors: vec![sample_drop_descriptor("stale")],
+            updated_at: 1_700_000_500,
+        })
+        .is_err());
+
+    // Strictly newer epoch 3 succeeds
+    store.upsert_ward(ep3).unwrap();
+    assert_eq!(store.get_ward(&did_a).unwrap().rotation_epoch, 3);
+
+    // Case B: Out-of-order revoke at epoch 2 arrives BEFORE assign at epoch 1
+    let mut store_ooo = GuardianVaultStore::new();
+    let sk_b = make_signing_key(72);
+    let did_b = create_user_id(&sk_b.verifying_key(), None).unwrap();
+    let payload_b = RecoveryMasterPayload::new(
+        &did_b,
+        vec![0x72; 16],
+        MnemonicLanguage::English,
+        None,
+        false,
+    );
+    assert!(
+        store_ooo
+            .revoke_ward(&GuardianRevoke {
+                owner_did: did_b.clone(),
+                rotation_epoch: 2,
+            })
+            .unwrap(),
+        "First out-of-order revoke must report changed watermark so handler persists it"
+    );
+    // Duplicate same revoke does not mutate watermarks further
+    assert!(!store_ooo
+        .revoke_ward(&GuardianRevoke {
+            owner_did: did_b.clone(),
+            rotation_epoch: 2,
+        })
+        .unwrap());
+
+    assert!(store_ooo
+        .upsert_ward(make_entry(&sk_b, &did_b, &payload_b, 1))
+        .is_err());
+    assert!(store_ooo
+        .upsert_ward(make_entry(&sk_b, &did_b, &payload_b, 2))
+        .is_err());
+    store_ooo
+        .upsert_ward(make_entry(&sk_b, &did_b, &payload_b, 3))
+        .unwrap();
+    assert_eq!(store_ooo.get_ward(&did_b).unwrap().rotation_epoch, 3);
+}
+
 // ============================================================================
 // 8. Ephemeral 1-Tap Handshake & SAS Verification Tests
 // ============================================================================
@@ -864,7 +977,7 @@ fn test_emergency_kit_uri_roundtrip_12_and_24_words() {
         version: 1,
         entropy_hex: hex::encode(vec![0x12; 16]),
         language_code: 2, // German
-        user_prefix: Some("sub_account".to_string()),
+        user_prefix: Some("sub-account".to_string()),
         has_bip39_passphrase: false,
         sync_descriptors: drops.clone(),
     };
@@ -873,7 +986,7 @@ fn test_emergency_kit_uri_roundtrip_12_and_24_words() {
     assert!(uri_12.starts_with("humoco://kit?v=1&ent="));
     assert!(uri_12.contains("&lang=2"));
     assert!(uri_12.contains("&pass=0"));
-    assert!(uri_12.contains("&prefix=sub_account"));
+    assert!(uri_12.contains("&prefix=sub-account"));
 
     let parsed_12 = parse_emergency_kit_uri(&uri_12).unwrap();
     assert_eq!(parsed_12, kit_12);
@@ -1055,8 +1168,14 @@ fn test_sloppy_kit_uri_and_prefixed_vault_lookup() {
     store.upsert_ward(shop_bundle[0].clone()).unwrap();
     store.upsert_ward(phone_bundle[0].clone()).unwrap();
     assert_eq!(store.len(), 2);
-    assert_eq!(store.get_ward(&shop_did).unwrap().owner_display_name, "Laden");
-    assert_eq!(store.get_ward(&phone_did).unwrap().owner_display_name, "Privat");
+    assert_eq!(
+        store.get_ward(&shop_did).unwrap().owner_display_name,
+        "Laden"
+    );
+    assert_eq!(
+        store.get_ward(&phone_did).unwrap().owner_display_name,
+        "Privat"
+    );
     assert!(store
         .update_locator(&GuardianLocatorUpdate {
             owner_did: phone_did.clone(),
@@ -1065,8 +1184,19 @@ fn test_sloppy_kit_uri_and_prefixed_vault_lookup() {
             updated_at: 1700000050,
         })
         .unwrap());
-    assert!(store.get_ward(&shop_did).unwrap().backup_sync_descriptors.is_empty());
-    assert_eq!(store.get_ward(&phone_did).unwrap().backup_sync_descriptors.len(), 1);
+    assert!(store
+        .get_ward(&shop_did)
+        .unwrap()
+        .backup_sync_descriptors
+        .is_empty());
+    assert_eq!(
+        store
+            .get_ward(&phone_did)
+            .unwrap()
+            .backup_sync_descriptors
+            .len(),
+        1
+    );
     assert!(store
         .revoke_ward(&GuardianRevoke {
             owner_did: phone_did.clone(),
@@ -1076,4 +1206,30 @@ fn test_sloppy_kit_uri_and_prefixed_vault_lookup() {
     assert_eq!(store.len(), 1);
     assert!(store.get_ward(&shop_did).is_some());
     assert!(store.get_ward(&phone_did).is_none());
+
+    // F6 Zero-Compat: short recovery URI without `humoco://` scheme must be rejected.
+    let canonical = build_recovery_request_uri(&[7u8; 32], 1700000500, Some("Alice"));
+    let legacy_short = canonical.strip_prefix("humoco://").unwrap();
+    assert!(parse_recovery_request_uri(legacy_short).is_err());
+}
+
+#[test]
+fn test_f2_guardian_vault_store_rejects_missing_epoch_watermarks() {
+    let missing_watermarks = serde_json::json!({ "wards": {} });
+    let err = serde_json::from_value::<GuardianVaultStore>(missing_watermarks).unwrap_err();
+    assert!(
+        err.to_string().contains("highest_epoch_by_owner")
+            || err.to_string().contains("revoked_epoch_by_owner")
+    );
+
+    let missing_revoked = serde_json::json!({
+        "wards": {},
+        "highest_epoch_by_owner": {}
+    });
+    assert!(serde_json::from_value::<GuardianVaultStore>(missing_revoked).is_err());
+
+    let store = GuardianVaultStore::new();
+    let encoded = serde_json::to_string(&store).unwrap();
+    let decoded: GuardianVaultStore = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, store);
 }

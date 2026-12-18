@@ -21,7 +21,7 @@ import { TechId } from '../components/ui/TechId';
 import { backupService } from '../services/backupService';
 import { contactService } from '../services/contactService';
 import { settingsService } from '../services/settingsService';
-import { AppConfigDto, FrontendMyMarketProfile, Contact } from '../types';
+import { AppConfigDto, FrontendMyMarketProfile, Contact, SecurityPolicy, UiPreferences } from '../types';
 
 const mockNavigate = vi.fn();
 const mockGoBack = vi.fn();
@@ -72,6 +72,7 @@ vi.mock('../services/marketService', () => ({
         saveMyMarketProfile: vi.fn(),
         setCardPublished: vi.fn(),
         upsertAd: vi.fn(),
+        setAdPublished: vi.fn(),
         renewAd: vi.fn(),
         deleteAd: vi.fn(),
         getMarketView: vi.fn(),
@@ -111,7 +112,6 @@ function createBeginnerConfig(backupSyncFolder: string | null = '/fake/backup/pa
             syncBackupEnabled: true,
             backupSyncFolder,
             backupProtectionMode: null,
-            ownNominatedLockServer: null,
             marketSelectedSyncs: [],
             publicSyncs: [],
         },
@@ -120,8 +120,6 @@ function createBeginnerConfig(backupSyncFolder: string | null = '/fake/backup/pa
             backupDirty: false,
             lastBackupAt: null,
             lastSyncBackupAt: null,
-            l2ProbeCache: {},
-            l2AnchorTemplatesMeta: [],
         },
     };
 }
@@ -129,11 +127,11 @@ function createBeginnerConfig(backupSyncFolder: string | null = '/fake/backup/pa
 vi.mock('../services/settingsService', () => ({
     settingsService: {
         getConfig: vi.fn().mockImplementation(async () => createBeginnerConfig()),
-        patchUiPreferences: vi.fn().mockImplementation(async (patch: any) => ({
+        patchUiPreferences: vi.fn().mockImplementation(async (patch: Partial<UiPreferences>) => ({
             ...createBeginnerConfig().uiPreferences,
             ...patch,
         })),
-        patchSecurityPolicy: vi.fn().mockImplementation(async (patch: any) => ({
+        patchSecurityPolicy: vi.fn().mockImplementation(async (patch: Partial<SecurityPolicy>) => ({
             ...createBeginnerConfig().securityPolicy,
             ...patch,
         })),
@@ -196,7 +194,7 @@ describe('Beginner User Tasks (Integration Flows)', () => {
         // Step 2: Render BackupSettingsCard in the Security & Backup tab
         const mockConfig = createBeginnerConfig('/home/user/Backups');
 
-        (backupService.getBackupStatus as any).mockResolvedValue({
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue({
             status: 'ok',
             lastBackupAt: null,
             backupDirty: true,
@@ -206,15 +204,14 @@ describe('Beginner User Tasks (Integration Flows)', () => {
             lastSyncBackupAt: null,
             hasAuthorizedSyncBackupTarget: true,
         });
-        (backupService.syncBackupFolder as any).mockResolvedValue({
-            status: 'ok',
-            lastBackupAt: new Date().toISOString(),
-            backupDirty: false,
-            syncFolder: '/home/user/Backups',
+        vi.mocked(backupService.syncBackupFolder).mockResolvedValue({
+            totalBlobs: 2,
             changedBlobs: 0,
-            syncBackupEnabled: true,
-            lastSyncBackupAt: new Date().toISOString(),
-            hasAuthorizedSyncBackupTarget: true,
+            deletedBlobs: 0,
+            uploadBytes: 0,
+            timestamp: new Date().toISOString(),
+            destinationPath: '/home/user/Backups',
+            customStandardCount: 0,
         });
 
         render(<BackupSettingsCard config={mockConfig} onConfigUpdated={vi.fn()} />);
@@ -758,11 +755,12 @@ describe('Beginner User Tasks (Integration Flows)', () => {
                             { tId: 'tx-a', tTime: '2024-06-01T10:00:00Z', amount: '15', recipientId: 'did:key:rec1' },
                             { tId: 'tx-b', tTime: '2024-06-01T10:05:00Z', amount: '15', recipientId: 'did:key:rec2' },
                         ],
-                        isResolved: false,
                         isCryptographicallyAttributed: true,
                     },
                     localOverride: false,
                     conflictRole: 'victim',
+                    canEndorse: false,
+                    hasOwnEndorsement: false,
                 };
             }
             if (cmd === 'get_contacts') return [];
@@ -784,6 +782,7 @@ describe('Beginner User Tasks (Integration Flows)', () => {
         expect(screen.getByText('What should I do?')).toBeInTheDocument();
         expect(conflictContainer.textContent).not.toContain('did:key:z6MkTask8');
         expect(screen.queryByTestId('conflict-evidence-section')).not.toBeInTheDocument();
-        expect(screen.queryByTestId('conflict-local-override-section')).not.toBeInTheDocument();
+        expect(screen.getByTestId('conflict-endorsements-section')).toBeInTheDocument();
+        expect(screen.getByTestId('conflict-local-override-section')).toBeInTheDocument();
     });
 });

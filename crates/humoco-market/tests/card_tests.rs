@@ -3,12 +3,12 @@ use std::collections::BTreeSet;
 use ed25519_dalek::SigningKey;
 use human_money_core::crypto::create_user_id;
 use humoco_market::{
-    accept_envelope, derive_effective_hops, encode_qr_svg, haversine_km, mark_sent, merge,
-    new_ad_id, next_card_version, parse_coordinates_pair, render_wire, should_attach_card,
-    sign_sd_card, verify_sd_card, AcceptOutcome, Ad, AdKind, CardEnvelope, CardItem,
-    CardPayloadInput, CardStore, DropDescriptor, Skill, WireFilter, CARD_SD_PADDED_LEN,
-    MAX_BUNDLE_CARD_WIRE_BYTES, MAX_PRICING_CHARS, MAX_QR_SHARE_BYTES, MAX_SKILL_TEXT_CHARS,
-    MAX_SKILL_TITLE_CHARS,
+    accept_envelope, accept_envelope_manual, derive_effective_hops, encode_qr_svg, haversine_km,
+    mark_card_deleted, mark_sent, merge, new_ad_id, next_card_version, parse_coordinates_pair,
+    render_wire, should_attach_card, sign_sd_card, verify_sd_card, AcceptOutcome, Ad, AdKind,
+    CardEnvelope, CardItem, CardPayloadInput, CardStore, DropDescriptor, Skill, WireFilter,
+    CARD_SD_PADDED_LEN, MAX_BUNDLE_CARD_WIRE_BYTES, MAX_PRICING_CHARS, MAX_QR_SHARE_BYTES,
+    MAX_SKILL_TEXT_CHARS, MAX_SKILL_TITLE_CHARS,
 };
 use proptest::prelude::*;
 
@@ -74,6 +74,8 @@ fn sample_items() -> Vec<(CardItem, u8)> {
                 allow_inquiries: true,
                 is_remote: false,
                 image_token: None,
+                event_at: None,
+                event_all_day: false,
             }),
             2,
         ),
@@ -261,6 +263,8 @@ fn test_no_ads_wire_filter_fits_7168_with_8_skills() {
             allow_inquiries: false,
             is_remote: false,
             image_token: None,
+            event_at: None,
+            event_all_day: false,
         }),
         2,
     ));
@@ -388,8 +392,8 @@ fn test_receiver_rule_strip_contacts_at_hop2() {
     assert!(matches!(outcome, AcceptOutcome::Accepted { .. }));
 
     // Honest app stripped Phone because max_distance (1) < hops (2)
-    let pk_bytes = *sk.verifying_key().as_bytes();
-    let stored = store.cards.get(&pk_bytes).unwrap();
+    let did_key = create_user_id(&sk.verifying_key(), None).unwrap();
+    let stored = store.cards.get(&did_key).unwrap();
     let decoded = humoco_market::sd_card::decoded_items(&stored.card);
     assert!(!decoded
         .iter()
@@ -446,8 +450,8 @@ fn test_limits_skills_and_ads() {
     ));
     assert!(sign_sd_card(payload.clone(), items, &sk).is_err());
 
-    // 5 ads ok
-    let mut ad_items: Vec<(CardItem, u8)> = (0..5)
+    // 10 ads ok
+    let mut ad_items: Vec<(CardItem, u8)> = (0..10)
         .map(|i| {
             (
                 CardItem::Ad(Ad {
@@ -462,6 +466,8 @@ fn test_limits_skills_and_ads() {
                     allow_inquiries: false,
                     is_remote: false,
                     image_token: None,
+                    event_at: None,
+                    event_all_day: false,
                 }),
                 2,
             )
@@ -469,12 +475,12 @@ fn test_limits_skills_and_ads() {
         .collect();
     assert!(sign_sd_card(payload.clone(), ad_items.clone(), &sk).is_ok());
 
-    // 6 ads err
+    // 11 ads err
     ad_items.push((
         CardItem::Ad(Ad {
-            id: format!("{:016x}", 6),
+            id: format!("{:016x}", 11),
             kind: AdKind::Offer,
-            title: "Ad 6".to_string(),
+            title: "Ad 11".to_string(),
             text: None,
             pricing: None,
             published_at: 1700000000,
@@ -483,10 +489,103 @@ fn test_limits_skills_and_ads() {
             allow_inquiries: false,
             is_remote: false,
             image_token: None,
+            event_at: None,
+            event_all_day: false,
         }),
         2,
     ));
     assert!(sign_sd_card(payload, ad_items, &sk).is_err());
+}
+
+#[test]
+fn test_event_ad_validation_and_500_char_text() {
+    let sk = make_key(12);
+    let mut payload = valid_payload_input(&sk);
+    payload.ad_count = 1;
+
+    // Valid timed event with 500 char text
+    let valid_event = (
+        CardItem::Ad(Ad {
+            id: new_ad_id(),
+            kind: AdKind::Event,
+            title: "Minuto Stammtisch".to_string(),
+            text: Some("E".repeat(500)),
+            pricing: Some("Kostenlos".to_string()),
+            published_at: 1700000000,
+            renewed_at: None,
+            expires_at: 1700000000 + 10 * 86_400,
+            allow_inquiries: true,
+            is_remote: false,
+            image_token: None,
+            event_at: Some(1700000000 + 9 * 86_400),
+            event_all_day: false,
+        }),
+        2,
+    );
+    assert!(sign_sd_card(payload.clone(), vec![valid_event], &sk).is_ok());
+
+    // Event without event_at must fail
+    let missing_event_at = (
+        CardItem::Ad(Ad {
+            id: new_ad_id(),
+            kind: AdKind::Event,
+            title: "Missing date".to_string(),
+            text: None,
+            pricing: None,
+            published_at: 1700000000,
+            renewed_at: None,
+            expires_at: 1700000000 + 10 * 86_400,
+            allow_inquiries: false,
+            is_remote: false,
+            image_token: None,
+            event_at: None,
+            event_all_day: false,
+        }),
+        2,
+    );
+    assert!(sign_sd_card(payload.clone(), vec![missing_event_at], &sk).is_err());
+
+    // Event with event_at > expires_at must fail
+    let event_after_expiry = (
+        CardItem::Ad(Ad {
+            id: new_ad_id(),
+            kind: AdKind::Event,
+            title: "Late event".to_string(),
+            text: None,
+            pricing: None,
+            published_at: 1700000000,
+            renewed_at: None,
+            expires_at: 1700000000 + 5 * 86_400,
+            allow_inquiries: false,
+            is_remote: false,
+            image_token: None,
+            event_at: Some(1700000000 + 6 * 86_400),
+            event_all_day: false,
+        }),
+        2,
+    );
+    assert!(sign_sd_card(payload.clone(), vec![event_after_expiry], &sk).is_err());
+
+    // Offer with event_at or event_all_day must fail
+    let offer_with_event_at = (
+        CardItem::Ad(Ad {
+            id: new_ad_id(),
+            kind: AdKind::Offer,
+            title: "Bad offer".to_string(),
+            text: None,
+            pricing: None,
+            published_at: 1700000000,
+            renewed_at: None,
+            expires_at: 1700000000 + 5 * 86_400,
+            allow_inquiries: false,
+            is_remote: false,
+            image_token: None,
+            event_at: Some(1700000000 + 86_400),
+            event_all_day: false,
+        }),
+        2,
+    );
+    assert!(sign_sd_card(payload, vec![offer_with_event_at], &sk).is_err());
 }
 
 #[test]
@@ -509,6 +608,8 @@ fn test_ad_duration_and_validity_invariants() {
             allow_inquiries: false,
             is_remote: false,
             image_token: None,
+            event_at: None,
+            event_all_day: false,
         }),
         2,
     );
@@ -528,6 +629,8 @@ fn test_ad_duration_and_validity_invariants() {
             allow_inquiries: false,
             is_remote: false,
             image_token: None,
+            event_at: None,
+            event_all_day: false,
         }),
         2,
     );
@@ -548,6 +651,8 @@ fn test_ad_duration_and_validity_invariants() {
             allow_inquiries: false,
             is_remote: false,
             image_token: None,
+            event_at: None,
+            event_all_day: false,
         }),
         2,
     );
@@ -564,6 +669,8 @@ fn test_ad_duration_and_validity_invariants() {
             allow_inquiries: false,
             is_remote: false,
             image_token: None,
+            event_at: None,
+            event_all_day: false,
         }),
         2,
     );
@@ -583,6 +690,8 @@ fn test_ad_duration_and_validity_invariants() {
             allow_inquiries: false,
             is_remote: false,
             image_token: None,
+            event_at: None,
+            event_all_day: false,
         }),
         2,
     );
@@ -790,20 +899,20 @@ fn test_geo_eviction_remote_protection() {
     );
 
     assert_eq!(store.cards.len(), 2);
-    let pk_a = *sk_a.verifying_key().as_bytes();
-    let pk_b = *sk_b.verifying_key().as_bytes();
-    let pk_c = *sk_c.verifying_key().as_bytes();
+    let did_a = create_user_id(&sk_a.verifying_key(), None).unwrap();
+    let did_b = create_user_id(&sk_b.verifying_key(), None).unwrap();
+    let did_c = create_user_id(&sk_c.verifying_key(), None).unwrap();
 
     assert!(
-        store.cards.contains_key(&pk_a),
+        store.cards.contains_key(&did_a),
         "Card A (close local) should be kept"
     );
     assert!(
-        store.cards.contains_key(&pk_b),
+        store.cards.contains_key(&did_b),
         "Card B (remote protected) should be kept"
     );
     assert!(
-        !store.cards.contains_key(&pk_c),
+        !store.cards.contains_key(&did_c),
         "Card C (farther local) should be evicted"
     );
 }
@@ -915,20 +1024,20 @@ fn test_geo_eviction_hop1_protection() {
     );
 
     assert_eq!(store.cards.len(), 2);
-    let pk1 = *sk1.verifying_key().as_bytes();
-    let pk2 = *sk2.verifying_key().as_bytes();
-    let pk3 = *sk3.verifying_key().as_bytes();
+    let did1 = create_user_id(&sk1.verifying_key(), None).unwrap();
+    let did2 = create_user_id(&sk2.verifying_key(), None).unwrap();
+    let did3 = create_user_id(&sk3.verifying_key(), None).unwrap();
 
     assert!(
-        store.cards.contains_key(&pk1),
+        store.cards.contains_key(&did1),
         "Card 1 (Hop 1 protected) should be kept"
     );
     assert!(
-        store.cards.contains_key(&pk3),
+        store.cards.contains_key(&did3),
         "Card 3 (closer Hop 2) should be kept"
     );
     assert!(
-        !store.cards.contains_key(&pk2),
+        !store.cards.contains_key(&did2),
         "Card 2 (farther Hop 2) should be evicted"
     );
 }
@@ -1040,20 +1149,20 @@ fn test_geo_eviction_far_vs_near() {
     );
 
     assert_eq!(store.cards.len(), 2);
-    let pk1 = *sk1.verifying_key().as_bytes();
-    let pk2 = *sk2.verifying_key().as_bytes();
-    let pk3 = *sk3.verifying_key().as_bytes();
+    let did1 = create_user_id(&sk1.verifying_key(), None).unwrap();
+    let did2 = create_user_id(&sk2.verifying_key(), None).unwrap();
+    let did3 = create_user_id(&sk3.verifying_key(), None).unwrap();
 
     assert!(
-        !store.cards.contains_key(&pk1),
+        !store.cards.contains_key(&did1),
         "Card 1 (Munich, far) should be evicted"
     );
     assert!(
-        store.cards.contains_key(&pk2),
+        store.cards.contains_key(&did2),
         "Card 2 (Potsdam, closer) should be kept"
     );
     assert!(
-        store.cards.contains_key(&pk3),
+        store.cards.contains_key(&did3),
         "Card 3 (Berlin, closest) should be kept"
     );
 }
@@ -1110,4 +1219,198 @@ fn test_card_accepts_prefixed_slot_id_and_rejects_malformed_slot_id() {
         drop_pub: valid_vk_hex,
     }];
     assert!(sign_sd_card(bad_payload, sample_items(), &sk).is_err());
+}
+
+#[test]
+fn test_per_pubkey_card_cap_expiry_and_tombstone_first_eviction() {
+    let mut store = CardStore::default();
+    let sk = make_key(88);
+    let vk = sk.verifying_key();
+    let now = 1_700_000_000;
+
+    let make_wire = |prefix: Option<&str>, v: u64, valid_until: u64, hops: u8, tombstone: bool| {
+        let did = create_user_id(&vk, prefix).unwrap();
+        let card = sign_sd_card(
+            CardPayloadInput {
+                did: did.clone(),
+                v,
+                valid_until,
+                max_hops: 3,
+                ad_count: 0,
+                allow_inquiries: false,
+                drops: vec![],
+            },
+            vec![(
+                CardItem::Name {
+                    first_name: Some(prefix.unwrap_or("root").to_string()),
+                    last_name: None,
+                },
+                1,
+            )],
+            &sk,
+        )
+        .unwrap();
+        let wire = if tombstone {
+            format!("{}~", card.jws)
+        } else {
+            render_wire(&card, 1, WireFilter::Full).unwrap()
+        };
+        (
+            did,
+            CardEnvelope {
+                card_wire: wire,
+                hops,
+            },
+        )
+    };
+
+    // 1. Expired card is purged before cap check and never blocks a 3rd active card
+    let (did_exp, env_exp) = make_wire(Some("old"), 50, now + 100, 1, false);
+    assert!(matches!(
+        accept_envelope(&mut store, &env_exp, now, 100, None, &|_| false),
+        AcceptOutcome::Accepted { .. }
+    ));
+    let (d1, e1) = make_wire(None, 100, now + 10_000, 1, false);
+    let (d2, e2) = make_wire(Some("laden"), 110, now + 10_000, 1, false);
+    let (d3, e3) = make_wire(Some("privat"), 120, now + 10_000, 1, false);
+    let now_later = now + 200; // did_exp is now expired!
+    assert_eq!(
+        accept_envelope(&mut store, &e1, now_later, 100, None, &|_| false),
+        AcceptOutcome::Accepted {
+            did: d1.clone(),
+            replaced: false,
+        }
+    );
+    assert_eq!(
+        accept_envelope(&mut store, &e2, now_later, 100, None, &|_| false),
+        AcceptOutcome::Accepted {
+            did: d2.clone(),
+            replaced: false,
+        }
+    );
+    assert_eq!(
+        accept_envelope(&mut store, &e3, now_later, 100, None, &|_| false),
+        AcceptOutcome::Accepted {
+            did: d3.clone(),
+            replaced: false,
+        }
+    );
+    assert!(!store.cards.contains_key(&did_exp));
+    assert_eq!(store.cards.len(), 3);
+
+    // 2. Older 4th card is ignored as stale
+    let (d4_old, e4_old) = make_wire(Some("extra1"), 50, now + 10_000, 1, false);
+    assert_eq!(
+        accept_envelope(&mut store, &e4_old, now_later, 100, None, &|_| false),
+        AcceptOutcome::IgnoredStale
+    );
+    assert!(!store.cards.contains_key(&d4_old));
+    assert_eq!(store.cards.len(), 3);
+
+    // 3. Tombstone as 4th card NEVER evicts any of the 3 active cards, even with huge v
+    let (d4_tomb, e4_tomb) = make_wire(Some("extra2"), 999, now + 10_000, 1, true);
+    assert_eq!(
+        accept_envelope(&mut store, &e4_tomb, now_later, 100, None, &|_| false),
+        AcceptOutcome::IgnoredStale
+    );
+    assert!(!store.cards.contains_key(&d4_tomb));
+    assert!(store.cards.contains_key(&d1));
+
+    // 4. Newer 4th active card evicts oldest active card (d1 with v=100)
+    let (d4_new, e4_new) = make_wire(Some("verein"), 130, now + 10_000, 1, false);
+    assert_eq!(
+        accept_envelope(&mut store, &e4_new, now_later, 100, None, &|_| false),
+        AcceptOutcome::Accepted {
+            did: d4_new.clone(),
+            replaced: false,
+        }
+    );
+    assert!(!store.cards.contains_key(&d1));
+    assert!(store.cards.contains_key(&d2));
+    assert!(store.cards.contains_key(&d3));
+    assert!(store.cards.contains_key(&d4_new));
+    assert_eq!(store.cards.len(), 3);
+
+    // 5. If one stored slot is a tombstone (d2 revoked), a new lower-v active card evicts the tombstone first
+    let (_, e2_tomb) = make_wire(Some("laden"), 500, now + 10_000, 1, true);
+    assert_eq!(
+        accept_envelope(&mut store, &e2_tomb, now_later, 100, None, &|_| false),
+        AcceptOutcome::Accepted {
+            did: d2.clone(),
+            replaced: true,
+        }
+    );
+    let (d5_active, e5_active) = make_wire(Some("hof"), 5, now + 10_000, 1, false);
+    assert_eq!(
+        accept_envelope(&mut store, &e5_active, now_later, 100, None, &|_| false),
+        AcceptOutcome::Accepted {
+            did: d5_active.clone(),
+            replaced: false,
+        }
+    );
+    assert!(
+        !store.cards.contains_key(&d2),
+        "Tombstone must be evicted before active cards"
+    );
+    assert!(store.cards.contains_key(&d3));
+    assert!(store.cards.contains_key(&d4_new));
+    assert!(store.cards.contains_key(&d5_active));
+}
+
+#[test]
+fn test_card_deletion_tombstone_prevents_sync_resurrection_but_allows_newer_or_manual() {
+    let sk = make_key(77);
+    let mut store = CardStore::default();
+    let now = 1_750_000_000u64;
+
+    let mut input_v2 = valid_payload_input(&sk);
+    input_v2.v = 2;
+    let card_v2 = sign_sd_card(input_v2, sample_items(), &sk).unwrap();
+    let key = card_v2.payload.recipient_id().to_string();
+    let env_v2 = CardEnvelope {
+        card_wire: render_wire(&card_v2, 1, WireFilter::Full).unwrap(),
+        hops: 1,
+    };
+
+    assert!(matches!(
+        accept_envelope(&mut store, &env_v2, now, 100, None, &|_| false),
+        AcceptOutcome::Accepted { .. }
+    ));
+
+    // Delete v2
+    store.cards.remove(&key);
+    mark_card_deleted(&mut store, &key, 2);
+
+    // Sync poll trying to re-apply v2 must be ignored
+    assert_eq!(
+        accept_envelope(&mut store, &env_v2, now + 5, 100, None, &|_| false),
+        AcceptOutcome::IgnoredStale
+    );
+    assert!(!store.cards.contains_key(&key));
+
+    // Explicit manual QR import overrides tombstone for v2
+    assert!(matches!(
+        accept_envelope_manual(&mut store, &env_v2, now + 6, 100, None, &|_| false),
+        AcceptOutcome::Accepted { .. }
+    ));
+    assert!(store.cards.contains_key(&key));
+    assert!(!store.deleted_card_versions.contains_key(&key));
+
+    // Delete v2 again, then newer v3 from sync succeeds and clears tombstone
+    store.cards.remove(&key);
+    mark_card_deleted(&mut store, &key, 2);
+
+    let mut input_v3 = valid_payload_input(&sk);
+    input_v3.v = 3;
+    let card_v3 = sign_sd_card(input_v3, sample_items(), &sk).unwrap();
+    let env_v3 = CardEnvelope {
+        card_wire: render_wire(&card_v3, 1, WireFilter::Full).unwrap(),
+        hops: 1,
+    };
+    assert!(matches!(
+        accept_envelope(&mut store, &env_v3, now + 10, 100, None, &|_| false),
+        AcceptOutcome::Accepted { .. }
+    ));
+    assert!(store.cards.contains_key(&key));
+    assert!(!store.deleted_card_versions.contains_key(&key));
 }

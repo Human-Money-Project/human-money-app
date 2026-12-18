@@ -50,6 +50,7 @@ describe('MineTab Component', () => {
         allowInquiries: true,
         status: 'active',
         daysLeft: 25,
+        published: true,
       },
       {
         id: 'ad-expired-1',
@@ -60,6 +61,7 @@ describe('MineTab Component', () => {
         allowInquiries: true,
         status: 'expired',
         daysLeft: 0,
+        published: true,
       },
     ],
     maxHops: 2,
@@ -79,7 +81,7 @@ describe('MineTab Component', () => {
         counterpartyName: 'Interessent Peter',
         isContact: false,
         status: 'open',
-        target: { kind: 'ad', ad_id: 'ad-1', ad_title: 'IT-Beratung kostenlos' },
+        target: { kind: 'ad', adId: 'ad-1', adTitle: 'IT-Beratung kostenlos' },
         createdAt: nowSecs - 3600,
         updatedAt: nowSecs - 3600,
         unread: true,
@@ -120,7 +122,7 @@ describe('MineTab Component', () => {
     expect(screen.getByText('Software-Entwicklung')).toBeInTheDocument();
 
     // Published badge
-    expect(screen.getByText(/Veröffentlicht|Published/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Veröffentlicht|Published/i).length).toBeGreaterThanOrEqual(1);
 
     // Edit card button
     const editBtn = screen.getByRole('button', { name: /Visitenkarte bearbeiten|Edit business card/i });
@@ -250,7 +252,7 @@ describe('MineTab Component', () => {
           counterpartyName: 'Bäcker Bernd',
           isContact: true,
           status: 'confirmed',
-          target: { kind: 'ad', ad_id: 'ad-2', ad_title: 'Sauerteigbrot' },
+          target: { kind: 'ad', adId: 'ad-2', adTitle: 'Sauerteigbrot' },
           createdAt: nowSecs - 1200,
           updatedAt: nowSecs - 600,
           unread: false,
@@ -292,5 +294,131 @@ describe('MineTab Component', () => {
     const payBtn = screen.getByTestId('inquiry-pay-btn-inq-sent-1');
     fireEvent.click(payBtn);
     expect(onPayInquiry).toHaveBeenCalledWith('did:key:z6MkuSeller', undefined);
+  });
+
+  it('hides renew buttons on active Event ads and offers reschedule button on expired Event ads', () => {
+    const onEditAd = vi.fn();
+    const profileWithEvents: FrontendMyMarketProfile = {
+      ...mockMyProfile,
+      ads: [
+        {
+          id: 'ev-active-1',
+          kind: 'event',
+          title: 'Aktiver Stammtisch',
+          publishedAt: nowSecs - 3600,
+          expiresAt: nowSecs + 86400 * 5,
+          allowInquiries: true,
+          status: 'active',
+          daysLeft: 5,
+          published: true,
+          eventAt: nowSecs + 86400 * 5,
+          eventAllDay: false,
+        },
+        {
+          id: 'ev-expired-1',
+          kind: 'event',
+          title: 'Alter Flohmarkt',
+          publishedAt: nowSecs - 86400 * 10,
+          expiresAt: nowSecs - 86400,
+          allowInquiries: true,
+          status: 'expired',
+          daysLeft: 0,
+          published: true,
+          eventAt: nowSecs - 86400 * 2,
+          eventAllDay: true,
+        },
+      ],
+    };
+
+    render(
+      <UiModeProvider initialMode="expert">
+        <MineTab
+          myProfile={profileWithEvents}
+          inbox={mockInbox}
+          onOpenProfileEditor={vi.fn()}
+          onOpenShareCard={vi.fn()}
+          onTogglePublished={vi.fn()}
+          onCreateAd={vi.fn()}
+          onEditAd={onEditAd}
+          onQuickRenewAd={vi.fn()}
+          onRenewAd={vi.fn()}
+          onDeleteAd={vi.fn()}
+        />
+      </UiModeProvider>
+    );
+
+    expect(screen.queryByTestId('quick-renew-ad-ev-active-1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('custom-renew-ad-ev-active-1')).not.toBeInTheDocument();
+
+    // Expand expired section
+    fireEvent.click(screen.getByText(/Abgelaufene Inserate \(1\)|Expired ads \(1\)/i));
+    expect(screen.queryByTestId('quick-renew-ad-ev-expired-1')).not.toBeInTheDocument();
+    const rescheduleBtn = screen.getByTestId('edit-expired-ad-ev-expired-1');
+    fireEvent.click(rescheduleBtn);
+    expect(onEditAd).toHaveBeenCalledWith(expect.objectContaining({ id: 'ev-expired-1' }));
+  });
+
+  it('separates drafts and published ads clearly, shows unpublished card hint, and triggers toggle callbacks', () => {
+    const onToggleAdPublished = vi.fn();
+    const profileMixed: FrontendMyMarketProfile = {
+      ...mockMyProfile,
+      published: false,
+      ads: [
+        {
+          id: 'ad-pub-1',
+          kind: 'offer',
+          title: 'Bereits aktiviertes Inserat',
+          publishedAt: nowSecs - 1000,
+          expiresAt: nowSecs + 86400 * 30,
+          allowInquiries: true,
+          status: 'active',
+          daysLeft: 30,
+          published: true,
+        },
+        {
+          id: 'ad-draft-1',
+          kind: 'request',
+          title: 'Mein Entwurf',
+          publishedAt: nowSecs - 500,
+          expiresAt: nowSecs + 86400 * 90,
+          allowInquiries: true,
+          status: 'active',
+          daysLeft: 90,
+          published: false,
+        },
+      ],
+    };
+
+    render(
+      <MineTab
+        myProfile={profileMixed}
+        inbox={mockInbox}
+        onOpenProfileEditor={vi.fn()}
+        onOpenShareCard={vi.fn()}
+        onTogglePublished={vi.fn()}
+        onCreateAd={vi.fn()}
+        onEditAd={vi.fn()}
+        onToggleAdPublished={onToggleAdPublished}
+        onRenewAd={vi.fn()}
+        onDeleteAd={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId('ads-hidden-card-unpublished-hint')).toBeInTheDocument();
+    expect(screen.getByTestId('published-ads-section')).toBeInTheDocument();
+    expect(screen.getByTestId('draft-ads-section')).toBeInTheDocument();
+    expect(screen.getByTestId('ad-draft-badge-ad-draft-1')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('publish-ad-ad-draft-1'));
+    expect(onToggleAdPublished).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'ad-draft-1' }),
+      true,
+    );
+
+    fireEvent.click(screen.getByTestId('unpublish-ad-ad-pub-1'));
+    expect(onToggleAdPublished).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'ad-pub-1' }),
+      false,
+    );
   });
 });

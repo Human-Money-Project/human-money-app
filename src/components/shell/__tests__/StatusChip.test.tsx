@@ -257,6 +257,7 @@ describe('StatusChip Component', () => {
                     allowInquiries: true,
                     status: 'active',
                     daysLeft: 7,
+                    published: true,
                 },
             ],
             maxHops: 2,
@@ -287,7 +288,7 @@ describe('StatusChip Component', () => {
             lastSyncAt: null,
         });
         vi.mocked(marketService.syncMarketChannels).mockResolvedValue({
-            skippedWifiOnly: false,
+            status: 'completed',
             uploadedTo: 0,
             polledSyncs: 1,
             decryptedSlots: 0,

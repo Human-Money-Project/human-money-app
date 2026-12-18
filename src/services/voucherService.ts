@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { afterWalletMutation } from "../sync/autoBackup";
+import { afterWalletMutation } from "../sync/syncBridge";
 import {
     VoucherSummary,
     VoucherDetails,
@@ -9,7 +9,6 @@ import {
     AggregatedBalance,
     GuarantorAnchorCheckDto,
     ClaimBundleDto,
-    DeadQuorumAdjudicationDto,
 } from "../types";
 
 export type SigningRequestConfig = 
@@ -24,6 +23,7 @@ export interface DetachedSignatureResponseArgs {
     config: SigningRequestConfig;
     password?: string | null;
     anchorManifestJson?: string | null;
+    anchorDelegationsJson?: string | null;
 }
 
 export const voucherService = {
@@ -50,18 +50,21 @@ export const voucherService = {
         voucher: Voucher;
         standardTomlContent: string;
         manifestJson?: string | null;
+        anchorDelegationsJson?: string | null;
     }) => {
         return await invoke<GuarantorAnchorCheckDto>("evaluate_guarantor_anchor_check", {
             voucher: args.voucher,
             standardTomlContent: args.standardTomlContent,
             manifestJson: args.manifestJson ?? null,
+            anchorDelegationsJson: args.anchorDelegationsJson ?? null,
         });
     },
 
-    createSigningRequest: async (localInstanceId: string, config: SigningRequestConfig) => {
+    createSigningRequest: async (localInstanceId: string, config: SigningRequestConfig, password?: string) => {
         return await invoke<number[]>("create_signing_request_bundle", { 
             localInstanceId, 
-            config 
+            config,
+            password,
         });
     },
 
@@ -77,11 +80,12 @@ export const voucherService = {
             config: args.config,
             password: args.password,
             anchorManifestJson: args.anchorManifestJson ?? null,
+            anchorDelegationsJson: args.anchorDelegationsJson ?? null,
         });
     },
 
-    processAndAttachSignature: async (containerBytes: number[], standardTomlContent: string, containerPassword?: string, walletPassword?: string) => {
-        const result = await invoke<string>("process_and_attach_signature", { containerBytes, standardTomlContent, containerPassword, walletPassword });
+    processAndAttachSignature: async (containerBytes: number[], containerPassword?: string, walletPassword?: string) => {
+        const result = await invoke<string>("process_and_attach_signature", { containerBytes, containerPassword, walletPassword });
         afterWalletMutation(walletPassword);
         return result;
     },
@@ -108,6 +112,7 @@ export const voucherService = {
         amount: string;
         standardToml: string;
         notes?: string | null;
+        depositToPost?: boolean;
         password?: string | null;
     }) => {
         const result = await invoke<ClaimBundleDto>("create_guarantor_claim_bundle", {
@@ -116,53 +121,10 @@ export const voucherService = {
             amount: args.amount,
             standardToml: args.standardToml,
             notes: args.notes ?? null,
+            depositToPost: args.depositToPost ?? false,
             password: args.password ?? null,
         });
         afterWalletMutation(args.password);
         return result;
     },
-
-    createDeadQuorumSwapOffer: async (args: {
-        deadAnchorIdHex: string;
-        replacementAnchorIdHex: string;
-        claimWindowSecs?: number | null;
-        powBits?: number | null;
-        password?: string | null;
-    }) => {
-        return await invoke<string>("create_dead_quorum_swap_offer_cmd", {
-            deadAnchorIdHex: args.deadAnchorIdHex,
-            replacementAnchorIdHex: args.replacementAnchorIdHex,
-            claimWindowSecs: args.claimWindowSecs ?? null,
-            powBits: args.powBits ?? null,
-            password: args.password ?? null,
-        });
-    },
-
-    createDeadQuorumSwapClaim: async (args: {
-        offerJson: string;
-        localInstanceId: string;
-        password?: string | null;
-    }) => {
-        return await invoke<string>("create_dead_quorum_swap_claim_cmd", {
-            offerJson: args.offerJson,
-            localInstanceId: args.localInstanceId,
-            password: args.password ?? null,
-        });
-    },
-
-    adjudicateDeadQuorumSwap: async (args: {
-        offerJson: string;
-        submissionsJson: string[];
-        standardToml: string;
-        password?: string | null;
-    }) => {
-        const result = await invoke<DeadQuorumAdjudicationDto>("adjudicate_dead_quorum_swap_cmd", {
-            offerJson: args.offerJson,
-            submissionsJson: args.submissionsJson,
-            standardToml: args.standardToml,
-            password: args.password ?? null,
-        });
-        afterWalletMutation(args.password);
-        return result;
-    }
 };

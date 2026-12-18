@@ -39,6 +39,7 @@ export interface VoucherSummary {
     displayCurrency: string;
     displayStandardName: string;
     allowPartialTransfers: boolean;
+    hasLayer2Anchor?: boolean;
     trust?: VoucherTrustDto;
 }
 
@@ -64,6 +65,7 @@ export interface ImmutableIdentity {
     uuid: string;
     name: string;
     abbreviation: string;
+    issuerId: string;
 }
 
 export type PrimaryRedemptionType = "goodsOrServices" | "time" | "physicalAsset";
@@ -95,6 +97,7 @@ export interface ImmutableIssuance {
     issuanceMinimumValidityDuration: string;
     additionalSignaturesRange: number[];
     allowedSignatureRoles: string[];
+    roundUpValidityTo?: string;
 }
 
 export interface ImmutableZone {
@@ -114,7 +117,6 @@ export interface MutableMetadata {
 
 export interface MutableAppConfig {
     defaultValidityDuration?: string;
-    roundUpValidityTo?: string;
     serverHistoryRetention?: string;
 }
 
@@ -131,7 +133,6 @@ export interface MutableZone {
 }
 
 export interface SignatureBlock {
-    issuerId: string;
     signature: string;
 }
 
@@ -152,7 +153,8 @@ export interface CollateralData {
     unit: string;
     amount: string;
     abbreviation?: string;
-    type?: string;
+    description?: string;
+    collateralType?: string;
     redeemCondition?: string;
 }
 
@@ -173,6 +175,12 @@ export interface VoucherSignature {
     details?: PublicProfile;
 }
 
+export interface ExpectedL2Committee {
+    lockPubs: string[];
+    threshold: number;
+    source: string;
+}
+
 export interface NewVoucherData {
     validityDuration: string | null;
     nonRedeemableTestVoucher: boolean;
@@ -183,13 +191,17 @@ export interface NewVoucherData {
     collateral: CollateralData;
     creator: CreatorData;
     layer2Anchor?: string | null;
+    allowOfflineOnly?: boolean;
+    expectedCommittee?: ExpectedL2Committee | null;
+    forceReprobe?: boolean;
+    explicitOfflineOnly?: boolean;
 }
 
 export interface TransactionHistoryEntry {
     tId: string;
     tType: string;
     tTime: string;
-    senderId: string;
+    senderId?: string | null;
     recipientId: string;
     amount: string;
 }
@@ -221,6 +233,7 @@ export interface VoucherDetails {
     reducedGuarantorProtection?: boolean;
     manifestRevision?: number | null;
     anchorManifestJson?: string;
+    anchorDelegationsJson?: string;
 }
 
 export interface SignatureImpact {
@@ -241,7 +254,7 @@ export interface L2QuorumInfo {
 }
 
 export interface VoucherL2StatusDto {
-    status: "offline_only" | "no_servers" | "offline" | "unspent" | "spent" | "conflict";
+    status: "offline_only" | "no_servers" | "offline" | "inconclusive" | "unspent" | "spent" | "conflict";
     archived: boolean;
     successorTId?: string;
     reducedGuarantorProtection?: boolean;

@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { voucherService } from '../../services/voucherService';
 import { postService } from '../../services/postService';
 import { settingsService } from '../../services/settingsService';
-import { triggerAutoBackup } from '../../sync/autoBackup';
+import { triggerAutoBackup } from '../../sync/syncBridge';
 import { standardsService } from '../../services/standardsService';
 import { profileService } from '../../services/profileService';
 import { wotService } from '../../services/wotService';
@@ -43,10 +43,11 @@ interface SignRequestViewProps {
     requestMsgId?: string;
     senderDid?: string;
     anchorManifestJson?: string;
+    anchorDelegationsJson?: string;
     onBack: () => void;
 }
 
-export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorManifestJson, onBack }: SignRequestViewProps) {
+export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorManifestJson, anchorDelegationsJson, onBack }: SignRequestViewProps) {
     const { t } = useTranslation();
     const { protectAction } = useSession();
     const [allowedRoles, setAllowedRoles] = useState<string[]>([]);
@@ -71,10 +72,13 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
     const [guarantorCheck, setGuarantorCheck] = useState<GuarantorAnchorCheckDto | null>(null);
     const [isGuarantorCheckLoading, setIsGuarantorCheckLoading] = useState(false);
     const [guarantorCheckError, setGuarantorCheckError] = useState<string | null>(null);
+    const [isTrustingServers, setIsTrustingServers] = useState(false);
     const [discoveredManifestJson, setDiscoveredManifestJson] = useState<string | null>(null);
 
     const effectiveManifestJson =
         anchorManifestJson ?? voucherData.anchorManifestJson ?? discoveredManifestJson;
+    const effectiveDelegationsJson =
+        anchorDelegationsJson ?? voucherData.anchorDelegationsJson ?? null;
 
 
 
@@ -167,7 +171,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                 };
                 await profileService.saveProfile(updated, pwd || undefined);
                 setUserProfile(updated);
-            });
+            }, { requireFullAccess: true });
             if (selectedRole && standardContent) {
                 setIsImpactLoading(true);
                 standardsService.evaluateSignatureSuitability({
@@ -239,6 +243,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                     voucher: voucherData.voucher,
                     standardTomlContent: standardContent!,
                     manifestJson: manifestToUse,
+                    anchorDelegationsJson: effectiveDelegationsJson,
                 });
                 if (!active) return;
                 if (res && typeof res.required === 'boolean') {
@@ -268,7 +273,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
         }
 
         return () => { active = false; };
-    }, [selectedRole, standardContent, voucherData, effectiveManifestJson, t]);
+    }, [selectedRole, standardContent, voucherData, effectiveManifestJson, effectiveDelegationsJson, t]);
 
     const isGuarantorAnchorBlocked =
         selectedRole.toLowerCase() === 'guarantor' &&
@@ -291,55 +296,64 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
         try {
             const targetCreatorDid = senderDid || voucherData.voucher?.creator?.id;
             const bundleKey = `${voucherData.voucher.voucherId}:${selectedRole}:${includeDetails}`;
+            const recipient = senderDid || voucherData.voucher?.creator?.id;
+            const needsPostReply = Boolean((senderDid || requestMsgId) && recipient);
             let bundleBytes: number[] | undefined =
                 cachedSigBundle?.key === bundleKey ? cachedSigBundle.bytes : undefined;
             let capturedPassword: string | undefined;
-            if (!bundleBytes) {
-                const generatedBytes = await protectAction(async (password) => {
+            let postDeposited = false;
+
+            if (!bundleBytes || needsPostReply) {
+                const outcome = await protectAction(async (password) => {
                     capturedPassword = password || undefined;
-                    return await voucherService.createDetachedSignatureResponseBundle({
-                        voucher: voucherData.voucher,
-                        role: selectedRole,
-                        includeDetails: includeDetails,
-                        config: { type: "TargetDid", value: [targetCreatorDid!, "TrialDecryption"] },
-                        password: password || undefined,
-                        anchorManifestJson: effectiveManifestJson ?? null,
-                    });
+                    let signedBytes = bundleBytes;
+                    if (!signedBytes) {
+                        const generatedBytes = await voucherService.createDetachedSignatureResponseBundle({
+                            voucher: voucherData.voucher,
+                            role: selectedRole,
+                            includeDetails: includeDetails,
+                            config: { type: "TargetDid", value: [targetCreatorDid!, "TrialDecryption"] },
+                            password: password || undefined,
+                            anchorManifestJson: effectiveManifestJson ?? null,
+                            anchorDelegationsJson: effectiveDelegationsJson,
+                        });
+                        if (Array.isArray(generatedBytes)) {
+                            signedBytes = generatedBytes;
+                            setCachedSigBundle({ key: bundleKey, bytes: generatedBytes });
+                        }
+                    }
+                    if (!signedBytes) {
+                        return { bytes: undefined as number[] | undefined, postDeposited: false };
+                    }
+                    let delivered = false;
+                    if (needsPostReply && recipient) {
+                        try {
+                            const res = await postService.replyDetachedSignatureViaPost(
+                                requestMsgId || undefined,
+                                recipient,
+                                signedBytes,
+                                password || undefined
+                            );
+                            const deliveredCount = res?.recipientDepositedTo ?? res?.depositedTo ?? 0;
+                            if (deliveredCount > 0) {
+                                delivered = true;
+                            }
+                        } catch (err) {
+                            logger.warn(`Failed to reply detached signature via post: ${stringifyError(err)}`);
+                        }
+                    }
+                    return { bytes: signedBytes, postDeposited: delivered };
                 }, { requireFullAccess: true });
-                if (Array.isArray(generatedBytes)) {
-                    bundleBytes = generatedBytes;
-                    setCachedSigBundle({ key: bundleKey, bytes: generatedBytes });
-                }
+
+                if (!outcome) return;
+                bundleBytes = outcome.bytes;
+                postDeposited = outcome.postDeposited;
             }
 
             if (!bundleBytes) return;
-
-            let postDeposited = false;
-            if (senderDid || requestMsgId) {
-                try {
-                    const recipient = senderDid || voucherData.voucher?.creator?.id;
-                    if (recipient) {
-                        const res = await protectAction(async (password) => {
-                            if (!capturedPassword && password) {
-                                capturedPassword = password;
-                            }
-                            return await postService.replyDetachedSignatureViaPost(
-                                requestMsgId || undefined,
-                                recipient,
-                                bundleBytes,
-                                password || undefined
-                            );
-                        }, { requireFullAccess: true });
-                        const deliveredCount = res?.recipientDepositedTo ?? res?.depositedTo ?? 0;
-                        if (deliveredCount > 0) {
-                            postDeposited = true;
-                            triggerAutoBackup();
-                            setPostSentSuccess(true);
-                        }
-                    }
-                } catch (err) {
-                    logger.warn(`Failed to reply detached signature via post: ${stringifyError(err)}`);
-                }
+            if (postDeposited) {
+                triggerAutoBackup();
+                setPostSentSuccess(true);
             }
 
             // Asymmetry Rule (§6.2): If not deposited to any sync endpoint (Bob has NO writable sync endpoint or network error)
@@ -682,10 +696,88 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                         {guarantorCheck.retentionOk !== null && guarantorCheck.retentionOk !== undefined && (
                                             <span>Retention: {guarantorCheck.retentionOk ? '✓' : '✕'}</span>
                                         )}
-                                        {guarantorCheck.ownServerPresent !== null && guarantorCheck.ownServerPresent !== undefined && (
-                                            <span>Own Server: {guarantorCheck.ownServerPresent ? '✓' : '✕'}</span>
-                                        )}
+                                        <span>
+                                            {t('voucher.signRequest.serversCount', '{{count}} Services', {
+                                                count: guarantorCheck.serverCount,
+                                            })}
+                                        </span>
                                     </div>
+                                    {guarantorCheck.passed && guarantorCheck.untrustedServersCount > 0 && (
+                                        <div className="mt-2 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-2">
+                                            <p className="text-[11px] font-semibold">
+                                                {t(
+                                                    'voucher.signRequest.untrustedServersHint',
+                                                    '{{count}} protection services in this voucher are not yet marked as trusted for Sync-Locks.',
+                                                    { count: guarantorCheck.untrustedServersCount }
+                                                )}
+                                            </p>
+                                            <ul className="text-[10px] font-mono space-y-0.5 text-amber-800">
+                                                {guarantorCheck.servers
+                                                    .filter((s) => !s.trusted)
+                                                    .map((s) => (
+                                                        <li key={s.lockPub} className="truncate">
+                                                            • {s.writeUrl}
+                                                        </li>
+                                                    ))}
+                                            </ul>
+                                            <Button
+                                                type="button"
+                                                size="xs"
+                                                variant="primary"
+                                                disabled={isTrustingServers || isSigning}
+                                                onClick={async () => {
+                                                    const untrusted = guarantorCheck.servers.filter((s) => !s.trusted);
+                                                    if (untrusted.length === 0) return;
+                                                    setIsTrustingServers(true);
+                                                    const succeededAdminPubs = new Set<string>();
+                                                    try {
+                                                        const trustedAll = await protectAction(
+                                                            async (password) => {
+                                                                for (const s of untrusted) {
+                                                                    await settingsService.setLockServerTrust(
+                                                                        s.adminPub,
+                                                                        true,
+                                                                        password ?? null
+                                                                    );
+                                                                    succeededAdminPubs.add(s.adminPub);
+                                                                }
+                                                                return true;
+                                                            },
+                                                            { requireFullAccess: true }
+                                                        );
+                                                        if (trustedAll) {
+                                                            await handleSign();
+                                                        }
+                                                    } catch (e) {
+                                                        setFeedbackMsg(translateError(e, t));
+                                                        setFeedbackType('error');
+                                                    } finally {
+                                                        if (succeededAdminPubs.size > 0) {
+                                                            setGuarantorCheck((prev) => {
+                                                                if (!prev) return prev;
+                                                                const updatedServers = prev.servers.map((s) =>
+                                                                    succeededAdminPubs.has(s.adminPub)
+                                                                        ? { ...s, trusted: true }
+                                                                        : s
+                                                                );
+                                                                return {
+                                                                    ...prev,
+                                                                    untrustedServersCount: updatedServers.filter((s) => !s.trusted).length,
+                                                                    servers: updatedServers,
+                                                                };
+                                                            });
+                                                        }
+                                                        setIsTrustingServers(false);
+                                                    }
+                                                }}
+                                            >
+                                                {t(
+                                                    'voucher.signRequest.trustAndSignBtn',
+                                                    'Trust these services & sign'
+                                                )}
+                                            </Button>
+                                        </div>
+                                    )}
                                     {guarantorCheck.issues.length > 0 && (
                                         <ul className="list-disc list-inside text-[11px] font-semibold space-y-0.5">
                                             {guarantorCheck.issues.map((issue) => (

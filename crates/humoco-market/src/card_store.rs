@@ -1,6 +1,6 @@
 use human_money_core::crypto::get_pubkey_from_user_id;
 
-use crate::model::{CardEnvelope, CardStore, StoredCard, WireFilter};
+use crate::model::{CardEnvelope, CardStore, StoredCard, WireFilter, MAX_CARDS_PER_PUBKEY};
 use crate::sd_card::{
     decoded_items, merge, strip_disclosures_beyond_distance, verify_sd_card, CardItem,
 };
@@ -61,8 +61,21 @@ pub fn haversine_km(a: (f64, f64), b: (f64, f64)) -> f64 {
 
 pub fn derive_effective_hops(env_hops: u8, card_did: &str, slot_writer_did: Option<&str>) -> u8 {
     match slot_writer_did {
-        Some(writer) if writer == card_did => 1,
-        Some(_) => env_hops.max(2),
+        Some(writer) => {
+            let same_author = writer == card_did
+                || matches!(
+                    (
+                        get_pubkey_from_user_id(writer),
+                        get_pubkey_from_user_id(card_did),
+                    ),
+                    (Ok(writer_pk), Ok(card_pk)) if writer_pk == card_pk
+                );
+            if same_author {
+                1
+            } else {
+                env_hops.max(2)
+            }
+        }
         None => env_hops,
     }
 }
@@ -86,6 +99,38 @@ pub fn accept_envelope(
     )
 }
 
+/// Records an explicit user deletion of `card_key` at `version` so concurrent sync
+/// polls cannot resurrect a card with `payload.v <= version`.
+pub fn mark_card_deleted(store: &mut CardStore, card_key: &str, version: u64) {
+    store
+        .deleted_card_versions
+        .entry(card_key.to_string())
+        .and_modify(|prev| *prev = (*prev).max(version))
+        .or_insert(version);
+}
+
+/// Accepts an envelope from an explicit manual user import (e.g., QR/URI/file),
+/// overriding any prior local deletion tombstone for the same version.
+pub fn accept_envelope_manual(
+    store: &mut CardStore,
+    env: &CardEnvelope,
+    now: u64,
+    max_stored_cards: usize,
+    own_coords: Option<(f64, f64)>,
+    is_offender: &dyn Fn(&str) -> bool,
+) -> AcceptOutcome {
+    accept_envelope_inner(
+        store,
+        env,
+        None,
+        now,
+        max_stored_cards,
+        own_coords,
+        is_offender,
+        false,
+    )
+}
+
 pub fn accept_envelope_with_writer(
     store: &mut CardStore,
     env: &CardEnvelope,
@@ -94,6 +139,29 @@ pub fn accept_envelope_with_writer(
     max_stored_cards: usize,
     own_coords: Option<(f64, f64)>,
     is_offender: &dyn Fn(&str) -> bool,
+) -> AcceptOutcome {
+    accept_envelope_inner(
+        store,
+        env,
+        slot_writer_did,
+        now,
+        max_stored_cards,
+        own_coords,
+        is_offender,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn accept_envelope_inner(
+    store: &mut CardStore,
+    env: &CardEnvelope,
+    slot_writer_did: Option<&str>,
+    now: u64,
+    max_stored_cards: usize,
+    own_coords: Option<(f64, f64)>,
+    is_offender: &dyn Fn(&str) -> bool,
+    respect_deletion_tombstones: bool,
 ) -> AcceptOutcome {
     if env.hops == 0 {
         return AcceptOutcome::RejectedHops;
@@ -115,6 +183,33 @@ pub fn accept_envelope_with_writer(
         return AcceptOutcome::RejectedExpired;
     }
 
+    const MAX_CLOCK_SKEW_SECS: u64 = 300;
+    const MAX_CARD_TTL_SECS: u64 = 4 * 366 * 86_400;
+
+    if card.payload.v > now.saturating_add(MAX_CLOCK_SKEW_SECS) {
+        return AcceptOutcome::Invalid("Card version timestamp exceeds allowed skew".to_string());
+    }
+    if card.payload.valid_until > now.saturating_add(MAX_CARD_TTL_SECS) {
+        return AcceptOutcome::Invalid(
+            "Card valid_until exceeds maximum allowed lifetime".to_string(),
+        );
+    }
+    for (item, _) in decoded_items(&card) {
+        if let CardItem::Ad(ad) = item {
+            if ad.published_at > now.saturating_add(MAX_CLOCK_SKEW_SECS)
+                || ad
+                    .renewed_at
+                    .is_some_and(|r| r > now.saturating_add(MAX_CLOCK_SKEW_SECS))
+                || ad.expires_at
+                    > now.saturating_add(crate::model::AD_MAX_DURATION_SECS + MAX_CLOCK_SKEW_SECS)
+            {
+                return AcceptOutcome::Invalid(
+                    "Ad timestamps exceed allowed future bounds".to_string(),
+                );
+            }
+        }
+    }
+
     if effective_hops > card.payload.max_hops {
         return AcceptOutcome::RejectedHops;
     }
@@ -123,18 +218,31 @@ pub fn accept_envelope_with_writer(
         return AcceptOutcome::RejectedOffender;
     }
 
+    let card_key = card.payload.recipient_id().to_string();
+    if respect_deletion_tombstones
+        && store
+            .deleted_card_versions
+            .get(&card_key)
+            .is_some_and(|&del_v| card.payload.v <= del_v)
+    {
+        return AcceptOutcome::IgnoredStale;
+    }
+
     // Receiver rule (honest app): strip disclosures beyond effective_hops
     strip_disclosures_beyond_distance(&mut card, effective_hops);
 
+    // Purge expired cards before enforcing per-pubkey and global capacity limits
+    store.cards.retain(|_, c| c.card.payload.valid_until > now);
+
     let pk_bytes = *pk.as_bytes();
-    let existing = store.cards.get_mut(&pk_bytes);
+    let existing = store.cards.get_mut(&card_key);
 
     let replaced = match existing {
         None => {
             let card_wire = crate::sd_card::render_wire(&card, effective_hops, WireFilter::Full)
                 .unwrap_or_else(|| env.card_wire.clone());
             store.cards.insert(
-                pk_bytes,
+                card_key.clone(),
                 StoredCard {
                     card: card.clone(),
                     card_wire,
@@ -157,8 +265,16 @@ pub fn accept_envelope_with_writer(
                 };
                 true
             } else if card.payload.v == ext.card.payload.v && card.jws == ext.card.jws {
-                merge(&mut ext.card, card.clone());
-                ext.hops = ext.hops.min(effective_hops);
+                if !merge(&mut ext.card, card.clone()) {
+                    return AcceptOutcome::Invalid(
+                        "Merged SD card violates card invariants".to_string(),
+                    );
+                }
+                ext.hops = if ext.hops == 0 {
+                    effective_hops
+                } else {
+                    ext.hops.min(effective_hops)
+                };
                 ext.card_wire = crate::sd_card::render_wire(&ext.card, ext.hops, WireFilter::Full)
                     .unwrap_or_else(|| ext.card_wire.clone());
                 false
@@ -170,8 +286,41 @@ pub fn accept_envelope_with_writer(
         }
     };
 
-    // Purge expired cards
-    store.cards.retain(|_, c| c.card.payload.valid_until > now);
+    // Enforce max MAX_CARDS_PER_PUBKEY cards per root public key:
+    // Evict tombstones before active cards, then larger hops, then older versions.
+    let same_pubkey = |c: &StoredCard| -> bool {
+        get_pubkey_from_user_id(&c.card.payload.did)
+            .ok()
+            .map(|k| *k.as_bytes())
+            == Some(pk_bytes)
+    };
+    let mut sibling_count = store.cards.values().filter(|c| same_pubkey(c)).count();
+    while sibling_count > MAX_CARDS_PER_PUBKEY {
+        let victim_key = store
+            .cards
+            .iter()
+            .filter(|(_, c)| same_pubkey(c))
+            .max_by(|(k1, c1), (k2, c2)| {
+                let t1 = c1.card.disclosures.is_empty();
+                let t2 = c2.card.disclosures.is_empty();
+                t1.cmp(&t2)
+                    .then_with(|| c1.hops.cmp(&c2.hops))
+                    .then_with(|| c2.card.payload.v.cmp(&c1.card.payload.v))
+                    .then_with(|| c2.received_at.cmp(&c1.received_at))
+                    .then_with(|| k1.cmp(k2))
+            })
+            .map(|(k, _)| k.clone());
+
+        if let Some(vk) = victim_key {
+            store.cards.remove(&vk);
+            sibling_count -= 1;
+            if vk == card_key {
+                return AcceptOutcome::IgnoredStale;
+            }
+        } else {
+            break;
+        }
+    }
 
     // Enforce max_stored_cards limit:
     // Evict card maximizing:
@@ -218,17 +367,22 @@ pub fn accept_envelope_with_writer(
                     .then_with(|| c2.received_at.cmp(&c1.received_at))
                     .then_with(|| k1.cmp(k2))
             })
-            .map(|(k, _)| *k);
+            .map(|(k, _)| k.clone());
 
         if let Some(k) = victim_pk {
             store.cards.remove(&k);
+            if k == card_key {
+                return AcceptOutcome::IgnoredStale;
+            }
         } else {
             break;
         }
     }
 
+    store.deleted_card_versions.remove(&card_key);
+
     AcceptOutcome::Accepted {
-        did: card.payload.did,
+        did: card_key,
         replaced,
     }
 }

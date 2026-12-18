@@ -8,6 +8,7 @@ import {
     FrontendAdInput,
     FrontendForwardCardExport,
     FrontendImportCardResult,
+    FrontendResolvedCardRecipient,
     FrontendMemberPolicyDto,
     FrontendSyncSetupDraft,
     FrontendSyncAdminStatus,
@@ -23,7 +24,7 @@ import {
 } from "../types";
 import { APP_EVENTS, emitAppEvent } from "../utils/appEvents";
 import { detectIsWifiConnection } from "../utils/networkStatus";
-import { notifyAppNoticesUpdated, notifyMyProfileUpdated } from "../utils/syncEvents";
+import { notifyAppNoticesUpdated, notifyMyProfileUpdated, notifySyncStatusUpdated } from "../utils/syncEvents";
 
 export const marketService = {
     getMyMarketProfile: async (password?: string): Promise<FrontendMyMarketProfile> => {
@@ -45,12 +46,10 @@ export const marketService = {
 
     setCardPublished: async (
         published: boolean,
-        deleteRemote: boolean = false,
         password?: string
     ): Promise<FrontendMyMarketProfile> => {
         const res = await invoke<FrontendMyMarketProfile>("set_card_published", {
             published,
-            deleteRemote,
             password: password || undefined,
         });
         notifyMyProfileUpdated(res);
@@ -63,6 +62,23 @@ export const marketService = {
             ad,
             password: password || undefined,
         });
+        emitAppEvent(APP_EVENTS.MARKET_CARD_UPDATED);
+        return res;
+    },
+
+    setAdPublished: async (
+        id: string,
+        published: boolean,
+        password?: string,
+        alsoPublishCard?: boolean
+    ): Promise<FrontendMyMarketProfile> => {
+        const res = await invoke<FrontendMyMarketProfile>("set_ad_published", {
+            id,
+            published,
+            password: password || undefined,
+            ...(alsoPublishCard !== undefined ? { alsoPublishCard } : {}),
+        });
+        notifyMyProfileUpdated(res);
         emitAppEvent(APP_EVENTS.MARKET_CARD_UPDATED);
         return res;
     },
@@ -94,6 +110,10 @@ export const marketService = {
         return await invoke<FrontendForwardCardExport>("export_forward_card", { did, password: password || undefined });
     },
 
+    resolveCardRecipient: async (payload: string): Promise<FrontendResolvedCardRecipient> => {
+        return await invoke<FrontendResolvedCardRecipient>("resolve_card_recipient", { payload });
+    },
+
     importContactCard: async (payload: string, password?: string): Promise<FrontendImportCardResult> => {
         const res = await invoke<FrontendImportCardResult>("import_contact_card", { payload, password: password || undefined });
         if (res?.status === 'accepted') {
@@ -101,11 +121,6 @@ export const marketService = {
             emitAppEvent(APP_EVENTS.CONTACTS_UPDATED);
         }
         return res;
-    },
-
-    deleteForeignContactCard: async (did: string, password?: string): Promise<void> => {
-        await invoke<void>("delete_foreign_contact_card", { did, password: password || undefined });
-        emitAppEvent(APP_EVENTS.MARKET_CARD_UPDATED);
     },
 
     getAdImage: async (ownerDid: string, imageToken: string, password?: string): Promise<string | null> => {
@@ -138,13 +153,6 @@ export const marketService = {
         });
     },
 
-    saveSyncSetupZip: async (filePath: string, password?: string): Promise<void> => {
-        return await invoke<void>("save_sync_setup_zip", {
-            filePath,
-            password: password || undefined,
-        });
-    },
-
     finalizeSyncSetup: async (baseUrl: string, password?: string): Promise<FrontendSyncAdminStatus> => {
         return await invoke<FrontendSyncAdminStatus>("finalize_sync_setup", {
             baseUrl,
@@ -171,13 +179,6 @@ export const marketService = {
         return await invoke<FrontendSyncAdminStatus>("update_sync_admin_config", {
             update,
             pushNow,
-            password: password || undefined,
-        });
-    },
-
-    blockSyncSlot: async (pubkeyHex64: string, password?: string): Promise<FrontendSyncAdminStatus> => {
-        return await invoke<FrontendSyncAdminStatus>("block_sync_slot", {
-            pubkeyHex64,
             password: password || undefined,
         });
     },
@@ -277,6 +278,10 @@ export const marketService = {
         const res = await invoke<FrontendMarketSyncResult>("sync_market_channels", payload);
         notifyAppNoticesUpdated();
         if (res) {
+            const hasRevokedOwnSyncs = (res.revokedOwnSyncs?.length ?? 0) > 0;
+            if (hasRevokedOwnSyncs) {
+                notifySyncStatusUpdated();
+            }
             if (res.importedCards > 0 || (res.newAds ?? 0) > 0) {
                 emitAppEvent(APP_EVENTS.MARKET_CARD_UPDATED);
             }
@@ -286,7 +291,13 @@ export const marketService = {
             if (res.importedWotLists > 0) {
                 emitAppEvent(APP_EVENTS.WOT_UPDATED);
             }
-            if (res.uploadedTo > 0 || res.polledSyncs > 0 || res.importedCards > 0 || res.importedWotLists > 0) {
+            if (
+                res.uploadedTo > 0 ||
+                res.polledSyncs > 0 ||
+                res.importedCards > 0 ||
+                res.importedWotLists > 0 ||
+                hasRevokedOwnSyncs
+            ) {
                 emitAppEvent(APP_EVENTS.SYNC_COMPLETED, { source: 'market' });
             }
         }
@@ -311,10 +322,6 @@ export const marketService = {
         return await invoke<FrontendAppNoticesResponse>("clear_app_notices", password ? { password } : {});
     },
 
-    deleteOwnSyncSlots: async (password?: string): Promise<number> => {
-        return await invoke<number>("delete_own_sync_slots", password ? { password } : {});
-    },
-
     previewContactTrustChange: async (
         did: string,
         newLevel: number,
@@ -325,9 +332,5 @@ export const marketService = {
             newLevel,
             password: password || undefined,
         });
-    },
-
-    syncChannelMembers: async (password?: string): Promise<number> => {
-        return await invoke<number>("sync_channel_members", password ? { password } : {});
     },
 };

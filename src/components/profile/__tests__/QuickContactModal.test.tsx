@@ -153,7 +153,7 @@ describe('QuickContactModal Component', () => {
         fireEvent.click(publishBtn);
 
         await waitFor(() => {
-            expect(marketService.setCardPublished).toHaveBeenCalledWith(true, false, 'pw');
+            expect(marketService.setCardPublished).toHaveBeenCalledWith(true, 'pw');
             expect(screen.getByTestId('share-card-save-file-button')).toBeInTheDocument();
             expect(screen.getByTestId('share-card-qr-img')).toBeInTheDocument();
         });
@@ -202,5 +202,26 @@ describe('QuickContactModal Component', () => {
             expect(save).toHaveBeenCalled();
             expect(writeFile).toHaveBeenCalledWith('/tmp/charlie.hmcard', expect.anything());
         });
+    });
+
+    it('translates structured BackendError codes when loading quick contact fails', async () => {
+        vi.mocked(profileService.getMyQuickContact).mockRejectedValueOnce({
+            code: 'error.auth.sessionTimeout',
+            message: 'raw session timeout backend text',
+        });
+
+        render(
+            <QuickContactModal
+                isOpen={true}
+                onClose={vi.fn()}
+            />
+        );
+
+        await waitFor(() => {
+            expect(
+                screen.getByText('Session timed out. Please provide your password.')
+            ).toBeInTheDocument();
+        });
+        expect(screen.queryByText('raw session timeout backend text')).not.toBeInTheDocument();
     });
 });

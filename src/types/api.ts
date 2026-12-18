@@ -1,8 +1,8 @@
 // src/types/api.ts
 
-import { ReceiveSuccessPayload, IntentDispatchObservation } from './transaction';
+import { PendingReceiveCommit, ReceiveSuccessPayload, IntentDispatchObservation } from './transaction';
 import { VoucherDetails } from './voucher';
-import { FrontendSyncDescriptor, StoredPublicSync } from './market';
+import { FrontendPostDepositResult, FrontendSyncDescriptor, StoredPublicSync } from './market';
 import type { HelpTopicId } from '../help/helpTopics';
 
 export type PrivacyDefault = 'ask' | 'stealth' | 'public';
@@ -19,76 +19,37 @@ export type SettingsSection =
     | 'connection'
     | 'advanced';
 
-export interface LockServerProbeResult {
+export interface LockServerItemDto {
     writeUrl: string;
     readUrl: string;
-    dropPub: string;
     adminPub: string;
     lockPub: string;
-    delegationValid: boolean;
-    wafProbePassed: boolean;
-    selftestPassed: boolean;
-    keyLeakSafe: boolean;
-    passed: boolean;
-    latencyMs: number;
-    maxRetentionQuarter: number;
-    powBaseBits: number;
+    source: 'own' | 'circle' | 'public' | 'cache' | string;
+    status: 'ok' | 'unreachable' | 'no_lock' | 'unverified' | string;
+    trusted: boolean;
     allowPowTickets: boolean;
-    inodeWarning: boolean;
-    usedInodes: number;
-    maxInodes: number;
+    maxRetentionQuarter: number;
     probedAtSecs: number;
     error?: string | null;
 }
 
-export interface StoredAnchorServerMeta {
-    writeUrl: string;
-    readUrl: string;
-    dropPub: string;
-    adminPub: string;
-    lockPub: string;
-    nominatedBy: string;
-    operatorDomain?: string | null;
-    asn?: string | null;
-    infoFetchedAtSecs: number;
-    maxRetentionQuarter: number;
-    powBaseBits: number;
-}
-
-export interface StoredAnchorTemplateMeta {
-    anchorId: string;
-    label: string;
-    threshold: number;
-    retainUntilQuarter: number;
-    createdAtSecs: number;
-    servers: StoredAnchorServerMeta[];
-}
-
-export interface NominatedLockServerMeta {
-    writeUrl: string;
-    readUrl: string;
-    dropPub: string;
-    adminPub: string;
-    lockPub: string;
-    asn?: string | null;
-    probedAtSecs: number;
-}
-
-export interface AnchorServerInputDto {
-    writeUrl: string;
-    nominatedBy: 'creator' | 'guarantor';
-    guarantorIndex?: number | null;
-    asn?: string | null;
-}
-
-export interface L2LockStatusDto {
-    status: 'Ok' | 'Syncing' | 'NoServers' | 'Degraded';
+export interface LockProtectionOverviewDto {
+    status: 'ready' | 'degraded' | 'none' | 'syncing' | string;
+    readyTrustedCount: number;
+    servers: LockServerItemDto[];
+    hasOfflineCachedAnchor: boolean;
     unresolvedIntentsCount: number;
     pendingRestoreReconciliation: boolean;
-    templatesCount: number;
-    hasOwnNominatedServer: boolean;
-    staleServersCount: number;
-    maxProbeAgeSecs?: number | null;
+    expectedLockPubs?: string[];
+    expectedThreshold?: number;
+    expectedSource?: 'live' | 'cached' | 'none' | string;
+}
+
+export interface GuarantorServerTrustDto {
+    writeUrl: string;
+    adminPub: string;
+    lockPub: string;
+    trusted: boolean;
 }
 
 export interface GuarantorAnchorCheckDto {
@@ -96,10 +57,13 @@ export interface GuarantorAnchorCheckDto {
     passed: boolean;
     hasLayer2Anchor: boolean;
     retentionOk?: boolean | null;
-    ownServerPresent?: boolean | null;
     sybilIndependentCount: number;
     threshold: number;
     serverCount: number;
+    untrustedServersCount: number;
+    unverifiedDelegationsCount?: number;
+    offenderCheckUnverified?: boolean;
+    servers: GuarantorServerTrustDto[];
     issues: string[];
 }
 
@@ -139,37 +103,8 @@ export interface ClaimBundleDto {
     bundleId: string;
     guarantorId: string;
     claimedAmount: string;
-}
-
-export type DeadQuorumSwapStatus =
-    | 'awaiting_guarantor_signatures'
-    | 'pending_l2_lock'
-    | 'completed';
-
-export interface ApprovedSwapClaimDto {
-    claimantDid: string;
-    voucherId: string;
-    tipTId: string;
-    approvedAmount: string;
-    replacementVoucherId?: string | null;
-    replacementLocalInstanceId?: string | null;
-    replacementBundleId?: string | null;
-    replacementBundleBytes?: number[] | null;
-    replacementIntentLocalId?: string | null;
-    status: DeadQuorumSwapStatus;
-}
-
-export interface RejectedSwapClaimDto {
-    claimantDid: string;
-    voucherId: string;
-    tipTId: string;
-    reason: string;
-}
-
-export interface DeadQuorumAdjudicationDto {
-    approved: ApprovedSwapClaimDto[];
-    rejected: RejectedSwapClaimDto[];
-    doubleSpendProofsCount: number;
+    postDeposit?: FrontendPostDepositResult | null;
+    postDepositError?: string | null;
 }
 
 export interface UiPreferences {
@@ -195,24 +130,40 @@ export interface SecurityPolicy {
     syncBackupEnabled: boolean;
     backupSyncFolder?: string | null;
     backupProtectionMode?: string | null;
-    ownNominatedLockServer?: NominatedLockServerMeta | null;
+    lockTrustByAdminPub?: Record<string, boolean>;
     marketSelectedSyncs: FrontendSyncDescriptor[];
     publicSyncs: StoredPublicSync[];
 }
 
-export interface InternalLifecycleState {
+export type WalletSyncAlertKind =
+    | 'stale_local_backup'
+    | 'fork_detected'
+    | 'server_rollback'
+    | 'unexpected_data_loss';
+
+export interface WalletSyncAlert {
+    kind: WalletSyncAlertKind | string;
+    mirrorWriteUrl: string;
+    remoteEpoch?: number | null;
+    remoteTxNonce?: number | null;
+    localEpoch: number;
+    localTxNonce: number;
+    detectedAt: string;
+    hasSignedAckProof: boolean;
+}
+
+export interface FrontendLifecycleStateDto {
     pendingRestoreL2Reconciliation: boolean;
     backupDirty: boolean;
     lastBackupAt?: string | null;
     lastSyncBackupAt?: string | null;
-    l2ProbeCache: Record<string, LockServerProbeResult>;
-    l2AnchorTemplatesMeta: StoredAnchorTemplateMeta[];
+    walletSyncAlert?: WalletSyncAlert | null;
 }
 
 export interface AppConfigDto {
     uiPreferences: UiPreferences;
     securityPolicy: SecurityPolicy;
-    lifecycle: InternalLifecycleState;
+    lifecycle: FrontendLifecycleStateDto;
 }
 
 export interface UiPreferencesPatch {
@@ -301,12 +252,12 @@ export type AppState =
     | { view: "create_voucher"; previousView?: AppState }
     | { view: "voucher_details"; voucherId: string; previousView?: AppState }
     | { view: "send_vouchers"; initialRecipientId?: string; initialVoucherId?: string; initialNote?: string; initialPaymentUri?: string }
-    | { view: "receive_bundle"; droppedFile?: { name: string; bytes: number[] } }
+    | { view: "receive_bundle"; droppedFile?: { name: string; bytes: number[]; launchItem?: string } }
     | { view: "transaction_history" }
     | { view: "transfer_success"; bundleData: number[]; recipientId: string; summary: string; l2Dispatch?: IntentDispatchObservation[]; bundleId?: string; depositedTo?: number; recipientDepositedTo?: number; depositError?: string }
-    | { view: "receive_success"; payload: ReceiveSuccessPayload }
+    | { view: "receive_success"; payload: ReceiveSuccessPayload; pendingCommit?: PendingReceiveCommit; launchItem?: string }
     | { view: "address_book"; initialSearchQuery?: string; initialOpenAddModal?: boolean; initialContactPayload?: string; previousView?: AppState }
-    | { view: "sign_request"; voucherData: VoucherDetails; requestMsgId?: string; senderDid?: string; anchorManifestJson?: string }
+    | { view: "sign_request"; voucherData: VoucherDetails; requestMsgId?: string; senderDid?: string; anchorManifestJson?: string; anchorDelegationsJson?: string }
     | { view: "conflict_details"; proofId: string; previousView?: AppState }
     | { view: "conflict_list" }
     | { view: "wallet"; initialStatusFilter?: string; initialStandardFilter?: string; initialFilter?: 'all' | 'received' | 'own' | 'expiringSoon' }

@@ -1,12 +1,24 @@
 import { invoke } from "@tauri-apps/api/core";
-import { afterWalletMutation } from "../sync/autoBackup";
-import { TransactionRecord, AssetClassSummary, ReceiveSuccessPayload, WalletEvent, SourceTransfer, IntentDispatchObservation, PurchaseCompletion } from "../types";
+import { afterWalletMutation } from "../sync/syncBridge";
+import { notifyPostInboxUpdated } from "./postService";
+import {
+    TransactionRecord,
+    AssetClassSummary,
+    ReceiveCommitMode,
+    ReceiveSuccessPayload,
+    WalletEvent,
+    SourceTransfer,
+    IntentDispatchObservation,
+    FrontendPostDepositResult,
+} from "../types";
 
 interface ReceiveBundleArgs {
     bundleData: number[];
     standardDefinitionsToml: Record<string, string>;
     password?: string;
     forceAcceptToleranceBundle: boolean;
+    commitMode?: ReceiveCommitMode;
+    purchaseId?: string;
 }
 
 export interface CreateBundleArgs {
@@ -17,6 +29,7 @@ export interface CreateBundleArgs {
     standardDefinitionsToml: Record<string, string>;
     usePrivacyMode: boolean;
     sendCardOverride?: boolean | null;
+    depositToPost?: boolean;
     password?: string | null;
 }
 
@@ -25,12 +38,13 @@ export interface CreateBundleResult {
     bundleId: string;
     involvedSourcesDetails: unknown[];
     l2Dispatch?: IntentDispatchObservation[];
+    postDeposit?: FrontendPostDepositResult;
+    postDepositError?: string;
 }
 
 export interface ScoreBreakdown {
     sBoomerang: number;
     sEigen: number;
-    sCorridor: number;
     sAge: number;
     sChain: number;
     sFit: number;
@@ -86,15 +100,13 @@ export const transferService = {
             standardDefinitionsToml: args.standardDefinitionsToml,
             usePrivacyMode: args.usePrivacyMode,
             sendCardOverride: args.sendCardOverride ?? null,
+            depositToPost: args.depositToPost ?? false,
             password: args.password
         });
         afterWalletMutation(args.password);
-        return result;
-    },
-
-    saveTransactionRecord: async (record: TransactionRecord, password?: string) => {
-        const result = await invoke<void>("save_transaction_record", { record, password });
-        afterWalletMutation(password);
+        if (result?.postDeposit) {
+            notifyPostInboxUpdated();
+        }
         return result;
     },
 
@@ -107,29 +119,17 @@ export const transferService = {
             bundleData: args.bundleData,
             standardDefinitionsToml: args.standardDefinitionsToml,
             password: args.password,
-            forceAcceptToleranceBundle: args.forceAcceptToleranceBundle
+            forceAcceptToleranceBundle: args.forceAcceptToleranceBundle,
+            commitMode: args.commitMode ?? "onlineVerify",
+            purchaseId: args.purchaseId ?? null,
         });
-        afterWalletMutation(args.password);
+        if (result?.newlyCommitted !== false) {
+            afterWalletMutation(args.password);
+        }
         return result;
     },
 
     getEventHistory: async (offset: number, limit: number) => {
         return await invoke<WalletEvent[]>("get_event_history", { offset, limit });
-    },
-
-    checkoutReceivedBundle: async (args: {
-        purchaseId: string;
-        bundleData: number[];
-        standardDefinitionsToml: Record<string, string>;
-        password?: string | null;
-    }) => {
-        const result = await invoke<PurchaseCompletion>("checkout_received_bundle", {
-            purchaseId: args.purchaseId,
-            bundleData: args.bundleData,
-            standardDefinitionsToml: args.standardDefinitionsToml,
-            password: args.password ?? null,
-        });
-        afterWalletMutation(args.password);
-        return result;
     },
 };

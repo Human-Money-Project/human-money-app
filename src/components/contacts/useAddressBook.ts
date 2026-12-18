@@ -1,5 +1,5 @@
 // src/components/contacts/useAddressBook.ts
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { contactService } from '../../services/contactService';
 import { marketService } from '../../services/marketService';
@@ -10,7 +10,8 @@ import { wotService } from '../../services/wotService';
 import { useOptionalNavigation } from '../../context/NavigationContext';
 import { useSession } from '../../context/SessionContext';
 import { useRateLimitCooldown } from '../../hooks/useRateLimitCooldown';
-import { channelMembersSyncManager } from '../../sync/channelMembersSyncManager';
+import { isRateLimitErrorMessage } from '../../sync/rateLimitManager';
+import { wakeSyncCoordinator } from '../../sync/syncBridge';
 import {
     Contact,
     FrontendMarketSyncResult,
@@ -99,6 +100,7 @@ export function useAddressBook({
     const [pendingWotImportBytes, setPendingWotImportBytes] = useState<number[] | null>(null);
     const [isWotPasswordModalOpen, setIsWotPasswordModalOpen] = useState(false);
     const [wotContainerPassword, setWotContainerPassword] = useState('');
+    const [wotPasswordError, setWotPasswordError] = useState<string | null>(null);
     const [isImportingWot, setIsImportingWot] = useState(false);
     const [isSyncingServices, setIsSyncingServices] = useState(false);
     const [feedbackMsg, setFeedbackMsg] = useState<AddressBookFeedback | null>(null);
@@ -116,11 +118,22 @@ export function useAddressBook({
 
     const hasSyncService = (syncOverview?.connectedCount ?? 0) > 0;
 
+    const mountedRef = useRef(true);
+    const loadSeqRef = useRef(0);
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
+
     const handleNavigateToSyncSettings = useCallback(() => {
         navigation?.navigateToSettingsSection?.('sync');
     }, [navigation]);
 
     const loadContacts = useCallback(async () => {
+        const seq = ++loadSeqRef.current;
         setIsLoading(true);
         try {
             const [contactsResult, summaryResult, providersResult, postInbox, dropStatus, protectionStatus] =
@@ -139,6 +152,7 @@ export function useAddressBook({
                     recoveryService.getRecoveryProtectionStatus().catch(() => null),
                 ]);
 
+            if (!mountedRef.current || seq !== loadSeqRef.current) return;
             setContacts(contactsResult);
             setWotSummary(summaryResult ?? null);
             setProviders(providersResult ?? []);
@@ -161,9 +175,12 @@ export function useAddressBook({
                 }
             }
         } catch (err) {
+            if (!mountedRef.current || seq !== loadSeqRef.current) return;
             logger.error('Failed to load contacts: ' + stringifyError(err));
         } finally {
-            setIsLoading(false);
+            if (mountedRef.current && seq === loadSeqRef.current) {
+                setIsLoading(false);
+            }
         }
     }, []);
 
@@ -218,11 +235,8 @@ export function useAddressBook({
             const wasNew = !contacts.some((c) => isExactSameUserId(c.did, contact.did));
             await protectAction(async (pwd) => {
                 await contactService.saveContact(contact, pwd || undefined);
-                marketService.probeContactSyncs?.(false, pwd || undefined)
-                    ?.then(() => notifySyncStatusUpdated())
-                    ?.catch(() => {});
             });
-            channelMembersSyncManager.trigger({ delayMs: 1500, resetQuota: true });
+            void wakeSyncCoordinator({ syncMembers: true });
             await loadContacts();
             if (wasNew) {
                 const displayName =
@@ -251,11 +265,12 @@ export function useAddressBook({
             await protectAction(async (pwd) => {
                 await contactService.deleteContact(deleteRequest, pwd || undefined);
             });
-            channelMembersSyncManager.trigger({ delayMs: 1500, resetQuota: true });
+            void wakeSyncCoordinator({ syncMembers: true });
             await loadContacts();
             logger.info('Contact deleted');
         } catch (err) {
             logger.error('Failed to delete contact: ' + stringifyError(err));
+            setFeedbackMsg({ type: 'error', message: translateError(err, t) });
         } finally {
             setDeleteRequest(null);
         }
@@ -342,6 +357,7 @@ export function useAddressBook({
 
     const executeImportWot = async (fileBytes: number[], password?: string) => {
         setIsImportingWot(true);
+        setWotPasswordError(null);
         try {
             const result = await protectAction(async (walletPassword) =>
                 wotService.importPackage({
@@ -353,8 +369,9 @@ export function useAddressBook({
             setIsWotPasswordModalOpen(false);
             setPendingWotImportBytes(null);
             setWotContainerPassword('');
+            setWotPasswordError(null);
             if (result) {
-                channelMembersSyncManager.trigger({ delayMs: 1500, resetQuota: true });
+                void wakeSyncCoordinator({ syncMembers: true });
                 if (result.isProviderFilter) {
                     setFeedbackMsg({
                         type: 'success',
@@ -386,6 +403,11 @@ export function useAddressBook({
             if (isPasswordRequired) {
                 setPendingWotImportBytes(fileBytes);
                 setIsWotPasswordModalOpen(true);
+                if (password !== undefined) {
+                    setWotPasswordError(
+                        t('contacts.wotWrongPasswordError', 'Falsches Passwort oder Datei konnte nicht entschlüsselt werden.'),
+                    );
+                }
                 return;
             }
             logger.error('Failed to import WoT package: ' + errorStr);
@@ -417,7 +439,7 @@ export function useAddressBook({
             await protectAction(async (pwd) => {
                 await wotService.setProviderTrust(issuerDid, level, pwd || null);
             });
-            channelMembersSyncManager.trigger({ delayMs: 1500, resetQuota: true });
+            void wakeSyncCoordinator({ syncMembers: true });
             await loadContacts();
         } catch (err) {
             logger.error('Failed to set provider trust: ' + stringifyError(err));
@@ -450,7 +472,7 @@ export function useAddressBook({
             await protectAction(async (pwd) => {
                 await wotService.removeProvider(deleteProviderRequest.issuerDid, pwd || null);
             });
-            channelMembersSyncManager.trigger({ delayMs: 1500, resetQuota: true });
+            void wakeSyncCoordinator({ syncMembers: true });
             setFeedbackMsg({ type: 'success', message: t('contacts.providerRemovedSuccess') });
             await loadContacts();
         } catch (err) {
@@ -468,7 +490,10 @@ export function useAddressBook({
     ) => {
         const allErrors = [...(res?.errors ?? []), ...(postRes?.errors ?? [])];
         if (allErrors.length > 0) {
-            const has429 = allErrors.some((e) => e.includes('429') || e.toLowerCase().includes('rate limit'));
+            const has429 =
+                (res?.retryAfterSecs != null && res.retryAfterSecs > 0) ||
+                (postRes?.retryAfterSecs != null && postRes.retryAfterSecs > 0) ||
+                allErrors.some((e) => isRateLimitErrorMessage(e));
             const errorMsg = has429
                 ? `${t('contacts.syncServicesErrors', 'Fehler beim Synchronisieren:')} Rate-Limit erreicht (HTTP 429). Bitte später erneut versuchen.`
                 : `${t('contacts.syncServicesErrors', 'Fehler beim Synchronisieren:')} ${allErrors.join(', ')}`;
@@ -484,10 +509,16 @@ export function useAddressBook({
             totalPolled > 0 ||
             totalUploaded > 0 ||
             (res?.importedWotLists ?? 0) > 0 ||
+            (postRes?.importedWotLists ?? 0) > 0 ||
             (res?.importedCards ?? 0) > 0;
 
         if (!hasActivity) {
-            if (res?.skippedWifiOnly || postRes?.skippedWifiOnly) {
+            if (
+                res?.status === 'skippedWifiOnly' ||
+                res?.status === 'skippedCooldown' ||
+                res?.status === 'sessionSuperseded' ||
+                postRes?.skippedWifiOnly
+            ) {
                 return;
             }
             setFeedbackMsg({
@@ -504,16 +535,17 @@ export function useAddressBook({
             return;
         }
 
+        const totalImportedWotLists = (res?.importedWotLists ?? 0) + (postRes?.importedWotLists ?? 0);
         setFeedbackMsg({
             type: 'success',
             message: t(
                 'contacts.syncServicesSuccess',
                 'Sync-Dienste synchronisiert: {{wot}} Vertrauensliste(n), {{cards}} Angebot(e).',
-                { wot: res?.importedWotLists ?? 0, cards: res?.importedCards ?? 0 },
+                { wot: totalImportedWotLists, cards: res?.importedCards ?? 0 },
             ),
         });
         const hasAnyNew =
-            (res?.importedWotLists ?? 0) > 0 ||
+            totalImportedWotLists > 0 ||
             (res?.importedCards ?? 0) > 0 ||
             (postRes?.importedPayments ?? 0) > 0 ||
             (postRes?.newWotHandshakes ?? 0) > 0;
@@ -557,7 +589,11 @@ export function useAddressBook({
     };
 
     const handleAcceptHandshake = async (handshake: FrontendPendingWotHandshake) => {
-        const level = handshakeAcceptedLevels[handshake.msgId] ?? handshake.proposedLevel ?? 1;
+        const clampedProposed =
+            handshake.proposedLevel >= 0 && handshake.proposedLevel <= 3
+                ? handshake.proposedLevel
+                : 1;
+        const level = handshakeAcceptedLevels[handshake.msgId] ?? clampedProposed;
         const returnHandshake = handshakeReturnFlags[handshake.msgId] ?? handshake.replyRequested ?? true;
         setIsAcceptingHandshake(handshake.msgId);
         try {
@@ -673,6 +709,8 @@ export function useAddressBook({
         setIsWotPasswordModalOpen,
         wotContainerPassword,
         setWotContainerPassword,
+        wotPasswordError,
+        setWotPasswordError,
         isImportingWot,
         isSyncingServices,
         feedbackMsg,

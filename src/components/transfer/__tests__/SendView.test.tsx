@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi, Mock } from 'vitest';
 import { SendView } from '../SendView';
@@ -111,7 +112,6 @@ amount_decimal_places = 4`,
       syncBackupEnabled: true,
       backupSyncFolder: null,
       backupProtectionMode: null,
-      ownNominatedLockServer: null,
       marketSelectedSyncs: [],
       publicSyncs: [],
     },
@@ -120,14 +120,12 @@ amount_decimal_places = 4`,
       backupDirty: false,
       lastBackupAt: null,
       lastSyncBackupAt: null,
-      l2ProbeCache: {},
-      l2AnchorTemplatesMeta: [],
     },
   };
 
   beforeEach(() => {
     vi.clearAllMocks();
-    (invoke as Mock).mockImplementation((cmd: string) => {
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
       if (cmd === 'get_voucher_summaries') {
         return Promise.resolve(mockVouchers);
       }
@@ -158,6 +156,33 @@ amount_decimal_places = 4`,
           organization: 'Test Org',
           firstName: 'Test',
           lastName: 'User',
+        });
+      }
+      if (cmd === 'prepare_transfer_plan') {
+        const target = String(args?.targetAmount ?? '1');
+        return Promise.resolve({
+          selected: [
+            {
+              localInstanceId: 'voucher1',
+              score: 5000,
+              breakdown: {
+                sBoomerang: 0,
+                sEigen: 0,
+                sAge: 0,
+                sChain: 0,
+                sFit: 0,
+                sWot: 5000,
+              },
+              reason: 'greedy',
+              amount: mockVouchers[0].currentAmount,
+              standardUuid: 'a1b2c3d4-e5f6-4789-8012-3456789abcde',
+            },
+          ],
+          totalSelected: target,
+          target,
+          needsSplit: true,
+          planReason: 'greedy',
+          minRecipientTrustPercent: 100,
         });
       }
       return Promise.resolve(undefined);
@@ -335,11 +360,11 @@ amount_decimal_places = 4`,
     await waitFor(() => expect(screen.getByRole('textbox', { name: /User ID/i })).toBeInTheDocument());
 
     const recipientInput = screen.getByRole('textbox', { name: /User ID/i });
-    const payUri = 'humoco://pay?to=did:key:z999&amount=42.50&std=FreeTaler&note=Honey';
+    const payUri = 'humoco://pay?to=did:key:z6MkuRecipient99999999999999999999&amount=42.50&std=FreeTaler&note=Honey';
     fireEvent.change(recipientInput, { target: { value: payUri } });
 
     await waitFor(() => {
-      expect(recipientInput).toHaveValue('did:key:z999');
+      expect(recipientInput).toHaveValue('did:key:z6MkuRecipient99999999999999999999');
     });
 
     const targetAmountInput = screen.getByPlaceholderText('0.00');
@@ -441,9 +466,6 @@ amount_decimal_places = 4`,
           bundleId: 'bundle-123',
           involvedSourcesDetails: [],
         });
-      }
-      if (cmd === 'save_transaction_record') {
-        return Promise.resolve(undefined);
       }
       return Promise.resolve(undefined);
     });
@@ -610,9 +632,6 @@ amount_decimal_places = 4`,
           involvedSourcesDetails: [],
         });
       }
-      if (cmd === 'save_transaction_record') {
-        return Promise.resolve(undefined);
-      }
       if (cmd === 'deposit_transfer_to_post') {
         return Promise.resolve({ msgId: 'm1', depositedTo: 1, errors: [] });
       }
@@ -653,14 +672,14 @@ amount_decimal_places = 4`,
 
     const recipientInput = screen.getByRole('textbox', { name: /User ID/i });
     const payUri =
-      'humoco://pay?to=did:key:z999&amount=42.50&std=11111111-1111-1111-1111-111111111111&stdName=SonnenTaler';
+      'humoco://pay?to=did:key:z6MkuRecipient99999999999999999999&amount=42.50&std=11111111-1111-1111-1111-111111111111&stdName=SonnenTaler';
     fireEvent.change(recipientInput, { target: { value: payUri } });
 
     await waitFor(() => {
       expect(screen.getByText(/SonnenTaler/i)).toBeInTheDocument();
     });
 
-    expect(recipientInput).toHaveValue('did:key:z999');
+    expect(recipientInput).toHaveValue('did:key:z6MkuRecipient99999999999999999999');
     const targetAmountInput = document.getElementById('target-amount') as HTMLInputElement;
     expect(targetAmountInput.value).toBe('');
   });
@@ -674,17 +693,15 @@ amount_decimal_places = 4`,
           bundleId: 'bundle-123',
           involvedSourcesDetails: [],
           l2Dispatch: [],
+          postDepositError: {
+            code: 'error.network.l2Offline',
+            message: 'Sync server unreachable',
+            details: {},
+          },
         });
-      }
-      if (cmd === 'save_transaction_record') {
-        return Promise.resolve(undefined);
       }
       if (cmd === 'deposit_transfer_to_post') {
-        return Promise.reject({
-          code: 'error.network.l2Offline',
-          message: 'Sync server unreachable',
-          details: {},
-        });
+        return Promise.reject(new Error('deposit_transfer_to_post should not be called separately when depositToPost is atomic'));
       }
       return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
     });
@@ -705,9 +722,14 @@ amount_decimal_places = 4`,
     fireEvent.click(confirmBtn);
 
     await waitFor(() => {
-      expect(invoke).toHaveBeenCalledWith('create_transfer_bundle', expect.any(Object));
-      expect(invoke).toHaveBeenCalledWith('deposit_transfer_to_post', expect.objectContaining({ bundleId: 'bundle-123' }));
+      expect(invoke).toHaveBeenCalledWith(
+        'create_transfer_bundle',
+        expect.objectContaining({
+          depositToPost: true,
+        }),
+      );
     });
+    expect(invoke).not.toHaveBeenCalledWith('deposit_transfer_to_post', expect.any(Object));
     expect(invoke).not.toHaveBeenCalledWith('save_transaction_record', expect.any(Object));
     expect(screen.queryByText(/Transfer failed/i)).not.toBeInTheDocument();
 
@@ -780,7 +802,6 @@ amount_decimal_places = 4`,
               breakdown: {
                 sBoomerang: 0,
                 sEigen: 0,
-                sCorridor: 0,
                 sAge: 0,
                 sChain: 0,
                 sFit: 0,
@@ -863,7 +884,6 @@ amount_decimal_places = 4`,
               breakdown: {
                 sBoomerang: 0,
                 sEigen: 0,
-                sCorridor: 0,
                 sAge: 0,
                 sChain: 0,
                 sFit: 0,
@@ -893,11 +913,11 @@ amount_decimal_places = 4`,
 
     const recipientInput = screen.getByTestId('recipient-search-input');
     fireEvent.change(recipientInput, {
-      target: { value: 'humoco://pay?to=did:key:z999999999999&amount=42.50&std=FreeTaler&note=Honey' },
+      target: { value: 'humoco://pay?to=did:key:z6MkuRecipient99999999999999999999&amount=42.50&std=FreeTaler&note=Honey' },
     });
 
     await waitFor(() => {
-      expect(recipientInput).toHaveValue('did:key:z999999999999');
+      expect(recipientInput).toHaveValue('did:key:z6MkuRecipient99999999999999999999');
     });
     expect(screen.getByPlaceholderText('0.00')).toHaveValue(42.5);
     expect(screen.getByPlaceholderText(/note or reference/i)).toHaveValue('Honey');
@@ -906,7 +926,7 @@ amount_decimal_places = 4`,
       expect(invoke).toHaveBeenCalledWith(
         'prepare_transfer_plan',
         expect.objectContaining({
-          recipientId: 'did:key:z999999999999',
+          recipientId: 'did:key:z6MkuRecipient99999999999999999999',
           targetAmount: '42.50',
         })
       );
@@ -930,16 +950,27 @@ amount_decimal_places = 4`,
     });
     expect(recipientInput).toHaveValue(contactDid);
 
-    const cardDid = 'did:key:z6MkwCardUser22222222222222222222';
-    const cardB64 = Buffer.from(JSON.stringify({ did: cardDid, card_wire: 'a.b.c' }), 'utf8')
-      .toString('base64')
-      .replace(/\+/g, '-')
-      .replace(/\//g, '_')
-      .replace(/=+$/, '');
+    const cardDid = 'shop:9ab@did:key:z6MkwCardUser22222222222222222222';
+    const cardWirePayload = Buffer.from(JSON.stringify({ did: cardDid }), 'utf8').toString('base64url');
+    const cardB64 = Buffer.from(JSON.stringify({ card_wire: `header.${cardWirePayload}.sig` }), 'utf8')
+      .toString('base64url');
+    const prevImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'resolve_card_recipient') {
+        return Promise.resolve({
+          recipientId: cardDid,
+          did: 'did:key:z6MkwCardUser22222222222222222222',
+          displayName: 'Bob Shop',
+        });
+      }
+      return prevImpl ? prevImpl(cmd, args) : Promise.resolve(undefined);
+    });
     fireEvent.change(recipientInput, {
       target: { value: `humoco://card?env=${cardB64}` },
     });
-    expect(recipientInput).toHaveValue(cardDid);
+    await waitFor(() => {
+      expect(recipientInput).toHaveValue(cardDid);
+    });
   });
 
   it('clears knownOffender trust alert immediately on recipient change before debounce settles', async () => {
@@ -999,6 +1030,164 @@ amount_decimal_places = 4`,
     expect(switchedStd.privacyMode).toBeNull();
     expect(switchedStd.privacyError).toBe(false);
     expect(switchedStd.targetAmountStr).toBe('');
+  });
+
+  it('H5: locks Send while amount preview is pending after 10 -> 1 change and confirms exact snapshot', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'prepare_transfer_plan') {
+        const target = String(args?.targetAmount ?? '');
+        const amt = target === '10' ? '10.00' : '1.00';
+        return Promise.resolve({
+          selected: [
+            {
+              localInstanceId: 'voucher1',
+              score: 5000,
+              breakdown: {
+                sBoomerang: 0,
+                sEigen: 0,
+                sAge: 0,
+                sChain: 0,
+                sFit: 0,
+                sWot: 5000,
+              },
+              reason: 'greedy',
+              amount: amt,
+              standardUuid: 'a1b2c3d4-e5f6-4789-8012-3456789abcde',
+            },
+          ],
+          totalSelected: amt,
+          target,
+          needsSplit: true,
+          planReason: 'greedy',
+          minRecipientTrustPercent: 100,
+        });
+      }
+      if (cmd === 'create_transfer_bundle') {
+        return Promise.resolve({
+          bundleData: [1, 2, 3],
+          bundleId: 'bundle-h5',
+          involvedSourcesDetails: [],
+          l2Dispatch: [],
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(<UiModeProvider initialMode="expert"><SendView /></UiModeProvider>);
+    const recipientInput = await screen.findByTestId('recipient-search-input');
+    fireEvent.change(recipientInput, { target: { value: 'did:key:z4567890123' } });
+
+    const amountInput = document.getElementById('target-amount') as HTMLInputElement;
+    fireEvent.change(amountInput, { target: { value: '10' } });
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'prepare_transfer_plan',
+        expect.objectContaining({ targetAmount: '10' }),
+      );
+      expect(screen.getByRole('button', { name: /Send Vouchers/i })).not.toBeDisabled();
+    });
+
+    fireEvent.change(amountInput, { target: { value: '1' } });
+    // Immediately after editing amount (before debounce settles), Send MUST be disabled
+    expect(screen.getByRole('button', { name: /Send Vouchers/i })).toBeDisabled();
+
+    await waitFor(
+      () => {
+        expect(invoke).toHaveBeenCalledWith(
+          'prepare_transfer_plan',
+          expect.objectContaining({ targetAmount: '1' }),
+        );
+        expect(screen.getByRole('button', { name: /Send Vouchers/i })).not.toBeDisabled();
+      },
+      { timeout: 2500 },
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Send Vouchers/i }));
+    const executeBtn = await screen.findByRole('button', { name: /Execute/i });
+    fireEvent.click(executeBtn);
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'create_transfer_bundle',
+        expect.objectContaining({
+          sources: [expect.objectContaining({ localInstanceId: 'voucher1', amountToSend: '1.0000' })],
+        }),
+      );
+    });
+  });
+
+  it('H6: discards stale resolve_card_recipient response when recipient is changed mid-flight', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    let resolveStaleCard!: (val: unknown) => void;
+    const staleCardPromise = new Promise((resolve) => {
+      resolveStaleCard = resolve;
+    });
+
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'resolve_card_recipient') {
+        return staleCardPromise;
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    const cardPayloadB64 = Buffer.from(
+      JSON.stringify({ card_wire: 'hdr.payload.sig' }),
+      'utf8',
+    ).toString('base64url');
+
+    render(<UiModeProvider initialMode="expert"><SendView /></UiModeProvider>);
+    const recipientInput = await screen.findByTestId('recipient-search-input');
+
+    fireEvent.change(recipientInput, {
+      target: { value: `humoco://card?env=${cardPayloadB64}` },
+    });
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('resolve_card_recipient', expect.any(Object));
+    });
+
+    const newerDid = 'did:key:z6MkuManualOverride99999999999999';
+    fireEvent.change(recipientInput, { target: { value: newerDid } });
+    expect(recipientInput).toHaveValue(newerDid);
+
+    resolveStaleCard({
+      recipientId: 'did:key:z6MkuStaleCard0000000000000000000',
+      did: 'did:key:z6MkuStaleCard0000000000000000000',
+      displayName: 'Stale Card',
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(recipientInput).toHaveValue(newerDid);
+  });
+
+  it('K6: clears selection and surfaces backend error without selectAmount fallback when prepare_transfer_plan fails', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'prepare_transfer_plan') {
+        return Promise.reject(new Error('Plan selection blocked by backend guard'));
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(<UiModeProvider initialMode="expert"><SendView /></UiModeProvider>);
+    const recipientInput = await screen.findByTestId('recipient-search-input');
+    fireEvent.change(recipientInput, { target: { value: 'did:key:z6MkuCleanUser222222222222222222' } });
+
+    const amountInput = document.getElementById('target-amount') as HTMLInputElement;
+    fireEvent.change(amountInput, { target: { value: '25' } });
+
+    await waitFor(
+      () => {
+        expect(screen.getByText(/Plan selection blocked by backend guard/i)).toBeInTheDocument();
+      },
+      { timeout: 2500 },
+    );
+
+    expect(screen.queryByText(/1 Vouchers Selected/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Send Vouchers/i })).toBeDisabled();
   });
 });
 

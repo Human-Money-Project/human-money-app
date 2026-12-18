@@ -11,26 +11,24 @@ pub const AVATAR_IMAGE_DIM: u16 = 96;
 pub const MAX_SKILLS_PER_CARD: usize = 8;
 pub const MAX_SKILL_TITLE_CHARS: usize = 60;
 pub const MAX_SKILL_TEXT_CHARS: usize = 160;
-pub const MAX_ADS_PER_CARD: usize = 5;
+pub const MAX_ADS_PER_CARD: usize = 10;
 pub const MAX_AD_TITLE_CHARS: usize = 80;
-pub const MAX_AD_TEXT_CHARS: usize = 280;
+pub const MAX_AD_TEXT_CHARS: usize = 500;
 pub const MAX_PRICING_CHARS: usize = 40;
 
 pub const AD_DURATION_CHOICES_DAYS: [u64; 3] = [30, 90, 180];
-pub const AD_DEFAULT_DURATION_DAYS: u64 = 90;
 pub const AD_MAX_DURATION_SECS: u64 = 180 * 86_400;
 
-pub const CARD_DEFAULT_VALIDITY_SECS: u64 = 2 * 365 * 86_400;
 pub const CARD_AUTO_RENEW_THRESHOLD_SECS: u64 = 30 * 86_400;
 pub const CARD_SD_PADDED_LEN: usize = 32;
 
-pub const MAX_CARD_WIRE_BYTES: usize = 10_240;
+pub const MAX_CARD_WIRE_BYTES: usize = 16_384;
 pub const MAX_BUNDLE_CARD_WIRE_BYTES: usize = 7_168;
 pub const MAX_QR_SHARE_BYTES: usize = 2900;
 
 pub const DEFAULT_MAX_HOPS: u8 = 2;
 pub const MAX_CARD_DROPS: usize = 3;
-pub const MAX_STORED_CARDS: usize = 2000;
+pub const MAX_CARDS_PER_PUBKEY: usize = 3;
 pub const MAX_SLOT_RECIPIENTS: usize = 256;
 
 pub fn is_false(v: &bool) -> bool {
@@ -38,7 +36,7 @@ pub fn is_false(v: &bool) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Skill {
     pub title: String, // 1..=MAX_SKILL_TITLE_CHARS
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -54,10 +52,11 @@ pub struct Skill {
 pub enum AdKind {
     Offer,
     Request,
+    Event,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Ad {
     pub id: String, // 16 lowercase hex chars, CSPRNG, stable across edits & renewals
     pub kind: AdKind,
@@ -76,6 +75,10 @@ pub struct Ad {
     pub is_remote: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub event_all_day: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +100,7 @@ pub struct CardPayloadInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DropDescriptor {
     pub write_url: String,
     pub read_url: String,
@@ -106,6 +110,7 @@ pub struct DropDescriptor {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct CardEnvelope {
     pub card_wire: String,
     pub hops: u8,
@@ -156,10 +161,10 @@ pub mod hex_key_map {
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct CardStore {
-    #[serde(with = "hex_key_map")]
-    pub cards: BTreeMap<[u8; 32], StoredCard>,
+    pub cards: BTreeMap<String, StoredCard>,
     #[serde(with = "hex_key_map")]
     pub sent_log: BTreeMap<[u8; 32], u64>,
+    pub deleted_card_versions: BTreeMap<String, u64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

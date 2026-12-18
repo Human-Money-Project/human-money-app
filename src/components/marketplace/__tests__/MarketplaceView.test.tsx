@@ -188,6 +188,7 @@ describe('MarketplaceView Component', () => {
         status: 'active',
         daysLeft: 25,
         allowInquiries: true,
+        published: true,
       },
     ],
     maxHops: 2,
@@ -252,8 +253,13 @@ describe('MarketplaceView Component', () => {
               syncBackupEnabled: true,
               backupSyncFolder: null,
               backupProtectionMode: null,
-              ownNominatedLockServer: null,
-              marketSelectedSyncs: [{ id: 'sync-1' } as any],
+              marketSelectedSyncs: [
+                {
+                  writeUrl: 'https://sync-1.example/sync.php',
+                  readUrl: 'https://sync-1.example/d',
+                  dropPub: '1'.repeat(64),
+                },
+              ],
               publicSyncs: [],
             },
             lifecycle: {
@@ -261,8 +267,6 @@ describe('MarketplaceView Component', () => {
               backupDirty: false,
               lastBackupAt: null,
               lastSyncBackupAt: null,
-              l2ProbeCache: {},
-              l2AnchorTemplatesMeta: [],
             },
           } satisfies AppConfigDto);
         case 'set_card_published':
@@ -272,6 +276,8 @@ describe('MarketplaceView Component', () => {
           });
         case 'upsert_ad':
           return Promise.resolve('ad-new-id');
+        case 'set_ad_published':
+          return Promise.resolve(mockMyProfile);
         case 'renew_ad':
           return Promise.resolve();
         case 'delete_ad':
@@ -429,8 +435,7 @@ describe('MarketplaceView Component', () => {
     fireEvent.change(textInput, { target: { value: 'Bio-Äpfel aus dem eigenen Garten' } });
 
     // Save button
-    const saveBtn = screen.getByRole('button', { name: /^Speichern$|^Save$/i });
-    fireEvent.click(saveBtn);
+    fireEvent.click(screen.getByTestId('ad-submit-button'));
 
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith('upsert_ad', expect.objectContaining({
@@ -438,47 +443,74 @@ describe('MarketplaceView Component', () => {
           kind: 'offer',
           title: 'Frische Äpfel abzugeben',
           text: 'Bio-Äpfel aus dem eigenen Garten',
+          published: false,
         }),
       }));
     });
   });
 
-  it('prompts to publish business card before creating ad if unpublished', async () => {
-    const unpublishedProfile: FrontendMyMarketProfile = {
+  it('allows creating a local draft while card is unpublished and prompts to publish card when publishing the draft', async () => {
+    const unpublishedProfileWithDraft: FrontendMyMarketProfile = {
       ...mockMyProfile,
       published: false,
+      ads: [
+        {
+          id: 'draft-1',
+          kind: 'offer',
+          title: 'Lokaler Entwurf',
+          publishedAt: nowSecs - 60,
+          expiresAt: nowSecs + 86400 * 90,
+          status: 'active',
+          daysLeft: 90,
+          allowInquiries: true,
+          published: false,
+        },
+      ],
     };
 
     (invoke as Mock).mockImplementation((cmd: string) => {
       if (cmd === 'get_market_view') return Promise.resolve(mockSnapshot);
-      if (cmd === 'get_my_market_profile') return Promise.resolve(unpublishedProfile);
+      if (cmd === 'get_my_market_profile') return Promise.resolve(unpublishedProfileWithDraft);
       if (cmd === 'set_card_published') {
-        return Promise.resolve({ ...unpublishedProfile, published: true });
+        return Promise.resolve({ ...unpublishedProfileWithDraft, published: true });
+      }
+      if (cmd === 'set_ad_published') {
+        return Promise.resolve({
+          ...unpublishedProfileWithDraft,
+          published: true,
+          ads: [{ ...unpublishedProfileWithDraft.ads[0], published: true }],
+        });
       }
       return Promise.resolve({});
     });
 
-    render(<MarketplaceView />);
+    render(<MarketplaceView initialTab="mine" />);
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Inserat aufgeben|Post ad/i })).toBeInTheDocument();
+      expect(screen.getByTestId('publish-ad-draft-1')).toBeInTheDocument();
     });
 
-    const createAdBtn = screen.getByRole('button', { name: /Inserat aufgeben|Post ad/i });
-    fireEvent.click(createAdBtn);
+    // Clicking "Inserat aufgeben" opens editor directly without forcing card publish
+    fireEvent.click(screen.getByTestId('create-ad-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('ad-publish-now-checkbox')).toBeDisabled();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Abbrechen$|^Cancel$/i }));
 
-    // Shows prompt to publish
+    // Clicking "Veröffentlichen" on the draft prompts to publish business card + ad
+    fireEvent.click(screen.getByTestId('publish-ad-draft-1'));
+
     await waitFor(() => {
       expect(screen.getByText(/Visitenkarte veröffentlichen\?|Publish business card\?/i)).toBeInTheDocument();
     });
 
-    // Confirm publish
-    const confirmBtn = screen.getByRole('button', { name: /Veröffentlichen & Inserat aufgeben|Publish & Post Ad/i });
-    fireEvent.click(confirmBtn);
+    fireEvent.click(screen.getByRole('button', { name: /Beides veröffentlichen|Publish both/i }));
 
     await waitFor(() => {
-      expect(invoke).toHaveBeenCalledWith('set_card_published', expect.objectContaining({
+      expect(invoke).toHaveBeenCalledWith('set_ad_published', expect.objectContaining({
+        id: 'draft-1',
         published: true,
+        alsoPublishCard: true,
       }));
     });
   });
@@ -539,7 +571,6 @@ describe('MarketplaceView Component', () => {
             syncBackupEnabled: true,
             backupSyncFolder: null,
             backupProtectionMode: null,
-            ownNominatedLockServer: null,
             marketSelectedSyncs: [],
             publicSyncs: [],
           },
@@ -548,8 +579,6 @@ describe('MarketplaceView Component', () => {
             backupDirty: false,
             lastBackupAt: null,
             lastSyncBackupAt: null,
-            l2ProbeCache: {},
-            l2AnchorTemplatesMeta: [],
           },
         });
       }
@@ -616,7 +645,6 @@ describe('MarketplaceView Component', () => {
             syncBackupEnabled: true,
             backupSyncFolder: null,
             backupProtectionMode: null,
-            ownNominatedLockServer: null,
             marketSelectedSyncs: [],
             publicSyncs: [],
           },
@@ -625,8 +653,6 @@ describe('MarketplaceView Component', () => {
             backupDirty: false,
             lastBackupAt: null,
             lastSyncBackupAt: null,
-            l2ProbeCache: {},
-            l2AnchorTemplatesMeta: [],
           },
         });
       }
@@ -685,5 +711,147 @@ describe('MarketplaceView Component', () => {
     // Toggle close
     fireEvent.click(toggleBtn);
     expect(screen.queryByTestId('marketplace-options-panel')).not.toBeInTheDocument();
+  });
+
+  it('selects and opens distinct prefix profiles sharing the same root key by recipientDid', async () => {
+    const sharedRoot = 'did:key:z6MkuSharedRoot';
+    const ladenId = `laden:111@${sharedRoot}`;
+    const privatId = `privat:222@${sharedRoot}`;
+    const multiPrefixSnapshot: FrontendMarketSnapshot = {
+      board: [],
+      people: [
+        {
+          did: sharedRoot,
+          recipientDid: ladenId,
+          profile: {
+            id: ladenId,
+            firstName: 'Alice',
+            lastName: 'Shop',
+          },
+          trust: 'trusted',
+          skills: [{ title: 'Laden-Korb', text: 'Frische Backwaren', origin: 'card' }],
+          activeAds: [],
+          adsPending: 0,
+          allowInquiries: true,
+          sources: [{ kind: 'card', hops: 1 }],
+          standards: [],
+          cardSyncs: [],
+          asOf: 1731000000,
+          canForward: true,
+        },
+        {
+          did: sharedRoot,
+          recipientDid: privatId,
+          profile: {
+            id: privatId,
+            firstName: 'Alice',
+            lastName: 'Private',
+          },
+          trust: 'trusted',
+          skills: [{ title: 'Privat-Rad', text: 'Repariert Fahrräder', origin: 'card' }],
+          activeAds: [],
+          adsPending: 0,
+          allowInquiries: true,
+          sources: [{ kind: 'card', hops: 1 }],
+          standards: [],
+          cardSyncs: [],
+          asOf: 1731000001,
+          canForward: true,
+        },
+      ],
+      now: nowSecs,
+    };
+
+    const baseImpl = (invoke as Mock).getMockImplementation()!;
+    (invoke as Mock).mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === 'get_market_view') {
+        return Promise.resolve(multiPrefixSnapshot);
+      }
+      return baseImpl(cmd, args);
+    });
+
+    render(<MarketplaceView />);
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('get_market_view', {});
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Menschen|People/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Shop')).toBeInTheDocument();
+      expect(screen.getByText('Alice Private')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Alice Private'));
+    await waitFor(() => {
+      expect(screen.getByText('Privat-Rad')).toBeInTheDocument();
+      expect(screen.queryByText('Laden-Korb')).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Zurück|Back/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Alice Shop')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Alice Shop'));
+    await waitFor(() => {
+      expect(screen.getByText('Laden-Korb')).toBeInTheDocument();
+      expect(screen.queryByText('Privat-Rad')).not.toBeInTheDocument();
+    });
+  });
+
+  it('shows skipped feedback instead of up-to-date toast when sync returns skippedWifiOnly', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation()!;
+    (invoke as Mock).mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === 'sync_market_channels') {
+        return Promise.resolve({
+          status: 'skippedWifiOnly',
+          uploadedTo: 0,
+          polledSyncs: 0,
+          decryptedSlots: 0,
+          importedCards: 0,
+          importedWotLists: 0,
+          errors: [],
+        });
+      }
+      if (cmd === 'sync_post_channels') {
+        return Promise.resolve({
+          uploadedTo: 0,
+          polledSyncs: 0,
+          importedPayments: 0,
+          importedReceipts: 0,
+          importedSignatures: 0,
+          newSignRequests: 0,
+          newWotHandshakes: 0,
+          newInquiries: 0,
+          newInquiryMessages: 0,
+          errors: [],
+        });
+      }
+      return baseImpl(cmd, args);
+    });
+
+    const toasts: Array<{ message: string; variant?: string }> = [];
+    const onToast = (e: Event) => {
+      toasts.push((e as CustomEvent<{ message: string; variant?: string }>).detail);
+    };
+    window.addEventListener('humoco:transient-sync-toast', onToast);
+    try {
+      render(<MarketplaceView />);
+      const syncBtn = await screen.findByTestId('refresh-marketplace-button');
+      fireEvent.click(syncBtn);
+
+      await waitFor(() => {
+        expect(
+          toasts.some((item) => /WiFi only|nur im WLAN/i.test(item.message)),
+        ).toBe(true);
+      });
+      expect(
+        toasts.some((item) => /up to date|Alles aktuell/i.test(item.message)),
+      ).toBe(false);
+    } finally {
+      window.removeEventListener('humoco:transient-sync-toast', onToast);
+    }
   });
 });

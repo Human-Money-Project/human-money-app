@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
 import deJson from '../de.json';
 import enJson from '../en.json';
@@ -16,17 +19,25 @@ describe('i18n Key & Placeholder Integrity', () => {
     const es = esJson as Record<string, string>;
     const itLocale = itJson as Record<string, string>;
 
-    it('keeps 100% key parity and alphabetical key order between de.json and en.json', () => {
+    it('keeps 100% key parity and alphabetical key order across all 5 locales', () => {
+        const allLocales: Array<[string, Record<string, string>]> = [
+            ['en', en],
+            ['de', de],
+            ['fr', fr],
+            ['es', es],
+            ['it', itLocale],
+        ];
         const enKeys = Object.keys(en);
-        const deKeys = Object.keys(de);
 
-        const sortedEnKeys = [...enKeys].sort();
-        expect(enKeys).toEqual(sortedEnKeys);
+        for (const [lang, obj] of allLocales) {
+            const keys = Object.keys(obj);
+            expect(keys, `${lang}.json keys must be alphabetically sorted`).toEqual([...keys].sort());
 
-        const missingInDe = enKeys.filter((k) => !(k in de));
-        const extraInDe = deKeys.filter((k) => !(k in en));
-        expect(missingInDe).toEqual([]);
-        expect(extraInDe).toEqual([]);
+            const missing = enKeys.filter((k) => !(k in obj));
+            const extra = keys.filter((k) => !(k in en));
+            expect(missing, `${lang}.json missing keys vs en.json`).toEqual([]);
+            expect(extra, `${lang}.json extra keys vs en.json`).toEqual([]);
+        }
     });
 
     it('preserves identical {{placeholder}} variables across all 5 locales for shared keys', () => {
@@ -91,6 +102,48 @@ describe('i18n Key & Placeholder Integrity', () => {
         for (const [lang, obj] of locales) {
             for (const key of requiredKeys) {
                 expect(obj[key], `Missing key ${key} in ${lang}.json`).toBeDefined();
+                expect(obj[key].trim().length, `Empty key ${key} in ${lang}.json`).toBeGreaterThan(0);
+            }
+        }
+    });
+
+    it('F2: translates every backend GUARANTOR_ANCHOR_ISSUE_CODES constant in all 5 locales', () => {
+        const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
+        const vouchersRsPath = path.resolve(CURRENT_DIR, '../../../src-tauri/src/commands/vouchers.rs');
+        const rustSrc = fs.readFileSync(vouchersRsPath, 'utf-8');
+
+        const constValues = new Map<string, string>();
+        for (const m of rustSrc.matchAll(
+            /pub const (GUARANTOR_ISSUE_[A-Z0-9_]+):\s*&str\s*=\s*"([^"]+)";/g,
+        )) {
+            constValues.set(m[1], m[2]);
+        }
+
+        const listMatch = rustSrc.match(
+            /pub const GUARANTOR_ANCHOR_ISSUE_CODES:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\];/,
+        );
+        expect(listMatch, 'GUARANTOR_ANCHOR_ISSUE_CODES missing in vouchers.rs').toBeTruthy();
+
+        const issueCodes = listMatch![1]
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .map((ident) => constValues.get(ident) ?? ident.replace(/^"|"$/g, ''));
+
+        expect(issueCodes.length).toBeGreaterThanOrEqual(5);
+
+        const locales: Array<[string, Record<string, string>]> = [
+            ['en', en],
+            ['de', de],
+            ['fr', fr],
+            ['es', es],
+            ['it', itLocale],
+        ];
+
+        for (const code of issueCodes) {
+            const key = `voucher.signRequest.anchorIssue.${code}`;
+            for (const [lang, obj] of locales) {
+                expect(obj[key], `Missing F2 anchor issue key ${key} in ${lang}.json`).toBeDefined();
                 expect(obj[key].trim().length, `Empty key ${key} in ${lang}.json`).toBeGreaterThan(0);
             }
         }
