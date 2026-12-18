@@ -28,6 +28,10 @@ pub enum SyncClientError {
         max_bytes: usize,
         context: String,
     },
+    ServerRevoked {
+        notice: Option<Box<SyncRevocationNotice>>,
+        context: String,
+    },
     InvalidPayload(String),
     UnsupportedFutureFormat {
         component: String,
@@ -73,6 +77,7 @@ impl SyncClientError {
     pub fn http_status(&self) -> Option<u16> {
         match self {
             Self::RateLimited { status, .. } | Self::HttpStatus { status, .. } => Some(*status),
+            Self::ServerRevoked { .. } => Some(410),
             _ => None,
         }
     }
@@ -161,6 +166,18 @@ impl std::fmt::Display for SyncClientError {
                         "Response body {} exceeds maximum allowed size ({} bytes)",
                         context, max_bytes
                     )
+                }
+            }
+            Self::ServerRevoked { notice, context } => {
+                let reason = notice
+                    .as_deref()
+                    .and_then(|n| n.reason.as_deref())
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or("revoked");
+                if context.is_empty() {
+                    write!(f, "Sync server returned HTTP 410 ({})", reason)
+                } else {
+                    write!(f, "Sync server returned HTTP 410 {} ({})", context, reason)
                 }
             }
             Self::UnsupportedFutureFormat {

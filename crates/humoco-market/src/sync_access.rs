@@ -447,14 +447,17 @@ pub fn canonicalize_write_url(raw_url: &str) -> Result<String, MarketError> {
     ))
 }
 
+/// Derives a domain-independent public-postbox user keypair (`R`) bound to `(master_seed, drop_pub)`
+/// so domain relocations keeping the server's `drop_pub` preserve user slot keys and ownership.
 pub fn derive_public_drop_keypair(
     master_seed: &[u8; 32],
-    write_url: &str,
+    drop_pub_hex64: &str,
 ) -> Result<(SigningKey, VerifyingKey, String), MarketError> {
-    let canonical = canonicalize_write_url(write_url)?;
-    let mut material = Zeroizing::new(Vec::with_capacity(32 + canonical.len()));
+    let normalized = drop_pub_hex64.trim().to_ascii_lowercase();
+    let drop_vk = parse_ed25519_pubkey_hex64(&normalized)?;
+    let mut material = Zeroizing::new(Vec::with_capacity(64));
     material.extend_from_slice(master_seed);
-    material.extend_from_slice(canonical.as_bytes());
+    material.extend_from_slice(drop_vk.as_bytes());
     let seed_reg = Zeroizing::new(blake3::derive_key("HUMOCO_PUBLIC_DROP_USER_V1", &material));
     let r = SigningKey::from_bytes(&seed_reg);
     let r_pk = r.verifying_key();

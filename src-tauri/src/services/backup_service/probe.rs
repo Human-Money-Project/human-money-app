@@ -157,11 +157,25 @@ async fn collect_sync_probe_candidates(
                     }
                 }
 
-                // 3. Public drop anonymous key
+                // 3. Public drop anonymous key (plus previous drop_pub if rotated/relocated)
                 if let Ok((_r_sk, _r_vk, r_hex)) =
-                    humoco_market::derive_public_drop_keypair(master_seed, &canonical_write_url)
+                    humoco_market::derive_public_drop_keypair(master_seed, &info.drop_pub)
                 {
                     collected.push_candidate(info.read_url.clone(), r_hex, "public", None);
+                }
+                if let Some(ref d_pub) = pasted.drop_pub {
+                    if !d_pub.is_empty() && d_pub != &info.drop_pub {
+                        if let Ok((_r_sk, _r_vk, grace_r_hex)) =
+                            humoco_market::derive_public_drop_keypair(master_seed, d_pub)
+                        {
+                            collected.push_candidate(
+                                info.read_url.clone(),
+                                grace_r_hex,
+                                "public_grace",
+                                None,
+                            );
+                        }
+                    }
                 }
 
                 // 4. Explicit slot_id from descriptor
@@ -218,7 +232,7 @@ async fn collect_sync_probe_candidates(
                         );
                     }
                     if let Ok((_r_sk, _r_vk, r_hex)) =
-                        humoco_market::derive_public_drop_keypair(master_seed, &canonical_write_url)
+                        humoco_market::derive_public_drop_keypair(master_seed, &d_pub)
                     {
                         collected.push_candidate(
                             r_url.clone(),

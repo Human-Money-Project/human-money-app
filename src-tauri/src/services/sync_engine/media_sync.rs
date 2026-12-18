@@ -64,7 +64,7 @@ pub(crate) async fn upload_media_blobs_to_target(
     drop_desc: &humoco_market::DropDescriptor,
     active_media_blobs: &[(String, Vec<u8>)],
     force_upload: bool,
-    now_secs: u64,
+    _now_secs: u64,
     sync_state: &mut StoredSyncState,
     errors: &mut super::SyncErrorTracker,
 ) {
@@ -104,10 +104,9 @@ pub(crate) async fn upload_media_blobs_to_target(
 
         let media_ch = format!("media:{}", blob_id);
         let signer = DropChannelSigner::from_identity(id_ctx, drop_desc);
-        match signer.sign_request(
+        match signer.sign_request_now(
             "PUT",
             &media_ch,
-            now_secs,
             &sync_client::generate_sync_nonce(),
             ciphertext,
         ) {
@@ -166,7 +165,7 @@ pub(crate) async fn gc_orphaned_media_blobs(
     id_ctx: &SyncIdentityContext,
     upload_targets: &[humoco_market::DropDescriptor],
     active_media_blob_ids: &HashSet<String>,
-    now_secs: u64,
+    _now_secs: u64,
     sync_state: &mut StoredSyncState,
     errors: &mut super::SyncErrorTracker,
 ) {
@@ -225,10 +224,9 @@ pub(crate) async fn gc_orphaned_media_blobs(
 
         let media_ch = format!("media:{}", blob_id);
         let signer = DropChannelSigner::from_identity(id_ctx, &drop_desc);
-        match signer.sign_request(
+        match signer.sign_request_now(
             "DELETE",
             &media_ch,
-            now_secs,
             &sync_client::generate_sync_nonce(),
             b"",
         ) {

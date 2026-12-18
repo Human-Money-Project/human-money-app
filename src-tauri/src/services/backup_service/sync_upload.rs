@@ -1889,7 +1889,8 @@ async fn retire_unpinned_starter_syncs(
             }
         };
         if !starter.access_pubkey.trim().is_empty() {
-            match humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &canonical_url) {
+            match humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &starter.drop_pub)
+            {
                 Ok((r_sk, _, _)) => {
                     let now = crate::sync_client::current_unix_timestamp();
                     let nonce = crate::sync_client::generate_sync_nonce();

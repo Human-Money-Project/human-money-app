@@ -8,8 +8,23 @@ use super::http::{
     read_response_bytes_bounded, read_response_json_bounded, send_sync_request,
 };
 use super::{
-    SlotFetchResult, SyncClientError, MAX_JSON_META_BODY_BYTES, MAX_POST_INBOX_BODY_BYTES,
+    SlotFetchResult, SyncClientError, SyncRevocationNotice, MAX_JSON_META_BODY_BYTES,
+    MAX_POST_INBOX_BODY_BYTES,
 };
+
+async fn parse_revoked_410_error(resp: reqwest::Response, context: &str) -> SyncClientError {
+    let bytes = read_response_bytes_bounded(resp, MAX_JSON_META_BODY_BYTES, context)
+        .await
+        .unwrap_or_default();
+    let notice = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|v| v.get("revocation").cloned())
+        .and_then(|rv| serde_json::from_value::<SyncRevocationNotice>(rv).ok());
+    SyncClientError::ServerRevoked {
+        notice: notice.map(Box::new),
+        context: context.to_string(),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostSaltResponse {
@@ -107,6 +122,9 @@ pub async fn get_post_salt(
     if resp.status().as_u16() == 404 {
         return Ok(None);
     }
+    if resp.status().as_u16() == 410 {
+        return Err(parse_revoked_410_error(resp, "fetching post_salt").await);
+    }
     let ok = super::http::map_unexpected_status(resp, "fetching post_salt").await?;
     let parsed: WirePostSaltResponse = read_response_json_bounded(
         ok,
@@ -163,6 +181,9 @@ pub async fn post_deposit(
             SyncClientError::Transport(format!("Network error depositing post box: {}", e))
         })?;
 
+    if resp.status().as_u16() == 410 {
+        return Err(parse_revoked_410_error(resp, "depositing post entry").await);
+    }
     let ok = super::http::map_unexpected_status(resp, "depositing post entry").await?;
     let parsed: WirePostDepositResponse = read_response_json_bounded(
         ok,

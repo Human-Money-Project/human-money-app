@@ -24,19 +24,16 @@
   ],
   "public_drops": [
     {
-      "input_url": "https://drop.humoco.org/sync.php",
-      "canonical_url": "https://drop.humoco.org/sync.php",
-      "public_user_pubkey_hex": "16acf80fcebef0d21c0cc2ffafa81baf25901e453afbdb8e8bcfef1ac141ccb0"
+      "drop_pubkey_hex": "48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd",
+      "public_user_pubkey_hex": "ecbdb90f0d0c038d6a9df7efb6a61aac03c5bd59498d2c7fcb6e8f90b6b81ed5"
     },
     {
-      "input_url": "drop.verein.de/",
-      "canonical_url": "https://drop.verein.de/sync.php",
-      "public_user_pubkey_hex": "acee1011eec0b9bfc167e542b408e06d7d3d289e7581107f19fe823d346c280a"
+      "drop_pubkey_hex": "5e212c0980e4b39fc09721134aa02109374edfd260c0d3d03cb501c8d65457a9",
+      "public_user_pubkey_hex": "16de7be61b4e5a92f5ce726e9c3e4bce3c33960b903560ede00b02ad1016def4"
     },
     {
-      "input_url": "http://127.0.0.1:8080/humoco/",
-      "canonical_url": "http://127.0.0.1:8080/humoco/sync.php",
-      "public_user_pubkey_hex": "3a209b0059d53c4b12aeaa4ea5eb3053fae2e55456c1d6ea95b463142ef0f243"
+      "drop_pubkey_hex": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+      "public_user_pubkey_hex": "36cb90549c9132507d23ac1f871cd805370d2c9b537031acaed6513e04346252"
     }
   ],
   "sample_member_request_message": "HUMOCO-DROP-REQ-V1\nPUT\ncard\n1700000000\n0123456789abcdef0123456789abcdef\n93a23971a914e5eacbf0a8d25154cda309c3c1c72fbb9914d47c60f3cb681588",

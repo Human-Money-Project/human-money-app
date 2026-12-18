@@ -398,7 +398,7 @@ async fn complete_pow_registration_on_server(
         return Err(FrontendError::from("Wallet session locked".to_string()));
     }
     let (drop_sk, _drop_vk, access_pubkey) =
-        humoco_market::derive_public_drop_keypair(master_seed, canonical_url)
+        humoco_market::derive_public_drop_keypair(master_seed, clean_drop_pub)
             .map_err(|e| FrontendError::from(e.to_string()))?;
 
     let metadata = PublicSyncSaveMetadata {

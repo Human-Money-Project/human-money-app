@@ -648,7 +648,9 @@ fn sync_error_to_deposit_code(err: &crate::sync_client::SyncClientError) -> &'st
         SyncClientError::InvalidPayload(_) | SyncClientError::UnsupportedFutureFormat { .. } => {
             "error.sync.invalidPayload"
         }
-        SyncClientError::ResponseTooLarge { .. } => "error.sync.uploadFailed",
+        SyncClientError::ResponseTooLarge { .. } | SyncClientError::ServerRevoked { .. } => {
+            "error.sync.uploadFailed"
+        }
     }
 }
 
@@ -830,6 +832,7 @@ pub(crate) async fn flush_post_slots_impl(
                 continue;
             }
 
+            let c_key = salt_cache_key(&target.write_url, &slot_lower);
             let mut deposit_res: Option<
                 Result<sync_client::PostDepositResponse, sync_client::SyncClientError>,
             > = None;
@@ -848,7 +851,6 @@ pub(crate) async fn flush_post_slots_impl(
             }
 
             if deposit_res.is_none() {
-                let c_key = salt_cache_key(&target.write_url, &slot_lower);
                 let cached_salt = flush_ctx
                     .poll_cache
                     .peer_post_salt_cache
@@ -990,6 +992,15 @@ pub(crate) async fn flush_post_slots_impl(
                     health_updates.push((target.write_url.clone(), true));
                 }
                 Some(Err(err)) => {
+                    if err.http_status() == Some(410)
+                        && flush_ctx
+                            .poll_cache
+                            .peer_post_salt_cache
+                            .remove(&c_key)
+                            .is_some()
+                    {
+                        salt_cache_dirty = true;
+                    }
                     state.record_origin_cooldown_for_sync_error(&target.write_url, &err);
                     if let Some(secs) = err.retry_after_secs() {
                         max_retry_after_secs =
@@ -2581,5 +2592,140 @@ mod unit_tests {
                 "Failed to load CardStore".to_string()
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn l6_post_deposit_410_evicts_cached_peer_post_salt() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let write_url = format!("http://127.0.0.1:{port}/sync.php");
+        let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let srv = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = &mut shutdown_rx => break,
+                    accepted = listener.accept() => {
+                        let Ok((mut stream, _)) = accepted else { break; };
+                        tokio::spawn(async move {
+                            let mut buf = [0u8; 4096];
+                            let n = stream.read(&mut buf).await.expect("read mock post request");
+                            assert!(n > 0, "expected non-empty HTTP request");
+                            let body = r#"{"error":"sync endpoint revoked"}"#;
+                            let resp = format!(
+                                "HTTP/1.1 410 Gone\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            stream
+                                .write_all(resp.as_bytes())
+                                .await
+                                .expect("write mock 410 response");
+                        });
+                    }
+                }
+            }
+        });
+
+        let dir_guard = crate::services::fs_helpers::TempDirGuard(
+            crate::test_support::temp_test_dir("l6_salt_evict"),
+        );
+        let pw = "StrongPassword123!";
+        let svc = crate::test_support::setup_test_app(
+            &dir_guard.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let bob_sk = ed25519_dalek::SigningKey::from_bytes(&[0xB2u8; 32]);
+        let bob_did = human_money_core::crypto::create_user_id(&bob_sk.verifying_key()).unwrap();
+        let slot_lower = hex::encode(bob_sk.verifying_key().as_bytes());
+        let drop_pub = hex::encode([0xD4u8; 32]);
+        let cache_key = super::salt_cache_key(&write_url, &slot_lower);
+        let now_secs = crate::sync_client::current_unix_timestamp();
+
+        let state = crate::test_support::create_test_state(svc);
+        let session = state
+            .authorize_session(crate::state::RequiredAccess::Full, Some(pw))
+            .unwrap()
+            .token;
+        {
+            let mut s = state.lock_service().unwrap();
+            let mut poll_cache = crate::state::StoredPostPollCache::default();
+            poll_cache.peer_post_salt_cache.insert(
+                cache_key.clone(),
+                crate::state::CachedPeerPostSalt {
+                    salt: [0x99u8; 16],
+                    fetched_at: now_secs,
+                },
+            );
+            crate::state::save_store(
+                &mut s,
+                crate::state::STORE_POST_POLL_CACHE,
+                &poll_cache,
+                Some(pw),
+            )
+            .unwrap();
+            let bob_sync = humoco_market::DropDescriptor {
+                write_url: write_url.clone(),
+                read_url: format!("http://127.0.0.1:{port}/d"),
+                slot_id: Some(slot_lower.clone()),
+                drop_pub,
+            };
+            let mut outbox_state = crate::state::StoredPostState::default();
+            let sealed_box = humoco_market::PostBoxEntry {
+                ephemeral_pk: [0x11; 32],
+                msg_nonce: [0x22; 24],
+                tag16: [0x33; 16],
+                ciphertext: vec![0xAAu8; 4_096],
+            };
+            outbox_state
+                .outbox_entries
+                .push(crate::state::PostOutboxEntry {
+                    msg_id: "msg-410-evict".to_string(),
+                    recipient_did: bob_did.clone(),
+                    tag16_hex: hex::encode([0x33u8; 16]),
+                    bundle_id: None,
+                    message_class: crate::state::OutboxMessageClass::Control,
+                    entry: sealed_box,
+                    created_at: now_secs,
+                    deposited_server_count: 0,
+                    target_open_token_b64: None,
+                    target_syncs: vec![bob_sync],
+                });
+            crate::state::save_store(
+                &mut s,
+                crate::state::STORE_POST_STATE,
+                &outbox_state,
+                Some(pw),
+            )
+            .unwrap();
+        }
+
+        let mut post_state = state
+            .with_session_required(&session, "sess", |s| {
+                crate::services::post_service::load_post_state_with_service(s, Some(pw))
+            })
+            .unwrap();
+        let outcome =
+            super::flush_post_slots_impl(&state, &session, &mut post_state, None, &[], Some(pw))
+                .await;
+        assert_eq!(outcome.deposited_to, 0);
+
+        let after_cache: crate::state::StoredPostPollCache = state
+            .with_session_required(&session, "sess", |s| {
+                crate::services::post_service::load_post_poll_cache_with_service(s, Some(pw))
+            })
+            .unwrap();
+        assert!(
+            !after_cache.peer_post_salt_cache.contains_key(&cache_key),
+            "L6: HTTP 410 on post_deposit must evict stale cached peer_post_salt"
+        );
+
+        shutdown_tx.send(()).expect("l6 salt evict shutdown signal");
+        srv.await.expect("l6 salt evict server join");
     }
 }

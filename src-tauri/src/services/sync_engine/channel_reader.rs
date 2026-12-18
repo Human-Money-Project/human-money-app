@@ -147,13 +147,12 @@ pub(crate) async fn delete_delta_card_slot(
     client: &reqwest::Client,
     id_ctx: &SyncIdentityContext,
     drop_desc: &humoco_market::DropDescriptor,
-    now_secs: u64,
+    _now_secs: u64,
 ) -> bool {
     let nonce = sync_client::generate_sync_nonce();
-    let Ok(del_signed) = DropChannelSigner::from_identity(id_ctx, drop_desc).sign_request(
+    let Ok(del_signed) = DropChannelSigner::from_identity(id_ctx, drop_desc).sign_request_now(
         "DELETE",
         "card_delta",
-        now_secs,
         &nonce,
         b"",
     ) else {
@@ -1587,7 +1586,7 @@ pub async fn probe_public_sync_impl(
             (String::new(), stealth_channels)
         } else {
             let (_r_sk, _r_vk, access_pubkey) =
-                humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &canonical_url)
+                humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &clean_drop_pub)
                     .map_err(|e| FrontendError::from(e.to_string()))?;
 
             let authorized_channels = probe_public_sync_capabilities(
@@ -1777,7 +1776,7 @@ pub async fn save_public_sync_with_metadata_for_generation_impl(
 
     if existing_public_has_key {
         let (_r_sk, _r_vk, r_pub) =
-            humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &canonical_url)
+            humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &clean_drop_pub)
                 .map_err(|e| FrontendError::from(e.to_string()))?;
         let r_channels = probe_public_sync_capabilities(
             &probe_client,
@@ -1819,7 +1818,7 @@ pub async fn save_public_sync_with_metadata_for_generation_impl(
             Some(existing_r) => existing_r,
             None => {
                 let (_r_sk, _r_vk, derived_r) =
-                    humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &canonical_url)
+                    humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &clean_drop_pub)
                         .map_err(|e| FrontendError::from(e.to_string()))?;
                 authorized_channels = probe_public_sync_capabilities(
                     &probe_client,
@@ -2302,18 +2301,19 @@ pub async fn remove_public_sync_impl(
     let canonical_url = humoco_market::canonicalize_write_url(&write_url)
         .map_err(|e| FrontendError::from(e.to_string()))?;
 
-    let (id_ctx, has_remote_public_key, media_blob_ids) = state.with_session_required(
+    let (id_ctx, public_drop_pub_opt, media_blob_ids) = state.with_session_required(
         &auth.token,
         "Active wallet changed before public sync deletion could be prepared",
         |service| {
             let policy = state
                 .get_or_load_security_policy(service, pw)
                 .map_err(FrontendError::from)?;
-            let has_key = policy
+            let drop_pub_opt = policy
                 .public_syncs
                 .iter()
                 .find(|d| normalize_sync_url(&d.write_url) == canonical_url)
-                .is_some_and(|d| !d.access_pubkey.trim().is_empty());
+                .filter(|d| !d.access_pubkey.trim().is_empty())
+                .map(|d| d.drop_pub.clone());
             let sync_state: StoredSyncState = load_store_or_default(service, STORE_MARKET_SYNC, pw)
                 .map_err(FrontendError::from)?;
             let prefix_needle = format!("{}::", normalize_sync_url(&canonical_url));
@@ -2324,39 +2324,41 @@ pub async fn remove_public_sync_impl(
                 .collect();
             Ok((
                 SyncIdentityContext::from_service(service, pw)?,
-                has_key,
+                drop_pub_opt,
                 blobs,
             ))
         },
     )?;
 
-    if delete_remote_slots && has_remote_public_key {
-        let (r_sk, _, _) =
-            humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &canonical_url)
-                .map_err(|e| FrontendError::from(e.to_string()))?;
-        let client = sync_client::create_sync_http_client();
-        let now = sync_client::current_unix_timestamp();
+    if delete_remote_slots {
+        if let Some(drop_pub) = public_drop_pub_opt {
+            let (r_sk, _, _) =
+                humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &drop_pub)
+                    .map_err(|e| FrontendError::from(e.to_string()))?;
+            let client = sync_client::create_sync_http_client();
+            let now = sync_client::current_unix_timestamp();
 
-        for channel in crate::services::common::STANDARD_SLOT_CHANNELS {
-            let nonce = sync_client::generate_sync_nonce();
-            let signed = humoco_market::sign_member_request_direct(
-                &r_sk, "DELETE", channel, now, &nonce, b"",
-            )
-            .map_err(|e| FrontendError::from(e.to_string()))?;
-            sync_client::delete_slot(&client, &canonical_url, &signed, channel)
-                .await
-                .map_err(map_remote_delete_error)?;
-        }
-        for blob_id in &media_blob_ids {
-            let media_ch = format!("media:{}", blob_id);
-            let nonce = sync_client::generate_sync_nonce();
-            let signed = humoco_market::sign_member_request_direct(
-                &r_sk, "DELETE", &media_ch, now, &nonce, b"",
-            )
-            .map_err(|e| FrontendError::from(e.to_string()))?;
-            sync_client::delete_media_blob(&client, &canonical_url, &signed, Some(blob_id))
-                .await
-                .map_err(map_remote_delete_error)?;
+            for channel in crate::services::common::DELETABLE_BLOB_SLOT_CHANNELS {
+                let nonce = sync_client::generate_sync_nonce();
+                let signed = humoco_market::sign_member_request_direct(
+                    &r_sk, "DELETE", channel, now, &nonce, b"",
+                )
+                .map_err(|e| FrontendError::from(e.to_string()))?;
+                sync_client::delete_slot(&client, &canonical_url, &signed, channel)
+                    .await
+                    .map_err(map_remote_delete_error)?;
+            }
+            for blob_id in &media_blob_ids {
+                let media_ch = format!("media:{}", blob_id);
+                let nonce = sync_client::generate_sync_nonce();
+                let signed = humoco_market::sign_member_request_direct(
+                    &r_sk, "DELETE", &media_ch, now, &nonce, b"",
+                )
+                .map_err(|e| FrontendError::from(e.to_string()))?;
+                sync_client::delete_media_blob(&client, &canonical_url, &signed, Some(blob_id))
+                    .await
+                    .map_err(map_remote_delete_error)?;
+            }
         }
     }
 
@@ -2373,25 +2375,29 @@ pub async fn delete_public_sync_account_impl(
     let canonical_url = humoco_market::canonicalize_write_url(&write_url)
         .map_err(|e| FrontendError::from(e.to_string()))?;
 
-    let (id_ctx, has_remote_public_key) = state.with_session_required(
+    let (id_ctx, public_drop_pub_opt) = state.with_session_required(
         &auth.token,
         "Active wallet changed before public sync account deletion could be prepared",
         |service| {
             let policy = state
                 .get_or_load_security_policy(service, pw)
                 .map_err(FrontendError::from)?;
-            let has_key = policy
+            let drop_pub_opt = policy
                 .public_syncs
                 .iter()
                 .find(|d| normalize_sync_url(&d.write_url) == canonical_url)
-                .is_some_and(|d| !d.access_pubkey.trim().is_empty());
-            Ok((SyncIdentityContext::from_service(service, pw)?, has_key))
+                .filter(|d| !d.access_pubkey.trim().is_empty())
+                .map(|d| d.drop_pub.clone());
+            Ok((
+                SyncIdentityContext::from_service(service, pw)?,
+                drop_pub_opt,
+            ))
         },
     )?;
 
-    if has_remote_public_key {
+    if let Some(drop_pub) = public_drop_pub_opt {
         let (r_sk, _, _) =
-            humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &canonical_url)
+            humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &drop_pub)
                 .map_err(|e| FrontendError::from(e.to_string()))?;
         let client = sync_client::create_sync_http_client();
         let now = sync_client::current_unix_timestamp();
@@ -3885,6 +3891,17 @@ mod tests {
                                     .unwrap_or("")
                                     .trim();
                                 rec.lock().unwrap().push(format!("{}|ch={}", first_line, ch));
+                                if ch == "post" {
+                                    write_http_response(
+                                        &mut stream,
+                                        "400 Bad Request",
+                                        "",
+                                        "application/json",
+                                        r#"{"error":"invalid channel: post cannot be deleted via DELETE slot"}"#,
+                                    )
+                                    .await;
+                                    return;
+                                }
                             }
                             write_http_response(&mut stream, "200 OK", "", "application/json", "{}").await;
                         });
@@ -3914,7 +3931,7 @@ mod tests {
         .unwrap();
         let state = crate::test_support::create_test_state(svc);
         let recorded = Arc::new(Mutex::new(Vec::new()));
-        let drop_pub = hex::encode([0x44u8; 32]);
+        let drop_pub = crate::test_support::test_ed25519_pub_hex(0x44);
         let (write_url, read_url, shutdown_tx, srv_task) =
             spawn_delete_tracking_sync_server(Arc::clone(&recorded), drop_pub.clone()).await;
 
@@ -3936,13 +3953,13 @@ mod tests {
             .unwrap();
 
         let deletes = recorded.lock().unwrap().clone();
-        assert_eq!(deletes.len(), 6);
+        assert_eq!(deletes.len(), 5);
         assert!(deletes.iter().any(|d| d.ends_with("|ch=card")));
         assert!(deletes.iter().any(|d| d.ends_with("|ch=card_delta")));
         assert!(deletes.iter().any(|d| d.ends_with("|ch=wot")));
         assert!(deletes.iter().any(|d| d.ends_with("|ch=backup")));
         assert!(deletes.iter().any(|d| d.ends_with("|ch=backup_delta")));
-        assert!(deletes.iter().any(|d| d.ends_with("|ch=post")));
+        assert!(!deletes.iter().any(|d| d.ends_with("|ch=post")));
         assert!(!deletes.iter().any(|d| d.contains("?account")));
 
         {
@@ -3969,7 +3986,7 @@ mod tests {
         );
         let state = crate::test_support::create_test_state(svc);
         let recorded = Arc::new(Mutex::new(Vec::new()));
-        let drop_pub = hex::encode([0x55u8; 32]);
+        let drop_pub = crate::test_support::test_ed25519_pub_hex(0x55);
         let (write_url, read_url, shutdown_tx, srv_task) =
             spawn_delete_tracking_sync_server(Arc::clone(&recorded), drop_pub.clone()).await;
 
@@ -4004,6 +4021,42 @@ mod tests {
             .send(())
             .expect("delete account shutdown signal");
         srv_task.await.expect("delete account server join");
+    }
+
+    #[test]
+    fn h1_public_drop_keypair_survives_domain_relocation_with_same_drop_pub() {
+        let dir_guard = TempDirGuard(crate::test_support::temp_test_dir("h1_reloc_key"));
+        let pw = "StrongPassword123!";
+        let svc = crate::test_support::setup_test_app(
+            &dir_guard.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let id_ctx = SyncIdentityContext::from_service(&svc, Some(pw)).unwrap();
+        let drop_pub = crate::test_support::test_ed25519_pub_hex(0x77);
+        let desc_old = humoco_market::DropDescriptor {
+            write_url: "https://old-host.example.org/sync.php".to_string(),
+            read_url: "https://old-host.example.org/d".to_string(),
+            slot_id: Some("placeholder".to_string()),
+            drop_pub: drop_pub.clone(),
+        };
+        let desc_new = humoco_market::DropDescriptor {
+            write_url: "https://new-host.example.org/sync.php".to_string(),
+            read_url: "https://new-host.example.org/d".to_string(),
+            slot_id: Some("placeholder".to_string()),
+            drop_pub: drop_pub.to_ascii_uppercase(),
+        };
+        let r_old = DropChannelSigner::from_identity(&id_ctx, &desc_old)
+            .derive_slot_pubkey()
+            .unwrap();
+        let r_new = DropChannelSigner::from_identity(&id_ctx, &desc_new)
+            .derive_slot_pubkey()
+            .unwrap();
+        assert_eq!(
+            r_old, r_new,
+            "H1: public postbox keypair must stay stable when write_url relocates with same drop_pub"
+        );
     }
 
     fn seed_test_recovery_guardian(state: &AppState, pw: &str) {

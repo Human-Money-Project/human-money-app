@@ -285,7 +285,15 @@ pub(crate) fn resolve_ticket_auth_for_server(
     }
 
     // 3. Registered Public Sync -> Direct signature with deterministic `R_sk`
-    let public_match_url = policy
+    let resolve_drop_pub = |raw_drop_pub: &str| {
+        let trimmed = raw_drop_pub.trim();
+        if trimmed.is_empty() {
+            probe.admin_pub.clone()
+        } else {
+            trimmed.to_string()
+        }
+    };
+    let public_match_drop_pub = policy
         .public_syncs
         .iter()
         .filter(|s| s.enabled && s.status != "revoked")
@@ -297,7 +305,7 @@ pub(crate) fn resolve_ticket_auth_for_server(
                 &probe.write_url,
             )
         })
-        .map(|s| s.write_url.clone())
+        .map(|s| resolve_drop_pub(&s.drop_pub))
         .or_else(|| {
             policy
                 .market_selected_syncs
@@ -311,13 +319,11 @@ pub(crate) fn resolve_ticket_auth_for_server(
                         &probe.write_url,
                     )
                 })
-                .map(|d| d.write_url.clone())
+                .map(|d| resolve_drop_pub(&d.drop_pub))
         });
 
-    if let Some(write_url) = public_match_url {
-        let canonical = humoco_market::canonicalize_write_url(&write_url)
-            .unwrap_or_else(|_| write_url.trim().to_string());
-        let (r_sk, _, _) = humoco_market::derive_public_drop_keypair(&master_seed, &canonical)
+    if let Some(drop_pub) = public_match_drop_pub {
+        let (r_sk, _, _) = humoco_market::derive_public_drop_keypair(&master_seed, &drop_pub)
             .map_err(|e| FrontendError::from(e.to_string()))?;
         return Ok(Some(LockTicketAuth::Direct(r_sk)));
     }

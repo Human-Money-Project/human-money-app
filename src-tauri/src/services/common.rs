@@ -56,15 +56,10 @@ pub(crate) fn get_wallet_master_seed(
 
 pub(crate) use crate::services::sync_endpoints::{canonical_drop_pub_hex, normalize_sync_url};
 
-/// Canonical standard slot channels hosted on a Drop/Sync endpoint.
-pub(crate) const STANDARD_SLOT_CHANNELS: [&str; 6] = [
-    "card",
-    "card_delta",
-    "wot",
-    "backup",
-    "backup_delta",
-    "post",
-];
+/// Canonical deletable user-data blob slot channels hosted on a Postbox endpoint (`DELETE ?channel=...`).
+/// Excludes `"post"`, which uses queue/ACK lifecycle (`POST ?post_ack`) and rejects `DELETE` with HTTP 400.
+pub(crate) const DELETABLE_BLOB_SLOT_CHANNELS: [&str; 5] =
+    ["card", "card_delta", "wot", "backup", "backup_delta"];
 
 /// Capability probe channels (`HEAD ?channel=<ch>`) supported by Drop/Sync endpoints.
 pub(crate) const AUTH_CAPABILITY_CHANNELS: [&str; 5] = ["card", "wot", "backup", "post", "lock"];
@@ -107,7 +102,7 @@ impl<'a> DropChannelSigner<'a> {
         if self.is_public_slot() {
             let (_, r_vk, _) = humoco_market::derive_public_drop_keypair(
                 self.master_seed,
-                &self.drop_desc.write_url,
+                &self.drop_desc.drop_pub,
             )
             .map_err(|e| format!("Public sync key derivation error: {}", e))?;
             Ok(hex::encode(r_vk.as_bytes()))
@@ -115,6 +110,22 @@ impl<'a> DropChannelSigner<'a> {
             humoco_market::derive_member_stealth_pubkey(self.my_ed_sk, &self.drop_desc.drop_pub)
                 .map_err(|e| format!("Stealth pubkey derivation error: {}", e))
         }
+    }
+
+    pub(crate) fn sign_request_now(
+        &self,
+        method: &str,
+        channel: &str,
+        nonce: &str,
+        payload: &[u8],
+    ) -> Result<humoco_market::SignedDropHeaders, String> {
+        self.sign_request(
+            method,
+            channel,
+            crate::sync_client::current_unix_timestamp(),
+            nonce,
+            payload,
+        )
     }
 
     pub(crate) fn sign_request(
@@ -128,7 +139,7 @@ impl<'a> DropChannelSigner<'a> {
         if self.is_public_slot() {
             let (r_sk, _, _) = humoco_market::derive_public_drop_keypair(
                 self.master_seed,
-                &self.drop_desc.write_url,
+                &self.drop_desc.drop_pub,
             )
             .map_err(|e| format!("Public drop key derivation error: {}", e))?;
             humoco_market::sign_member_request_direct(
@@ -277,6 +288,31 @@ pub(crate) fn load_active_own_sync_descriptor(
         .ok()
         .flatten();
     own_sync_to_frontend_descriptor(&desc, sunset)
+}
+
+/// Loads the own Postbox descriptor for inbox polling/ACK, preserving effectively revoked
+/// endpoints (`status = "revoked"`, `sunset_at = Some(effective_at)`) so the 20-day relocation
+/// grace window continues polling remaining inbound mail.
+pub(crate) fn load_own_sync_descriptor_for_inbox_poll(
+    service: &mut AppService,
+    password: Option<&str>,
+) -> Option<crate::models::FrontendSyncDescriptor> {
+    let admin = crate::services::sync_engine::admin::load_stored_sync_admin_opt(service, password)
+        .ok()
+        .flatten()?;
+    let now_secs = crate::sync_client::current_unix_timestamp();
+    let mut fe: crate::models::FrontendSyncDescriptor = admin.descriptor.into();
+    if let Some(rev) = admin.revocation {
+        fe.sunset_at = Some(rev.effective_at);
+        fe.status = if rev.effective_at <= now_secs {
+            "revoked".to_string()
+        } else {
+            "deprecating".to_string()
+        };
+    } else if fe.status.trim().is_empty() || fe.status.eq_ignore_ascii_case("unverified") {
+        fe.status = "active".to_string();
+    }
+    Some(fe)
 }
 
 /// Collects active/deprecating, non-revoked, non-paused URL-validated backup sync descriptors in
@@ -1486,5 +1522,37 @@ mod tests {
             .expect("bundled freetaler_v1 TOML must verify cleanly");
         assert!(freetaler_def.immutable.features.test_only);
         assert_eq!(freetaler_def.mutable.revision, 1);
+    }
+
+    #[test]
+    fn m9_drop_channel_signer_sign_request_now_uses_fresh_unix_timestamp() {
+        let master_seed = [0x42u8; 32];
+        let my_ed_sk = ed25519_dalek::SigningKey::from_bytes(&[0x13u8; 32]);
+        let drop_desc = humoco_market::DropDescriptor {
+            write_url: "https://postbox.example.org/sync.php".to_string(),
+            read_url: "https://postbox.example.org/d".to_string(),
+            slot_id: Some("placeholder".to_string()),
+            drop_pub: crate::test_support::test_ed25519_pub_hex(0x55),
+        };
+        let signer = DropChannelSigner::new(&master_seed, &my_ed_sk, &drop_desc);
+        let before = crate::sync_client::current_unix_timestamp();
+        let signed = signer
+            .sign_request_now(
+                "PUT",
+                "card",
+                "0123456789abcdef0123456789abcdef",
+                b"hello-postbox",
+            )
+            .expect("sign_request_now must succeed");
+        let after = crate::sync_client::current_unix_timestamp();
+        assert!(
+            signed.timestamp >= before && signed.timestamp <= after,
+            "signed timestamp {} must fall within [{}, {}]",
+            signed.timestamp,
+            before,
+            after
+        );
+        let expected_pk = signer.derive_slot_pubkey().unwrap();
+        assert_eq!(signed.pubkey_hex, expected_pk);
     }
 }

@@ -63,8 +63,7 @@ struct StealthMemberVector {
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 struct PublicDropVector {
-    input_url: String,
-    canonical_url: String,
+    drop_pubkey_hex: String,
     public_user_pubkey_hex: String,
 }
 
@@ -129,20 +128,38 @@ fn test_drop_access_deterministic_vectors() {
         });
     }
 
-    // Public drop registration key derivation
+    // Public drop registration key derivation (bound to drop_pubkey_hex, domain-independent)
     let public_drop_inputs = [
-        "https://drop.humoco.org/sync.php",
-        "drop.verein.de/",
-        "http://127.0.0.1:8080/humoco/",
+        hex::encode(
+            SigningKey::from_bytes(&[0x31u8; 32])
+                .verifying_key()
+                .as_bytes(),
+        ),
+        hex::encode(
+            SigningKey::from_bytes(&[0x32u8; 32])
+                .verifying_key()
+                .as_bytes(),
+        ),
+        hex::encode(
+            SigningKey::from_bytes(&[0x33u8; 32])
+                .verifying_key()
+                .as_bytes(),
+        ),
     ];
 
     let mut public_drops = Vec::new();
-    for input_url in public_drop_inputs {
-        let canonical_url = canonicalize_write_url(input_url).unwrap();
-        let (_r, _r_pk, r_hex) = derive_public_drop_keypair(&master_seed, input_url).unwrap();
+    for drop_pubkey_hex in public_drop_inputs {
+        let (_r, _r_pk, r_hex) =
+            derive_public_drop_keypair(&master_seed, &drop_pubkey_hex).unwrap();
+        let (_r_upper, _r_pk_upper, r_hex_upper) =
+            derive_public_drop_keypair(&master_seed, &drop_pubkey_hex.to_ascii_uppercase())
+                .unwrap();
+        assert_eq!(
+            r_hex, r_hex_upper,
+            "derive_public_drop_keypair must normalize hex case"
+        );
         public_drops.push(PublicDropVector {
-            input_url: input_url.to_string(),
-            canonical_url,
+            drop_pubkey_hex,
             public_user_pubkey_hex: r_hex,
         });
     }
@@ -426,17 +443,18 @@ proptest! {
     #[test]
     fn proptest_public_drop_isolation(
         master_seed in prop::array::uniform32(1u8..=255u8),
-        host_suffix_1 in "[a-z0-9]{3,8}",
-        host_suffix_2 in "[a-z0-9]{3,8}",
+        seed_1 in prop::array::uniform32(1u8..=255u8),
+        seed_2 in prop::array::uniform32(1u8..=255u8),
     ) {
-        prop_assume!(host_suffix_1 != host_suffix_2);
-        let url_1 = format!("https://drop-{}.org/sync.php", host_suffix_1);
-        let url_2 = format!("https://drop-{}.org/sync.php", host_suffix_2);
+        prop_assume!(seed_1 != seed_2);
+        let dp_1 = hex::encode(SigningKey::from_bytes(&seed_1).verifying_key().as_bytes());
+        let dp_2 = hex::encode(SigningKey::from_bytes(&seed_2).verifying_key().as_bytes());
 
-        let (_r1, _r1_pk, r1_hex) = derive_public_drop_keypair(&master_seed, &url_1).unwrap();
-        let (_r2, _r2_pk, r2_hex) = derive_public_drop_keypair(&master_seed, &url_2).unwrap();
+        let (_r1, _r1_pk, r1_hex) = derive_public_drop_keypair(&master_seed, &dp_1).unwrap();
+        let (_r2, _r2_pk, r2_hex) = derive_public_drop_keypair(&master_seed, &dp_2).unwrap();
 
         prop_assert_ne!(r1_hex, r2_hex);
+        prop_assert!(derive_public_drop_keypair(&master_seed, "not-valid-hex").is_err());
     }
 }
 

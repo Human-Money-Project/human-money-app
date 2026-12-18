@@ -3080,7 +3080,7 @@ async fn wave5_backup_caps_authorized_mirrors_at_top3_with_fallthrough() {
         let id_ctx =
             crate::services::common::SyncIdentityContext::from_service(&s, Some(password)).unwrap();
         let (_, _, acc) =
-            humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &m4_write_url).unwrap();
+            humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &pk4).unwrap();
         acc
     };
     m4.members.lock().unwrap().push(acc4.clone());
@@ -5834,9 +5834,8 @@ async fn start_public_mock_sync(
         crate::test_support::MockSyncServer::start(tag.to_string(), drop_pub.clone()).await;
     let write_url = format!("{}/sync.php", server.base_url);
     let read_url = format!("{}/{}", server.base_url, tag);
-    let canonical_url = humoco_market::canonicalize_write_url(&write_url).unwrap();
     let (_, _, pub_hex) =
-        humoco_market::derive_public_drop_keypair(master_seed, &canonical_url).unwrap();
+        humoco_market::derive_public_drop_keypair(master_seed, &drop_pub).unwrap();
     server.members.lock().unwrap().push(pub_hex.clone());
     let stored = crate::settings::StoredPublicSync {
         write_url: write_url.clone(),

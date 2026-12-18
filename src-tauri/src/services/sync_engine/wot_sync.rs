@@ -900,10 +900,9 @@ async fn upload_wot_subpackages_to_target(
                             .wot_slot_etags_by_write_url
                             .get(&norm_write_url)
                             .map(|s| s.as_str());
-                        match signer.sign_request(
+                        match signer.sign_request_now(
                             "PUT",
                             "wot",
-                            ctx.now_secs,
                             &sync_client::generate_sync_nonce(),
                             &blob,
                         ) {
@@ -1197,10 +1196,9 @@ async fn upload_wot_self_or_tombstones(
                 .wot_slot_etags_by_write_url
                 .get(&norm_write_url)
                 .map(|s| s.as_str());
-            let signed = match signer.sign_request(
+            let signed = match signer.sign_request_now(
                 "PUT",
                 "wot",
-                ctx.now_secs,
                 &sync_client::generate_sync_nonce(),
                 &blob,
             ) {
@@ -1351,13 +1349,7 @@ async fn delete_unshared_wot_slots(
         }
 
         let signer = DropChannelSigner::from_identity(ctx.id_ctx, drop_desc);
-        match signer.sign_request(
-            "DELETE",
-            "wot",
-            ctx.now_secs,
-            &sync_client::generate_sync_nonce(),
-            b"",
-        ) {
+        match signer.sign_request_now("DELETE", "wot", &sync_client::generate_sync_nonce(), b"") {
             Ok(signed) => {
                 match sync_client::delete_slot(ctx.client, &drop_desc.write_url, &signed, "wot")
                     .await

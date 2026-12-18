@@ -1562,7 +1562,7 @@ async fn upload_farewell_card_to_displaced_publics(
     id_ctx: &SyncIdentityContext,
     displaced_public_syncs: &[crate::settings::StoredPublicSync],
     farewell_blob: &[u8],
-    now_secs: u64,
+    _now_secs: u64,
 ) {
     for ps in displaced_public_syncs {
         let drop_desc = humoco_market::DropDescriptor {
@@ -1572,10 +1572,9 @@ async fn upload_farewell_card_to_displaced_publics(
             drop_pub: ps.drop_pub.clone(),
         };
         let signer = DropChannelSigner::from_identity(id_ctx, &drop_desc);
-        if let Ok(signed) = signer.sign_request(
+        if let Ok(signed) = signer.sign_request_now(
             "PUT",
             "card",
-            now_secs,
             &sync_client::generate_sync_nonce(),
             farewell_blob,
         ) {
@@ -2201,7 +2200,7 @@ async fn delete_stale_card_slots(
     session: &SessionToken,
     id_ctx: &SyncIdentityContext,
     upload_targets: &[humoco_market::DropDescriptor],
-    now_secs: u64,
+    _now_secs: u64,
     sync_state: &mut StoredSyncState,
     errors: &mut super::SyncErrorTracker,
 ) -> bool {
@@ -2240,10 +2239,9 @@ async fn delete_stale_card_slots(
                 all_targets_succeeded = false;
                 continue;
             }
-            match signer.sign_request(
+            match signer.sign_request_now(
                 "DELETE",
                 slot_ch,
-                now_secs,
                 &sync_client::generate_sync_nonce(),
                 b"",
             ) {
@@ -2599,10 +2597,9 @@ pub(crate) async fn sync_card_upload_channel(
                                 std::time::Instant::now(),
                             )
                         }) {
-                            match signer.sign_request(
+                            match signer.sign_request_now(
                                 "PUT",
                                 "card_delta",
-                                now_secs,
                                 &sync_client::generate_sync_nonce(),
                                 &delta_blob,
                             ) {
@@ -2685,10 +2682,9 @@ pub(crate) async fn sync_card_upload_channel(
                             ) {
                                 Ok(base_blob) => {
                                     let base_len = base_blob.len();
-                                    match signer.sign_request(
+                                    match signer.sign_request_now(
                                         "PUT",
                                         "card",
-                                        now_secs,
                                         &sync_client::generate_sync_nonce(),
                                         &base_blob,
                                     ) {

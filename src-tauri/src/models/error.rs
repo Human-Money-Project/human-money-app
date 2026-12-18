@@ -151,6 +151,10 @@ impl From<crate::sync_client::SyncClientError> for FrontendError {
                 details.insert("maxBytes".to_string(), max_bytes.to_string());
                 "error.sync.responseTooLarge"
             }
+            crate::sync_client::SyncClientError::ServerRevoked { .. } => {
+                details.insert("status".to_string(), "410".to_string());
+                "error.sync.httpStatus"
+            }
             crate::sync_client::SyncClientError::InvalidPayload(_) => "error.sync.invalidPayload",
             crate::sync_client::SyncClientError::UnsupportedFutureFormat {
                 component,

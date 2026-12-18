@@ -27,7 +27,7 @@ pub(crate) fn test_ed25519_pub_hex(seed: u8) -> String {
 
 pub(crate) fn temp_test_dir(name: &str) -> PathBuf {
     let p = std::env::temp_dir().join(format!(
-        "humoco_sync_test_{}_{}",
+        "humoco_postbox_test_{}_{}",
         name,
         uuid::Uuid::new_v4()
     ));

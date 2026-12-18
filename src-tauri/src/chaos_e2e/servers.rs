@@ -155,7 +155,7 @@ fn write_rust_config(
 ) -> Result<(), String> {
     let bind = format!("127.0.0.1:{port}");
     let public_base_url = format!("http://127.0.0.1:{port}");
-    let db_path = server_dir.join("humoco-sync.redb");
+    let db_path = server_dir.join("postbox.redb");
     let enable_public = matches!(tier, ServerPermissionTier::PublicClub);
     let gates = if enable_public { "[\"pow\"]" } else { "[]" };
     let allow_pow_tickets = tier.allow_pow_tickets();
@@ -258,7 +258,7 @@ impl LiveSyncServer {
             let port = allocate_loopback_port()?;
             let config_path = match flavor {
                 ServerFlavor::Php => {
-                    let php_src = repo_root_dir().join("humoco-sync").join("php");
+                    let php_src = repo_root_dir().join("human-money-postbox").join("php");
                     for fname in ["sync.php", "lock_handler.php", "index.html", "robots.txt"] {
                         fs::copy(php_src.join(fname), server_dir.join(fname))
                             .map_err(|e| format!("Failed to copy PHP file {fname}: {e}"))?;
@@ -349,14 +349,14 @@ impl LiveSyncServer {
             }
             ServerFlavor::Rust => {
                 let bin = repo_root_dir()
-                    .join("humoco-sync")
+                    .join("human-money-postbox")
                     .join("rust")
                     .join("target")
                     .join("debug")
-                    .join("humoco-sync-server");
+                    .join("human-money-postbox");
                 if !bin.is_file() {
                     return Err(format!(
-                        "Missing humoco-sync-server binary at {}",
+                        "Missing human-money-postbox binary at {}",
                         bin.display()
                     ));
                 }
@@ -478,11 +478,11 @@ impl LiveSyncServer {
                 // redb opens the DB exclusively, so stop the live daemon briefly and restart cleanly.
                 self.stop();
                 let bin = repo_root_dir()
-                    .join("humoco-sync")
+                    .join("human-money-postbox")
                     .join("rust")
                     .join("target")
                     .join("debug")
-                    .join("humoco-sync-server");
+                    .join("human-money-postbox");
                 let out = Command::new(bin)
                     .arg("lock-gc")
                     .arg("--config")

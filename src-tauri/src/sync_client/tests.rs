@@ -3260,3 +3260,102 @@ async fn test_fetch_sync_info_accepts_exact_max_json_meta_body_bytes() {
     assert_eq!(info2.drop_pub, drop_pub);
     srv2.await.unwrap();
 }
+
+#[tokio::test]
+async fn l6_post_salt_and_deposit_410_parse_revocation_signpost() {
+    use tokio::io::AsyncWriteExt;
+
+    let admin_sk = SigningKey::from_bytes(&[0x61u8; 32]);
+    let admin_pub = hex::encode(admin_sk.verifying_key().as_bytes());
+    let slot_hex = "ab".repeat(32);
+
+    // 1. GET ?post_salt returning 410 with a structured revocation notice
+    let notice = serde_json::json!({
+        "write_url": "https://old.postbox.example/sync.php",
+        "drop_pub": admin_pub,
+        "issued_at": 1_760_000_000u64,
+        "effective_at": 1_760_000_100u64,
+        "reason": "relocated",
+        "replacement": {
+            "write_url": "https://new.postbox.example/sync.php",
+            "read_url": "https://new.postbox.example/d",
+            "drop_pub": admin_pub
+        },
+        "signature": "cd".repeat(64)
+    });
+    let body_with_rev = serde_json::json!({
+        "error": "revoked",
+        "revocation": notice,
+    })
+    .to_string();
+
+    let listener1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr1 = listener1.local_addr().unwrap();
+    let body1 = body_with_rev.clone();
+    let srv1 = tokio::spawn(async move {
+        let (mut stream, _) = listener1.accept().await.unwrap();
+        let req = read_request_non_empty(&mut stream).await;
+        assert!(req.starts_with("GET /sync.php?post_salt"));
+        let raw_resp = format!(
+            "HTTP/1.1 410 Gone\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body1.len(),
+            body1
+        );
+        stream.write_all(raw_resp.as_bytes()).await.unwrap();
+    });
+
+    let client = create_sync_http_client();
+    let err_salt = get_post_salt(
+        &client,
+        &format!("http://127.0.0.1:{}/sync.php", addr1.port()),
+        &slot_hex,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_salt.http_status(), Some(410));
+    match err_salt {
+        SyncClientError::ServerRevoked {
+            notice: Some(n), ..
+        } => {
+            assert_eq!(n.reason.as_deref(), Some("relocated"));
+            assert_eq!(
+                n.replacement.as_ref().map(|r| r.write_url.as_str()),
+                Some("https://new.postbox.example/sync.php")
+            );
+        }
+        other => panic!("expected ServerRevoked with notice, got {other:?}"),
+    }
+    srv1.await.unwrap();
+
+    // 2. POST ?post_deposit returning 410 without revocation payload -> notice: None
+    let body_plain = r#"{"error":"revoked"}"#;
+    let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let srv2 = tokio::spawn(async move {
+        let (mut stream, _) = listener2.accept().await.unwrap();
+        let req = read_request_non_empty(&mut stream).await;
+        assert!(req.starts_with("POST /sync.php?post_deposit"));
+        let raw_resp = format!(
+            "HTTP/1.1 410 Gone\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body_plain.len(),
+            body_plain
+        );
+        stream.write_all(raw_resp.as_bytes()).await.unwrap();
+    });
+
+    let err_dep = post_deposit(
+        &client,
+        &format!("http://127.0.0.1:{}/sync.php", addr2.port()),
+        &slot_hex,
+        &[0x11u8; 32],
+        b"dummy-entry",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_dep.http_status(), Some(410));
+    assert!(matches!(
+        err_dep,
+        SyncClientError::ServerRevoked { notice: None, .. }
+    ));
+    srv2.await.unwrap();
+}

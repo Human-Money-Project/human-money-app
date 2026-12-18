@@ -2506,8 +2506,7 @@ impl ChaosUniverse {
                     .unwrap()
                 } else {
                     let (r_sk, _, _) =
-                        humoco_market::derive_public_drop_keypair(&master_seed, &write_url)
-                            .unwrap();
+                        humoco_market::derive_public_drop_keypair(&master_seed, &drop_pub).unwrap();
                     sign_member_request_direct(&r_sk, "PUT", "card", ts, &nonce, payload).unwrap()
                 };
                 let res =
@@ -3189,7 +3188,7 @@ fn parse_seeds_env() -> Vec<u64> {
 }
 
 #[tokio::test(flavor = "current_thread")]
-#[ignore = "Chaos E2E suite spawning live PHP and Rust humoco-sync servers; run explicitly with --ignored"]
+#[ignore = "Chaos E2E suite spawning live PHP and Rust human-money-postbox servers; run explicitly with --ignored"]
 async fn chaos_e2e_single_seed() {
     let seed: u64 = std::env::var("HUMOCO_CHAOS_SEED")
         .ok()

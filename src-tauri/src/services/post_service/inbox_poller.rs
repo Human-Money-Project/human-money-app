@@ -755,6 +755,11 @@ fn build_sender_classifier(
     }
 }
 
+fn is_within_post_grace_window(sunset_at: Option<u64>, now_secs: u64) -> bool {
+    sunset_at
+        .is_none_or(|sunset| now_secs <= sunset.saturating_add(RELOCATION_POST_POLL_WINDOW_SECS))
+}
+
 fn collect_own_inbox_poll_targets(
     security_policy: &SecurityPolicy,
     own_sync: Option<&crate::models::FrontendSyncDescriptor>,
@@ -771,9 +776,19 @@ fn collect_own_inbox_poll_targets(
         .filter(|u| !u.is_empty())
         .collect();
 
-    // Include own relocated / revoked endpoints still inside the 20-day relocation grace window.
+    // Include own relocated / revoked endpoints (own Postbox, market-selected, and public) still inside the 20-day grace window.
+    if let Some(own) = own_sync {
+        if is_endpoint_revoked(&own.status) && is_within_post_grace_window(own.sunset_at, now_secs)
+        {
+            let norm = normalize_sync_url(&own.write_url);
+            if !norm.is_empty() && seen.insert(norm) {
+                targets.push(own.clone().into());
+            }
+        }
+    }
     for fe in &security_policy.market_selected_syncs {
-        if !is_endpoint_revoked(&fe.status) {
+        if !is_endpoint_revoked(&fe.status) || !is_within_post_grace_window(fe.sunset_at, now_secs)
+        {
             continue;
         }
         let norm = normalize_sync_url(&fe.write_url);
@@ -782,13 +797,10 @@ fn collect_own_inbox_poll_targets(
         }
     }
     for ps in &security_policy.public_syncs {
-        if !is_endpoint_revoked(&ps.status) || ps.access_pubkey.trim().is_empty() {
-            continue;
-        }
-        let within_grace = ps.sunset_at.is_none_or(|sunset| {
-            now_secs <= sunset.saturating_add(RELOCATION_POST_POLL_WINDOW_SECS)
-        });
-        if !within_grace {
+        if !is_endpoint_revoked(&ps.status)
+            || ps.access_pubkey.trim().is_empty()
+            || !is_within_post_grace_window(ps.sunset_at, now_secs)
+        {
             continue;
         }
         if !ps.authorized_channels.is_empty() && !ps.authorized_channels.iter().any(|c| c == "post")
@@ -1132,7 +1144,7 @@ pub async fn accept_pending_non_contact_payment_impl(
                     .get_or_load_security_policy(service, pw)
                     .map_err(FrontendError::from)?;
                 let own_fe =
-                    crate::services::common::load_active_own_sync_descriptor(state, service, pw);
+                    crate::services::common::load_own_sync_descriptor_for_inbox_poll(service, pw);
                 let sync_ctx =
                     crate::services::common::SyncIdentityContext::from_service(service, pw)?;
                 Ok((sec_pol, own_fe, sync_ctx))
@@ -1171,7 +1183,7 @@ pub async fn accept_pending_non_contact_payment_impl(
                     .get_or_load_security_policy(service, pw)
                     .map_err(FrontendError::from)?;
                 let own_fe =
-                    crate::services::common::load_active_own_sync_descriptor(state, service, pw);
+                    crate::services::common::load_own_sync_descriptor_for_inbox_poll(service, pw);
                 let sync_ctx =
                     crate::services::common::SyncIdentityContext::from_service(service, pw)?;
                 Ok((sec_pol, own_fe, sync_ctx))
@@ -1257,7 +1269,7 @@ pub async fn dismiss_pending_non_contact_payment_impl(
                 .get_or_load_security_policy(service, pw)
                 .map_err(FrontendError::from)?;
             let own_fe =
-                crate::services::common::load_active_own_sync_descriptor(state, service, pw);
+                crate::services::common::load_own_sync_descriptor_for_inbox_poll(service, pw);
             let sync_ctx = crate::services::common::SyncIdentityContext::from_service(service, pw)?;
             Ok((removed, sec_pol, own_fe, sync_ctx, post_state))
         },
@@ -1394,7 +1406,7 @@ pub async fn return_pending_non_contact_payment_impl(
                 .get_or_load_security_policy(service, pw)
                 .map_err(FrontendError::from)?;
             let own_fe =
-                crate::services::common::load_active_own_sync_descriptor(state, service, pw);
+                crate::services::common::load_own_sync_descriptor_for_inbox_poll(service, pw);
             let sync_ctx = crate::services::common::SyncIdentityContext::from_service(service, pw)?;
             Ok((sec_pol, own_fe, sync_ctx))
         },
@@ -2447,9 +2459,7 @@ fn own_sync_fe_from_ctx(
 ) -> Option<crate::models::FrontendSyncDescriptor> {
     state
         .with_session(session, |service| {
-            Ok(crate::services::common::load_active_own_sync_descriptor(
-                state, service, pw,
-            ))
+            Ok(crate::services::common::load_own_sync_descriptor_for_inbox_poll(service, pw))
         })
         .ok()
         .flatten()
@@ -2506,5 +2516,61 @@ mod tests {
         assert!(!expired_targets
             .iter()
             .any(|t| t.write_url == "https://revoked-pub.example/sync.php"));
+    }
+
+    #[test]
+    fn m8_own_revoked_postbox_and_market_grace_expiry() {
+        let drop_pub = crate::test_support::test_ed25519_pub_hex(0x41);
+        let t0 = 1_760_000_000u64;
+        let own_revoked = crate::models::FrontendSyncDescriptor {
+            write_url: "https://own-relocated.example/sync.php".to_string(),
+            read_url: "https://own-relocated.example/d".to_string(),
+            slot_id: None,
+            drop_pub: drop_pub.clone(),
+            status: "revoked".to_string(),
+            sunset_at: Some(t0),
+            ..Default::default()
+        };
+        let policy = crate::settings::SecurityPolicy {
+            market_selected_syncs: vec![crate::models::FrontendSyncDescriptor {
+                write_url: "https://market-relocated.example/sync.php".to_string(),
+                read_url: "https://market-relocated.example/d".to_string(),
+                slot_id: None,
+                drop_pub,
+                status: "revoked".to_string(),
+                sunset_at: Some(t0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let within_grace = collect_own_inbox_poll_targets(&policy, Some(&own_revoked), t0 + 10);
+        assert!(
+            within_grace
+                .iter()
+                .any(|t| t.write_url == "https://own-relocated.example/sync.php"),
+            "M8: own revoked postbox must be polled inside 20d relocation grace window"
+        );
+        assert!(within_grace
+            .iter()
+            .any(|t| t.write_url == "https://market-relocated.example/sync.php"));
+
+        let after_grace = collect_own_inbox_poll_targets(
+            &policy,
+            Some(&own_revoked),
+            t0 + RELOCATION_POST_POLL_WINDOW_SECS + 1,
+        );
+        assert!(
+            !after_grace
+                .iter()
+                .any(|t| t.write_url == "https://own-relocated.example/sync.php"),
+            "M8: own revoked postbox must stop polling after 20d grace window expires"
+        );
+        assert!(
+            !after_grace
+                .iter()
+                .any(|t| t.write_url == "https://market-relocated.example/sync.php"),
+            "M8: revoked market_selected_syncs must stop polling after 20d grace window expires"
+        );
     }
 }
