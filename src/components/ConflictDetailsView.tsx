@@ -1,10 +1,18 @@
 import { useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { integrityService } from "../services/integrityService";
+import { contactService } from "../services/contactService";
+import { useSession } from "../context/SessionContext";
 import { logger } from "../utils/log";
 import { Button } from "./ui/Button";
-import { FullProofDetails } from "../types";
+import { PageLayout } from "./ui/PageLayout";
+import { AlertBanner } from "./ui/AlertBanner";
+import { PageLoadingState, PageEmptyState, PageErrorState } from "./ui/PageState";
+import { FullProofDetails, Contact } from "../types";
 import { translateError, stringifyError } from "../utils/errorHelper";
+import { ShieldAlert, CheckCircle2, Download, FolderOpen } from "lucide-react";
+import { save } from "@tauri-apps/plugin-dialog";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 
 interface ConflictDetailsViewProps {
     proofId: string;
@@ -22,6 +30,47 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
     const [password, setPassword] = useState("");
     const [localNote, setLocalNote] = useState("");
     const [overrideError, setOverrideError] = useState("");
+
+    const { protectAction } = useSession();
+    const [matchedContact, setMatchedContact] = useState<Contact | null>(null);
+    const [trustRevoked, setTrustRevoked] = useState(false);
+    const [isRevoking, setIsRevoking] = useState(false);
+
+    useEffect(() => {
+        if (!details?.proof?.offenderId) return;
+        const offenderId = details.proof.offenderId;
+        const offenderBare = offenderId.split('@').pop();
+
+        contactService.getContacts()
+            .then(contacts => {
+                const found = contacts.find(c => {
+                    if (c.trustLevel == null || c.trustLevel < 0) return false;
+                    const contactBare = c.did.split('@').pop();
+                    return c.did === offenderId || (offenderBare && contactBare === offenderBare);
+                });
+                setMatchedContact(found || null);
+            })
+            .catch(e => logger.error(`Failed to load contacts for offender check: ${stringifyError(e)}`));
+    }, [details?.proof?.offenderId]);
+
+    const handleRevokeContactTrust = async () => {
+        if (!matchedContact) return;
+        setIsRevoking(true);
+        try {
+            await protectAction(async (pwd) => {
+                await contactService.saveContact({
+                    ...matchedContact,
+                    trustLevel: null,
+                    desiredHops: null,
+                }, pwd || undefined);
+            });
+            setTrustRevoked(true);
+        } catch (e) {
+            logger.error(`Failed to revoke contact trust: ${stringifyError(e)}`);
+        } finally {
+            setIsRevoking(false);
+        }
+    };
 
     useEffect(() => {
         async function fetchProof() {
@@ -64,14 +113,55 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
         }
     };
 
-    if (isLoading) return <div className="text-center p-8 text-theme-light">{t('conflict.loadingDetails')}</div>;
-    if (errorMsg) return (
-        <div className="p-8 text-center">
-            <p className="text-red-500 font-bold mb-4">{t('conflict.errorPrefix', { error: errorMsg })}</p>
-            <Button onClick={onBack}>{t('common.back')}</Button>
-        </div>
-    );
-    if (!details) return <div className="text-center p-8 text-theme-light">{t('conflict.proofNotFound')}</div>;
+    const [isExporting, setIsExporting] = useState(false);
+    const [exportedProofPath, setExportedProofPath] = useState<string | null>(null);
+
+    const handleExportProof = async () => {
+        setIsExporting(true);
+        setErrorMsg("");
+        try {
+            const bytes = await integrityService.exportDoubleSpendProof(proofId);
+            const filePath = await save({
+                defaultPath: `double-spend-${proofId.slice(0, 8)}.hmcproof`,
+                filters: [
+                    { name: 'Double Spend Proof (.hmcproof)', extensions: ['hmcproof'] },
+                    { name: t('voucher.export.allFiles'), extensions: ['*'] }
+                ]
+            });
+            if (filePath) {
+                const { writeFile } = await import("@tauri-apps/plugin-fs");
+                await writeFile(filePath, new Uint8Array(bytes));
+                setExportedProofPath(filePath);
+            }
+        } catch (e) {
+            logger.error(`Failed to export double-spend proof: ${stringifyError(e)}`);
+            setErrorMsg(t('conflict.exportProofFailed', { error: translateError(e, t) }));
+        } finally {
+            setIsExporting(false);
+        }
+    };
+
+    if (isLoading) {
+        return (
+            <PageLayout title={t('conflict.title')} onBack={onBack} maxWidth="4xl">
+                <PageLoadingState message={t('conflict.loadingDetails')} />
+            </PageLayout>
+        );
+    }
+    if (errorMsg && !details) {
+        return (
+            <PageLayout title={t('conflict.title')} onBack={onBack} maxWidth="4xl">
+                <PageErrorState message={t('conflict.errorPrefix', { error: errorMsg })} />
+            </PageLayout>
+        );
+    }
+    if (!details) {
+        return (
+            <PageLayout title={t('conflict.title')} onBack={onBack} maxWidth="4xl">
+                <PageEmptyState title={t('conflict.proofNotFound')} />
+            </PageLayout>
+        );
+    }
 
     const { proof, localOverride, conflictRole } = details;
     const formatDateTime = (iso?: string) => iso ? new Date(iso).toLocaleString() : 'N/A';
@@ -84,22 +174,54 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
     });
 
     return (
-        <div className="max-w-4xl mx-auto space-y-6 animate-in fade-in duration-500 pb-12">
-            <header className="flex items-center gap-4">
-                <button
-                    onClick={onBack}
-                    className="p-2.5 rounded-full bg-white border border-theme-subtle hover:bg-bg-input-readonly transition-all text-theme-light hover:text-theme-primary shadow-sm active:scale-95"
-                    title={t('common.back')}
+        <PageLayout
+            title={
+                <span className="inline-flex items-center gap-2">
+                    <span>{conflictRole === 'victim' ? '🛑' : '👁️'}</span>
+                    <span>{conflictRole === 'victim' ? t('conflict.criticalConflictTitle') : t('conflict.observationReportTitle')}</span>
+                </span>
+            }
+            onBack={onBack}
+            maxWidth="4xl"
+            actions={
+                <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleExportProof}
+                    disabled={isExporting}
+                    className="gap-2 text-xs font-bold"
                 >
-                    <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
-                    </svg>
-                </button>
-                <h1 className="text-2xl font-bold text-theme-primary flex items-center gap-2">
-                    <span>{conflictRole === 'victim' ? '🛑' : '👁️'}</span> 
-                    {conflictRole === 'victim' ? t('conflict.criticalConflictTitle') : t('conflict.observationReportTitle')}
-                </h1>
-            </header>
+                    <Download size={16} />
+                    {isExporting ? t('common.loading') : t('conflict.exportProofBtn')}
+                </Button>
+            }
+        >
+            <div className="space-y-6 animate-in fade-in duration-500 pb-12">
+                {errorMsg && (
+                    <AlertBanner variant="error" onDismiss={() => setErrorMsg('')}>
+                        {errorMsg}
+                    </AlertBanner>
+                )}
+
+                {exportedProofPath && (
+                    <AlertBanner
+                        variant="success"
+                        title={t('conflict.proofExportedTitle')}
+                        action={
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => revealItemInDir(exportedProofPath).catch(() => {})}
+                                className="gap-1.5 text-xs font-bold"
+                            >
+                                <FolderOpen size={14} />
+                                {t('transfer.success.revealInFolder')}
+                            </Button>
+                        }
+                    >
+                        <span className="font-mono text-xs">{exportedProofPath}</span>
+                    </AlertBanner>
+                )}
 
             {conflictRole === 'victim' ? (
                 <div className="bg-red-50 border-l-4 border-red-500 p-4 rounded-r-lg">
@@ -132,15 +254,64 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div className="space-y-6">
                     <div className="bg-bg-card-alternate rounded-lg border border-theme-subtle shadow-sm p-6">
-                        <h2 className="text-lg font-bold text-theme-primary mb-4 border-b border-theme-subtle pb-2">{t('conflict.offenderInfoTitle')}</h2>
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-4 border-b border-theme-subtle pb-2">
+                            <h2 className="text-lg font-bold text-theme-primary">{t('conflict.offenderInfoTitle')}</h2>
+                            {proof.isCryptographicallyAttributed ? (
+                                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                    {t('conflict.sstProvenIdentity', 'Proven Identity (SST Cryptographic Trap)')}
+                                </span>
+                            ) : (
+                                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-100 text-amber-800 border border-amber-200">
+                                    {t('conflict.ephemeralUnverifiedHint', 'Ephemeral Key / Unverified Local Hint')}
+                                </span>
+                            )}
+                        </div>
                         <div className="space-y-4">
                             <div>
                                 <p className="text-xs font-semibold text-theme-light uppercase tracking-wider">{t('conflict.offenderIdLabel')}</p>
                                 <p className="font-mono text-sm break-all text-red-700 bg-red-50 p-2 rounded mt-1">{proof.offenderId}</p>
                             </div>
+                            {proof.isCryptographicallyAttributed ? (
+                                proof.hasVictimWitness && (
+                                    <p className="text-xs font-medium text-emerald-700 bg-emerald-50/60 p-2.5 rounded-lg border border-emerald-100">
+                                        {t((proof.victimWitnessCount ?? 0) > 1 ? 'conflict.witnessDisclosedPlural' : 'conflict.witnessDisclosed', { count: proof.victimWitnessCount ?? 1 })}
+                                    </p>
+                                )
+                            ) : (
+                                <p className="text-xs font-medium text-amber-700 bg-amber-50/60 p-2.5 rounded-lg border border-amber-100">
+                                    {t('conflict.unverifiedHintWarning', 'The reported spender address is an ephemeral session key. Mathematical SST identity attribution has not been completed yet; this hint is unverified.')}
+                                </p>
+                            )}
                             <p className="text-sm text-theme-light leading-relaxed italic">
                                 {t('conflict.offenderDescription')}
                             </p>
+                            {matchedContact && (
+                                <div className="mt-4 p-4 bg-rose-50 border-2 border-rose-200 rounded-2xl space-y-3">
+                                    <div className="flex items-center gap-2 text-rose-900 font-bold text-sm">
+                                        <ShieldAlert size={18} className="text-rose-600 shrink-0" />
+                                        <span>{t('conflict.revokeContactTrustTitle')}</span>
+                                    </div>
+                                    <p className="text-xs text-rose-800 leading-relaxed font-medium">
+                                        {t('conflict.revokeContactTrustDesc')}
+                                    </p>
+                                    {!trustRevoked ? (
+                                        <Button
+                                            variant="danger"
+                                            size="sm"
+                                            onClick={handleRevokeContactTrust}
+                                            disabled={isRevoking}
+                                            className="w-full font-bold"
+                                        >
+                                            {isRevoking ? t('common.processing') : t('conflict.revokeContactTrustBtn')}
+                                        </Button>
+                                    ) : (
+                                        <div className="p-2.5 bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold flex items-center gap-2">
+                                            <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+                                            <span>{t('conflict.revokeContactTrustDone')}</span>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
                         </div>
                     </div>
 
@@ -195,7 +366,7 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
                                     <span className="text-sm font-bold">{tx.amount}</span>
                                 </div>
                                 <div className="space-y-1 text-[10px] font-mono text-theme-light">
-                                    <p><strong>{t('conflict.evidenceId')}</strong> {tx.tId}</p>
+                                    <p className="break-all"><strong>{t('conflict.evidenceId')}</strong> {tx.tId}</p>
                                     <p><strong>{t('conflict.evidenceTime')}</strong> {formatDateTime(tx.tTime)}</p>
                                     <p><strong>{t('conflict.evidenceRecipient')}</strong> {tx.recipientId.slice(0, 20)}...</p>
                                 </div>
@@ -301,6 +472,7 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
                     </div>
                 </div>
             )}
-        </div>
+            </div>
+        </PageLayout>
     );
 }

@@ -1,6 +1,8 @@
 // src/types/voucher.ts
 
 import { PublicProfile, CreatorData } from './profile';
+import { VoucherTrustDto } from './wot';
+export type { VoucherTrustDto } from './wot';
 
 export type VoucherStatus = 
     | "active" 
@@ -37,6 +39,7 @@ export interface VoucherSummary {
     displayCurrency: string;
     displayStandardName: string;
     allowPartialTransfers: boolean;
+    trust?: VoucherTrustDto;
 }
 
 export interface VoucherStandardInfo {
@@ -76,6 +79,12 @@ export interface ImmutableIdentity {
 export type PrimaryRedemptionType = "goodsOrServices" | "time" | "physicalAsset";
 export type CollateralType = "personalGuarantee" | "fiatBacked" | "cryptoBacked" | "physicalAsset";
 export type PrivacyMode = "public" | "stealth" | "flexible";
+
+export type ContainerConfig = 
+    | { type: "Cleartext" }
+    | { type: "Password"; value: string }
+    | { type: "TargetDid"; value: [string, PrivacyMode] }
+    | { type: "TargetDids"; value: [string[], PrivacyMode] };
 
 export interface ImmutableBlueprint {
     unit: string;
@@ -215,6 +224,7 @@ export interface VoucherDetails {
     displayCurrency: string;
     displayStandardName: string;
     isTestVoucher: boolean;
+    trust?: VoucherTrustDto;
 }
 
 export interface SignatureImpact {
@@ -223,3 +233,20 @@ export interface SignatureImpact {
     resolvedRules: string[];
     gentleHints: string[];
 }
+
+export type L2VerdictState = 'final' | 'provisional' | 'conflict' | 'offline' | 'unverified';
+
+export interface L2QuorumInfo {
+    status: L2VerdictState;
+    shardId?: number;
+    signerCount?: number;
+    activeNodesCount?: number;
+    details?: string;
+}
+
+export interface VoucherL2StatusDto {
+    status: "no_servers" | "offline" | "unspent" | "spent";
+    archived: boolean;
+    successorTId?: string;
+}
+

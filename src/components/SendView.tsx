@@ -20,6 +20,7 @@ import {
     AssetClassSummary,
     VoucherStandardDefinition
 } from "../types";
+import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { Textarea } from "./ui/Textarea";
 import { Card } from "./ui/Card";
@@ -27,12 +28,18 @@ import { HelpIcon } from "./ui/HelpIcon";
 import { useSession } from "../context/SessionContext";
 import { ConfirmationModal } from "./ui/ConfirmationModal";
 import { PageLayout } from "./ui/PageLayout";
+import { AlertBanner } from "./ui/AlertBanner";
+import { ModalShell } from "./ui/ModalShell";
 import { formatAmount } from "../utils/format";
+import { readFromClipboard } from "../utils/clipboard";
+import { parsePaymentRequest } from "../utils/humocoUri";
 import { 
     Shield, 
     BookOpen,
-    AlertTriangle,
-    UserCheck
+    UserCheck,
+    Search,
+    X,
+    Clipboard
 } from "lucide-react";
 import Avatar from "boring-avatars";
 
@@ -117,13 +124,29 @@ function getPrecision(content: string): number {
     return match && match[1] ? parseInt(match[1], 10) : 4;
 }
 
-export function SendView() {
+export interface SendViewProps {
+    initialRecipientId?: string;
+    initialVoucherId?: string;
+    initialNote?: string;
+}
+
+export function SendView({ initialRecipientId, initialVoucherId, initialNote }: SendViewProps = {}) {
     const { t } = useTranslation();
     const { protectAction, profileName } = useSession();
     const { navigate, goBack } = useNavigation();
     const [state, dispatch] = useReducer(reducer, initialState);
+    const [paymentRequestSuccessMsg, setPaymentRequestSuccessMsg] = useState<string | null>(null);
     
     const navigationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        if (initialRecipientId) {
+            dispatch({ type: 'SET_RECIPIENT', id: initialRecipientId });
+        }
+        if (initialNote) {
+            dispatch({ type: 'SET_NOTES', notes: initialNote });
+        }
+    }, [initialRecipientId, initialNote]);
 
     useEffect(() => {
         return () => {
@@ -140,11 +163,13 @@ export function SendView() {
     const [trustStatus, setTrustStatus] = useState<TrustStatus>("clean");
     const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
     const [contacts, setContacts] = useState<Contact[]>([]);
+    const [showContactPicker, setShowContactPicker] = useState(false);
+    const [contactSearchQuery, setContactSearchQuery] = useState("");
     const [standardIdToUuidMap, setStandardIdToUuidMap] = useState<Map<string, string>>(new Map());
     const [uuidToPrecisionMap, setUuidToPrecisionMap] = useState<Map<string, number>>(new Map());
-    const [standardsDict] = useState<Record<string, VoucherStandardDefinition>>({});
+    const [standardsDict, setStandardsDict] = useState<Record<string, VoucherStandardDefinition>>({});
 
-    const { selectedMap, toggleVoucher, setVoucherAmount, selectAmount, selectionStats } = useVoucherSelection(availableVouchers);
+    const { selectedMap, toggleVoucher, setVoucherAmount, selectAmount, selectionStats, currentPlan, autoSelectGravitational } = useVoucherSelection(availableVouchers);
     const detectedPrivacy = usePrivacyDetection(
         Array.from(selectedMap.keys()),
         availableVouchers,
@@ -199,6 +224,7 @@ export function SendView() {
 
                 const newIdMap = new Map<string, string>();
                 const newPrecisionMap = new Map<string, number>();
+                const parsedDict: Record<string, VoucherStandardDefinition> = {};
 
                 for (const s of standards) {
                     const uuidMatch = s.content.match(/uuid\s*=\s*["']([^"']+)["']/);
@@ -208,7 +234,26 @@ export function SendView() {
                         newPrecisionMap.set(uuid, getPrecision(s.content));
                     }
                 }
+
+                await Promise.all(
+                    standards.map(async (s) => {
+                        try {
+                            const parseToml = (voucherService as unknown as { parseStandardToml?: (toml: string) => Promise<VoucherStandardDefinition> }).parseStandardToml
+                                ? (voucherService as unknown as { parseStandardToml: (toml: string) => Promise<VoucherStandardDefinition> }).parseStandardToml
+                                : standardsService.parseStandard;
+                            const def = await parseToml(s.content);
+                            if (def) {
+                                const uuidMatch = s.content.match(/uuid\s*=\s*["']([^"']+)["']/);
+                                const uuid = def.immutable?.identity?.uuid || (uuidMatch && uuidMatch[1]) || s.id;
+                                parsedDict[uuid] = def;
+                            }
+                        } catch (err) {
+                            logger.warn(`Failed to parse standard definition ${s.id}: ${stringifyError(err)}`);
+                        }
+                    })
+                );
                 
+                setStandardsDict(parsedDict);
                 setStandardIdToUuidMap(newIdMap);
                 setUuidToPrecisionMap(newPrecisionMap);
                 setAvailableVouchers(activeVouchers);
@@ -217,13 +262,26 @@ export function SendView() {
                 setAppSettings(settings);
                 setContacts(fetchedContacts);
                 setActiveAssetClasses(activeClasses);
+                if (initialVoucherId) {
+                    const targetVoucher = activeVouchers.find((v: VoucherSummary) => v.localInstanceId === initialVoucherId);
+                    if (targetVoucher) {
+                        const stdId = [...newIdMap.entries()].find(([, uuid]) => uuid === targetVoucher.voucherStandardUuid)?.[0] || targetVoucher.voucherStandardUuid;
+                        dispatch({ type: 'SET_STANDARD', id: stdId, isTest: targetVoucher.isTestVoucher });
+                        dispatch({ type: 'SET_TARGET_AMOUNT', amount: targetVoucher.currentAmount });
+                        toggleVoucher(targetVoucher.localInstanceId, targetVoucher.currentAmount);
+                    }
+                } else if (activeClasses.length > 0) {
+                    const firstClass = activeClasses[0];
+                    const stdId = [...newIdMap.entries()].find(([, uuid]) => uuid === firstClass.standardUuid)?.[0] || firstClass.standardUuid;
+                    dispatch({ type: 'SET_STANDARD', id: stdId, isTest: firstClass.isTestVoucher });
+                }
             } catch (e) {
                 logger.error(`Failed to fetch data for SendView: ${stringifyError(e)}`);
                 dispatch({ type: 'SET_FEEDBACK', msg: `Error: ${translateError(e, t)}` });
             }
         }
         fetchData();
-    }, [profileName, t]);
+    }, [profileName, t, initialVoucherId, toggleVoucher]);
 
     useEffect(() => {
         if (detectedPrivacy === 'stealth') dispatch({ type: 'SET_PRIVACY', mode: 'stealth' });
@@ -252,7 +310,7 @@ export function SendView() {
 
     const filteredVouchers = useMemo(() => {
         if (!state.selectedStandardId) return availableVouchers;
-        const selectedStandardUuid = standardIdToUuidMap.get(state.selectedStandardId);
+        const selectedStandardUuid = standardIdToUuidMap.get(state.selectedStandardId) || state.selectedStandardId;
         if (!selectedStandardUuid) return [];
         return availableVouchers.filter(v => {
             if (v.voucherStandardUuid !== selectedStandardUuid) return false;
@@ -261,14 +319,102 @@ export function SendView() {
         });
     }, [availableVouchers, state.selectedStandardId, state.selectedIsTest, standardIdToUuidMap]);
 
-    const handleTargetAmountChange = (valStr: string) => {
-        dispatch({ type: 'SET_TARGET_AMOUNT', amount: valStr });
-        const val = parseFloat(valStr);
-        if (isNaN(val) || val <= 0) return;
-        
+    // Gravitational auto-selection: bei gültigem Empfänger und Betrag optimale Auswahl automatisch vornehmen
+    useEffect(() => {
+        const amountStr = state.targetAmountStr.trim();
+        const recipient = state.recipientId.trim();
+        const amt = parseFloat(amountStr);
+        if (!recipient || recipient.length < 10 || isNaN(amt) || amt <= 0) return;
+        if (!state.selectedStandardId) return;
+        const standardUuid = standardIdToUuidMap.get(state.selectedStandardId) || state.selectedStandardId;
+        if (!standardUuid) return;
         const voucher = filteredVouchers[0];
         const precision = voucher ? (uuidToPrecisionMap.get(voucher.voucherStandardUuid) ?? 4) : 4;
-        selectAmount(val, voucher?.displayCurrency, precision);
+        const timer = setTimeout(() => {
+            autoSelectGravitational(amountStr, recipient, standardUuid, precision).catch((e) => {
+                logger.error(`Gravitational auto-select failed: ${stringifyError(e)}`);
+                // Fallback to legacy greedy selection on error
+                const val = parseFloat(amountStr);
+                if (!isNaN(val) && val > 0 && voucher) {
+                    selectAmount(val, voucher.displayCurrency, precision);
+                }
+            });
+        }, 400);
+        return () => clearTimeout(timer);
+    }, [state.targetAmountStr, state.recipientId, state.selectedStandardId, state.selectedIsTest, filteredVouchers, standardIdToUuidMap, uuidToPrecisionMap, autoSelectGravitational, selectAmount]);
+
+    const handleTargetAmountChange = (valStr: string) => {
+        dispatch({ type: 'SET_TARGET_AMOUNT', amount: valStr });
+        // Auto-selection übernimmt die Auswahl via Effekt; kein direkter selectAmount-Aufruf nötig.
+        // Fallback für fehlenden Empfänger: lokale Greedy-Auswahl sofort, damit UI nicht leer wirkt
+        if (state.recipientId.trim().length < 10) {
+            const val = parseFloat(valStr);
+            if (!isNaN(val) && val > 0 && filteredVouchers[0]) {
+                const voucher = filteredVouchers[0];
+                const precision = uuidToPrecisionMap.get(voucher.voucherStandardUuid) ?? 4;
+                selectAmount(val, voucher.displayCurrency, precision);
+            }
+        }
+    };
+
+    const applyPaymentRequest = (rawText: string): boolean => {
+        const parsed = parsePaymentRequest(rawText);
+        if (!parsed) return false;
+
+        dispatch({ type: 'SET_FEEDBACK', msg: '' });
+        dispatch({ type: 'SET_RECIPIENT', id: parsed.to });
+
+        if (parsed.note) {
+            dispatch({ type: 'SET_NOTES', notes: parsed.note });
+        }
+
+        let matchedStandardId: string | null = null;
+        if (parsed.standardUuid) {
+            for (const [id, uuid] of standardIdToUuidMap.entries()) {
+                if (uuid === parsed.standardUuid || id === parsed.standardUuid) {
+                    matchedStandardId = id;
+                    break;
+                }
+            }
+        } else if (parsed.standardName) {
+            const found = voucherStandards.find(s => s.displayName?.toLowerCase() === parsed.standardName?.toLowerCase());
+            if (found) matchedStandardId = found.id;
+        }
+
+        if (matchedStandardId) {
+            dispatch({ type: 'SET_STANDARD', id: matchedStandardId, isTest: parsed.isTest ?? false });
+        } else if (parsed.isTest !== undefined && state.selectedStandardId) {
+            dispatch({ type: 'SET_STANDARD', id: state.selectedStandardId, isTest: parsed.isTest });
+        }
+
+        if (parsed.amount) {
+            dispatch({ type: 'SET_TARGET_AMOUNT', amount: parsed.amount });
+        }
+
+        setPaymentRequestSuccessMsg(t('transfer.paymentRequestApplied'));
+        setTimeout(() => setPaymentRequestSuccessMsg(null), 3500);
+        return true;
+    };
+
+    const handlePastePaymentRequest = async () => {
+        try {
+            const { text, error } = await readFromClipboard();
+            if (error) {
+                dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.clipboardReadFailed') });
+                return;
+            }
+            if (!text.trim()) {
+                dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.emptyClipboard') });
+                return;
+            }
+            const success = applyPaymentRequest(text);
+            if (!success) {
+                dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.invalidPaymentRequest') });
+            }
+        } catch (e) {
+            logger.error(`Failed to read clipboard for payment request: ${stringifyError(e)}`);
+            dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.clipboardReadFailed') });
+        }
     };
 
     const handleVoucherToggle = (v: VoucherSummary) => {
@@ -302,7 +448,8 @@ export function SendView() {
     const executeTransfer = async () => {
         dispatch({ type: 'SET_PROCESSING', value: true });
         try {
-            const senderName = state.sendProfileName ? state.customSenderName : null;
+            const trimmedName = state.customSenderName.trim();
+            const senderName = state.sendProfileName && trimmedName.length > 0 ? trimmedName : null;
             const sources: SourceTransfer[] = Array.from(selectedMap.entries()).map(([id, amount]) => ({
                 localInstanceId: id,
                 amountToSend: amount,
@@ -319,7 +466,7 @@ export function SendView() {
                     recipientId: state.recipientId,
                     sources,
                     notes: state.notes || null,
-                    senderProfileName: senderName || t('transfer.anonymous'),
+                    senderProfileName: senderName,
                     standardDefinitionsToml,
                     usePrivacyMode: state.privacyMode === 'stealth',
                     password
@@ -362,7 +509,7 @@ export function SendView() {
                 .join(', ');
 
             dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.transferSuccess') });
-            navigationTimerRef.current = setTimeout(() => navigate({ view: 'transfer_success', bundleData: bundleResult.bundleData, recipientId: state.recipientId, summary: summaryString }), 1500);
+            navigationTimerRef.current = setTimeout(() => navigate({ view: 'transfer_success', bundleData: bundleResult.bundleData, recipientId: state.recipientId, summary: summaryString, l2Dispatch: bundleResult.l2Dispatch }), 1500);
         } catch (e) {
             dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.transferFailed', { error: translateError(e, t) }) });
             dispatch({ type: 'SET_PROCESSING', value: false });
@@ -371,66 +518,84 @@ export function SendView() {
     };
 
     return (
-        <PageLayout title={t('transfer.title')} description={t('transfer.description')} onBack={goBack}>
+        <PageLayout 
+            title={t('transfer.title')} 
+            description={t('transfer.description')} 
+            onBack={goBack}
+            actions={
+                <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handlePastePaymentRequest}
+                    title={t('transfer.pastePaymentRequestHint')}
+                    className="gap-2 text-xs shadow-sm"
+                >
+                    <Clipboard size={16} className="shrink-0" />
+                    <span>{t('transfer.pastePaymentRequest')}</span>
+                </Button>
+            }
+        >
             <div className="max-w-5xl mx-auto space-y-8 pb-32">
+                {paymentRequestSuccessMsg && (
+                    <AlertBanner variant="success">
+                        {paymentRequestSuccessMsg}
+                    </AlertBanner>
+                )}
+
                 {state.feedbackMsg && (
-                    <div className="p-4 bg-rose-50 border border-rose-100 rounded-2xl flex items-center gap-3 animate-in slide-in-from-top-2">
-                        <AlertTriangle className="text-rose-500 shrink-0" size={18} />
-                        <p className="text-sm font-bold text-rose-800 leading-tight">{state.feedbackMsg}</p>
-                    </div>
+                    <AlertBanner variant="error">
+                        {state.feedbackMsg}
+                    </AlertBanner>
                 )}
 
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
                     <div className="lg:col-span-7 space-y-6">
                         {/* Absender (From) */}
                         <Card header={
-                            <div className="flex items-center gap-2">
-                                <UserCheck size={18} className="text-theme-primary"/>
-                                <span className="font-black text-xs uppercase tracking-widest text-theme-primary">{t('transfer.from')}</span>
+                            <div className="flex items-center justify-between gap-2 w-full">
+                                <div className="flex items-center gap-2">
+                                    <UserCheck size={16} className="text-theme-primary" />
+                                    <span className="font-black text-xs uppercase tracking-widest text-theme-primary">{t('transfer.senderNameLabel')}</span>
+                                    <HelpIcon topic="senderName" size={14} />
+                                </div>
+                                <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-theme-light hover:text-theme-secondary cursor-pointer select-none">
+                                    <input
+                                        type="checkbox"
+                                        checked={!state.sendProfileName}
+                                        onChange={(e) => dispatch({ type: 'TOGGLE_PROFILE_NAME', value: !e.target.checked })}
+                                        className="rounded border-slate-300 accent-theme-primary h-3.5 w-3.5 cursor-pointer"
+                                    />
+                                    <span>{t('transfer.sendAnonymously')}</span>
+                                </label>
                             </div>
                         }>
-                            <div className="space-y-6">
-                                <div className="flex items-center justify-between p-4 bg-slate-50 border border-slate-200/60 rounded-3xl gap-4">
-                                    <div className="flex items-center gap-4 min-w-0">
-                                        <div className="relative shrink-0">
-                                            {state.sendProfileName ? (
-                                                <Avatar size={40} name={ownUserId || "anonymous"} variant="beam" />
-                                            ) : (
-                                                <div className="w-10 h-10 rounded-full bg-slate-200 flex items-center justify-center text-slate-400">
-                                                    <Shield size={20} />
-                                                </div>
-                                            )}
+                            {state.sendProfileName ? (
+                                <div className="space-y-1.5">
+                                    <div className="flex items-center gap-3">
+                                        <div className="shrink-0">
+                                            <Avatar size={32} name={ownUserId || "sender"} variant="beam" />
                                         </div>
-                                        <div className="min-w-0">
-                                            <h4 className="text-sm font-black text-slate-800 truncate">
-                                                {state.sendProfileName ? (state.customSenderName || t('transfer.anonymous')) : t('transfer.anonymous')}
-                                            </h4>
-                                            <p className="text-[9px] font-mono text-slate-400 truncate tracking-tight">{ownUserId || t('common.loading')}</p>
+                                        <div className="flex-1 min-w-0">
+                                            <Input 
+                                                value={state.customSenderName} 
+                                                onChange={(e) => dispatch({ type: 'SET_SENDER_NAME', name: e.target.value })} 
+                                                placeholder={t('transfer.senderNamePlaceholder')} 
+                                                className="bg-white border-slate-200 text-sm font-bold rounded-xl py-2 px-3" 
+                                            />
                                         </div>
                                     </div>
-                                    <div className="shrink-0 flex items-center gap-2">
-                                        <label className="flex items-center gap-3 cursor-pointer group">
-                                            <div className={`w-10 h-6 rounded-full transition-all relative ${state.sendProfileName ? 'bg-theme-primary shadow-inner' : 'bg-slate-300'}`}>
-                                                <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all shadow-md ${state.sendProfileName ? 'left-5' : 'left-1'}`}></div>
-                                                <input type="checkbox" className="hidden" checked={state.sendProfileName} onChange={(e) => dispatch({ type: 'TOGGLE_PROFILE_NAME', value: e.target.checked })} />
-                                            </div>
-                                        </label>
-                                        <HelpIcon topic="senderName" />
-                                    </div>
+                                    {ownUserId && (
+                                        <p className="text-[10px] font-mono text-slate-400 truncate pl-11">
+                                            {ownUserId}
+                                        </p>
+                                    )}
                                 </div>
-
-                                {state.sendProfileName && (
-                                    <div className="space-y-2 animate-in slide-in-from-top-2 duration-200">
-                                        <label className="text-[10px] font-black text-theme-light uppercase tracking-widest">{t('transfer.displayName')}</label>
-                                        <Input 
-                                            value={state.customSenderName} 
-                                            onChange={(e) => dispatch({ type: 'SET_SENDER_NAME', name: e.target.value })} 
-                                            placeholder={t('transfer.displayNamePlaceholder')} 
-                                            className="bg-white border-slate-200 text-sm font-bold rounded-2xl py-3 px-4" 
-                                        />
-                                    </div>
-                                )}
-                            </div>
+                            ) : (
+                                <div className="flex items-center gap-2.5 py-1.5 px-3 bg-slate-50 border border-slate-200/60 rounded-xl text-xs text-slate-500">
+                                    <Shield size={15} className="text-slate-400 shrink-0" />
+                                    <span>{t('transfer.anonymousHint')}</span>
+                                </div>
+                            )}
                         </Card>
 
                         {/* Visual Flow Connector */}
@@ -446,7 +611,15 @@ export function SendView() {
                         <RecipientSelector 
                             recipientId={state.recipientId}
                             onRecipientChange={(e) => {
-                                const val = e.target.value.replace(/\s+/g, '');
+                                const rawVal = e.target.value;
+                                if (rawVal.includes('humoco://pay')) {
+                                    const ok = applyPaymentRequest(rawVal);
+                                    if (!ok) {
+                                        dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.invalidPaymentRequest') });
+                                    }
+                                    return;
+                                }
+                                const val = rawVal.replace(/\s+/g, '');
                                 e.target.value = val;
                                 dispatch({ type: 'SET_RECIPIENT', id: val });
                             }}
@@ -454,7 +627,7 @@ export function SendView() {
                             contacts={contacts}
                             trustStatus={trustStatus}
                             recipientError={state.recipientError}
-                            onShowContactPicker={() => {}}
+                            onShowContactPicker={() => setShowContactPicker(true)}
                             onClearRecipient={() => dispatch({ type: 'SET_RECIPIENT', id: "" })}
                         />
 
@@ -501,13 +674,65 @@ export function SendView() {
                             standardIdToUuidMap={standardIdToUuidMap}
                         />
 
+                        {currentPlan && (
+                            <Card className="p-5 bg-amber-50/50 border border-amber-200/60 rounded-[32px] space-y-3 animate-in fade-in duration-300">
+                                <div className="flex items-center justify-between">
+                                    <h4 className="text-[10px] font-black text-amber-700 uppercase tracking-widest">{t('transfer.planTitle')}</h4>
+                                    {currentPlan.needsSplit && <span className="text-[10px] font-bold text-amber-600 bg-amber-100 px-2 py-1 rounded-full">{t('transfer.planSplitRequired')}</span>}
+                                </div>
+                                <div className="grid grid-cols-3 gap-2 text-xs">
+                                    <div className="bg-white rounded-xl p-2 border border-amber-100">
+                                        <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Ziel</p>
+                                        <p className="font-black text-slate-800">{formatAmount(currentPlan.target)} {filteredVouchers[0]?.displayCurrency ?? ''}</p>
+                                    </div>
+                                    <div className="bg-white rounded-xl p-2 border border-amber-100">
+                                        <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Ausgewählt</p>
+                                        <p className="font-black text-slate-800">{formatAmount(currentPlan.totalSelected)} {filteredVouchers[0]?.displayCurrency ?? ''}</p>
+                                    </div>
+                                    <div className={`rounded-xl p-2 border ${currentPlan.needsSplit ? 'bg-white border-amber-200' : 'bg-slate-50 border-slate-100'}`}>
+                                        <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Wechselgeld</p>
+                                        <p className={`font-black ${currentPlan.needsSplit ? 'text-amber-700' : 'text-slate-400'}`}>
+                                            {(() => {
+                                                const total = parseFloat(currentPlan.totalSelected);
+                                                const target = parseFloat(currentPlan.target);
+                                                const diff = total - target;
+                                                const precision = filteredVouchers[0] ? (uuidToPrecisionMap.get(filteredVouchers[0].voucherStandardUuid) ?? 4) : 4;
+                                                return formatAmount(diff.toFixed(precision));
+                                            })()} {filteredVouchers[0]?.displayCurrency ?? ''}
+                                        </p>
+                                    </div>
+                                </div>
+                                <div className="space-y-1">
+                                    <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">{t('transfer.planInvolvedVouchers')}</p>
+                                    <div className="space-y-1 max-h-32 overflow-auto pr-1">
+                                        {currentPlan.selected.map((rv) => {
+                                            const voucher = filteredVouchers.find(v => v.localInstanceId === rv.localInstanceId);
+                                            const label = voucher?.displayStandardName ? `${voucher.displayStandardName} (${rv.localInstanceId.slice(0, 6)}…)` : `${rv.localInstanceId.slice(0, 8)}…`;
+                                            const currency = voucher?.displayCurrency || filteredVouchers[0]?.displayCurrency || '';
+                                            return (
+                                                <div key={rv.localInstanceId} className="flex justify-between items-center bg-white rounded-lg px-2 py-1 border border-slate-100 text-[11px]">
+                                                    <span className="font-mono text-slate-600 truncate max-w-[160px]">{label}</span>
+                                                    <span className="font-bold text-slate-700">{formatAmount(rv.amount)} {currency}</span>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                                {currentPlan.needsSplit && (
+                                    <p className="text-[10px] font-medium text-amber-800 bg-amber-100/70 p-2.5 rounded-xl border border-amber-200/50 leading-relaxed">
+                                        {t('transfer.splitReassurance')}
+                                    </p>
+                                )}
+                            </Card>
+                        )}
+
                         {selectedMap.size > 0 && (
                             <Card className="p-5 bg-slate-50 border border-slate-200/60 rounded-[32px] space-y-4 animate-in fade-in duration-300">
                                 <h4 className="text-[10px] font-black text-theme-light uppercase tracking-widest">{t('transfer.confirmTitle')} - {t('common.preview')}</h4>
                                 <div className="divide-y divide-slate-100 text-xs font-bold text-slate-700">
                                     <div className="flex justify-between py-2.5">
-                                        <span className="text-slate-400">{t('transfer.from')}</span>
-                                        <span className="text-slate-900">{state.sendProfileName ? (state.customSenderName || t('transfer.anonymous')) : t('transfer.anonymous')}</span>
+                                        <span className="text-slate-400">{t('transfer.senderNameLabel')}</span>
+                                        <span className="text-slate-900">{state.sendProfileName ? (state.customSenderName.trim() || t('transfer.noSenderNameProvided')) : t('transfer.anonymous')}</span>
                                     </div>
                                     <div className="flex justify-between py-2.5">
                                         <span className="text-slate-400">{t('transfer.recipient')}</span>
@@ -575,6 +800,83 @@ export function SendView() {
                 onConfirm={executeTransfer}
                 onCancel={() => dispatch({ type: 'TOGGLE_CONFIRM', value: false })}
             />
+
+            {/* Contact Picker Modal */}
+            <ModalShell
+                isOpen={showContactPicker}
+                onClose={() => { setShowContactPicker(false); setContactSearchQuery(""); }}
+                maxWidth="md"
+                title={
+                    <div className="flex items-center justify-between pb-2 border-b border-theme-subtle">
+                        <h3 className="text-base font-black text-theme-secondary uppercase tracking-wider">
+                            {t('contacts.selectContactTitle')}
+                        </h3>
+                        <button
+                            type="button"
+                            onClick={() => { setShowContactPicker(false); setContactSearchQuery(""); }}
+                            title={t('common.close')}
+                            aria-label={t('common.close')}
+                            className="p-2 hover:bg-slate-100 rounded-xl text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
+                        >
+                            <X size={20} />
+                        </button>
+                    </div>
+                }
+            >
+                <div className="py-2">
+                    <div className="relative">
+                        <Input
+                            value={contactSearchQuery}
+                            onChange={(e) => setContactSearchQuery(e.target.value)}
+                            placeholder={t('contacts.searchPlaceholder', 'Search contacts...')}
+                            className="pl-10 text-xs rounded-2xl"
+                            autoFocus
+                        />
+                        <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-theme-light" />
+                    </div>
+                </div>
+
+                <div className="space-y-2 pr-1">
+                    {(() => {
+                        const q = contactSearchQuery.toLowerCase().trim();
+                        const filtered = contacts.filter(c =>
+                            !q ||
+                            c.did.toLowerCase().includes(q) ||
+                            (c.profile.firstName || '').toLowerCase().includes(q) ||
+                            (c.profile.lastName || '').toLowerCase().includes(q) ||
+                            (c.profile.organization || '').toLowerCase().includes(q)
+                        );
+                        if (filtered.length === 0) {
+                            return (
+                                <div className="text-center py-8 text-theme-light text-xs font-medium">
+                                    {contacts.length === 0 ? t('contacts.emptyContacts') : t('contacts.noContactsFound')}
+                                </div>
+                            );
+                        }
+                        return filtered.map(c => {
+                            const name = [(c.profile.firstName || ''), (c.profile.lastName || '')].join(' ').trim() || c.profile.organization || t('transfer.anonymous');
+                            return (
+                                <button
+                                    key={c.did}
+                                    type="button"
+                                    onClick={() => {
+                                        dispatch({ type: 'SET_RECIPIENT', id: c.did });
+                                        setShowContactPicker(false);
+                                        setContactSearchQuery("");
+                                    }}
+                                    className="w-full flex items-center gap-3.5 p-3 hover:bg-theme-primary/5 rounded-2xl text-left border border-transparent hover:border-theme-primary/20 transition-all cursor-pointer"
+                                >
+                                    <Avatar size={36} name={c.did} variant="beam" />
+                                    <div className="min-w-0 flex-1">
+                                        <p className="text-sm font-bold text-theme-secondary truncate">{name}</p>
+                                        <p className="text-[10px] font-mono text-theme-light truncate">{c.did}</p>
+                                    </div>
+                                </button>
+                            );
+                        });
+                    })()}
+                </div>
+            </ModalShell>
         </PageLayout>
     );
 }

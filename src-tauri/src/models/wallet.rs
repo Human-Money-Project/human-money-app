@@ -54,6 +54,14 @@ pub struct FrontendAggregatedBalance {
     pub display_currency: String,
     pub display_standard_name: String,
     pub is_test_voucher: bool,
+    #[serde(default)]
+    pub received_amount: String,
+    #[serde(default)]
+    pub own_available_amount: String,
+    #[serde(default)]
+    pub own_circulating_amount: String,
+    #[serde(default)]
+    pub net_balance: String,
 }
 
 impl From<human_money_core::wallet::types::AggregatedBalance> for FrontendAggregatedBalance {
@@ -62,10 +70,14 @@ impl From<human_money_core::wallet::types::AggregatedBalance> for FrontendAggreg
             standard_name: b.standard_name,
             standard_uuid: b.standard_uuid,
             unit: b.unit,
-            total_amount: b.total_amount,
+            total_amount: b.total_amount.clone(),
             display_currency: b.display_currency,
             display_standard_name: b.display_standard_name,
             is_test_voucher: b.is_test_voucher,
+            received_amount: b.total_amount.clone(),
+            own_available_amount: "0".to_string(),
+            own_circulating_amount: "0".to_string(),
+            net_balance: b.total_amount,
         }
     }
 }
@@ -190,10 +202,7 @@ pub struct TransactionRecord {
     pub sender_id: String,
     pub timestamp: String, // ISO 8601
 
-    #[serde(alias = "total_amount_by_unit", alias = "summable_amounts", alias = "summableAmounts", default)]
     pub summable_amounts: std::collections::HashMap<String, String>,
-
-    #[serde(alias = "countable_items", alias = "countableItems", default)]
     pub countable_items: std::collections::HashMap<String, u32>,
     
     pub involved_vouchers: Vec<String>, // local_instance_ids
@@ -269,6 +278,15 @@ pub struct ReceiveSuccessPayload {
     pub involved_vouchers_details: Vec<crate::models::FrontendInvolvedVoucherInfo>,
     pub verifiable_conflicts: std::collections::HashMap<String, Vec<human_money_core::models::conflict::TransactionFingerprint>>,
     pub conflict_summaries: Vec<crate::models::FrontendProofOfDoubleSpendSummary>,
+    pub checkout_verdict: Option<crate::models::FrontendCheckoutReleaseVerdict>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purchase_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newly_committed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_replay: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wot_imported_lists: Option<usize>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -277,6 +295,7 @@ pub struct CreateBundleResult {
     pub bundle_data: Vec<u8>,
     pub bundle_id: String,
     pub involved_sources_details: Vec<crate::models::FrontendInvolvedVoucherInfo>,
+    pub l2_dispatch: Vec<crate::gateway_resolver::IntentDispatchObservation>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -285,3 +304,37 @@ pub struct SealUploadData {
     pub seal_bytes: Vec<u8>,
     pub seal_hash: String,
 }
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendRollbackReconciliationDto {
+    pub quarantined_voucher_ids: Vec<String>,
+    pub archived_voucher_ids: Vec<String>,
+    pub retained_voucher_ids: Vec<String>,
+    pub new_tx_nonce: u64,
+    pub consolidated_state_hash: String,
+    pub message: String,
+}
+
+impl From<human_money_core::models::seal::RollbackReconciliationReport> for FrontendRollbackReconciliationDto {
+    fn from(r: human_money_core::models::seal::RollbackReconciliationReport) -> Self {
+        Self {
+            quarantined_voucher_ids: r.quarantined_voucher_ids,
+            archived_voucher_ids: r.archived_voucher_ids,
+            retained_voucher_ids: r.retained_voucher_ids,
+            new_tx_nonce: r.new_tx_nonce,
+            consolidated_state_hash: r.consolidated_state_hash,
+            message: r.message,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendVoucherL2StatusDto {
+    pub status: String,
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub successor_t_id: Option<String>,
+}
+

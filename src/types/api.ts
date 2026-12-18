@@ -1,6 +1,6 @@
 // src/types/api.ts
 
-import { ReceiveSuccessPayload } from './transaction';
+import { ReceiveSuccessPayload, IntentDispatchObservation } from './transaction';
 import { VoucherDetails } from './voucher';
 
 export interface ReceiveBundleArgs {
@@ -31,11 +31,77 @@ export interface SealUploadData {
     sealHash: string;
 }
 
+export type AnchorSyncStatus =
+    | 'Synchronized'
+    | 'Offline'
+    | 'NoServers'
+    | 'RollbackDetected'
+    | 'ForkConflict'
+    | 'PendingLeapLock';
+
+export interface RollbackReport {
+    quarantinedVoucherIds?: string[];
+    archivedVoucherIds?: string[];
+    retainedVoucherIds?: string[];
+    newTxNonce?: number;
+    consolidatedStateHash?: string;
+    quarantined_voucher_ids?: string[];
+    archived_voucher_ids?: string[];
+    retained_voucher_ids?: string[];
+    new_tx_nonce?: number;
+    consolidated_state_hash?: string;
+    message: string;
+}
+
+export interface CustomServerDto {
+    url: string;
+    name: string;
+    authToken?: string;
+    peerToken?: string;
+    isActive: boolean;
+}
+
+export interface RegionalSourceDto {
+    url: string;
+    publicKey: string;
+    bearerToken?: string | null;
+}
+
 export interface AppSettings {
-    bundleRetentionDays: number;
     sessionTimeoutSeconds: number;
     lastUsedDirectory?: string;
     privacyDefault: PrivacyDefault;
+    activeNetwork?: string;
+    bootstrapSeedUrl?: string | null;
+    customServers?: CustomServerDto[];
+    exclusiveCustomServers?: boolean;
+    cachedPeersMainnet?: string[];
+    cachedPeersTestnet?: string[];
+    devModeUnlocked?: boolean;
+    regionalMeshSources?: RegionalSourceDto[];
+    enablePosMode?: boolean;
+    balanceViewMode?: 'spendable' | 'net';
+    autoBackupEnabled?: boolean;
+    backupDirty?: boolean;
+    backupSyncFolder?: string | null;
+    backupProtectionMode?: string | null;
+    lastBackupAt?: string | null;
+}
+
+export type AutoBackupStatus =
+    | 'notConfigured'
+    | 'synced'
+    | 'folderDisconnected'
+    | 'outdated'
+    | 'manualOnly'
+    | 'locked';
+
+export interface FrontendAutoBackupStatusDto {
+    status: AutoBackupStatus;
+    lastBackupAt?: string | null;
+    backupDirty: boolean;
+    syncFolder?: string | null;
+    changedBlobs?: number | null;
 }
 
 export type IntegrityReport =
@@ -53,21 +119,22 @@ export type AppState =
     | { view: "needs_login" }
     | { view: "logged_in" }
     | { view: "recreate_profile" }
+    | { view: "restore_backup"; previousView?: AppState }
     | { view: "needs_recovery" }
     | { view: "settings" }
     | { view: "support" }
     | { view: "bug_report" }
     | { view: "create_voucher"; previousView?: AppState }
     | { view: "voucher_details"; voucherId: string; previousView?: AppState }
-    | { view: "send_vouchers" }
-    | { view: "receive_bundle" }
+    | { view: "send_vouchers"; initialRecipientId?: string; initialVoucherId?: string; initialNote?: string }
+    | { view: "receive_bundle"; droppedFile?: { name: string; bytes: number[] } }
     | { view: "transaction_history" }
-    | { view: "activities" }
-    | { view: "transfer_success"; bundleData: number[]; recipientId: string; summary: string }
+    | { view: "activities"; previousView?: AppState }
+    | { view: "transfer_success"; bundleData: number[]; recipientId: string; summary: string; l2Dispatch?: IntentDispatchObservation[] }
     | { view: "receive_success"; payload: ReceiveSuccessPayload }
     | { view: "address_book"; initialSearchQuery?: string; previousView?: AppState }
     | { view: "sign_request"; voucherData: VoucherDetails }
     | { view: "conflict_details"; proofId: string; previousView?: AppState }
     | { view: "conflict_list" }
-    | { view: "wallet"; initialStatusFilter?: string; initialStandardFilter?: string }
+    | { view: "wallet"; initialStatusFilter?: string; initialStandardFilter?: string; initialFilter?: 'all' | 'received' | 'own' | 'expiringSoon' }
     | { view: "concept"; previousView?: AppState };

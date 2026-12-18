@@ -16,6 +16,7 @@ import { WalletView } from './WalletView';
 import { SignRequestView } from './SignRequestView';
 import { WalletRecovery } from './WalletRecovery';
 import { RecreateProfile } from './RecreateProfile';
+import { RestoreBackupView } from './RestoreBackupView';
 import AddressBook from './AddressBook';
 import { ConflictDetailsView } from './ConflictDetailsView';
 import { ConflictListView } from './ConflictListView';
@@ -51,6 +52,7 @@ export const AppRouter: React.FC = () => {
                     navigate({ view: "logged_in" });
                 }}
                 onSwitchToRecreate={() => navigate({ view: "recreate_profile" })}
+                onSwitchToRestoreBackup={() => navigate({ view: "restore_backup" })}
                 onSwitchToCreate={() => navigate({ view: "needs_profile" })}
                 onSwitchToReset={() => navigate({ view: "needs_recovery" })}
             />;
@@ -63,11 +65,21 @@ export const AppRouter: React.FC = () => {
                     navigate({ view: "logged_in" });
                 }}
                 onSwitchToLogin={() => navigate({ view: "needs_login" })}
+                onSwitchToRestoreBackup={() => navigate({ view: "restore_backup" })}
+            />;
+        case "restore_backup":
+            return <RestoreBackupView
+                onRestoreSuccess={() => {
+                    notifyLogin();
+                    navigate({ view: "logged_in" });
+                }}
+                onSwitchToRecreate={() => navigate({ view: "recreate_profile" })}
+                onBack={() => navigate({ view: "needs_login" })}
             />;
         case "settings":
-            return <SettingsView onBack={() => navigate({ view: "logged_in" })} />;
+            return <SettingsView onBack={goBack} />;
         case "support":
-            return <SupportView />;
+            return <SupportView onBack={goBack} />;
         case "bug_report":
             return <BugReportView onBack={goBack} />;
         case "concept":
@@ -93,10 +105,15 @@ export const AppRouter: React.FC = () => {
                 initialSearchQuery={appState.initialSearchQuery}
             />;
         case "send_vouchers":
-            return <SendView />;
+            return <SendView
+                initialRecipientId={appState.initialRecipientId}
+                initialVoucherId={appState.initialVoucherId}
+                initialNote={appState.initialNote}
+            />;
         case "receive_bundle":
             return <ReceiveView
-                onBack={() => navigate({ view: "logged_in" })}
+                droppedFile={appState.droppedFile}
+                onBack={goBack}
                 onReceiveSuccess={(payload) => {
                     if ('localInstanceId' in payload) {
                         navigate({ view: "sign_request", voucherData: payload as VoucherDetails });
@@ -116,6 +133,7 @@ export const AppRouter: React.FC = () => {
                 bundleData={appState.bundleData}
                 recipientId={appState.recipientId}
                 summary={appState.summary}
+                l2Dispatch={appState.l2Dispatch}
                 onDone={() => navigate({ view: "logged_in" })}
             />;
         case "receive_success":
@@ -123,7 +141,7 @@ export const AppRouter: React.FC = () => {
         case "sign_request":
             return <SignRequestView
                 voucherData={appState.voucherData}
-                onBack={() => navigate({ view: "logged_in" })}
+                onBack={goBack}
             />;
         case "conflict_details":
             return <ConflictDetailsView
@@ -132,7 +150,7 @@ export const AppRouter: React.FC = () => {
             />;
         case "conflict_list":
             return <ConflictListView
-                onBack={() => navigate({ view: "logged_in" })}
+                onBack={goBack}
                 onViewConflict={(proofId) => navigate({ view: "conflict_details", proofId, previousView: { view: "conflict_list" } })}
             />;
         case "wallet":

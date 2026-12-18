@@ -1,23 +1,27 @@
-// src/components/VoucherDetailsView.tsx
 import { useState, useEffect } from "react";
-import { voucherService, SigningRequestConfig } from "../services/voucherService";
+import { voucherService } from "../services/voucherService";
 import { settingsService } from "../services/settingsService";
 import { profileService } from "../services/profileService";
 import { standardsService } from "../services/standardsService";
 import { contactService } from "../services/contactService";
-import { save } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
+import { readFile } from "@tauri-apps/plugin-fs";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { logger } from "../utils/log";
 import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
 import { ConfirmationModal } from "./ui/ConfirmationModal";
+import { TrustBadge } from "./ui/TrustBadge";
+import { HelpIcon } from "./ui/HelpIcon";
 import { useSession } from "../context/SessionContext";
 import { useTranslation } from "react-i18next";
-import { AppSettings, VoucherDetails, Contact, TrustStatus, PublicProfile, VoucherStandardDefinition } from "../types";
-import { updateLastUsedDirectory } from "../utils/settingsUtils";
+import { AppSettings, VoucherDetails, Contact, TrustStatus, PublicProfile, VoucherStandardDefinition, VoucherL2StatusDto } from "../types";
 import { getMissingProfileHint } from "../utils/signatureHints";
-import { stringifyError } from "../utils/errorHelper";
+import { stringifyError, translateError } from "../utils/errorHelper";
 import ContactDialog from "./ContactDialog";
 import { PageLayout } from "./ui/PageLayout";
+import { PageLoadingState, PageErrorState } from "./ui/PageState";
+import { AlertBanner } from "./ui/AlertBanner";
 import { InfoRow } from "./ui/InfoRow";
 import { 
     Shield, 
@@ -28,14 +32,17 @@ import {
     Terminal as Json,
     CheckCircle2,
     Clock,
-    ShieldAlert
+    ShieldAlert,
+    Store,
+    FolderOpen,
+    X
 } from "lucide-react";
 
 // Modular Components
 import { CreatorSection } from "./voucher/CreatorSection";
 import { PolicySection } from "./voucher/PolicySection";
 import { TimelineSection } from "./voucher/TimelineSection";
-import { ExportDialog } from "./voucher/ExportDialog";
+import { ExportSigningRequestModal } from "./voucher/ExportSigningRequestModal";
 import { SignatureRequestBanner } from "./voucher/SignatureRequestBanner";
 
 import { useNavigation } from "../context/NavigationContext";
@@ -54,8 +61,6 @@ export function VoucherDetailsView() {
     const [errorMsg, setErrorMsg] = useState("");
     const [showJson, setShowJson] = useState(false);
     const [showExportModal, setShowExportModal] = useState(false);
-    const [isExporting, setIsExporting] = useState(false);
-    const [exportError, setExportError] = useState("");
     const [showContactDialog, setShowContactDialog] = useState(false);
     const [pendingContactDID, setPendingContactDID] = useState<string | null>(null);
     const [existingContact, setExistingContact] = useState<Contact | null>(null);
@@ -67,6 +72,16 @@ export function VoucherDetailsView() {
     const [userProfile, setUserProfile] = useState<PublicProfile | null>(null);
     const [parsedStandards, setParsedStandards] = useState<Record<string, VoucherStandardDefinition>>({});
     const [contacts, setContacts] = useState<Contact[]>([]);
+    const [ownUserId, setOwnUserId] = useState<string>("");
+    const [savedAskFilePath, setSavedAskFilePath] = useState<string | null>(null);
+    const [signatureImportFeedback, setSignatureImportFeedback] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
+    const [pendingSigImport, setPendingSigImport] = useState<{ fileBytes: Uint8Array; standardToml: string } | null>(null);
+    const [sigContainerPassword, setSigContainerPassword] = useState("");
+    const [sigPasswordError, setSigPasswordError] = useState("");
+    const [isCheckingL2, setIsCheckingL2] = useState(false);
+    const [l2Status, setL2Status] = useState<VoucherL2StatusDto | null>(null);
+    const [l2Error, setL2Error] = useState<string | null>(null);
+
 
     const voucher = details?.voucher;
     const isQuarantined = details && details.status === 'quarantined';
@@ -84,15 +99,17 @@ export function VoucherDetailsView() {
             setIsLoading(true);
             setErrorMsg("");
             try {
-                const [result, currentSettings, profile, standards] = await Promise.all([
+                const [result, currentSettings, profile, standards, uid] = await Promise.all([
                     voucherService.getDetails(voucherId),
                     settingsService.getSettings().catch(() => null),
                     profileService.getProfile().catch(() => null),
-                    standardsService.getStandards().catch(() => [])
+                    standardsService.getStandards().catch(() => []),
+                    profileService.getUserId().catch(() => "")
                 ]);
                 setDetails(result);
                 setSettings(currentSettings);
                 setUserProfile(profile);
+                setOwnUserId(uid || "");
 
                 const parsed: Record<string, VoucherStandardDefinition> = {};
                 for (const s of standards) {
@@ -144,6 +161,27 @@ export function VoucherDetailsView() {
         }
     };
 
+    const handleCheckL2Status = async () => {
+        if (!details) return;
+        setIsCheckingL2(true);
+        setL2Error(null);
+        try {
+            const statusDto = await protectAction(async (pwd) => {
+                return await settingsService.checkVoucherL2Status(details.localInstanceId, pwd || null);
+            });
+            if (statusDto) {
+                setL2Status(statusDto);
+                if (statusDto.status === 'spent') {
+                    await refreshDetails();
+                }
+            }
+        } catch (e) {
+            setL2Error(translateError(e, t));
+        } finally {
+            setIsCheckingL2(false);
+        }
+    };
+
     function getStatusInfo(details: VoucherDetails) {
         const { status } = details;
         if (status === "active") return { id: 'active', label: t('voucher.statusActive'), color: 'text-emerald-600', bgColor: 'bg-emerald-50', icon: CheckCircle2 };
@@ -159,8 +197,20 @@ export function VoucherDetailsView() {
     const statusInfo = details ? getStatusInfo(details) : null;
     const StatusIcon = statusInfo?.icon;
 
-    if (isLoading) return <div className="text-center p-20 text-theme-light animate-pulse font-black uppercase tracking-[0.2em]">{t('voucher.loadingDetails')}</div>;
-    if (errorMsg || !details || !voucher) return <div className="p-10 text-center text-rose-500 font-bold">{errorMsg || t('voucher.notFound')}</div>;
+    if (isLoading) {
+        return (
+            <PageLayout title={t('voucher.detailsTitle')} onBack={goBack}>
+                <PageLoadingState message={t('common.loading')} />
+            </PageLayout>
+        );
+    }
+    if (errorMsg || !details || !voucher) {
+        return (
+            <PageLayout title={t('voucher.detailsTitle')} onBack={goBack}>
+                <PageErrorState message={errorMsg || t('voucher.notFound')} />
+            </PageLayout>
+        );
+    }
 
     const signatureHint = statusInfo?.id === 'incomplete' && userProfile
         ? (() => {
@@ -169,31 +219,110 @@ export function VoucherDetailsView() {
             return standard ? getMissingProfileHint(standard, userProfile, t) : null;
         })() : null;
 
-    const handleExport = async (config: SigningRequestConfig) => {
-        setIsExporting(true);
-        setExportError("");
-        try {
-            const bundleBytes = await voucherService.createSigningRequest(voucherId, config);
-            const filePath = await save({
-                defaultPath: settings?.lastUsedDirectory 
-                    ? `${settings.lastUsedDirectory}/signature-request-${voucherId.slice(0, 8)}.ask`
-                    : `signature-request-${voucherId.slice(0, 8)}.ask`,
-                filters: [{ name: 'Signature Request (.ask)', extensions: ['ask'] }]
-            });
+    const guarantorProgress = (() => {
+        if (statusInfo?.id !== 'incomplete' || !voucher) return null;
+        const targetUuid = voucher.voucherStandard.uuid;
+        const standard = parsedStandards[targetUuid] || Object.values(parsedStandards).find(s => s.immutable.identity.uuid === targetUuid);
+        const minRequired = standard?.immutable?.issuance?.additionalSignaturesRange?.[0] ?? 0;
+        const customRules = standard?.immutable?.customRules || {};
+        const hasGenderMale = Object.values(customRules).some(r => r.expression?.includes("gender == '1'"));
+        const hasGenderFemale = Object.values(customRules).some(r => r.expression?.includes("gender == '2'"));
 
-            if (filePath) {
-                const { writeFile } = await import("@tauri-apps/plugin-fs");
-                await writeFile(filePath, new Uint8Array(bundleBytes));
-                if (settings) {
-                    await updateLastUsedDirectory(filePath, settings, protectAction);
-                    settingsService.getSettings().then(setSettings).catch(() => {});
-                }
-                setShowExportModal(false);
+        const nonCreatorSigs = (voucher.signatures || []).filter(s => s.role !== 'creator');
+        if (hasGenderMale && hasGenderFemale && minRequired === 2) {
+            const maleCount = nonCreatorSigs.filter(s => s.details?.gender === '1').length;
+            const femaleCount = nonCreatorSigs.filter(s => s.details?.gender === '2').length;
+            if (maleCount >= 1 && femaleCount >= 1) {
+                return t('voucher.guarantorStatusBothPresent');
+            } else if (maleCount >= 1 && femaleCount === 0) {
+                return t('voucher.guarantorStatusMaleDoneFemaleMissing');
+            } else if (maleCount === 0 && femaleCount >= 1) {
+                return t('voucher.guarantorStatusFemaleDoneMaleMissing');
+            } else {
+                return t('voucher.guarantorStatusBothMissing');
+            }
+        } else if (minRequired > 0) {
+            return t('voucher.guarantorStatusCount', { current: nonCreatorSigs.length, required: minRequired });
+        }
+        return null;
+    })();
+
+    const isOwnVoucher = Boolean(voucher?.creator.id && ownUserId && voucher.creator.id === ownUserId);
+    const canRedeemAtIssuer = statusInfo?.id === 'active' && !isOwnVoucher && Boolean(voucher?.creator.id);
+
+    const handleRedeemAtIssuer = () => {
+        if (!voucher || !details) return;
+        navigate({
+            view: 'send_vouchers',
+            initialRecipientId: voucher.creator.id,
+            initialVoucherId: details.localInstanceId,
+            initialNote: t('voucher.redeemNoteDefault', { voucherId: voucher.voucherId.slice(0, 8) })
+        });
+    };
+
+    const handleImportSignatureFile = async () => {
+        try {
+            setSignatureImportFeedback(null);
+            const selectedPath = await open({
+                filters: [
+                    { name: t('voucher.signRequest.signatureResponseFilter'), extensions: ['sig', 'humocosig'] },
+                    { name: t('voucher.export.allFiles'), extensions: ['*'] }
+                ]
+            });
+            if (!selectedPath || typeof selectedPath !== 'string') return;
+
+            const fileBytes = await readFile(selectedPath);
+            const targetUuid = voucher.voucherStandard.uuid;
+            const standardsList = await standardsService.getStandards();
+            const matchingStd = standardsList.find(s => {
+                const match = s.content.match(/uuid\s*=\s*["']([^"']+)["']/);
+                return match && match[1] === targetUuid;
+            });
+            const standardTomlContent = matchingStd?.content || "";
+
+            await executeSignatureAttachment(new Uint8Array(fileBytes), standardTomlContent);
+        } catch (e) {
+            setSignatureImportFeedback({ type: 'error', msg: `${t('voucher.signatureAttachFailed')}: ${translateError(e, t)}` });
+        }
+    };
+
+    const executeSignatureAttachment = async (fileBytes: Uint8Array, standardToml: string, containerPwd?: string) => {
+        try {
+            await protectAction(async (walletPassword) => {
+                return await voucherService.processAndAttachSignature(
+                    Array.from(fileBytes),
+                    standardToml,
+                    containerPwd || undefined,
+                    walletPassword || undefined
+                );
+            });
+            
+            const updatedDetails = await voucherService.getDetails(voucherId);
+            setDetails(updatedDetails);
+            setPendingSigImport(null);
+            setSigContainerPassword("");
+            setSigPasswordError("");
+
+            if (updatedDetails.status === 'active') {
+                setSignatureImportFeedback({
+                    type: 'success',
+                    msg: t('voucher.allSignaturesComplete')
+                });
+            } else {
+                setSignatureImportFeedback({
+                    type: 'success',
+                    msg: t('voucher.signatureAttachedTitle')
+                });
             }
         } catch (e) {
-            setExportError(`${t('voucher.exportFailed')}: ${stringifyError(e)}`);
-        } finally {
-            setIsExporting(false);
+            const errStr = stringifyError(e);
+            const isPasswordRequired = errStr.includes("Password required") || errStr.toLowerCase().includes("decrypt") || errStr.includes("SymmetricEncryption") || errStr.includes("MacError");
+            if (isPasswordRequired && !containerPwd) {
+                setPendingSigImport({ fileBytes, standardToml });
+                setSigPasswordError("");
+            } else {
+                setSignatureImportFeedback({ type: 'error', msg: `${t('voucher.signatureAttachFailed')}: ${translateError(e, t)}` });
+            }
         }
     };
 
@@ -220,7 +349,30 @@ export function VoucherDetailsView() {
             description={details.displayStandardName}
             onBack={goBack}
             actions={
-                <div className="flex items-center gap-2">
+                <>
+                    {canRedeemAtIssuer && (
+                        <Button 
+                            variant="secondary" 
+                            size="sm" 
+                            onClick={handleRedeemAtIssuer} 
+                            className="gap-2 text-xs font-bold bg-white text-theme-primary border border-theme-subtle hover:bg-theme-subtle/20 shadow-sm"
+                        >
+                            <Store size={15} />
+                            {t('voucher.redeemAtIssuerBtn')}
+                        </Button>
+                    )}
+                    {statusInfo?.id === 'active' && (
+                        <Button 
+                            variant="outline" 
+                            size="sm" 
+                            onClick={handleCheckL2Status} 
+                            disabled={isCheckingL2} 
+                            className="gap-1.5 text-xs font-bold"
+                        >
+                            {isCheckingL2 ? <Clock className="animate-spin" size={14} /> : <Shield size={14} />}
+                            {isCheckingL2 ? t('voucher.checkingL2Status') : t('voucher.checkL2Status')}
+                        </Button>
+                    )}
                     {statusInfo?.id === 'incomplete' && (
                         <Button variant="primary" size="sm" onClick={() => setShowExportModal(true)} className="gap-2">
                             <FileSignature size={16} /> {t('voucher.signButton')}
@@ -229,13 +381,56 @@ export function VoucherDetailsView() {
                     <button 
                         onClick={() => setShowJson(!showJson)}
                         className={`p-2 rounded-xl transition-all ${showJson ? 'bg-theme-secondary text-white' : 'bg-white text-theme-light hover:bg-white/80 border border-theme-subtle/50 shadow-sm'}`}
+                        title={t('voucher.toggleJson')}
+                        aria-label={t('voucher.toggleJson')}
                     >
                         <Json size={18} />
                     </button>
-                </div>
+                </>
             }
         >
+
             <div className="max-w-5xl mx-auto space-y-6">
+                {signatureImportFeedback && (
+                    <AlertBanner 
+                        variant={signatureImportFeedback.type} 
+                        onDismiss={() => setSignatureImportFeedback(null)}
+                    >
+                        {signatureImportFeedback.msg}
+                    </AlertBanner>
+                )}
+
+                {savedAskFilePath && (
+                    <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-emerald-900 animate-in fade-in duration-300">
+                        <div className="flex items-start gap-3">
+                            <CheckCircle2 size={20} className="text-emerald-600 shrink-0 mt-0.5" />
+                            <div>
+                                <p className="font-bold text-sm text-emerald-950">{t('voucher.askSavedSuccessTitle')}</p>
+                                <p className="text-xs text-emerald-800/90 mt-0.5 leading-relaxed">{t('voucher.askSavedSuccessDesc')}</p>
+                            </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => revealItemInDir(savedAskFilePath).catch(() => {})}
+                                className="bg-white hover:bg-white text-xs font-bold gap-1.5 shadow-sm"
+                            >
+                                <FolderOpen size={14} />
+                                {t('common.showInFolder')}
+                            </Button>
+                            <button
+                                onClick={() => setSavedAskFilePath(null)}
+                                className="p-1.5 text-emerald-700 hover:text-emerald-900 rounded-lg hover:bg-emerald-100/50"
+                                title={t('common.close')}
+                                aria-label={t('common.close')}
+                            >
+                                <X size={16} />
+                            </button>
+                        </div>
+                    </div>
+                )}
+
                 <Card variant={isQuarantined ? "danger" : (details.isTestVoucher ? "warning" : "glass")} className="border-none shadow-premium overflow-hidden">
                     <div className="p-8 flex flex-col md:flex-row items-center justify-between gap-8">
                         <div className="flex items-center gap-6">
@@ -247,14 +442,46 @@ export function VoucherDetailsView() {
                                     <h1 className="text-5xl font-black text-theme-primary tracking-tighter">{voucher.nominalValue.amount}</h1>
                                     <span className="text-xl font-bold text-theme-light uppercase tracking-widest">{details.displayCurrency}</span>
                                 </div>
-                                <div className="flex items-center gap-2 mt-2">
+                                <div className="flex flex-wrap items-center gap-2 mt-2">
                                     <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest ${statusInfo?.bgColor} ${statusInfo?.color}`}>{statusInfo?.label}</span>
                                     {details.isTestVoucher && <span className="px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest bg-rose-500 text-white shadow-lg shadow-rose-200">{t('voucher.testVoucher')}</span>}
+                                    <TrustBadge trust={details.trust} size="md" />
+                                    {l2Status && (
+                                        <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest ${
+                                            l2Status.status === 'unspent'
+                                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                                : l2Status.status === 'spent'
+                                                ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                                                : l2Status.status === 'offline'
+                                                ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                                                : 'bg-slate-100 text-slate-800 border border-slate-200'
+                                        }`}>
+                                            {l2Status.status === 'unspent' && t('voucher.l2StatusUnspent')}
+                                            {l2Status.status === 'spent' && t('voucher.l2StatusSpent')}
+                                            {l2Status.status === 'offline' && t('voucher.l2StatusOffline')}
+                                            {l2Status.status === 'no_servers' && t('voucher.l2StatusNoServers')}
+                                        </span>
+                                    )}
                                 </div>
                             </div>
                         </div>
                         
                         <div className="flex flex-col gap-3 w-full md:w-auto">
+                            {statusInfo?.id === 'active' && (
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={handleCheckL2Status}
+                                    disabled={isCheckingL2}
+                                    className="bg-white/60 hover:bg-white/80 border-theme-subtle text-xs font-bold gap-1.5"
+                                >
+                                    {isCheckingL2 ? <Clock className="animate-spin" size={14} /> : <Shield size={14} />}
+                                    {isCheckingL2 ? t('voucher.checkingL2Status') : t('voucher.checkL2Status')}
+                                </Button>
+                            )}
+                            {l2Error && (
+                                <p className="text-[10px] font-bold text-rose-500 max-w-[200px] truncate">{l2Error}</p>
+                            )}
                             {isQuarantined && (
                                 <Button variant="secondary" size="sm" className="bg-white/20 text-white hover:bg-white/30 border-white/30 backdrop-blur-md" onClick={() => proofId && navigate({ view: 'conflict_details', proofId, previousView: appState })} disabled={!proofId}>
                                     <ShieldAlert size={16} className="mr-2" /> {t('voucher.viewProof')}
@@ -281,6 +508,8 @@ export function VoucherDetailsView() {
                 {statusInfo?.id === 'incomplete' && (
                     <SignatureRequestBanner 
                         onAction={() => setShowExportModal(true)}
+                        onImportSignature={handleImportSignatureFile}
+                        progressText={guarantorProgress}
                     />
                 )}
 
@@ -320,6 +549,42 @@ export function VoucherDetailsView() {
 
                         <div className="space-y-6">
                             <Card className="border-none shadow-premium" header={
+                                <div className="flex items-center justify-between w-full">
+                                    <div className="flex items-center gap-2">
+                                        <Shield size={16} className="text-theme-primary" />
+                                        <span className="font-black text-xs uppercase tracking-widest">{t('voucher.trustCardTitle')}</span>
+                                    </div>
+                                    <HelpIcon topic="voucherTrust" size={13} />
+                                </div>
+                            }>
+                                <div className="space-y-4">
+                                    <div>
+                                        <TrustBadge trust={details.trust} size="md" />
+                                    </div>
+                                    {!details.trust?.isOwnVoucher && !details.trust?.blockedByOffender && (
+                                        <div className="pt-3 border-t border-theme-subtle/30 text-xs">
+                                            {details.trust && details.trust.shortestHops != null && details.trust.trustPercent > 0 ? (
+                                                <div>
+                                                    <p className="text-[10px] font-black uppercase text-theme-light mb-1.5">{t('voucher.trustPathLabel')}</p>
+                                                    <p className="font-medium text-theme-secondary flex items-center flex-wrap gap-1 leading-relaxed">
+                                                        {[
+                                                            t('voucher.trustPathYou'),
+                                                            ...(details.trust.bestPathNames || []),
+                                                            `${voucher.creator.firstName || ''} ${voucher.creator.lastName || ''}`.trim() || t('voucher.trustPathIssuer')
+                                                        ].join(' → ')}
+                                                    </p>
+                                                </div>
+                                            ) : (
+                                                <p className="text-theme-light italic text-xs leading-relaxed">
+                                                    {t('voucher.trustNoPathHint')}
+                                                </p>
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+                            </Card>
+
+                            <Card className="border-none shadow-premium" header={
                                 <div className="flex items-center gap-2">
                                     <Info size={16} className="text-theme-primary" />
                                     <span className="font-black text-xs uppercase tracking-widest">{t('voucher.detailsHeader')}</span>
@@ -346,13 +611,61 @@ export function VoucherDetailsView() {
                 )}
             </div>
 
-            <ExportDialog 
+            <ExportSigningRequestModal 
                 isOpen={showExportModal}
+                voucherId={voucherId}
                 onClose={() => setShowExportModal(false)}
-                onExport={handleExport}
-                isProcessing={isExporting}
-                error={exportError}
+                settings={settings}
+                protectAction={protectAction}
+                onSettingsRefresh={(newSettings) => setSettings(newSettings)}
+                contacts={contacts}
+                onSuccess={(savedPath) => setSavedAskFilePath(savedPath)}
             />
+
+            {pendingSigImport && (
+                <ConfirmationModal
+                    isOpen={true}
+                    title={t('voucher.enterSignaturePasswordTitle')}
+                    description={
+                        <div className="space-y-4 pt-2">
+                            <p className="text-xs text-theme-secondary font-medium">
+                                {t('voucher.enterSignaturePasswordDesc')}
+                            </p>
+                            <input
+                                type="password"
+                                value={sigContainerPassword}
+                                onChange={(e) => {
+                                    setSigContainerPassword(e.target.value);
+                                    setSigPasswordError("");
+                                }}
+                                placeholder={t('auth.passwordPlaceholder')}
+                                className="w-full px-4 py-3 border border-theme-subtle rounded-xl bg-bg-input text-theme-primary focus:outline-none focus:ring-2 focus:ring-theme-primary/20 text-sm font-bold"
+                                autoFocus
+                            />
+                            {sigPasswordError && (
+                                <p className="text-rose-500 text-xs font-bold">{sigPasswordError}</p>
+                            )}
+                        </div>
+                    }
+                    confirmText={t('common.confirm')}
+                    onConfirm={() => {
+                        if (!sigContainerPassword) {
+                            setSigPasswordError(t('voucher.errorEnterPassword'));
+                            return;
+                        }
+                        executeSignatureAttachment(
+                            pendingSigImport.fileBytes,
+                            pendingSigImport.standardToml,
+                            sigContainerPassword
+                        );
+                    }}
+                    onCancel={() => {
+                        setPendingSigImport(null);
+                        setSigContainerPassword("");
+                        setSigPasswordError("");
+                    }}
+                />
+            )}
             
             <ContactDialog
                 isOpen={showContactDialog}
@@ -361,6 +674,7 @@ export function VoucherDetailsView() {
                     await protectAction(async (pwd) => {
                         await contactService.saveContact(contact, pwd || undefined);
                         await contactService.getContacts().then(setContacts);
+                        await refreshDetails();
                     });
                 }}
                 existingContact={existingContact}

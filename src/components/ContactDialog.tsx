@@ -3,6 +3,10 @@ import { useTranslation } from 'react-i18next';
 import { Contact, PublicProfile } from '../types';
 import Avatar from 'boring-avatars';
 import { translateError } from '../utils/errorHelper';
+import { HelpIcon } from './ui/HelpIcon';
+import { readFromClipboard } from '../utils/clipboard';
+import { parseContactCard } from '../utils/humocoUri';
+import { Clipboard } from 'lucide-react';
 
 interface ContactDialogProps {
     isOpen: boolean;
@@ -29,10 +33,11 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
     const [tags, setTags] = useState<string[]>([]);
     const [notes, setNotes] = useState('');
     const [newTag, setNewTag] = useState('');
+    const [trustLevel, setTrustLevel] = useState<number | null>(existingContact?.trustLevel ?? null);
     const [isSaving, setIsSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
-    const predefinedTags = ["Friends", "Business", "Favorites", "Trusted"];
+    const predefinedTags = ["Friends", "Business", "Favorites"];
     const availableTags = Array.from(new Set([...predefinedTags, ...tags]));
 
     useEffect(() => {
@@ -43,11 +48,15 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
             setOrganization(existingContact.profile.organization || '');
             setTags(existingContact.tags);
             setNotes(existingContact.notes || '');
+            setTrustLevel(existingContact.trustLevel ?? null);
         } else if (initialProfile) {
             setFirstName(initialProfile.firstName || '');
             setLastName(initialProfile.lastName || '');
             setOrganization(initialProfile.organization || '');
             if (initialDid) setDid(initialDid);
+            setTags([]);
+            setNotes('');
+            setTrustLevel(null);
         } else {
             // Reset for new contact
             setDid(initialDid || '');
@@ -56,8 +65,49 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
             setOrganization('');
             setTags([]);
             setNotes('');
+            setTrustLevel(null);
         }
     }, [existingContact, initialProfile, initialDid, isOpen]);
+
+    const applyContactCard = (rawText: string) => {
+        const parsed = parseContactCard(rawText);
+        if (parsed) {
+            setDid(parsed.did);
+            if (parsed.name && !firstName && !lastName && !organization) {
+                const parts = parsed.name.trim().split(/\s+/);
+                if (parts.length === 1) {
+                    setFirstName(parts[0]);
+                } else {
+                    setFirstName(parts[0]);
+                    setLastName(parts.slice(1).join(' '));
+                }
+            }
+        }
+    };
+
+    const handlePasteFromClipboard = async () => {
+        setError(null);
+        try {
+            const { text, error: readError } = await readFromClipboard();
+            if (readError) {
+                setError(t('contacts.clipboardReadFailed'));
+                return;
+            }
+            if (!text || !text.trim()) {
+                setError(t('contacts.emptyClipboard'));
+                return;
+            }
+            const parsed = parseContactCard(text);
+            if (!parsed) {
+                setError(t('contacts.invalidClipboardContent'));
+                return;
+            }
+            applyContactCard(text);
+        } catch (e) {
+            console.error("Failed to read from clipboard:", e);
+            setError(t('contacts.clipboardReadFailed'));
+        }
+    };
 
     if (!isOpen) return null;
 
@@ -78,6 +128,10 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                 tags,
                 notes: notes.trim() || undefined,
                 addedAt: existingContact?.addedAt || new Date().toISOString(),
+                trustLevel: trustLevel,
+                desiredHops: trustLevel === 0 ? 0 : null,
+                hasPeerList: existingContact?.hasPeerList,
+                peerListUpdatedAt: existingContact?.peerListUpdatedAt,
             };
             await onSave(contact);
             onClose();
@@ -108,7 +162,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
         <div className="fixed inset-0 bg-black/40 backdrop-blur-[2px] z-50 flex items-center justify-center p-4">
             <div className="bg-bg-app border border-theme-subtle rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden animate-in fade-in zoom-in duration-200">
                 <div className="p-6 border-b border-theme-subtle flex items-center gap-4 bg-white">
-                    <div className="w-16 h-16 rounded-full overflow-hidden border-2 border-theme-subtle bg-bg-app">
+                    <div className="w-16 h-16 rounded-full overflow-hidden border-2 border-theme-subtle bg-bg-app shrink-0">
                         <Avatar
                             size={64}
                             name={did || "default"}
@@ -116,11 +170,11 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                             colors={["#E63946", "#2B1B17", "#E76F51", "#F4A261", "#2A9D8F"]}
                         />
                     </div>
-                    <div>
+                    <div className="min-w-0 flex-1">
                         <h2 className="text-xl font-extrabold text-theme-secondary">
                             {existingContact ? t('contacts.editContact') : t('contacts.addNewContact')}
                         </h2>
-                        <p className="text-theme-light text-sm font-mono truncate max-w-[280px]">
+                        <p className="text-theme-light text-sm font-mono truncate w-full">
                             {did || t('contacts.enterDidBelow')}
                         </p>
                     </div>
@@ -128,13 +182,29 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
 
                 <div className="p-6 space-y-4 max-h-[60vh] overflow-y-auto custom-scrollbar">
                     <div>
-                        <label className="block text-xs font-bold text-theme-light uppercase tracking-widest mb-1.5">{t('contacts.userId')}</label>
+                        <div className="flex items-center justify-between mb-1.5">
+                            <label className="block text-xs font-bold text-theme-light uppercase tracking-widest">{t('contacts.userId')}</label>
+                            {!existingContact && (
+                                <button
+                                    type="button"
+                                    onClick={handlePasteFromClipboard}
+                                    className="text-xs font-bold text-theme-primary hover:text-theme-accent transition-colors flex items-center gap-1"
+                                >
+                                    <Clipboard size={14} />
+                                    {t('contacts.pasteContactCard')}
+                                </button>
+                            )}
+                        </div>
                         <input
                             type="text"
                             value={did}
                             onChange={(e) => {
-                                const val = e.target.value.replace(/\s+/g, '');
-                                e.target.value = val;
+                                const rawVal = e.target.value;
+                                if (rawVal.includes('humoco://contact')) {
+                                    applyContactCard(rawVal);
+                                    return;
+                                }
+                                const val = rawVal.replace(/\s+/g, '');
                                 setDid(val);
                             }}
                             disabled={!!existingContact}
@@ -176,6 +246,79 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                             className="w-full bg-white border border-theme-subtle rounded-xl px-4 py-2.5 text-theme-secondary placeholder:text-theme-placeholder focus:outline-none focus:ring-2 focus:ring-theme-primary/20 shadow-sm"
                         />
                     </div>
+
+                    {/* Personal Trust Rating */}
+                    <div className="space-y-2 pt-1 border-t border-theme-subtle/50">
+                        <div className="flex items-center gap-1.5">
+                            <label className="text-xs font-bold text-theme-light uppercase tracking-widest">
+                                {t('contacts.trustSectionLabel')}
+                            </label>
+                            <HelpIcon topic="wotNetwork" size={14} />
+                        </div>
+                        <p className="text-[11px] text-theme-light leading-tight">
+                            {t('contacts.trustNetworkHint')}
+                        </p>
+                        <div className="space-y-1.5 pt-1">
+                            {[
+                                {
+                                    level: null,
+                                    labelKey: 'contacts.trustLevelUnrated',
+                                    descKey: 'contacts.trustLevelUnratedDesc',
+                                    colorClass: 'border-slate-200 hover:border-slate-300',
+                                    activeClass: 'border-slate-400 bg-slate-50 text-slate-800 ring-2 ring-slate-400/20 shadow-sm'
+                                },
+                                {
+                                    level: 0,
+                                    labelKey: 'contacts.trustLevel0',
+                                    descKey: 'contacts.trustLevel0Desc',
+                                    colorClass: 'border-sky-200 hover:border-sky-300',
+                                    activeClass: 'border-sky-500 bg-sky-50/70 text-sky-900 ring-2 ring-sky-400/20 shadow-sm'
+                                },
+                                {
+                                    level: 1,
+                                    labelKey: 'contacts.trustLevel1',
+                                    descKey: 'contacts.trustLevel1Desc',
+                                    colorClass: 'border-amber-200 hover:border-amber-300',
+                                    activeClass: 'border-amber-500 bg-amber-50/70 text-amber-900 ring-2 ring-amber-400/20 shadow-sm'
+                                },
+                                {
+                                    level: 2,
+                                    labelKey: 'contacts.trustLevel2',
+                                    descKey: 'contacts.trustLevel2Desc',
+                                    colorClass: 'border-teal-200 hover:border-teal-300',
+                                    activeClass: 'border-teal-500 bg-teal-50/70 text-teal-900 ring-2 ring-teal-400/20 shadow-sm'
+                                },
+                                {
+                                    level: 3,
+                                    labelKey: 'contacts.trustLevel3',
+                                    descKey: 'contacts.trustLevel3Desc',
+                                    colorClass: 'border-emerald-300 hover:border-emerald-400',
+                                    activeClass: 'border-emerald-600 bg-emerald-50 text-emerald-950 ring-2 ring-emerald-500/20 shadow-sm'
+                                }
+                            ].map((opt) => {
+                                const isSelected = trustLevel === opt.level;
+                                return (
+                                    <button
+                                        key={opt.level ?? 'unrated'}
+                                        type="button"
+                                        onClick={() => setTrustLevel(opt.level)}
+                                        className={`w-full text-left p-2.5 rounded-xl border transition-all text-xs flex flex-col gap-0.5 ${
+                                            isSelected ? opt.activeClass : `bg-white ${opt.colorClass} text-theme-secondary`
+                                        }`}
+                                    >
+                                        <span className="font-bold flex items-center justify-between">
+                                            <span>{t(opt.labelKey)}</span>
+                                            {isSelected && <span className="text-[10px] font-black uppercase tracking-wider opacity-75">✓</span>}
+                                        </span>
+                                        <span className="text-[11px] opacity-80 font-normal">
+                                            {t(opt.descKey)}
+                                        </span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+
 
                     <div>
                         <label className="block text-xs font-bold text-theme-light uppercase tracking-widest mb-1.5">{t('contacts.tags')}</label>

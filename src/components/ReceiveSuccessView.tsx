@@ -1,10 +1,13 @@
 // src/components/ReceiveSuccessView.tsx
 import { useEffect, useState } from "react";
-import { ReceiveSuccessPayload, TrustStatus } from "../types";
+import { ReceiveSuccessPayload, TrustStatus, L2QuorumInfo, VoucherTrustDto } from "../types";
 import { Button } from "./ui/Button";
+import { L2QuorumBadge } from "./ui/L2QuorumBadge";
+import { TrustBadge } from "./ui/TrustBadge";
 import { logger } from '../utils/log';
 import { stringifyError } from '../utils/errorHelper';
 import { profileService } from "../services/profileService";
+import { voucherService } from "../services/voucherService";
 import { useTranslation } from "react-i18next";
 import { 
     CheckCircle2, 
@@ -16,7 +19,8 @@ import {
     AlertTriangle,
     Layers,
     UserX,
-    Info
+    Info,
+    WifiOff
 } from "lucide-react";
 
 interface ReceiveSuccessViewProps {
@@ -27,6 +31,23 @@ interface ReceiveSuccessViewProps {
 export function ReceiveSuccessView({ payload, onDone }: ReceiveSuccessViewProps) {
     const { t } = useTranslation();
     const [trustStatus, setTrustStatus] = useState<TrustStatus>("clean");
+    const [trustByLocalId, setTrustByLocalId] = useState<Record<string, VoucherTrustDto>>({});
+
+    useEffect(() => {
+        if (payload.involvedVouchers && payload.involvedVouchers.length > 0) {
+            voucherService.getSummaries()
+                .then(summaries => {
+                    const map: Record<string, VoucherTrustDto> = {};
+                    for (const s of summaries) {
+                        if (s.trust) {
+                            map[s.localInstanceId] = s.trust;
+                        }
+                    }
+                    setTrustByLocalId(map);
+                })
+                .catch(e => logger.error(`Failed to fetch voucher trust summaries: ${stringifyError(e)}`));
+        }
+    }, [payload.involvedVouchers]);
 
     function formatAmount(amountStr: string): string {
         const num = parseFloat(amountStr);
@@ -51,6 +72,8 @@ export function ReceiveSuccessView({ payload, onDone }: ReceiveSuccessViewProps)
         }
     }, [payload, summaryString]);
 
+    const [manualApprovalGranted, setManualApprovalGranted] = useState(false);
+
     const isVictim = payload.conflictSummaries 
         ? payload.conflictSummaries.some(c => c.conflictRole === 'victim' && !c.isResolved && !c.localOverride) 
         : (payload.verifiableConflicts && Object.keys(payload.verifiableConflicts).length > 0);
@@ -58,6 +81,24 @@ export function ReceiveSuccessView({ payload, onDone }: ReceiveSuccessViewProps)
     const isWitnessOnly = payload.conflictSummaries 
         ? (payload.conflictSummaries.some(c => c.conflictRole === 'witness' && !c.isResolved && !c.localOverride) && !isVictim) 
         : false;
+
+    const checkoutVerdict = payload.checkoutVerdict;
+    const outcome = checkoutVerdict?.outcome;
+    const isReplay = payload.newlyCommitted === false || payload.isReplay === true;
+    const isLiveConfirmed = checkoutVerdict?.canReleaseGoodsAutomatically === true && outcome === 'Confirmed';
+    const isConfirmed = isLiveConfirmed && !isReplay;
+    const isQuarantined = isVictim || (checkoutVerdict ? checkoutVerdict.outcome.startsWith('Quarantined') : false);
+    const isProvisional = outcome === 'Provisional' && checkoutVerdict?.canReleaseGoodsAutomatically === true && !isReplay;
+
+    // Only a verified Confirmed checkout verdict with full 14/20 live quorum can yield 'final'.
+    // Unverified bundle import or raw response DTOs must never confirm payment or release goods automatically.
+    const l2Quorum: L2QuorumInfo = isQuarantined
+        ? { status: 'conflict', details: t('transfer.receiveSuccess.conflictDesc') }
+        : isLiveConfirmed
+            ? { status: 'final', signerCount: 14, activeNodesCount: 20, details: t('transfer.l2.finalHint') }
+            : isProvisional
+                ? { status: 'provisional', details: t('transfer.l2.provisionalHint') }
+                : { status: 'unverified' };
 
     return (
         <div className="flex flex-col items-center justify-center min-h-[80vh] py-12 px-4 animate-in fade-in zoom-in-95 duration-500">
@@ -109,6 +150,153 @@ export function ReceiveSuccessView({ payload, onDone }: ReceiveSuccessViewProps)
                     </div>
                 )}
 
+                {/* 2-Pillar Security Verification: L1 Voucher Authenticity & L2 Network Protection */}
+                <div className="space-y-3" data-testid="two-pillar-security">
+                    {/* Säule 1: Gutschein-Echtheit (L1) */}
+                    <div 
+                        data-testid="pillar-1-l1"
+                        className="p-3.5 sm:p-4 rounded-3xl bg-white border border-emerald-200/80 shadow-xs flex items-center justify-between gap-3"
+                    >
+                        <div className="flex items-center gap-3 min-w-0">
+                            <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-600 shrink-0">
+                                <ShieldCheck size={20} />
+                            </div>
+                            <div className="min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-xs font-bold uppercase tracking-wider text-theme-secondary">
+                                        {t('transfer.pillars.l1Title', '1. Gutschein-Echtheit (L1)')}
+                                    </span>
+                                    <span className="inline-flex items-center gap-1 rounded-full text-[10px] px-2 py-0.5 font-bold uppercase tracking-wider bg-emerald-600 text-white">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                                        {isVictim ? t('transfer.pillars.l1FormatOnly', 'Format intakt') : t('transfer.pillars.l1Valid', 'Echt & gültig')}
+                                    </span>
+                                </div>
+                                <p className="text-[11px] font-medium text-emerald-800 truncate">
+                                    {isVictim 
+                                        ? t('transfer.pillars.l1DescVictim', 'Schein-Format mathematisch intakt (aber im Netzwerk als Doppelausgabe blockiert)')
+                                        : t('transfer.pillars.l1Desc', 'Schein mathematisch echt & unverfälscht (100 % offline geprüft)')}
+                                </p>
+                            </div>
+                        </div>
+                        <div className="hidden sm:flex items-center text-emerald-600 shrink-0 pr-1">
+                            <CheckCircle2 size={18} />
+                        </div>
+                    </div>
+
+                    {/* Säule 2: Netzwerkschutz (L2) */}
+                    <L2QuorumBadge 
+                        quorum={l2Quorum} 
+                        isVerifiedCheckout={Boolean(isLiveConfirmed || isProvisional)} 
+                        pillarLabel={t('transfer.pillars.l2Prefix', '2. Netzwerkschutz (L2)')}
+                    />
+                </div>
+
+                {/* Checkout & Goods Release (Warenfreigabe) Status */}
+                {checkoutVerdict && (
+                    <div data-testid="goods-release-section" className="space-y-3">
+                    {isReplay ? (
+                        <div data-testid="goods-release-card" className="p-5 bg-blue-50 border-2 border-blue-200 rounded-[28px] flex items-center justify-between shadow-sm">
+                            <div className="flex items-center gap-3">
+                                <Info className="text-blue-600 shrink-0" size={28} />
+                                <div>
+                                    <h3 className="text-sm font-black text-blue-950 uppercase tracking-wider">
+                                        {t('transfer.checkout.replayTitle', 'Already Processed (Idempotent Replay)')}
+                                    </h3>
+                                    <p className="text-xs text-blue-800 font-medium">
+                                        {t('transfer.checkout.replayDesc', 'This payment was already processed. Do not dispense goods again!')}
+                                    </p>
+                                </div>
+                            </div>
+                            <span className="text-[11px] font-mono font-bold bg-blue-200/70 text-blue-900 px-3 py-1.5 rounded-full uppercase tracking-wider shrink-0 flex items-center gap-1.5">
+                                REPLAY
+                            </span>
+                        </div>
+                    ) : isConfirmed ? (
+                        <div data-testid="goods-release-card" className="p-5 bg-emerald-50 border-2 border-emerald-200 rounded-[28px] flex items-center justify-between shadow-sm">
+                            <div className="flex items-center gap-3">
+                                <CheckCircle2 className="text-emerald-600 shrink-0" size={28} />
+                                <div>
+                                    <h3 className="text-sm font-black text-emerald-950 uppercase tracking-wider">
+                                        {t('transfer.checkout.goodsReleasedConfirmed', 'Ware sicher herausgeben')}
+                                    </h3>
+                                    <p className="text-xs text-emerald-800 font-medium">
+                                        {t('transfer.checkout.goodsReleasedConfirmedDesc', 'Weltweit durch großes Server-Netzwerk final bestätigt.')}
+                                    </p>
+                                </div>
+                            </div>
+                            <span className="text-[11px] font-mono font-bold bg-emerald-200/70 text-emerald-900 px-3 py-1.5 rounded-full uppercase tracking-wider shrink-0 flex items-center gap-1.5">
+                                <span className="text-emerald-600 font-mono">●●</span>
+                                {t('transfer.checkout.level2Tag', 'Stufe 2')}
+                            </span>
+                        </div>
+                    ) : isProvisional ? (
+                        <div data-testid="goods-release-card" className="p-5 bg-emerald-50/80 border-2 border-emerald-200 rounded-[28px] flex items-center justify-between shadow-sm">
+                            <div className="flex items-center gap-3">
+                                <CheckCircle2 className="text-emerald-600 shrink-0" size={28} />
+                                <div>
+                                    <h3 className="text-sm font-black text-emerald-950 uppercase tracking-wider">
+                                        {t('transfer.checkout.goodsReleasedProvisional', 'Ware freigegeben')}
+                                    </h3>
+                                    <p className="text-xs text-emerald-800 font-medium">
+                                        {t('transfer.checkout.goodsReleasedProvisionalDesc', 'Zahlung durch Server-Netzwerk gegen Doppelausgabe gesichert.')}
+                                    </p>
+                                </div>
+                            </div>
+                            <span className="text-[11px] font-mono font-bold bg-emerald-200/50 text-emerald-900 px-3 py-1.5 rounded-full uppercase tracking-wider shrink-0 flex items-center gap-1.5">
+                                <span className="text-emerald-600 font-mono">●○</span>
+                                {t('transfer.checkout.level1Tag', 'Stufe 1')}
+                            </span>
+                        </div>
+                    ) : isQuarantined ? (
+                        <div data-testid="goods-release-card" className="p-5 bg-rose-50 border-2 border-rose-200 rounded-[28px] flex items-center gap-3 shadow-sm">
+                            <ShieldAlert className="text-rose-600 shrink-0" size={28} />
+                            <div>
+                                <h3 className="text-sm font-black text-rose-950 uppercase tracking-wider">{t('transfer.checkout.goodsBlocked', 'WARE NICHT HERAUSGEBEN!')}</h3>
+                                <p className="text-xs text-rose-800 font-medium">{t('transfer.checkout.goodsBlockedDesc', 'Doppelausgabe erkannt! Dieser Gutschein wurde bereits anderweitig ausgegeben.')}</p>
+                            </div>
+                        </div>
+                    ) : (
+                        <div data-testid="goods-release-card" className="p-5 bg-slate-50 border-2 border-slate-200 rounded-[28px] space-y-3 shadow-sm">
+                            <div className="flex items-start gap-3">
+                                <WifiOff className="text-slate-600 shrink-0 mt-0.5" size={24} />
+                                <div className="flex-1">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider">
+                                            {manualApprovalGranted ? t('transfer.checkout.acceptedOnTrust', 'Auf Vertrauensbasis angenommen') : t('transfer.checkout.acceptOnTrustTitle', 'Offline-Zahlung (Vertrauensbasis)')}
+                                        </h3>
+                                        <span className="text-[11px] font-mono font-bold bg-slate-200 text-slate-700 px-2.5 py-1 rounded-full uppercase tracking-wider shrink-0 flex items-center gap-1">
+                                            <span className="text-slate-500 font-mono">○○</span>
+                                            {t('transfer.l2.offlineTitle', 'Offline-Zahlung')}
+                                        </span>
+                                    </div>
+                                    <p className="text-xs text-slate-700 font-medium mt-1">
+                                        {checkoutVerdict?.merchantWarning || t('transfer.checkout.acceptOnTrustDesc', 'Keine Server-Verbindung vorhanden. Zahlung basiert auf Vertrauen (z. B. Stammkunden oder Kleinstbeträge).')}
+                                    </p>
+                                </div>
+                            </div>
+                            {!manualApprovalGranted ? (
+                                <div className="space-y-2 pt-1">
+                                    <Button
+                                        data-testid="merchant-approve-btn"
+                                        variant="secondary"
+                                        size="sm"
+                                        onClick={() => setManualApprovalGranted(true)}
+                                        className="w-full py-2.5 rounded-2xl text-xs font-bold bg-slate-700 hover:bg-slate-800 text-white border-none shadow-sm cursor-pointer"
+                                    >
+                                        {t('transfer.checkout.acceptOnTrustBtn', 'Zahlung auf Vertrauensbasis annehmen')}
+                                    </Button>
+                                </div>
+                            ) : (
+                                <div data-testid="merchant-approved-badge" className="text-xs font-bold text-emerald-700 bg-emerald-100/70 px-3 py-1.5 rounded-xl flex items-center gap-2">
+                                    <CheckCircle2 size={16} />
+                                    {t('transfer.checkout.acceptedOnTrust', 'Auf Vertrauensbasis angenommen')}
+                                </div>
+                            )}
+                        </div>
+                    )}
+                </div>
+                )}
+
                 {/* Transfer Details Card */}
                 <div className="bg-white border border-theme-subtle rounded-[40px] p-8 shadow-premium space-y-8">
                     {/* Amount Hero */}
@@ -134,6 +322,13 @@ export function ReceiveSuccessView({ payload, onDone }: ReceiveSuccessViewProps)
                                 </p>
                             </div>
                             
+                            {(payload.wotImportedLists ?? 0) > 0 && (
+                                <div className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 text-emerald-800 rounded-xl border border-emerald-200 text-[10px] font-bold">
+                                    <ShieldCheck size={13} className="text-emerald-600 shrink-0" />
+                                    <span>{t('transfer.receiveSuccess.wotSyncedBadge')}</span>
+                                </div>
+                            )}
+
                             {/* Reputation Warning */}
                             {typeof trustStatus === 'object' && 'knownOffender' in trustStatus && (
                                 <div className="flex items-center gap-2 px-3 py-2 bg-rose-50 rounded-xl border border-rose-100">
@@ -169,9 +364,12 @@ export function ReceiveSuccessView({ payload, onDone }: ReceiveSuccessViewProps)
                                             <div className="w-1.5 h-1.5 rounded-full bg-theme-primary/40"></div>
                                             <span className="text-[11px] font-bold text-theme-secondary">{detail.standardName}</span>
                                         </div>
-                                        <span className="text-[11px] font-black text-theme-primary">
-                                            {detail.amount} {detail.unit}
-                                        </span>
+                                        <div className="flex items-center gap-2">
+                                            <TrustBadge trust={trustByLocalId[detail.localInstanceId]} size="sm" />
+                                            <span className="text-[11px] font-black text-theme-primary">
+                                                {detail.amount} {detail.unit}
+                                            </span>
+                                        </div>
                                     </div>
                                 ))}
                             </div>
@@ -184,7 +382,7 @@ export function ReceiveSuccessView({ payload, onDone }: ReceiveSuccessViewProps)
                     <Button 
                         size="lg" 
                         onClick={onDone} 
-                        className="w-full max-w-sm py-4 rounded-3xl shadow-premium-lg text-lg gap-2"
+                        className="w-full max-w-sm py-4 rounded-3xl shadow-premium-lg text-lg gap-2 cursor-pointer"
                     >
                         {t('transfer.receiveSuccess.backToDashboard')}
                         <ArrowRight size={20} />

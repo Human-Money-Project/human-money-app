@@ -1,12 +1,144 @@
 ---
 project: human-money-app
-version: "0.1.1"
+version: "0.4.0"
 phase: "beta"
 health: "green"
-last_updated: "2026-06-25"
+last_updated: "2026-11-01"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "APP-053"
+    title: "Proof-Carrying L2 Client Hardening (Parent-Bound 401 PoW, 1-RTT Offline-Buyer Checkout, Unoccupied Retry & Verified Anchor Sync)"
+    status: "completed"
+    priority: "high"
+    depends_on: ["CORE-012", "CORE-013", "NODE-001", "NODE-003"]
+    description: "Fixed parent-bound stateless PoW directly from `401` challenge responses (`HUMOCO_V1_POW_STATELESS`, zero extra roundtrips), switched regional mesh view polling to public `/v1/regional-mesh-view`, upgraded PoS `checkout_bundle` to 1-RTT `POST /v1/checkout` supporting offline buyers and upstream conflict recording, enabled immediate exact-byte intent re-dispatch on verified 14/20 `Unoccupied` proofs, and wired signature-verified `WalletSeal` anchor sync (42 Rust tests + 328 Vitest tests passing)."
+  - id: "APP-052"
+    title: "Global WoT Reach Selector (1–4 Hops), Passwordless Multi-Contact .wot Sharing & Progressive-Disclosure Provider Seals"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-044", "APP-051", "CORE-011", "WOT-010"]
+    description: "Replaced confusing per-contact hop buttons in `ContactDialog` with a global `1..4 Hops` network reach selector + `<HelpIcon topic=\"wotReach\" />` in `AddressBook` (`set_wot_max_hops`, automatic legacy contact normalization), added 1-click passwordless `.wot` sharing encrypted for up to 256 rated contacts (`ContainerConfig::TargetDids`), integrated `wot-provider-filter+v1` auto-detection (unencrypted & `SecureContainer`), inline provider rating in `ReceiveView`, progressive-disclosure `'Prüfsiegel & Verbände'` tab in `AddressBook` (`get_wot_providers`, `set_wot_provider_trust`, `remove_wot_provider`, opt-in HTTPS `refresh_wot_provider_url`), >1-year staleness indicators, and full EN/DE/ES/FR/IT translations (41 Rust WoT tests + 328 Vitest tests passing)."
+  - id: "APP-051"
+    title: "Unified Page Header, Navigation History & Shared UI Primitives Consolidation"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-050"]
+    description: "Fixed header title column squishing ('Adressbuch' single-character wrap), button overlaps, double-scrollbars, and sticky header collisions by establishing a single scroll container in `App.tsx`, anti-squish flex-basis guarantees in `PageLayout` + reusable `BackButton`, a 20-entry `NavigationContext` history stack across all views, and shared `AlertBanner`, `SegmentedTabs`, `ModalShell`, and `PageState` primitives migrated across 16+ views with 41 new unit tests (325 total passing)."
+  - id: "APP-050"
+    title: "Guided Guarantor Workflow, Issuer Redemption Shortcut & Double-Spend Proof Export/Import"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-048"]
+    description: "Added upfront guarantor requirement notices during voucher creation, concrete parity/signature progress pills and direct `.sig` import in `VoucherDetailsView`, address-book contact picker in signing request modals, inline gender setup & disclosure safeguards in `SignRequestView`, 1-click 'Redeem with Issuer' routing, and `.hmcproof` double-spend proof export/import (`export_double_spend_proof` / `import_double_spend_proof`)."
+  - id: "APP-049"
+    title: "Professional Account Statement, Unified Activity Navigation & UTF-8 BOM CSV Export"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-046"]
+    description: "Consolidated sidebar history under a bank-grade 'Account Statement' view (with secondary access to the technical lifecycle event log), added full-text search across resolved address-book names/currencies/receipt IDs, direction/currency/date-range filters, period totals, 1-click 'Save as Contact' for unknown DIDs, and RFC-4180 UTF-8 BOM CSV export."
+  - id: "APP-048"
+    title: "Desktop Sharing Helpers (Contact Cards, Payment Requests, Compact Privacy & Global Drag-and-Drop)"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-045"]
+    description: "Implemented `humoco://contact` and `humoco://pay` copy/paste builders and parsers, 'Copy My Contact Card' and direct `.wot` file import in `AddressBook`, a 'Request Payment' tab in `ReceiveView`, 1-click payment request paste & compact collapsible privacy summary in `SendView`, 'Show in File Manager' post-save helper, and app-wide `GlobalFileDropZone`."
+  - id: "APP-047"
+    title: "Silent Background Auto-Backup Sync, Mount-Safe USB Protection & Header Backup Status Badge"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-045"]
+    description: "Added automatic debounced differential background backup sync (`run_auto_backup_sync` / `get_backup_status`) for unlocked `mnemonic_only` wallets with strict mount-point safety (`folderDisconnected` when USB/NAS is unplugged without creating empty directories), a 3-state `BackupStatusBadge` in `Header`, smart 14-day/unconfigured Dashboard reminders, and a 3-path setup guide in `BackupSettingsCard`."
+  - id: "APP-046"
+    title: "Switchable Balance Modes (Spendable vs. Net Balance), Breakdown Popover, Expiry Alerts & Wallet Search/Sort"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-045"]
+    description: "Extended `FrontendAggregatedBalance` with exact fixed-point `i128` calculations (`receivedAmount`, `ownAvailableAmount`, `ownCirculatingAmount`, `netBalance`) without modifying Layer-1 Core. Added Dashboard 'Spendable' vs. 'Net Balance' switcher, hover/tap `(i)` breakdown popover, 30-day voucher expiry alert banner, full-text search/sorting/origin filters in `WalletView`, and interactive human-readable `<TrustBadge />` popovers."
+  - id: "APP-045"
+    title: "Onboarding Clarity, Just-in-Time Profile UX, Manual Session Lock & Send/Receive Polish"
+    status: "completed"
+    priority: "high"
+    depends_on: []
+    description: "Clarified Login/Restore/Password-Reset flows, made `userPrefix` optional with a dedicated `profileName` input in `RecreateProfile`, tucked expert passphrase/multi-device warnings into collapsible sections, shifted profile fields to non-blocking just-in-time guidance with auto-prefill on voucher creation, wired the `SendView` contact picker modal, added manual session lock in `Sidebar`, hid PoS cashier mode behind an advanced setting, and removed erroneous ledger terminology across all 5 locales."
+  - id: "APP-044"
+    title: "Full Offline-First Web of Trust Integration (Contacts, Voucher TrustBadges, .wot Exchange, Piggybacking & s_wot)"
+    status: "completed"
+    priority: "high"
+    depends_on: ["CORE-001", "CORE-010", "WOT-005"]
+    description: "Integrated `humoco-wot` end-to-end across Tauri backend and React 19 UI (EN/DE/ES/FR/IT): encrypted `wot_register` synchronized atomically with `AddressBook` (canonical DID deduplication, zero auto-migration of legacy tags), human-semantic contact trust levels & reach selector in `ContactDialog`, `<TrustBadge />` (color + percentage + primary bridge contact + path view) across `VoucherCard`, `VoucherDetailsView`, `ReceiveSuccessView`, and `SignRequestView`, authenticated `.wot` file export/import (`TargetDid` & `Password`), automatic 2-phase delta piggybacking in Public & Stealth transfers for `level >= 1` contacts, recipient-perspective `s_wot` coin selection, and 1-click conflict trust revocation in `ConflictDetailsView`."
+  - id: "APP-043"
+    title: "Real WalletSeal Anchor Upload, L2 Voucher Reconciliation, PoS Trust Fallback & SST V4 Forensics"
+    status: "completed"
+    priority: "high"
+    depends_on: []
+    description: "Added backend and bridge commands for real WalletSeal anchor uploads (`flush_pending_anchor_sync`), live L2 voucher reconciliation (`reconcile_rollback`), dirty-checked L2 gateway cache refreshes (`refresh_l2_gateway_cache`), and voucher L2 status inspection (`check_voucher_l2_status`). Wired PoS checkout with receive payload recording (`ReceiveSuccessPayload`, history entry) and structured error codes for serverless/quorum failures."
+  - id: "APP-042"
+    title: "Quiet Serverless L2 Mode, 3-State Network Status Badge & Accessible Network Settings"
+    status: "completed"
+    priority: "high"
+    depends_on: []
+    description: "Implemented quiet mode for regional mesh renewal and intent reconciliation when no custom L2 servers or regional mesh sources are configured, avoiding spamming console or debug logs. Introduced 3-state network status badge (`NoServers`, `Offline`, `Online`) and improved accessibility in Network Settings."
+  - id: "APP-041"
+    title: "Encrypted Wallet Backups (.hmcbackup & Differential Sync Folder) and 2-Path Restore Wizard"
+    status: "completed"
+    priority: "high"
+    depends_on: []
+    description: "Integrated Core differential encrypted wallet backups (`.hmcbackup` archive and differential folder export) and implemented a 2-path restore wizard supporting clean full restore and differential merge."
+  - id: "APP-040"
+    title: "Host-Owned L2 Intent Reconciliation Supervisor"
+    status: "completed"
+    priority: "high"
+    depends_on: []
+    description: "Added `src-tauri/src/intent_reconciliation.rs`: a host-owned supervisor that periodically reconciles unresolved L2 send intents while the wallet is unlocked. It skips intents younger than 30 seconds, expires overdue intents, guards per-intent work with an in-flight set, best-effort observes retained originals, ensures an owner-bound regional view cache, begins and completes quorum reconciliation, and cleans up terminal intents. A 15-second worker is spawned during Tauri setup, and `submit_l2_send_intent` now also cleans up terminal intents in its terminal and expired early-return branches. Three unit tests cover locked wallets, young intents and expired intents."
+  - id: "APP-039"
+    title: "Fail-Closed Regional Mesh Cache Expiry & Renewal (F05/R05)"
+    status: "completed"
+    priority: "high"
+    depends_on: []
+    description: "Fixed Finding F05 in the Tauri host: regional mesh authority views now carry the earliest signed-view expiry, expired caches are rejected fail-closed, checkout proactively refreshes missing or near-expiry caches, settings invalidation triggers a best-effort refresh, and a host-owned 30-second worker renews the cache only while the wallet is unlocked. Added unit coverage for expired-cache rejection and impending-expiry detection."
+  - id: "APP-038"
+    title: "Z08 Productive PoS Checkout, Replay Idempotency & Z10 Retained-Choice Reconciliation"
+    status: "completed"
+    priority: "high"
+    depends_on: []
+    description: "Completed productive UI and backend integration: SettingsView regional mesh sources & cold refresh on login, ReceiveView PoS checkout mode & cart ID, ReceiveSuccessView idempotency warning on replay (suppressing goods release on replay), TransferSuccessView L2 transport observation disclaimer, robust non-swallowing intent collection, and complete submit_l2_send_intent terminal reconciliation flow."
+  - id: "APP-037"
+    title: "Z01 Fail-Closed Goods-Release Boundary: Unit Tests & Enforcement (transfers.rs)"
+    status: "completed"
+    priority: "high"
+    depends_on: []
+    description: "Documented and enforced the Z01 fail-closed boundary in `src-tauri/src/commands/transfers.rs`: `evaluate_checkout_release` (raw outcome strings) and `verify_live_checkout_and_release` (live quorum proofs) can no longer be reasoned about only via doc comments — the fail-closed logic is extracted into dedicated helpers (`map_untrusted_outcome_str`, `evaluate_untrusted_checkout_release`, `parse_live_checkout_ipc`, `verify_untrusted_live_checkout`, `checkout_release_gate`) that both commands delegate to. A caller-supplied \"Confirmed\" string maps down to `Found`, malformed `proof_json`/`expected_context_json` are rejected as `FrontendError` before verification, and even a mathematically valid 14/20 recipient-challenge-bound live proof is defensively clamped to `can_release_goods_automatically == false` (an observation only) until durable purchase state (Z08) is wired. New `z01_fail_closed_tests` module (4 tests) pins all of this, including sub-quorum/zero-challenge/context-mismatch/forged-signature rejections. Backend-only dev-dependencies (`blake3`, `ed25519-dalek`) were added to build real signed quorum proofs; no new packages in the dependency graph."
+  - id: "APP-036"
+    title: "L2 Connectivity Pre-Flight & Verified Checkout Audit Trail (M6.1 / M6.2)"
+    status: "completed"
+    priority: "high"
+    depends_on: []
+    description: "M6.1: `create_transfer_bundle` now performs a pre-flight L2 connectivity check via `settings_cmd::resolve_active_l2_nodes_internal` with the cached settings. In exclusive custom server mode, zero reachable nodes aborts the send with the structured error `error.network.l2Offline` (new i18n key in EN/DE/ES/FR/IT) instead of silently degrading to an unconfirmable transfer; offline-first transfers remain untouched in all other modes. M6.2: `verify_live_checkout_and_release` persists a verified checkout record (resolved local voucher, amount/unit, payer, confirmed child lock, quorum vote count) in the transaction history via `state.append_to_history` whenever the live quorum proof authorizes the goods release. The persistence is fail-closed: a release is not handed out when it cannot be recorded."
+  - id: "APP-035"
+    title: "Prevent automatic goods release via caller-supplied outcome"
+    status: "completed"
+    priority: "high"
+    depends_on: []
+    description: "Fixed Finding F02 in the Tauri bridge (`evaluate_checkout_release`): an untrusted, caller-provided raw outcome string could be mapped to `L2ProcessingOutcome::Confirmed` and thereby authorize automatic goods release. The raw string \"Confirmed\" is now mapped to `Found`, and the returned verdict is defensively forced to `can_release_goods_automatically == false`. Only `verify_live_checkout_and_release` (live, recipient-challenge-bound quorum proof) may authorize automatic goods release."
+  - id: "APP-034"
+    title: "Prevent unverified L2 payment confirmation"
+    status: "completed"
+    priority: "high"
+    depends_on: []
+    description: "UI correction implemented; full frontend verification pending. Removed fabricated 15/20 FINAL from received bundle display. Unverified presentation claims cannot produce confirmed badges or release advice. Current-proof verification, durable purchase binding and actual payment transport remain unimplemented; this UI correction does not complete A09 or establish global finality."
+  - id: "APP-033"
+    title: "human_money_core v0.3+ Breaking Changes & Archive Integration"
+    status: "completed"
+    priority: "high"
+    depends_on: []
+    description: "Prepare host app for human_money_core v0.3+ breaking changes. Migrated read queries to with_wallet/with_wallet_and_identity, updated AppFacadeError handling, integrated FileVoucherArchive, upgraded TrapData to V3 SST, and ensured full frontend backward compatibility."
+  - id: "APP-032"
+    title: "Custom Standard Import & Management"
+    status: "completed"
+    priority: "medium"
+    depends_on: []
+    description: "Decoupled On-Demand Voucher Standard Management (.standard): Implemented container inspection, import preview with metadata, cleartext/password export, standard deletion with in-use safeguards, ReceiveView drag-and-drop integration, and a dedicated Standards Manager UI in Settings."
   - id: "APP-031"
     title: "Concept Documentation System"
     status: "completed"
@@ -44,11 +176,11 @@ priority_tasks:
     depends_on: []
     description: "Centralized application state and navigation logic into React Contexts. Eliminated prop-drilling across the core view hierarchy for improved maintainability."
   - id: "APP-002"
-    title: "Trust level display for contacts"
-    status: "open"
-    priority: "low"
+    title: "Trust level display for contacts & vouchers"
+    status: "completed"
+    priority: "high"
     depends_on: ["CORE-001", "WOT-005"]
-    description: "Visual trust badges and verification status in contact views (Post-MVP)"
+    description: "Delivered in APP-044: Human-semantic contact trust ratings, network overview banner, and color/percentage/bridge-contact <TrustBadge /> across contact, voucher, sign-request, and receive views."
   - id: "APP-003"
     title: "Stranger discovery workflow (BLE/NFC)"
     status: "open"
@@ -135,10 +267,10 @@ priority_tasks:
     description: "Investigate why local_instance_id is visible in JSON view and ensure it is not included in exported/sent vouchers."
   - id: "APP-017"
     title: "Improve Session Timeout UX"
-    status: "open"
+    status: "completed"
     priority: "high"
     depends_on: []
-    description: "Handle session timeouts gracefully in the UI. Ensure components like Activity Log don't just 'disappear' but prompt for re-auth or show clear state."
+    description: "Separated `isAuthenticated` vs `isSessionActive` in auth state, ensuring unsaved form state and view context are preserved when session times out. Added clickable sidebar lock indicator for immediate manual locking and fixed the `sessionTimeoutSeconds = 0` auto-logout bug."
   - id: "APP-018"
     title: "Display Voucher Description and Footnote"
     status: "completed"
@@ -199,35 +331,32 @@ priority_tasks:
     priority: "medium"
     depends_on: []
     description: "Streamlined the import/receive file flow by auto-processing selected files immediately and conditionally prompting for passwords only when required by encryption."
-  - id: "APP-032"
-    title: "Custom Standard Import & Management"
-    status: "open"
-    priority: "medium"
-    depends_on: []
-    description: "Implement support for importing, managing, and utilizing custom voucher standards (TOML files) within the application UI to eliminate manual configuration file edits."
 ---
 
 # Human Money App — Status
 
 ## Current Focus
 
-Tauri v2 desktop wallet prototype. Core voucher workflows (create, send, receive) are functional. Needs stabilization and WoT-based contact management.
+Tauri v2 desktop/mobile wallet (`v0.4.0` Beta). Core voucher workflows, switchable Spendable/Net balance views, silent mount-safe auto-backups, `humoco://` contact & payment request sharing, global drag-and-drop, bank-grade Account Statement with CSV export, guided guarantor/redemption/proof workflows, unified navigation history & shared UI primitives (`APP-051`), global 1–4 hops reach selector, passwordless multi-contact `.wot` sharing & progressive-disclosure `BinaryFuse64` provider seals (`APP-052`), L2 PoS checkout, and full Offline-First Web of Trust (`humoco-wot`) are integrated across 5 locales.
 
 ## Architecture
 
 - **Frontend**: React 19 + TypeScript + Tailwind CSS v4
-- **Backend**: Rust (Tauri v2), thin bridge to `human_money_core` via Tauri commands
-- **Core dependency**: `human_money_core` via git in `Cargo.toml`. Local development uses git-ignored `src-tauri/.cargo/config.toml` for `[patch]` to ensure CI compatibility.
-- **13 UI components**: Dashboard, CreateVoucher, SendView, ReceiveView, TransactionHistory, Settings, Login, etc.
-- **5 Tauri command modules**: actions, auth, queries, utils
+- **Backend**: Rust (Tauri v2), thin bridge to `human_money_core` and `humoco_wot` via Tauri commands
+- **Core & WoT dependencies**: `human_money_core` and `humoco-wot` via git in `Cargo.toml`. Local development uses git-ignored `src-tauri/.cargo/config.toml` for `[patch]` to ensure CI compatibility.
+- **UI components**: Dashboard, CreateVoucher, SendView, ReceiveView, VoucherDetailsView, AddressBook, SignRequestView, ConflictDetailsView, TransactionHistory, Settings, Login, etc.
+- **Tauri command modules**: auth, backups, contacts, profile, queries, settings, standards, transfers, vouchers, wallet, wot
 
 ## Known Issues
 
-- No WoT integration (depends on CORE-001 and WOT-005)
-- Alpha stability — some UI edge cases unpolished
+- Optional BLE/NFC face-to-face stranger discovery (`APP-003`) remains Post-MVP (standalone `.wot` files and transaction piggybacking cover offline/online MVP exchange).
 
 ## Recent Milestones
 
+- [x] enforced & unit-tested the Z01 fail-closed goods-release boundary (APP-037): `evaluate_checkout_release` and `verify_live_checkout_and_release` cannot mint automatic goods release from untrusted IPC parameters alone (a caller `"Confirmed"` string maps down to `Found`; a valid 14/20 recipient-challenge-bound live proof verifies positively but stays an observation, `can_release_goods_automatically == false`, until Z08 durable purchase state is wired). Contract enforced by the new `z01_fail_closed_tests` module in `src-tauri/src/commands/transfers.rs`.
+- [x] Implemented M6.1 (L2 connectivity pre-flight) and M6.2 (verified checkout audit trail): `create_transfer_bundle` is now an async command that checks the reachability of the active L2 nodes before a bundle is created and reports an informative offline error (`error.network.l2Offline`) when the app is pinned to custom servers and none of them is reachable. `verify_live_checkout_and_release` writes a transaction-history record for every goods release that was authorized by a live, recipient-challenge-bound quorum proof, so a release decision always leaves an auditable trail.
+- [x] Fixed Finding F02 (automatic goods release via caller-supplied outcome): the Tauri command `evaluate_checkout_release` mapped the untrusted raw outcome string `"Confirmed"` to `L2ProcessingOutcome::Confirmed`, which `CheckoutReleaseVerdict::new` turns into `can_release_goods_automatically == true` — letting any frontend caller bypass live-proof verification and unlock automatic goods release. The raw string is now mapped to `Found`, the returned verdict is defensively forced to `can_release_goods_automatically == false`, and the invariant is documented on the command. Only `verify_live_checkout_and_release` may authorize automatic goods release.
+- [x] Migrated to human_money_core v0.3.0 and bumped app version to 0.2.0: adapted AppFacadeError variants, converted read-only queries to with_wallet / with_wallet_and_identity, upgraded TrapData to V3 SST protocol (trap_r, trap_s), integrated concrete FileVoucherArchive, and maintained backward compatibility for voucher standard templates in frontend models.
 - [x] Hardened seed/mnemonic input sanitization and cleaned up recovery views: created a centralized `cleanSeedText` utility (`src/utils/seedUtils.ts`) that sanitizes BIP-39 seed input (lowercasing, removing digits, punctuation like commas/dots/dashes/colons, tabs, newlines, and collapsing multiple spaces). Unified and refactored `CreateNewProfile.tsx`, `RecreateProfile.tsx`, and `WalletRecovery.tsx` to utilize this shared utility for both phrase (textarea) and words (individual inputs) modes, backed by a comprehensive unit test suite (`seedUtils.test.ts`).
 - [x] Fixed app hang on wrong password entry in `ReceiveView`: updated early-return paths in the catch block to explicitly reset the processing state and simplified the finally block to always call `setIsProcessing(false)` without relying on stale closures. Added comprehensive Vitest unit tests verifying button responsiveness during single and multiple failed password entry attempts.
 - [x] Hardened input robustness for DID keys and user identifiers across the entire application stack: implemented a whitespace-stripping `sanitize_user_id` helper in `human_money_core`, trimmed fields at the Tauri bridge commands (`transfers.rs`, `contacts.rs`, and `queries.rs`), and added synchronous input-cleaning handlers and tests in the React frontend (`SendView.tsx` and `ContactDialog.tsx`) to prevent copy-paste errors.
@@ -328,11 +457,96 @@ Tauri v2 desktop wallet prototype. Core voucher workflows (create, send, receive
 - [x] Localized signature hints and added dynamic Title Case formatting for custom/arbitrary field checks
 - [x] Stabilized ConfirmationModal button layout using grid-cols-2 and fixed width classes to prevent layout shifts and Cancel button deformation during state changes
 - [x] Unified onboarding start screen with side-by-side tiles and enforced device prefix recovery compliant with SAI principles
+- [x] Decoupled On-Demand Voucher Standard Management (.standard): Implemented container inspection, import preview with metadata, cleartext/password export, standard deletion with in-use safeguards, ReceiveView drag-and-drop integration, and a dedicated Standards Manager UI in Settings (APP-032).
 ## Next Milestones
 
+- [x] Core v0.3+ Breaking Changes & Archive Migration (`FileVoucherArchive::new_secure`) (APP-033)
 - [ ] Internationalization (i18n) - German/English (MVP)
-- [ ] Improve Session Timeout UX (Activity Log visibility etc.) (MVP)
+- [x] Improve Session Timeout UX (Activity Log visibility etc.) (APP-017)
 - [ ] L2 sync hardening (Post-MVP)
 - [ ] Trust level badges for contacts (Post-MVP)
 - [ ] BLE/NFC stranger discovery (Post-MVP)
-- [ ] Custom Standard Import & Management (Post-MVP)
+
+### Core-Notes & Breaking Changes (human_money_core v0.3+)
+- **Breaking Changes in Core ab v0.3:** Bei auftretenden Fehlern oder Core-Synchronisationen muss `human_money_core` analysiert werden.
+- **Archive-Erstellung (Tauri Host):** Archive müssen künftig mit `FileVoucherArchive::new_secure(path, wallet_passwort)` gebaut werden.
+- **Offene Punkte Core (report-only, ohne deterministischen Test):** Fehlendes `fsync` in `save_wallet` und TOCTOU-Race im PID-Locking.
+
+
+### 2026-10-23 — Configured regional mesh verification
+
+Registered authenticated recipient source-policy configuration and required bounded
+signed regional views for live-checkout verification through Core. Missing views
+fail closed. Preserved the Z01 goods-release gate: caller-supplied context and a
+valid current quorum do not create a durable purchase authorization. Automatic
+view refresh/UI and the durable purchase producer remain open.
+Validation: `./run-tests.sh --backend-only --quiet` passed using locally resolved
+Core/Proto siblings. No frontend or published Git dependency claim is made.
+
+### 2026-10-23 — Exact-byte dispatch and backend purchase APIs
+
+Registered durable intent submission, retained-choice observation and transactional
+purchase/challenge commands. Gateway retries preserve signed bytes, isolate f2f
+credentials by exact origin, disable redirects and share one 800 ms budget.
+Login starts bounded public cold discovery; cached routing avoids ping probes in
+the new intent send command. Public discovery conveys URLs, never committee
+authority. Regional policy remains recipient configured and authenticated.
+Validation: backend test script and TypeScript type check passed. Complete
+productive UI orchestration, signed roster refresh, terminal resolution and full
+App/Core/Node/QUIC-to-PoS acceptance remain open.
+
+### 2026-10-24 — Fail-closed regional cache expiry and renewal (F05/R05)
+
+Regional mesh view caches now expire at the earliest signed-source validity
+boundary and reject expired entries before checkout use. Checkout and a
+host-owned 30-second renewal worker refresh missing or near-expiry caches while
+the wallet is unlocked; settings changes invalidate the old authority and
+trigger a proactive refresh. Two unit tests cover expired-cache rejection and
+impending-expiry detection.
+
+Validation: `./run-tests.sh --backend-only --quiet` and
+`cargo test checkout::tests -- --nocapture` passed.
+
+### 2026-10-24 — Host-owned L2 intent reconciliation supervisor
+
+Added a 15-second host supervisor that reconciles unresolved L2 send intents
+while the wallet is unlocked. Overdue intents are expired, intents younger than
+30 seconds are skipped, per-intent overlap is prevented by an in-flight set,
+retained originals are observed best-effort, and live quorum reconciliation is
+completed only after verifying that the wallet owner and cached regional views
+still match. Terminal intents are cleaned up after resolution, and the manual
+`submit_l2_send_intent` early-return paths now perform the same cleanup.
+
+Validation: `cargo test` in `src-tauri` passed (23 tests, including the three
+new intent reconciliation tests).
+
+### 2026-10-30 — v0.3.0: Encrypted Backups, Serverless-Ready L2 UX & Session Stabilization
+
+Bumped `human-money-app` to v0.3.0. Integrated Core encrypted backups (`.hmcbackup` / differential sync folder) and 2-path restore wizard (`APP-041`). Introduced serverless quiet mode for regional mesh renewal and intent reconciliation, 3-state network status badge, and network settings hardening (`APP-042`). Wired real WalletSeal anchor sync, network-backed rollback reconciliation, voucher L2 status queries, and durable PoS checkout recording (`APP-043`). Resolved session timeout state preservation and fixed immediate auto-lock when `sessionTimeoutSeconds = 0` (`APP-017`). All 31 Rust unit tests and TypeScript suites pass offline.
+
+### 2026-10-31 — Full Offline-First Web of Trust Integration (`APP-002` / `APP-044`)
+
+Integrated `humoco-wot` across the Tauri host and React 19 UI in all 5 locales (EN, DE, ES, FR, IT). Added encrypted `wot_register` state synchronized atomically with `AddressBook` (canonical DID matching, no auto-migration of free-text tags), human-semantic contact trust ratings and recommendation reach controls, `<TrustBadge />` (color + percentage + primary bridge contact + connection path) across voucher cards/details/receive/sign-request views, Ed25519-authenticated `.wot` trust file export/import (`TargetDid` & `Password`), automatic 2-phase delta piggybacking inside Public & Stealth `TransactionBundle`s for rated (`level >= 1`) contacts, `s_wot` Gravitational Coin Selection bonus, and 1-click trust revocation on verified double-spend conflicts.
+
+### 2026-10-31 — v0.4.0: End-to-End Desktop UX Overhaul, Balance Modes, Auto-Backup & Account Statement (`APP-045`–`APP-050`)
+
+Bumped `human-money-app` to `v0.4.0`. Delivered comprehensive user-centric improvements across all 5 locales without modifying Layer-1 Core:
+- **Onboarding & Quick-Wins (`APP-045`)**: Disambiguated backup restore vs. password reset vs. empty seed derivation, fixed optional `userPrefix` + `profileName` in `RecreateProfile`, added non-blocking just-in-time profile guidance with auto-prefill on voucher creation, wired the `SendView` contact picker, added 1-click session locking in `Sidebar`, and tucked PoS cashier mode into advanced settings.
+- **Balance Psychology & Wallet Tools (`APP-046`)**: Added fixed-point `i128` breakdown (`received`, `ownAvailable`, `ownCirculating`, `netBalance`), Dashboard switcher between *Spendable* and *Net Balance* with hover/tap `(i)` popovers, 30-day expiry warnings, full-text search/sorting/origin filters in `WalletView`, and interactive `<TrustBadge />` explanations.
+- **Silent Auto-Backup (`APP-047`)**: Added debounced background differential sync for unlocked `mnemonic_only` wallets with USB/mount disconnection safety, a 3-state `BackupStatusBadge` in `Header`, and a 3-path setup guide.
+- **Desktop Exchange (`APP-048`)**: Added copy/paste `humoco://contact` cards and `humoco://pay` payment requests, direct `.wot` import in `AddressBook`, collapsible `PrivacyToggle`, file-manager reveal helpers, and app-wide `GlobalFileDropZone`.
+- **Account Statement (`APP-049`)**: Unified history navigation into a bank-style Account Statement with resolved contact search, direction/currency/period filters, quick contact saving, and UTF-8 BOM CSV export.
+- **Guarantor, Redemption & Proof Workflows (`APP-050`)**: Added upfront guarantor notices, parity progress pills, direct `.sig` attachment, inline gender setup & disclosure safeguards in `SignRequestView`, 1-click issuer redemption routing, and `.hmcproof` double-spend proof export/import. All 280 Vitest tests and 38 Rust unit tests pass.
+
+### 2026-11-01 — Navigation History, Shared UI Primitives & Global Reach / Provider Seals (`APP-051`, `APP-052`)
+
+- **Page Header & Navigation History (`APP-051`)**: Unified single scroll container in `App.tsx`, anti-squish header flex guarantees in `PageLayout`, 20-entry backstack history navigation (`NavigationContext`), and shared `AlertBanner`, `SegmentedTabs`, `ModalShell`, and `PageState` primitives across 16+ views.
+- **Global WoT Reach Selector & Provider Seals (`APP-052`)**: Replaced per-contact hop buttons with a global 1–4 hops reach selector (`set_wot_max_hops`), 1-click passwordless `.wot` export encrypted for up to 256 rated contacts (`CORE-011`), auto-detection and import of `BinaryFuse64` signed provider seals (`wot-provider-filter+v1`, `WOT-010`), progressive-disclosure 'Prüfsiegel & Verbände' tab in AddressBook (`get_wot_providers`, `set_wot_provider_trust`, `remove_wot_provider`, opt-in HTTPS refresh), inline provider rating in ReceiveView, staleness indicators (>1 year), and full 5-locale translations (41 Rust WoT tests + 328 Vitest tests passing).
+
+### 2026-11-01 — Proof-Carrying L2 Client Hardening (`APP-053`)
+
+- **Parent-Bound 401 PoW (`APP-053`)**: Fixed stateless PoW computation directly from `401 Unauthorized` challenge responses (`HUMOCO_V1_POW_STATELESS`, parent-bound, zero extra roundtrips).
+- **Public Mesh View & 1-RTT Checkout**: Switched regional mesh view polling to unauthenticated 5s-cached `/v1/regional-mesh-view`, upgraded PoS `checkout_bundle` to 1-RTT `POST /v1/checkout` supporting offline buyers and upstream conflict recording via `MissingLocks.anchor_lock`.
+- **Unoccupied Retries & Anchor Sync**: Enabled immediate exact-byte intent re-dispatch on verified 14/20 `Unoccupied` quorum proofs and wired signature-verified `WalletSeal` anchor sync (42 Rust unit/integration tests + 328 Vitest tests passing).
+
+

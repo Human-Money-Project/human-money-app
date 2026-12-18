@@ -1,15 +1,17 @@
 // src/components/Dashboard.tsx
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { voucherService } from "../services/voucherService";
 import { transferService } from "../services/transferService";
 import { profileService } from "../services/profileService";
 import { contactService } from "../services/contactService";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { settingsService } from "../services/settingsService";
+import { copyToClipboard } from "../utils/clipboard";
 import { logger } from "../utils/log";
 import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
-import { AggregatedBalance, VoucherSummary, WalletEvent } from "../types";
+import { AggregatedBalance, VoucherSummary, WalletEvent, AppSettings } from "../types";
 import { useSession } from "../context/SessionContext";
 import { IntegrityReportModal } from "./IntegrityReportModal";
 import { PageLayout } from "./ui/PageLayout";
@@ -22,7 +24,9 @@ import {
     Copy,
     CheckCircle2,
     Clock,
-    AlertCircle
+    AlertCircle,
+    Archive,
+    Info
 } from "lucide-react";
 import { truncateUserId } from "../utils/userIdHelper";
 import { stringifyError } from "../utils/errorHelper";
@@ -44,23 +48,67 @@ export function Dashboard() {
     const [activeVouchersCount, setActiveVouchersCount] = useState(0);
     const [incompleteCount, setIncompleteCount] = useState(0);
     const [quarantinedCount, setQuarantinedCount] = useState(0);
+    const [expiringSoonCount, setExpiringSoonCount] = useState(0);
     const [isLoading, setIsLoading] = useState(true);
-    const [isProfileComplete, setIsProfileComplete] = useState(true);
     const [voucherCountsByStandard, setVoucherCountsByStandard] = useState<Record<string, number>>({});
     const [showIntegrityModal, setShowIntegrityModal] = useState(false);
+    const [showBackupReminder, setShowBackupReminder] = useState(false);
+    const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
+    const [balanceViewMode, setBalanceViewMode] = useState<'spendable' | 'net'>('spendable');
+    const [activeInfoPopover, setActiveInfoPopover] = useState<string | null>(null);
+    const [popoverAnchorRect, setPopoverAnchorRect] = useState<DOMRect | null>(null);
+    const popoverRef = useRef<HTMLDivElement | null>(null);
+    const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+        };
+    }, []);
+
+    useEffect(() => {
+        if (!activeInfoPopover) return;
+
+        const handleScrollOrResize = () => {
+            if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+            setActiveInfoPopover(null);
+            setPopoverAnchorRect(null);
+        };
+
+        const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+            const isTrigger = (e.target as Element)?.closest?.('[data-popover-trigger]');
+            if (isTrigger) return;
+            if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+                if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+                setActiveInfoPopover(null);
+                setPopoverAnchorRect(null);
+            }
+        };
+
+        window.addEventListener('scroll', handleScrollOrResize, true);
+        window.addEventListener('resize', handleScrollOrResize);
+        document.addEventListener('pointerdown', handlePointerDown);
+
+        return () => {
+            window.removeEventListener('scroll', handleScrollOrResize, true);
+            window.removeEventListener('resize', handleScrollOrResize);
+            document.removeEventListener('pointerdown', handlePointerDown);
+        };
+    }, [activeInfoPopover]);
 
     useEffect(() => {
         logger.info("Dashboard component displayed");
         async function fetchData() {
             try {
-                const [id, balanceList, , voucherSummaries, userProfile, , eventHistory] = await Promise.all([
+                const [id, balanceList, , voucherSummaries, , , eventHistory, userSettings] = await Promise.all([
                     profileService.getUserId(),
                     voucherService.getTotalBalanceByCurrency(),
                     transferService.getHistory().catch(() => []),
                     voucherService.getSummaries().catch(() => []),
                     profileService.getProfile().catch(() => null),
                     contactService.getContacts().catch(() => []),
-                    transferService.getEventHistory(0, 5).catch(() => [])
+                    transferService.getEventHistory(0, 5).catch(() => []),
+                    settingsService.getSettings().catch(() => null)
                 ]);
                 setUserId(id);
                 setBalances(balanceList || []);
@@ -85,8 +133,32 @@ export function Dashboard() {
                 setIncompleteCount(incompleteCount);
                 setQuarantinedCount(quarantinedCount);
 
-                const profileComplete = userProfile && userProfile.firstName && userProfile.lastName && userProfile.address?.city;
-                setIsProfileComplete(!!profileComplete);
+                const now = new Date();
+                const thirtyDays = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+                const expiringCount = (voucherSummaries || []).filter((v: VoucherSummary) => {
+                    if (v.status !== 'active' || !v.validUntil) return false;
+                    const exp = new Date(v.validUntil);
+                    return exp > now && exp <= thirtyDays;
+                }).length;
+                setExpiringSoonCount(expiringCount);
+
+                setAppSettings(userSettings);
+                const initialMode = (userSettings?.balanceViewMode as 'spendable' | 'net') || 
+                    (localStorage.getItem('hmc_balance_view_mode') as 'spendable' | 'net') || 
+                    'spendable';
+                setBalanceViewMode(initialMode);
+
+                const hasRealActiveVouchers = (voucherSummaries || []).some(
+                    (v: VoucherSummary) => v.status === "active" && !v.isTestVoucher
+                );
+                const isBackupOutdatedOrMissing = !userSettings?.lastBackupAt || (() => {
+                    const backupDate = new Date(userSettings.lastBackupAt);
+                    if (isNaN(backupDate.getTime())) return true;
+                    const fourteenDaysAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
+                    return backupDate < fourteenDaysAgo;
+                })();
+                const needsBackup = !userSettings?.backupSyncFolder && isBackupOutdatedOrMissing;
+                setShowBackupReminder(hasRealActiveVouchers && needsBackup);
             } catch (e) {
                 const msg = `Failed to fetch dashboard data: ${stringifyError(e)}`;
                 console.error(msg);
@@ -98,12 +170,30 @@ export function Dashboard() {
         fetchData();
     }, []);
 
+    async function handleViewModeChange(mode: 'spendable' | 'net') {
+        setBalanceViewMode(mode);
+        try {
+            localStorage.setItem('hmc_balance_view_mode', mode);
+            if (appSettings) {
+                const updated = { ...appSettings, balanceViewMode: mode };
+                setAppSettings(updated);
+                await settingsService.saveSettings(updated).catch(() => {});
+            }
+        } catch {
+            // ignore best-effort storage
+        }
+    }
+
     async function handleCopyUserId() {
         if (!userId) return;
         try {
-            await writeText(userId);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 2000);
+            const ok = await copyToClipboard(userId);
+            if (ok) {
+                setCopied(true);
+                setTimeout(() => setCopied(false), 2000);
+            } else {
+                setFeedbackMsg("Error: Failed to copy User ID");
+            }
         } catch (e) {
             const msg = `Failed to copy User ID: ${stringifyError(e)}`;
             console.error(msg);
@@ -111,10 +201,51 @@ export function Dashboard() {
         }
     }
 
+    function calculatePopoverPosition(rect: DOMRect, popoverEl?: HTMLElement | null): { top: number; left: number } {
+        const popoverWidth = popoverEl?.offsetWidth || 256;
+        const popoverHeight = popoverEl?.offsetHeight || 180;
+        const margin = 12;
+
+        let left = rect.right - popoverWidth;
+        if (left < margin) {
+            left = margin;
+        }
+        if (typeof window !== 'undefined' && left + popoverWidth > window.innerWidth - margin) {
+            left = window.innerWidth - popoverWidth - margin;
+        }
+
+        const spaceBelow = typeof window !== 'undefined' ? window.innerHeight - rect.bottom - margin : 300;
+        let top: number;
+        if (spaceBelow < popoverHeight && rect.top > popoverHeight + margin) {
+            top = rect.top - popoverHeight - 8;
+        } else {
+            top = rect.bottom + 8;
+        }
+
+        if (top < margin) {
+            top = margin;
+        }
+        if (typeof window !== 'undefined' && top + popoverHeight > window.innerHeight - margin) {
+            top = window.innerHeight - popoverHeight - margin;
+        }
+
+        return { top, left };
+    }
+
     function formatAmount(amountStr: string): string {
         const num = parseFloat(amountStr);
         if (isNaN(num)) return amountStr;
         return num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function formatNetBalance(amountStr?: string): string {
+        if (!amountStr) return "0.00";
+        const num = parseFloat(amountStr);
+        if (isNaN(num)) return amountStr;
+        const formatted = Math.abs(num).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        if (num > 0) return `+${formatted}`;
+        if (num < 0) return `-${formatted}`;
+        return `0.00`;
     }
 
     function formatTimestamp(isoString: string): string {
@@ -157,22 +288,23 @@ export function Dashboard() {
     return (
         <PageLayout 
             customHeader={
-                <header className="flex-shrink-0 sticky top-0 z-30 px-6 py-2 glass-panel border-b-0 rounded-b-3xl mb-4">
-                    <div className="flex items-center justify-between gap-3 text-[10px] sm:text-xs font-bold text-theme-light">
-                        <div className="flex items-center gap-3">
-                            <span className="relative flex h-2 w-2">
+                <header className="flex-shrink-0 sticky top-0 z-20 px-4 sm:px-6 py-2.5 glass-panel border-b-0 rounded-b-3xl mb-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 text-[10px] sm:text-xs font-bold text-theme-light">
+                        <div className="flex items-center gap-3 min-w-0">
+                            <span className="relative flex h-2 w-2 shrink-0">
                                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75"></span>
                                 <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500"></span>
                             </span>
-                            <div className="flex items-center gap-1.5 px-2 py-1 bg-white/50 rounded-full border border-theme-subtle/30 shadow-inner-soft">
-                                <UserCircle size={12} className="text-theme-primary" />
-                                <span className="text-theme-secondary">{profileName}</span>
+                            <div className="flex items-center gap-1.5 px-2 py-1 bg-white/50 rounded-full border border-theme-subtle/30 shadow-inner-soft min-w-0">
+                                <UserCircle size={12} className="text-theme-primary shrink-0" />
+                                <span className="text-theme-secondary truncate">{profileName}</span>
                             </div>
                         </div>
                         
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 shrink-0">
                             <button 
                                 onClick={handleCopyUserId}
+                                title={t('dashboard.copyUserIdHint', { id: userId })}
                                 className={`flex items-center gap-2 px-3 py-1.5 rounded-full transition-all duration-300 border ${
                                     copied 
                                     ? 'bg-emerald-50 text-emerald-600 border-emerald-200' 
@@ -226,26 +358,6 @@ export function Dashboard() {
                         </Card>
                     )}
 
-                    {!isProfileComplete && (
-                        <Card 
-                            variant="glass" 
-                            className="py-2 px-4 flex items-center justify-between border-l-4 border-l-amber-500"
-                            hover
-                            onClick={() => navigate({ view: 'settings' })}
-                        >
-                            <div className="flex items-center gap-4">
-                                <div className="p-2 rounded-xl bg-amber-500 text-white">
-                                    <UserCircle size={20} />
-                                </div>
-                                <div>
-                                    <p className="font-bold text-sm text-theme-secondary">{t('dashboard.profileIncomplete')}</p>
-                                    <p className="text-xs opacity-70">{t('dashboard.profileIncompleteDesc')}</p>
-                                </div>
-                            </div>
-                            <Button variant="primary" size="xs" className="shadow-none">{t('dashboard.fixNow')}</Button>
-                        </Card>
-                    )}
-
                     {quarantinedCount > 0 && (
                         <Card 
                             variant="glass" 
@@ -265,12 +377,76 @@ export function Dashboard() {
                             <ArrowUpRight size={18} className="opacity-30" />
                         </Card>
                     )}
+
+                    {expiringSoonCount > 0 && (
+                        <Card 
+                            variant="glass" 
+                            className="py-2 px-4 flex items-center justify-between border-l-4 border-l-amber-500 cursor-pointer"
+                            hover
+                            onClick={() => navigate({ view: 'wallet', initialStatusFilter: 'active', initialFilter: 'expiringSoon' })}
+                        >
+                            <div className="flex items-center gap-4">
+                                <div className="p-2 rounded-xl bg-amber-500 text-white">
+                                    <Clock size={20} />
+                                </div>
+                                <div>
+                                    <p className="font-bold text-sm text-theme-secondary">{t('dashboard.expiringSoonTitle', { count: expiringSoonCount })}</p>
+                                    <p className="text-xs opacity-70">{t('dashboard.expiringSoonDesc')}</p>
+                                </div>
+                            </div>
+                            <ArrowUpRight size={18} className="opacity-30" />
+                        </Card>
+                    )}
+
+                    {showBackupReminder && (
+                        <Card 
+                            variant="glass" 
+                            className="py-2 px-4 flex flex-wrap gap-3 items-center justify-between border-l-4 border-l-theme-primary"
+                            hover
+                            onClick={() => navigate({ view: 'settings' })}
+                        >
+                            <div className="flex items-center gap-4 min-w-0">
+                                <div className="p-2 rounded-xl bg-theme-primary text-white shrink-0">
+                                    <Archive size={20} />
+                                </div>
+                                <div className="min-w-0">
+                                    <p className="font-bold text-sm text-theme-secondary truncate">{t('dashboard.backupReminderTitle')}</p>
+                                    <p className="text-xs opacity-70 truncate">{t('dashboard.backupReminderDesc')}</p>
+                                </div>
+                            </div>
+                            <Button variant="primary" size="xs" className="shadow-none shrink-0">{t('dashboard.backupReminderButton')}</Button>
+                        </Card>
+                    )}
                 </div>
 
                 {/* Zone 2: Balances (Wallet Cards) */}
                 <section>
                     <div className="flex items-center justify-between mb-4 px-2">
                         <h2 className="text-xs font-black text-theme-light uppercase tracking-[0.2em]">{t('dashboard.yourBalances')}</h2>
+                        <div className="flex items-center bg-white/40 p-0.5 rounded-xl border border-theme-subtle/50 text-xs shadow-inner-soft">
+                            <button
+                                type="button"
+                                onClick={() => handleViewModeChange('spendable')}
+                                className={`px-3 py-1 rounded-lg font-bold transition-all text-[11px] ${
+                                    balanceViewMode === 'spendable'
+                                        ? 'bg-white text-theme-primary shadow-sm'
+                                        : 'text-theme-light hover:text-theme-secondary'
+                                }`}
+                            >
+                                {t('dashboard.modeSpendable')}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => handleViewModeChange('net')}
+                                className={`px-3 py-1 rounded-lg font-bold transition-all text-[11px] ${
+                                    balanceViewMode === 'net'
+                                        ? 'bg-white text-theme-primary shadow-sm'
+                                        : 'text-theme-light hover:text-theme-secondary'
+                                }`}
+                            >
+                                {t('dashboard.modeNet')}
+                            </button>
+                        </div>
                     </div>
                     
                     {isLoading ? (
@@ -306,15 +482,61 @@ export function Dashboard() {
                                                     {balance.displayCurrency}
                                                 </h3>
                                             </div>
-                                            <div className="px-2 py-1 bg-white/20 backdrop-blur-md rounded-lg border border-white/20 text-[10px] font-bold text-white">
-                                                {t('dashboard.vouchersCount', { count })}
+                                            <div className="flex items-center gap-2">
+                                                <div className="px-2 py-1 bg-white/20 backdrop-blur-md rounded-lg border border-white/20 text-[10px] font-bold text-white">
+                                                    {t('dashboard.vouchersCount', { count })}
+                                                </div>
+                                                <div className="relative">
+                                                    <button
+                                                        type="button"
+                                                        data-popover-trigger={balance.standardUuid}
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+                                                            const rect = e.currentTarget.getBoundingClientRect();
+                                                            if (activeInfoPopover === balance.standardUuid) {
+                                                                setActiveInfoPopover(null);
+                                                                setPopoverAnchorRect(null);
+                                                            } else {
+                                                                setActiveInfoPopover(balance.standardUuid);
+                                                                setPopoverAnchorRect(rect);
+                                                            }
+                                                        }}
+                                                        onMouseEnter={(e) => {
+                                                            if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+                                                            const rect = e.currentTarget.getBoundingClientRect();
+                                                            setActiveInfoPopover(balance.standardUuid);
+                                                            setPopoverAnchorRect(rect);
+                                                        }}
+                                                        onMouseLeave={() => {
+                                                            closeTimerRef.current = setTimeout(() => {
+                                                                setActiveInfoPopover(null);
+                                                                setPopoverAnchorRect(null);
+                                                            }, 200);
+                                                        }}
+                                                        className="p-1 rounded-full bg-white/20 hover:bg-white/30 text-white transition-colors"
+                                                        title={t('dashboard.balanceDetailsTooltip')}
+                                                        aria-label={t('dashboard.balanceDetailsTooltip')}
+                                                    >
+                                                        <Info size={14} />
+                                                    </button>
+                                                </div>
                                             </div>
                                         </div>
 
-                                        <div className="relative z-10 flex items-baseline gap-2">
-                                            <span className="text-4xl font-black text-white tracking-tighter">
-                                                {formatAmount(balance.totalAmount)}
-                                            </span>
+                                        <div className="relative z-10 flex flex-col items-start">
+                                            <div className="flex items-baseline gap-2">
+                                                <span className="text-4xl font-black text-white tracking-tighter">
+                                                    {balanceViewMode === 'net' 
+                                                        ? formatNetBalance(balance.netBalance || balance.totalAmount) 
+                                                        : formatAmount(balance.totalAmount)}
+                                                </span>
+                                            </div>
+                                            {balanceViewMode === 'net' && balance.ownAvailableAmount && parseFloat(balance.ownAvailableAmount) > 0 && (
+                                                <span className="text-[11px] font-medium text-white/80 mt-1">
+                                                    {t('dashboard.ownFrameAvailable', { amount: formatAmount(balance.ownAvailableAmount) })}
+                                                </span>
+                                            )}
                                         </div>
 
                                         <div className="relative z-10 flex justify-end">
@@ -401,7 +623,7 @@ export function Dashboard() {
                     <div className="flex items-center justify-between mb-6 px-2">
                         <h2 className="text-xs font-black text-theme-light uppercase tracking-[0.2em]">{t('dashboard.recentActivity')}</h2>
                         <button 
-                            onClick={() => navigate({ view: 'activities' })}
+                            onClick={() => navigate({ view: 'transaction_history' })}
                             className="text-[10px] font-black text-theme-accent uppercase tracking-widest hover:underline"
                         >
                             {t('dashboard.historyLink')}
@@ -461,6 +683,59 @@ export function Dashboard() {
                     onClose={() => setShowIntegrityModal(false)} 
                 />
             )}
+
+            {activeInfoPopover && popoverAnchorRect && typeof document !== 'undefined' && (() => {
+                const activeBalance = balances.find(b => b.standardUuid === activeInfoPopover);
+                if (!activeBalance) return null;
+                const pos = calculatePopoverPosition(popoverAnchorRect, popoverRef.current);
+
+                return createPortal(
+                    <div 
+                        ref={popoverRef}
+                        style={{ top: `${pos.top}px`, left: `${pos.left}px` }}
+                        onClick={(e) => e.stopPropagation()}
+                        onMouseEnter={() => {
+                            if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+                        }}
+                        onMouseLeave={() => {
+                            closeTimerRef.current = setTimeout(() => {
+                                setActiveInfoPopover(null);
+                                setPopoverAnchorRect(null);
+                            }, 200);
+                        }}
+                        className="fixed z-[9999] w-64 p-3 bg-slate-900/95 backdrop-blur-md text-white rounded-2xl shadow-2xl border border-white/20 text-xs space-y-2 pointer-events-auto animate-in fade-in zoom-in-95 duration-150"
+                    >
+                        <div className="font-bold border-b border-white/10 pb-1 text-white/90">
+                            {t('dashboard.balanceBreakdownTitle')}
+                        </div>
+                        <div className="flex justify-between items-center text-white/80">
+                            <span>{t('dashboard.breakdownReceived')}:</span>
+                            <span className="font-mono font-bold text-emerald-400">
+                                +{formatAmount(activeBalance.receivedAmount || activeBalance.totalAmount)}
+                            </span>
+                        </div>
+                        <div className="flex justify-between items-center text-white/80">
+                            <span>{t('dashboard.breakdownOwnAvailable')}:</span>
+                            <span className="font-mono font-bold text-sky-400">
+                                +{formatAmount(activeBalance.ownAvailableAmount || "0")}
+                            </span>
+                        </div>
+                        <div className="flex justify-between items-center text-white/80">
+                            <span>{t('dashboard.breakdownOwnCirculating')}:</span>
+                            <span className="font-mono font-bold text-amber-400">
+                                -{formatAmount(activeBalance.ownCirculatingAmount || "0")}
+                            </span>
+                        </div>
+                        <div className="border-t border-white/10 pt-1 flex justify-between items-center font-bold">
+                            <span className="text-white/90">{t('dashboard.breakdownNet')}:</span>
+                            <span className={`font-mono ${parseFloat(activeBalance.netBalance || "0") < 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                                {formatNetBalance(activeBalance.netBalance || activeBalance.totalAmount)}
+                            </span>
+                        </div>
+                    </div>,
+                    document.body
+                );
+            })()}
         </PageLayout>
     );
 }

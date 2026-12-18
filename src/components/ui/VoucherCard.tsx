@@ -5,12 +5,12 @@ import {
     Clock, 
     ShieldAlert, 
     History,
-    MoreVertical,
     ArrowUpRight,
 } from "lucide-react";
 import { VoucherSummary, VoucherStatus } from "../../types";
 import { Card } from "./Card";
 import { Button } from "./Button";
+import { TrustBadge } from "./TrustBadge";
 import { formatAmount, formatDate } from "../../utils/format";
 import Avatar from "boring-avatars";
 
@@ -121,28 +121,24 @@ export const VoucherCard = React.memo(({
                     
                     <div className="flex-grow flex flex-col">
                         {/* Top Section: Standard & Meta */}
-                        <div className="px-6 py-4 flex items-center justify-between border-b border-theme-subtle/30 bg-white/50">
-                            <div className="flex items-center gap-3">
-                                <span className="text-[10px] font-black text-theme-light uppercase tracking-widest">
+                        <div className="px-6 py-4 flex flex-wrap items-center justify-between gap-2 border-b border-theme-subtle/30 bg-white/50">
+                            <div className="flex items-center gap-3 min-w-0">
+                                <span className="text-[10px] font-black text-theme-light uppercase tracking-widest truncate">
                                     {voucher.displayStandardName}
                                 </span>
                                 {voucher.isTestVoucher && (
-                                    <span className="text-[9px] font-black bg-rose-500 text-white px-2 py-0.5 rounded-full uppercase tracking-tighter">
+                                    <span className="text-[9px] font-black bg-rose-500 text-white px-2 py-0.5 rounded-full uppercase tracking-tighter shrink-0">
                                         {t('voucher.testVoucher')}
                                     </span>
                                 )}
                             </div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <TrustBadge trust={voucher.trust} size="sm" />
                                 {showStatus && (
                                     <div className={`flex items-center gap-1.5 px-2 py-1 rounded-full text-[10px] font-black uppercase ${bgColor} ${color}`}>
                                         <StatusIcon size={12} />
                                         {getStatusLabel(statusName)}
                                     </div>
-                                )}
-                                {mode === 'view' && (
-                                    <button className="p-1 hover:bg-theme-subtle/20 rounded-md text-theme-light transition-colors" onClick={(e) => e.stopPropagation()}>
-                                        <MoreVertical size={16} />
-                                    </button>
                                 )}
                                 {isSelected && (
                                     <div className="text-theme-primary">
@@ -164,7 +160,7 @@ export const VoucherCard = React.memo(({
                                     </span>
                                 </div>
                                 <div className="flex items-center gap-2 mt-1">
-                                    <Avatar size={16} name={voucher.localInstanceId} variant="pixel" />
+                                    <Avatar size={16} name={voucher.creatorId || voucher.localInstanceId} variant="pixel" />
                                     <p className="text-xs font-bold text-theme-secondary flex items-center gap-2">
                                         {t('voucher.issuedBy')}{' '}
                                         <span className="text-theme-primary">{voucher.creatorFirstName} {voucher.creatorLastName}</span>

@@ -5,6 +5,8 @@
 pub mod commands;
 pub mod models;
 pub mod settings;
+mod gateway_resolver;
+pub(crate) mod intent_reconciliation;
 pub mod state;
 
 pub use state::AppState;
@@ -22,7 +24,7 @@ use tauri_plugin_log::{
 };
 use human_money_core::app_service::AppService;
 
-use crate::commands::{vouchers::*, transfers::*, settings_cmd::*, auth::*, queries::*, utils::*, contacts::*, integrity::*, standards::*};
+use crate::commands::{vouchers::*, transfers::*, settings_cmd::*, auth::*, queries::*, utils::*, contacts::*, integrity::*, standards::*, backup::*, wot::*};
 
 const LOG_TARGET_NAME: &str = "human_money_app.log";
 
@@ -96,7 +98,11 @@ pub fn run() {
                 events: Mutex::new(None),
                 contacts: Mutex::new(None),
                 settings: Mutex::new(None),
+                regional_views: Mutex::new(None),
+                wot: Mutex::new(None),
             });
+            spawn_regional_view_renewal_worker(app.handle().clone());
+            crate::intent_reconciliation::spawn_intent_reconciliation_worker(app.handle().clone());
 
             Ok(())
         })
@@ -137,7 +143,8 @@ pub fn run() {
             get_user_id, get_user_profile, get_total_balance_by_currency, get_voucher_summaries, get_voucher_details,
             get_active_asset_classes,
             create_new_voucher, create_transfer_bundle, receive_bundle, save_transaction_record,
-            get_transaction_history,
+            get_transaction_history, prepare_transfer_plan, rank_vouchers_for_recipient,
+            checkout_received_bundle, submit_l2_send_intent, configure_regional_mesh_authority, verify_live_checkout_and_release, evaluate_checkout_release, verify_checkout_response_with_authority,
             get_app_settings, save_app_settings,
             update_user_profile,
             log_to_backend,
@@ -149,14 +156,53 @@ pub fn run() {
             get_voucher_source_sender,
             check_reputation, set_conflict_local_override,
             get_event_history,
-            parse_standard_toml,
+            parse_standard_toml, export_voucher_standard, inspect_voucher_standard_file, import_voucher_standard, delete_voucher_standard,
             // Address Book
             get_contacts, save_contact, delete_contact,
             // WalletSeal / Sync
             get_seal_sync_status, get_seal_for_upload, acknowledge_seal_sync,
+            check_anchor_sync, reconcile_rollback, flush_pending_anchor_sync,
+            check_voucher_l2_status,
+            benchmark_l2_servers,
+            refresh_l2_gateway_cache, refresh_regional_mesh_views,
             // Integrity
-            check_wallet_integrity, repair_wallet_integrity
+            check_wallet_integrity, repair_wallet_integrity, export_double_spend_proof, import_double_spend_proof,
+            // Wallet Backups
+            probe_wallet_backup, export_wallet_backup_file, sync_wallet_backup_folder, inspect_wallet_backup, restore_wallet_backup,
+            get_backup_status, run_auto_backup_sync,
+            // Web of Trust (WoT)
+            get_wot_summary, set_wot_max_hops, export_wot_package, import_wot_package, evaluate_voucher_trust_preview,
+            get_wot_providers, set_wot_provider_trust, remove_wot_provider, refresh_wot_provider_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+mod checkout;
+
+fn spawn_regional_view_renewal_worker(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            let state = app.state::<AppState>();
+            let settings = match state.get_cached_settings() {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            if settings.regional_mesh_sources.is_empty() {
+                continue;
+            }
+            let unlocked = match state.service.lock() {
+                Ok(service) => service.with_wallet(|_| ()).is_ok(),
+                Err(_) => false,
+            };
+            if unlocked {
+                if let Err(error) = crate::checkout::ensure_cached_views(state.inner()).await {
+                    log::debug!("Regional view renewal failed: {}", error.message);
+                }
+            }
+        }
+    });
 }

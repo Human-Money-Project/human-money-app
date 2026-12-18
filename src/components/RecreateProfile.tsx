@@ -14,7 +14,7 @@ import { cleanSeedText } from "../utils/seedUtils";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { Textarea } from "./ui/Textarea";
-import { ArrowLeft, ArrowRight, RefreshCw, CheckCircle2, HelpCircle, AlertTriangle } from "lucide-react";
+import { ArrowLeft, ArrowRight, RefreshCw, CheckCircle2, HelpCircle, AlertTriangle, Archive } from "lucide-react";
 import { PrefixInfoModal } from "./ui/PrefixInfoModal";
 import { HelpIcon } from "./ui/HelpIcon";
 
@@ -24,9 +24,10 @@ type InputMode = "words" | "phrase";
 interface RecreateProfileProps {
     onProfileCreated: () => void;
     onSwitchToLogin: () => void;
+    onSwitchToRestoreBackup?: () => void;
 }
 
-export function RecreateProfile({ onProfileCreated, onSwitchToLogin }: RecreateProfileProps) {
+export function RecreateProfile({ onProfileCreated, onSwitchToLogin, onSwitchToRestoreBackup }: RecreateProfileProps) {
     const { t } = useTranslation();
     const [wizardStep, setWizardStep] = useState<WizardStep>("import_seed");
     const [feedbackMsg, setFeedbackMsg] = useState("");
@@ -51,6 +52,7 @@ export function RecreateProfile({ onProfileCreated, onSwitchToLogin }: RecreateP
     const passwordInputRef = useRef<HTMLInputElement>(null);
 
     // --- State for Profile Details Step ---
+    const [profileName, setProfileName] = useState("");
     const [passphrase, setPassphrase] = useState<string>("");
     const [confirmPassphrase, setConfirmPassphrase] = useState<string>("");
     const [userPrefix, setUserPrefix] = useState("");
@@ -255,9 +257,9 @@ export function RecreateProfile({ onProfileCreated, onSwitchToLogin }: RecreateP
     // (Adapted from CreateProfile.tsx)
     async function handleCreateProfileSubmit(e: FormEvent) {
         e.preventDefault();
-        const cleanedPrefix = userPrefix.trim();
-        if (!cleanedPrefix) {
-            setFeedback(t('profile.devicePrefixRequired'), "error");
+        const effectiveProfileName = profileName.trim() || userPrefix.trim();
+        if (!effectiveProfileName) {
+            setFeedback(t('profile.profileNameRequired'), "error");
             return;
         }
         if (password !== confirmPassword) {
@@ -276,6 +278,7 @@ export function RecreateProfile({ onProfileCreated, onSwitchToLogin }: RecreateP
             return;
         }
 
+        const cleanedPrefix = userPrefix.trim();
         setIsLoading(true);
         setFeedback("", null); // Clear any previous errors
         
@@ -285,10 +288,10 @@ export function RecreateProfile({ onProfileCreated, onSwitchToLogin }: RecreateP
             try {
                 const localInstanceId = await authService.getLocalInstanceId();
                 await profileService.createProfile({
-                    profileName: cleanedPrefix,
+                    profileName: effectiveProfileName,
                     mnemonic: mnemonicWords.join(' '), // Use the imported mnemonic
                     passphrase: passphrase || undefined,
-                    userPrefix: cleanedPrefix,
+                    userPrefix: cleanedPrefix || undefined,
                     password,
                     localInstanceId,
                     language: selectedLanguage,
@@ -322,6 +325,24 @@ export function RecreateProfile({ onProfileCreated, onSwitchToLogin }: RecreateP
                             </h2>
                             <p className="text-theme-light mt-1">{t('profile.recoverStep1Subtitle')}</p>
                         </div>
+
+                        {onSwitchToRestoreBackup && (
+                            <div className="mt-4 p-4 bg-amber-50 border border-amber-200 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-left">
+                                <p className="text-xs text-amber-900 font-medium leading-relaxed">
+                                    {t('profile.recreateIdentityOnlyDesc')}
+                                </p>
+                                <Button
+                                    type="button"
+                                    variant="secondary"
+                                    size="xs"
+                                    onClick={onSwitchToRestoreBackup}
+                                    className="shrink-0 bg-white border-amber-300 text-amber-900 hover:bg-amber-100"
+                                >
+                                    <Archive size={12} className="mr-1" />
+                                    {t('profile.recreateSwitchToRestore')}
+                                </Button>
+                            </div>
+                        )}
 
                         <div className="space-y-5 my-8">
                             <div>
@@ -445,6 +466,17 @@ export function RecreateProfile({ onProfileCreated, onSwitchToLogin }: RecreateP
                         </div>
 
                         <div>
+                            <label htmlFor="profileName" className="block text-sm font-semibold text-theme-secondary mb-1">{t('profile.profileLabel')}</label>
+                            <Input 
+                                id="profileName"
+                                data-testid="profile-name-input"
+                                type="text"
+                                value={profileName} 
+                                onChange={(e) => setProfileName(e.target.value)} 
+                                placeholder={t('profile.profileNamePlaceholder')}
+                            />
+                        </div>
+                        <div>
                             <label htmlFor="password" className="block text-sm font-semibold text-theme-secondary mb-1">{t('profile.localPasswordLabel')}</label>
                             <Input 
                                 id="password"
@@ -485,7 +517,7 @@ export function RecreateProfile({ onProfileCreated, onSwitchToLogin }: RecreateP
                                 <div className="flex items-center justify-between mb-1">
                                     <div className="flex items-center gap-1.5">
                                         <label htmlFor="userPrefix" className="block text-sm font-semibold text-theme-secondary">
-                                            {t('profile.devicePrefixLabel')}
+                                            {t('profile.devicePrefixLabel')} ({t('common.optional')})
                                         </label>
                                         <HelpIcon topic="subaccount" size={12} />
                                     </div>
@@ -505,22 +537,23 @@ export function RecreateProfile({ onProfileCreated, onSwitchToLogin }: RecreateP
                                     value={userPrefix} 
                                     onChange={(e) => setUserPrefix(e.target.value)} 
                                     placeholder={t('profile.prefixPlaceholder')}
-                                    required
                                 />
                                 <p className="text-[10px] font-medium text-theme-light leading-normal mt-1">
                                     {t('profile.devicePrefixExplanation')}
                                 </p>
                             </div>
 
-                            <div className="space-y-1.5 p-3.5 bg-theme-subtle/20 border border-theme-subtle rounded-2xl">
-                                <p className="text-[10px] text-theme-secondary leading-relaxed">
-                                    {t('profile.prefixDescription')}
-                                </p>
-                                <p className="text-[9px] font-black text-rose-600 flex items-start gap-1.5 leading-tight italic">
-                                    <AlertTriangle size={10} className="shrink-0 mt-0.5" />
-                                    {t('profile.criticalPrefix')}
-                                </p>
-                            </div>
+                            {userPrefix.trim().length > 0 && (
+                                <div className="space-y-1.5 p-3.5 bg-theme-subtle/20 border border-theme-subtle rounded-2xl animate-in fade-in duration-300">
+                                    <p className="text-[10px] text-theme-secondary leading-relaxed">
+                                        {t('profile.prefixDescription')}
+                                    </p>
+                                    <p className="text-[9px] font-black text-rose-600 flex items-start gap-1.5 leading-tight italic">
+                                        <AlertTriangle size={10} className="shrink-0 mt-0.5" />
+                                        {t('profile.criticalPrefix')}
+                                    </p>
+                                </div>
+                            )}
                         </div>
 
                         <PrefixInfoModal 
@@ -538,7 +571,7 @@ export function RecreateProfile({ onProfileCreated, onSwitchToLogin }: RecreateP
                                 <Button type="button" variant="secondary" onClick={() => setWizardStep("import_seed")} className="flex-1 py-4 rounded-2xl gap-2">
                                     <ArrowLeft size={18} /> {t('profile.back')}
                                 </Button>
-                                <Button type="submit" disabled={isLoading || !userPrefix.trim() || !password || !confirmPassword} className="flex-[2] py-4 rounded-2xl gap-2">
+                                <Button type="submit" disabled={isLoading || (!profileName.trim() && !userPrefix.trim()) || !password || !confirmPassword} className="flex-[2] py-4 rounded-2xl gap-2">
                                     {isLoading ? <RefreshCw className="animate-spin" size={18} /> : <CheckCircle2 size={18} />}
                                     {isLoading ? t('profile.creating') : t('profile.createAndEncrypt')}
                                 </Button>

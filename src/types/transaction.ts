@@ -1,6 +1,6 @@
 // src/types/transaction.ts
 
-import { TransactionHistoryEntry } from './voucher';
+import { TransactionHistoryEntry, L2QuorumInfo } from './voucher';
 
 export interface AggregatedBalance {
     standardName: string;
@@ -10,6 +10,10 @@ export interface AggregatedBalance {
     displayCurrency: string;
     displayStandardName: string;
     isTestVoucher: boolean;
+    receivedAmount?: string;
+    ownAvailableAmount?: string;
+    ownCirculatingAmount?: string;
+    netBalance?: string;
 }
 
 export interface InvolvedVoucherInfo {
@@ -63,6 +67,29 @@ export interface TransferSummary {
     countableItems: Record<string, number>;
 }
 
+export interface CheckoutReleaseVerdict {
+    outcome: string; // 'Confirmed' | 'Found' | 'Provisional' | 'SyncRequired:...' | 'Quarantined:...'
+    canReleaseGoodsAutomatically: boolean;
+    requiresMerchantApproval: boolean;
+    isGoodsReleaseAuthorized: boolean;
+    merchantWarning?: string;
+}
+
+export interface PurchaseCompletion {
+    purchaseId: string;
+    newlyCommitted: boolean;
+    verdict: CheckoutReleaseVerdict;
+    receivePayload?: ReceiveSuccessPayload;
+}
+
+export type CheckoutExecutionSummary = PurchaseCompletion;
+
+export interface IntentDispatchObservation {
+    localInstanceId: string;
+    status: string;
+    httpStatus?: number | null;
+}
+
 export interface ReceiveSuccessPayload {
     senderId: string;
     senderProfileName?: string;
@@ -74,6 +101,12 @@ export interface ReceiveSuccessPayload {
     voucherId?: string;
     verifiableConflicts?: Record<string, TransactionFingerprint[]>;
     conflictSummaries?: ProofOfDoubleSpendSummary[];
+    l2Quorum?: L2QuorumInfo;
+    checkoutVerdict?: CheckoutReleaseVerdict;
+    purchaseId?: string;
+    newlyCommitted?: boolean;
+    isReplay?: boolean;
+    wotImportedLists?: number;
 }
 
 export interface TransactionFingerprint {
@@ -102,6 +135,7 @@ export interface ProofOfDoubleSpendSummary {
     voucherStandardUuid?: string;
     localNote?: string;
     isTestVoucher: boolean;
+    isCryptographicallyAttributed?: boolean;
 }
 
 export interface ProofOfDoubleSpend {
@@ -119,6 +153,10 @@ export interface ProofOfDoubleSpend {
     voucherStandardUuid?: string;
     isResolved?: boolean;
     nonRedeemableTestVoucher: boolean;
+    isCryptographicallyAttributed?: boolean;
+    hasVictimWitness?: boolean;
+    victimWitnessCount?: number;
+    suspectedIdentity?: string | null;
 }
 
 export interface ResolutionEndorsement {
