@@ -22,6 +22,7 @@ import {
 
 import type { VoucherDetails, ExpectedL2Committee } from "../../types";
 import { useVoucherCreation, standardRequiresCreatorGender } from "../../hooks/useVoucherCreation";
+import { translateSignatureRole } from "../../utils/signatureHints";
 import { VoucherBasicsForm } from "../voucher/VoucherBasicsForm";
 import { CreatorIdentityForm } from "../voucher/CreatorIdentityForm";
 
@@ -39,14 +40,15 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
         selectedStandardId,
         parsedStandard,
         isParsingStandard,
+        isTestOnlyLocked,
         amount,
         validityValue,
         validityUnit,
         nonRedeemable,
         allowOfflineOnly,
+        requiredSignatures,
         identity,
         isLoading,
-        coordWarning,
         errors,
         lockOverview,
         refreshLockOverview,
@@ -55,10 +57,10 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
         setValidityUnit,
         setNonRedeemable,
         setAllowOfflineOnly,
+        setRequiredSignatures,
         setIdentity,
         handleStandardChange,
         handleLoadProfile,
-        handleCoordBlur,
         validate,
         prepareVoucherData,
         setIsLoading
@@ -93,6 +95,7 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
         lastName: t('voucher.create.lastName'),
         gender: t('profile.gender'),
         offlineOnlyConfirm: t('voucher.basics.l2ConfirmOfflineOnlyShort'),
+        requiredSignatures: t('voucher.details.requiredSignaturesLabel'),
     };
 
     // Helper to generate missing field names string
@@ -112,6 +115,9 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
     const offlineOnlyConfirmRef = useRef<HTMLInputElement>(null);
 
     const requiresGender = standardRequiresCreatorGender(parsedStandard);
+    const requiresAdditionalSignatures =
+        (parsedStandard?.immutable?.issuance?.additionalSignaturesRange?.[0] ?? 0) > 0 ||
+        Object.values(requiredSignatures).some((count) => count > 0);
 
     const handleCreateClick = (event: FormEvent) => {
         event.preventDefault();
@@ -229,7 +235,7 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                     <AlertBanner variant={feedback.type}>{feedback.msg}</AlertBanner>
                 )}
 
-                <form onSubmit={handleCreateClick} className="space-y-8">
+                <form onSubmit={handleCreateClick} noValidate className="space-y-8">
                     <VoucherBasicsForm 
                         standards={standards}
                         selectedStandardId={selectedStandardId}
@@ -241,7 +247,9 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                         validityUnit={validityUnit}
                         onValidityUnitChange={setValidityUnit}
                         nonRedeemable={nonRedeemable}
+                        isTestOnlyLocked={isTestOnlyLocked}
                         onNonRedeemableChange={(val) => {
+                            if (isTestOnlyLocked) return;
                             if (val) setNonRedeemable(true);
                             else setShowTestVoucherWarning(true);
                         }}
@@ -255,14 +263,14 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                         parsedStandard={parsedStandard}
                         onManageStandards={navigation ? () => navigation.navigateToSettingsSection('standards') : undefined}
                         lockOverview={lockOverview}
+                        requiredSignatures={requiredSignatures}
+                        onRequiredSignaturesChange={setRequiredSignatures}
                     />
 
                     <CreatorIdentityForm 
                         identity={identity}
                         onIdentityChange={setIdentity}
                         onLoadProfile={handleLoadProfile}
-                        onCoordBlur={handleCoordBlur}
-                        coordWarning={coordWarning}
                         errors={errors}
                         firstNameRef={firstNameRef}
                         lastNameRef={lastNameRef}
@@ -270,13 +278,15 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                         genderRef={genderRef}
                     />
 
-                    <AlertBanner 
-                        variant="warning" 
-                        icon={<Info size={20} className="text-amber-600" />} 
-                        title={t('voucher.create.publicDataNotice')}
-                    >
-                        {t('voucher.create.publicDataNoticeDesc')}
-                    </AlertBanner>
+                    {!nonRedeemable && (
+                        <AlertBanner 
+                            variant="warning" 
+                            icon={<Info size={20} className="text-amber-600" />} 
+                            title={t('voucher.create.publicDataNotice')}
+                        >
+                            {t('voucher.create.publicDataNoticeDesc')}
+                        </AlertBanner>
+                    )}
 
                     <div className="flex flex-col items-center gap-4 py-4">
                         {Object.values(errors).some(v => v) && (
@@ -285,13 +295,15 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                                 <span className="text-xs font-bold">{t('voucher.create.missingPrefix')}{getMissingFieldNames(errors)}</span>
                             </div>
                         )}
-                        <Button type="submit" disabled={isLoading} className="w-full sm:w-auto sm:min-w-[320px] py-5 rounded-3xl shadow-premium-lg text-lg gap-3">
+                        <Button type="submit" disabled={isLoading || isParsingStandard} className="w-full sm:w-auto sm:min-w-[320px] py-5 rounded-3xl shadow-premium-lg text-lg gap-3">
                             {isLoading ? <Clock className="animate-spin" size={24} /> : <PlusCircle size={24} />}
                             {isLoading ? t('voucher.create.creating') : t('voucher.create')}
                         </Button>
+                        {requiresAdditionalSignatures && (
                             <p className="text-[10px] font-bold text-theme-light flex items-center gap-2">
                                 <Lock size={12} /> {t('voucher.create.nextStepSign')}
                             </p>
+                        )}
                     </div>
                 </form>
             </div>
@@ -306,10 +318,10 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                             <p className="text-3xl font-black text-theme-primary tracking-tighter">
                                 {(() => {
                                     if (!parsedStandard) return amount;
-                                    const abbreviation = parsedStandard.immutable.identity.abbreviation;
+                                    const abbreviation = parsedStandard.immutable.blueprint.abbreviation;
                                     const unit = parsedStandard.immutable.blueprint.unit;
                                     let displayUnit = abbreviation || unit || t('voucher.create.units');
-                                    if (nonRedeemable && !displayUnit.startsWith("TEST-")) displayUnit = `TEST-${displayUnit}`;
+                                    if (nonRedeemable && !displayUnit.trimStart().toUpperCase().startsWith("TEST")) displayUnit = `TEST-${displayUnit}`;
                                     return `${amount} ${displayUnit}`;
                                 })()}
                             </p>
@@ -317,6 +329,25 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                         <p className="text-sm font-medium text-theme-secondary leading-relaxed">
                             {t('voucher.create.confirmDescription')}
                         </p>
+                        {(() => {
+                            const preparedReqs = prepareVoucherData().requiredSignatures;
+                            const entries = preparedReqs ? Object.entries(preparedReqs) : [];
+                            if (entries.length === 0) return null;
+                            const summary = entries
+                                .map(([role, count]) => `${count} ${translateSignatureRole(role, t)}`)
+                                .join(", ");
+                            return (
+                                <p
+                                    data-testid="create-confirm-required-signatures"
+                                    className="text-xs font-bold text-amber-900 bg-amber-50 border border-amber-200 rounded-2xl px-3.5 py-2.5"
+                                >
+                                    {t('voucher.create.confirmRequiredSignatures', {
+                                        summary,
+                                        defaultValue: 'Requires before circulation: {{summary}}',
+                                    })}
+                                </p>
+                            );
+                        })()}
                     </div>
                 }
                 confirmText={t('voucher.create')}

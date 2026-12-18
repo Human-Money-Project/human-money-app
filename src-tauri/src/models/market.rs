@@ -522,12 +522,16 @@ pub struct FrontendForwardCardExport {
     pub qr_svg: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct FrontendImportCardResult {
     pub status: String,
     pub did: Option<String>,
     pub replaced: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_profile: Option<crate::models::FrontendUserProfile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imported_syncs: Vec<FrontendSyncDescriptor>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -546,14 +550,30 @@ pub struct FrontendMarketPerson {
     pub trust: FrontendTrustTier,
     pub can_forward: bool,
     pub card_syncs: Vec<FrontendSyncDescriptor>,
+    #[serde(default)]
+    pub is_in_address_book: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendKnownCardSummary {
+    pub did: String,
+    pub canonical_did: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture_url: Option<String>,
+    pub active_ads_count: usize,
 }
 
 impl From<humoco_market::MarketPerson> for FrontendMarketPerson {
     fn from(p: humoco_market::MarketPerson) -> Self {
+        let mut profile: crate::models::FrontendUserProfile = p.profile.into();
+        profile.coordinates = p.coordinates;
         Self {
             did: p.did,
             recipient_did: p.recipient_did,
-            profile: p.profile.into(),
+            profile,
             skills: p.skills.into_iter().map(Into::into).collect(),
             active_ads: p.active_ads,
             ads_pending: p.ads_pending,
@@ -564,6 +584,7 @@ impl From<humoco_market::MarketPerson> for FrontendMarketPerson {
             trust: p.trust.into(),
             can_forward: p.can_forward,
             card_syncs: p.card_drops.into_iter().map(Into::into).collect(),
+            is_in_address_book: false,
         }
     }
 }
@@ -673,6 +694,12 @@ pub struct FrontendSyncAdminStatus {
     pub total_member_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revocation: Option<FrontendSyncRevocationNotice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_runtime: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
@@ -729,6 +756,22 @@ pub struct FrontendDiscoveredSync {
     pub source_label: String,
     #[serde(default = "default_sync_status")]
     pub status: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_level: Option<u8>,
+    #[serde(default)]
+    pub is_paused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_rank: Option<u8>,
+    #[serde(default)]
+    pub has_custom_priority: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub register_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_pubkey: Option<String>,
+    #[serde(default)]
+    pub authorized_channels: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -748,6 +791,8 @@ pub struct FrontendMarketSyncResult {
     pub polled_syncs: usize,
     pub decrypted_slots: usize,
     pub imported_cards: usize,
+    #[serde(default)]
+    pub applied_tombstones: usize,
     pub new_ads: usize,
     pub imported_wot_lists: usize,
     pub errors: Vec<String>,
@@ -760,7 +805,7 @@ pub struct FrontendMarketSyncResult {
 #[serde(rename_all = "camelCase")]
 pub struct FrontendAppNotice {
     pub id: String,
-    pub kind: String, // "payment" | "inquiry" | "market" | "trust"
+    pub kind: String, // "payment" | "message" | "market" | "trust"
     pub created_at: u64,
     pub read: bool,
     pub imported_payments: usize,
@@ -768,14 +813,14 @@ pub struct FrontendAppNotice {
     pub imported_signatures: usize,
     pub new_sign_requests: usize,
     pub new_wot_handshakes: usize,
-    pub new_inquiries: usize,
-    pub new_inquiry_messages: usize,
+    pub new_message_threads: usize,
+    pub new_thread_messages: usize,
     pub imported_cards: usize,
     pub new_ads: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counterparty_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inquiry_id: Option<String>,
+    pub thread_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
@@ -813,16 +858,17 @@ pub struct FrontendResolvedCardRecipient {
 mod s11_tests {
     use super::*;
 
-    fn assert_accepts_base_and_rejects_unknown<
-        T: serde::de::DeserializeOwned + std::fmt::Debug,
-    >(
+    fn assert_accepts_base_and_rejects_unknown<T: serde::de::DeserializeOwned + std::fmt::Debug>(
         label: &str,
         valid_json: &str,
         with_unknown_json: &str,
         unknown_field: &str,
     ) {
         serde_json::from_str::<T>(valid_json).unwrap_or_else(|e| {
-            panic!("{}: baseline valid JSON must deserialize cleanly: {}", label, e)
+            panic!(
+                "{}: baseline valid JSON must deserialize cleanly: {}",
+                label, e
+            )
         });
         let err = serde_json::from_str::<T>(with_unknown_json).unwrap_err();
         let msg = err.to_string();
@@ -924,6 +970,9 @@ mod s11_tests {
             allow: vec![],
             total_member_count: 0,
             revocation: Some(notice.into()),
+            server_version: Some("0.1.5".to_string()),
+            protocol_version: Some(1),
+            server_runtime: Some("php".to_string()),
         };
         let v = serde_json::to_value(&status).unwrap();
         let rev = v.get("revocation").expect("revocation serialized");

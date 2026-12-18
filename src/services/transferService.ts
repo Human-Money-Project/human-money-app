@@ -43,12 +43,14 @@ export interface CreateBundleResult {
 }
 
 export interface ScoreBreakdown {
-    sBoomerang: number;
+    sClosure: number;
+    sWot: number;
+    sGeo: number;
+    sRouting: number;
     sEigen: number;
     sAge: number;
     sChain: number;
     sFit: number;
-    sWot?: number;
 }
 
 export interface RankedVoucher {
@@ -60,6 +62,12 @@ export interface RankedVoucher {
     standardUuid: string;
 }
 
+export interface RoundUpOption {
+    amount: string;
+    delta: string;
+    voucherCount: number;
+}
+
 export interface TransferPlan {
     selected: RankedVoucher[];
     totalSelected: string;
@@ -67,6 +75,7 @@ export interface TransferPlan {
     needsSplit: boolean;
     planReason: string;
     minRecipientTrustPercent?: number | null;
+    roundUpOptions?: RoundUpOption[];
 }
 
 export const transferService = {
@@ -79,12 +88,18 @@ export const transferService = {
         standardUuidFilter?: string | null;
         recipientId: string;
         isTestVoucher?: boolean | null;
+        recipientGeo?: string[] | null;
+        ephemeralWotList?: string | null;
+        standardDefinitionsToml?: Record<string, string> | null;
     }) => {
         return await invoke<TransferPlan>("prepare_transfer_plan", {
             targetAmount: args.targetAmount,
             standardUuidFilter: args.standardUuidFilter ?? null,
             recipientId: args.recipientId,
             isTestVoucher: args.isTestVoucher ?? null,
+            recipientGeo: args.recipientGeo ?? null,
+            ephemeralWotList: args.ephemeralWotList ?? null,
+            standardDefinitionsToml: args.standardDefinitionsToml ?? null,
         });
     },
 

@@ -50,7 +50,7 @@ export function TransactionHistoryRow({
     const canSaveAsContact =
         Boolean(counterpartyDid) &&
         counterpartyDid.toLowerCase() !== 'anonymous' &&
-        counterpartyDid.startsWith('did:') &&
+        counterpartyDid.toLowerCase().includes('did:') &&
         !isKnownContact(counterpartyDid);
 
     return (
@@ -62,8 +62,17 @@ export function TransactionHistoryRow({
             }`}
         >
             <div
-                className="p-4 cursor-pointer select-none flex items-center justify-between gap-4"
+                role="button"
+                tabIndex={0}
+                aria-expanded={isExpanded}
+                className="p-4 cursor-pointer select-none flex items-center justify-between gap-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-primary/40"
                 onClick={() => onToggleExpand(record.id)}
+                onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onToggleExpand(record.id);
+                    }
+                }}
             >
                 <div className="flex items-center gap-3.5 flex-1 min-w-0">
                     <div
@@ -77,7 +86,7 @@ export function TransactionHistoryRow({
                     </div>
 
                     <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 mb-0.5">
+                        <div className="flex flex-wrap items-center gap-2 mb-0.5">
                             <span className="text-[10px] text-theme-light font-medium flex items-center gap-1">
                                 <Calendar size={11} className="opacity-70" />
                                 {formatDateTime(record.timestamp)}
@@ -93,7 +102,17 @@ export function TransactionHistoryRow({
                                     className="font-semibold text-[9px] bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.2 rounded flex items-center gap-1"
                                 >
                                     <span>📦</span>
-                                    <span>{t('history.postWaitingForPickup', 'In Ablage')}</span>
+                                    <span>{t('history.postWaitingForPickup', 'Im Sync-Dienst')}</span>
+                                </span>
+                            )}
+                            {isSent && !isUnacknowledged && record.acknowledgedAt != null && (
+                                <span
+                                    data-testid="acknowledged-payment-badge"
+                                    title={formatDateTime(new Date(record.acknowledgedAt * 1000).toISOString())}
+                                    className="font-semibold text-[9px] bg-emerald-50 text-emerald-800 border border-emerald-200 px-1.5 py-0.2 rounded flex items-center gap-1"
+                                >
+                                    <span>✓</span>
+                                    <span>{t('history.postAcknowledgedBadge', 'Eingebucht')}</span>
                                 </span>
                             )}
                         </div>
@@ -146,6 +165,7 @@ export function TransactionHistoryRow({
                 <TransactionDetailsModal
                     record={record}
                     events={events}
+                    isUnacknowledged={isUnacknowledged}
                     isSavingBundle={isSavingBundle}
                     bundleFeedback={bundleFeedback}
                     isRedepositing={isRedepositing}

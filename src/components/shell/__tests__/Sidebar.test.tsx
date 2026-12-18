@@ -3,10 +3,12 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Sidebar } from '../Sidebar';
 import { UiModeProvider } from '../../../context/UiModeContext';
 import { integrityService } from '../../../services/integrityService';
+import { postService } from '../../../services/postService';
 import { profileService } from '../../../services/profileService';
 import * as syncEvents from '../../../utils/syncEvents';
 
 vi.mock('../../../services/integrityService');
+vi.mock('../../../services/postService');
 vi.mock('../../../services/profileService');
 vi.mock('@tauri-apps/plugin-log', () => ({
     error: vi.fn(),
@@ -87,11 +89,16 @@ describe('Sidebar Component', () => {
         expect(screen.queryByTestId('sidebar-more-toggle')).not.toBeInTheDocument();
         expect(screen.queryByTestId('sidebar-user-id')).not.toBeInTheDocument();
 
-        // 3 fixed footer entries: Help, Settings, Logout
+        // 4 fixed footer entries: Help, Settings, Bug Report, Logout
         const helpBtn = screen.getByTestId('sidebar-help-button');
         expect(helpBtn).toBeInTheDocument();
         expect(screen.getByTestId('sidebar-settings-button')).toBeInTheDocument();
+        const bugBtn = screen.getByTestId('sidebar-bug-report-button');
+        expect(bugBtn).toBeInTheDocument();
         expect(screen.getByTestId('sidebar-logout-button')).toBeInTheDocument();
+
+        fireEvent.click(bugBtn);
+        expect(mockNavigate).toHaveBeenCalledWith({ view: 'bug_report' });
 
         fireEvent.click(helpBtn);
         expect(mockNavigate).toHaveBeenCalledWith({
@@ -129,12 +136,12 @@ describe('Sidebar Component', () => {
         const toggleBtn = screen.getByTestId('sidebar-more-toggle');
         fireEvent.click(toggleBtn);
 
-        // Now open (Help lives permanently in footer, not duplicated here)
+        // Now open (Help and Bug Report live permanently in footer, not duplicated here)
         expect(screen.getByTestId('sidebar-more-content')).toBeInTheDocument();
         expect(screen.getByTestId('sidebar-more-item-conflicts')).toBeInTheDocument();
         expect(screen.queryByTestId('sidebar-more-item-help')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('sidebar-more-item-bug')).not.toBeInTheDocument();
         expect(screen.getByTestId('sidebar-more-item-support')).toBeInTheDocument();
-        expect(screen.getByTestId('sidebar-more-item-bug')).toBeInTheDocument();
         expect(localStorage.getItem('humoco_sidebar_more_open')).toBe('true');
 
         // Click toggle again to close
@@ -167,7 +174,7 @@ describe('Sidebar Component', () => {
         expect(mockSetSidebarOpen).toHaveBeenCalledWith(false);
     });
 
-    it('renders top-level Konflikte with badge and red dot on "Mehr" in expert mode when openClaimsCount > 0', () => {
+    it('promotes Konflikte to top-level without duplicating it in "Mehr" in expert mode when openClaimsCount > 0', () => {
         render(
             <UiModeProvider initialMode="expert">
                 <Sidebar openClaimsCount={3} />
@@ -179,8 +186,10 @@ describe('Sidebar Component', () => {
         expect(topConflictEntry).toBeInTheDocument();
         expect(topConflictEntry).toHaveTextContent('3');
 
-        // Red indicator dot visible on collapsed 'Mehr' toggle
-        expect(screen.getByTestId('sidebar-more-indicator-dot')).toBeInTheDocument();
+        // No redundant indicator dot or duplicate item inside 'Mehr'
+        expect(screen.queryByTestId('sidebar-more-indicator-dot')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('sidebar-more-toggle'));
+        expect(screen.queryByTestId('sidebar-more-item-conflicts')).not.toBeInTheDocument();
 
         // Clicking top-level entry navigates to conflict_list
         fireEvent.click(topConflictEntry);
@@ -246,8 +255,81 @@ describe('Sidebar Component', () => {
         expect(mockNavigate).toHaveBeenCalledWith({ view: 'support' });
         expect(mockSetSidebarOpen).toHaveBeenCalledWith(false);
 
-        fireEvent.click(screen.getByTestId('sidebar-more-item-bug'));
+        fireEvent.click(screen.getByTestId('sidebar-bug-report-button'));
         expect(mockNavigate).toHaveBeenCalledWith({ view: 'bug_report' });
         expect(mockSetSidebarOpen).toHaveBeenCalledTimes(2);
+    });
+
+    it('renders single-line middle-truncated DID in sidebar and UiModeToggle in footer', async () => {
+        const longDid = 'did:key:z6MkuT52y5aBqB9R5e6v18c8P4h5M8Z7vAbCdEfGhIjKlMnOpQrSt';
+        vi.mocked(profileService.getUserId).mockResolvedValueOnce(longDid);
+
+        render(
+            <UiModeProvider initialMode="expert">
+                <Sidebar openClaimsCount={0} />
+            </UiModeProvider>
+        );
+
+        await waitFor(() => {
+            expect(screen.getByTestId('sidebar-user-id')).toBeInTheDocument();
+        });
+        const idNode = screen.getByTestId('tech-id-value');
+        expect(idNode).toHaveTextContent('did:key:z6Mk…OpQrSt');
+        expect(idNode).toHaveAttribute('title', longDid);
+        expect(screen.getByTestId('ui-mode-toggle')).toBeInTheDocument();
+    });
+
+    it('shows unread messages badge on Messages nav item and navigates to messages view', async () => {
+        vi.mocked(postService.getPostInboxSummary).mockResolvedValue({
+            pendingSignRequests: [],
+            pendingWotHandshakes: [],
+            messageThreads: [
+                {
+                    threadId: 't1',
+                    counterpartyDid: 'did:key:z1',
+                    counterpartyName: 'Bob',
+                    context: { kind: 'direct' },
+                    messages: [],
+                    createdAt: 1000,
+                    updatedAt: 1000,
+                    unread: true,
+                    replySyncs: [],
+                    isContact: true,
+                },
+                {
+                    threadId: 't2',
+                    counterpartyDid: 'did:key:z2',
+                    counterpartyName: 'Clara',
+                    context: { kind: 'ad', adId: 'ad1', adTitle: 'Rad' },
+                    messages: [],
+                    createdAt: 1000,
+                    updatedAt: 1000,
+                    unread: true,
+                    replySyncs: [],
+                    isContact: false,
+                },
+                {
+                    threadId: 't3',
+                    counterpartyDid: 'did:key:z3',
+                    counterpartyName: 'Dan',
+                    context: { kind: 'direct' },
+                    messages: [],
+                    createdAt: 1000,
+                    updatedAt: 1000,
+                    unread: false,
+                    replySyncs: [],
+                    isContact: true,
+                },
+            ],
+            unacknowledgedPayments: [],
+        });
+
+        render(<Sidebar openClaimsCount={0} />);
+
+        const badge = await screen.findByTestId('sidebar-unread-messages-badge');
+        expect(badge).toHaveTextContent('2');
+
+        fireEvent.click(screen.getByRole('button', { name: /Nachrichten|Messages/i }));
+        expect(mockNavigate).toHaveBeenCalledWith({ view: 'messages' });
     });
 });

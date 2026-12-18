@@ -6,23 +6,22 @@ import {
     ShieldAlert,
     Clock,
     AlertCircle,
-    Archive,
     FileSignature,
     UserCheck,
     X,
     RefreshCw,
-    MessageSquare,
     Brain,
+    ChevronDown,
+    ChevronUp,
 } from 'lucide-react';
 import { Button } from '../../ui/Button';
 import { Card } from '../../ui/Card';
+import { Advanced } from '../../ui/Advanced';
 import { ToleranceConfirmationModal } from '../../transfer/receive/ToleranceConfirmationModal';
-import { truncateUserId } from '../../../utils/userIdHelper';
 import { recoveryService } from '../../../services/recoveryService';
 import { useOptionalSession } from '../../../context/SessionContext';
 import type { useNavigation } from '../../../context/NavigationContext';
 import type {
-    AggregatedBalance,
     FrontendPendingSignRequest,
     FrontendPendingTolerancePayment,
     FrontendPendingWotHandshake,
@@ -35,8 +34,6 @@ import type {
 type NavigateFn = ReturnType<typeof useNavigation>['navigate'];
 
 interface DashboardBannersProps {
-    balances: AggregatedBalance[];
-    activeVouchersCount: number;
     incompleteCount?: number;
     firstIncompleteVoucherId?: string | null;
     quarantinedCount: number;
@@ -45,11 +42,11 @@ interface DashboardBannersProps {
     pendingWotHandshakes: FrontendPendingWotHandshake[];
     pendingTolerancePayments?: FrontendPendingTolerancePayment[];
     unsupportedMessages?: FrontendUnsupportedPostItem[];
-    openSellerInquiriesCount: number;
     isOpeningSignRequest: string | null;
     integrityReport: IntegrityReport | null;
     protectionStatus: RecoveryProtectionStatusDto | null;
-    showBackupReminder: boolean;
+    hasProtectionRisk: boolean;
+    isBackupOutdated: boolean;
     rehearsalSnoozed: boolean;
     resolveIdentity: (did?: string | null, providedName?: string | null) => string;
     onNavigate: NavigateFn;
@@ -68,8 +65,6 @@ interface DashboardBannersProps {
 }
 
 export function DashboardBanners({
-    balances,
-    activeVouchersCount,
     incompleteCount = 0,
     firstIncompleteVoucherId = null,
     quarantinedCount,
@@ -78,11 +73,11 @@ export function DashboardBanners({
     pendingWotHandshakes,
     pendingTolerancePayments = [],
     unsupportedMessages = [],
-    openSellerInquiriesCount,
     isOpeningSignRequest,
     integrityReport,
     protectionStatus,
-    showBackupReminder,
+    hasProtectionRisk,
+    isBackupOutdated,
     rehearsalSnoozed,
     resolveIdentity,
     onNavigate,
@@ -105,6 +100,7 @@ export function DashboardBanners({
         useState<FrontendPendingTolerancePayment | null>(null);
     const [toleranceConfirmText, setToleranceConfirmText] = useState('');
     const [isConfirmingTolerance, setIsConfirmingTolerance] = useState(false);
+    const [showAllSignRequests, setShowAllSignRequests] = useState(false);
 
     const getIntegrityDetails = (report: IntegrityReport) => {
         switch (report.type) {
@@ -225,26 +221,28 @@ export function DashboardBanners({
                                 {walletSyncAlert.kind === 'stale_local_backup'
                                     ? t('dashboard.syncAlertStaleDesc', {
                                           url: walletSyncAlert.mirrorWriteUrl,
-                                          remoteState: syncAlertRemoteState,
-                                          localState: syncAlertLocalState,
                                       })
                                     : walletSyncAlert.kind === 'fork_detected'
                                       ? t('dashboard.syncAlertForkDesc', {
                                             url: walletSyncAlert.mirrorWriteUrl,
-                                            remoteState: syncAlertRemoteState,
-                                            localState: syncAlertLocalState,
                                         })
                                       : walletSyncAlert.kind === 'server_rollback'
                                         ? t('dashboard.syncAlertRollbackDesc', {
                                               url: walletSyncAlert.mirrorWriteUrl,
-                                              remoteState: syncAlertRemoteState,
-                                              localState: syncAlertLocalState,
                                           })
                                         : t('dashboard.syncAlertDataLossDesc', {
                                               url: walletSyncAlert.mirrorWriteUrl,
-                                              localState: syncAlertLocalState,
                                           })}
                             </p>
+                            <Advanced>
+                                <p className="text-[11px] font-mono opacity-80">
+                                    {t('dashboard.syncAlertTechnicalState', {
+                                        localState: syncAlertLocalState,
+                                        remoteState: syncAlertRemoteState,
+                                        defaultValue: 'Lokal: {{localState}} · Remote: {{remoteState}}',
+                                    })}
+                                </p>
+                            </Advanced>
                             {walletSyncAlert.hasSignedAckProof &&
                                 (walletSyncAlert.kind === 'server_rollback' ||
                                     walletSyncAlert.kind === 'unexpected_data_loss') && (
@@ -367,63 +365,102 @@ export function DashboardBanners({
                     </Button>
                 </Card>
             )}
-            {pendingSignRequests.map((req) => {
-                const senderName =
-                    req.senderName ||
-                    resolveIdentity(req.senderDid, null) ||
-                    truncateUserId(req.senderDid);
-                const isOpening = isOpeningSignRequest === req.msgId;
-                return (
-                    <Card
-                        key={req.msgId}
-                        variant="glass"
-                        className="py-3 px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-l-4 border-l-teal-500 bg-teal-50/40"
-                        data-testid="pending-sign-request-card"
-                    >
+            {pendingSignRequests.length > 1 && (
+                <Card
+                    variant="glass"
+                    className="py-3 px-4 border-l-4 border-l-teal-500 bg-teal-50/40 space-y-2.5"
+                    data-testid="pending-sign-requests-group-card"
+                >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                         <div className="flex items-center gap-3 min-w-0">
                             <div className="p-2 rounded-xl bg-teal-500 text-white shrink-0">
                                 <FileSignature size={20} />
                             </div>
                             <div className="min-w-0">
-                                <p className="font-bold text-sm text-theme-secondary truncate">
-                                    {t('dashboard.pendingSignRequestTitle', { name: senderName })}
+                                <p className="font-bold text-sm text-theme-secondary">
+                                    {t('dashboard.pendingSignRequestsGroupTitle', {
+                                        count: pendingSignRequests.length,
+                                        defaultValue: '{{count}} offene Bürgschafts-Anfragen',
+                                    })}
                                 </p>
                                 <p className="text-xs text-theme-light truncate">
                                     {t('dashboard.pendingSignRequestDesc')}
                                 </p>
                             </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-                            <Button
-                                variant="outline"
-                                size="xs"
-                                disabled={isOpening}
-                                onClick={() => onDismissSignRequest(req.msgId)}
-                                data-testid="dismiss-sign-request-button"
-                                className="text-theme-light hover:text-rose-600 gap-1"
-                            >
-                                <X size={12} />
-                                <span>{t('common.dismiss', 'Verwerfen')}</span>
-                            </Button>
-                            <Button
-                                variant="primary"
-                                size="xs"
-                                disabled={isOpening}
-                                onClick={() => onOpenSignRequest(req)}
-                                data-testid="open-sign-request-button"
-                                className="gap-1 bg-teal-600 hover:bg-teal-700 text-white"
-                            >
-                                {isOpening ? (
-                                    <RefreshCw size={12} className="animate-spin" />
-                                ) : (
-                                    <FileSignature size={12} />
-                                )}
-                                <span>{t('dashboard.checkAndSign', 'Prüfen & Unterschreiben')}</span>
-                            </Button>
-                        </div>
-                    </Card>
-                );
-            })}
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() => setShowAllSignRequests((prev) => !prev)}
+                            data-testid="toggle-sign-requests-group-button"
+                            className="shrink-0 self-end sm:self-center gap-1"
+                        >
+                            {showAllSignRequests ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                            <span>
+                                {showAllSignRequests
+                                    ? t('common.showLess', 'Weniger anzeigen')
+                                    : t('dashboard.showAllSignRequests', 'Anfragen ansehen')}
+                            </span>
+                        </Button>
+                    </div>
+                </Card>
+            )}
+            {(pendingSignRequests.length === 1 || showAllSignRequests) &&
+                pendingSignRequests.map((req) => {
+                    const senderName = resolveIdentity(req.senderDid, req.senderName);
+                    const isOpening = isOpeningSignRequest === req.msgId;
+                    return (
+                        <Card
+                            key={req.msgId}
+                            variant="glass"
+                            className="py-3 px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-l-4 border-l-teal-500 bg-teal-50/40"
+                            data-testid="pending-sign-request-card"
+                        >
+                            <div className="flex items-center gap-3 min-w-0">
+                                <div className="p-2 rounded-xl bg-teal-500 text-white shrink-0">
+                                    <FileSignature size={20} />
+                                </div>
+                                <div className="min-w-0">
+                                    <p className="font-bold text-sm text-theme-secondary truncate">
+                                        {t('dashboard.pendingSignRequestTitle', { name: senderName })}
+                                    </p>
+                                    <p className="text-xs text-theme-light truncate">
+                                        {t('dashboard.pendingSignRequestDesc')}
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                                <Button
+                                    variant="outline"
+                                    size="xs"
+                                    disabled={isOpening}
+                                    onClick={() => onDismissSignRequest(req.msgId)}
+                                    data-testid="dismiss-sign-request-button"
+                                    className="text-theme-light hover:text-rose-600 gap-1"
+                                >
+                                    <X size={12} />
+                                    <span>{t('common.dismiss', 'Verwerfen')}</span>
+                                </Button>
+                                <Button
+                                    variant="primary"
+                                    size="xs"
+                                    disabled={isOpening}
+                                    onClick={() => onOpenSignRequest(req)}
+                                    data-testid="open-sign-request-button"
+                                    className="gap-1 bg-teal-600 hover:bg-teal-700 text-white"
+                                >
+                                    {isOpening ? (
+                                        <RefreshCw size={12} className="animate-spin" />
+                                    ) : (
+                                        <FileSignature size={12} />
+                                    )}
+                                    <span>{t('dashboard.checkAndSign', 'Prüfen & Unterschreiben')}</span>
+                                </Button>
+                            </div>
+                        </Card>
+                    );
+                })}
 
             {pendingTolerancePayments.length > 0 && (
                 <Card
@@ -444,10 +481,7 @@ export function DashboardBanners({
                             </p>
                             <div className="pt-1 space-y-1.5">
                                 {pendingTolerancePayments.map((item) => {
-                                    const senderLabel =
-                                        item.senderName ||
-                                        resolveIdentity(item.senderDid, null) ||
-                                        truncateUserId(item.senderDid);
+                                    const senderLabel = resolveIdentity(item.senderDid, item.senderName);
                                     return (
                                         <div
                                             key={item.msgId}
@@ -463,8 +497,16 @@ export function DashboardBanners({
                                                     </span>
                                                 </div>
                                                 <p className="text-[11px] text-theme-light line-clamp-2">
-                                                    {item.errorMessage}
+                                                    {t(
+                                                        'dashboard.pendingToleranceSimpleHint',
+                                                        'Öffne die Prüfung, um die Abweichung vor der Buchung anzusehen.',
+                                                    )}
                                                 </p>
+                                                <Advanced>
+                                                    <p className="text-[11px] text-theme-light line-clamp-2 font-mono">
+                                                        {item.errorMessage}
+                                                    </p>
+                                                </Advanced>
                                             </div>
                                             <div className="flex items-center gap-1.5 shrink-0">
                                                 {onConfirmTolerancePayment && (
@@ -552,10 +594,7 @@ export function DashboardBanners({
                             </p>
                             <div className="pt-1 space-y-1.5">
                                 {unsupportedMessages.map((item) => {
-                                    const senderLabel =
-                                        item.senderName ||
-                                        resolveIdentity(item.senderDid, null) ||
-                                        truncateUserId(item.senderDid);
+                                    const senderLabel = resolveIdentity(item.senderDid, item.senderName);
                                     return (
                                         <div
                                             key={item.msgId}
@@ -563,9 +602,12 @@ export function DashboardBanners({
                                         >
                                             <span className="font-medium text-theme-secondary truncate">
                                                 {senderLabel} ·{' '}
-                                                {t('dashboard.unsupportedPostItemLabel', {
-                                                    payloadType: item.payloadType,
-                                                })}
+                                                {t('dashboard.unsupportedPostSimpleLabel', 'Unbekanntes Nachrichtenformat')}
+                                                <Advanced>
+                                                    {' '}({t('dashboard.unsupportedPostItemLabel', {
+                                                        payloadType: item.payloadType,
+                                                    })})
+                                                </Advanced>
                                             </span>
                                             {onDismissUnsupportedPost && (
                                                 <Button
@@ -610,31 +652,6 @@ export function DashboardBanners({
                                 })}
                             </p>
                             <p className="text-xs opacity-70">{t('dashboard.pendingWotHandshakesHint')}</p>
-                        </div>
-                    </div>
-                    <ArrowUpRight size={18} className="opacity-30" />
-                </Card>
-            )}
-
-            {openSellerInquiriesCount > 0 && (
-                <Card
-                    variant="glass"
-                    className="py-2.5 px-4 flex items-center justify-between border-l-4 border-l-emerald-500 cursor-pointer bg-emerald-50/40"
-                    hover
-                    onClick={() => onNavigate({ view: 'marketplace', initialTab: 'mine' })}
-                    data-testid="pending-seller-inquiries-dashboard-card"
-                >
-                    <div className="flex items-center gap-4">
-                        <div className="p-2 rounded-xl bg-emerald-600 text-white shrink-0">
-                            <MessageSquare size={20} />
-                        </div>
-                        <div>
-                            <p className="font-bold text-sm text-theme-secondary">
-                                {t('dashboard.openSellerInquiriesCount', {
-                                    count: openSellerInquiriesCount,
-                                })}
-                            </p>
-                            <p className="text-xs opacity-70">{t('dashboard.openSellerInquiriesHint')}</p>
                         </div>
                     </div>
                     <ArrowUpRight size={18} className="opacity-30" />
@@ -724,8 +741,10 @@ export function DashboardBanners({
                 </Card>
             )}
 
-            {(activeVouchersCount > 0 || balances.length > 0) &&
-                (!protectionStatus?.hasIdentityRecovery || !protectionStatus?.hasVoucherBackup) && (
+            {hasProtectionRisk &&
+                (!protectionStatus?.hasIdentityRecovery ||
+                    !protectionStatus?.hasVoucherBackup ||
+                    isBackupOutdated) && (
                     <Card
                         variant="glass"
                         className="py-3 px-4 flex flex-wrap gap-3 items-center justify-between border-l-4 border-l-amber-500 bg-amber-50/40 dark:bg-amber-950/20"
@@ -733,9 +752,12 @@ export function DashboardBanners({
                         onClick={() =>
                             onNavigate({
                                 view: 'settings',
-                                initialSection: !protectionStatus?.hasIdentityRecovery
-                                    ? 'security'
-                                    : 'backup',
+                                initialSection:
+                                    !protectionStatus?.hasIdentityRecovery &&
+                                    protectionStatus?.hasVoucherBackup &&
+                                    !isBackupOutdated
+                                        ? 'security'
+                                        : 'backup',
                             })
                         }
                         data-testid="protection-warning-banner"
@@ -755,7 +777,10 @@ export function DashboardBanners({
                                         : protectionStatus?.hasIdentityRecovery &&
                                             !protectionStatus?.hasVoucherBackup
                                           ? t('dashboard.protectionWarningSyncOnly')
-                                          : t('dashboard.protectionWarningIdentityOnly')}
+                                          : !protectionStatus?.hasIdentityRecovery &&
+                                              protectionStatus?.hasVoucherBackup
+                                            ? t('dashboard.protectionWarningIdentityOnly')
+                                            : t('dashboard.backupReminderDesc')}
                                 </p>
                             </div>
                         </div>
@@ -768,32 +793,6 @@ export function DashboardBanners({
                         </Button>
                     </Card>
                 )}
-
-            {showBackupReminder && (
-                <Card
-                    variant="glass"
-                    className="py-2 px-4 flex flex-wrap gap-3 items-center justify-between border-l-4 border-l-theme-primary"
-                    hover
-                    onClick={() => onNavigate({ view: 'settings' })}
-                >
-                    <div className="flex items-center gap-4 min-w-0">
-                        <div className="p-2 rounded-xl bg-theme-primary text-white shrink-0">
-                            <Archive size={20} />
-                        </div>
-                        <div className="min-w-0">
-                            <p className="font-bold text-sm text-theme-secondary truncate">
-                                {t('dashboard.backupReminderTitle')}
-                            </p>
-                            <p className="text-xs opacity-70 truncate">
-                                {t('dashboard.backupReminderDesc')}
-                            </p>
-                        </div>
-                    </div>
-                    <Button variant="primary" size="xs" className="shadow-none shrink-0">
-                        {t('dashboard.backupReminderButton')}
-                    </Button>
-                </Card>
-            )}
 
             {protectionStatus?.rehearsalDue &&
                 protectionStatus?.questionIds &&

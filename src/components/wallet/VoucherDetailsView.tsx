@@ -1,22 +1,24 @@
 // src/components/wallet/VoucherDetailsView.tsx
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     Shield,
     History,
     FileSignature,
     AlertCircle,
-    AlertTriangle,
     Info,
     CheckCircle2,
     Clock,
     ShieldAlert,
+    Store,
 } from 'lucide-react';
 import type { VoucherStatus } from '../../types';
 import { useNavigation } from '../../context/NavigationContext';
-import { getMissingProfileHint } from '../../utils/signatureHints';
-import { isExactSameUserId, isSameRootIdentity } from '../../utils/userIdHelper';
+import { marketService } from '../../services/marketService';
+import { getMissingProfileHint, getRequiredSignatureProgress } from '../../utils/signatureHints';
+import { findContactByDid, isExactSameUserId, isSameIdentity, isSameRootIdentity } from '../../utils/userIdHelper';
+import { resolveStandardLocale } from '../../utils/standardI18n';
 import { Card } from '../ui/Card';
-import { TrustBadge } from '../ui/TrustBadge';
 import { HelpIcon } from '../ui/HelpIcon';
 import { PageLayout } from '../ui/PageLayout';
 import { PageLoadingState, PageErrorState } from '../ui/PageState';
@@ -61,6 +63,62 @@ export function VoucherDetailsView() {
     const { appState } = useNavigation();
     const voucherId = appState.view === 'voucher_details' ? appState.voucherId : '';
     const state = useVoucherDetails(voucherId);
+    const [creatorMarketPerson, setCreatorMarketPerson] = useState<{
+        did: string;
+        activeAdsCount: number;
+    } | null>(null);
+
+    const creatorIdForMarket = state.details?.voucher?.creator?.id;
+    const ownIdForMarket = state.ownUserId;
+    const trustIsOwnVoucher = Boolean(state.details?.trust?.isOwnVoucher);
+    useEffect(() => {
+        let active = true;
+        if (
+            !creatorIdForMarket ||
+            trustIsOwnVoucher ||
+            isSameIdentity(creatorIdForMarket, ownIdForMarket) ||
+            typeof marketService?.getMarketView !== 'function'
+        ) {
+            setCreatorMarketPerson(null);
+            return () => {
+                active = false;
+            };
+        }
+        marketService
+            .getMarketView()
+            .then((snapshot) => {
+                if (!active) return;
+                const match = (snapshot?.people || []).find(
+                    (p) =>
+                        isExactSameUserId(p.recipientDid || p.did, creatorIdForMarket) ||
+                        isExactSameUserId(p.did, creatorIdForMarket) ||
+                        isSameRootIdentity(p.did, creatorIdForMarket),
+                );
+                if (match) {
+                    setCreatorMarketPerson({
+                        did: match.recipientDid || match.did,
+                        activeAdsCount: match.activeAds?.length ?? 0,
+                    });
+                } else {
+                    setCreatorMarketPerson(null);
+                }
+            })
+            .catch(() => {
+                if (active) setCreatorMarketPerson(null);
+            });
+        return () => {
+            active = false;
+        };
+    }, [creatorIdForMarket, ownIdForMarket, trustIsOwnVoucher]);
+
+    const rawSignatures = state.details?.voucher?.signatures;
+    const guarantorSignatures = useMemo(
+        () =>
+            (rawSignatures || []).filter(
+                (s) => s.role === 'guarantor' && s.signerId && !isSameIdentity(s.signerId, state.ownUserId),
+            ),
+        [rawSignatures, state.ownUserId],
+    );
 
     if (state.isLoading) {
         return (
@@ -86,13 +144,9 @@ export function VoucherDetailsView() {
         state.parsedStandards[targetUuid] ||
         Object.values(state.parsedStandards).find((s) => s.immutable.identity.uuid === targetUuid);
 
-    const currentLang = state.i18n.language ? state.i18n.language.split('-')[0] : 'de';
-    const descs = matchedStandard?.mutable?.i18n?.descriptions || {};
-    const standardDescription =
-        descs[currentLang] || descs['de'] || descs['en'] || Object.values(descs)[0] || '';
-    const footnotes = matchedStandard?.mutable?.i18n?.footnotes || {};
-    const standardFootnote =
-        footnotes[currentLang] || footnotes['de'] || footnotes['en'] || Object.values(footnotes)[0] || '';
+    const localizedStandard = resolveStandardLocale(matchedStandard, state.i18n.language);
+    const standardDescription = localizedStandard?.description || '';
+    const standardFootnote = localizedStandard?.footnote || '';
     const allowPartialTransfers = matchedStandard?.immutable?.features?.allowPartialTransfers ?? false;
 
     const signatureHint =
@@ -100,35 +154,21 @@ export function VoucherDetailsView() {
             ? getMissingProfileHint(matchedStandard, state.userProfile, t)
             : null;
 
-    const guarantorProgress = (() => {
-        if (statusInfo.id !== 'incomplete') return null;
-        const minRequired = matchedStandard?.immutable?.issuance?.additionalSignaturesRange?.[0] ?? 0;
-        const customRules = matchedStandard?.immutable?.customRules || {};
-        const hasMale = Object.values(customRules).some((r) => r.expression?.includes("gender == '1'"));
-        const hasFemale = Object.values(customRules).some((r) => r.expression?.includes("gender == '2'"));
-        const nonCreatorSigs = (voucher.signatures || []).filter((s) => s.role !== 'creator');
-        if (hasMale && hasFemale && minRequired === 2) {
-            const m = nonCreatorSigs.filter((s) => s.details?.gender === '1').length;
-            const f = nonCreatorSigs.filter((s) => s.details?.gender === '2').length;
-            if (m >= 1 && f >= 1) return t('voucher.guarantorStatusBothPresent');
-            if (m >= 1) return t('voucher.guarantorStatusMaleDoneFemaleMissing');
-            if (f >= 1) return t('voucher.guarantorStatusFemaleDoneMaleMissing');
-            return t('voucher.guarantorStatusBothMissing');
-        }
-        return minRequired > 0
-            ? t('voucher.guarantorStatusCount', { current: nonCreatorSigs.length, required: minRequired })
-            : null;
-    })();
+    const signatureProgress = getRequiredSignatureProgress(voucher, matchedStandard, t);
+    const guarantorProgress = statusInfo.id === 'incomplete' ? signatureProgress.summary : null;
 
-    const isOwnVoucher = Boolean(
-        voucher.creator.id && state.ownUserId && voucher.creator.id === state.ownUserId,
-    );
-    const canRedeemAtIssuer = statusInfo.id === 'active' && !isOwnVoucher && Boolean(voucher.creator.id);
-    const guarantorSignatures = (voucher.signatures || []).filter(
-        (s) => s.role === 'guarantor' && s.signerId && s.signerId !== state.ownUserId,
-    );
+    const isOwnVoucher =
+        Boolean(details.trust?.isOwnVoucher) ||
+        isSameIdentity(voucher.creator.id, state.ownUserId);
+    const isEndorsed = statusInfo.id === 'endorsed';
+    const isExpired = statusInfo.id === 'expired' || Boolean(details.isExpired);
+    const canRedeemAtIssuer =
+        (statusInfo.id === 'active' || isExpired) &&
+        !isOwnVoucher &&
+        !isEndorsed &&
+        Boolean(voucher.creator.id);
     const canClaimAtGuarantor =
-        statusInfo.id === 'active' && !isOwnVoucher && guarantorSignatures.length > 0;
+        statusInfo.id === 'active' && !details.isExpired && !isOwnVoucher && guarantorSignatures.length > 0;
     const formatDateTime = (iso?: string) => (iso ? new Date(iso).toLocaleString() : t('common.na'));
 
     return (
@@ -158,7 +198,6 @@ export function VoucherDetailsView() {
                         state.setClaimPanelOpen((prev) => !prev);
                     }}
                     onCheckL2Status={state.handleCheckL2Status}
-                    onOpenExportModal={() => state.setShowExportModal(true)}
                     onToggleJson={() => state.setShowJson((prev) => !prev)}
                 />
             }
@@ -184,6 +223,82 @@ export function VoucherDetailsView() {
                     onOpenExportModal={() => state.setShowExportModal(true)}
                     onImportSignatureFile={state.handleImportSignatureFile}
                 />
+
+                {isEndorsed && (
+                    <AlertBanner
+                        variant="info"
+                        data-testid="voucher-endorsed-record-banner"
+                        icon={<CheckCircle2 size={18} className="text-sky-600" />}
+                        title={t('voucher.statusEndorsed')}
+                    >
+                        <p className="text-xs leading-relaxed">
+                            {t('voucher.endorsedRecordBanner')}
+                        </p>
+                    </AlertBanner>
+                )}
+
+                {isExpired && !isOwnVoucher && !isEndorsed && (
+                    <AlertBanner
+                        variant="info"
+                        data-testid="voucher-expired-courtesy-banner"
+                        icon={<Clock size={18} className="text-sky-600" />}
+                        title={t('voucher.expiredCourtesyTitle', 'Gültigkeitsdatum überschritten')}
+                    >
+                        <div className="space-y-1 text-xs leading-relaxed">
+                            <p>
+                                {t('voucher.expiredCourtesyDesc', {
+                                    days: details.expiredDays ?? 0,
+                                    defaultValue:
+                                        'Dieser Gutschein ist seit {{days}} Tagen abgelaufen. Eine Weitergabe an Dritte oder Inanspruchnahme von Bürgen ist nicht mehr möglich, er kann jedoch weiterhin aus Kulanz vollständig beim Ersteller eingelöst oder umgetauscht werden.',
+                                })}
+                            </p>
+                            {details.pastL2Retention && (
+                                <p className="text-amber-800 font-medium">
+                                    {t(
+                                        'voucher.expiredCourtesyPastRetention',
+                                        'Hinweis: Das Online-Prüffenster ist bereits abgelaufen.',
+                                    )}
+                                </p>
+                            )}
+                        </div>
+                    </AlertBanner>
+                )}
+
+                {creatorMarketPerson && (
+                    <div
+                        data-testid="voucher-creator-market-banner"
+                        className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200 flex flex-wrap items-center justify-between gap-3"
+                    >
+                        <div className="flex items-center gap-2 text-xs text-emerald-900 font-medium">
+                            <Store size={15} className="text-emerald-600 shrink-0" />
+                            <span>
+                                {creatorMarketPerson.activeAdsCount > 0
+                                    ? t('voucher.creatorHasMarketOffers', {
+                                          count: creatorMarketPerson.activeAdsCount,
+                                          defaultValue:
+                                              'Der Ersteller hat aktuell {{count}} aktive Angebote im Marktplatz.',
+                                      })
+                                    : t(
+                                          'voucher.creatorHasMarketCard',
+                                          'Visitenkarte des Erstellers im Marktplatz verfügbar.',
+                                      )}
+                            </span>
+                        </div>
+                        <button
+                            type="button"
+                            data-testid="voucher-creator-market-link"
+                            onClick={() =>
+                                state.navigate({
+                                    view: 'marketplace',
+                                    selectedDid: creatorMarketPerson.did,
+                                })
+                            }
+                            className="px-3 py-1 rounded-xl bg-white border border-emerald-300 text-xs font-bold text-emerald-800 hover:bg-emerald-100/60 transition-colors cursor-pointer"
+                        >
+                            {t('voucher.viewCreatorOffersBtn', 'Angebote ansehen')}
+                        </button>
+                    </div>
+                )}
 
                 {state.claimFeedback && (
                     <AlertBanner
@@ -221,7 +336,7 @@ export function VoucherDetailsView() {
                             onManageContact={() => {
                                 state.setPendingContactDID(voucher.creator.id);
                                 state.setExistingContact(
-                                    state.contacts.find((c) => isExactSameUserId(c.did, voucher.creator.id)) || null,
+                                    findContactByDid(state.contacts, voucher.creator.id) || null,
                                 );
                                 state.setShowContactDialog(true);
                             }}
@@ -237,62 +352,59 @@ export function VoucherDetailsView() {
                     </div>
 
                     <div className="space-y-6">
-                        <Card
-                            className="border-none shadow-premium"
-                            header={
-                                <div className="flex items-center justify-between w-full">
-                                    <div className="flex items-center gap-2">
-                                        <Shield size={16} className="text-theme-primary" />
-                                        <span className="font-black text-xs uppercase tracking-widest">
-                                            {t('voucher.trustCardTitle')}
-                                        </span>
+                        {!isOwnVoucher && !details.trust?.blockedByOffender && (
+                            <Card
+                                className="border-none shadow-premium"
+                                header={
+                                    <div className="flex items-center justify-between w-full">
+                                        <div className="flex items-center gap-2">
+                                            <Shield size={16} className="text-theme-primary" />
+                                            <span className="font-black text-xs uppercase tracking-widest">
+                                                {t('voucher.trustCardTitle')}
+                                            </span>
+                                        </div>
+                                        <HelpIcon topic="voucherTrust" size={13} />
                                     </div>
-                                    <HelpIcon topic="voucherTrust" size={13} />
-                                </div>
-                            }
-                        >
-                            <div className="space-y-4">
-                                <div>
-                                    <TrustBadge trust={details.trust} size="md" />
-                                    {(details.reducedGuarantorProtection ||
-                                        state.l2Status?.reducedGuarantorProtection) && (
-                                        <span
-                                            data-testid="reduced-guarantor-protection-badge"
-                                            title={t('voucher.reducedGuarantorProtectionHint')}
-                                            className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-100 text-amber-900 border border-amber-300"
-                                        >
-                                            <AlertTriangle size={12} />
-                                            {t('voucher.reducedGuarantorProtectionBadge')}
-                                        </span>
+                                }
+                            >
+                                <div className="text-xs">
+                                    {details.trust &&
+                                    details.trust.shortestHops != null &&
+                                    details.trust.trustPercent > 0 ? (
+                                        <div>
+                                            <p className="text-[10px] font-black uppercase text-theme-light mb-1.5">
+                                                {t('voucher.trustPathLabel')}
+                                            </p>
+                                            <p className="font-medium text-theme-secondary flex items-center flex-wrap gap-1 leading-relaxed">
+                                                {[
+                                                    t('voucher.trustPathYou'),
+                                                    ...(details.trust.bestPathNames || []),
+                                                    `${voucher.creator.firstName || ''} ${voucher.creator.lastName || ''}`.trim() ||
+                                                        t('voucher.trustPathIssuer'),
+                                                ].map((entry, idx) => (
+                                                    <Fragment key={`${idx}-${entry}`}>
+                                                        {idx > 0 ? ' → ' : null}
+                                                        {entry.startsWith('did:') || entry.includes('@did:') ? (
+                                                            <Advanced
+                                                                fallback={t('contacts.unknownPerson', 'Unbekannte Person')}
+                                                            >
+                                                                {entry}
+                                                            </Advanced>
+                                                        ) : (
+                                                            entry
+                                                        )}
+                                                    </Fragment>
+                                                ))}
+                                            </p>
+                                        </div>
+                                    ) : (
+                                        <p className="text-theme-light italic text-xs leading-relaxed">
+                                            {t('voucher.trustNoPathHint')}
+                                        </p>
                                     )}
                                 </div>
-                                {!details.trust?.isOwnVoucher && !details.trust?.blockedByOffender && (
-                                    <div className="pt-3 border-t border-theme-subtle/30 text-xs">
-                                        {details.trust &&
-                                        details.trust.shortestHops != null &&
-                                        details.trust.trustPercent > 0 ? (
-                                            <div>
-                                                <p className="text-[10px] font-black uppercase text-theme-light mb-1.5">
-                                                    {t('voucher.trustPathLabel')}
-                                                </p>
-                                                <p className="font-medium text-theme-secondary flex items-center flex-wrap gap-1 leading-relaxed">
-                                                    {[
-                                                        t('voucher.trustPathYou'),
-                                                        ...(details.trust.bestPathNames || []),
-                                                        `${voucher.creator.firstName || ''} ${voucher.creator.lastName || ''}`.trim() ||
-                                                            t('voucher.trustPathIssuer'),
-                                                    ].join(' → ')}
-                                                </p>
-                                            </div>
-                                        ) : (
-                                            <p className="text-theme-light italic text-xs leading-relaxed">
-                                                {t('voucher.trustNoPathHint')}
-                                            </p>
-                                        )}
-                                    </div>
-                                )}
-                            </div>
-                        </Card>
+                            </Card>
+                        )}
 
                         <Card
                             className="border-none shadow-premium"
@@ -317,6 +429,21 @@ export function VoucherDetailsView() {
                                 <InfoRow label={t('voucher.validUntilLabel')} icon={AlertCircle}>
                                     {formatDateTime(voucher.validUntil || undefined)}
                                 </InfoRow>
+                                {voucher.requiredSignatures &&
+                                    Object.keys(voucher.requiredSignatures).length > 0 &&
+                                    signatureProgress.summary && (
+                                        <InfoRow
+                                            label={t(
+                                                'voucher.details.requiredSignaturesLabel',
+                                                'Required signatures',
+                                            )}
+                                            icon={FileSignature}
+                                        >
+                                            <span data-testid="voucher-details-required-signatures">
+                                                {signatureProgress.summary}
+                                            </span>
+                                        </InfoRow>
+                                    )}
                                 <div className="pt-4 border-t border-theme-subtle/30 grid grid-cols-2 gap-4">
                                     <div className="text-center p-3 bg-theme-subtle/10 rounded-2xl">
                                         <p className="text-[9px] font-black uppercase text-theme-light mb-1">
@@ -408,6 +535,7 @@ export function VoucherDetailsView() {
                 contacts={state.contacts}
                 protectAction={state.protectAction}
                 showExportModal={state.showExportModal}
+                missingSignaturesSummary={guarantorProgress}
                 onCloseExportModal={() => state.setShowExportModal(false)}
                 onConfigRefresh={state.setConfig}
                 onAskSaved={state.setSavedAskFilePath}

@@ -1,8 +1,7 @@
 // src-tauri/src/state/contacts_repo.rs
 use super::{
-    app_state_err, canonicalize_did, load_encrypted_json_opt, load_encrypted_json_or_default,
-    save_encrypted_json, AppState, EncryptedBatchCommit, StoredSyncAdmin, CONTACTS_DATA_NAME,
-    MARKET_SYNC_ADMIN_KEY,
+    app_state_err, canonicalize_did, load_store_opt, load_store_or_default, save_store, AppState,
+    ProfileBatchCommit, StoredSyncAdmin, STORE_ADDRESS_BOOK, STORE_SYNC_ADMIN,
 };
 use crate::models::{FrontendAddressBook, FrontendContact, SyncRevocationFields};
 use crate::services::sync_endpoints::{
@@ -24,7 +23,7 @@ impl AppState {
     ) -> Result<Vec<FrontendContact>, AppFacadeError> {
         info!("Fetching all contacts from address book from disk...");
         let address_book: FrontendAddressBook =
-            load_encrypted_json_or_default(service, CONTACTS_DATA_NAME, password).map_err(|e| {
+            load_store_or_default(service, STORE_ADDRESS_BOOK, password).map_err(|e| {
                 error!("Failed to load address book: {:?}", e);
                 e
             })?;
@@ -35,7 +34,7 @@ impl AppState {
         let mut contacts: Vec<FrontendContact> = address_book.contacts.into_values().collect();
         for c in contacts.iter_mut() {
             enrich_contact_with_wot(c, wot_opt.as_ref());
-            c.syncs.truncate(2);
+            c.syncs.truncate(humoco_market::MAX_CARD_DROPS);
         }
         contacts.sort_by(|a, b| {
             let name_a = a.profile.first_name.as_deref().unwrap_or("");
@@ -79,7 +78,7 @@ impl AppState {
         before_commit: impl FnOnce(
             &mut AppService,
             &mut Option<humoco_wot::TrustRegister>,
-            &mut EncryptedBatchCommit,
+            &mut ProfileBatchCommit,
         ) -> Result<(), AppFacadeError>,
     ) -> Result<(), AppFacadeError> {
         let validated_did = human_money_core::ValidatedUserId::parse(&contact.did)
@@ -88,7 +87,7 @@ impl AppState {
         validate_contact_sync_descriptors(&contact.syncs)
             .map_err(|e| AppFacadeError::ValidationFailed(e.message))?;
         let mut address_book: FrontendAddressBook =
-            load_encrypted_json_or_default(service, CONTACTS_DATA_NAME, password)?;
+            load_store_or_default(service, STORE_ADDRESS_BOOK, password)?;
 
         let can_did = canonicalize_did(&contact.did)
             .map_err(|e| AppFacadeError::ValidationFailed(format!("Invalid contact DID: {}", e)))?;
@@ -199,6 +198,9 @@ impl AppState {
             if contact.profile.coordinates.is_none() {
                 contact.profile.coordinates = old_prof.coordinates.clone();
             }
+            if contact.profile.geo.is_empty() && !old_prof.geo.is_empty() {
+                contact.profile.geo = old_prof.geo.clone();
+            }
             if contact.profile.url.is_none() {
                 contact.profile.url = old_prof.url.clone();
             }
@@ -219,13 +221,11 @@ impl AppState {
         // For new contacts, if contact.syncs is empty, populate from CardStore if a card exists.
         if is_existing {
             contact.syncs = merge_contact_syncs(&[], &contact.syncs);
-            contact.syncs.truncate(2);
+            contact.syncs.truncate(humoco_market::MAX_CARD_DROPS);
         } else {
             let card_syncs: Vec<crate::models::FrontendSyncDescriptor> =
                 match self.load_card_store_or_cached(service, password) {
-                    Ok(store) => store
-                        .cards
-                        .get(&contact.did)
+                    Ok(store) => find_card_in_store(&store, &contact.did)
                         .map(|sc| {
                             sanitize_untrusted_sync_descriptors(
                                 &sc.card.payload.drops,
@@ -243,7 +243,7 @@ impl AppState {
             all_syncs.extend(contact.syncs);
             all_syncs.extend(card_syncs);
             contact.syncs = merge_contact_syncs(&[], &all_syncs);
-            contact.syncs.truncate(2);
+            contact.syncs.truncate(humoco_market::MAX_CARD_DROPS);
         }
 
         // Synchronize TrustRegister if wallet is unlocked (skip for own subaccounts: self-trust is forbidden)
@@ -318,7 +318,7 @@ impl AppState {
             }
         }
 
-        let mut batch = EncryptedBatchCommit::new();
+        let mut batch = ProfileBatchCommit::new();
         before_commit(service, &mut updated_wot_reg, &mut batch)?;
         if let Some(ref mut reg) = updated_wot_reg {
             if reg.own_list_dirty || contact.trust_level.is_some() {
@@ -384,7 +384,7 @@ impl AppState {
     ) -> Result<(), AppFacadeError> {
         let did = did.trim();
         let mut address_book: FrontendAddressBook =
-            load_encrypted_json_or_default(service, CONTACTS_DATA_NAME, password)?;
+            load_store_or_default(service, STORE_ADDRESS_BOOK, password)?;
 
         let can_target = canonicalize_did(did).ok();
         let own_can_did = service
@@ -448,7 +448,7 @@ impl AppState {
         }
 
         if changed {
-            save_encrypted_json(service, CONTACTS_DATA_NAME, &address_book, password)
+            save_store(service, STORE_ADDRESS_BOOK, &address_book, password)
                 .map_err(|e| app_state_err(format!("Failed to save address book: {}", e)))?;
 
             self.set_cached_contacts_for_service(service, Some(address_book.clone()));
@@ -482,6 +482,18 @@ impl AppState {
                 return;
             }
         };
+
+        if let Ok(my_pk) = service.with_wallet_and_identity(|_, id| *id.public_key.as_bytes()) {
+            if let Ok(card) = humoco_market::verify_sd_card(&env.card_wire) {
+                if human_money_core::crypto::get_pubkey_from_user_id(&card.payload.did)
+                    .ok()
+                    .map(|pk| *pk.as_bytes())
+                    == Some(my_pk)
+                {
+                    return;
+                }
+            }
+        }
 
         let ui_prefs = match self.get_or_load_ui_preferences(service, password) {
             Ok(p) => p,
@@ -539,23 +551,43 @@ impl AppState {
                     );
                 }
                 if let Some(stored) = store.cards.get(&did) {
-                    let card_syncs = sanitize_untrusted_sync_descriptors(
-                        &stored.card.payload.drops,
-                        humoco_market::MAX_CARD_DROPS,
-                    );
-                    let card_profile = humoco_market::extract_public_profile(&stored.card);
-                    if let Err(e) = self.update_contact_from_card(
-                        service,
-                        &did,
-                        &card_syncs,
-                        Some(&card_profile),
-                        password,
-                    ) {
-                        log::warn!(
-                            "Failed to persist piggybacked contact update for {}: {}",
-                            did,
-                            e.message
+                    if !stored.card.disclosures.is_empty() {
+                        let card_syncs = sanitize_untrusted_sync_descriptors(
+                            &stored.card.payload.drops,
+                            humoco_market::MAX_CARD_DROPS,
                         );
+                        let card_profile = humoco_market::extract_public_profile(&stored.card);
+                        let card_coords = humoco_market::extract_card_coordinates(&stored.card);
+                        let mut changed = self
+                            .update_contact_from_card(
+                                service,
+                                &did,
+                                &card_syncs,
+                                Some(&card_profile),
+                                password,
+                            )
+                            .unwrap_or_else(|e| {
+                                log::warn!(
+                                    "Failed to persist piggybacked contact update for {}: {}",
+                                    did,
+                                    e.message
+                                );
+                                false
+                            });
+                        if let Some(ref c) = card_coords {
+                            if let Ok(mut book) = load_store_or_default::<FrontendAddressBook>(
+                                service,
+                                STORE_ADDRESS_BOOK,
+                                password,
+                            ) {
+                                if apply_card_coordinates_to_contact(&mut book, &did, Some(c)) {
+                                    let _ =
+                                        save_store(service, STORE_ADDRESS_BOOK, &book, password);
+                                    changed = true;
+                                }
+                            }
+                        }
+                        let _ = changed;
                     }
                 }
             }
@@ -587,7 +619,7 @@ impl AppState {
         }
 
         let mut address_book: FrontendAddressBook =
-            load_encrypted_json_or_default(service, CONTACTS_DATA_NAME, password)
+            load_store_or_default(service, STORE_ADDRESS_BOOK, password)
                 .map_err(crate::models::FrontendError::from)?;
 
         if apply_contact_update_from_card(
@@ -596,7 +628,7 @@ impl AppState {
             &sanitized_syncs,
             card_profile,
         ) {
-            save_encrypted_json(service, CONTACTS_DATA_NAME, &address_book, password)
+            save_store(service, STORE_ADDRESS_BOOK, &address_book, password)
                 .map_err(crate::models::FrontendError::from)?;
             self.set_cached_contacts_for_service(service, Some(address_book));
             return Ok(true);
@@ -616,7 +648,7 @@ impl AppState {
         }
 
         let mut address_book: FrontendAddressBook =
-            match load_encrypted_json_or_default(service, CONTACTS_DATA_NAME, password) {
+            match load_store_or_default(service, STORE_ADDRESS_BOOK, password) {
                 Ok(ab) => ab,
                 Err(e) => {
                     log::warn!(
@@ -646,7 +678,7 @@ impl AppState {
         );
 
         if updated {
-            let _ = save_encrypted_json(service, CONTACTS_DATA_NAME, &address_book, password);
+            let _ = save_store(service, STORE_ADDRESS_BOOK, &address_book, password);
             self.set_cached_contacts_for_service(service, Some(address_book));
         }
 
@@ -676,21 +708,18 @@ impl AppState {
             return;
         }
 
-        let admin_opt: Option<StoredSyncAdmin> = match load_encrypted_json_opt::<
-            Option<StoredSyncAdmin>,
-        >(
-            service, MARKET_SYNC_ADMIN_KEY, password
-        ) {
-            Ok(opt) => opt.flatten(),
-            Err(e) => {
-                log::warn!(
-                    "Failed to load {} during prune_orphaned_market_selected_syncs: {}",
-                    MARKET_SYNC_ADMIN_KEY,
-                    e
-                );
-                return;
-            }
-        };
+        let admin_opt: Option<StoredSyncAdmin> =
+            match load_store_opt(service, STORE_SYNC_ADMIN, password) {
+                Ok(opt) => opt.flatten(),
+                Err(e) => {
+                    log::warn!(
+                        "Failed to load {} during prune_orphaned_market_selected_syncs: {}",
+                        STORE_SYNC_ADMIN.key,
+                        e
+                    );
+                    return;
+                }
+            };
 
         let initial_count = policy.market_selected_syncs.len();
         policy.market_selected_syncs.retain(|sel| {
@@ -769,29 +798,101 @@ pub(super) fn enrich_contact_with_wot(
     }
 }
 
-fn format_contact_display_name(c: &FrontendContact) -> Option<String> {
-    let first = c.profile.first_name.as_deref().unwrap_or("").trim();
-    let last = c.profile.last_name.as_deref().unwrap_or("").trim();
-    let name = match (first.is_empty(), last.is_empty()) {
+pub(crate) fn format_public_profile_name(
+    profile: &human_money_core::models::profile::PublicProfile,
+) -> Option<String> {
+    let first = profile.first_name.as_deref().unwrap_or("").trim();
+    let last = profile.last_name.as_deref().unwrap_or("").trim();
+    let full = match (first.is_empty(), last.is_empty()) {
         (false, false) => format!("{} {}", first, last),
         (false, true) => first.to_string(),
         (true, false) => last.to_string(),
-        (true, true) => c
-            .profile
-            .organization
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .to_string(),
+        (true, true) => String::new(),
     };
-    if name.is_empty() {
-        None
-    } else {
-        Some(name)
+    if !full.is_empty() {
+        return Some(full);
     }
+    let org = profile.organization.as_deref().unwrap_or("").trim();
+    if !org.is_empty() {
+        return Some(org.to_string());
+    }
+    let com = profile.community.as_deref().unwrap_or("").trim();
+    if !com.is_empty() {
+        return Some(com.to_string());
+    }
+    None
 }
 
-pub(super) fn lookup_contact_name(
+pub(crate) fn format_contact_display_name(c: &FrontendContact) -> Option<String> {
+    let first = c.profile.first_name.as_deref().unwrap_or("").trim();
+    let last = c.profile.last_name.as_deref().unwrap_or("").trim();
+    let full = match (first.is_empty(), last.is_empty()) {
+        (false, false) => format!("{} {}", first, last),
+        (false, true) => first.to_string(),
+        (true, false) => last.to_string(),
+        (true, true) => String::new(),
+    };
+    if !full.is_empty() {
+        return Some(full);
+    }
+    let org = c.profile.organization.as_deref().unwrap_or("").trim();
+    if !org.is_empty() {
+        return Some(org.to_string());
+    }
+    let com = c.profile.community.as_deref().unwrap_or("").trim();
+    if !com.is_empty() {
+        return Some(com.to_string());
+    }
+    None
+}
+
+pub(crate) fn find_contact_in_book<'a>(
+    book: &'a FrontendAddressBook,
+    target_did: &str,
+) -> Option<&'a FrontendContact> {
+    let trimmed_target = target_did.trim();
+    if trimmed_target.is_empty() {
+        return None;
+    }
+    if let Some((_, exact_contact)) = book
+        .contacts
+        .iter()
+        .find(|(k, _)| k.trim() == trimmed_target)
+    {
+        return Some(exact_contact);
+    }
+    let can_target = canonicalize_did(trimmed_target).ok()?;
+    book.contacts
+        .values()
+        .find(|c| canonicalize_did(&c.did).ok().as_ref() == Some(&can_target))
+}
+
+pub(crate) fn find_card_in_store<'a>(
+    store: &'a humoco_market::CardStore,
+    did: &str,
+) -> Option<&'a humoco_market::StoredCard> {
+    let trimmed = did.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(exact) = store.cards.get(trimmed) {
+        if !exact.card.disclosures.is_empty() {
+            return Some(exact);
+        }
+    }
+    let can_target = canonicalize_did(trimmed).ok()?;
+    store
+        .cards
+        .values()
+        .filter(|sc| {
+            !sc.card.disclosures.is_empty()
+                && canonicalize_did(&sc.card.payload.did).ok().as_ref() == Some(&can_target)
+        })
+        .max_by_key(|sc| sc.card.payload.v)
+        .or_else(|| store.cards.get(trimmed))
+}
+
+pub(crate) fn lookup_contact_name(
     contacts_map: Option<&FrontendAddressBook>,
     target_did: &str,
 ) -> Option<String> {
@@ -815,6 +916,19 @@ pub(super) fn lookup_contact_name(
         }
     }
     None
+}
+
+pub(crate) fn resolve_display_name(
+    contacts_map: Option<&FrontendAddressBook>,
+    card_store: Option<&humoco_market::CardStore>,
+    target_did: &str,
+) -> Option<String> {
+    lookup_contact_name(contacts_map, target_did).or_else(|| {
+        let store = card_store?;
+        let sc = find_card_in_store(store, target_did)?;
+        let prof = humoco_market::extract_public_profile(&sc.card);
+        format_public_profile_name(&prof)
+    })
 }
 
 /// Applies disclosed business card profile fields to an existing address-book contact.
@@ -848,6 +962,11 @@ pub fn apply_card_profile_to_contact(
             .profile
             .organization
             .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || contact
+            .profile
+            .community
+            .as_deref()
             .is_some_and(|s| !s.trim().is_empty());
 
     if !has_existing_name {
@@ -869,9 +988,56 @@ pub fn apply_card_profile_to_contact(
                 changed = true;
             }
         }
+        if let Some(ref com) = card_profile.community {
+            if !com.trim().is_empty() {
+                contact.profile.community = Some(com.trim().to_string());
+                changed = true;
+            }
+        }
+    }
+
+    if !card_profile.geo.is_empty() && contact.profile.geo != card_profile.geo {
+        contact.profile.geo = card_profile.geo.clone();
+        changed = true;
     }
 
     changed
+}
+
+/// Applies ~1 km comfort coordinates extracted from an SdCard onto a contact if non-empty.
+pub(crate) fn apply_card_coordinates_to_contact(
+    address_book: &mut FrontendAddressBook,
+    card_did: &str,
+    coords: Option<&str>,
+) -> bool {
+    let Some(trimmed) = coords.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let trimmed_card_did = card_did.trim();
+    let mut updated = false;
+    let apply = |contact: &mut FrontendContact, updated: &mut bool| {
+        if contact.profile.coordinates.as_deref() != Some(trimmed) {
+            contact.profile.coordinates = Some(trimmed.to_string());
+            *updated = true;
+        }
+    };
+    let mut exact_matched = false;
+    for (k, contact) in address_book.contacts.iter_mut() {
+        if k.trim() == trimmed_card_did {
+            exact_matched = true;
+            apply(contact, &mut updated);
+        }
+    }
+    if !exact_matched {
+        if let Ok(can_card) = canonicalize_did(trimmed_card_did) {
+            for contact in address_book.contacts.values_mut() {
+                if canonicalize_did(&contact.did).ok().as_ref() == Some(&can_card) {
+                    apply(contact, &mut updated);
+                }
+            }
+        }
+    }
+    updated
 }
 
 pub(crate) fn apply_contact_update_from_card(
@@ -887,18 +1053,33 @@ pub(crate) fn apply_contact_update_from_card(
         return false;
     }
     let mut updated = false;
+    let mut apply_to_contact = |contact: &mut FrontendContact| {
+        if !sanitized_syncs.is_empty() {
+            let merged = merge_contact_syncs(&contact.syncs, &sanitized_syncs);
+            if contact.syncs != merged {
+                contact.syncs = merged;
+                updated = true;
+            }
+        }
+        if let Some(prof) = card_profile {
+            if apply_card_profile_to_contact(contact, prof) {
+                updated = true;
+            }
+        }
+    };
+
+    let mut exact_matched = false;
     for (k, contact) in address_book.contacts.iter_mut() {
         if k.trim() == trimmed_card_did {
-            if !sanitized_syncs.is_empty() {
-                let merged = merge_contact_syncs(&contact.syncs, &sanitized_syncs);
-                if contact.syncs != merged {
-                    contact.syncs = merged;
-                    updated = true;
-                }
-            }
-            if let Some(prof) = card_profile {
-                if apply_card_profile_to_contact(contact, prof) {
-                    updated = true;
+            exact_matched = true;
+            apply_to_contact(contact);
+        }
+    }
+    if !exact_matched {
+        if let Ok(can_card) = canonicalize_did(trimmed_card_did) {
+            for contact in address_book.contacts.values_mut() {
+                if canonicalize_did(&contact.did).ok().as_ref() == Some(&can_card) {
+                    apply_to_contact(contact);
                 }
             }
         }
@@ -1055,7 +1236,7 @@ pub fn merge_contact_syncs(
                 target.last_error_at = d.last_error_at;
                 target.fail_count = d.fail_count;
             }
-        } else if res.len() < 2 {
+        } else if res.len() < humoco_market::MAX_CARD_DROPS {
             res.push(d.clone());
         }
     };
@@ -1196,7 +1377,7 @@ pub fn apply_revocation_notice_to_address_book(
                     };
                     if is_revoked_now {
                         idx_to_replace = Some((idx, new_desc));
-                    } else if syncs_len < 2 {
+                    } else if syncs_len < humoco_market::MAX_CARD_DROPS {
                         idx_to_append = Some(new_desc);
                     }
                 } else if is_revoked_now && !is_self_redirect && already_present {
@@ -1213,7 +1394,7 @@ pub fn apply_revocation_notice_to_address_book(
             contact.syncs.remove(rm_idx);
             updated = true;
         } else if let Some(new_desc) = idx_to_append {
-            if contact.syncs.len() < 2 {
+            if contact.syncs.len() < humoco_market::MAX_CARD_DROPS {
                 contact.syncs.push(new_desc);
                 updated = true;
             }

@@ -12,18 +12,27 @@ import { usePrivacyDetection } from '../../hooks/usePrivacyDetection';
 import { useRateLimitCooldown } from '../../hooks/useRateLimitCooldown';
 import { logger } from '../../utils/log';
 import { translateError, stringifyError } from '../../utils/errorHelper';
-import { formatAmount, getDecimalFractionLength } from '../../utils/format';
-import { readFromClipboard } from '../../utils/clipboard';
-import { parseHumocoInput } from '../../utils/humocoUri';
+import {
+    formatAmount,
+    formatScaledBigInt,
+    getDecimalFractionLength,
+    parseDecimalToScaledBigInt,
+    sumExactDecimalStrings,
+} from '../../utils/format';
+import { getUnsupportedPaymentRequestVersion, parseHumocoInput } from '../../utils/humocoUri';
+import { isExactSameUserId } from '../../utils/userIdHelper';
+import { buildStandardDefinitionsToml } from './receive/receiveImportService';
 import {
     buildSendDraftKey,
     commitAndDepositTransfer,
     type ConfirmedTransferSnapshot,
+    type RoundUpSummary,
     initialSendState,
     resolvePaymentRequestInput,
     sendReducer,
 } from './sendTransferHelpers';
 import { loadSendInitialData } from './sendTransferData';
+import type { RoundUpOption } from '../../services/transferService';
 import type {
     VoucherSummary,
     VoucherStandardInfo,
@@ -34,11 +43,96 @@ import type {
     VoucherStandardDefinition,
 } from '../../types';
 
+export interface RoundUpAnchor {
+    contextKey: string;
+    baseTarget: string;
+    options: RoundUpOption[];
+}
+
+export type { RoundUpSummary };
+
+function decimalsEqual(a: string, b: string): boolean {
+    const scale = Math.max(getDecimalFractionLength(a, false), getDecimalFractionLength(b, false));
+    const sa = parseDecimalToScaledBigInt(a, scale);
+    const sb = parseDecimalToScaledBigInt(b, scale);
+    return sa !== null && sb !== null && sa === sb;
+}
+
 export interface UseSendTransferParams {
     initialRecipientId?: string;
     initialVoucherId?: string;
     initialNote?: string;
     initialPaymentUri?: string;
+    initialRecipientGeo?: string[];
+    initialEphemeralWotList?: string;
+}
+
+function getVoucherStatusName(v: VoucherSummary): string {
+    return typeof v.status === 'string' ? v.status : Object.keys(v.status)[0] || '';
+}
+
+function trimCanonicalDecimal(value: string): string {
+    if (!value.includes('.')) return value;
+    return value.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+}
+
+function computeMaxAvailableForClass(
+    vouchers: VoucherSummary[],
+    standardUuid: string | null,
+    isTest: boolean | null,
+    precision: number,
+): { exact: string; scaled: bigint; scale: number } | null {
+    const active = vouchers.filter((v) => {
+        if (getVoucherStatusName(v).toLowerCase() !== 'active') return false;
+        if (standardUuid && v.voucherStandardUuid !== standardUuid) return false;
+        return true;
+    });
+    if (active.length === 0) return null;
+
+    const effectiveIsTest =
+        isTest !== null
+            ? Boolean(isTest)
+            : active.some((v) => !v.isTestVoucher)
+              ? false
+              : Boolean(active[0]?.isTestVoucher);
+
+    const matching = active.filter((v) => Boolean(v.isTestVoucher) === effectiveIsTest);
+    if (matching.length === 0) return null;
+
+    const sum = sumExactDecimalStrings(matching.map((v) => v.currentAmount));
+    const sumScaled = parseDecimalToScaledBigInt(sum.exact, sum.scale) ?? 0n;
+    const capScale = Math.max(0, precision);
+    let cappedScaled = sumScaled;
+    if (sum.scale > capScale) {
+        cappedScaled = sumScaled / 10n ** BigInt(sum.scale - capScale);
+    } else if (sum.scale < capScale) {
+        cappedScaled = sumScaled * 10n ** BigInt(capScale - sum.scale);
+    }
+    if (cappedScaled <= 0n) return null;
+
+    return {
+        exact: trimCanonicalDecimal(formatScaledBigInt(cappedScaled, capScale)),
+        scaled: cappedScaled,
+        scale: capScale,
+    };
+}
+
+function clampTargetAmountToBalance(
+    rawAmount: string,
+    maxAvailable: { exact: string; scaled: bigint; scale: number } | null,
+): string {
+    if (!maxAvailable || !rawAmount.trim()) return rawAmount;
+    const normalized = rawAmount.trim().replace(',', '.');
+    if (!/^\d+(?:\.\d+)?$/.test(normalized)) return rawAmount;
+    const inputFrac = getDecimalFractionLength(normalized, false);
+    const cmpScale = Math.max(maxAvailable.scale, inputFrac);
+    const inputScaled = parseDecimalToScaledBigInt(normalized, cmpScale);
+    if (inputScaled === null) return rawAmount;
+    const maxAtCmpScale =
+        cmpScale > maxAvailable.scale
+            ? maxAvailable.scaled * 10n ** BigInt(cmpScale - maxAvailable.scale)
+            : maxAvailable.scaled;
+    return inputScaled > maxAtCmpScale ? maxAvailable.exact : rawAmount;
 }
 
 export function useSendTransfer({
@@ -46,7 +140,9 @@ export function useSendTransfer({
     initialVoucherId,
     initialNote,
     initialPaymentUri,
-}: UseSendTransferParams) {
+    initialRecipientGeo,
+    initialEphemeralWotList,
+}: UseSendTransferParams = {}) {
     const { t } = useTranslation();
     const { protectAction, profileName } = useSession();
     const { navigate, goBack } = useNavigation();
@@ -84,6 +180,19 @@ export function useSendTransfer({
     );
     const [isResolvingCard, setIsResolvingCard] = useState(false);
     const [confirmedSnapshot, setConfirmedSnapshot] = useState<ConfirmedTransferSnapshot | null>(null);
+    const [recipientGeo, setRecipientGeo] = useState<string[]>(() => initialRecipientGeo ?? []);
+    const [ephemeralWotList, setEphemeralWotList] = useState<string | null>(
+        () => initialEphemeralWotList ?? null,
+    );
+    const [courtesyRedeemMeta, setCourtesyRedeemMeta] = useState<{
+        localInstanceId: string;
+        expiredDays: number;
+        pastL2Retention: boolean;
+        creatorId: string;
+        fullAmount: string;
+    } | null>(null);
+    const [roundUpAnchor, setRoundUpAnchor] = useState<RoundUpAnchor | null>(null);
+    const skipNextDebounceRef = useRef(false);
 
     const {
         selectedMap,
@@ -93,6 +202,7 @@ export function useSendTransfer({
         selectAmount,
         clearSelection,
         invalidatePreview,
+        previewRevision,
         resolvedDraftKey,
         selectionStats,
         currentPlan,
@@ -107,6 +217,68 @@ export function useSendTransfer({
         [state.selectedStandardId, standardIdToUuidMap],
     );
 
+    const roundUpContextKey = useMemo(
+        () =>
+            JSON.stringify([
+                state.recipientId.trim(),
+                selectedStandardUuid ?? '',
+                state.selectedIsTest,
+                recipientGeo,
+                Boolean(ephemeralWotList),
+            ]),
+        [
+            state.recipientId,
+            selectedStandardUuid,
+            state.selectedIsTest,
+            recipientGeo,
+            ephemeralWotList,
+        ],
+    );
+
+    const activeRoundUpAnchor = useMemo(
+        () =>
+            roundUpAnchor &&
+            roundUpAnchor.contextKey === roundUpContextKey &&
+            selectionMode === 'auto' &&
+            !courtesyRedeemMeta
+                ? roundUpAnchor
+                : null,
+        [roundUpAnchor, roundUpContextKey, selectionMode, courtesyRedeemMeta],
+    );
+
+    const activeRoundUpSummary = useMemo<RoundUpSummary | null>(() => {
+        if (!activeRoundUpAnchor) return null;
+        const matched = activeRoundUpAnchor.options.find((opt) =>
+            decimalsEqual(opt.amount, state.targetAmountStr),
+        );
+        if (!matched) return null;
+        return {
+            baseAmount: activeRoundUpAnchor.baseTarget,
+            delta: matched.delta,
+            amount: matched.amount,
+        };
+    }, [activeRoundUpAnchor, state.targetAmountStr]);
+
+    const maxAvailableForSelectedClass = useMemo(() => {
+        const effUuid =
+            selectedStandardUuid ??
+            (activeAssetClasses.find((c) => !c.isTestVoucher) || activeAssetClasses[0])?.standardUuid ??
+            null;
+        const effIsTest =
+            state.selectedStandardId !== null
+                ? state.selectedIsTest
+                : (activeAssetClasses.find((c) => !c.isTestVoucher) || activeAssetClasses[0])?.isTestVoucher ?? null;
+        const precision = effUuid ? (uuidToPrecisionMap.get(effUuid) ?? 4) : 4;
+        return computeMaxAvailableForClass(availableVouchers, effUuid, effIsTest, precision);
+    }, [
+        availableVouchers,
+        selectedStandardUuid,
+        state.selectedStandardId,
+        state.selectedIsTest,
+        activeAssetClasses,
+        uuidToPrecisionMap,
+    ]);
+
     const currentDraftKey = useMemo(
         () =>
             buildSendDraftKey({
@@ -114,8 +286,22 @@ export function useSendTransfer({
                 targetAmountStr: state.targetAmountStr,
                 standardUuid: selectedStandardUuid,
                 isTest: state.selectedIsTest,
+                recipientGeo,
+                hasEphemeralWot: Boolean(ephemeralWotList),
             }),
-        [state.recipientId, state.targetAmountStr, selectedStandardUuid, state.selectedIsTest],
+        [
+            state.recipientId,
+            state.targetAmountStr,
+            selectedStandardUuid,
+            state.selectedIsTest,
+            recipientGeo,
+            ephemeralWotList,
+        ],
+    );
+
+    const standardDefinitionsToml = useMemo(
+        () => buildStandardDefinitionsToml(voucherStandards),
+        [voucherStandards],
     );
 
     const parsedTargetAmount = parseStrictPositiveDecimal(state.targetAmountStr)?.value ?? NaN;
@@ -168,6 +354,7 @@ export function useSendTransfer({
         setSendCardOverride(null);
         setTrustStatus('clean');
         setPaymentRequestSuccessMsg(null);
+        setRoundUpAnchor(null);
         setIsDataLoaded(false);
     }, [profileName, initialRecipientId, initialNote, initialVoucherId, clearSelection]);
 
@@ -182,9 +369,10 @@ export function useSendTransfer({
 
     useEffect(() => {
         let active = true;
-        loadSendInitialData()
+        loadSendInitialData(initialVoucherId)
             .then((loaded) => {
                 if (!active) return;
+                setCourtesyRedeemMeta(loaded.courtesyRedeemMeta ?? null);
                 setHasPublishedCard(loaded.hasPublishedCard);
                 dispatch({ type: 'SET_SENDER_NAME', name: loaded.defaultSenderName });
                 setStandardsDict(loaded.standardsDict);
@@ -310,8 +498,10 @@ export function useSendTransfer({
             targetAmountStr: state.targetAmountStr,
             standardUuid,
             isTest: state.selectedIsTest,
+            recipientGeo,
+            hasEphemeralWot: Boolean(ephemeralWotList),
         });
-        const timer = setTimeout(() => {
+        const runAutoSelect = () => {
             if (!active || seq !== autoSelectSeqRef.current) return;
             autoSelectGravitational(
                 amountStr,
@@ -320,6 +510,11 @@ export function useSendTransfer({
                 precision,
                 state.selectedIsTest,
                 draftKey,
+                {
+                    recipientGeo,
+                    ephemeralWotList,
+                    standardDefinitionsToml,
+                },
             ).catch((e) => {
                 if (!active || seq !== autoSelectSeqRef.current) return;
                 logger.error(`Gravitational auto-select failed: ${stringifyError(e)}`);
@@ -327,7 +522,15 @@ export function useSendTransfer({
                 setConfirmedSnapshot(null);
                 dispatch({ type: 'SET_FEEDBACK', msg: translateError(e, t) });
             });
-        }, 400);
+        };
+        if (skipNextDebounceRef.current) {
+            skipNextDebounceRef.current = false;
+            runAutoSelect();
+            return () => {
+                active = false;
+            };
+        }
+        const timer = setTimeout(runAutoSelect, 400);
         return () => {
             active = false;
             clearTimeout(timer);
@@ -342,6 +545,10 @@ export function useSendTransfer({
         filteredVouchers,
         standardIdToUuidMap,
         uuidToPrecisionMap,
+        recipientGeo,
+        ephemeralWotList,
+        standardDefinitionsToml,
+        previewRevision,
         autoSelectGravitational,
         clearSelection,
         t,
@@ -352,6 +559,9 @@ export function useSendTransfer({
             recipientGenRef.current += 1;
             setIsResolvingCard(false);
             setConfirmedSnapshot(null);
+            setRoundUpAnchor(null);
+            setRecipientGeo([]);
+            setEphemeralWotList(null);
             if (selectionMode === 'auto') {
                 autoSelectSeqRef.current += 1;
                 invalidatePreview();
@@ -366,12 +576,23 @@ export function useSendTransfer({
     }, [setRecipient]);
 
     const handleTargetAmountChange = (valStr: string) => {
+        if (courtesyRedeemMeta) {
+            setConfirmedSnapshot(null);
+            dispatch({ type: 'SET_FEEDBACK', msg: '' });
+            dispatch({ type: 'SET_TARGET_AMOUNT', amount: valStr });
+            selectSingleVoucher(
+                courtesyRedeemMeta.localInstanceId,
+                valStr.trim().replace(',', '.') || '0',
+            );
+            return;
+        }
         preserveInitialVoucherRef.current = false;
         autoSelectSeqRef.current += 1;
         setSelectionMode('auto');
         setConfirmedSnapshot(null);
+        setRoundUpAnchor(null);
         invalidatePreview();
-        dispatch({ type: 'SET_TARGET_AMOUNT', amount: valStr });
+
         let effectiveStdId = state.selectedStandardId;
         let effectiveIsTest = state.selectedIsTest;
 
@@ -384,7 +605,16 @@ export function useSendTransfer({
 
         const effUuid = effectiveStdId ? standardIdToUuidMap.get(effectiveStdId) || effectiveStdId : null;
         const previewPrecision = effUuid ? (uuidToPrecisionMap.get(effUuid) ?? 4) : 4;
-        const parsedPreview = parseStrictPositiveDecimal(valStr, previewPrecision);
+        const maxAvail = computeMaxAvailableForClass(
+            availableVouchers,
+            effUuid,
+            effectiveIsTest,
+            previewPrecision,
+        );
+        const effectiveValStr = clampTargetAmountToBalance(valStr, maxAvail);
+
+        dispatch({ type: 'SET_TARGET_AMOUNT', amount: effectiveValStr });
+        const parsedPreview = parseStrictPositiveDecimal(effectiveValStr, previewPrecision);
         if (!parsedPreview) {
             clearSelection();
             return;
@@ -397,7 +627,7 @@ export function useSendTransfer({
             if (match) {
                 const nextDraftKey = buildSendDraftKey({
                     recipientId: state.recipientId,
-                    targetAmountStr: valStr,
+                    targetAmountStr: effectiveValStr,
                     standardUuid: effUuid,
                     isTest: effectiveIsTest,
                 });
@@ -415,6 +645,18 @@ export function useSendTransfer({
 
     const applyPaymentRequest = useCallback(
         (rawText: string): boolean => {
+            const unsupportedVer = getUnsupportedPaymentRequestVersion(rawText);
+            if (unsupportedVer !== null) {
+                dispatch({
+                    type: 'SET_FEEDBACK',
+                    msg: t('error.storage.unsupportedFutureFormat', {
+                        component: 'humoco://pay',
+                        found: unsupportedVer,
+                        maxSupported: 1,
+                    }),
+                });
+                return false;
+            }
             const res = resolvePaymentRequestInput(rawText, standardIdToUuidMap, voucherStandards, state.selectedStandardId);
             if (!res.matched || !res.to) return false;
             recipientGenRef.current += 1;
@@ -423,10 +665,15 @@ export function useSendTransfer({
             autoSelectSeqRef.current += 1;
             setSelectionMode('auto');
             setConfirmedSnapshot(null);
+            setRoundUpAnchor(null);
             invalidatePreview();
             dispatch({ type: 'SET_FEEDBACK', msg: '' });
             dispatch({ type: 'SET_RECIPIENT', id: res.to });
             dispatch({ type: 'SET_NOTES', notes: res.note ?? '' });
+            setRecipientGeo(res.geo ?? []);
+            if (rawText.trim() !== initialPaymentUri?.trim()) {
+                setEphemeralWotList(null);
+            }
             if (res.missingStandardName) {
                 clearSelection();
                 dispatch({ type: 'SET_TARGET_AMOUNT', amount: '' });
@@ -434,15 +681,19 @@ export function useSendTransfer({
                 dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.paymentRequestStandardMissing', { name: res.missingStandardName }) });
                 return true;
             }
+            const nextIsTest =
+                res.standardId !== undefined
+                    ? (res.isTest ?? (res.standardId ? false : null))
+                    : state.selectedIsTest;
             if (res.standardId !== undefined) {
-                const nextIsTest = res.isTest ?? (res.standardId ? false : null);
                 if (res.standardId !== state.selectedStandardId || nextIsTest !== state.selectedIsTest) {
                     clearSelection();
                 }
                 dispatch({ type: 'SET_STANDARD', id: res.standardId, isTest: nextIsTest, preserveAmount: Boolean(res.amount) });
             }
-            dispatch({ type: 'SET_TARGET_AMOUNT', amount: res.amount ?? '' });
-            if (!res.amount) {
+            const requestAmount = res.amount || '';
+            dispatch({ type: 'SET_TARGET_AMOUNT', amount: requestAmount });
+            if (!requestAmount) {
                 clearSelection();
             }
             if (paymentSuccessTimerRef.current) {
@@ -455,7 +706,7 @@ export function useSendTransfer({
             }, 3500);
             return true;
         },
-        [standardIdToUuidMap, voucherStandards, state.selectedStandardId, state.selectedIsTest, clearSelection, invalidatePreview, t],
+        [initialPaymentUri, standardIdToUuidMap, voucherStandards, state.selectedStandardId, state.selectedIsTest, clearSelection, invalidatePreview, t],
     );
 
     useEffect(() => {
@@ -468,6 +719,18 @@ export function useSendTransfer({
         const trimmed = rawText.trim();
         if (!trimmed) {
             dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.emptyClipboard') });
+            return false;
+        }
+        const unsupportedPayVer = getUnsupportedPaymentRequestVersion(trimmed);
+        if (unsupportedPayVer !== null) {
+            dispatch({
+                type: 'SET_FEEDBACK',
+                msg: t('error.storage.unsupportedFutureFormat', {
+                    component: 'humoco://pay',
+                    found: unsupportedPayVer,
+                    maxSupported: 1,
+                }),
+            });
             return false;
         }
         const parsed = parseHumocoInput(trimmed);
@@ -484,6 +747,7 @@ export function useSendTransfer({
         if (parsed?.kind === 'card') {
             const gen = ++recipientGenRef.current;
             setConfirmedSnapshot(null);
+            setRoundUpAnchor(null);
             setIsResolvingCard(true);
             if (selectionMode === 'auto') {
                 autoSelectSeqRef.current += 1;
@@ -521,31 +785,74 @@ export function useSendTransfer({
         return false;
     };
 
-    const handlePastePaymentRequest = async () => {
-        try {
-            const { text, error } = await readFromClipboard();
-            if (error) return dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.clipboardReadFailed') });
-            if (!text.trim()) return dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.emptyClipboard') });
-            await handleApplyRawCode(text);
-        } catch (e) {
-            logger.error(`Failed to read clipboard for payment request: ${stringifyError(e)}`);
-            dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.clipboardReadFailed') });
-        }
-    };
+    const alertKind = appConfig?.lifecycle.walletSyncAlert?.kind;
+    const isSpendBlocked = Boolean(
+        appConfig?.lifecycle.pendingRestoreL2Reconciliation ||
+            alertKind === 'stale_local_backup' ||
+            alertKind === 'fork_detected',
+    );
 
     const handlePrepareTransfer = (e: FormEvent) => {
         e.preventDefault();
         if (isPreviewPending || isResolvingCard) {
             return;
         }
-        if (appConfig?.lifecycle.pendingRestoreL2Reconciliation) {
-            dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.pendingL2ReconciliationBlocked', 'Ausgaben sind vorübergehend gesperrt, bis der Online-Sicherheitsabgleich durchgeführt wurde.') });
+        if (isSpendBlocked) {
+            const blockedMsg =
+                alertKind === 'fork_detected' || alertKind === 'stale_local_backup'
+                    ? t(
+                          'transfer.pendingL2ReconciliationStaleDesc',
+                          'Auf einem Sync-Dienst wurde ein neuerer oder abweichender Profilstand erkannt. Das Ausgeben von Gutscheinen ist gesperrt, bis du entweder die neuere Sicherung einspielst oder einen Online-Sicherheitsabgleich durchführst.',
+                      )
+                    : t(
+                          'transfer.pendingL2ReconciliationBlocked',
+                          'Ausgaben sind vorübergehend gesperrt, bis der Online-Sicherheitsabgleich durchgeführt wurde.',
+                      );
+            dispatch({ type: 'SET_FEEDBACK', msg: blockedMsg });
             return;
         }
         if (!state.recipientId) {
             dispatch({ type: 'SET_RECIPIENT_ERROR', value: true });
-            (document.getElementById('recipientId') || document.querySelector<HTMLElement>('[data-testid="recipient-search-input"]'))?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            (document.getElementById('recipientId') || document.querySelector<HTMLElement>('[data-testid="recipient-search-input"]'))?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
             return;
+        }
+        if (courtesyRedeemMeta && !isExactSameUserId(state.recipientId, courtesyRedeemMeta.creatorId)) {
+            dispatch({
+                type: 'SET_FEEDBACK',
+                msg: t(
+                    'voucher.courtesyRedeemCreatorOnlyError',
+                    'Ein abgelaufener Gutschein kann ausschließlich an den ursprünglichen Ersteller zurückgegeben werden.',
+                ),
+            });
+            return;
+        }
+        if (courtesyRedeemMeta) {
+            const selectedAmt =
+                selectedMap.get(courtesyRedeemMeta.localInstanceId) ?? state.targetAmountStr;
+            const expiredVoucher = availableVouchers.find(
+                (v) => v.localInstanceId === courtesyRedeemMeta.localInstanceId,
+            );
+            const precision = expiredVoucher
+                ? (uuidToPrecisionMap.get(expiredVoucher.voucherStandardUuid) ?? 4)
+                : 4;
+            const selectedScaled = parseDecimalToScaledBigInt(selectedAmt, precision);
+            const fullScaled = parseDecimalToScaledBigInt(courtesyRedeemMeta.fullAmount, precision);
+            if (
+                !selectedMap.has(courtesyRedeemMeta.localInstanceId) ||
+                selectedMap.size !== 1 ||
+                selectedScaled === null ||
+                fullScaled === null ||
+                selectedScaled !== fullScaled
+            ) {
+                dispatch({
+                    type: 'SET_FEEDBACK',
+                    msg: t(
+                        'voucher.courtesyRedeemFullAmountOnlyError',
+                        'Ein abgelaufener Gutschein kann aus Kulanz nur vollständig und ohne Teilung beim Ersteller eingelöst werden.',
+                    ),
+                });
+                return;
+            }
         }
         if (selectedMap.size === 0 || (selectionMode === 'auto' && !preserveInitialVoucherRef.current && !currentPlan)) {
             dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.assetSelectionRequired') });
@@ -573,7 +880,6 @@ export function useSendTransfer({
         if (detectedPrivacy === 'incompatible' || (detectedPrivacy === 'flexible' && state.privacyMode === null)) {
             dispatch({ type: 'SET_PRIVACY_ERROR', value: true });
             dispatch({ type: 'SET_FEEDBACK', msg: t(detectedPrivacy === 'incompatible' ? 'transfer.privacyConflict' : 'transfer.privacyRequired') });
-            document.getElementById('privacyMode')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
             return;
         }
 
@@ -591,6 +897,7 @@ export function useSendTransfer({
             customSenderName: state.customSenderName,
             privacyMode: state.privacyMode,
             sendCardOverride,
+            roundUpSummary: activeRoundUpSummary ? { ...activeRoundUpSummary } : null,
         });
         dispatch({ type: 'TOGGLE_CONFIRM', value: true });
     };
@@ -648,6 +955,62 @@ export function useSendTransfer({
         }
     };
 
+    const handleSelectRoundUp = useCallback(
+        (amount: string | null) => {
+            if (courtesyRedeemMeta) return;
+            if (amount === null) {
+                if (!activeRoundUpAnchor) return;
+                if (
+                    activeRoundUpAnchor.baseTarget === state.targetAmountStr ||
+                    decimalsEqual(activeRoundUpAnchor.baseTarget, state.targetAmountStr)
+                ) {
+                    setRoundUpAnchor(null);
+                    return;
+                }
+                preserveInitialVoucherRef.current = false;
+                autoSelectSeqRef.current += 1;
+                skipNextDebounceRef.current = true;
+                setSelectionMode('auto');
+                setConfirmedSnapshot(null);
+                invalidatePreview();
+                dispatch({ type: 'SET_TARGET_AMOUNT', amount: activeRoundUpAnchor.baseTarget });
+                setRoundUpAnchor(null);
+                return;
+            }
+            if (
+                amount === state.targetAmountStr ||
+                (activeRoundUpSummary && decimalsEqual(amount, activeRoundUpSummary.amount))
+            ) {
+                return;
+            }
+            const baseTarget =
+                activeRoundUpAnchor?.baseTarget ?? currentPlan?.target ?? state.targetAmountStr;
+            const options = activeRoundUpAnchor?.options ?? currentPlan?.roundUpOptions ?? [];
+            if (options.length === 0) return;
+            preserveInitialVoucherRef.current = false;
+            autoSelectSeqRef.current += 1;
+            skipNextDebounceRef.current = true;
+            setSelectionMode('auto');
+            setConfirmedSnapshot(null);
+            invalidatePreview();
+            setRoundUpAnchor({
+                contextKey: roundUpContextKey,
+                baseTarget,
+                options,
+            });
+            dispatch({ type: 'SET_TARGET_AMOUNT', amount });
+        },
+        [
+            courtesyRedeemMeta,
+            activeRoundUpAnchor,
+            activeRoundUpSummary,
+            currentPlan,
+            state.targetAmountStr,
+            roundUpContextKey,
+            invalidatePreview,
+        ],
+    );
+
     const handleReconcileL2 = async () => {
         setIsReconcilingL2(true);
         try {
@@ -686,20 +1049,24 @@ export function useSendTransfer({
     };
 
     return {
-        state, dispatch, navigate, goBack,
+        state, dispatch, navigate, goBack, isDataLoaded,
         paymentRequestSuccessMsg, isEditingSender, setIsEditingSender,
         availableVouchers, filteredVouchers, activeAssetClasses, ownUserId, trustStatus,
         appConfig, contacts, standardIdToUuidMap, uuidToPrecisionMap,
-        isReconcilingL2, hasPublishedCard, sendCardOverride, setSendCardOverride,
+        isReconcilingL2, isSpendBlocked, hasPublishedCard, sendCardOverride, setSendCardOverride,
         selectedMap, selectionStats, currentPlan, detectedPrivacy,
+        roundUpAnchor: activeRoundUpAnchor, activeRoundUpSummary, handleSelectRoundUp,
         isResolvingCard, isPreviewPending, confirmedSnapshot, closeConfirm,
+        recipientGeo, ephemeralWotList, courtesyRedeemMeta,
+        maxAvailableAmount: maxAvailableForSelectedClass?.exact,
         setRecipient, clearRecipient,
-        applyPaymentRequest, handlePastePaymentRequest, handleApplyRawCode, handleTargetAmountChange,
+        applyPaymentRequest, handleApplyRawCode, handleTargetAmountChange,
         handleVoucherToggle: (v: VoucherSummary) => {
             preserveInitialVoucherRef.current = false;
             autoSelectSeqRef.current += 1;
             setSelectionMode('manual');
             setConfirmedSnapshot(null);
+            setRoundUpAnchor(null);
             toggleVoucher(v.localInstanceId, v.currentAmount);
         },
         handleAmountChange: (id: string, amt: string) => {
@@ -707,6 +1074,7 @@ export function useSendTransfer({
             autoSelectSeqRef.current += 1;
             setSelectionMode('manual');
             setConfirmedSnapshot(null);
+            setRoundUpAnchor(null);
             setVoucherAmount(id, amt);
         },
         handleStandardSelect: (id: string | null, isTest: boolean | null) => {
@@ -714,6 +1082,7 @@ export function useSendTransfer({
             autoSelectSeqRef.current += 1;
             setSelectionMode('auto');
             setConfirmedSnapshot(null);
+            setRoundUpAnchor(null);
             invalidatePreview();
             if (id !== state.selectedStandardId || isTest !== state.selectedIsTest) {
                 clearSelection();

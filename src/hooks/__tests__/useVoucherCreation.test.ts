@@ -40,33 +40,34 @@ vi.mock('../../services/settingsService', () => ({
     },
 }));
 
-function makeDefinition(uuid: string, name: string, duration: string): VoucherStandardDefinition {
+function makeDefinition(uuid: string, name: string, duration: string, testOnly = false): VoucherStandardDefinition {
     return {
         immutable: {
-            identity: { uuid, name, abbreviation: name.slice(0, 3).toUpperCase() },
-            blueprint: { unit: name, primaryRedemptionType: 'goods' },
+            identity: { uuid, name, issuerId: '0:is@did:key:z6Mkexample' },
+            blueprint: { unit: name, abbreviation: name.slice(0, 3).toUpperCase() },
             features: {
                 allowPartialTransfers: true,
                 balancesAreSummable: true,
+                testOnly,
                 amountDecimalPlaces: 2,
                 privacyMode: 'flexible',
                 allowedTTypes: ['init', 'transfer'],
-                defaultValidityDuration: duration,
             },
             issuance: {
-                minInitialAmount: '1',
-                maxInitialAmount: '1000',
+                validityDurationRange: ['P1Y', 'P5Y'],
                 issuanceMinimumValidityDuration: 'P1Y',
-                additionalSignaturesRequired: 0,
+                additionalSignaturesRange: [0, 2],
+                allowedSignatureRoles: ['guarantor'],
             },
             customRules: {},
         },
         mutable: {
-            metadata: { issuerName: 'Test' },
+            revision: 1,
+            metadata: { issuerName: 'Test', keywords: [] },
             appConfig: { defaultValidityDuration: duration },
-            i18n: { descriptions: { en: name } },
+            i18n: { en: { description: name, ruleMessages: {} } },
         },
-    } as unknown as VoucherStandardDefinition;
+    };
 }
 
 describe('useVoucherCreation', () => {
@@ -174,9 +175,9 @@ describe('useVoucherCreation', () => {
         expect(standardRequiresCreatorGender(null)).toBe(false);
 
         const localizedStd = makeDefinition('uuid-loc', 'FreeTaler', 'P1Y');
-        localizedStd.mutable.i18n.descriptions = {
-            de: 'Gutschein über {{amount}} Taler',
-            en: 'Voucher for {{amount}} Taler',
+        localizedStd.mutable.i18n = {
+            de: { description: 'Gutschein über {{amount}} Taler', ruleMessages: {} },
+            en: { description: 'Voucher for {{amount}} Taler', ruleMessages: {} },
         };
         const fallbackSpy = vi.fn((n, u) => `${n}:${u}`);
         expect(getStandardShortSummary(localizedStd, 'de-DE', ' 25 ', fallbackSpy)).toBe(
@@ -187,7 +188,7 @@ describe('useVoucherCreation', () => {
         );
         expect(fallbackSpy).not.toHaveBeenCalled();
 
-        localizedStd.mutable.i18n.descriptions = {};
+        localizedStd.mutable.i18n = {};
         expect(getStandardShortSummary(localizedStd, 'en', '10', fallbackSpy)).toBe(
             'FreeTaler:FreeTaler',
         );
@@ -203,6 +204,12 @@ describe('useVoucherCreation', () => {
 
         const { result } = renderHook(() => useVoucherCreation());
         await waitFor(() => expect(result.current.standards).toHaveLength(2));
+        await waitFor(() => expect(result.current.selectedStandardId).toBe('std-a'));
+
+        // Clearing the preselected standard triggers missing standard validation cleanly
+        await act(async () => {
+            await result.current.handleStandardChange('');
+        });
 
         act(() => {
             result.current.setNonRedeemable(false);
@@ -237,31 +244,22 @@ describe('useVoucherCreation', () => {
                 firstName: 'Alice',
                 lastName: 'Smith',
                 gender: '1',
-                coordinates: '48.1351, 11.5820',
+                geo: ['u0vf'],
             }));
         });
         act(() => {
-            result.current.handleCoordBlur();
             validationErrors = result.current.validate();
         });
         expect(validationErrors).toEqual({});
-        expect(result.current.coordWarning).toBe('');
-        expect(result.current.identity.coordinates).toBe('48.135100, 11.582000');
-
-        act(() => {
-            result.current.setIdentity((prev) => ({ ...prev, coordinates: 'not-coords' }));
-        });
-        act(() => {
-            result.current.handleCoordBlur();
-        });
-        expect(result.current.coordWarning).toBe('Invalid GPS coordinate format.');
+        expect(result.current.identity.geo).toEqual(['u0vf']);
     });
 
     it('prepares voucher payload with decimal normalization, live committee, and clears state on empty or failed standard parse', async () => {
         const defA = makeDefinition('uuid-a', 'Standard A', 'P2Y');
-        vi.mocked(standardsService.parseStandard)
-            .mockResolvedValueOnce(defA)
-            .mockRejectedValueOnce(new Error('invalid toml'));
+        vi.mocked(standardsService.parseStandard).mockImplementation(async (content) => {
+            if (content === 'toml-a') return defA;
+            throw new Error('invalid toml');
+        });
 
         vi.mocked(settingsService.getLockProtectionOverview).mockResolvedValue({
             status: 'ok',
@@ -327,5 +325,121 @@ describe('useVoucherCreation', () => {
         });
         expect(result.current.parsedStandard).toBeNull();
         expect(result.current.isParsingStandard).toBe(false);
+    });
+
+    it('enforces nonRedeemable=true and isTestOnlyLocked when selecting testOnly or TEST-prefixed standard', async () => {
+        const regularDef = makeDefinition('uuid-reg', 'Minuto', 'P1Y', false);
+        const testOnlyDef = makeDefinition('uuid-ft', 'FreeTaler', 'P1Y', true);
+        const testNameDef = makeDefinition('uuid-tn', 'test local', 'P1Y', false);
+
+        vi.mocked(standardsService.parseStandard).mockImplementation(async (content) => {
+            if (content === 'toml-a') return testOnlyDef;
+            return testNameDef;
+        });
+
+        const { result } = renderHook(() => useVoucherCreation());
+        await waitFor(() => expect(result.current.standards).toHaveLength(2));
+        await waitFor(() => expect(result.current.parsedStandard?.immutable.identity.uuid).toBe('uuid-ft'));
+
+        // Deselect standard to verify test mode can unlock for non-test-locked state
+        await act(async () => {
+            await result.current.handleStandardChange('');
+        });
+        act(() => {
+            result.current.setNonRedeemable(false);
+        });
+        expect(result.current.nonRedeemable).toBe(false);
+        expect(result.current.isTestOnlyLocked).toBe(false);
+
+        // Selecting a testOnly standard forces test mode & lock
+        await act(async () => {
+            await result.current.handleStandardChange('std-a');
+        });
+        expect(result.current.isTestOnlyLocked).toBe(true);
+        expect(result.current.nonRedeemable).toBe(true);
+        expect(result.current.prepareVoucherData().nonRedeemableTestVoucher).toBe(true);
+
+        // Selecting a "test ..." prefixed standard also keeps test mode locked
+        await act(async () => {
+            await result.current.handleStandardChange('std-b');
+        });
+        expect(result.current.isTestOnlyLocked).toBe(true);
+        expect(result.current.nonRedeemable).toBe(true);
+
+        // Regular standard leaves toggle unlocked
+        vi.mocked(standardsService.parseStandard).mockResolvedValueOnce(regularDef);
+        await act(async () => {
+            await result.current.handleStandardChange('std-a');
+        });
+        expect(result.current.isTestOnlyLocked).toBe(false);
+    });
+
+    it('manages requiredSignatures omission, multi-role preservation, validation, and reset on standard change', async () => {
+        const singleRoleDef = makeDefinition('uuid-single', 'SingleRole', 'P2Y');
+        singleRoleDef.immutable.issuance.additionalSignaturesRange = [2, 5];
+        singleRoleDef.immutable.issuance.allowedSignatureRoles = ['guarantor'];
+
+        const multiRoleDef = makeDefinition('uuid-multi', 'MultiRole', 'P2Y');
+        multiRoleDef.immutable.issuance.additionalSignaturesRange = [2, 5];
+        multiRoleDef.immutable.issuance.allowedSignatureRoles = ['guarantor', 'witness'];
+
+        vi.mocked(standardsService.parseStandard).mockImplementation(async (content) =>
+            content === 'toml-a' ? singleRoleDef : multiRoleDef,
+        );
+
+        const { result } = renderHook(() => useVoucherCreation());
+        await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+        // 1. Single-role [2, 5]: count <= minSigs (2) omits requiredSignatures from NewVoucherData
+        await act(async () => {
+            await result.current.handleStandardChange('std-a');
+        });
+        act(() => {
+            result.current.setRequiredSignatures({ guarantor: 2 });
+        });
+        expect(result.current.prepareVoucherData().requiredSignatures).toBeUndefined();
+
+        // Single-role count > minSigs (3 > 2) includes requiredSignatures
+        act(() => {
+            result.current.setRequiredSignatures({ guarantor: 3 });
+        });
+        expect(result.current.prepareVoucherData().requiredSignatures).toEqual({ guarantor: 3 });
+
+        // Overflow (> maxSigs=5) flags errors.requiredSignatures = true
+        act(() => {
+            result.current.setRequiredSignatures({ guarantor: 6 });
+        });
+        let validationErrors: Record<string, boolean> = {};
+        act(() => {
+            validationErrors = result.current.validate();
+        });
+        expect(validationErrors.requiredSignatures).toBe(true);
+
+        // Disallowed role also flags errors.requiredSignatures = true and is stripped by prepareVoucherData
+        act(() => {
+            result.current.setRequiredSignatures({ notary: 2 });
+        });
+        act(() => {
+            validationErrors = result.current.validate();
+        });
+        expect(validationErrors.requiredSignatures).toBe(true);
+        expect(result.current.prepareVoucherData().requiredSignatures).toBeUndefined();
+
+        // 2. Switching standards resets requiredSignatures and clears errors.requiredSignatures
+        await act(async () => {
+            await result.current.handleStandardChange('std-b');
+        });
+        expect(result.current.requiredSignatures).toEqual({});
+        expect(result.current.errors.requiredSignatures).toBeFalsy();
+
+        // Multi-role [2, 5]: preserves explicit single-role choice even when count == minSigs (2)
+        act(() => {
+            result.current.setRequiredSignatures({ guarantor: 2 });
+        });
+        expect(result.current.prepareVoucherData().requiredSignatures).toEqual({ guarantor: 2 });
+        act(() => {
+            validationErrors = result.current.validate();
+        });
+        expect(validationErrors.requiredSignatures).toBeUndefined();
     });
 });

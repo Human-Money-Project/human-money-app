@@ -6,6 +6,7 @@ pub mod commands;
 mod gateway_resolver;
 pub(crate) mod intent_reconciliation;
 pub mod l2_lifecycle;
+pub mod logging;
 pub mod models;
 pub mod pin_keystore;
 pub mod services;
@@ -21,70 +22,34 @@ pub use state::AppState;
 
 use chrono::Local;
 use std::fs;
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use std::io::{Read, Write};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::time::Duration;
 
 use human_money_core::app_service::AppService;
 use log::info;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use rand::RngCore;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_fs::FsExt;
 use tauri_plugin_log::{
-    log::LevelFilter, Builder as LogBuilder, Target, TargetKind, TimezoneStrategy,
+    log::LevelFilter, Builder as LogBuilder, RotationStrategy, Target, TargetKind, TimezoneStrategy,
 };
 
 use crate::commands::{
     auth::*, backup::*, contacts::*, integrity::*, l2::*, market::*, post::*, profile::*,
-    queries::*, recovery::*, settings_cmd::*, standards::*, sync::*, transfers::*, utils::*,
-    vouchers::*, wot::*,
+    queries::*, recovery::*, settings_cmd::*, standards::*, sync::*, transfers::*, update::*,
+    utils::*, vouchers::*, wot::*,
 };
 
-const LOG_TARGET_NAME: &str = "human_money_app.log";
-
-/// This function is called at startup to implement a simple log rotation.
-fn setup_log_rotation(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    let log_dir = app.path().app_log_dir()?;
-    if !log_dir.exists() {
-        fs::create_dir_all(&log_dir)?;
-    }
-    let log_file_path = log_dir.join(LOG_TARGET_NAME);
-
-    // If the log file doesn't exist at this early stage, create it.
-    // This resolves the race condition where the logger creates the file after this function has run.
-    if !log_file_path.exists() {
-        File::create(&log_file_path)?;
-    }
-
-    // Now that we know the file exists, read it and rotate if not empty.
-    let lines: Vec<String> = BufReader::new(File::open(&log_file_path)?)
-        .lines()
-        .map_while(Result::ok)
-        .collect();
-
-    if !lines.is_empty() {
-        let total_lines = lines.len();
-        let lines_to_skip = (total_lines as f64 * 0.20).ceil() as usize;
-        let lines_to_keep = lines
-            .into_iter()
-            .skip(lines_to_skip)
-            .collect::<Vec<String>>();
-        let mut log_file = File::create(&log_file_path)?;
-        let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S");
-        writeln!(
-            log_file,
-            "--- Log rotated at {} (top 20% removed) ---",
-            timestamp
-        )?;
-        log_file.write_all(lines_to_keep.join("\n").as_bytes())?;
-    }
-
-    Ok(())
-}
-
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const INSTANCE_IPC_PREFIX: &str = "HUMOCO_IPC_V1 ";
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const INSTANCE_IPC_ACK: &[u8] = b"HUMOCO_IPC_OK\n";
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const MAX_INSTANCE_IPC_BYTES: usize = 65_536;
 const MAX_STARTUP_LAUNCH_ITEMS: usize = 64;
 const SUPPORTED_LAUNCH_FILE_EXTENSIONS: &[&str] = &[
@@ -206,6 +171,7 @@ fn push_and_emit_launch_items(app: &AppHandle, raw_items: Vec<String>) {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn write_ipc_addr_file(
     path: &std::path::Path,
     addr: SocketAddr,
@@ -242,6 +208,7 @@ pub(crate) fn write_ipc_addr_file(
     Ok(())
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn parse_ipc_addr_file(content: &str) -> Option<(SocketAddr, String)> {
     let mut parts = content.split_whitespace();
     let addr_str = parts.next()?;
@@ -259,6 +226,7 @@ pub(crate) fn parse_ipc_addr_file(content: &str) -> Option<(SocketAddr, String)>
     Some((addr, token.to_string()))
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -270,6 +238,7 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn parse_authenticated_ipc_frame(
     buf: &[u8],
     expected_token: &str,
@@ -287,6 +256,7 @@ pub(crate) fn parse_authenticated_ipc_frame(
     Some(items)
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn read_bounded_ipc_frame<R: Read>(
     stream: &mut R,
     max_bytes: usize,
@@ -318,6 +288,7 @@ pub(crate) fn read_bounded_ipc_frame<R: Read>(
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn try_forward_to_running_instance(ipc_addr_path: &std::path::Path, items: &[String]) -> bool {
     let Ok(addr_str) = fs::read_to_string(ipc_addr_path) else {
         return false;
@@ -350,6 +321,7 @@ fn try_forward_to_running_instance(ipc_addr_path: &std::path::Path, items: &[Str
     n == INSTANCE_IPC_ACK.len() && &ack[..n] == INSTANCE_IPC_ACK
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn start_instance_ipc_listener(app_handle: AppHandle, ipc_addr_path: std::path::PathBuf) {
     let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
         return;
@@ -387,6 +359,7 @@ fn start_instance_ipc_listener(app_handle: AppHandle, ipc_addr_path: std::path::
     });
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 pub(crate) fn format_linux_desktop_entry(exe_str: &str) -> Option<String> {
     if exe_str.is_empty() || exe_str.chars().any(|c| c.is_control()) {
@@ -409,6 +382,7 @@ pub(crate) fn format_linux_desktop_entry(exe_str: &str) -> Option<String> {
     ))
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn register_os_url_scheme_best_effort() {
     #[cfg(target_os = "linux")]
     {
@@ -498,6 +472,8 @@ fn register_os_url_scheme_best_effort() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    crate::logging::install_panic_hook();
+
     let app = tauri::Builder::default()
         .setup(|app| {
             let raw_args: Vec<String> = std::env::args().skip(1).collect();
@@ -510,29 +486,33 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .expect("Failed to find app data directory");
+
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             let ipc_addr_path = data_dir.join("instance_ipc.addr");
 
             if !allow_multiple {
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if try_forward_to_running_instance(&ipc_addr_path, &startup_items) {
                     std::process::exit(0);
                 }
-
-                // Setup log rotation. Panicking here is acceptable because logging is a critical feature.
-                if let Err(e) = setup_log_rotation(app.handle()) {
-                    // We can't use the logger here yet, so we'll panic with a detailed error.
-                    panic!("Failed to setup log rotation: {}", e);
-                }
             } else {
                 info!(
-                    "Multi-instance mode enabled (--allow-multiple); skipping single-instance IPC forwarding and log rotation."
+                    "Multi-instance mode enabled (--allow-multiple); skipping single-instance IPC forwarding."
                 );
             }
+
+            info!(
+                "App started: v{} ({}/{})",
+                app.package_info().version,
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            );
 
             let wallet_path = data_dir.join("wallet_data");
             if !wallet_path.exists() {
                 fs::create_dir_all(&wallet_path).expect("Failed to create wallet data directory");
             }
-            info!("Using wallet data path: {}", wallet_path.display());
+            log::debug!("Wallet data directory initialized");
 
             let service = AppService::new(&wallet_path).expect("Failed to create AppService");
             let app_state =
@@ -544,6 +524,7 @@ pub fn run() {
                 *guard = startup_items;
             }
             app.manage(app_state);
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if !allow_multiple {
                 start_instance_ipc_listener(app.handle().clone(), ipc_addr_path);
                 register_os_url_scheme_best_effort();
@@ -557,22 +538,32 @@ pub fn run() {
             LogBuilder::default()
                 .targets([
                     Target::new(TargetKind::Stdout),
-                    Target::new(TargetKind::Webview),
                     Target::new(TargetKind::LogDir {
                         file_name: Some("human_money_app".into()),
                     }),
                 ])
-                .level(LevelFilter::Info)
+                .max_file_size(512 * 1024)
+                .rotation_strategy(RotationStrategy::KeepSome(2))
+                .level(LevelFilter::Debug)
+                .filter(|metadata| {
+                    crate::logging::should_log_record(
+                        metadata.target(),
+                        metadata.level(),
+                        crate::logging::is_debug_logging_enabled(),
+                    )
+                })
                 .timezone_strategy(TimezoneStrategy::UseLocal)
                 .format(move |out, message, record| {
                     let now = Local::now();
                     let date = now.format("%Y-%m-%d");
                     let time = now.format("%H:%M:%S");
+                    let target = crate::logging::compact_target(record.target());
                     out.finish(format_args!(
-                        "[{date}][{time}][{level}] {message}",
+                        "[{date} {time}][{level}][{target}] {message}",
                         date = date,
                         time = time,
                         level = record.level(),
+                        target = target,
                         message = message
                     ));
                 })
@@ -608,11 +599,15 @@ pub fn run() {
             validate_mnemonic,
             get_local_instance_id,
             get_latest_logs,
+            get_debug_logging,
+            set_debug_logging,
             peek_startup_launch_items,
             ack_startup_launch_item,
             get_user_id,
             get_user_profile,
             get_total_balance_by_currency,
+            get_endorsement_overview,
+            get_creator_balances,
             get_voucher_summaries,
             get_voucher_details,
             get_active_asset_classes,
@@ -626,6 +621,8 @@ pub fn run() {
             patch_security_policy,
             get_reach_preset,
             apply_reach_preset,
+            get_storage_usage_summary,
+            clear_local_cache,
             log_to_backend,
             // Multi-signature commands
             create_signing_request_bundle,
@@ -669,6 +666,7 @@ pub fn run() {
             // Wallet Backups
             probe_wallet_backup,
             export_wallet_backup_file,
+            mark_wallet_backup_exported,
             sync_wallet_backup_folder,
             inspect_wallet_backup,
             restore_wallet_backup,
@@ -700,6 +698,7 @@ pub fn run() {
             delete_ad,
             get_ad_image,
             get_market_view,
+            get_known_card_names,
             export_forward_card,
             resolve_card_recipient,
             import_contact_card,
@@ -728,11 +727,13 @@ pub fn run() {
             get_sync_overview_status,
             deposit_transfer_to_post,
             send_signing_request_via_post,
+            send_payment_request_via_post,
             reply_detached_signature_via_post,
             accept_wot_handshake,
-            send_market_inquiry_via_post,
-            send_market_inquiry_message_via_post,
-            mark_inquiry_read,
+            start_message_thread_via_post,
+            send_thread_reply_via_post,
+            mark_message_thread_read,
+            dismiss_message_thread,
             dismiss_pending_post_item,
             confirm_pending_post_payment,
             get_post_inbox_summary,
@@ -752,6 +753,11 @@ pub fn run() {
             inspect_emergency_kit_uri,
             verify_recovery_rehearsal,
             snooze_recovery_rehearsal,
+            export_sync_update_zip,
+            get_update_settings,
+            set_update_auto_check,
+            check_for_updates,
+            download_verified_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -767,10 +773,13 @@ pub fn run() {
 
 #[cfg(test)]
 mod launch_tests {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     use super::{
-        constant_time_eq, extract_launch_items_from_args, format_linux_desktop_entry,
-        has_allow_multiple_flag, parse_authenticated_ipc_frame, parse_ipc_addr_file,
-        read_bounded_ipc_frame, write_ipc_addr_file, MAX_LAUNCH_FILE_BYTES,
+        constant_time_eq, format_linux_desktop_entry, parse_authenticated_ipc_frame,
+        parse_ipc_addr_file, read_bounded_ipc_frame, write_ipc_addr_file,
+    };
+    use super::{
+        extract_launch_items_from_args, has_allow_multiple_flag, MAX_LAUNCH_FILE_BYTES,
         MAX_STARTUP_LAUNCH_ITEMS,
     };
 
@@ -859,6 +868,7 @@ mod launch_tests {
         assert_eq!(extracted[5], exact_max_path.to_string_lossy());
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn test_constant_time_eq_semantics() {
         assert!(constant_time_eq(b"", b""));
@@ -869,6 +879,7 @@ mod launch_tests {
         assert!(!constant_time_eq(&[0x00; 4], &[0x00, 0x00, 0x01, 0x00]));
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn test_ipc_addr_file_parse_and_atomic_write() {
         let valid_token = "0123456789abcdef0123456789abcdef";
@@ -882,9 +893,8 @@ mod launch_tests {
         // Extra trailing field rejected
         assert!(parse_ipc_addr_file(&format!("127.0.0.1:12345 {} extra", valid_token)).is_none());
 
-        let dir = TempDirGuard(
-            std::env::temp_dir().join(format!("ipc-addr-{}", uuid::Uuid::new_v4())),
-        );
+        let dir =
+            TempDirGuard(std::env::temp_dir().join(format!("ipc-addr-{}", uuid::Uuid::new_v4())));
         let path = dir.0.join("instance_ipc.addr");
         let addr: std::net::SocketAddr = "127.0.0.1:45678".parse().unwrap();
         write_ipc_addr_file(&path, addr, valid_token).unwrap();
@@ -902,6 +912,7 @@ mod launch_tests {
         assert_eq!(parsed_token, valid_token);
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn test_parse_authenticated_ipc_frame_and_bounded_reader() {
         struct InterruptedOnceReader {
@@ -951,10 +962,11 @@ mod launch_tests {
 
         // Wrong token, missing newline, and invalid JSON rejected
         assert!(parse_authenticated_ipc_frame(&valid_frame, wrong_token).is_none());
-        assert!(
-            parse_authenticated_ipc_frame(format!("HUMOCO_IPC_V1 {}", token).as_bytes(), token)
-                .is_none()
-        );
+        assert!(parse_authenticated_ipc_frame(
+            format!("HUMOCO_IPC_V1 {}", token).as_bytes(),
+            token
+        )
+        .is_none());
         assert!(parse_authenticated_ipc_frame(
             format!("HUMOCO_IPC_V1 {}\n{{not-json", token).as_bytes(),
             token
@@ -1035,6 +1047,7 @@ mod launch_tests {
         assert_eq!(timeout_err.kind(), std::io::ErrorKind::TimedOut);
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn test_format_linux_desktop_entry_rejects_control_and_escapes() {
         assert!(format_linux_desktop_entry("/tmp/app\nExec=sh").is_none());

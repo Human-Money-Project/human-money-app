@@ -1,6 +1,7 @@
 // src/components/wallet/VoucherDetailsModals.tsx
 import { useTranslation } from 'react-i18next';
 import { contactService } from '../../services/contactService';
+import { isExactSameUserId } from '../../utils/userIdHelper';
 import type { ProtectActionFn } from '../../utils/fileIo';
 import { ConfirmationModal } from '../ui/ConfirmationModal';
 import ContactDialog from '../contacts/ContactDialog';
@@ -14,6 +15,7 @@ interface VoucherDetailsModalsProps {
     contacts: Contact[];
     protectAction: ProtectActionFn;
     showExportModal: boolean;
+    missingSignaturesSummary?: string | null;
     onCloseExportModal: () => void;
     onConfigRefresh: (config: AppConfigDto) => void;
     onAskSaved: (savedPath: string) => void;
@@ -46,6 +48,7 @@ export function VoucherDetailsModals({
     contacts,
     protectAction,
     showExportModal,
+    missingSignaturesSummary,
     onCloseExportModal,
     onConfigRefresh,
     onAskSaved,
@@ -80,6 +83,7 @@ export function VoucherDetailsModals({
                 onConfigRefresh={onConfigRefresh}
                 contacts={contacts}
                 onSuccess={onAskSaved}
+                missingSignaturesSummary={missingSignaturesSummary}
             />
 
             {pendingSigImport && (
@@ -135,7 +139,10 @@ export function VoucherDetailsModals({
                 existingContact={existingContact}
                 initialProfile={
                     pendingContactDID
-                        ? voucher.signatures.find((s) => s.signerId === pendingContactDID)?.details
+                        ? voucher.signatures.find((s) => s.signerId === pendingContactDID)?.details ??
+                          (isExactSameUserId(pendingContactDID, voucher.creator.id)
+                              ? voucher.creator
+                              : undefined)
                         : voucher.creator
                 }
                 initialDid={pendingContactDID || voucher.creator.id}

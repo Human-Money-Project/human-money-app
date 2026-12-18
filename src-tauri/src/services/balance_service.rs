@@ -1,5 +1,5 @@
-use crate::models::FrontendError;
 use crate::AppState;
+use crate::models::FrontendError;
 
 pub const FIXED_SCALE: i128 = 100_000_000;
 
@@ -18,9 +18,11 @@ pub fn get_user_profile_impl(
 ) -> Result<crate::models::FrontendUserProfile, FrontendError> {
     let service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
     let profile = service
-        .with_wallet(|w| w.profile.to_public_profile())
+        .with_wallet(|w| {
+            crate::models::FrontendUserProfile::from_user_profile(&w.profile, Some(w.get_user_id()))
+        })
         .map_err(FrontendError::from)?;
-    Ok(profile.into())
+    Ok(profile)
 }
 
 pub fn get_user_id_impl(state: &AppState) -> Result<String, FrontendError> {
@@ -380,6 +382,27 @@ pub(crate) fn build_enriched_voucher_details(
         .id
         .as_deref()
         .unwrap_or("");
+    let now_utc = chrono::Utc::now();
+    let now_rfc3339 = now_utc.to_rfc3339();
+    let is_expired = raw_details.voucher.is_expired(Some(&now_rfc3339));
+    let expired_days = if is_expired {
+        chrono::DateTime::parse_from_rfc3339(&raw_details.voucher.valid_until)
+            .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_days().max(0) as u64)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let past_l2_retention = raw_details
+        .voucher
+        .transactions
+        .first()
+        .and_then(|init| init.deletable_at.as_deref())
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .is_some_and(|dt| now_utc > dt.with_timezone(&chrono::Utc));
+
+    frontend_details.is_expired = is_expired;
+    frontend_details.expired_days = expired_days;
+    frontend_details.past_l2_retention = past_l2_retention;
     frontend_details.trust =
         state.evaluate_voucher_trust(w, creator_id, &raw_details.voucher.signatures);
     if let Some(anchor_id) = raw_details.voucher.layer2_anchor {
@@ -391,6 +414,161 @@ pub(crate) fn build_enriched_voucher_details(
         }
     }
     Ok(frontend_details)
+}
+
+pub fn compute_creator_balances(
+    w: &human_money_core::wallet::Wallet,
+    id: &human_money_core::models::profile::UserIdentity,
+) -> Vec<crate::models::FrontendCreatorBalanceSummary> {
+    use human_money_core::wallet::instance::VoucherStatus;
+    use std::collections::BTreeMap;
+
+    #[derive(Default)]
+    struct Bucket {
+        standard_uuid: String,
+        unit: String,
+        abbreviation: Option<String>,
+        is_test_voucher: bool,
+        active_val: i128,
+        expired_val: i128,
+        active_count: usize,
+        expired_count: usize,
+    }
+
+    let now_utc = chrono::Utc::now();
+    let now_rfc3339 = now_utc.to_rfc3339();
+    let summaries = w.list_vouchers(Some(id), None, None, None);
+    let summary_amounts: std::collections::HashMap<String, String> = summaries
+        .into_iter()
+        .map(|s| (s.local_instance_id, s.current_amount))
+        .collect();
+
+    let mut by_creator: BTreeMap<String, BTreeMap<(String, String, bool), Bucket>> =
+        BTreeMap::new();
+
+    for (local_id, inst) in &w.voucher_store.vouchers {
+        if matches!(
+            inst.status,
+            VoucherStatus::Archived
+                | VoucherStatus::Quarantined { .. }
+                | VoucherStatus::Incomplete { .. }
+        ) {
+            continue;
+        }
+        if inst.voucher.is_to_creator(&id.user_id) {
+            continue;
+        }
+        if inst
+            .voucher
+            .transactions
+            .iter()
+            .any(|tx| tx.t_type == "redeem" || tx.t_type == "claim")
+        {
+            continue;
+        }
+        let Some(raw_creator) = inst.voucher.creator_profile.id.as_deref() else {
+            continue;
+        };
+        let creator_did = crate::state::canonicalize_did(raw_creator)
+            .unwrap_or_else(|_| raw_creator.trim().to_string());
+        if creator_did.is_empty() {
+            continue;
+        }
+
+        let is_expired = matches!(inst.status, VoucherStatus::Expired)
+            || inst.voucher.is_expired(Some(&now_rfc3339));
+
+        // Note: Core's `list_vouchers` returns `"0"` for `VoucherStatus::Expired`.
+        // For unredeemed expired vouchers, inspect the last transaction directly so
+        // courtesy-redeemable balance still surfaces in creator balance lookups.
+        let val = if !is_expired {
+            summary_amounts
+                .get(local_id)
+                .and_then(|s| parse_fixed_point(s))
+                .unwrap_or(0)
+        } else if let Some(last_tx) = inst.voucher.transactions.last() {
+            let amt_str = if last_tx.sender_id.as_deref() == Some(id.user_id.as_str())
+                && last_tx.sender_remaining_amount.is_some()
+            {
+                last_tx.sender_remaining_amount.as_deref().unwrap_or("0")
+            } else if last_tx.sender_id.is_none()
+                && last_tx.sender_remaining_amount.is_some()
+                && last_tx.recipient_id != id.user_id
+            {
+                "0"
+            } else {
+                last_tx.amount.as_str()
+            };
+            parse_fixed_point(amt_str).unwrap_or(0)
+        } else {
+            parse_fixed_point(&inst.voucher.nominal_value.amount).unwrap_or(0)
+        };
+        if val <= 0 {
+            continue;
+        }
+
+        let unit = canonical_asset_unit(&inst.voucher.nominal_value);
+        let is_test = inst.voucher.non_redeemable_test_voucher;
+        let std_uuid = inst.voucher.voucher_standard.uuid.clone();
+        let abbr = inst.voucher.nominal_value.abbreviation.clone();
+
+        let buckets = by_creator.entry(creator_did).or_default();
+        let entry = buckets
+            .entry((std_uuid.clone(), unit.clone(), is_test))
+            .or_insert_with(|| Bucket {
+                standard_uuid: std_uuid,
+                unit,
+                abbreviation: abbr,
+                is_test_voucher: is_test,
+                ..Default::default()
+            });
+
+        if is_expired {
+            entry.expired_val = entry.expired_val.saturating_add(val);
+            entry.expired_count += 1;
+        } else if matches!(inst.status, VoucherStatus::Active) {
+            entry.active_val = entry.active_val.saturating_add(val);
+            entry.active_count += 1;
+        }
+    }
+
+    by_creator
+        .into_iter()
+        .filter_map(|(creator_did, buckets)| {
+            let balances: Vec<crate::models::FrontendCreatorCurrencyBalance> = buckets
+                .into_values()
+                .filter(|b| b.active_count > 0 || b.expired_count > 0)
+                .map(|b| crate::models::FrontendCreatorCurrencyBalance {
+                    standard_uuid: b.standard_uuid,
+                    unit: b.unit,
+                    abbreviation: b.abbreviation,
+                    is_test_voucher: b.is_test_voucher,
+                    active_amount: format_fixed_point(b.active_val),
+                    expired_amount: format_fixed_point(b.expired_val),
+                    active_count: b.active_count,
+                    expired_count: b.expired_count,
+                })
+                .collect();
+            if balances.is_empty() {
+                None
+            } else {
+                Some(crate::models::FrontendCreatorBalanceSummary {
+                    creator_did,
+                    balances,
+                })
+            }
+        })
+        .collect()
+}
+
+pub fn get_creator_balances_impl(
+    state: &AppState,
+) -> Result<Vec<crate::models::FrontendCreatorBalanceSummary>, FrontendError> {
+    let service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
+    let list = service
+        .with_wallet_and_identity(compute_creator_balances)
+        .map_err(FrontendError::from)?;
+    Ok(list)
 }
 
 pub fn get_voucher_details_impl(
@@ -565,6 +743,82 @@ pub fn get_event_history_impl(
     Ok(events.into_iter().map(Into::into).collect())
 }
 
+/// Returns a role- and standard-separated overview of given and received endorsements,
+/// enriching counterparty display names from the local address book (canonical pubkey match)
+/// before falling back to embedded signature profile details.
+pub fn get_endorsement_overview_impl(
+    state: &AppState,
+) -> Result<crate::models::FrontendEndorsementOverview, FrontendError> {
+    let (mut service, resolved_pw) =
+        state.authorize_and_lock_secret(crate::state::RequiredAccess::Unlocked, None)?;
+    let core_overview = service
+        .get_endorsement_overview()
+        .map_err(FrontendError::from)?;
+
+    let contacts = state
+        .get_cached_contacts()
+        .or_else(|_| state.load_contacts(&mut service, resolved_pw.as_deref().map(|s| s.as_str())))
+        .unwrap_or_default();
+
+    let mut name_by_pk: std::collections::HashMap<[u8; 32], String> =
+        std::collections::HashMap::new();
+    for contact in &contacts {
+        if let Some(name) = crate::state::format_contact_display_name(contact) {
+            if let Ok(validated) = human_money_core::ValidatedUserId::parse(&contact.did) {
+                name_by_pk
+                    .entry(validated.public_key_bytes())
+                    .or_insert(name);
+            }
+        }
+    }
+
+    let resolve_counterparty_name = |did: &str, core_fallback: Option<String>| -> Option<String> {
+        if let Ok(validated) = human_money_core::ValidatedUserId::parse(did) {
+            if let Some(local_name) = name_by_pk.get(&validated.public_key_bytes()) {
+                return Some(local_name.clone());
+            }
+        }
+        core_fallback
+    };
+
+    let mut fe_overview: crate::models::FrontendEndorsementOverview = core_overview.into();
+    for group in &mut fe_overview.groups {
+        let mut resolved_by_pk: std::collections::HashMap<[u8; 32], String> =
+            std::collections::HashMap::new();
+        for cp in &mut group.counterparties {
+            let resolved =
+                resolve_counterparty_name(&cp.counterparty_did, cp.counterparty_name.take());
+            cp.counterparty_name = resolved.clone();
+            if let (Some(name), Ok(validated)) = (
+                resolved.as_ref(),
+                human_money_core::ValidatedUserId::parse(&cp.counterparty_did),
+            ) {
+                resolved_by_pk
+                    .entry(validated.public_key_bytes())
+                    .or_insert_with(|| name.clone());
+            }
+            for entry in &mut cp.entries {
+                let entry_resolved = resolve_counterparty_name(
+                    &entry.counterparty_did,
+                    entry.counterparty_name.take(),
+                );
+                entry.counterparty_name = entry_resolved.or_else(|| resolved.clone());
+            }
+        }
+        for entry in &mut group.all_entries {
+            let entry_resolved =
+                resolve_counterparty_name(&entry.counterparty_did, entry.counterparty_name.take());
+            let group_fallback = entry_resolved.or_else(|| {
+                human_money_core::ValidatedUserId::parse(&entry.counterparty_did)
+                    .ok()
+                    .and_then(|v| resolved_by_pk.get(&v.public_key_bytes()).cloned())
+            });
+            entry.counterparty_name = group_fallback;
+        }
+    }
+    Ok(fe_overview)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,10 +834,130 @@ mod tests {
     }
 
     #[test]
+    fn test_get_endorsement_overview_rejects_locked_and_enriches_contact_names() {
+        let dir = TempDirGuard(crate::test_support::temp_test_dir(
+            "balance_endorsement_overview",
+        ));
+        let pw = "pw-endorsements";
+        let (mut svc_locked, _) =
+            test_utils::setup_service_with_profile(&dir.0.join("bob"), &ACTORS.bob, "Bob", pw);
+        svc_locked.logout();
+        let locked_state = AppState::new(svc_locked);
+
+        let locked_err = get_endorsement_overview_impl(&locked_state)
+            .expect_err("Locked wallet must reject get_endorsement_overview_impl");
+        assert_eq!(locked_err.code, "error.wallet.locked");
+
+        let (mut alice_svc, _) = test_utils::setup_service_with_profile(
+            &dir.0.join("alice"),
+            &ACTORS.alice,
+            "Alice",
+            pw,
+        );
+        alice_svc.unlock_session(pw, 600).unwrap();
+        let alice_did = alice_svc
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let minuto_toml =
+            test_utils::generate_signed_standard_toml("voucher_standards/minuto_v1/standard.toml");
+        let draft = alice_svc
+            .create_new_voucher(
+                &minuto_toml,
+                human_money_core::NewVoucherData {
+                    creator_profile: human_money_core::models::profile::PublicProfile {
+                        id: Some(alice_did.clone()),
+                        first_name: Some("Alice".into()),
+                        last_name: Some("Creator".into()),
+                        ..Default::default()
+                    },
+                    nominal_value: human_money_core::models::voucher::ValueDefinition {
+                        amount: "50".into(),
+                        ..Default::default()
+                    },
+                    validity_duration: Some("P3Y".into()),
+                    ..Default::default()
+                },
+                Some(pw),
+            )
+            .unwrap();
+
+        let (mut bob_svc, _) = test_utils::setup_service_with_profile(
+            &dir.0.join("bob_unlocked"),
+            &ACTORS.bob,
+            "Bob",
+            pw,
+        );
+        bob_svc.unlock_session(pw, 600).unwrap();
+        bob_svc
+            .create_detached_signature_response_bundle(
+                &draft,
+                "witness",
+                Some("Seen at city hall"),
+                false,
+                human_money_core::ContainerConfig::TargetDid(
+                    alice_did.clone(),
+                    human_money_core::PrivacyMode::TrialDecryption,
+                ),
+                Some(pw),
+            )
+            .unwrap();
+
+        let bob_state = AppState::new(bob_svc);
+        // Save a local contact override with bare `did:key:...` (different DID form, same 32-byte pubkey)
+        let raw_pk_part = alice_did.split('@').next_back().unwrap_or(&alice_did);
+        let bare_alice_did = raw_pk_part.to_string();
+        let contact = crate::models::FrontendContact {
+            did: bare_alice_did,
+            profile: crate::models::FrontendUserProfile {
+                first_name: Some("AliceLocal".into()),
+                last_name: Some("AddressBook".into()),
+                ..Default::default()
+            },
+            tags: vec![],
+            added_at: Utc::now().to_rfc3339(),
+            notes: None,
+            trust_level: Some(1),
+            desired_hops: None,
+            has_peer_list: false,
+            peer_list_updated_at: None,
+            syncs: vec![],
+        };
+        {
+            let mut s = bob_state.service.lock().unwrap();
+            bob_state.save_contact(&mut s, contact, Some(pw)).unwrap();
+        }
+
+        let overview = get_endorsement_overview_impl(&bob_state)
+            .expect("Unlocked wallet should return overview");
+        assert_eq!(overview.groups.len(), 1);
+        let g = &overview.groups[0];
+        assert_eq!(g.role, "witness");
+        assert!(!g.carries_liability);
+        assert_eq!(g.counterparties.len(), 1);
+        assert_eq!(
+            g.counterparties[0].counterparty_name.as_deref(),
+            Some("AliceLocal AddressBook")
+        );
+        assert_eq!(
+            g.counterparties[0].entries[0].counterparty_name.as_deref(),
+            Some("AliceLocal AddressBook")
+        );
+        assert_eq!(
+            g.all_entries[0].counterparty_name.as_deref(),
+            Some("AliceLocal AddressBook")
+        );
+        assert_eq!(
+            g.counterparties[0].entries[0].statement.as_deref(),
+            Some("Seen at city hall")
+        );
+    }
+
+    #[test]
     fn test_get_event_history_uses_cache() {
         let dir = TempDirGuard(crate::test_support::temp_test_dir("balance_event_history"));
         let pw = "pw-events";
-        let (mut svc, _) = test_utils::setup_service_with_profile(&dir.0, &ACTORS.alice, "Alice", pw);
+        let (mut svc, _) =
+            test_utils::setup_service_with_profile(&dir.0, &ACTORS.alice, "Alice", pw);
         svc.unlock_session(pw, 600).unwrap();
         let state = AppState::new(svc);
 
@@ -595,7 +969,11 @@ mod tests {
             voucher_id: format!("vid_{id}"),
             bff_data: Default::default(),
         };
-        state.set_cached_events(Some(vec![mk_event("ev-1"), mk_event("ev-2"), mk_event("ev-3")]));
+        state.set_cached_events(Some(vec![
+            mk_event("ev-1"),
+            mk_event("ev-2"),
+            mk_event("ev-3"),
+        ]));
 
         assert!(get_event_history_impl(0, 0, &state).unwrap().is_empty());
 
@@ -644,7 +1022,10 @@ mod tests {
         assert_eq!(parse_fixed_point("1.ab"), None);
         assert_eq!(parse_fixed_point("++2.1"), None);
         assert_eq!(parse_fixed_point("1.+2"), None);
-        assert_eq!(parse_fixed_point("9999999999999999999999999999999999"), None);
+        assert_eq!(
+            parse_fixed_point("9999999999999999999999999999999999"),
+            None
+        );
         assert_eq!(format_fixed_point(1), "0.00000001");
         assert_eq!(format_fixed_point(-100_000_000), "-1");
     }
@@ -657,9 +1038,9 @@ mod tests {
         description: Option<&str>,
         pw: &str,
     ) -> (String, String, String) {
+        use human_money_core::NewVoucherData;
         use human_money_core::models::profile::PublicProfile;
         use human_money_core::models::voucher::ValueDefinition;
-        use human_money_core::NewVoucherData;
         let v = svc
             .create_new_voucher(
                 ft_toml,
@@ -726,17 +1107,24 @@ mod tests {
 
         let dir = TempDirGuard(crate::test_support::temp_test_dir("balance_scenarios"));
         let pw = "pw-scenarios";
-        let (mut svc_alice, _) =
-            test_utils::setup_service_with_profile(&dir.0.join("alice"), &ACTORS.alice, "Alice", pw);
+        let (mut svc_alice, _) = test_utils::setup_service_with_profile(
+            &dir.0.join("alice"),
+            &ACTORS.alice,
+            "Alice",
+            pw,
+        );
         let (mut svc_bob, _) =
             test_utils::setup_service_with_profile(&dir.0.join("bob"), &ACTORS.bob, "Bob", pw);
         svc_alice.unlock_session(pw, 600).unwrap();
         svc_bob.unlock_session(pw, 600).unwrap();
 
-        let alice_id = svc_alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-        let bob_id = svc_bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-        let ft_toml =
-            test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+        let alice_id = svc_alice
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let bob_id = svc_bob
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let ft_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
 
         let (alice_local_id, alice_voucher_id, std_uuid) =
             mint_ft_voucher(&mut svc_alice, &ft_toml, &alice_id, "60", None, pw);
@@ -755,9 +1143,25 @@ mod tests {
         assert_eq!(b1[0].net_balance, "0");
 
         // Scenario 2: Alice sends 20 to Bob (40 own remaining), Bob mints & sends 15 to Alice
-        transfer_ft(&mut svc_alice, &mut svc_bob, &bob_id, &alice_local_id, "20", &standards, pw);
+        transfer_ft(
+            &mut svc_alice,
+            &mut svc_bob,
+            &bob_id,
+            &alice_local_id,
+            "20",
+            &standards,
+            pw,
+        );
         let (bob_local_id, _, _) = mint_ft_voucher(&mut svc_bob, &ft_toml, &bob_id, "15", None, pw);
-        transfer_ft(&mut svc_bob, &mut svc_alice, &alice_id, &bob_local_id, "15", &standards, pw);
+        transfer_ft(
+            &mut svc_bob,
+            &mut svc_alice,
+            &alice_id,
+            &bob_local_id,
+            "15",
+            &standards,
+            pw,
+        );
 
         let b2 = svc_alice
             .with_wallet_and_identity(calculate_aggregated_balances)
@@ -847,12 +1251,13 @@ mod tests {
 
     #[test]
     fn s06_f6_calculate_aggregated_balances_unit_key_test_prefix_and_expired_handling() {
-        use human_money_core::wallet::instance::VoucherStatus;
         use human_money_core::NewVoucherData;
+        use human_money_core::wallet::instance::VoucherStatus;
 
         let dir = TempDirGuard(crate::test_support::temp_test_dir("s06_f6_balances"));
         let pw = "pw-s06-f6";
-        let (mut svc, _) = test_utils::setup_service_with_profile(&dir.0, &ACTORS.alice, "Alice", pw);
+        let (mut svc, _) =
+            test_utils::setup_service_with_profile(&dir.0, &ACTORS.alice, "Alice", pw);
         svc.unlock_session(pw, 600).unwrap();
 
         let minuto_toml =
@@ -979,10 +1384,10 @@ mod tests {
 
     #[test]
     fn test_voucher_summary_and_details_archive_zero_amount_and_canonical_unit() {
+        use human_money_core::NewVoucherData;
         use human_money_core::models::profile::PublicProfile;
         use human_money_core::models::voucher::ValueDefinition;
         use human_money_core::wallet::instance::VoucherStatus;
-        use human_money_core::NewVoucherData;
 
         assert_eq!(
             canonical_asset_unit(&ValueDefinition {
@@ -1011,11 +1416,11 @@ mod tests {
 
         let dir = TempDirGuard(crate::test_support::temp_test_dir("balance_zero_archive"));
         let pw = "pw-zero-archive";
-        let (mut svc, _) = test_utils::setup_service_with_profile(&dir.0, &ACTORS.alice, "Alice", pw);
+        let (mut svc, _) =
+            test_utils::setup_service_with_profile(&dir.0, &ACTORS.alice, "Alice", pw);
         svc.unlock_session(pw, 600).unwrap();
         let user_id = svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
-        let ft_toml =
-            test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+        let ft_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
 
         let active_v = svc
             .create_new_voucher(
@@ -1043,14 +1448,22 @@ mod tests {
         let zero_id = "zero-active-local".to_string();
         {
             let wallet = svc.get_wallet_mut().unwrap();
-            let mut zero_inst = wallet.voucher_store.vouchers.get(&active_id).unwrap().clone();
+            let mut zero_inst = wallet
+                .voucher_store
+                .vouchers
+                .get(&active_id)
+                .unwrap()
+                .clone();
             zero_inst.status = VoucherStatus::Active;
             zero_inst.voucher.voucher_id = "vid-zero-active".into();
             zero_inst.voucher.nominal_value.amount = "0".into();
             zero_inst.voucher.nominal_value.description = None;
             zero_inst.voucher.creator_profile.service_offer = Some("Repair Fallback".into());
             zero_inst.voucher.transactions.clear();
-            wallet.voucher_store.vouchers.insert(zero_id.clone(), zero_inst);
+            wallet
+                .voucher_store
+                .vouchers
+                .insert(zero_id.clone(), zero_inst);
         }
 
         let state = AppState::new(svc);

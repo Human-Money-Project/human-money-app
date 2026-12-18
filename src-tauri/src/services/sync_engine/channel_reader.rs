@@ -1,8 +1,6 @@
 use std::collections::HashSet;
 
-use crate::models::{
-    FrontendAddressBook, FrontendError, FrontendPublicSyncInfo, FrontendSyncDescriptor,
-};
+use crate::models::{FrontendError, FrontendPublicSyncInfo, FrontendSyncDescriptor};
 use crate::services::common::{
     canonical_drop_pub_hex, normalize_sync_url, DropChannelSigner, SyncIdentityContext,
 };
@@ -14,9 +12,9 @@ use crate::session::SessionToken;
 use crate::settings::{SecurityPolicy, StoredPublicSync, UiPreferences, MAX_POLLED_SYNCS};
 use crate::state::{
     apply_revocation_notice, apply_revocation_notice_to_address_book, canonicalize_did,
-    clear_revocation, AppState, EncryptedBatchCommit, StoredBackupSyncState, StoredPostState,
-    StoredSyncState, BACKUP_SYNC_STATE_KEY, CONTACTS_DATA_NAME, MARKET_CARD_STORE_KEY,
-    MARKET_POST_STATE_KEY, MARKET_SYNC_KEY,
+    clear_revocation, load_store_opt, load_store_or_default, save_store, AppState,
+    ProfileBatchCommit, StoredSyncState, STORE_ADDRESS_BOOK, STORE_BACKUP_SYNC_STATE,
+    STORE_MARKET_CARDS, STORE_MARKET_SYNC, STORE_POST_POLL_CACHE,
 };
 use crate::sync_client::{self, IndexFetchResult, SlotFetchResult};
 
@@ -42,21 +40,18 @@ pub(crate) fn save_channel_max_bytes_updates(
         return;
     }
     let _ = state.with_session(session, |service| {
-        let mut sync_state: StoredSyncState = match crate::state::load_encrypted_json_or_default(
-            service,
-            MARKET_SYNC_KEY,
-            password,
-        ) {
-            Ok(s) => s,
-            Err(e) => {
-                log::warn!(
-                    "Failed to load {} before updating channel max bytes: {}",
-                    MARKET_SYNC_KEY,
-                    e
-                );
-                return Ok(());
-            }
-        };
+        let mut sync_state: StoredSyncState =
+            match load_store_or_default(service, STORE_MARKET_SYNC, password) {
+                Ok(s) => s,
+                Err(e) => {
+                    log::warn!(
+                        "Failed to load {} before updating channel max bytes: {}",
+                        STORE_MARKET_SYNC.key,
+                        e
+                    );
+                    return Ok(());
+                }
+            };
         let mut changed = false;
         for (write_url, channel, mb) in updates {
             if *mb > 0 {
@@ -71,7 +66,7 @@ pub(crate) fn save_channel_max_bytes_updates(
             if let Err(e) = state.save_sync_state(service, &sync_state, password) {
                 log::warn!(
                     "Failed to save {} after channel max bytes update: {}",
-                    MARKET_SYNC_KEY,
+                    STORE_MARKET_SYNC.key,
                     e
                 );
             }
@@ -82,37 +77,21 @@ pub(crate) fn save_channel_max_bytes_updates(
 
 pub(crate) fn collect_upload_targets_for_channel(
     security_policy: &SecurityPolicy,
+    own_sync: Option<&FrontendSyncDescriptor>,
+    my_prefix: Option<&str>,
     channel: &str,
 ) -> Vec<humoco_market::DropDescriptor> {
-    let mut targets: Vec<humoco_market::DropDescriptor> = security_policy
-        .market_selected_syncs
-        .iter()
-        .filter(|d| !is_endpoint_revoked(&d.status) && canonical_drop_pub_hex(&d.drop_pub).is_ok())
-        .cloned()
-        .map(Into::into)
-        .collect();
-
-    for pd in &security_policy.public_syncs {
-        if pd.enabled
-            && !is_endpoint_revoked(&pd.status)
-            && !pd.write_url.is_empty()
-            && canonical_drop_pub_hex(&pd.drop_pub).is_ok()
-            && (pd.authorized_channels.is_empty()
-                || pd.authorized_channels.iter().any(|c| c == channel))
-        {
-            let Ok(clean_access_pk) = canonical_drop_pub_hex(&pd.access_pubkey) else {
-                continue;
-            };
-            targets.push(humoco_market::DropDescriptor {
-                write_url: pd.write_url.clone(),
-                read_url: pd.read_url.clone(),
-                slot_id: Some(clean_access_pk),
-                drop_pub: pd.drop_pub.clone(),
-            });
-        }
-    }
-
-    targets
+    crate::services::sync_endpoints::resolve_active_prioritized_sync_descriptors(
+        security_policy,
+        own_sync,
+        &[],
+        my_prefix,
+        Some(channel),
+        Some(humoco_market::MAX_CARD_DROPS),
+    )
+    .into_iter()
+    .map(Into::into)
+    .collect()
 }
 
 pub(crate) async fn ensure_cached_channel_max_bytes(
@@ -240,7 +219,7 @@ pub(crate) async fn check_revocations(
                     .last_revocation_check_at
                     .insert(rev_key, now_secs);
                 let committed = state.with_session(session, |service| {
-                    let mut batch = EncryptedBatchCommit::new();
+                    let mut batch = ProfileBatchCommit::new();
                     let mut updated_policy_local: Option<SecurityPolicy> = None;
 
                     if let Ok(mut fresh_policy) =
@@ -284,11 +263,7 @@ pub(crate) async fn check_revocations(
                         }
                     }
 
-                    match crate::state::load_encrypted_json_opt::<FrontendAddressBook>(
-                        service,
-                        CONTACTS_DATA_NAME,
-                        password,
-                    ) {
+                    match load_store_opt(service, STORE_ADDRESS_BOOK, password) {
                         Ok(Some(mut ab)) => {
                             if apply_revocation_notice_to_address_book(
                                 &mut ab,
@@ -325,7 +300,7 @@ pub(crate) async fn check_revocations(
                     .last_revocation_check_at
                     .insert(rev_key, now_secs);
                 let committed = state.with_session(session, |service| {
-                    let mut batch = EncryptedBatchCommit::new();
+                    let mut batch = ProfileBatchCommit::new();
                     let mut updated_policy_local: Option<SecurityPolicy> = None;
 
                     if let Ok(mut fresh_policy) =
@@ -360,11 +335,7 @@ pub(crate) async fn check_revocations(
                         }
                     }
 
-                    match crate::state::load_encrypted_json_opt::<FrontendAddressBook>(
-                        service,
-                        CONTACTS_DATA_NAME,
-                        password,
-                    ) {
+                    match load_store_opt(service, STORE_ADDRESS_BOOK, password) {
                         Ok(Some(mut ab)) => {
                             let mut ab_changed = false;
                             for contact in ab.contacts.values_mut() {
@@ -413,7 +384,7 @@ pub(crate) async fn check_revocations(
 type DirectPollTarget = (String, String, Option<String>);
 type PollTargetSets = (Vec<DirectPollTarget>, Vec<String>);
 
-fn collect_poll_targets(
+pub(super) fn collect_poll_targets(
     state: &AppState,
     service: &mut human_money_core::app_service::AppService,
     ui_prefs: &UiPreferences,
@@ -423,9 +394,33 @@ fn collect_poll_targets(
 ) -> PollTargetSets {
     let mut direct_fetches: Vec<(String, String, Option<String>)> = Vec::new();
     let mut index_urls = Vec::new();
+    let disabled_set: HashSet<String> = security_policy
+        .disabled_sync_urls
+        .iter()
+        .map(|u| normalize_sync_url(u))
+        .filter(|u| !u.is_empty())
+        .collect();
+
+    if let Some(own_desc) =
+        crate::services::common::load_active_own_sync_descriptor(state, service, password)
+    {
+        if !crate::services::sync_endpoints::is_url_in_disabled_set(&disabled_set, &own_desc) {
+            if let Some(ref sid) = own_desc.slot_id {
+                direct_fetches.push((
+                    own_desc.read_url,
+                    sid.clone(),
+                    my_prefix.map(str::to_string),
+                ));
+            } else {
+                index_urls.push(own_desc.read_url);
+            }
+        }
+    }
 
     for d in &security_policy.market_selected_syncs {
-        if !d.read_url.is_empty() {
+        if !d.read_url.is_empty()
+            && !crate::services::sync_endpoints::is_url_in_disabled_set(&disabled_set, d)
+        {
             if let Some(ref sid) = d.slot_id {
                 direct_fetches.push((
                     d.read_url.clone(),
@@ -440,7 +435,7 @@ fn collect_poll_targets(
 
     let reg = state.get_or_load_wot_register(service, password).ok();
     let card_store: Option<humoco_market::CardStore> =
-        match crate::state::load_encrypted_json_opt(service, MARKET_CARD_STORE_KEY, password) {
+        match load_store_opt(service, STORE_MARKET_CARDS, password) {
             Ok(c) => c,
             Err(e) => {
                 log::warn!("Failed to load CardStore in collect_poll_targets: {}", e);
@@ -462,6 +457,10 @@ fn collect_poll_targets(
                 let c_prefix = human_money_core::crypto::get_prefix_from_user_id(&c.did);
                 for d in c.syncs {
                     if !is_endpoint_revoked(&d.status)
+                        && !crate::services::sync_endpoints::is_url_in_disabled_set(
+                            &disabled_set,
+                            &d,
+                        )
                         && crate::sync_client::validate_sync_read_url(&d.read_url).is_ok()
                     {
                         if let Some(ref sid) = d.slot_id {
@@ -478,8 +477,15 @@ fn collect_poll_targets(
                         }
                     }
                     if let Some(ref rep) = d.replacement {
-                        if crate::sync_client::validate_sync_read_url(&rep.read_url).is_ok()
-                            && normalize_sync_url(&rep.read_url) != normalize_sync_url(&d.read_url)
+                        let rep_read_norm = normalize_sync_url(&rep.read_url);
+                        let rep_write_norm = normalize_sync_url(&rep.write_url);
+                        let rep_disabled = (!rep_read_norm.is_empty()
+                            && disabled_set.contains(&rep_read_norm))
+                            || (!rep_write_norm.is_empty()
+                                && disabled_set.contains(&rep_write_norm));
+                        if !rep_disabled
+                            && crate::sync_client::validate_sync_read_url(&rep.read_url).is_ok()
+                            && rep_read_norm != normalize_sync_url(&d.read_url)
                         {
                             index_urls.push(rep.read_url.clone());
                         }
@@ -509,6 +515,9 @@ fn collect_poll_targets(
                     &sc.card.payload.drops,
                     humoco_market::MAX_CARD_DROPS,
                 ) {
+                    if crate::services::sync_endpoints::is_url_in_disabled_set(&disabled_set, &d) {
+                        continue;
+                    }
                     if let Some(sid) = d.slot_id {
                         direct_fetches.push((d.read_url, sid, sc_prefix.clone()));
                     } else {
@@ -1464,7 +1473,7 @@ pub async fn save_public_sync_impl(
                     state, service, &policy, pw,
                 );
 
-                let mut batch = EncryptedBatchCommit::new();
+                let mut batch = ProfileBatchCommit::new();
                 batch.security_policy(policy);
                 if let Some(prof) = updated_profile {
                     batch.own_market_profile(prof);
@@ -1589,31 +1598,23 @@ pub async fn remove_public_sync_impl(
                     None
                 };
 
-                let updated_sync_state = crate::state::load_encrypted_json_opt::<StoredSyncState>(
-                    service,
-                    MARKET_SYNC_KEY,
-                    pw,
-                )
-                .map_err(FrontendError::from)?
-                .map(|mut sync_state| {
-                    purge_urls_from_sync_state(&mut sync_state, &removed_urls);
-                    sync_state
-                });
+                let updated_sync_state = load_store_opt(service, STORE_MARKET_SYNC, pw)
+                    .map_err(FrontendError::from)?
+                    .map(|mut sync_state| {
+                        purge_urls_from_sync_state(&mut sync_state, &removed_urls);
+                        sync_state
+                    });
 
-                let updated_post_state = crate::state::load_encrypted_json_opt::<StoredPostState>(
-                    service,
-                    MARKET_POST_STATE_KEY,
-                    pw,
-                )
-                .map_err(FrontendError::from)?
-                .map(|mut post_state| {
-                    post_state
-                        .slot_etags_by_write_url
-                        .retain(|k, _| !removed_norms.contains(&normalize_sync_url(k)));
-                    post_state
-                });
+                let updated_poll_cache = load_store_opt(service, STORE_POST_POLL_CACHE, pw)
+                    .map_err(FrontendError::from)?
+                    .map(|mut poll_cache| {
+                        poll_cache
+                            .slot_etags_by_write_url
+                            .retain(|k, _| !removed_norms.contains(&normalize_sync_url(k)));
+                        poll_cache
+                    });
 
-                let mut batch = EncryptedBatchCommit::new();
+                let mut batch = ProfileBatchCommit::new();
                 batch.security_policy(policy);
                 if let Some(prof) = updated_profile {
                     batch.own_market_profile(prof);
@@ -1624,30 +1625,23 @@ pub async fn remove_public_sync_impl(
                 if let Some(sync_state) = updated_sync_state {
                     batch.sync_state(sync_state);
                 }
-                if let Some(post_state) = updated_post_state {
-                    batch.post_state(post_state);
+                if let Some(poll_cache) = updated_poll_cache {
+                    batch.post_poll_cache(poll_cache);
                 }
                 batch
                     .commit(state, service, pw)
                     .map_err(FrontendError::from)?;
 
-                if let Some(mut backup_state) = crate::state::load_local_sidecar_json_opt::<
-                    StoredBackupSyncState,
-                >(service, BACKUP_SYNC_STATE_KEY, pw)
-                .map_err(FrontendError::from)?
+                if let Some(mut backup_state) = load_store_opt(service, STORE_BACKUP_SYNC_STATE, pw)
+                    .map_err(FrontendError::from)?
                 {
                     let prev_len = backup_state.mirrors_by_write_url.len();
                     backup_state
                         .mirrors_by_write_url
                         .retain(|k, _| !removed_norms.contains(&normalize_sync_url(k)));
                     if backup_state.mirrors_by_write_url.len() != prev_len {
-                        crate::state::save_local_sidecar_json(
-                            service,
-                            BACKUP_SYNC_STATE_KEY,
-                            &backup_state,
-                            pw,
-                        )
-                        .map_err(FrontendError::from)?;
+                        save_store(service, STORE_BACKUP_SYNC_STATE, &backup_state, pw)
+                            .map_err(FrontendError::from)?;
                     }
                 }
                 Ok(())
@@ -1665,7 +1659,9 @@ pub async fn remove_public_sync_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::FrontendAddressBook;
     use crate::services::fs_helpers::TempDirGuard;
+    use crate::state::StoredBackupSyncState;
     use ed25519_dalek::SigningKey;
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
@@ -2008,15 +2004,20 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let srv = tokio::spawn(async move {
-            let (mut stream, peer_addr) =
-                listener.accept().await.expect("accept delete request");
+            let (mut stream, peer_addr) = listener.accept().await.expect("accept delete request");
             assert!(peer_addr.ip().is_loopback());
             let req = read_http_request_head(&mut stream)
                 .await
                 .expect("non-empty delete HTTP request");
             let first_line = req.lines().next().unwrap_or("").to_string();
-            write_http_response(&mut stream, "500 Internal Server Error", "", "text/plain", "fail")
-                .await;
+            write_http_response(
+                &mut stream,
+                "500 Internal Server Error",
+                "",
+                "text/plain",
+                "fail",
+            )
+            .await;
             first_line
         });
 
@@ -2045,7 +2046,10 @@ mod tests {
             .starts_with("Remote sync deletion failed; local sync settings were preserved:"));
 
         let req_line = srv.await.expect("join delete mock server");
-        assert!(req_line.starts_with("DELETE "), "unexpected req: {req_line}");
+        assert!(
+            req_line.starts_with("DELETE "),
+            "unexpected req: {req_line}"
+        );
 
         let remaining = {
             let mut s = state.lock_service().unwrap();
@@ -2098,17 +2102,24 @@ mod tests {
             sync_state
                 .etags_by_read_url
                 .insert(index_etag_key(keep_read), "e-keep".to_string());
-            state.save_sync_state(&mut s, &sync_state, Some(pw)).unwrap();
+            state
+                .save_sync_state(&mut s, &sync_state, Some(pw))
+                .unwrap();
 
-            let mut post_state = StoredPostState::default();
-            post_state
+            let mut poll_cache = crate::state::StoredPostPollCache::default();
+            poll_cache
                 .slot_etags_by_write_url
                 .insert(format!("{}/", rm_write), "p-rm".to_string());
-            post_state
+            poll_cache
                 .slot_etags_by_write_url
                 .insert(keep_write.to_string(), "p-keep".to_string());
-            crate::state::save_encrypted_json(&mut s, MARKET_POST_STATE_KEY, &post_state, Some(pw))
-                .unwrap();
+            crate::state::save_store(
+                &mut s,
+                crate::state::STORE_POST_POLL_CACHE,
+                &poll_cache,
+                Some(pw),
+            )
+            .unwrap();
 
             let mut backup_state = StoredBackupSyncState::default();
             backup_state
@@ -2117,9 +2128,9 @@ mod tests {
             backup_state
                 .mirrors_by_write_url
                 .insert(keep_write.to_string(), Default::default());
-            crate::state::save_local_sidecar_json(
+            crate::state::save_store(
                 &mut s,
-                BACKUP_SYNC_STATE_KEY,
+                crate::state::STORE_BACKUP_SYNC_STATE,
                 &backup_state,
                 Some(pw),
             )
@@ -2136,7 +2147,7 @@ mod tests {
         assert_eq!(pol.public_syncs[0].write_url, keep_write);
 
         let sync_after: StoredSyncState =
-            crate::state::load_encrypted_json_opt(&mut s, MARKET_SYNC_KEY, Some(pw))
+            crate::state::load_store_opt(&mut s, crate::state::STORE_MARKET_SYNC, Some(pw))
                 .unwrap()
                 .unwrap();
         assert_eq!(sync_after.etags_by_read_url.len(), 1);
@@ -2144,15 +2155,15 @@ mod tests {
             .etags_by_read_url
             .contains_key(&index_etag_key(keep_read)));
 
-        let post_after: StoredPostState =
-            crate::state::load_encrypted_json_opt(&mut s, MARKET_POST_STATE_KEY, Some(pw))
+        let poll_after =
+            crate::state::load_store_opt(&mut s, crate::state::STORE_POST_POLL_CACHE, Some(pw))
                 .unwrap()
                 .unwrap();
-        assert_eq!(post_after.slot_etags_by_write_url.len(), 1);
-        assert!(post_after.slot_etags_by_write_url.contains_key(keep_write));
+        assert_eq!(poll_after.slot_etags_by_write_url.len(), 1);
+        assert!(poll_after.slot_etags_by_write_url.contains_key(keep_write));
 
-        let backup_after: StoredBackupSyncState =
-            crate::state::load_local_sidecar_json_opt(&mut s, BACKUP_SYNC_STATE_KEY, Some(pw))
+        let backup_after =
+            crate::state::load_store_opt(&mut s, crate::state::STORE_BACKUP_SYNC_STATE, Some(pw))
                 .unwrap()
                 .unwrap();
         assert_eq!(backup_after.mirrors_by_write_url.len(), 1);
@@ -2258,7 +2269,9 @@ mod tests {
         assert!(sync_state.card_base_size_by_write_url.is_empty());
         assert!(sync_state.card_base_versions_by_write_url.is_empty());
         assert!(sync_state.card_delta_active_by_write_url.is_empty());
-        assert!(sync_state.card_last_uploaded_versions_by_write_url.is_empty());
+        assert!(sync_state
+            .card_last_uploaded_versions_by_write_url
+            .is_empty());
         assert!(sync_state.wot_tombstone_fp_by_write_url.is_empty());
         assert_eq!(sync_state.last_revocation_check_at.len(), 1);
         assert_eq!(sync_state.uploaded_media_blobs.len(), 1);
@@ -2349,7 +2362,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let targets = collect_upload_targets_for_channel(&policy, "card");
+        let targets = collect_upload_targets_for_channel(&policy, None, None, "card");
         assert_eq!(targets.len(), 3);
         assert_eq!(targets[0].write_url, target_write);
         assert_eq!(targets[1].write_url, other_write);
@@ -2713,7 +2726,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_check_revocations_enforces_sticky_revocation_across_policy_and_contacts() {
-        let dir_guard = TempDirGuard(crate::test_support::temp_test_dir("check_revocations_sticky"));
+        let dir_guard = TempDirGuard(crate::test_support::temp_test_dir(
+            "check_revocations_sticky",
+        ));
         let pw = "StrongPassword123!";
         let svc = crate::test_support::setup_test_app(
             &dir_guard.0,
@@ -2747,17 +2762,20 @@ mod tests {
             drop_pub: crate::test_support::test_ed25519_pub_hex(0x54),
         };
 
-        let revoked_desc = |slot_id: Option<&str>, rep: Option<crate::models::FrontendSyncReplacementTarget>| FrontendSyncDescriptor {
-            write_url: sticky_write.clone(),
-            read_url: sticky_read.clone(),
-            slot_id: slot_id.map(str::to_string),
-            drop_pub: sticky_drop_pub.clone(),
-            status: "revoked".to_string(),
-            sunset_at: Some(1_000_000),
-            revocation_reason: Some("Compromised".to_string()),
-            replacement: rep,
-            ..Default::default()
-        };
+        let revoked_desc =
+            |slot_id: Option<&str>, rep: Option<crate::models::FrontendSyncReplacementTarget>| {
+                FrontendSyncDescriptor {
+                    write_url: sticky_write.clone(),
+                    read_url: sticky_read.clone(),
+                    slot_id: slot_id.map(str::to_string),
+                    drop_pub: sticky_drop_pub.clone(),
+                    status: "revoked".to_string(),
+                    sunset_at: Some(1_000_000),
+                    revocation_reason: Some("Compromised".to_string()),
+                    replacement: rep,
+                    ..Default::default()
+                }
+            };
 
         {
             let mut s = state.lock_service().unwrap();
@@ -2785,7 +2803,10 @@ mod tests {
                 "did:key:zContactSticky".to_string(),
                 make_test_contact(
                     "did:key:zContactSticky",
-                    vec![revoked_desc(Some("slot-1"), Some(legit_replacement.clone()))],
+                    vec![revoked_desc(
+                        Some("slot-1"),
+                        Some(legit_replacement.clone()),
+                    )],
                 ),
             );
             ab.contacts.insert(
@@ -2795,7 +2816,8 @@ mod tests {
                     vec![revoked_desc(Some("slot-2"), None)],
                 ),
             );
-            crate::state::save_encrypted_json(&mut s, CONTACTS_DATA_NAME, &ab, Some(pw)).unwrap();
+            crate::state::save_store(&mut s, crate::state::STORE_ADDRESS_BOOK, &ab, Some(pw))
+                .unwrap();
         }
 
         let auth = state
@@ -2926,7 +2948,7 @@ mod tests {
 
         let mut s = state.lock_service().unwrap();
         let sync_after: StoredSyncState =
-            crate::state::load_encrypted_json_opt(&mut s, MARKET_SYNC_KEY, Some(pw))
+            crate::state::load_store_opt(&mut s, crate::state::STORE_MARKET_SYNC, Some(pw))
                 .unwrap()
                 .unwrap();
         assert_eq!(sync_after.channel_max_bytes_by_write_url.len(), 1);

@@ -7,7 +7,8 @@ import { profileService } from "../../services/profileService";
 import { standardsService } from "../../services/standardsService";
 import { logger } from "../../utils/log";
 import { Button } from "../ui/Button";
-import { VoucherSummary, AppConfigDto, PublicProfile, VoucherStandardDefinition } from "../../types";
+import { VoucherSummary, AppConfigDto, PublicProfile, VoucherStandardDefinition, EndorsementOverview } from "../../types";
+import { EndorsementsTab } from "./EndorsementsTab";
 import { getMissingProfileHint } from "../../utils/signatureHints";
 import { useSession } from "../../context/SessionContext";
 import { stringifyError, translateError } from "../../utils/errorHelper";
@@ -34,6 +35,12 @@ export function WalletView() {
     const { navigate, goBack, appState } = useNavigation();
     
     const [vouchers, setVouchers] = useState<VoucherSummary[]>([]);
+    const [endorsementState, setEndorsementState] = useState<{
+        loading: boolean;
+        overview: EndorsementOverview | null;
+        error: string | null;
+    }>({ loading: true, overview: null, error: null });
+    const [activeTab, setActiveTab] = useState<'vouchers' | 'endorsements'>('vouchers');
     const [config, setConfig] = useState<AppConfigDto | null>(null);
     const [userProfile, setUserProfile] = useState<PublicProfile | null>(null);
     const [parsedStandards, setParsedStandards] = useState<Record<string, VoucherStandardDefinition>>({});
@@ -85,12 +92,27 @@ export function WalletView() {
         logger.info("WalletView component displayed");
         async function fetchData() {
             try {
+                voucherService
+                    .getEndorsementOverview()
+                    .then((overview) => {
+                        if (!active) return;
+                        setEndorsementState({ loading: false, overview, error: null });
+                    })
+                    .catch((err) => {
+                        if (!active) return;
+                        setEndorsementState({
+                            loading: false,
+                            overview: null,
+                            error: translateError(err, t) || stringifyError(err),
+                        });
+                    });
+
                 const [voucherList, currentConfig, profile, standards, id] = await Promise.all([
                     voucherService.getSummaries(),
                     settingsService.getConfig().catch(() => null),
                     profileService.getProfile().catch(() => null),
                     standardsService.getStandards().catch(() => []),
-                    voucherService.getUserId().catch(() => "")
+                    voucherService.getUserId().catch(() => ""),
                 ]);
                 if (!active) return;
                 setVouchers(voucherList || []);
@@ -111,8 +133,7 @@ export function WalletView() {
                 setParsedStandards(parsed);
             } catch (e) {
                 if (!active) return;
-                const msg = `Failed to fetch wallet data: ${stringifyError(e)}`;
-                console.error(msg);
+                void logger.error('Failed to fetch wallet data', e);
                 setFeedbackMsg(translateError(e, t));
             }
         }
@@ -147,6 +168,10 @@ export function WalletView() {
     const allStatusNames = ['active', 'incomplete', 'archived', 'quarantined'];
     const availableStatuses = allStatusNames.filter(s => statusCounts[s] > 0 || statusFilters.includes(s));
     const availableStandards = Array.from(new Set((vouchers || []).map(v => v?.displayStandardName).filter(Boolean))).sort() as string[];
+    const activeEndorsementCount = (endorsementState.overview?.groups ?? []).reduce(
+        (sum, g) => sum + g.givenActiveCount + g.receivedActiveCount,
+        0,
+    );
 
     return (
         <PageLayout 
@@ -160,6 +185,7 @@ export function WalletView() {
                         size="sm"
                         variant="secondary"
                         className="gap-1.5"
+                        aria-label={t('transfer.send')}
                         data-testid="wallet-action-send"
                     >
                         <ArrowUpRight size={16} />
@@ -170,6 +196,7 @@ export function WalletView() {
                         size="sm"
                         variant="secondary"
                         className="gap-1.5"
+                        aria-label={t('transfer.receive')}
                         data-testid="wallet-action-receive"
                     >
                         <ArrowDownLeft size={16} />
@@ -189,12 +216,55 @@ export function WalletView() {
             }
         >
             <div className="max-w-5xl mx-auto space-y-6">
-                {feedbackMsg && (
-                    <AlertBanner variant="error">
-                        {feedbackMsg}
-                    </AlertBanner>
-                )}
-                <VoucherFilterBar 
+                <div className="inline-flex rounded-2xl bg-white/70 p-1 border border-theme-subtle/60 shadow-sm">
+                    <button
+                        type="button"
+                        data-testid="wallet-tab-vouchers"
+                        onClick={() => setActiveTab('vouchers')}
+                        className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+                            activeTab === 'vouchers'
+                                ? 'bg-theme-primary text-white shadow-sm'
+                                : 'text-theme-secondary hover:text-theme-primary'
+                        }`}
+                    >
+                        {t('wallet.tabs.vouchers')}
+                    </button>
+                    <button
+                        type="button"
+                        data-testid="wallet-tab-endorsements"
+                        onClick={() => setActiveTab('endorsements')}
+                        className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+                            activeTab === 'endorsements'
+                                ? 'bg-theme-primary text-white shadow-sm'
+                                : 'text-theme-secondary hover:text-theme-primary'
+                        }`}
+                    >
+                        <span>{t('wallet.tabs.endorsements')}</span>
+                        {activeEndorsementCount > 0 && (
+                            <span
+                                data-testid="wallet-endorsements-badge"
+                                className={`px-1.5 py-0.5 rounded-full text-[10px] font-black tabular-nums ${
+                                    activeTab === 'endorsements'
+                                        ? 'bg-white/20 text-white'
+                                        : 'bg-theme-primary/10 text-theme-primary'
+                                }`}
+                            >
+                                {activeEndorsementCount}
+                            </span>
+                        )}
+                    </button>
+                </div>
+
+                {activeTab === 'endorsements' ? (
+                    <EndorsementsTab externalState={endorsementState} />
+                ) : (
+                    <>
+                        {feedbackMsg && (
+                            <AlertBanner variant="error">
+                                {feedbackMsg}
+                            </AlertBanner>
+                        )}
+                        <VoucherFilterBar 
                     statusFilters={statusFilters}
                     standardFilters={standardFilters}
                     searchQuery={searchQuery}
@@ -296,6 +366,8 @@ export function WalletView() {
                         </div>
                     )}
                 </div>
+                    </>
+                )}
             </div>
 
             <ExportSigningRequestModal 

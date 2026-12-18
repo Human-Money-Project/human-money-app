@@ -124,16 +124,23 @@ pub async fn probe_contact_syncs(
 #[tauri::command]
 pub async fn set_selected_upload_syncs(
     syncs: Vec<FrontendSyncDescriptor>,
+    priority_urls: Option<Vec<String>>,
+    disabled_urls: Option<Vec<String>>,
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<FrontendSyncDescriptor>, FrontendError> {
-    let saved = sync_engine::set_selected_upload_syncs_impl(syncs, password, &state).await?;
-    if !saved.is_empty() {
-        state.wake_sync_coordinator(crate::state::SyncWakeRequest {
-            sync_backup: true,
-            ..Default::default()
-        });
-    }
+    let saved = sync_engine::set_selected_upload_syncs_with_options_impl(
+        syncs,
+        priority_urls,
+        disabled_urls,
+        password,
+        &state,
+    )
+    .await?;
+    state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+        sync_backup: true,
+        ..Default::default()
+    });
     Ok(saved)
 }
 
@@ -240,4 +247,10 @@ pub fn wake_sync_coordinator(
     state.authorize(crate::state::RequiredAccess::Unlocked, None)?;
     state.wake_sync_coordinator(scopes);
     Ok(())
+}
+
+#[tauri::command]
+pub fn export_sync_update_zip(state: State<'_, AppState>) -> Result<Vec<u8>, FrontendError> {
+    state.authorize(crate::state::RequiredAccess::Unlocked, None)?;
+    Ok(crate::sync_zip::build_sync_update_zip_bytes())
 }

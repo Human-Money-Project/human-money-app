@@ -27,10 +27,40 @@ pub const SYNC_BACKUP_DEBOUNCE: Duration = Duration::from_secs(30);
 
 pub const POST_INITIAL_DELAY: Duration = Duration::from_secs(1);
 pub const POST_PERIODIC_INTERVAL: Duration = Duration::from_secs(90);
+pub const POST_IDLE_INTERVAL: Duration = Duration::from_secs(300);
+pub const POST_BACKGROUND_INTERVAL: Duration = Duration::from_secs(30 * 60);
+pub const POST_IDLE_ROUNDS_THRESHOLD: u32 = 5;
 
 pub const MARKET_INITIAL_DELAY: Duration = Duration::from_secs(2);
 pub const MARKET_PERIODIC_INTERVAL: Duration = Duration::from_secs(20 * 60);
+pub const MARKET_BACKGROUND_INTERVAL: Duration = Duration::from_secs(60 * 60);
 pub const MARKET_UPLOAD_DEBOUNCE: Duration = Duration::from_secs(3);
+
+pub const SYNC_JITTER_FACTOR_BP: u32 = 1000; // +-10%
+
+pub(crate) fn jitter_duration(base: Duration, factor_bp: u32) -> Duration {
+    use rand::Rng;
+    if base.is_zero() || factor_bp == 0 {
+        return base;
+    }
+    let bp = factor_bp.min(5000) as i64;
+    let delta_bp = rand::thread_rng().gen_range(-bp..=bp);
+    let scaled_millis =
+        ((base.as_millis() as i128).saturating_mul(10_000i128 + i128::from(delta_bp))) / 10_000i128;
+    Duration::from_millis(scaled_millis.max(0) as u64)
+}
+
+fn should_throttle_sync_backup(
+    forced: bool,
+    consecutive_failures: u32,
+    last_success_at: Option<Instant>,
+    now: Instant,
+) -> bool {
+    !forced
+        && consecutive_failures == 0
+        && last_success_at
+            .is_some_and(|last| now.saturating_duration_since(last) < SYNC_BACKUP_DAILY_INTERVAL)
+}
 
 /// Pure schedule state machine for the central background sync coordinator.
 #[derive(Debug, Clone, Default)]
@@ -46,8 +76,12 @@ pub(crate) struct CoordinatorSchedule {
     pub sync_backup_no_targets: bool,
     pub next_post_at: Option<Instant>,
     pub post_deferred_for_wifi: bool,
+    pub post_respect_cooldown: bool,
+    pub post_idle_rounds: u32,
+    pub was_visible: bool,
     pub next_sync_members_at: Option<Instant>,
     pub next_market_at: Option<Instant>,
+    pub last_market_at: Option<Instant>,
     pub next_market_force_upload: bool,
     pub market_deferred_for_wifi: bool,
     pub lock_refresh_done: bool,
@@ -66,8 +100,12 @@ impl CoordinatorSchedule {
         self.sync_backup_no_targets = false;
         self.next_post_at = Some(now + POST_INITIAL_DELAY);
         self.post_deferred_for_wifi = false;
+        self.post_respect_cooldown = false;
+        self.post_idle_rounds = 0;
+        self.was_visible = true;
         self.next_sync_members_at = None;
         self.next_market_at = Some(now + MARKET_INITIAL_DELAY);
+        self.last_market_at = None;
         self.next_market_force_upload = false;
         self.market_deferred_for_wifi = false;
         self.lock_refresh_done = false;
@@ -85,11 +123,113 @@ impl CoordinatorSchedule {
         self.sync_backup_no_targets = false;
         self.next_post_at = None;
         self.post_deferred_for_wifi = false;
+        self.post_respect_cooldown = false;
+        self.post_idle_rounds = 0;
+        self.was_visible = true;
         self.next_sync_members_at = None;
         self.next_market_at = None;
+        self.last_market_at = None;
         self.next_market_force_upload = false;
         self.market_deferred_for_wifi = false;
         self.lock_refresh_done = false;
+    }
+
+    pub fn compute_post_base_interval(
+        &self,
+        is_visible: bool,
+        has_pending_outbox: bool,
+    ) -> Duration {
+        if !is_visible {
+            if has_pending_outbox {
+                POST_PERIODIC_INTERVAL
+            } else {
+                POST_BACKGROUND_INTERVAL
+            }
+        } else if self.post_idle_rounds >= POST_IDLE_ROUNDS_THRESHOLD && !has_pending_outbox {
+            POST_IDLE_INTERVAL
+        } else {
+            POST_PERIODIC_INTERVAL
+        }
+    }
+
+    pub fn compute_market_base_interval(&self, is_visible: bool) -> Duration {
+        if is_visible {
+            MARKET_PERIODIC_INTERVAL
+        } else {
+            MARKET_BACKGROUND_INTERVAL
+        }
+    }
+
+    pub fn record_post_round_outcome(
+        &mut self,
+        had_activity: bool,
+        is_visible: bool,
+        has_pending_outbox: bool,
+        now: Instant,
+        apply_jitter: bool,
+    ) -> Duration {
+        if had_activity || has_pending_outbox {
+            self.post_idle_rounds = 0;
+        } else {
+            self.post_idle_rounds = self.post_idle_rounds.saturating_add(1);
+        }
+        let base = self.compute_post_base_interval(is_visible, has_pending_outbox);
+        let delay = if apply_jitter {
+            jitter_duration(base, SYNC_JITTER_FACTOR_BP)
+        } else {
+            base
+        };
+        self.next_post_at = Some(now + delay);
+        delay
+    }
+
+    pub fn update_visibility(
+        &mut self,
+        is_visible: bool,
+        latched_became_visible: bool,
+        has_pending_outbox: bool,
+        now: Instant,
+    ) -> bool {
+        let became_visible = is_visible && (latched_became_visible || !self.was_visible);
+        let became_hidden = self.was_visible && !is_visible;
+        self.was_visible = is_visible;
+        if became_hidden {
+            if !has_pending_outbox {
+                let min_bg_post = now + POST_BACKGROUND_INTERVAL;
+                if let Some(prev) = self.next_post_at {
+                    if prev < min_bg_post {
+                        self.next_post_at = Some(min_bg_post);
+                    }
+                }
+            }
+            if !self.next_market_force_upload {
+                let min_bg_market = now + MARKET_BACKGROUND_INTERVAL;
+                if let Some(prev) = self.next_market_at {
+                    if prev < min_bg_market {
+                        self.next_market_at = Some(min_bg_market);
+                    }
+                }
+            }
+        }
+        if became_visible {
+            self.post_idle_rounds = 0;
+            self.post_respect_cooldown = true;
+            self.next_post_at = Some(now);
+            if let Some(last_m) = self.last_market_at {
+                let desired = (last_m + MARKET_PERIODIC_INTERVAL).max(now);
+                if self.next_market_at.is_none_or(|prev| prev > desired) {
+                    self.next_market_at = Some(desired);
+                }
+            } else {
+                let max_market_at = now + MARKET_PERIODIC_INTERVAL;
+                if let Some(prev) = self.next_market_at {
+                    if prev > max_market_at {
+                        self.next_market_at = Some(max_market_at);
+                    }
+                }
+            }
+        }
+        became_visible
     }
 
     pub fn promote_wifi_deferred(&mut self, is_online: bool, is_wifi: bool, now: Instant) {
@@ -135,6 +275,8 @@ impl CoordinatorSchedule {
             );
         }
         if wake.post {
+            self.post_idle_rounds = 0;
+            self.post_respect_cooldown = false;
             self.next_post_at = Some(now);
         }
         if wake.sync_members {
@@ -240,7 +382,18 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
             schedule.reset_for_session(generation, now);
         }
 
+        let has_pending_outbox = state
+            .lock_service()
+            .ok()
+            .and_then(|s| state.read_cache_slot_for_service(&s, |c| &c.post_state))
+            .is_some_and(|ps| !ps.outbox_entries.is_empty());
         let (ctrl, pending_wake) = state.take_sync_coordinator_snapshot();
+        schedule.update_visibility(
+            ctrl.is_visible,
+            ctrl.visibility_changed_to_visible,
+            has_pending_outbox,
+            now,
+        );
         if !pending_wake.is_empty() {
             schedule.apply_wake(pending_wake, now);
         }
@@ -249,8 +402,9 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
         // 1. WalletSeal check (local check; triggers backup immediately when PendingUpload is detected)
         if schedule.next_seal_at.is_some_and(|t| now >= t) {
             schedule.next_seal_at = Some(now + SEAL_CHECK_INTERVAL);
-            if let Ok(status) = l2_anchor_service::get_seal_sync_status_impl(&state) {
-                if status == "PendingUpload" {
+            match l2_anchor_service::get_seal_sync_status_impl(&state) {
+                Ok(status) if status == "PendingUpload" => {
+                    log::debug!("Seal check detected PendingUpload; scheduling backup");
                     schedule.next_local_backup_at = Some(now);
                     if !schedule.sync_backup_deferred_for_wifi
                         && !schedule.sync_backup_no_targets
@@ -259,6 +413,10 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                         schedule.next_sync_backup_forced = true;
                         schedule.next_sync_backup_at = Some(now);
                     }
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    log::warn!("Seal status check failed [{}]: {}", e.code, e.message);
                 }
             }
         }
@@ -275,8 +433,17 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
             })
             .await;
             if is_session_active_for_generation(&state, generation) {
-                if let Ok(Ok(dto)) = res {
-                    let _ = app.emit("humoco://backup-updated", &dto);
+                match res {
+                    Ok(Ok(dto)) => {
+                        log::debug!("Auto-backup pass completed");
+                        let _ = app.emit("humoco://backup-updated", &dto);
+                    }
+                    Ok(Err(e)) => {
+                        log::warn!("Auto-backup pass failed [{}]: {}", e.code, e.message);
+                    }
+                    Err(join_err) => {
+                        log::error!("Auto-backup worker task failed: {}", join_err);
+                    }
                 }
             } else {
                 continue;
@@ -294,15 +461,18 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
             let forced = std::mem::take(&mut schedule.next_sync_backup_forced);
             let now_run = Instant::now();
             schedule.next_sync_backup_at = Some(now_run + SYNC_BACKUP_DAILY_INTERVAL);
-            let throttled = !forced
-                && schedule.last_sync_backup_success_at.is_some_and(|last| {
-                    now_run.saturating_duration_since(last) < SYNC_BACKUP_DAILY_INTERVAL
-                });
+            let throttled = should_throttle_sync_backup(
+                forced,
+                schedule.sync_backup_consecutive_failures,
+                schedule.last_sync_backup_success_at,
+                now_run,
+            );
             if !throttled {
                 match backup_service::sync_backup_impl(None, Some(ctrl.is_wifi), &state, &app).await
                 {
                     Ok(res) if is_session_active_for_generation(&state, generation) => {
                         if res.skipped_wifi_only {
+                            log::debug!("Off-site sync backup deferred (wifi-only)");
                             if forced {
                                 schedule.next_sync_backup_forced = true;
                             }
@@ -312,7 +482,11 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                             schedule.next_sync_backup_at = None;
                             schedule.sync_backup_consecutive_failures = 0;
                         } else {
-                            if res.uploaded_to > 0 || res.errors.is_empty() {
+                            if res.errors.is_empty() {
+                                log::debug!(
+                                    "Off-site sync backup completed (targets={})",
+                                    res.authorized_targets
+                                );
                                 schedule.last_sync_backup_success_at = Some(Instant::now());
                                 schedule.sync_backup_consecutive_failures = 0;
                             } else {
@@ -323,6 +497,12 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                                     .saturating_sub(1)
                                     .min(10);
                                 let backoff_secs = (30u64).saturating_mul(1u64 << exp).min(86_400);
+                                log::warn!(
+                                    "Off-site sync backup finished with {} error(s); retry in {}s (consecutive={})",
+                                    res.errors.len(),
+                                    backoff_secs,
+                                    schedule.sync_backup_consecutive_failures
+                                );
                                 schedule.next_sync_backup_at =
                                     Some(Instant::now() + Duration::from_secs(backoff_secs));
                             }
@@ -330,7 +510,7 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                             let _ = app.emit("humoco://sync-status-updated", &res);
                         }
                     }
-                    Err(_e) if is_session_active_for_generation(&state, generation) => {
+                    Err(e) if is_session_active_for_generation(&state, generation) => {
                         schedule.sync_backup_consecutive_failures =
                             schedule.sync_backup_consecutive_failures.saturating_add(1);
                         let exp = schedule
@@ -338,6 +518,12 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                             .saturating_sub(1)
                             .min(10);
                         let backoff_secs = (30u64).saturating_mul(1u64 << exp).min(86_400);
+                        log::warn!(
+                            "Off-site sync backup failed [{}]: {} (retry in {}s)",
+                            e.code,
+                            e.message,
+                            backoff_secs
+                        );
                         schedule.next_sync_backup_at =
                             Some(Instant::now() + Duration::from_secs(backoff_secs));
                     }
@@ -354,42 +540,73 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
         let ctrl = state.sync_control_snapshot();
         let now_post = Instant::now();
         if ctrl.is_online && schedule.next_post_at.is_some_and(|t| now_post >= t) {
-            schedule.next_post_at = Some(now_post + POST_PERIODIC_INTERVAL);
-            if let Ok(res) = post_service::sync_post_channels_impl(
+            let respect_cooldown = std::mem::take(&mut schedule.post_respect_cooldown);
+            let mut had_activity = false;
+            match post_service::sync_post_channels_with_options_impl(
                 Some(&app),
                 Some(ctrl.is_wifi),
                 None,
+                respect_cooldown,
                 None,
                 &state,
             )
             .await
             {
-                if is_session_active_for_generation(&state, generation) {
-                    if res.skipped_wifi_only {
-                        schedule.post_deferred_for_wifi = true;
-                    }
-                    let has_backup_changes = res.uploaded_to > 0
-                        || res.imported_payments > 0
-                        || res.imported_receipts > 0
-                        || res.imported_signatures > 0
-                        || res.new_sign_requests > 0
-                        || res.new_wot_handshakes > 0
-                        || res.new_inquiries > 0
-                        || res.new_inquiry_messages > 0
-                        || res.new_tolerance_payments > 0;
-                    if has_backup_changes {
-                        schedule.apply_wake(
-                            SyncWakeRequest {
-                                local_backup: true,
-                                sync_backup: true,
-                                sync_backup_force: true,
-                                ..Default::default()
-                            },
-                            Instant::now(),
+                Ok(res) => {
+                    if is_session_active_for_generation(&state, generation) {
+                        if res.skipped_wifi_only {
+                            schedule.post_deferred_for_wifi = true;
+                        }
+                        let has_backup_changes = res.uploaded_to > 0
+                            || res.imported_payments > 0
+                            || res.imported_receipts > 0
+                            || res.imported_signatures > 0
+                            || res.imported_wot_lists > 0
+                            || res.new_sign_requests > 0
+                            || res.new_wot_handshakes > 0
+                            || res.new_message_threads > 0
+                            || res.new_thread_messages > 0
+                            || res.new_tolerance_payments > 0;
+                        had_activity = has_backup_changes;
+                        log::debug!(
+                            "PoST sync round: activity={}, skipped_wifi={}",
+                            had_activity,
+                            res.skipped_wifi_only
                         );
+                        if has_backup_changes {
+                            schedule.apply_wake(
+                                SyncWakeRequest {
+                                    local_backup: true,
+                                    sync_backup: true,
+                                    sync_backup_force: true,
+                                    ..Default::default()
+                                },
+                                Instant::now(),
+                            );
+                        }
+                        let _ = app.emit("humoco://post-synced", &res);
                     }
-                    let _ = app.emit("humoco://post-synced", &res);
                 }
+                Err(e) => {
+                    if is_session_active_for_generation(&state, generation) {
+                        log::warn!("PoST sync round failed [{}]: {}", e.code, e.message);
+                    }
+                }
+            }
+            if is_session_active_for_generation(&state, generation) {
+                let post_ctrl = state.sync_control_snapshot();
+                let has_pending_outbox = state
+                    .lock_service()
+                    .ok()
+                    .and_then(|s| state.read_cache_slot_for_service(&s, |c| &c.post_state))
+                    .is_some_and(|ps| !ps.outbox_entries.is_empty());
+                schedule.record_post_round_outcome(
+                    had_activity,
+                    post_ctrl.is_visible,
+                    has_pending_outbox,
+                    Instant::now(),
+                    true,
+                );
             }
         }
 
@@ -430,8 +647,14 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
         if ctrl.is_online && schedule.next_market_at.is_some_and(|t| now_market >= t) {
             let force_upload = schedule.next_market_force_upload;
             schedule.next_market_force_upload = false;
-            schedule.next_market_at = Some(now_market + MARKET_PERIODIC_INTERVAL);
-            if let Ok(res) = sync_engine::sync_market_channels_with_options(
+            schedule.next_market_at = Some(
+                now_market
+                    + jitter_duration(
+                        schedule.compute_market_base_interval(ctrl.is_visible),
+                        SYNC_JITTER_FACTOR_BP,
+                    ),
+            );
+            match sync_engine::sync_market_channels_with_options(
                 Some(ctrl.is_wifi),
                 Some(force_upload),
                 Some(!force_upload),
@@ -440,14 +663,24 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
             )
             .await
             {
-                if is_session_active_for_generation(&state, generation) {
-                    if res.status == MarketSyncStatus::SkippedWifiOnly {
-                        if force_upload {
-                            schedule.next_market_force_upload = true;
+                Ok(res) => {
+                    if is_session_active_for_generation(&state, generation) {
+                        log::debug!("Market sync round completed: status={:?}", res.status);
+                        if res.status == MarketSyncStatus::Completed {
+                            schedule.last_market_at = Some(now_market);
+                        } else if res.status == MarketSyncStatus::SkippedWifiOnly {
+                            if force_upload {
+                                schedule.next_market_force_upload = true;
+                            }
+                            schedule.market_deferred_for_wifi = true;
                         }
-                        schedule.market_deferred_for_wifi = true;
+                        let _ = app.emit("humoco://market-synced", &res);
                     }
-                    let _ = app.emit("humoco://market-synced", &res);
+                }
+                Err(e) => {
+                    if is_session_active_for_generation(&state, generation) {
+                        log::warn!("Market sync round failed [{}]: {}", e.code, e.message);
+                    }
                 }
             }
         }
@@ -459,6 +692,7 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
             && is_session_active_for_generation(&state, generation)
             && l2_anchor_service::refresh_lock_servers_for_coordinator(&state).await
         {
+            log::debug!("Per-session lock server refresh completed");
             schedule.lock_refresh_done = true;
         }
 
@@ -808,15 +1042,9 @@ mod tests {
         );
         assert!(sched.next_market_force_upload);
         assert_eq!(sched.next_market_at, Some(t1 + MARKET_UPLOAD_DEBOUNCE));
-        assert_eq!(
-            sched.next_local_backup_at,
-            Some(t1 + LOCAL_BACKUP_DEBOUNCE)
-        );
+        assert_eq!(sched.next_local_backup_at, Some(t1 + LOCAL_BACKUP_DEBOUNCE));
         assert!(sched.next_sync_backup_forced);
-        assert_eq!(
-            sched.next_sync_backup_at,
-            Some(t1 + SYNC_BACKUP_DEBOUNCE)
-        );
+        assert_eq!(sched.next_sync_backup_at, Some(t1 + SYNC_BACKUP_DEBOUNCE));
 
         // Existing earlier deadline is preserved on forced/debounced wakes.
         let earlier = t1 + Duration::from_millis(500);
@@ -840,11 +1068,160 @@ mod tests {
         sched.clear();
         sched.next_seal_at = Some(t1 + Duration::from_secs(40));
         sched.next_sync_backup_at = Some(t1 + Duration::from_secs(3));
-        assert_eq!(sched.earliest_due(false), Some(t1 + Duration::from_secs(40)));
+        assert_eq!(
+            sched.earliest_due(false),
+            Some(t1 + Duration::from_secs(40))
+        );
         assert_eq!(sched.earliest_due(true), Some(t1 + Duration::from_secs(3)));
         sched.next_market_at = Some(t1 + Duration::from_secs(2));
         assert_eq!(sched.earliest_due(true), Some(t1 + Duration::from_secs(2)));
         sched.next_sync_members_at = Some(t1 + Duration::from_secs(1));
         assert_eq!(sched.earliest_due(true), Some(t1 + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn wave2_coordinator_visibility_idle_backoff_and_jitter_invariants() {
+        let t0 = Instant::now();
+        let mut sched = CoordinatorSchedule::default();
+        sched.reset_for_session(1, t0);
+        assert!(sched.was_visible);
+        assert_eq!(sched.post_idle_rounds, 0);
+
+        // 1. 5 consecutive empty foreground rounds stretch 90s -> 300s
+        for round in 1..POST_IDLE_ROUNDS_THRESHOLD {
+            let d = sched.record_post_round_outcome(false, true, false, t0, false);
+            assert_eq!(sched.post_idle_rounds, round);
+            assert_eq!(d, POST_PERIODIC_INTERVAL);
+        }
+        let d5 = sched.record_post_round_outcome(false, true, false, t0, false);
+        assert_eq!(sched.post_idle_rounds, POST_IDLE_ROUNDS_THRESHOLD);
+        assert_eq!(d5, POST_IDLE_INTERVAL);
+
+        // Activity resets idle stretch back to 90s
+        let d_active = sched.record_post_round_outcome(true, true, false, t0, false);
+        assert_eq!(sched.post_idle_rounds, 0);
+        assert_eq!(d_active, POST_PERIODIC_INTERVAL);
+
+        // Pending outbox also keeps fast 90s even in background
+        assert_eq!(
+            sched.compute_post_base_interval(false, false),
+            POST_BACKGROUND_INTERVAL
+        );
+        assert_eq!(
+            sched.compute_post_base_interval(false, true),
+            POST_PERIODIC_INTERVAL
+        );
+        assert_eq!(
+            sched.compute_market_base_interval(true),
+            MARKET_PERIODIC_INTERVAL
+        );
+        assert_eq!(
+            sched.compute_market_base_interval(false),
+            MARKET_BACKGROUND_INTERVAL
+        );
+
+        // 2. Becoming visible from background triggers immediate PoST wake with cooldown respect
+        let t_bg = t0 + Duration::from_secs(10);
+        assert!(!sched.update_visibility(false, false, false, t_bg));
+        assert_eq!(sched.next_post_at, Some(t_bg + POST_BACKGROUND_INTERVAL));
+        assert_eq!(
+            sched.next_market_at,
+            Some(t_bg + MARKET_BACKGROUND_INTERVAL)
+        );
+        let t_fg = t0 + Duration::from_secs(20);
+        assert!(sched.update_visibility(true, false, false, t_fg));
+        assert!(sched.post_respect_cooldown);
+        assert_eq!(sched.next_post_at, Some(t_fg));
+        assert_eq!(sched.next_market_at, Some(t_fg + MARKET_PERIODIC_INTERVAL));
+
+        // 3. +-10% jitter stays strictly inside [0.9 * base, 1.1 * base]
+        let base = Duration::from_secs(300);
+        for _ in 0..64 {
+            let j = jitter_duration(base, SYNC_JITTER_FACTOR_BP);
+            assert!(j >= Duration::from_secs(270), "jitter below -10%: {:?}", j);
+            assert!(j <= Duration::from_secs(330), "jitter above +10%: {:?}", j);
+        }
+
+        // 4. last_market_at pulls stale market forward on became_visible without bursting on short hides
+        let mut m_sched = CoordinatorSchedule::default();
+        m_sched.reset_for_session(1, t0);
+        m_sched.last_market_at = Some(t0);
+        assert!(!m_sched.update_visibility(false, false, false, t0 + Duration::from_secs(60)));
+        // Returning after 25m -> immediate wake
+        let t_late = t0 + Duration::from_secs(25 * 60);
+        assert!(m_sched.update_visibility(true, false, false, t_late));
+        assert_eq!(m_sched.next_market_at, Some(t_late));
+        // Returning after 5m -> remaining 15m window
+        m_sched.last_market_at = Some(t_late);
+        m_sched.next_market_at = Some(t_late + MARKET_PERIODIC_INTERVAL);
+        assert!(!m_sched.update_visibility(false, false, false, t_late + Duration::from_secs(60)));
+        let t_short = t_late + Duration::from_secs(5 * 60);
+        assert!(m_sched.update_visibility(true, false, false, t_short));
+        assert_eq!(
+            m_sched.next_market_at,
+            Some(t_late + MARKET_PERIODIC_INTERVAL)
+        );
+    }
+
+    #[test]
+    fn wave5_update_network_status_latches_fast_hide_show_visibility_transition() {
+        let dir = TempDirGuard(crate::test_support::temp_test_dir("wave5_vis_latch"));
+        let svc = crate::test_support::setup_test_app(
+            &dir.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            "TestPassword123!",
+        );
+        let state = crate::test_support::create_test_state(svc);
+        state.update_network_status(true, true, false);
+        state.update_network_status(true, true, true);
+        let (ctrl, _) = state.take_sync_coordinator_snapshot();
+        assert!(ctrl.is_visible);
+        assert!(ctrl.visibility_changed_to_visible);
+        let (ctrl2, _) = state.take_sync_coordinator_snapshot();
+        assert!(!ctrl2.visibility_changed_to_visible);
+
+        // hide -> show -> hide must clear the latched visibility edge
+        state.update_network_status(true, true, false);
+        state.update_network_status(true, true, true);
+        state.update_network_status(true, true, false);
+        let (ctrl3, _) = state.take_sync_coordinator_snapshot();
+        assert!(!ctrl3.is_visible);
+        assert!(!ctrl3.visibility_changed_to_visible);
+
+        // clear_all_caches (lock/profile switch) must clear any latched visibility edge
+        state.update_network_status(true, true, true);
+        state.clear_all_caches();
+        let (ctrl4, _) = state.take_sync_coordinator_snapshot();
+        assert!(!ctrl4.visibility_changed_to_visible);
+    }
+
+    #[test]
+    fn wave5_update_visibility_ignores_stale_latch_when_hidden_and_throttles_backup() {
+        let now = Instant::now();
+        let mut sched = CoordinatorSchedule {
+            was_visible: true,
+            next_post_at: Some(now + Duration::from_secs(5)),
+            ..Default::default()
+        };
+        assert!(!sched.update_visibility(false, true, false, now));
+        assert!(
+            sched.next_post_at >= Some(now + POST_BACKGROUND_INTERVAL),
+            "hidden schedule must ignore stale latched visibility and keep background interval"
+        );
+
+        let recent = now + Duration::from_secs(60);
+        assert!(should_throttle_sync_backup(false, 0, Some(now), recent));
+        assert!(
+            !should_throttle_sync_backup(false, 1, Some(now), recent),
+            "partial-failure backoff must bypass 24h throttle"
+        );
+        assert!(!should_throttle_sync_backup(true, 0, Some(now), recent));
+        assert!(!should_throttle_sync_backup(
+            false,
+            0,
+            Some(now),
+            now + SYNC_BACKUP_DAILY_INTERVAL
+        ));
     }
 }

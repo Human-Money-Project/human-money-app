@@ -1,7 +1,17 @@
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { save } from '@tauri-apps/plugin-dialog';
+import { writeFile } from '@tauri-apps/plugin-fs';
 import { EmergencyKitModal } from '../EmergencyKitModal';
 import { recoveryService } from '../../../services/recoveryService';
+
+vi.mock('@tauri-apps/plugin-dialog', () => ({
+    save: vi.fn(),
+}));
+
+vi.mock('@tauri-apps/plugin-fs', () => ({
+    writeFile: vi.fn().mockResolvedValue(undefined),
+}));
 
 vi.mock('../../../services/recoveryService', () => ({
     recoveryService: {
@@ -27,6 +37,7 @@ describe('EmergencyKitModal Component', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
+        vi.mocked(writeFile).mockResolvedValue(undefined);
     });
 
     it('unlocks with password and displays emergency sheet with 12 words', async () => {
@@ -84,7 +95,7 @@ describe('EmergencyKitModal Component', () => {
 
             // Word 4 is 'date' (0.25 * 12 + 1 = 4)
             expect(
-                screen.getByText('To confirm, enter word #4 from your printout:')
+                screen.getByText('To confirm, enter word #4 from your printout or handwritten note:')
             ).toBeInTheDocument();
 
             const controlInput = await screen.findByTestId('control-word-input');
@@ -149,7 +160,7 @@ describe('EmergencyKitModal Component', () => {
             fireEvent.click(screen.getByTestId('proceed-confirm-sheet-btn'));
 
             expect(
-                screen.getByText('To confirm, enter word #24 from your printout:')
+                screen.getByText('To confirm, enter word #24 from your printout or handwritten note:')
             ).toBeInTheDocument();
 
             const controlInput = await screen.findByTestId('control-word-input');
@@ -169,56 +180,49 @@ describe('EmergencyKitModal Component', () => {
         }
     });
 
-    it('exports localized HTML without hardcoded German strings when downloaded', async () => {
+    it('exports localized HTML via saveBytesToFile without hardcoded German strings', async () => {
         vi.mocked(recoveryService.exportProfileMnemonic).mockResolvedValue(mockKitData);
-        const blobParts: string[] = [];
-        const OrigBlob = globalThis.Blob;
-        class CapturingBlob extends OrigBlob {
-            constructor(parts: BlobPart[], options?: BlobPropertyBag) {
-                super(parts, options);
-                blobParts.push(...parts.map(String));
-            }
-        }
-        vi.stubGlobal('Blob', CapturingBlob);
-        const origCreateObjectURL = URL.createObjectURL;
-        const origRevokeObjectURL = URL.revokeObjectURL;
-        URL.createObjectURL = vi.fn(() => 'blob:mock-url');
-        URL.revokeObjectURL = vi.fn();
-        const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+        vi.mocked(save).mockResolvedValue('/tmp/emergency-kit.html');
 
-        try {
-            render(
-                <EmergencyKitModal
-                    isOpen={true}
-                    onClose={mockOnClose}
-                    onSuccess={mockOnSuccess}
-                />
+        render(
+            <EmergencyKitModal
+                isOpen={true}
+                onClose={mockOnClose}
+                onSuccess={mockOnSuccess}
+            />
+        );
+        fireEvent.change(screen.getByPlaceholderText(/Password|Passwort/i), {
+            target: { value: 'CorrectPassword123' },
+        });
+        fireEvent.click(screen.getByTestId('unlock-emergency-kit-btn'));
+
+        await waitFor(() => {
+            expect(screen.getByText('apple')).toBeInTheDocument();
+        });
+
+        fireEvent.click(screen.getByRole('button', { name: /Save as offline HTML|Als Offline-HTML speichern/i }));
+
+        await waitFor(() => {
+            expect(save).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    defaultPath: expect.stringMatching(/^humoco-emergency-kit-\d+\.html$/),
+                    filters: [{ name: 'HTML', extensions: ['html'] }],
+                })
             );
-            fireEvent.change(screen.getByPlaceholderText(/Password|Passwort/i), {
-                target: { value: 'CorrectPassword123' },
-            });
-            fireEvent.click(screen.getByTestId('unlock-emergency-kit-btn'));
+            expect(writeFile).toHaveBeenCalledTimes(1);
+        });
 
-            await waitFor(() => {
-                expect(screen.getByText('apple')).toBeInTheDocument();
-            });
-
-            fireEvent.click(screen.getByRole('button', { name: /Save as offline HTML|Als Offline-HTML speichern/i }));
-
-            expect(blobParts.length).toBeGreaterThan(0);
-            const html = blobParts.join('');
-            expect(html).toContain('lang="en"');
-            expect(html).toContain('HuMoCo Profile Recovery (Emergency Kit)');
-            expect(html).toContain('<svg');
-            expect(html).not.toContain('Wiederherstellungswörter');
-            expect(html).not.toContain('Anleitung für den Ernstfall');
-            expect(clickSpy).toHaveBeenCalled();
-        } finally {
-            vi.unstubAllGlobals();
-            URL.createObjectURL = origCreateObjectURL;
-            URL.revokeObjectURL = origRevokeObjectURL;
-            clickSpy.mockRestore();
+        const [savedPath, savedBytes] = vi.mocked(writeFile).mock.calls[0];
+        expect(savedPath).toBe('/tmp/emergency-kit.html');
+        if (!ArrayBuffer.isView(savedBytes)) {
+            throw new Error('Expected byte view passed to writeFile');
         }
+        const html = new TextDecoder().decode(savedBytes);
+        expect(html).toContain('lang="en"');
+        expect(html).toContain('HuMoCo Profile Recovery (Emergency Kit)');
+        expect(html).toContain('<svg');
+        expect(html).not.toContain('Wiederherstellungswörter');
+        expect(html).not.toContain('Anleitung für den Ernstfall');
     });
 
     it('sanitizes/rejects unsafe SVG markup in both modal preview and downloaded HTML export', async () => {
@@ -226,54 +230,152 @@ describe('EmergencyKitModal Component', () => {
             ...mockKitData,
             qrSvg: '<svg onload="alert(1)"><script>alert(1)</script><rect width="99" height="99"/></svg>',
         });
+        vi.mocked(save).mockResolvedValue('content://com.android.externalstorage.documents/document/77');
 
-        const blobParts: string[] = [];
-        const OrigBlob = globalThis.Blob;
-        class CapturingBlob extends OrigBlob {
-            constructor(parts: BlobPart[], options?: BlobPropertyBag) {
-                super(parts, options);
-                blobParts.push(...parts.map(String));
-            }
+        const { baseElement } = render(
+            <EmergencyKitModal
+                isOpen={true}
+                onClose={mockOnClose}
+                onSuccess={mockOnSuccess}
+            />
+        );
+        fireEvent.change(screen.getByPlaceholderText(/Password|Passwort/i), {
+            target: { value: 'CorrectPassword123' },
+        });
+        fireEvent.click(screen.getByTestId('unlock-emergency-kit-btn'));
+
+        await waitFor(() => {
+            expect(screen.getByText('apple')).toBeInTheDocument();
+        });
+
+        expect(baseElement.querySelector('script')).toBeNull();
+        expect(baseElement.innerHTML).not.toContain('onload=');
+        expect(baseElement.querySelector('#emergency-sheet-printable rect[width="99"]')).toBeNull();
+
+        fireEvent.click(screen.getByRole('button', { name: /Save as offline HTML|Als Offline-HTML speichern/i }));
+        await waitFor(() => {
+            expect(writeFile).toHaveBeenCalledTimes(1);
+        });
+        const [savedPath, savedBytes] = vi.mocked(writeFile).mock.calls[0];
+        expect(savedPath).toBe('content://com.android.externalstorage.documents/document/77');
+        if (!ArrayBuffer.isView(savedBytes)) {
+            throw new Error('Expected byte view passed to writeFile');
         }
-        vi.stubGlobal('Blob', CapturingBlob);
-        const origCreateObjectURL = URL.createObjectURL;
-        const origRevokeObjectURL = URL.revokeObjectURL;
-        URL.createObjectURL = vi.fn(() => 'blob:mock-url');
-        URL.revokeObjectURL = vi.fn();
-        const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+        const html = new TextDecoder().decode(savedBytes);
+        expect(html).not.toContain('<script');
+        expect(html).not.toContain('onload=');
+        expect(html).not.toContain('width="99"');
+    });
 
-        try {
-            const { baseElement } = render(
-                <EmergencyKitModal
-                    isOpen={true}
-                    onClose={mockOnClose}
-                    onSuccess={mockOnSuccess}
-                />
-            );
-            fireEvent.change(screen.getByPlaceholderText(/Password|Passwort/i), {
-                target: { value: 'CorrectPassword123' },
-            });
-            fireEvent.click(screen.getByTestId('unlock-emergency-kit-btn'));
+    it('does not write file or show an error when HTML save dialog is cancelled', async () => {
+        vi.mocked(recoveryService.exportProfileMnemonic).mockResolvedValue(mockKitData);
+        vi.mocked(save).mockResolvedValue(null);
 
-            await waitFor(() => {
-                expect(screen.getByText('apple')).toBeInTheDocument();
-            });
+        render(
+            <EmergencyKitModal
+                isOpen={true}
+                onClose={mockOnClose}
+                onSuccess={mockOnSuccess}
+            />
+        );
+        fireEvent.change(screen.getByPlaceholderText(/Password|Passwort/i), {
+            target: { value: 'CorrectPassword123' },
+        });
+        fireEvent.click(screen.getByTestId('unlock-emergency-kit-btn'));
 
-            expect(baseElement.querySelector('script')).toBeNull();
-            expect(baseElement.innerHTML).not.toContain('onload=');
-            expect(baseElement.querySelector('#emergency-sheet-printable rect[width="99"]')).toBeNull();
+        await waitFor(() => {
+            expect(screen.getByText('apple')).toBeInTheDocument();
+        });
 
-            fireEvent.click(screen.getByRole('button', { name: /Save as offline HTML|Als Offline-HTML speichern/i }));
-            const html = blobParts.join('');
-            expect(html).not.toContain('<script');
-            expect(html).not.toContain('onload=');
-            expect(html).not.toContain('width="99"');
-        } finally {
-            vi.unstubAllGlobals();
-            URL.createObjectURL = origCreateObjectURL;
-            URL.revokeObjectURL = origRevokeObjectURL;
-            clickSpy.mockRestore();
-        }
+        fireEvent.click(screen.getByRole('button', { name: /Save as offline HTML|Als Offline-HTML speichern/i }));
+
+        await waitFor(() => {
+            expect(save).toHaveBeenCalledTimes(1);
+        });
+        expect(writeFile).not.toHaveBeenCalled();
+        expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('shows error banner when HTML export writeFile rejects', async () => {
+        vi.mocked(recoveryService.exportProfileMnemonic).mockResolvedValue(mockKitData);
+        vi.mocked(save).mockResolvedValue('/tmp/emergency-kit.html');
+        vi.mocked(writeFile).mockRejectedValue(new Error('Permission denied'));
+
+        render(
+            <EmergencyKitModal
+                isOpen={true}
+                onClose={mockOnClose}
+                onSuccess={mockOnSuccess}
+            />
+        );
+        fireEvent.change(screen.getByPlaceholderText(/Password|Passwort/i), {
+            target: { value: 'CorrectPassword123' },
+        });
+        fireEvent.click(screen.getByTestId('unlock-emergency-kit-btn'));
+
+        await waitFor(() => {
+            expect(screen.getByText('apple')).toBeInTheDocument();
+        });
+
+        fireEvent.click(screen.getByRole('button', { name: /Save as offline HTML|Als Offline-HTML speichern/i }));
+
+        await waitFor(() => {
+            expect(screen.getByText(/Permission denied/i)).toBeInTheDocument();
+        });
+    });
+
+    it('ignores stale HTML export rejection after modal is closed and reopened', async () => {
+        vi.mocked(recoveryService.exportProfileMnemonic).mockResolvedValue(mockKitData);
+        vi.mocked(save).mockResolvedValue('/tmp/emergency-kit.html');
+        let rejectWrite!: (err: Error) => void;
+        vi.mocked(writeFile).mockImplementation(
+            () =>
+                new Promise<void>((_resolve, reject) => {
+                    rejectWrite = reject;
+                }),
+        );
+
+        const { rerender } = render(
+            <EmergencyKitModal
+                isOpen={true}
+                onClose={mockOnClose}
+                onSuccess={mockOnSuccess}
+            />
+        );
+        fireEvent.change(screen.getByPlaceholderText(/Password|Passwort/i), {
+            target: { value: 'CorrectPassword123' },
+        });
+        fireEvent.click(screen.getByTestId('unlock-emergency-kit-btn'));
+
+        await waitFor(() => {
+            expect(screen.getByText('apple')).toBeInTheDocument();
+        });
+
+        fireEvent.click(screen.getByRole('button', { name: /Save as offline HTML|Als Offline-HTML speichern/i }));
+        await waitFor(() => {
+            expect(writeFile).toHaveBeenCalledTimes(1);
+        });
+
+        rerender(
+            <EmergencyKitModal
+                isOpen={false}
+                onClose={mockOnClose}
+                onSuccess={mockOnSuccess}
+            />
+        );
+        rerender(
+            <EmergencyKitModal
+                isOpen={true}
+                onClose={mockOnClose}
+                onSuccess={mockOnSuccess}
+            />
+        );
+
+        rejectWrite(new Error('Stale write error'));
+        await waitFor(() => {
+            expect(screen.getByTestId('unlock-emergency-kit-btn')).toBeInTheDocument();
+        });
+        expect(screen.queryByText(/Stale write error/i)).toBeNull();
     });
 
     it('shows not-retained warning without advancing to sheet when exportProfileMnemonic returns null', async () => {
@@ -377,5 +479,61 @@ describe('EmergencyKitModal Component', () => {
         } finally {
             randomSpy.mockRestore();
         }
+    });
+
+    it('renders dynamic 13th vs 25th passphrase ordinal, full untruncated sync URLs, red alert, and instructions in printable sheet', async () => {
+        const longUrl = 'https://very-long-community-sync-node.example.org/custom/subpath/humoco-sync';
+        vi.mocked(recoveryService.exportProfileMnemonic).mockResolvedValueOnce({
+            ...mockKitData,
+            hasBip39Passphrase: true,
+            syncUrls: [longUrl],
+        });
+
+        const { baseElement, unmount } = render(
+            <EmergencyKitModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />
+        );
+
+        fireEvent.change(screen.getByPlaceholderText(/profil-passwort|profile password|password|passwort/i), {
+            target: { value: 'CorrectPassword123' },
+        });
+        fireEvent.click(screen.getByTestId('unlock-emergency-kit-btn'));
+
+        const printable = await waitFor(() => {
+            const el = baseElement.querySelector('#emergency-sheet-printable');
+            expect(el).not.toBeNull();
+            expect(el!.textContent).toContain('13th passphrase word');
+            return el!;
+        });
+        expect(printable.textContent).not.toContain('25th passphrase word');
+        expect(printable.textContent).toContain('KEEP IN A FOLDER LIKE CASH');
+        expect(printable.textContent).toContain('Instructions for Emergencies');
+
+        const urlItem = screen.getByText(longUrl);
+        expect(urlItem).toHaveClass('break-all');
+        expect(urlItem).not.toHaveClass('truncate');
+
+        unmount();
+
+        vi.mocked(recoveryService.exportProfileMnemonic).mockResolvedValueOnce({
+            ...mockKitData,
+            phrase:
+                'apple banana cherry date elderberry fig grape honey iris jasmine kiwi lemon mango nut olive peach quince raspberry strawberry tangerine umbrella violet watermelon xylem',
+            hasBip39Passphrase: true,
+            syncUrls: [longUrl],
+        });
+
+        const { baseElement: base2 } = render(
+            <EmergencyKitModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />
+        );
+        fireEvent.change(screen.getByPlaceholderText(/profil-passwort|profile password|password|passwort/i), {
+            target: { value: 'CorrectPassword123' },
+        });
+        fireEvent.click(screen.getByTestId('unlock-emergency-kit-btn'));
+
+        await waitFor(() => {
+            const el = base2.querySelector('#emergency-sheet-printable');
+            expect(el).not.toBeNull();
+            expect(el!.textContent).toContain('25th passphrase word');
+        });
     });
 });

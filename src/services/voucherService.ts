@@ -7,6 +7,7 @@ import {
     Voucher,
     TrustStatus,
     AggregatedBalance,
+    CreatorBalanceSummary,
     GuarantorAnchorCheckDto,
     ClaimBundleDto,
 } from "../types";
@@ -19,6 +20,7 @@ export type SigningRequestConfig =
 export interface DetachedSignatureResponseArgs {
     voucher: unknown;
     role: string;
+    statement?: string | null;
     includeDetails: boolean;
     config: SigningRequestConfig;
     password?: string | null;
@@ -81,7 +83,14 @@ export const voucherService = {
             password: args.password,
             anchorManifestJson: args.anchorManifestJson ?? null,
             anchorDelegationsJson: args.anchorDelegationsJson ?? null,
+            statement: args.statement ?? null,
         });
+    },
+
+    getEndorsementOverview: async () => {
+        return await invoke<import("../types/voucher").EndorsementOverview>(
+            "get_endorsement_overview",
+        );
     },
 
     processAndAttachSignature: async (containerBytes: number[], containerPassword?: string, walletPassword?: string) => {
@@ -100,6 +109,10 @@ export const voucherService = {
 
     getTotalBalanceByCurrency: async () => {
         return await invoke<AggregatedBalance[]>("get_total_balance_by_currency");
+    },
+
+    getCreatorBalances: async () => {
+        return await invoke<CreatorBalanceSummary[]>("get_creator_balances");
     },
 
     getUserId: async () => {

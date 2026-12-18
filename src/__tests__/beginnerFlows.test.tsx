@@ -60,6 +60,7 @@ vi.mock('../services/backupService', () => ({
         getBackupStatus: vi.fn(),
         syncBackupFolder: vi.fn(),
         exportBackupFile: vi.fn(),
+        markBackupExported: vi.fn(),
     },
 }));
 
@@ -364,7 +365,8 @@ describe('Beginner User Tasks (Integration Flows)', () => {
         expect(screen.getByTestId('preset-option-local')).toBeInTheDocument();
         expect(screen.queryByTestId('visibility-btn-name')).not.toBeInTheDocument();
 
-        // Click "Fähigkeit hinzufügen"
+        // Expand collapsed Skills section when starting with 0 skills, then click "Fähigkeit hinzufügen"
+        fireEvent.click(screen.getByTestId('profile-skills-disclosure-toggle'));
         const addSkillBtn = screen.getByTestId('add-skill-button');
         fireEvent.click(addSkillBtn);
 
@@ -573,10 +575,15 @@ describe('Beginner User Tasks (Integration Flows)', () => {
 
         await waitFor(() => {
             expect(screen.getByTestId('receive-qr-svg')).toBeInTheDocument();
-            expect(receiveRender.container.querySelector('#bundle-drop-zone')).toBeInTheDocument();
+            expect(screen.getByTestId('receive-tab-request')).toHaveAttribute('aria-selected', 'true');
         });
 
-        expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+        expect(screen.getByRole('tablist')).toBeInTheDocument();
+        const importTab = screen.getByTestId('receive-tab-import');
+        expect(importTab).toBeInTheDocument();
+        fireEvent.click(importTab);
+        expect(receiveRender.container.querySelector('#bundle-drop-zone')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /Select File/i })).toBeInTheDocument();
         expect(receiveRender.container.textContent).not.toContain('did:key:');
     });
 
@@ -674,15 +681,16 @@ describe('Beginner User Tasks (Integration Flows)', () => {
             if (cmd === 'parse_standard_toml') {
                 return {
                     immutable: {
-                        identity: { uuid: 'freetaler-uuid', name: 'FreeTaler', abbreviation: 'Taler' },
+                        identity: { uuid: 'freetaler-uuid', name: 'FreeTaler', issuerId: '0:is@did:key:z6Mkexample' },
                         blueprint: {
                             unit: 'Taler',
-                            primaryRedemptionType: 'goodsOrServices',
-                            collateralType: 'personalGuarantee',
+                            abbreviation: 'Taler',
+                            collateralType: 'personal_guarantee',
                         },
                         features: {
                             allowPartialTransfers: true,
                             balancesAreSummable: true,
+                            testOnly: false,
                             amountDecimalPlaces: 4,
                             privacyMode: 'public',
                             allowedTTypes: [],
@@ -696,9 +704,10 @@ describe('Beginner User Tasks (Integration Flows)', () => {
                         customRules: {},
                     },
                     mutable: {
+                        revision: 1,
                         metadata: { issuerName: 'Human Money Project', keywords: [] },
                         appConfig: { defaultValidityDuration: 'P1Y' },
-                        i18n: { descriptions: {}, footnotes: {}, collateralDescriptions: {} },
+                        i18n: { en: { description: 'FreeTaler test standard', ruleMessages: {} } },
                     },
                 };
             }

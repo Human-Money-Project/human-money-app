@@ -1,25 +1,16 @@
 // src-tauri/src/state/storage.rs
-use super::{
-    app_state_err, AppState, EncryptedBatchCommit, APP_NOTICES_KEY, KNOWN_LOCK_HEADS_KEY,
-    MARKET_CARD_STORE_KEY, MARKET_SYNC_KEY, MAX_APP_NOTICES, OUTGOING_BUNDLES_KEY,
-    TRANSACTION_HISTORY_KEY,
+use super::store_registry::{
+    load_store_opt, load_store_or_default, save_store, StoreSpec, STORE_APP_NOTICES,
+    STORE_INTERNAL_LIFECYCLE, STORE_KNOWN_LOCK_HEADS, STORE_MARKET_CARDS, STORE_MARKET_SYNC,
+    STORE_OUTGOING_BUNDLES, STORE_POST_POLL_CACHE, STORE_SECURITY_POLICY,
+    STORE_TRANSACTION_HISTORY, STORE_UI_PREFERENCES,
 };
+use super::{app_state_err, AppState, ProfileBatchCommit, MAX_APP_NOTICES};
 use crate::models::TransactionRecord;
 use crate::session::{ActiveProfileCaches, SessionToken};
-use crate::settings::{
-    InternalLifecycleState, SecurityPolicy, UiPreferences, INTERNAL_LIFECYCLE_STATE_KEY,
-    SECURITY_POLICY_KEY, UI_PREFERENCES_KEY,
-};
+use crate::settings::{InternalLifecycleState, SecurityPolicy, UiPreferences};
 use human_money_core::app_service::{AppFacadeError, AppService};
 use log::{error, info};
-
-pub fn own_media_storage_key(image_token: &str) -> String {
-    format!("market_own_media_{}", image_token)
-}
-
-pub fn cached_media_storage_key(blob_id: &str) -> String {
-    format!("market_media_cache_{}", blob_id)
-}
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -77,29 +68,46 @@ pub struct StoredPostState {
     #[serde(default)]
     pub outbox_entries: Vec<PostOutboxEntry>,
     #[serde(default)]
-    pub slot_etags_by_write_url: std::collections::BTreeMap<String, String>,
-    #[serde(default)]
     pub processed_msg_ids: std::collections::BTreeMap<String, u64>,
     #[serde(default)]
     pub pending_sign_requests: Vec<crate::models::FrontendPendingSignRequest>,
     #[serde(default)]
     pub pending_wot_handshakes: Vec<crate::models::FrontendPendingWotHandshake>,
     #[serde(default)]
+    pub pending_payment_requests: Vec<crate::models::FrontendPendingPaymentRequest>,
+    #[serde(default)]
     pub pending_wot_packages_by_msg_id: std::collections::BTreeMap<String, String>,
     #[serde(default)]
-    pub inquiries: Vec<crate::models::FrontendMarketInquiryItem>,
+    pub message_threads: Vec<crate::models::FrontendMessageThread>,
     #[serde(default)]
     pub unsupported_messages: Vec<crate::models::FrontendUnsupportedPostItem>,
     #[serde(default)]
     pub pending_tolerance_payments: Vec<StoredPendingTolerancePayment>,
     #[serde(default)]
-    pub inquiry_rate_tracker: humoco_market::InquiryRateTracker,
+    pub message_rate_tracker: humoco_market::MessageRateTracker,
     #[serde(default)]
     pub outbox_rotation_tick: u64,
     #[serde(default)]
     pub replied_sign_request_ids: std::collections::BTreeSet<String>,
     #[serde(default)]
     pub pruned_outbox_tag16s: std::collections::BTreeSet<String>,
+}
+
+/// Volatile HTTP/poll cache for PoST inbox & outbox operations, stored in `StorageTier::Cache`.
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoredPostPollCache {
+    #[serde(default)]
+    pub slot_etags_by_write_url: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub read_index_etags: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub read_index_last_modified: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub read_slot_etags: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_senders_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_poll_at: Option<u64>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -151,6 +159,8 @@ pub struct StoredSyncState {
     #[serde(default)]
     pub uploaded_media_blobs: std::collections::HashSet<String>,
     pub wot_tombstone_fp_by_write_url: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub card_shared_readers_until: std::collections::BTreeMap<String, u64>,
 }
 
 pub(crate) fn merge_btree_map_3way<K: Ord + Clone, V: Eq + Clone>(
@@ -256,6 +266,11 @@ pub(crate) fn merge_sync_state_3way(
         &mut working.wot_tombstone_fp_by_write_url,
         &latest.wot_tombstone_fp_by_write_url,
     );
+    merge_btree_map_3way(
+        &baseline.card_shared_readers_until,
+        &mut working.card_shared_readers_until,
+        &latest.card_shared_readers_until,
+    );
     let all_blobs: std::collections::HashSet<String> = baseline
         .uploaded_media_blobs
         .iter()
@@ -317,151 +332,12 @@ pub struct KnownLockHeadsState {
         std::collections::BTreeMap<String, human_money_core::models::layer2_api::LockReceipt>,
 }
 
-fn load_bytes_opt_inner(
-    service: &mut AppService,
-    key: &str,
-    password: Option<&str>,
-    is_local_sidecar: bool,
-) -> Result<Option<Vec<u8>>, AppFacadeError> {
-    let res = if is_local_sidecar {
-        service.load_local_sidecar_data(key, password)
-    } else {
-        service.load_encrypted_data(key, password)
-    };
-    match res {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(AppFacadeError::Storage(human_money_core::StorageError::NotFound)) => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-fn load_json_opt_inner<T: serde::de::DeserializeOwned>(
-    service: &mut AppService,
-    key: &str,
-    password: Option<&str>,
-    is_local_sidecar: bool,
-) -> Result<Option<T>, AppFacadeError> {
-    match load_bytes_opt_inner(service, key, password, is_local_sidecar)? {
-        Some(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|e| AppFacadeError::Json(format!("Failed to parse {}: {}", key, e))),
-        None => Ok(None),
-    }
-}
-
-fn save_json_inner<T: serde::Serialize>(
-    service: &mut AppService,
-    key: &str,
-    value: &T,
-    password: Option<&str>,
-    is_local_sidecar: bool,
-) -> Result<(), AppFacadeError> {
-    let bytes = serde_json::to_vec(value)
-        .map_err(|e| AppFacadeError::Json(format!("Failed to serialize {}: {}", key, e)))?;
-    if is_local_sidecar {
-        service.save_local_sidecar_data(key, &bytes, password)
-    } else {
-        service.save_encrypted_data(key, &bytes, password)
-    }
-}
-
-/// Loads an encrypted raw byte block, returning `Ok(None)` only on `StorageError::NotFound`.
-///
-/// Propagates lock, session, authentication, and I/O errors without silent defaults.
-pub fn load_encrypted_bytes_opt(
-    service: &mut AppService,
-    key: &str,
-    password: Option<&str>,
-) -> Result<Option<Vec<u8>>, AppFacadeError> {
-    load_bytes_opt_inner(service, key, password, false)
-}
-
-/// Loads and deserializes an encrypted JSON block, returning `Ok(None)` only on `StorageError::NotFound`.
-///
-/// Propagates lock, session, authentication, I/O, and JSON parse errors without silent defaults.
-pub fn load_encrypted_json_opt<T: serde::de::DeserializeOwned>(
-    service: &mut AppService,
-    key: &str,
-    password: Option<&str>,
-) -> Result<Option<T>, AppFacadeError> {
-    load_json_opt_inner(service, key, password, false)
-}
-
-/// Loads and deserializes an encrypted JSON block, falling back to `T::default()` only on `StorageError::NotFound`.
-///
-/// Propagates lock, session, authentication, I/O, and JSON parse errors so corrupt or locked
-/// storage is never silently treated as empty state.
-pub fn load_encrypted_json_or_default<T: serde::de::DeserializeOwned + Default>(
-    service: &mut AppService,
-    key: &str,
-    password: Option<&str>,
-) -> Result<T, AppFacadeError> {
-    Ok(load_encrypted_json_opt(service, key, password)?.unwrap_or_default())
-}
-
-/// Saves raw encrypted bytes under `key`.
-pub fn save_encrypted_bytes(
-    service: &mut AppService,
-    key: &str,
-    bytes: &[u8],
-    password: Option<&str>,
-) -> Result<(), AppFacadeError> {
-    service.save_encrypted_data(key, bytes, password)
-}
-
-/// Loads device-local encrypted raw bytes (`.local_<key>.enc`), returning `Ok(None)` only on `StorageError::NotFound`.
-pub fn load_local_sidecar_bytes_opt(
-    service: &mut AppService,
-    key: &str,
-    password: Option<&str>,
-) -> Result<Option<Vec<u8>>, AppFacadeError> {
-    load_bytes_opt_inner(service, key, password, true)
-}
-
-/// Saves device-local encrypted raw bytes (`.local_<key>.enc`) without touching `WalletSeal`.
-pub fn save_local_sidecar_bytes(
-    service: &mut AppService,
-    key: &str,
-    bytes: &[u8],
-    password: Option<&str>,
-) -> Result<(), AppFacadeError> {
-    service.save_local_sidecar_data(key, bytes, password)
-}
-
-/// Serializes `value` as JSON and saves it to the encrypted store under `key`.
-pub fn save_encrypted_json<T: serde::Serialize>(
-    service: &mut AppService,
-    key: &str,
-    value: &T,
-    password: Option<&str>,
-) -> Result<(), AppFacadeError> {
-    save_json_inner(service, key, value, password, false)
-}
-
-/// Loads a device-local encrypted JSON sidecar (`.local_<key>.enc`), returning `Ok(None)` only on `StorageError::NotFound`.
-pub fn load_local_sidecar_json_opt<T: serde::de::DeserializeOwned>(
-    service: &mut AppService,
-    key: &str,
-    password: Option<&str>,
-) -> Result<Option<T>, AppFacadeError> {
-    load_json_opt_inner(service, key, password, true)
-}
-
-/// Loads a device-local encrypted JSON sidecar, falling back to `T::default()` only on `StorageError::NotFound`.
-pub fn load_local_sidecar_json_or_default<T: serde::de::DeserializeOwned + Default>(
-    service: &mut AppService,
-    key: &str,
-    password: Option<&str>,
-) -> Result<T, AppFacadeError> {
-    Ok(load_local_sidecar_json_opt(service, key, password)?.unwrap_or_default())
-}
-
-/// Loads canonical outgoing transfer bundles from encrypted storage (`OUTGOING_BUNDLES_KEY`).
+/// Loads canonical outgoing transfer bundles from encrypted storage (`STORE_OUTGOING_BUNDLES`).
 pub fn load_outgoing_bundles(
     service: &mut AppService,
     password: Option<&str>,
 ) -> Result<crate::models::StoredOutgoingBundles, crate::models::FrontendError> {
-    load_encrypted_json_or_default(service, OUTGOING_BUNDLES_KEY, password)
+    load_store_or_default(service, STORE_OUTGOING_BUNDLES, password)
         .map_err(crate::models::FrontendError::from)
 }
 
@@ -482,7 +358,7 @@ pub struct OutgoingCompanionBatch {
     pub outgoing: crate::models::StoredOutgoingBundles,
 }
 
-/// Pure companion builder producing serialized `(OUTGOING_BUNDLES_KEY, TRANSACTION_HISTORY_KEY)` blobs
+/// Pure companion builder producing serialized `(STORE_OUTGOING_BUNDLES, STORE_TRANSACTION_HISTORY)` blobs
 /// with `bundle_data` stripped from `transaction_history` to stay well below the `WalletTransaction` undo limit.
 pub fn prepare_outgoing_history_and_bundle_companions(
     baseline_history: &[TransactionRecord],
@@ -524,8 +400,8 @@ pub fn prepare_outgoing_history_and_bundle_companions(
         ))
     })?;
     let blobs = vec![
-        (OUTGOING_BUNDLES_KEY.to_string(), outgoing_bytes),
-        (TRANSACTION_HISTORY_KEY.to_string(), history_bytes),
+        (STORE_OUTGOING_BUNDLES.key.to_string(), outgoing_bytes),
+        (STORE_TRANSACTION_HISTORY.key.to_string(), history_bytes),
     ];
     Ok(OutgoingCompanionBatch {
         blobs,
@@ -537,7 +413,7 @@ pub fn prepare_outgoing_history_and_bundle_companions(
 pub type CompanionBlobBatch = (Vec<(String, Vec<u8>)>, Vec<TransactionRecord>);
 
 /// Prepares the encrypted `transaction_history` companion blob alongside the next in-memory
-/// history list for atomic `CommitWithCompanionBlobs` receive transactions.
+/// history list for atomic `CommitWithCompanionChanges` receive transactions.
 pub fn prepare_receive_history_companion(
     baseline_history: &[TransactionRecord],
     mut record: TransactionRecord,
@@ -558,26 +434,15 @@ pub fn prepare_receive_history_companion(
         ))
     })?;
     Ok((
-        vec![(TRANSACTION_HISTORY_KEY.to_string(), history_bytes)],
+        vec![(STORE_TRANSACTION_HISTORY.key.to_string(), history_bytes)],
         next_history,
     ))
 }
 
-/// Serializes `value` as JSON and saves it to a device-local encrypted sidecar (`.local_<key>.enc`).
-/// Never triggers `WalletSeal` or backup dirtying.
-pub fn save_local_sidecar_json<T: serde::Serialize>(
-    service: &mut AppService,
-    key: &str,
-    value: &T,
-    password: Option<&str>,
-) -> Result<(), AppFacadeError> {
-    save_json_inner(service, key, value, password, true)
-}
-
-/// Loads verified highest `LockReceipt`s recorded per `lock_pub` for `anchor_id` from the local sidecar.
+/// Loads verified highest `LockReceipt`s recorded per `lock_pub` for `anchor_id` from `DeviceState`.
 ///
 /// Fails closed on decryption, parsing, key-format, or signature corruption; returns an empty map
-/// ONLY when no sidecar file exists yet (`StorageError::NotFound`).
+/// ONLY when no file exists yet (`StorageError::NotFound`).
 pub fn load_known_head_receipts_for_anchor(
     service: &mut AppService,
     anchor_id: &[u8; 32],
@@ -589,12 +454,8 @@ pub fn load_known_head_receipts_for_anchor(
     >,
     crate::models::FrontendError,
 > {
-    let heads_state = load_local_sidecar_json_or_default::<KnownLockHeadsState>(
-        service,
-        KNOWN_LOCK_HEADS_KEY,
-        password,
-    )
-    .map_err(crate::models::FrontendError::from)?;
+    let heads_state = load_store_or_default(service, STORE_KNOWN_LOCK_HEADS, password)
+        .map_err(crate::models::FrontendError::from)?;
     let anchor_hex = human_money_core::hex::encode(anchor_id);
     let pfx = format!("{anchor_hex}:");
     let mut out = std::collections::HashMap::new();
@@ -621,7 +482,7 @@ pub fn load_known_head_receipts_for_anchor(
 }
 
 /// Records verified `LockReceipt`s (retaining the highest `write_seq` per `(anchor_id, lock_pub)`)
-/// into the local sidecar without mutating `WalletSeal`.
+/// into `StorageTier::DeviceState` without mutating `WalletSeal`.
 pub fn record_known_head_receipts(
     service: &mut AppService,
     anchor_id: &[u8; 32],
@@ -631,12 +492,8 @@ pub fn record_known_head_receipts(
     if receipts.is_empty() {
         return Ok(());
     }
-    let mut heads_state = load_local_sidecar_json_or_default::<KnownLockHeadsState>(
-        service,
-        KNOWN_LOCK_HEADS_KEY,
-        password,
-    )
-    .map_err(crate::models::FrontendError::from)?;
+    let mut heads_state = load_store_or_default(service, STORE_KNOWN_LOCK_HEADS, password)
+        .map_err(crate::models::FrontendError::from)?;
     let anchor_hex = human_money_core::hex::encode(anchor_id);
     let mut changed = false;
     for r in receipts {
@@ -659,7 +516,7 @@ pub fn record_known_head_receipts(
         }
     }
     if changed {
-        save_local_sidecar_json(service, KNOWN_LOCK_HEADS_KEY, &heads_state, password)
+        save_store(service, STORE_KNOWN_LOCK_HEADS, &heads_state, password)
             .map_err(crate::models::FrontendError::from)?;
     }
     Ok(())
@@ -671,11 +528,11 @@ impl AppState {
         service: &mut AppService,
         password: Option<&str>,
     ) -> Result<humoco_market::CardStore, AppFacadeError> {
-        self.load_encrypted_json_or_cached(
+        self.load_store_or_cached(
             service,
             |c| &c.card_store,
             |c| &mut c.card_store,
-            MARKET_CARD_STORE_KEY,
+            STORE_MARKET_CARDS,
             password,
         )
     }
@@ -689,7 +546,7 @@ impl AppState {
         self.save_store(
             service,
             |c| &mut c.card_store,
-            MARKET_CARD_STORE_KEY,
+            STORE_MARKET_CARDS,
             store.clone(),
             password,
         )
@@ -700,11 +557,11 @@ impl AppState {
         service: &mut AppService,
         password: Option<&str>,
     ) -> Result<StoredSyncState, AppFacadeError> {
-        self.load_encrypted_json_or_cached(
+        self.load_store_or_cached(
             service,
             |c| &c.sync_state,
             |c| &mut c.sync_state,
-            MARKET_SYNC_KEY,
+            STORE_MARKET_SYNC,
             password,
         )
     }
@@ -718,24 +575,53 @@ impl AppState {
         self.save_store(
             service,
             |c| &mut c.sync_state,
-            MARKET_SYNC_KEY,
+            STORE_MARKET_SYNC,
             sync_state.clone(),
             password,
         )
     }
 
-    fn load_encrypted_json_or_cached<T>(
+    pub fn load_post_poll_cache_or_cached(
+        &self,
+        service: &mut AppService,
+        password: Option<&str>,
+    ) -> Result<StoredPostPollCache, AppFacadeError> {
+        self.load_store_or_cached(
+            service,
+            |c| &c.post_poll_cache,
+            |c| &mut c.post_poll_cache,
+            STORE_POST_POLL_CACHE,
+            password,
+        )
+    }
+
+    pub fn save_post_poll_cache(
+        &self,
+        service: &mut AppService,
+        poll_cache: &StoredPostPollCache,
+        password: Option<&str>,
+    ) -> Result<(), AppFacadeError> {
+        self.save_store(
+            service,
+            |c| &mut c.post_poll_cache,
+            STORE_POST_POLL_CACHE,
+            poll_cache.clone(),
+            password,
+        )
+    }
+
+    fn load_store_or_cached<T>(
         &self,
         service: &mut AppService,
         read_field: fn(&ActiveProfileCaches) -> &Option<T>,
         write_field: fn(&mut ActiveProfileCaches) -> &mut Option<T>,
-        key: &str,
+        spec: StoreSpec<T>,
         password: Option<&str>,
     ) -> Result<T, AppFacadeError>
     where
         T: serde::de::DeserializeOwned + Default + Clone,
     {
-        match load_encrypted_json_or_default::<T>(service, key, password) {
+        match load_store_or_default(service, spec, password) {
             Ok(loaded) => {
                 self.write_cache_slot_for_service(service, write_field, Some(loaded.clone()));
                 Ok(loaded)
@@ -761,34 +647,24 @@ impl AppState {
         }
     }
 
-    fn load_store_inner<T>(
+    fn load_store<T>(
         &self,
         service: &mut AppService,
         field: fn(&mut ActiveProfileCaches) -> &mut Option<T>,
-        key: &str,
+        spec: StoreSpec<T>,
         password: Option<&str>,
-        is_local_sidecar: bool,
     ) -> Result<T, AppFacadeError>
     where
         T: serde::Serialize + serde::de::DeserializeOwned + Default + Clone,
     {
-        let loaded_opt = if is_local_sidecar {
-            load_local_sidecar_json_opt::<T>(service, key, password)?
-        } else {
-            load_encrypted_json_opt::<T>(service, key, password)?
-        };
-        let value: T = match loaded_opt {
+        let value: T = match load_store_opt(service, spec, password)? {
             Some(loaded) => loaded,
             None => {
-                info!("No {} file found, creating default.", key);
+                info!("No {} file found, creating default.", spec.key);
                 let default_value = T::default();
-                let save_res = if is_local_sidecar {
-                    save_local_sidecar_json(service, key, &default_value, password)
-                } else {
-                    save_encrypted_json(service, key, &default_value, password)
-                };
-                save_res
-                    .map_err(|e| app_state_err(format!("Failed to save default {}: {}", key, e)))?;
+                save_store(service, spec, &default_value, password).map_err(|e| {
+                    app_state_err(format!("Failed to save default {}: {}", spec.key, e))
+                })?;
                 default_value
             }
         };
@@ -796,37 +672,11 @@ impl AppState {
         Ok(value)
     }
 
-    fn load_store<T>(
-        &self,
-        service: &mut AppService,
-        field: fn(&mut ActiveProfileCaches) -> &mut Option<T>,
-        key: &str,
-        password: Option<&str>,
-    ) -> Result<T, AppFacadeError>
-    where
-        T: serde::Serialize + serde::de::DeserializeOwned + Default + Clone,
-    {
-        self.load_store_inner(service, field, key, password, false)
-    }
-
-    fn load_local_store<T>(
-        &self,
-        service: &mut AppService,
-        field: fn(&mut ActiveProfileCaches) -> &mut Option<T>,
-        key: &str,
-        password: Option<&str>,
-    ) -> Result<T, AppFacadeError>
-    where
-        T: serde::Serialize + serde::de::DeserializeOwned + Default + Clone,
-    {
-        self.load_store_inner(service, field, key, password, true)
-    }
-
     fn get_or_load_store<T>(
         &self,
         service: &mut AppService,
         field: fn(&mut ActiveProfileCaches) -> &mut Option<T>,
-        key: &str,
+        spec: StoreSpec<T>,
         name: &str,
         password: Option<&str>,
     ) -> Result<T, AppFacadeError>
@@ -836,30 +686,13 @@ impl AppState {
         if let Ok(cached) = self.get_cached_store(field, name) {
             return Ok(cached);
         }
-        self.load_store(service, field, key, password)
-    }
-
-    fn get_or_load_local_store<T>(
-        &self,
-        service: &mut AppService,
-        field: fn(&mut ActiveProfileCaches) -> &mut Option<T>,
-        key: &str,
-        name: &str,
-        password: Option<&str>,
-    ) -> Result<T, AppFacadeError>
-    where
-        T: serde::Serialize + serde::de::DeserializeOwned + Default + Clone,
-    {
-        if let Ok(cached) = self.get_cached_store(field, name) {
-            return Ok(cached);
-        }
-        self.load_local_store(service, field, key, password)
+        self.load_store(service, field, spec, password)
     }
 
     fn get_or_load_store_locked<T>(
         &self,
         field: fn(&mut ActiveProfileCaches) -> &mut Option<T>,
-        key: &str,
+        spec: StoreSpec<T>,
         name: &str,
         password: Option<&str>,
     ) -> Result<T, crate::models::FrontendError>
@@ -870,25 +703,7 @@ impl AppState {
             return Ok(cached);
         }
         let mut service = self.lock_service()?;
-        self.load_store(&mut service, field, key, password)
-            .map_err(crate::models::FrontendError::from)
-    }
-
-    fn get_or_load_local_store_locked<T>(
-        &self,
-        field: fn(&mut ActiveProfileCaches) -> &mut Option<T>,
-        key: &str,
-        name: &str,
-        password: Option<&str>,
-    ) -> Result<T, crate::models::FrontendError>
-    where
-        T: serde::Serialize + serde::de::DeserializeOwned + Default + Clone,
-    {
-        if let Ok(cached) = self.get_cached_store(field, name) {
-            return Ok(cached);
-        }
-        let mut service = self.lock_service()?;
-        self.load_local_store(&mut service, field, key, password)
+        self.load_store(&mut service, field, spec, password)
             .map_err(crate::models::FrontendError::from)
     }
 
@@ -896,44 +711,25 @@ impl AppState {
         &self,
         service: &mut AppService,
         field: fn(&mut ActiveProfileCaches) -> &mut Option<T>,
-        key: &str,
+        spec: StoreSpec<T>,
         value: T,
         password: Option<&str>,
     ) -> Result<(), AppFacadeError>
     where
         T: serde::Serialize + Clone,
     {
-        save_encrypted_json(service, key, &value, password)?;
+        save_store(service, spec, &value, password)?;
         self.write_cache_slot_for_service(service, field, Some(value));
         Ok(())
     }
 
-    fn save_local_store<T>(
-        &self,
-        service: &mut AppService,
-        field: fn(&mut ActiveProfileCaches) -> &mut Option<T>,
-        key: &str,
-        value: T,
-        password: Option<&str>,
-    ) -> Result<(), AppFacadeError>
-    where
-        T: serde::Serialize + Clone,
-    {
-        save_local_sidecar_json(service, key, &value, password)?;
-        self.write_cache_slot_for_service(service, field, Some(value));
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn mutate_store_for_owner_inner<T>(
+    fn mutate_store_for_owner<T>(
         &self,
         expected_owner_did: &str,
         expected_generation: Option<u64>,
         field: fn(&mut ActiveProfileCaches) -> &mut Option<T>,
-        key: &str,
-        name: &str,
+        spec: StoreSpec<T>,
         password: Option<&str>,
-        is_local_sidecar: bool,
         f: impl FnOnce(&mut T) -> bool,
     ) -> Result<Option<T>, crate::models::FrontendError>
     where
@@ -954,19 +750,12 @@ impl AppState {
         if current_did != expected_owner_did {
             return Ok(None);
         }
-        let mut value = if is_local_sidecar {
-            self.get_or_load_local_store(&mut service, field, key, name, password)
-        } else {
-            self.get_or_load_store(&mut service, field, key, name, password)
-        }
-        .map_err(crate::models::FrontendError::from)?;
-        if f(&mut value) {
-            if is_local_sidecar {
-                self.save_local_store(&mut service, field, key, value.clone(), password)
-            } else {
-                self.save_store(&mut service, field, key, value.clone(), password)
-            }
+        let mut value = self
+            .get_or_load_store(&mut service, field, spec, spec.key, password)
             .map_err(crate::models::FrontendError::from)?;
+        if f(&mut value) {
+            self.save_store(&mut service, field, spec, value.clone(), password)
+                .map_err(crate::models::FrontendError::from)?;
         }
         Ok(Some(value))
     }
@@ -979,7 +768,7 @@ impl AppState {
         self.get_or_load_store(
             service,
             |c| &mut c.ui_preferences,
-            UI_PREFERENCES_KEY,
+            STORE_UI_PREFERENCES,
             "UiPreferences",
             password,
         )
@@ -993,7 +782,7 @@ impl AppState {
         self.load_store(
             service,
             |c| &mut c.ui_preferences,
-            UI_PREFERENCES_KEY,
+            STORE_UI_PREFERENCES,
             password,
         )
     }
@@ -1011,15 +800,14 @@ impl AppState {
         {
             Some(v) => Some(v),
             None => {
-                load_encrypted_json_opt::<UiPreferences>(service, UI_PREFERENCES_KEY, password)?
-                    .map(|p| p.share_min_level)
+                load_store_opt(service, STORE_UI_PREFERENCES, password)?.map(|p| p.share_min_level)
             }
         };
         let new_min = prefs.share_min_level;
         self.save_store(
             service,
             |c| &mut c.ui_preferences,
-            UI_PREFERENCES_KEY,
+            STORE_UI_PREFERENCES,
             prefs,
             password,
         )?;
@@ -1051,7 +839,7 @@ impl AppState {
         self.get_or_load_store(
             service,
             |c| &mut c.security_policy,
-            SECURITY_POLICY_KEY,
+            STORE_SECURITY_POLICY,
             "SecurityPolicy",
             password,
         )
@@ -1063,7 +851,7 @@ impl AppState {
     ) -> Result<SecurityPolicy, crate::models::FrontendError> {
         self.get_or_load_store_locked(
             |c| &mut c.security_policy,
-            SECURITY_POLICY_KEY,
+            STORE_SECURITY_POLICY,
             "SecurityPolicy",
             password,
         )
@@ -1077,7 +865,7 @@ impl AppState {
         self.load_store(
             service,
             |c| &mut c.security_policy,
-            SECURITY_POLICY_KEY,
+            STORE_SECURITY_POLICY,
             password,
         )
     }
@@ -1091,7 +879,7 @@ impl AppState {
         self.save_store(
             service,
             |c| &mut c.security_policy,
-            SECURITY_POLICY_KEY,
+            STORE_SECURITY_POLICY,
             policy,
             password,
         )
@@ -1115,14 +903,12 @@ impl AppState {
         password: Option<&str>,
         f: impl FnOnce(&mut SecurityPolicy) -> bool,
     ) -> Result<Option<SecurityPolicy>, crate::models::FrontendError> {
-        self.mutate_store_for_owner_inner(
+        self.mutate_store_for_owner(
             &token.owner_did,
             Some(token.generation),
             |c| &mut c.security_policy,
-            SECURITY_POLICY_KEY,
-            "SecurityPolicy",
+            STORE_SECURITY_POLICY,
             password,
-            false,
             f,
         )
     }
@@ -1132,10 +918,10 @@ impl AppState {
         service: &mut AppService,
         password: Option<&str>,
     ) -> Result<InternalLifecycleState, AppFacadeError> {
-        self.get_or_load_local_store(
+        self.get_or_load_store(
             service,
             |c| &mut c.internal_lifecycle,
-            INTERNAL_LIFECYCLE_STATE_KEY,
+            STORE_INTERNAL_LIFECYCLE,
             "InternalLifecycleState",
             password,
         )
@@ -1145,9 +931,9 @@ impl AppState {
         &self,
         password: Option<&str>,
     ) -> Result<InternalLifecycleState, crate::models::FrontendError> {
-        self.get_or_load_local_store_locked(
+        self.get_or_load_store_locked(
             |c| &mut c.internal_lifecycle,
-            INTERNAL_LIFECYCLE_STATE_KEY,
+            STORE_INTERNAL_LIFECYCLE,
             "InternalLifecycleState",
             password,
         )
@@ -1158,10 +944,10 @@ impl AppState {
         service: &mut AppService,
         password: Option<&str>,
     ) -> Result<InternalLifecycleState, AppFacadeError> {
-        self.load_local_store(
+        self.load_store(
             service,
             |c| &mut c.internal_lifecycle,
-            INTERNAL_LIFECYCLE_STATE_KEY,
+            STORE_INTERNAL_LIFECYCLE,
             password,
         )
     }
@@ -1172,10 +958,10 @@ impl AppState {
         lifecycle: InternalLifecycleState,
         password: Option<&str>,
     ) -> Result<(), AppFacadeError> {
-        self.save_local_store(
+        self.save_store(
             service,
             |c| &mut c.internal_lifecycle,
-            INTERNAL_LIFECYCLE_STATE_KEY,
+            STORE_INTERNAL_LIFECYCLE,
             lifecycle,
             password,
         )
@@ -1199,14 +985,12 @@ impl AppState {
         password: Option<&str>,
         f: impl FnOnce(&mut InternalLifecycleState) -> bool,
     ) -> Result<Option<InternalLifecycleState>, crate::models::FrontendError> {
-        self.mutate_store_for_owner_inner(
+        self.mutate_store_for_owner(
             &token.owner_did,
             Some(token.generation),
             |c| &mut c.internal_lifecycle,
-            INTERNAL_LIFECYCLE_STATE_KEY,
-            "InternalLifecycleState",
+            STORE_INTERNAL_LIFECYCLE,
             password,
-            true,
             f,
         )
     }
@@ -1261,12 +1045,10 @@ impl AppState {
         password: Option<&str>,
     ) -> Result<Vec<TransactionRecord>, AppFacadeError> {
         let records: Vec<TransactionRecord> =
-            load_encrypted_json_or_default(service, TRANSACTION_HISTORY_KEY, password).map_err(
-                |e| {
-                    error!("Failed to load transaction history: {}", e);
-                    e
-                },
-            )?;
+            load_store_or_default(service, STORE_TRANSACTION_HISTORY, password).map_err(|e| {
+                error!("Failed to load transaction history: {}", e);
+                e
+            })?;
         self.write_cache_slot_for_service(service, |c| &mut c.history, Some(records.clone()));
         Ok(records)
     }
@@ -1277,14 +1059,14 @@ impl AppState {
         mut history: Vec<TransactionRecord>,
         password: Option<&str>,
     ) -> Result<(), AppFacadeError> {
-        // Keep `transaction_history` metadata-only on disk; outgoing bundle bytes live in `OUTGOING_BUNDLES_KEY`.
+        // Keep `transaction_history` metadata-only on disk; outgoing bundle bytes live in `STORE_OUTGOING_BUNDLES`.
         for record in &mut history {
             record.bundle_data.clear();
         }
         self.save_store(
             service,
             |c| &mut c.history,
-            TRANSACTION_HISTORY_KEY,
+            STORE_TRANSACTION_HISTORY,
             history,
             password,
         )
@@ -1309,7 +1091,7 @@ impl AppState {
     }
 
     /// Atomically persists outgoing `(TransactionRecord, bundle_bytes)` pairs across
-    /// `(OUTGOING_BUNDLES_KEY, TRANSACTION_HISTORY_KEY)` in a single `WalletTransaction` batch.
+    /// `(STORE_OUTGOING_BUNDLES, STORE_TRANSACTION_HISTORY)` in a single `CommitCompanionOnly` batch.
     pub fn record_outgoing_transactions_with_batch(
         &self,
         service: &mut AppService,
@@ -1328,7 +1110,7 @@ impl AppState {
             entries,
         )
         .map_err(|e| AppFacadeError::Json(e.message))?;
-        let mut batch = EncryptedBatchCommit::new();
+        let mut batch = ProfileBatchCommit::new();
         batch.history(prep.history).outgoing_bundles(prep.outgoing);
         batch.commit(self, service, password)?;
         Ok(())
@@ -1351,11 +1133,7 @@ impl AppState {
         service: &mut AppService,
         password: Option<&str>,
     ) -> crate::models::StoredAppNotices {
-        match load_encrypted_json_or_default::<crate::models::StoredAppNotices>(
-            service,
-            APP_NOTICES_KEY,
-            password,
-        ) {
+        match load_store_or_default(service, STORE_APP_NOTICES, password) {
             Ok(loaded) => {
                 self.write_cache_slot_for_service(
                     service,
@@ -1378,7 +1156,7 @@ impl AppState {
                 Default::default()
             }
             Err(e) => {
-                log::warn!("Failed to load {}: {}", APP_NOTICES_KEY, e);
+                log::warn!("Failed to load {}: {}", STORE_APP_NOTICES.key, e);
                 if password.is_none() {
                     if let Some(cached) = self.cache_app_notices() {
                         return cached;
@@ -1395,7 +1173,7 @@ impl AppState {
         notices: &crate::models::StoredAppNotices,
         password: Option<&str>,
     ) -> Result<(), crate::models::FrontendError> {
-        save_encrypted_json(service, APP_NOTICES_KEY, notices, password)
+        save_store(service, STORE_APP_NOTICES, notices, password)
             .map_err(crate::models::FrontendError::from)?;
         self.write_cache_slot_for_service(service, |c| &mut c.app_notices, Some(notices.clone()));
         Ok(())
@@ -1411,14 +1189,13 @@ impl AppState {
         if last_sync_at.is_none() && new_items.is_empty() {
             return;
         }
-        let mut store: crate::models::StoredAppNotices =
-            match load_encrypted_json_or_default(service, APP_NOTICES_KEY, password) {
-                Ok(s) => s,
-                Err(e) => {
-                    log::warn!("Failed to load app notices before append: {}", e);
-                    return;
-                }
-            };
+        let mut store = match load_store_or_default(service, STORE_APP_NOTICES, password) {
+            Ok(s) => s,
+            Err(e) => {
+                log::warn!("Failed to load app notices before append: {}", e);
+                return;
+            }
+        };
         apply_app_notices_update(&mut store, last_sync_at, new_items);
         if let Err(e) = self.save_app_notices(service, &store, password) {
             log::warn!("Failed to persist app notices: {:?}", e);

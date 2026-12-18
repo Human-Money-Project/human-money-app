@@ -6,6 +6,22 @@ import { stringifyError } from './errorHelper';
 import { logger } from './log';
 import { updateLastUsedDirectory } from './settingsUtils';
 
+// Kept local because test setups mock `./settingsUtils` with `updateLastUsedDirectory` only.
+const isContentUri = (path: string | null | undefined): boolean =>
+    typeof path === 'string' && path.trim().toLowerCase().startsWith('content://');
+
+function isTauriRuntime(): boolean {
+    return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+/**
+ * Returns true when `path` is a non-empty local filesystem path that can be
+ * safely revealed in the OS file manager (excludes Android `content://` URIs).
+ */
+export function canRevealInDir(path: string | null | undefined): path is string {
+    return typeof path === 'string' && path.trim().length > 0 && !isContentUri(path);
+}
+
 export interface FileDialogFilter {
     name: string;
     extensions: string[];
@@ -44,9 +60,11 @@ function buildDefaultPath(
     defaultFilename: string,
     uiPreferences?: Pick<UiPreferences, 'lastUsedDirectory'> | null,
 ): string {
-    return uiPreferences?.lastUsedDirectory
-        ? `${uiPreferences.lastUsedDirectory}/${defaultFilename}`
-        : defaultFilename;
+    const lastDir = uiPreferences?.lastUsedDirectory;
+    if (!lastDir || isContentUri(lastDir)) {
+        return defaultFilename;
+    }
+    return `${lastDir}/${defaultFilename}`;
 }
 
 function triggerBrowserDownload(
@@ -79,7 +97,7 @@ async function persistLastUsedDirectory(
     uiPreferences?: Pick<UiPreferences, 'lastUsedDirectory'> | null,
     protectAction?: ProtectActionFn,
 ): Promise<void> {
-    if (!uiPreferences || !protectAction) {
+    if (!uiPreferences || !protectAction || isContentUri(filePath)) {
         return;
     }
     await Promise.resolve(updateLastUsedDirectory(filePath, uiPreferences, protectAction)).catch(
@@ -88,30 +106,15 @@ async function persistLastUsedDirectory(
 }
 
 /**
- * Prompts the user for a destination path using Tauri's save dialog.
- * Returns `null` when cancelled.
- */
-export async function pickSaveFilePath(options: {
-    defaultFilename: string;
-    filters?: FileDialogFilter[];
-    uiPreferences?: Pick<UiPreferences, 'lastUsedDirectory'> | null;
-}): Promise<string | null> {
-    const selected = await save({
-        defaultPath: buildDefaultPath(options.defaultFilename, options.uiPreferences),
-        filters: options.filters,
-    });
-    return typeof selected === 'string' && selected.length > 0 ? selected : null;
-}
-
-/**
  * Prompts the user to select a directory using Tauri's open dialog.
  * Returns `null` when cancelled.
  */
 export async function pickDirectoryPath(defaultPath?: string): Promise<string | null> {
+    const safeDefaultPath = defaultPath && !isContentUri(defaultPath) ? defaultPath : undefined;
     const selected = await open({
         directory: true,
         multiple: false,
-        defaultPath: defaultPath || undefined,
+        defaultPath: safeDefaultPath,
     });
     return typeof selected === 'string' && selected.length > 0 ? selected : null;
 }
@@ -128,6 +131,7 @@ export async function saveBytesToFile(
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
     let filePath: string | null = null;
     let dialogUnavailable = false;
+    let saveError: unknown = null;
 
     try {
         const selected = await save({
@@ -136,7 +140,11 @@ export async function saveBytesToFile(
         });
         filePath = typeof selected === 'string' && selected.length > 0 ? selected : null;
     } catch (err) {
+        if (isTauriRuntime()) {
+            throw err;
+        }
         dialogUnavailable = true;
+        saveError = err;
         logger.info(`Tauri save dialog not available, trying browser download: ${stringifyError(err)}`);
     }
 
@@ -151,6 +159,7 @@ export async function saveBytesToFile(
         if (downloaded) {
             return { path: null, downloaded: true };
         }
+        throw saveError;
     }
 
     return null;
@@ -162,9 +171,11 @@ export async function saveBytesToFile(
  * Returns `null` when cancelled.
  */
 export async function openFileAsBytes(options: OpenFileOptions = {}): Promise<OpenFileResult | null> {
+    const lastDir = options.uiPreferences?.lastUsedDirectory;
+    const defaultPath = lastDir && !isContentUri(lastDir) ? lastDir : undefined;
     const selectedPath = await open({
         multiple: false,
-        defaultPath: options.uiPreferences?.lastUsedDirectory ?? undefined,
+        defaultPath,
         filters: options.filters,
     });
     if (typeof selectedPath !== 'string' || selectedPath.length === 0) {

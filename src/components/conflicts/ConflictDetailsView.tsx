@@ -14,6 +14,8 @@ import { TechId } from "../ui/TechId";
 import { PageLoadingState, PageEmptyState, PageErrorState } from "../ui/PageState";
 import { FullProofDetails, Contact } from "../../types";
 import { translateError, stringifyError } from "../../utils/errorHelper";
+import { canRevealInDir, saveBytesToFile } from "../../utils/fileIo";
+import { formatAmount, getDecimalFractionLength } from "../../utils/format";
 import {
     ShieldAlert,
     CheckCircle2,
@@ -23,8 +25,8 @@ import {
     FileSignature,
     Shield,
 } from "lucide-react";
-import { open, save } from "@tauri-apps/plugin-dialog";
-import { readFile, writeFile } from "@tauri-apps/plugin-fs";
+import { open } from "@tauri-apps/plugin-dialog";
+import { readFile } from "@tauri-apps/plugin-fs";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 
 const MAX_ENDORSEMENT_NOTES_BYTES = 512;
@@ -56,6 +58,7 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
 
     const { protectAction } = useSession();
     const [matchedContact, setMatchedContact] = useState<Contact | null>(null);
+    const [offenderContact, setOffenderContact] = useState<Contact | null>(null);
     const [trustRevoked, setTrustRevoked] = useState(false);
     const [isRevoking, setIsRevoking] = useState(false);
 
@@ -66,14 +69,20 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
         const offenderBare = offenderId.split('@').pop();
 
         contactService.getContacts()
-            .then(contacts => {
+            .then(rawContacts => {
                 if (!active) return;
-                const found = contacts.find(c => {
+                const contacts = Array.isArray(rawContacts) ? rawContacts : [];
+                const anyMatch = contacts.find(c => {
+                    const contactBare = c.did.split('@').pop();
+                    return c.did === offenderId || Boolean(offenderBare && contactBare === offenderBare);
+                });
+                const trustedMatch = contacts.find(c => {
                     if (c.trustLevel == null || c.trustLevel < 0) return false;
                     const contactBare = c.did.split('@').pop();
-                    return c.did === offenderId || (offenderBare && contactBare === offenderBare);
+                    return c.did === offenderId || Boolean(offenderBare && contactBare === offenderBare);
                 });
-                setMatchedContact(found || null);
+                setOffenderContact(anyMatch || null);
+                setMatchedContact(trustedMatch || null);
             })
             .catch(e => {
                 if (active) logger.error(`Failed to load contacts for offender check: ${stringifyError(e)}`);
@@ -195,16 +204,15 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
         setErrorMsg("");
         try {
             const bytes = await integrityService.exportDoubleSpendProof(proofId);
-            const filePath = await save({
-                defaultPath: `double-spend-${proofId.slice(0, 8)}.hmcproof`,
+            const saved = await saveBytesToFile(bytes, {
+                defaultFilename: `double-spend-${proofId.slice(0, 8)}.hmcproof`,
                 filters: [
                     { name: 'Double Spend Proof (.hmcproof)', extensions: ['hmcproof'] },
                     { name: t('voucher.export.allFiles'), extensions: ['*'] }
                 ]
             });
-            if (filePath) {
-                await writeFile(filePath, new Uint8Array(bytes));
-                setExportedProofPath(filePath);
+            if (saved?.path) {
+                setExportedProofPath(saved.path);
             }
         } catch (e) {
             logger.error(`Failed to export double-spend proof: ${stringifyError(e)}`);
@@ -300,6 +308,12 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
     const endorseNoteBytes = new TextEncoder().encode(endorseNote).length;
     const endorseNoteTooLong = endorseNoteBytes > MAX_ENDORSEMENT_NOTES_BYTES;
 
+    const offenderDisplayName = offenderContact
+        ? `${offenderContact.profile?.firstName || ''} ${offenderContact.profile?.lastName || ''}`.trim() ||
+          offenderContact.profile?.organization ||
+          null
+        : null;
+
     return (
         <PageLayout
             title={
@@ -310,7 +324,7 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
             }
             onBack={onBack}
             maxWidth="4xl"
-            actions={
+            advancedActions={
                 <div className="flex flex-wrap items-center gap-2">
                     <Button
                         variant="secondary"
@@ -378,15 +392,17 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
                         variant="success"
                         title={t('conflict.proofExportedTitle')}
                         action={
-                            <Button
-                                size="sm"
-                                variant="secondary"
-                                onClick={() => revealItemInDir(exportedProofPath).catch(() => {})}
-                                className="gap-1.5 text-xs font-bold"
-                            >
-                                <FolderOpen size={14} />
-                                {t('transfer.success.revealInFolder')}
-                            </Button>
+                            canRevealInDir(exportedProofPath) ? (
+                                <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => revealItemInDir(exportedProofPath).catch(() => {})}
+                                    className="gap-1.5 text-xs font-bold"
+                                >
+                                    <FolderOpen size={14} />
+                                    {t('transfer.success.revealInFolder')}
+                                </Button>
+                            ) : undefined
                         }
                     >
                         <span className="font-mono text-xs">{exportedProofPath}</span>
@@ -451,8 +467,8 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
                 </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="space-y-6">
+            <div data-testid="conflict-columns-row" className="flex flex-col md:flex-row gap-6">
+                <div className="flex-1 min-w-0 space-y-6">
                     <div className="bg-bg-card-alternate rounded-lg border border-theme-subtle shadow-sm p-6">
                         <div className="flex flex-wrap items-center justify-between gap-2 mb-4 border-b border-theme-subtle pb-2">
                             <h2 className="text-lg font-bold text-theme-primary">{t('conflict.offenderInfoTitle')}</h2>
@@ -471,15 +487,24 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
                         <div className="space-y-4">
                             <div className="min-w-0">
                                 <p className="text-xs font-semibold text-theme-light uppercase tracking-wider mb-1">{t('conflict.offenderIdLabel')}</p>
-                                <TechId value={proof.offenderId} kind="did" />
+                                {offenderDisplayName && (
+                                    <p data-testid="conflict-offender-contact-name" className="text-sm font-bold text-theme-primary mb-1">
+                                        {offenderDisplayName}
+                                    </p>
+                                )}
+                                <Advanced fallback={!offenderDisplayName ? <span className="text-sm text-theme-secondary">{t('contacts.unknownPerson', 'Unbekannte Person')}</span> : null}>
+                                    <TechId value={proof.offenderId} kind="did" />
+                                </Advanced>
                             </div>
                             {!proof.isCryptographicallyAttributed && proof.suspectedIdentity && (
-                                <div className="min-w-0" data-testid="conflict-suspected-identity">
-                                    <p className="text-xs font-semibold text-theme-light uppercase tracking-wider mb-1">
-                                        {t('conflict.suspectedIdentityLabel')}
-                                    </p>
-                                    <TechId value={proof.suspectedIdentity} kind="did" />
-                                </div>
+                                <Advanced>
+                                    <div className="min-w-0" data-testid="conflict-suspected-identity">
+                                        <p className="text-xs font-semibold text-theme-light uppercase tracking-wider mb-1">
+                                            {t('conflict.suspectedIdentityLabel')}
+                                        </p>
+                                        <TechId value={proof.suspectedIdentity} kind="did" />
+                                    </div>
+                                </Advanced>
                             )}
                             <Advanced>
                                 {proof.isCryptographicallyAttributed ? (
@@ -527,7 +552,7 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
                         </div>
                     </div>
 
-                    <div className="bg-bg-card rounded-lg border border-theme-subtle shadow-sm p-6">
+                    <div className="flex-1 min-w-0 bg-bg-card rounded-lg border border-theme-subtle shadow-sm p-6">
                         <h2 className="text-lg font-bold text-theme-primary mb-4 border-b border-theme-subtle pb-2">{t('conflict.metadataTitle')}</h2>
                         <div className="space-y-4">
                             <div className="grid grid-cols-2 gap-4">
@@ -578,7 +603,9 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
                                                 ? t('conflict.evidenceTxWinner', { index: idx + 1 }) 
                                                 : t('conflict.evidenceTx', { index: idx + 1 })}
                                         </span>
-                                        <span className="text-sm font-bold">{tx.amount}</span>
+                                        <span className="text-sm font-bold">
+                                            {formatAmount(tx.amount, getDecimalFractionLength(tx.amount, false))}
+                                        </span>
                                     </div>
                                     <div className="space-y-1 text-[10px] font-mono text-theme-light">
                                         <p className="break-all"><strong>{t('conflict.evidenceId')}</strong> {tx.tId}</p>
@@ -725,7 +752,15 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
                                                     {primaryLabel}
                                                 </span>
                                             ) : (
-                                                <TechId value={res.endorserId} kind="did" />
+                                                <Advanced
+                                                    fallback={
+                                                        <span className="font-bold text-theme-secondary">
+                                                            {t('contacts.unknownPerson')}
+                                                        </span>
+                                                    }
+                                                >
+                                                    <TechId value={res.endorserId} kind="did" />
+                                                </Advanced>
                                             )}
 
                                             {res.isOwnIdentity ? (

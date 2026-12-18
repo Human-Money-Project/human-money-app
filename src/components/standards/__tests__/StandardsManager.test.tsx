@@ -2,8 +2,9 @@ import { render, screen, waitFor, fireEvent, within } from '@testing-library/rea
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { StandardsManager } from '../StandardsManager';
 import { standardsService } from '../../../services/standardsService';
-import { save } from '@tauri-apps/plugin-dialog';
-import { writeFile } from '@tauri-apps/plugin-fs';
+import { UiModeProvider } from '../../../context/UiModeContext';
+import { open, save } from '@tauri-apps/plugin-dialog';
+import { readFile, writeFile } from '@tauri-apps/plugin-fs';
 import * as clipboardUtils from '../../../utils/clipboard';
 import { VoucherStandardInfo, VoucherStandardDefinition } from '../../../types';
 
@@ -95,46 +96,47 @@ describe('StandardsManager & StandardDetailsModal', () => {
 [immutable.identity]
 name = "Minuto Voucher"
 uuid = "minuto-standard-uuid-1234"
-abbreviation = "MIN"
 
 [immutable.blueprint]
 unit = "Minuto"
-primaryRedemptionType = "time"
-collateralType = "personalGuarantee"
+abbreviation = "MIN"
+collateral_type = "personal_guarantee"
 
 [immutable.features]
-allowPartialTransfers = true
-balancesAreSummable = true
-amountDecimalPlaces = 2
-privacyMode = "stealth"
-allowedTTypes = ["transfer", "split"]
+allow_partial_transfers = true
+balances_are_summable = true
+test_only = false
+amount_decimal_places = 2
+privacy_mode = "stealth"
+allowed_t_types = ["transfer", "split"]
 
 [immutable.issuance]
-validityDurationRange = ["1Y", "3Y"]
-issuanceMinimumValidityDuration = "1Y"
-additionalSignaturesRange = [1, 2]
-allowedSignatureRoles = ["Guarantor", "Auditor"]
+validity_duration_range = ["1Y", "3Y"]
+issuance_minimum_validity_duration = "1Y"
+additional_signatures_range = [1, 2]
+allowed_signature_roles = ["Guarantor", "Auditor"]
 
-[immutable.customRules.rule1]
+[immutable.custom_rules.rule1]
 expression = "amount <= 1000"
 message = "Max 1000 per voucher"
 
+[mutable]
+revision = 1
+
 [mutable.metadata]
-issuerName = "Minuto Initiative"
+issuer_name = "Minuto Initiative"
 keywords = ["local", "time-based"]
 
-[mutable.appConfig]
-defaultValidityDuration = "2Y"
+[mutable.app_config]
+default_validity_duration = "2Y"
 
-[mutable.i18n.descriptions]
-en = "A human-backed time currency standard based on 1 minute of work."
-de = "Ein Minuto-Gutschein für eine Minute Arbeit."
+[mutable.i18n.en]
+description = "A human-backed time currency standard based on 1 minute of work."
+footnote = "Redeemable with community members."
+collateral_description = "Backed by personal labor guarantee."
 
-[mutable.i18n.footnotes]
-en = "Redeemable with community members."
-
-[mutable.i18n.collateralDescriptions]
-en = "Backed by personal labor guarantee."
+[mutable.i18n.de]
+description = "Ein Minuto-Gutschein für eine Minute Arbeit."
 `;
 
     const mockParsedDefinition: VoucherStandardDefinition = {
@@ -142,17 +144,17 @@ en = "Backed by personal labor guarantee."
             identity: {
                 name: 'Minuto Voucher',
                 uuid: 'minuto-standard-uuid-1234',
-                abbreviation: 'MIN',
                 issuerId: '0:is@did:key:z6Mkexample',
             },
             blueprint: {
                 unit: 'Minuto',
-                primaryRedemptionType: 'time',
-                collateralType: 'personalGuarantee',
+                abbreviation: 'MIN',
+                collateralType: 'personal_guarantee',
             },
             features: {
                 allowPartialTransfers: true,
                 balancesAreSummable: true,
+                testOnly: false,
                 amountDecimalPlaces: 2,
                 privacyMode: 'stealth',
                 allowedTTypes: ['transfer', 'split'],
@@ -171,6 +173,7 @@ en = "Backed by personal labor guarantee."
             },
         },
         mutable: {
+            revision: 1,
             metadata: {
                 issuerName: 'Minuto Initiative',
                 keywords: ['local', 'time-based'],
@@ -179,15 +182,19 @@ en = "Backed by personal labor guarantee."
                 defaultValidityDuration: '2Y',
             },
             i18n: {
-                descriptions: {
-                    en: 'A human-backed time currency standard based on 1 minute of work.',
-                    de: 'Ein Minuto-Gutschein für eine Minute Arbeit.',
+                en: {
+                    description: 'A human-backed time currency standard based on 1 minute of work.',
+                    footnote: 'Redeemable with community members.',
+                    collateralDescription: 'Backed by personal labor guarantee.',
+                    ruleMessages: {
+                        rule1: 'Maximum 1000 units per voucher',
+                    },
                 },
-                footnotes: {
-                    en: 'Redeemable with community members.',
-                },
-                collateralDescriptions: {
-                    en: 'Backed by personal labor guarantee.',
+                de: {
+                    description: 'Ein Minuto-Gutschein für eine Minute Arbeit.',
+                    ruleMessages: {
+                        rule1: 'Höchstens 1000 Einheiten pro Gutschein',
+                    },
                 },
             },
         },
@@ -208,25 +215,68 @@ en = "Backed by personal labor guarantee."
         vi.mocked(standardsService.parseStandard).mockResolvedValue(mockParsedDefinition);
     });
 
-    it('renders standards list with unit badge and description preview', async () => {
-        render(<StandardsManager />);
+    it('renders standards list in Simple mode without TOML or raw UUID badges and exposes them in Expert mode', async () => {
+        render(
+            <UiModeProvider initialMode="simple">
+                <StandardsManager />
+            </UiModeProvider>
+        );
 
         await waitFor(() => {
             expect(screen.getByText('Minuto Standard')).toBeInTheDocument();
         });
 
-        // Unit badge and TOML badge
+        // Unit badge and revision badge visible; TOML & raw UUID stay behind Expert mode
         expect(screen.getByText('Minuto')).toBeInTheDocument();
-        expect(screen.getByText('TOML')).toBeInTheDocument();
+        expect(screen.getByText('v1')).toBeInTheDocument();
+        expect(screen.queryByText('TOML')).not.toBeInTheDocument();
+        expect(screen.queryByText('minuto-standard-uuid-1234')).not.toBeInTheDocument();
 
         // Localized preview text
         expect(
             screen.getByText('A human-backed time currency standard based on 1 minute of work.')
         ).toBeInTheDocument();
 
-        // Details button and Export button
+        // Details button and clean Export button without (.standard) jargon
         expect(screen.getByText('Details')).toBeInTheDocument();
-        expect(screen.getByText('Export (.standard)')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /^Export$/i })).toBeInTheDocument();
+    });
+
+    it('shows TOML badge and standard UUID in Expert mode and imports standards via openFileAsBytes', async () => {
+        const fakeBytes = new Uint8Array([10, 20, 30]);
+        vi.mocked(open).mockResolvedValueOnce('/tmp/incoming.standard');
+        vi.mocked(readFile).mockResolvedValueOnce(fakeBytes);
+        vi.mocked(standardsService.inspectStandardFile).mockResolvedValueOnce(mockParsedDefinition);
+
+        render(
+            <UiModeProvider initialMode="expert">
+                <StandardsManager />
+            </UiModeProvider>
+        );
+
+        await waitFor(() => {
+            expect(screen.getByText('Minuto Standard')).toBeInTheDocument();
+        });
+        expect(screen.getByText('TOML')).toBeInTheDocument();
+        expect(screen.getByText('minuto-standard-uuid-1234')).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: /Import Standard/i }));
+
+        await waitFor(() => {
+            expect(open).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    multiple: false,
+                    filters: [
+                        expect.objectContaining({ extensions: ['standard', 'toml'] }),
+                    ],
+                })
+            );
+            expect(readFile).toHaveBeenCalledWith('/tmp/incoming.standard');
+            expect(standardsService.inspectStandardFile).toHaveBeenCalledWith(
+                [10, 20, 30],
+                null,
+            );
+        });
     });
 
     it('clicking Details button opens StandardDetailsModal with metadata, rules, and localized description', async () => {
@@ -260,6 +310,7 @@ en = "Backed by personal labor guarantee."
 
         // Key rules grid
         expect(inModal.getByText('Minuto Initiative')).toBeInTheDocument();
+        expect(inModal.getByText('Maximum 1000 units per voucher')).toBeInTheDocument();
         expect(inModal.getByText('1Y – 3Y')).toBeInTheDocument();
         expect(inModal.getByText('Yes')).toBeInTheDocument();
         expect(inModal.getByText('stealth')).toBeInTheDocument();
@@ -407,9 +458,9 @@ en = "Backed by personal labor guarantee."
             expect(screen.getByText('Minuto Standard')).toBeInTheDocument();
         });
 
-        fireEvent.click(screen.getByRole('button', { name: /Export \(\.standard\)/i }));
+        fireEvent.click(screen.getByRole('button', { name: /^Export$/i }));
         const modal = screen.getByRole('dialog');
-        fireEvent.click(within(modal).getByRole('button', { name: /Export \(\.standard\)/i }));
+        fireEvent.click(within(modal).getByRole('button', { name: /^Export$/i }));
 
         await waitFor(() => {
             expect(standardsService.exportStandard).toHaveBeenCalledWith(

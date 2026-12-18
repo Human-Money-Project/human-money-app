@@ -1,10 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { Buffer } from 'node:buffer';
+import type { TFunction } from 'i18next';
 import {
   buildContactUri,
   parseContactCard,
   buildPaymentRequestUri,
   buildPaymentRequestText,
+  extractHumocoDeepLink,
+  getUnsupportedPaymentRequestVersion,
   parsePaymentRequest,
   parseCardUri,
   parseHumocoInput,
@@ -12,7 +15,6 @@ import {
   normalizeSyncUrlInput,
   extractCardPayload,
   isValidUserIdFormat,
-  extractHumocoDeepLink,
 } from '../humocoUri';
 
 describe('humocoUri Utilities', () => {
@@ -68,12 +70,28 @@ describe('humocoUri Utilities', () => {
       expect(result).toEqual({ did: sampleDid, name: undefined, syncUrls: undefined });
     });
 
-    it('limits parsed sync URLs to maximum 2 and filters non-http(s)', () => {
-      const raw = `humoco://contact?did=${encodeURIComponent(sampleDid)}&sync=ftp://bad.com&sync=sync1.org&sync=http://127.0.0.1:8080&sync=sync3.org`;
+    it('limits parsed sync URLs to maximum 3 and filters non-http(s)', () => {
+      const raw = `humoco://contact?did=${encodeURIComponent(sampleDid)}&sync=ftp://bad.com&sync=sync1.org&sync=http://127.0.0.1:8080&sync=sync3.org&sync=sync4.org`;
       const result = parseContactCard(raw);
       expect(result?.syncUrls).toEqual([
         'https://sync1.org/sync.php',
         'http://127.0.0.1:8080/sync.php',
+        'https://sync3.org/sync.php',
+      ]);
+
+      const uri = buildContactUri({
+        did: sampleDid,
+        syncUrls: [
+          'https://s1.example/sync.php',
+          'https://s2.example/sync.php',
+          'https://s3.example/sync.php',
+          'https://s4.example/sync.php',
+        ],
+      });
+      expect(parseContactCard(uri)?.syncUrls).toEqual([
+        'https://s1.example/sync.php',
+        'https://s2.example/sync.php',
+        'https://s3.example/sync.php',
       ]);
     });
 
@@ -202,13 +220,51 @@ describe('humocoUri Utilities', () => {
         amount: undefined,
         note: undefined,
         isTest: undefined,
+        geo: undefined,
       });
+    });
+
+    it('emits &geo= only when valid entries exist and filters invalid/weighted/excess entries on parse', () => {
+      const uriWithGeo = buildPaymentRequestUri({
+        to: sampleDid,
+        amount: '10',
+        unit: 'Minuto',
+        geo: ['u0t8', 'u33dc:2', 'u33dc', 'a', 'u0mp', 'u1x0'],
+      });
+      expect(uriWithGeo).toContain('&geo=u0t8%2Cu33dc%2Cu0mp');
+      expect(uriWithGeo).not.toContain(':2');
+
+      const parsed = parsePaymentRequest(uriWithGeo);
+      expect(parsed?.geo).toEqual(['u0t8', 'u33dc', 'u0mp']);
+
+      const uriNoGeo = buildPaymentRequestUri({
+        to: sampleDid,
+        amount: '10',
+        unit: 'Minuto',
+        geo: [],
+      });
+      expect(uriNoGeo).not.toContain('geo=');
+      expect(parsePaymentRequest(`humoco://pay?to=${encodeURIComponent(sampleDid)}&geo=bad!,u0t8:3`)?.geo).toBeUndefined();
     });
 
     it('returns null if to is missing or not a did', () => {
       expect(parsePaymentRequest('humoco://pay?amount=50')).toBeNull();
       expect(parsePaymentRequest('humoco://pay?to=invalid-recipient&amount=50')).toBeNull();
       expect(parsePaymentRequest('Just text without uri')).toBeNull();
+    });
+
+    it('rejects unsupported future v= versions and v=0 while preserving v=1 and omitted v', () => {
+      const v2Uri = `humoco://pay?to=${encodeURIComponent(sampleDid)}&amount=10&unit=Minuto&v=2`;
+      expect(getUnsupportedPaymentRequestVersion(v2Uri)).toBe(2);
+      expect(parsePaymentRequest(v2Uri)).toBeNull();
+
+      const v0Uri = `humoco://pay?to=${encodeURIComponent(sampleDid)}&amount=10&unit=Minuto&v=0`;
+      expect(getUnsupportedPaymentRequestVersion(v0Uri)).toBeNull();
+      expect(parsePaymentRequest(v0Uri)).toBeNull();
+
+      const v1Uri = `humoco://pay?to=${encodeURIComponent(sampleDid)}&amount=10&unit=Minuto&v=1`;
+      expect(getUnsupportedPaymentRequestVersion(v1Uri)).toBeNull();
+      expect(parsePaymentRequest(v1Uri)?.amount).toBe('10');
     });
   });
 
@@ -389,6 +445,9 @@ describe('humocoUri Utilities', () => {
 
       expect(parseHumocoInput('plain text without humoco uri')).toBeNull();
       expect(parseHumocoInput(`invalid@${sampleDid}`)).toBeNull();
+      expect(parseHumocoInput(`humoco://pay?to=${encodeURIComponent(sampleDid)}&amount=10&v=2`)).toBeNull();
+      expect(parseHumocoInput(`humoco://pay?to=${encodeURIComponent(sampleDid)}&amount=10&v=0`)).toBeNull();
+      expect(parseHumocoInput(`humoco://pay?to=${encodeURIComponent(sampleDid)}&amount=10&v=1`)?.kind).toBe('payment');
     });
 
     it('normalizeUserIdInput extracts canonical user IDs and leaves signed card envelopes to backend verification', () => {
@@ -472,25 +531,33 @@ describe('humocoUri Utilities', () => {
 
     it('covers payment text formatting variants, test flag parsing, contact sync capping, and additional deep-link schemes', () => {
       const uriOnly = buildPaymentRequestUri({ to: sampleDid, amount: '7', unit: 'Minuto', isTest: true });
-      expect(uriOnly).toBe(`humoco://pay?to=${encodeURIComponent(sampleDid)}&amount=7&unit=Minuto&test=true`);
+      expect(uriOnly).toBe(`humoco://pay?to=${encodeURIComponent(sampleDid)}&amount=7&unit=Minuto&test=true&v=1`);
 
+      const fakeT = ((_k: string, opts?: { defaultValue?: string }) => {
+        const map: Record<string, string> = {
+          'transfer.paymentRequestText.heading': 'Payment Request:',
+          'transfer.paymentRequestText.recipient': 'To',
+          'transfer.paymentRequestText.currency': 'Unit',
+        };
+        return map[_k] ?? opts?.defaultValue ?? _k;
+      }) as TFunction;
       const unitOnlyText = buildPaymentRequestText(
         { to: sampleDid, name: 'Bob', unit: 'Taler' },
-        ((_k: string, opts?: { defaultValue?: string }) => {
-          const map: Record<string, string> = {
-            'transfer.paymentRequestText.heading': 'Payment Request:',
-            'transfer.paymentRequestText.recipient': 'To',
-            'transfer.paymentRequestText.currency': 'Unit',
-          };
-          return map[_k] ?? opts?.defaultValue ?? _k;
-        }) as never
+        fakeT,
       );
       expect(unitOnlyText).toContain('Payment Request:');
       expect(unitOnlyText).toContain(`To: Bob (${sampleDid})`);
       expect(unitOnlyText).toContain('Unit: Taler');
 
-      const amountOnlyText = buildPaymentRequestText({ to: sampleDid, amount: 42 });
-      expect(amountOnlyText).toContain('Betrag: 42\n');
+      const unitlessAmountUri = buildPaymentRequestUri({ to: sampleDid, amount: 42, note: 'Spende' });
+      expect(unitlessAmountUri).toBe(
+        `humoco://pay?to=${encodeURIComponent(sampleDid)}&note=Spende&v=1`
+      );
+      expect(unitlessAmountUri).not.toContain('amount=');
+
+      const unitlessAmountText = buildPaymentRequestText({ to: sampleDid, amount: 42 });
+      expect(unitlessAmountText).not.toContain('Betrag:');
+      expect(unitlessAmountText).not.toContain('amount=42');
 
       expect(parsePaymentRequest(`humoco://pay?to=${encodeURIComponent(sampleDid)}&test=1`)?.isTest).toBe(true);
       expect(parsePaymentRequest(`humoco://pay?to=${encodeURIComponent(sampleDid)}&test=false`)?.isTest).toBe(false);
@@ -500,7 +567,7 @@ describe('humocoUri Utilities', () => {
         syncUrls: ['ftp://bad.example', 'javascript:alert(1)', 'https://s1.example/sync.php', 'https://s2.example', 'https://s3.example'],
       });
       expect(contactUri).toBe(
-        `humoco://contact?did=${encodeURIComponent(sampleDid)}&sync=s1.example&sync=s2.example`
+        `humoco://contact?did=${encodeURIComponent(sampleDid)}&sync=s1.example&sync=s2.example&sync=s3.example`
       );
 
       expect(extractHumocoDeepLink('Hier:\u200B\u00A0humoco://kit?data=abc123!')).toBe('humoco://kit?data=abc123');

@@ -1,10 +1,10 @@
 // src-tauri/src/state/session_auth.rs
 use super::{
-    app_state_err, load_encrypted_json_opt, load_encrypted_json_or_default, load_outgoing_bundles,
-    AppState, EncryptedBatchCommit, StoredPostState, StoredSyncState, SyncCoordinatorControl,
-    SyncWakeRequest, APP_NOTICES_KEY, BUNDLE_RETENTION_DAYS, MARKET_CARD_STORE_KEY,
-    MARKET_OWN_PROFILE_KEY, MARKET_POST_STATE_KEY, MARKET_SYNC_KEY, ONE_SHOT_PIN_GRANT_PREFIX,
-    RECOVERY_GUARDIAN_VAULT_KEY, RECOVERY_OWNER_STATE_KEY,
+    app_state_err, load_outgoing_bundles, load_store_opt, load_store_or_default, AppState,
+    ProfileBatchCommit, SyncCoordinatorControl, SyncWakeRequest, BUNDLE_RETENTION_DAYS,
+    ONE_SHOT_PIN_GRANT_PREFIX, STORE_APP_NOTICES, STORE_GUARDIAN_VAULT, STORE_MARKET_CARDS,
+    STORE_MARKET_SYNC, STORE_OWN_MARKET_PROFILE, STORE_POST_POLL_CACHE, STORE_POST_STATE,
+    STORE_RECOVERY_OWNER,
 };
 use crate::session::{ActiveProfileCaches, AuthorizedSession, SessionToken};
 use chrono::{Duration, Utc};
@@ -108,10 +108,16 @@ impl AppState {
             let became_online = !guard.is_online && is_online;
             let became_wifi = !guard.is_wifi && is_wifi;
             let became_visible = !guard.is_visible && is_visible;
+            let visibility_changed = guard.is_visible != is_visible;
             guard.is_online = is_online;
             guard.is_wifi = is_wifi;
             guard.is_visible = is_visible;
-            became_online || became_wifi || became_visible
+            if became_visible {
+                guard.visibility_changed_to_visible = true;
+            } else if !is_visible {
+                guard.visibility_changed_to_visible = false;
+            }
+            became_online || became_wifi || visibility_changed
         };
         if should_notify {
             self.sync_coordinator_wake.notify_one();
@@ -140,7 +146,9 @@ impl AppState {
     pub fn take_sync_coordinator_snapshot(&self) -> (SyncCoordinatorControl, SyncWakeRequest) {
         let mut guard = self.sync_control.lock().unwrap_or_else(|e| e.into_inner());
         let wake = std::mem::take(&mut guard.pending_wake);
-        (guard.clone(), wake)
+        let snap = guard.clone();
+        guard.visibility_changed_to_visible = false;
+        (snap, wake)
     }
 
     pub fn record_origin_cooldown(&self, url: &str, retry_after_secs: u64) {
@@ -600,6 +608,10 @@ impl AppState {
             .saturating_add(1);
         let _ = self.session_gen_tx.send(next);
         *guard = None;
+        self.sync_control
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .visibility_changed_to_visible = false;
         self.clear_one_shot_pin_grant();
     }
 
@@ -671,11 +683,22 @@ impl AppState {
                 e
             );
         }
-        if let Err(e) = self.load_internal_lifecycle(service, Some(credential)) {
-            log::error!(
-                "Failed to load InternalLifecycleState during session init (leaving cache unpopulated): {}",
-                e
-            );
+        match self.load_internal_lifecycle(service, Some(credential)) {
+            Ok(lc) => {
+                if lc.storage_schema_version > crate::settings::CURRENT_STORAGE_SCHEMA_VERSION {
+                    return Err(AppFacadeError::UnsupportedFutureFormat {
+                        component: "storage_schema".to_string(),
+                        found: lc.storage_schema_version,
+                        max_supported: crate::settings::CURRENT_STORAGE_SCHEMA_VERSION,
+                    });
+                }
+            }
+            Err(e) => {
+                log::error!(
+                    "Failed to load InternalLifecycleState during session init (leaving cache unpopulated): {}",
+                    e
+                );
+            }
         }
 
         // 2. Start session timer if configured
@@ -718,7 +741,7 @@ impl AppState {
 
                 if history_changed || outgoing_changed {
                     info!("Saving pruned outgoing bundles / transaction history back to disk...");
-                    let mut batch = EncryptedBatchCommit::new();
+                    let mut batch = ProfileBatchCommit::new();
                     batch.outgoing_bundles(outgoing).history(history);
                     batch.commit(self, service, Some(credential))?;
                 } else {
@@ -773,11 +796,7 @@ impl AppState {
         }
 
         // 7. Pre-cache Social Recovery owner state and guardian vault (supports timeout = 0)
-        match load_encrypted_json_opt::<crate::models::recovery::RecoveryOwnerState>(
-            service,
-            RECOVERY_OWNER_STATE_KEY,
-            Some(credential),
-        ) {
+        match load_store_opt(service, STORE_RECOVERY_OWNER, Some(credential)) {
             Ok(owner_opt) => {
                 self.write_cache_slot_for_service(
                     service,
@@ -789,11 +808,7 @@ impl AppState {
                 log::warn!("Failed to pre-load recovery owner state: {}", e);
             }
         }
-        match load_encrypted_json_or_default::<humoco_market::GuardianVaultStore>(
-            service,
-            RECOVERY_GUARDIAN_VAULT_KEY,
-            Some(credential),
-        ) {
+        match load_store_or_default(service, STORE_GUARDIAN_VAULT, Some(credential)) {
             Ok(vault) => {
                 self.write_cache_slot_for_service(service, |c| &mut c.guardian_vault, Some(vault));
             }
@@ -803,11 +818,7 @@ impl AppState {
         }
 
         // 8. Pre-cache own market profile (supports timeout = 0)
-        match load_encrypted_json_or_default::<crate::models::StoredOwnMarketProfile>(
-            service,
-            MARKET_OWN_PROFILE_KEY,
-            Some(credential),
-        ) {
+        match load_store_or_default(service, STORE_OWN_MARKET_PROFILE, Some(credential)) {
             Ok(own_profile) => {
                 self.write_cache_slot_for_service(
                     service,
@@ -821,11 +832,7 @@ impl AppState {
         }
 
         // 9. Pre-cache app notices (supports timeout = 0)
-        match load_encrypted_json_or_default::<crate::models::StoredAppNotices>(
-            service,
-            APP_NOTICES_KEY,
-            Some(credential),
-        ) {
+        match load_store_or_default(service, STORE_APP_NOTICES, Some(credential)) {
             Ok(notices) => {
                 self.write_cache_slot_for_service(service, |c| &mut c.app_notices, Some(notices));
             }
@@ -865,12 +872,8 @@ impl AppState {
             }
         }
 
-        // 12. Pre-cache PoST outbox/inbox state (supports timeout = 0)
-        match load_encrypted_json_or_default::<StoredPostState>(
-            service,
-            MARKET_POST_STATE_KEY,
-            Some(credential),
-        ) {
+        // 12. Pre-cache PoST outbox/inbox state & HTTP poll cache (supports timeout = 0)
+        match load_store_or_default(service, STORE_POST_STATE, Some(credential)) {
             Ok(post_state) => {
                 self.write_cache_slot_for_service(service, |c| &mut c.post_state, Some(post_state));
             }
@@ -878,13 +881,21 @@ impl AppState {
                 log::warn!("Failed to pre-load PoST state: {}", e);
             }
         }
+        match load_store_or_default(service, STORE_POST_POLL_CACHE, Some(credential)) {
+            Ok(poll_cache) => {
+                self.write_cache_slot_for_service(
+                    service,
+                    |c| &mut c.post_poll_cache,
+                    Some(poll_cache),
+                );
+            }
+            Err(e) => {
+                log::warn!("Failed to pre-load PoST poll cache: {}", e);
+            }
+        }
 
         // 13. Pre-cache received market CardStore (supports timeout = 0)
-        match load_encrypted_json_or_default::<humoco_market::CardStore>(
-            service,
-            MARKET_CARD_STORE_KEY,
-            Some(credential),
-        ) {
+        match load_store_or_default(service, STORE_MARKET_CARDS, Some(credential)) {
             Ok(card_store) => {
                 self.set_cached_card_store_for_service(service, Some(card_store));
             }
@@ -894,11 +905,7 @@ impl AppState {
         }
 
         // 14. Pre-cache sync state (supports timeout = 0)
-        match load_encrypted_json_or_default::<StoredSyncState>(
-            service,
-            MARKET_SYNC_KEY,
-            Some(credential),
-        ) {
+        match load_store_or_default(service, STORE_MARKET_SYNC, Some(credential)) {
             Ok(sync_state) => {
                 self.set_cached_sync_state_for_service(service, Some(sync_state));
             }

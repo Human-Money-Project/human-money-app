@@ -1,11 +1,12 @@
+use crate::AppState;
 use crate::models::FrontendError;
 use crate::services::balance_service::{
-    check_reputation_impl, get_active_asset_classes_impl, get_double_spend_conflicts_impl,
-    get_event_history_impl, get_proof_id_for_voucher_impl, get_proof_of_double_spend_impl,
+    check_reputation_impl, get_active_asset_classes_impl, get_creator_balances_impl,
+    get_double_spend_conflicts_impl, get_endorsement_overview_impl, get_event_history_impl,
+    get_proof_id_for_voucher_impl, get_proof_of_double_spend_impl,
     get_total_balance_by_currency_impl, get_user_id_impl, get_user_profile_impl,
     get_voucher_details_impl, get_voucher_summaries_impl,
 };
-use crate::AppState;
 
 #[tauri::command]
 pub fn get_active_asset_classes(
@@ -31,6 +32,20 @@ pub fn get_total_balance_by_currency(
     state: tauri::State<AppState>,
 ) -> Result<Vec<crate::models::FrontendAggregatedBalance>, FrontendError> {
     get_total_balance_by_currency_impl(&state)
+}
+
+#[tauri::command]
+pub fn get_endorsement_overview(
+    state: tauri::State<AppState>,
+) -> Result<crate::models::FrontendEndorsementOverview, FrontendError> {
+    get_endorsement_overview_impl(&state)
+}
+
+#[tauri::command]
+pub fn get_creator_balances(
+    state: tauri::State<AppState>,
+) -> Result<Vec<crate::models::FrontendCreatorBalanceSummary>, FrontendError> {
+    get_creator_balances_impl(&state)
 }
 
 #[tauri::command]

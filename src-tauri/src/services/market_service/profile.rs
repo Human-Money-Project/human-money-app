@@ -12,8 +12,10 @@ pub(super) fn build_my_market_profile_dto(
     stored: StoredOwnMarketProfile,
     now: u64,
 ) -> Result<FrontendMyMarketProfile, FrontendError> {
-    let core_profile = service
-        .with_wallet(|w| w.profile.to_public_profile())
+    let frontend_profile = service
+        .with_wallet(|w| {
+            crate::models::FrontendUserProfile::from_user_profile(&w.profile, Some(w.get_user_id()))
+        })
         .map_err(FrontendError::from)?;
 
     let media_used_count = stored
@@ -45,8 +47,6 @@ pub(super) fn build_my_market_profile_dto(
     } else {
         (None, None, None, false)
     };
-
-    let frontend_profile: crate::models::FrontendUserProfile = core_profile.into();
 
     Ok(FrontendMyMarketProfile {
         profile: frontend_profile,
@@ -198,14 +198,30 @@ pub fn save_my_market_profile_impl(
     core_profile.gender = request.profile.gender;
     core_profile.email = request.profile.email;
     core_profile.phone = request.profile.phone;
-    core_profile.coordinates = if sanitized_visibility.coordinates == FieldAudience::Everyone {
-        request
-            .profile
-            .coordinates
-            .map(|c| coarsen_public_coordinates(&c))
-    } else {
-        request.profile.coordinates
-    };
+    let normalized_geo: Vec<String> = request
+        .profile
+        .geo
+        .into_iter()
+        .map(|g| g.trim().to_ascii_lowercase())
+        .filter(|g| !g.is_empty())
+        .collect();
+    core_profile.geo = normalized_geo;
+    core_profile
+        .validate_geo()
+        .map_err(|e| FrontendError::from(e.to_string()))?;
+
+    let sanitized_coordinates: Option<String> = request
+        .profile
+        .coordinates
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
+        .map(|c| {
+            if sanitized_visibility.coordinates == FieldAudience::Everyone {
+                coarsen_public_coordinates(&c)
+            } else {
+                c
+            }
+        });
     core_profile.url = request.profile.url;
     core_profile.picture_url = sanitized_picture_url;
 
@@ -228,6 +244,8 @@ pub fn save_my_market_profile_impl(
     let mut stored = load_own_market_profile_for_write(&mut service, password.as_deref())?;
 
     let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let was_published = stored.published;
+    let mut unpublished_transition = false;
     let new_max_hops = request.max_hops.clamp(1, 3);
     update_shrink_window(&mut stored, new_max_hops, now);
     stored.visibility = sanitized_visibility;
@@ -244,18 +262,31 @@ pub fn save_my_market_profile_impl(
             stored.published = true;
         } else if stored.published {
             stored.published = false;
+            unpublished_transition = true;
             sign_unpublish_tombstone_card(&mut service, &mut stored, now)?;
         }
     }
 
     if stored.published {
+        if !super::card_signing::has_disclosable_card_items_with_coords(
+            &core_profile,
+            sanitized_coordinates.as_deref(),
+            &stored,
+            now,
+        ) {
+            return Err(FrontendError::with_code(
+                "error.market.emptyCard",
+                "Please fill in at least one visible profile field, skill, or active ad before publishing.",
+            ));
+        }
         let drops = load_drops_from_settings(state, &mut service, None, password.as_deref())?;
-        rebuild_and_sign_own_card_with_drops_and_profile(
+        rebuild_and_sign_own_card_with_drops_and_profile_and_coords(
             &mut service,
             &mut stored,
             now,
             Some(drops),
             Some(&core_profile),
+            Some(sanitized_coordinates.as_deref()),
         )?;
     }
 
@@ -263,10 +294,11 @@ pub fn save_my_market_profile_impl(
         FrontendError::from(format!("Failed to serialize own market profile: {}", e))
     })?;
     service
-        .update_public_profile_with_companions(
+        .update_profile_with_coordinates_and_companions(
             core_profile,
+            sanitized_coordinates,
             vec![(
-                crate::state::MARKET_OWN_PROFILE_KEY.to_string(),
+                crate::state::STORE_OWN_MARKET_PROFILE.key.to_string(),
                 stored_bytes,
             )],
             password.as_deref(),
@@ -275,8 +307,22 @@ pub fn save_my_market_profile_impl(
             FrontendError::from(format!("Failed to update Core & market profile: {}", e))
         })?;
     state.set_cached_own_market_profile_for_service(&service, Some(stored.clone()));
+    wake_market_and_backup(
+        state,
+        stored.published || (was_published && unpublished_transition),
+    );
 
     build_my_market_profile_dto(&service, stored, now)
+}
+
+pub(crate) fn wake_market_and_backup(state: &AppState, wake_market: bool) {
+    state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+        local_backup: true,
+        sync_backup: true,
+        sync_backup_force: true,
+        market: wake_market,
+        ..Default::default()
+    });
 }
 
 pub async fn set_card_published_impl(
@@ -289,8 +335,23 @@ pub async fn set_card_published_impl(
         .authorize_and_lock_secret(crate::state::RequiredAccess::DailyPay, password.as_deref())?;
     let pw = resolved_pw.as_deref().map(String::as_str);
     let mut stored = load_own_market_profile_for_write(&mut service, pw)?;
+    let was_published = stored.published;
 
     if published {
+        let (core_profile, core_coords) = service
+            .with_wallet(|w| (w.profile.to_public_profile(), w.profile.coordinates.clone()))
+            .map_err(FrontendError::from)?;
+        if !super::card_signing::has_disclosable_card_items_with_coords(
+            &core_profile,
+            core_coords.as_deref(),
+            &stored,
+            now,
+        ) {
+            return Err(FrontendError::with_code(
+                "error.market.emptyCard",
+                "Please fill in at least one visible profile field, skill, or active ad before publishing.",
+            ));
+        }
         stored.published = true;
         let drops = load_drops_from_settings(state, &mut service, None, pw)?;
         rebuild_and_sign_own_card_with_drops(&mut service, &mut stored, now, Some(drops))?;
@@ -300,5 +361,6 @@ pub async fn set_card_published_impl(
     }
 
     save_own_market_profile_state(state, &mut service, &stored, pw)?;
+    wake_market_and_backup(state, published || was_published);
     build_my_market_profile_dto(&service, stored, now)
 }

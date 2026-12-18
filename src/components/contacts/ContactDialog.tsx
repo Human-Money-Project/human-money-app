@@ -9,15 +9,19 @@ import { useOptionalSession } from '../../context/SessionContext';
 import { UserAvatar } from '../ui/UserAvatar';
 import { translateError } from '../../utils/errorHelper';
 import { HelpIcon } from '../ui/HelpIcon';
+import { logger } from '../../utils/log';
 import { Advanced } from '../ui/Advanced';
 import { TechId } from '../ui/TechId';
 import { ModalShell } from '../ui/ModalShell';
+import { Disclosure } from '../ui/Disclosure';
 import { TrustLevelRadioCards } from './TrustLevelRadioCards';
+import { localizeContactTag } from './contactTagUtils';
 import { readFromClipboard } from '../../utils/clipboard';
 import { parseContactCard, parseHumocoInput, normalizeSyncUrlInput } from '../../utils/humocoUri';
-import { isExactSameUserId, isSameRootIdentity, truncateUserId } from '../../utils/userIdHelper';
+import { isExactSameUserId, isSameRootIdentity } from '../../utils/userIdHelper';
 import { notifySyncStatusUpdated } from '../../utils/syncEvents';
-import { Clipboard, CheckCircle2, AlertCircle, Server, Trash2 } from 'lucide-react';
+import { Clipboard, CheckCircle2, AlertCircle, Server, Trash2, MessageSquare } from 'lucide-react';
+import { ComposeMessageModal } from '../messages/ComposeMessageModal';
 
 interface ContactDialogProps {
     isOpen: boolean;
@@ -27,6 +31,8 @@ interface ContactDialogProps {
     initialProfile?: Partial<PublicProfile> | null;
     initialDid?: string;
     initialSyncUrls?: string[];
+    initialSyncs?: FrontendSyncDescriptor[];
+    onMessageContact?: (contact: Contact) => void;
 }
 
 const ContactDialog: React.FC<ContactDialogProps> = ({
@@ -37,6 +43,8 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
     initialProfile,
     initialDid,
     initialSyncUrls,
+    initialSyncs,
+    onMessageContact,
 }) => {
     const { t } = useTranslation();
     const session = useOptionalSession();
@@ -47,6 +55,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
     const [tags, setTags] = useState<string[]>([]);
     const [notes, setNotes] = useState('');
     const [newTag, setNewTag] = useState('');
+    const [showTagsNotes, setShowTagsNotes] = useState(false);
     const [trustLevel, setTrustLevel] = useState<number | null>(existingContact?.trustLevel ?? null);
     const [trustImpact, setTrustImpact] = useState<FrontendTrustChangeImpact | null>(null);
     const [syncs, setSyncs] = useState<FrontendSyncDescriptor[]>(existingContact?.syncs || []);
@@ -54,9 +63,11 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
     const [isProbingSync, setIsProbingSync] = useState(false);
     const [syncError, setSyncError] = useState<string | null>(null);
     const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+    const [isEditingSyncs, setIsEditingSyncs] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
     const [isResolvingCard, setIsResolvingCard] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [isComposeOpen, setIsComposeOpen] = useState(false);
     const [ownUserId, setOwnUserId] = useState<string>('');
     const [ownUserIdLoaded, setOwnUserIdLoaded] = useState<boolean>(false);
     const [allContacts, setAllContacts] = useState<Contact[]>([]);
@@ -168,16 +179,23 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
             setOrganization(existingContact.profile.organization || '');
             setTags(existingContact.tags);
             setNotes(existingContact.notes || '');
+            setShowTagsNotes(
+                existingContact.tags.length > 0 || (existingContact.notes || '').trim().length > 0,
+            );
             setTrustLevel(existingContact.trustLevel ?? null);
-            setSyncs(existingContact.syncs ? [...existingContact.syncs].slice(0, 2) : []);
+            setSyncs(existingContact.syncs ? [...existingContact.syncs].slice(0, 3) : []);
         } else {
-            const initSyncs: FrontendSyncDescriptor[] = (initialSyncUrls || []).slice(0, 2).map(url => ({
-                writeUrl: url,
-                readUrl: '',
-                dropPub: '',
-                failCount: 0,
-                status: 'unverified',
-            }));
+            setShowTagsNotes(false);
+            const initSyncs: FrontendSyncDescriptor[] =
+                initialSyncs && initialSyncs.length > 0
+                    ? initialSyncs.slice(0, 3)
+                    : (initialSyncUrls || []).slice(0, 3).map(url => ({
+                          writeUrl: url,
+                          readUrl: '',
+                          dropPub: '',
+                          failCount: 0,
+                          status: 'unverified',
+                      }));
             if (initialProfile) {
                 setFirstName(initialProfile.firstName || '');
                 setLastName(initialProfile.lastName || '');
@@ -205,7 +223,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
         setSyncInputUrl('');
         setSyncError(null);
         setConfirmDeleteKey(null);
-    }, [existingContact, initialProfile, initialDid, initialSyncUrls, isOpen]);
+    }, [existingContact, initialProfile, initialDid, initialSyncUrls, initialSyncs, isOpen]);
 
     const applyContactCard = async (rawText: string) => {
         const parsedInput = parseHumocoInput(rawText);
@@ -266,8 +284,8 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
             if (parsed.syncUrls && parsed.syncUrls.length > 0) {
                 setSyncs(prev => {
                     const newSyncs = [...prev];
-                    for (const url of parsed.syncUrls!.slice(0, 2)) {
-                        if (newSyncs.length < 2 && !newSyncs.some(d => d.writeUrl === url || d.readUrl === url)) {
+                    for (const url of parsed.syncUrls!.slice(0, 3)) {
+                        if (newSyncs.length < 3 && !newSyncs.some(d => d.writeUrl === url || d.readUrl === url)) {
                             newSyncs.push({
                                 writeUrl: url,
                                 readUrl: '',
@@ -303,7 +321,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
             }
             await applyContactCard(text);
         } catch (e) {
-            console.error("Failed to read from clipboard:", e);
+            void logger.error("Failed to read from clipboard", e);
             setError(t('contacts.clipboardReadFailed'));
         }
     };
@@ -314,7 +332,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
         if (normalized !== syncInputUrl) {
             setSyncInputUrl(normalized);
         }
-        if (syncs.length >= 2) {
+        if (syncs.length >= 3) {
             setSyncError(t('contacts.syncMaxReached'));
             return;
         }
@@ -341,11 +359,11 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                 status: 'unverified',
                 lastProbedAt: undefined,
             };
-            setSyncs(prev => [...prev, newSync].slice(0, 2));
+            setSyncs(prev => [...prev, newSync].slice(0, 3));
             setSyncInputUrl('');
         } catch (err) {
             if (!isMountedRef.current || probeGenRef.current !== gen) return;
-            console.error("Failed to probe sync service:", err);
+            void logger.error("Failed to probe sync service", err);
             setSyncError(t('contacts.syncProbeFailed'));
         } finally {
             if (isMountedRef.current && probeGenRef.current === gen) {
@@ -399,7 +417,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
             }
             onClose();
         } catch (e: unknown) {
-            console.error("Failed to save contact:", e);
+            void logger.error("Failed to save contact", e);
             setError(translateError(e, t));
         } finally {
             setIsSaving(false);
@@ -421,7 +439,15 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
         }
     };
 
+    const activeMessageSyncs = (existingContact?.syncs || syncs).filter(
+        (s) => s.status !== 'revoked' && Boolean((s.writeUrl || s.readUrl || '').trim()),
+    );
+    const hasMessageSync = activeMessageSyncs.length > 0;
+    const contactDisplayName =
+        `${firstName} ${lastName}`.trim() || organization || did;
+
     return (
+        <>
         <ModalShell
             isOpen={isOpen}
             onClose={onClose}
@@ -434,20 +460,49 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                     <UserAvatar
                         size={64}
                         pictureUrl={existingContact?.profile.pictureUrl || initialProfile?.pictureUrl}
-                        name={`${firstName} ${lastName}`.trim() || organization || did}
+                        name={contactDisplayName}
                     />
                     <div className="min-w-0 flex-1">
                         <h2 className="text-xl font-extrabold text-theme-secondary">
                             {existingContact ? t('contacts.editContact') : t('contacts.addNewContact')}
                         </h2>
-                        <div className="mt-0.5 text-theme-light text-sm">
-                            {did ? <TechId value={did} kind="did" /> : t('contacts.enterDidBelow')}
-                        </div>
+                        <Advanced>
+                            <div className="mt-0.5 text-theme-light text-sm">
+                                {did ? <TechId value={did} kind="did" /> : t('contacts.enterDidBelow')}
+                            </div>
+                        </Advanced>
                     </div>
                 </div>
             }
             footer={
-                <div className="flex gap-3">
+                <div className="flex gap-2 flex-wrap">
+                    {existingContact && !isExactSelf && !isOwnSubaccount && (
+                        <button
+                            type="button"
+                            data-testid="contact-message-btn"
+                            disabled={!hasMessageSync}
+                            title={
+                                !hasMessageSync
+                                    ? t(
+                                          'messages.contactNoSyncTooltip',
+                                          'Kein Sync-Dienst bei diesem Kontakt hinterlegt',
+                                      )
+                                    : t('messages.messageContactBtn', 'Nachricht')
+                            }
+                            onClick={() => {
+                                if (!hasMessageSync || !existingContact) return;
+                                if (onMessageContact) {
+                                    onMessageContact(existingContact);
+                                } else {
+                                    setIsComposeOpen(true);
+                                }
+                            }}
+                            className="py-3 px-4 rounded-xl border border-theme-primary/30 bg-theme-primary/5 text-theme-primary font-bold hover:bg-theme-primary/15 disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center gap-1.5"
+                        >
+                            <MessageSquare size={15} />
+                            <span>{t('messages.messageContactBtn', 'Nachricht')}</span>
+                        </button>
+                    )}
                     <button
                         type="button"
                         onClick={onClose}
@@ -513,18 +568,27 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                                     placeholder={t('contacts.didPlaceholder')}
                                     className="w-full bg-white border border-theme-subtle rounded-xl px-4 py-2.5 text-theme-secondary placeholder:text-theme-placeholder focus:outline-none focus:ring-2 focus:ring-theme-primary/20 disabled:opacity-50 font-mono text-sm shadow-sm"
                                 />
-                                {isExactSelf && (
-                                    <div
-                                        data-testid="self-active-profile-warning"
-                                        className="mt-2 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800 flex items-start gap-2"
-                                    >
-                                        <AlertCircle size={15} className="shrink-0 mt-0.5 text-amber-600" />
-                                        <span>{t('contacts.selfActiveProfileHint')}</span>
-                                    </div>
-                                )}
                             </div>
                         );
-                        return existingContact ? <Advanced>{didField}</Advanced> : didField;
+                        const selfWarning = isExactSelf ? (
+                            <div
+                                data-testid="self-active-profile-warning"
+                                className="mt-2 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800 flex items-start gap-2"
+                            >
+                                <AlertCircle size={15} className="shrink-0 mt-0.5 text-amber-600" />
+                                <span>{t('contacts.selfActiveProfileHint')}</span>
+                            </div>
+                        ) : null;
+                        return (
+                            <>
+                                {existingContact || Boolean(initialDid) ? (
+                                    <Advanced>{didField}</Advanced>
+                                ) : (
+                                    didField
+                                )}
+                                {selfWarning}
+                            </>
+                        );
                     })()}
 
                     <div className="grid grid-cols-2 gap-4">
@@ -625,6 +689,10 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                                         : t('contacts.syncUntested');
 
                                     const isConfirming = confirmDeleteKey === syncKey;
+                                    const slotRoleLabel =
+                                        index === 0 || index === 1
+                                            ? t('contacts.syncRankActive', { rank: index + 1, defaultValue: `#${index + 1} Aktiv` })
+                                            : t('contacts.syncRankReserve', '#3 Reserve');
 
                                     return (
                                         <div
@@ -634,8 +702,13 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                                             <div className="flex items-center gap-2 min-w-0 flex-1 mr-2">
                                                 <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
                                                 <div className="min-w-0 flex-1">
-                                                    <div className="font-mono text-xs font-semibold text-theme-secondary truncate" title={syncKey}>
-                                                        {host}
+                                                    <div className="flex items-center gap-1.5 min-w-0">
+                                                        <span className="font-mono text-xs font-semibold text-theme-secondary truncate" title={syncKey}>
+                                                            {host}
+                                                        </span>
+                                                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-bold shrink-0">
+                                                            {slotRoleLabel}
+                                                        </span>
                                                     </div>
                                                     <div className="text-[10px] text-theme-light truncate">
                                                         {statusLabel}
@@ -644,35 +717,37 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                                                 </div>
                                             </div>
 
-                                            {isConfirming ? (
-                                                <div className="flex items-center gap-1.5 shrink-0">
-                                                    <span className="text-[10px] font-bold text-rose-600">
-                                                        {t('contacts.syncDeleteConfirm')}
-                                                    </span>
+                                            {isEditingSyncs && (
+                                                isConfirming ? (
+                                                    <div className="flex items-center gap-1.5 shrink-0">
+                                                        <span className="text-[10px] font-bold text-rose-600">
+                                                            {t('contacts.syncDeleteConfirm')}
+                                                        </span>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleDeleteSync(syncKey)}
+                                                            className="px-2 py-1 bg-rose-600 text-white text-[10px] font-bold rounded-lg hover:bg-rose-700 transition-colors"
+                                                        >
+                                                            {t('contacts.syncDeleteConfirmBtn')}
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setConfirmDeleteKey(null)}
+                                                            className="px-2 py-1 bg-slate-100 text-slate-700 text-[10px] font-bold rounded-lg hover:bg-slate-200 transition-colors"
+                                                        >
+                                                            {t('contacts.syncDeleteCancelBtn')}
+                                                        </button>
+                                                    </div>
+                                                ) : (
                                                     <button
                                                         type="button"
-                                                        onClick={() => handleDeleteSync(syncKey)}
-                                                        className="px-2 py-1 bg-rose-600 text-white text-[10px] font-bold rounded-lg hover:bg-rose-700 transition-colors"
+                                                        onClick={() => setConfirmDeleteKey(syncKey)}
+                                                        className="p-1.5 text-theme-light hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors shrink-0"
+                                                        title={t('contacts.syncDelete')}
                                                     >
-                                                        {t('contacts.syncDeleteConfirmBtn')}
+                                                        <Trash2 size={14} />
                                                     </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setConfirmDeleteKey(null)}
-                                                        className="px-2 py-1 bg-slate-100 text-slate-700 text-[10px] font-bold rounded-lg hover:bg-slate-200 transition-colors"
-                                                    >
-                                                        {t('contacts.syncDeleteCancelBtn')}
-                                                    </button>
-                                                </div>
-                                            ) : (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setConfirmDeleteKey(syncKey)}
-                                                    className="p-1.5 text-theme-light hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors shrink-0"
-                                                    title={t('contacts.syncDelete')}
-                                                >
-                                                    <Trash2 size={14} />
-                                                </button>
+                                                )
                                             )}
                                         </div>
                                     );
@@ -680,47 +755,58 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                             </div>
                         )}
 
-                        {/* Input & Probe button for new Sync-Ablage (if < 2) */}
-                        {syncs.length < 2 ? (
-                            <div className="space-y-1.5">
-                                <div className="flex gap-2">
-                                    <input
-                                        type="url"
-                                        value={syncInputUrl}
-                                        onChange={(e) => {
-                                            setSyncInputUrl(e.target.value);
-                                            setSyncError(null);
-                                        }}
-                                        placeholder={t('contacts.syncInputPlaceholder')}
-                                        disabled={isProbingSync}
-                                        className="flex-1 bg-white border border-theme-subtle rounded-xl px-3 py-2 text-xs font-mono text-theme-secondary placeholder:text-theme-placeholder focus:outline-none focus:ring-2 focus:ring-theme-primary/20 shadow-sm disabled:opacity-50"
-                                    />
-                                    <button
-                                        type="button"
-                                        onClick={handleProbeAndAddSync}
-                                        disabled={isProbingSync || !syncInputUrl.trim()}
-                                        className="px-3 py-2 bg-theme-primary text-white rounded-xl text-xs font-bold hover:bg-theme-accent disabled:opacity-50 disabled:hover:bg-theme-primary transition-all shadow-sm shrink-0 flex items-center gap-1.5"
-                                    >
-                                        {isProbingSync ? (
-                                            <>
-                                                <span className="w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                                                <span>{t('contacts.syncProbing')}</span>
-                                            </>
-                                        ) : (
-                                            t('contacts.syncProbeAndAdd')
-                                        )}
-                                    </button>
+                        <button
+                            type="button"
+                            onClick={() => setIsEditingSyncs((prev) => !prev)}
+                            className="text-[11px] font-semibold text-theme-primary hover:underline"
+                            data-testid="contact-syncs-edit-toggle"
+                        >
+                            {t('contacts.syncEditManual')}
+                        </button>
+
+                        {/* Collapsible Manual Edit Section (max. 3) */}
+                        {isEditingSyncs && (
+                            syncs.length < 3 ? (
+                                <div className="space-y-1.5">
+                                    <div className="flex gap-2">
+                                        <input
+                                            type="url"
+                                            value={syncInputUrl}
+                                            onChange={(e) => {
+                                                setSyncInputUrl(e.target.value);
+                                                setSyncError(null);
+                                            }}
+                                            placeholder={t('contacts.syncInputPlaceholder')}
+                                            disabled={isProbingSync}
+                                            className="flex-1 bg-white border border-theme-subtle rounded-xl px-3 py-2 text-xs font-mono text-theme-secondary placeholder:text-theme-placeholder focus:outline-none focus:ring-2 focus:ring-theme-primary/20 shadow-sm disabled:opacity-50"
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={handleProbeAndAddSync}
+                                            disabled={isProbingSync || !syncInputUrl.trim()}
+                                            className="px-3 py-2 bg-theme-primary text-white rounded-xl text-xs font-bold hover:bg-theme-accent disabled:opacity-50 disabled:hover:bg-theme-primary transition-all shadow-sm shrink-0 flex items-center gap-1.5"
+                                        >
+                                            {isProbingSync ? (
+                                                <>
+                                                    <span className="w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                                                    <span>{t('contacts.syncProbing')}</span>
+                                                </>
+                                            ) : (
+                                                t('contacts.syncProbeAndAdd')
+                                            )}
+                                        </button>
+                                    </div>
+                                    {syncError && (
+                                        <p className="text-[11px] font-semibold text-rose-600">
+                                            {syncError}
+                                        </p>
+                                    )}
                                 </div>
-                                {syncError && (
-                                    <p className="text-[11px] font-semibold text-rose-600">
-                                        {syncError}
-                                    </p>
-                                )}
-                            </div>
-                        ) : (
-                            <p className="text-[11px] text-theme-light italic">
-                                {t('contacts.syncMaxReached')}
-                            </p>
+                            ) : (
+                                <p className="text-[11px] text-theme-light italic">
+                                    {t('contacts.syncMaxReached')}
+                                </p>
+                            )
                         )}
                         </div>
                     </Advanced>
@@ -753,7 +839,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                                                     .filter(Boolean)
                                                     .join(' ') ||
                                                 siblingContact.profile.organization ||
-                                                truncateUserId(siblingContact.did),
+                                                t('contacts.unnamedContact', 'Unbenannter Nutzer'),
                                         })}
                                     </span>
                                 </div>
@@ -767,14 +853,27 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                                     <span>{t('contacts.ownSubaccountTrustHint')}</span>
                                 </div>
                             ) : (
-                                <TrustLevelRadioCards
-                                    value={displayedTrustLevel}
-                                    onChange={(lvl) => {
-                                        setHasManualTrustOverride(true);
-                                        setTrustLevel(lvl);
-                                    }}
-                                    allowUnrated={true}
-                                />
+                                <>
+                                    <TrustLevelRadioCards
+                                        value={displayedTrustLevel}
+                                        onChange={(lvl) => {
+                                            setHasManualTrustOverride(true);
+                                            setTrustLevel(lvl);
+                                        }}
+                                        allowUnrated={true}
+                                    />
+                                    {displayedTrustLevel === null && (
+                                        <p
+                                            data-testid="unrated-trust-sync-hint"
+                                            className="text-[11px] text-theme-light leading-snug bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2"
+                                        >
+                                            {t(
+                                                'contacts.trustLevelUnratedSyncHint',
+                                                'Hinweis: Der automatische Abgleich von Visitenkarten und Vertrauensnetz wird erst ab Vertrauensstufe 1 aktiviert.',
+                                            )}
+                                        </p>
+                                    )}
+                                </>
                             )}
                         </div>
 
@@ -850,53 +949,64 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                     </div>
 
 
-                    <div>
-                        <label className="block text-xs font-bold text-theme-light uppercase tracking-widest mb-1.5">{t('contacts.tags')}</label>
-                        <div className="flex flex-wrap gap-2 mb-3">
-                            {availableTags.map(tag => (
-                                <button
-                                    key={tag}
-                                    onClick={() => toggleTag(tag)}
-                                    className={`px-3 py-1 rounded-full text-xs font-bold border transition-all ${
-                                        tags.includes(tag)
-                                            ? 'bg-theme-secondary border-theme-secondary text-white shadow-md'
-                                            : 'bg-white border-theme-subtle text-theme-light hover:border-theme-light-border'
-                                    }`}
-                                >
-                                    {tag}
-                                </button>
-                            ))}
-                        </div>
-                        <div className="flex gap-2">
-                            <input
-                                type="text"
-                                value={newTag}
-                                onChange={(e) => setNewTag(e.target.value)}
-                                placeholder={t('contacts.addCustomTagPlaceholder')}
-                                className="flex-1 bg-white border border-theme-subtle rounded-lg px-3 py-1.5 text-xs text-theme-secondary placeholder:text-theme-placeholder focus:outline-none focus:ring-1 focus:ring-theme-primary/30 shadow-sm"
-                            />
-                            <button
-                                type="button"
-                                onClick={handleAddNewTag}
-                                className="bg-theme-light hover:bg-theme-secondary-accent text-white p-1.5 rounded-lg transition-colors shadow-sm"
-                            >
-                                <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                                </svg>
-                            </button>
-                        </div>
-                    </div>
+                    <Disclosure
+                        title={t('contacts.tagsAndNotesLabel', 'Tags & Notizen')}
+                        open={showTagsNotes}
+                        onOpenChange={setShowTagsNotes}
+                        toggleTestId="contact-tags-notes-toggle"
+                        contentTestId="contact-tags-notes-content"
+                    >
+                        <div className="space-y-4">
+                            <div>
+                                <label className="block text-xs font-bold text-theme-light uppercase tracking-widest mb-1.5">{t('contacts.tags')}</label>
+                                <div className="flex flex-wrap gap-2 mb-3">
+                                    {availableTags.map(tag => (
+                                        <button
+                                            key={tag}
+                                            type="button"
+                                            onClick={() => toggleTag(tag)}
+                                            className={`px-3 py-1 rounded-full text-xs font-bold border transition-all ${
+                                                tags.includes(tag)
+                                                    ? 'bg-theme-secondary border-theme-secondary text-white shadow-md'
+                                                    : 'bg-white border-theme-subtle text-theme-light hover:border-theme-light-border'
+                                            }`}
+                                        >
+                                            {localizeContactTag(tag, t)}
+                                        </button>
+                                    ))}
+                                </div>
+                                <div className="flex gap-2">
+                                    <input
+                                        type="text"
+                                        value={newTag}
+                                        onChange={(e) => setNewTag(e.target.value)}
+                                        placeholder={t('contacts.addCustomTagPlaceholder')}
+                                        className="flex-1 bg-white border border-theme-subtle rounded-lg px-3 py-1.5 text-xs text-theme-secondary placeholder:text-theme-placeholder focus:outline-none focus:ring-1 focus:ring-theme-primary/30 shadow-sm"
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={handleAddNewTag}
+                                        className="bg-theme-light hover:bg-theme-secondary-accent text-white p-1.5 rounded-lg transition-colors shadow-sm"
+                                    >
+                                        <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+                                        </svg>
+                                    </button>
+                                </div>
+                            </div>
 
-                    <div>
-                        <label className="block text-xs font-bold text-theme-light uppercase tracking-widest mb-1.5">{t('contacts.notes')}</label>
-                        <textarea
-                            value={notes}
-                            onChange={(e) => setNotes(e.target.value)}
-                            placeholder={t('contacts.notesPlaceholder')}
-                            rows={3}
-                            className="w-full bg-white border border-theme-subtle rounded-xl px-4 py-2.5 text-theme-secondary placeholder:text-theme-placeholder focus:outline-none focus:ring-2 focus:ring-theme-primary/20 resize-none shadow-sm"
-                        />
-                    </div>
+                            <div>
+                                <label className="block text-xs font-bold text-theme-light uppercase tracking-widest mb-1.5">{t('contacts.notes')}</label>
+                                <textarea
+                                    value={notes}
+                                    onChange={(e) => setNotes(e.target.value)}
+                                    placeholder={t('contacts.notesPlaceholder')}
+                                    rows={3}
+                                    className="w-full bg-white border border-theme-subtle rounded-xl px-4 py-2.5 text-theme-secondary placeholder:text-theme-placeholder focus:outline-none focus:ring-2 focus:ring-theme-primary/20 resize-none shadow-sm"
+                                />
+                            </div>
+                        </div>
+                    </Disclosure>
 
                     {error && (
                         <div className="p-4 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-3 animate-in slide-in-from-top-1">
@@ -910,6 +1020,18 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                     )}
             </div>
         </ModalShell>
+        {existingContact && (
+            <ComposeMessageModal
+                isOpen={isComposeOpen}
+                onClose={() => setIsComposeOpen(false)}
+                recipientDid={existingContact.did}
+                recipientName={contactDisplayName}
+                recipientSyncs={activeMessageSyncs}
+                context={{ kind: 'direct' }}
+                hasReachableSync={hasMessageSync}
+            />
+        )}
+        </>
     );
 };
 

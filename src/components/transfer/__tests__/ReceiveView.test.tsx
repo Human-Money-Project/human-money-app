@@ -84,6 +84,7 @@ vi.mock('@tauri-apps/plugin-fs', () => ({
 
 vi.mock('../../../utils/log', () => ({
   logger: {
+    debug: vi.fn(),
     info: vi.fn(),
     warn: vi.fn(),
     error: vi.fn(),
@@ -175,11 +176,12 @@ amount_decimal_places = 4`,
     });
   });
 
-  it('renders drop zone and select button', async () => {
+  it('renders drop zone and select button when switching to the import tab', async () => {
     render(
       <ReceiveView onBack={mockOnBack} onReceiveSuccess={mockOnReceiveSuccess} />
     );
 
+    fireEvent.click(await screen.findByTestId('receive-tab-import'));
     expect(await screen.findByText(/Drop Transfer File/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Select File/i })).toBeInTheDocument();
   });
@@ -191,6 +193,7 @@ amount_decimal_places = 4`,
       <ReceiveView onBack={mockOnBack} onReceiveSuccess={mockOnReceiveSuccess} />
     );
 
+    fireEvent.click(await screen.findByTestId('receive-tab-import'));
     const selectBtn = await screen.findByRole('button', { name: /Select File/i });
     fireEvent.click(selectBtn);
 
@@ -219,6 +222,7 @@ amount_decimal_places = 4`,
       <ReceiveView onBack={mockOnBack} onReceiveSuccess={mockOnReceiveSuccess} />
     );
 
+    fireEvent.click(await screen.findByTestId('receive-tab-import'));
     // 3. Click Select File
     const selectButton = screen.getByRole('button', { name: /Select File/i });
     selectButton.click();
@@ -259,6 +263,7 @@ amount_decimal_places = 4`,
       <ReceiveView onBack={mockOnBack} onReceiveSuccess={mockOnReceiveSuccess} />
     );
 
+    fireEvent.click(await screen.findByTestId('receive-tab-import'));
     // 4. Click Select File
     const selectButton = screen.getByRole('button', { name: /Select File/i });
     fireEvent.click(selectButton);
@@ -303,6 +308,7 @@ amount_decimal_places = 4`,
       <ReceiveView onBack={mockOnBack} onReceiveSuccess={mockOnReceiveSuccess} />
     );
 
+    fireEvent.click(await screen.findByTestId('receive-tab-import'));
     // 4. Click Select File
     const selectButton = screen.getByRole('button', { name: /Select File/i });
     fireEvent.click(selectButton);
@@ -367,6 +373,7 @@ amount_decimal_places = 4`,
       <ReceiveView onBack={mockOnBack} onReceiveSuccess={mockOnReceiveSuccess} />
     );
 
+    fireEvent.click(await screen.findByTestId('receive-tab-import'));
     const selectButton = screen.getByRole('button', { name: /Select File/i });
     fireEvent.click(selectButton);
 
@@ -377,7 +384,7 @@ amount_decimal_places = 4`,
     expect(receivedArgs?.standardTomlContent).toBeUndefined();
   });
 
-  it('APP-UX-09 P3 Simple Mode: renders unified My Code QR + Select File without tabs, PoS toggle, or technical file guides', async () => {
+  it('APP-UX-09 P3 Simple Mode: renders 2 compact tabs without PoS toggle or technical file guides', async () => {
     const { container } = render(
       <UiModeProvider initialMode="simple">
         <ReceiveView onBack={mockOnBack} onReceiveSuccess={mockOnReceiveSuccess} />
@@ -388,13 +395,17 @@ amount_decimal_places = 4`,
       expect(screen.getByTestId('receive-qr-svg')).toBeInTheDocument();
     });
 
+    expect(screen.getByRole('tablist')).toBeInTheDocument();
+    expect(screen.getByTestId('receive-tab-request')).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByText('My Code')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Select File/i })).toBeInTheDocument();
-    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
     expect(screen.queryByRole('checkbox', { name: /PoS Cashier Mode/i })).not.toBeInTheDocument();
+    expect(container.textContent).not.toContain('did:key:');
+
+    fireEvent.click(screen.getByTestId('receive-tab-import'));
+    expect(screen.getByTestId('receive-tab-import')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('button', { name: /Select File/i })).toBeInTheDocument();
     expect(screen.queryByText(/\.transfer/)).not.toBeInTheDocument();
     expect(screen.queryByText(/\.ask/)).not.toBeInTheDocument();
-    expect(container.textContent).not.toContain('did:key:');
   });
 
   it('calls onBack on header back click and shows error when unsupported file type is chosen', async () => {
@@ -406,10 +417,81 @@ amount_decimal_places = 4`,
       <ReceiveView onBack={mockOnBack} onReceiveSuccess={mockOnReceiveSuccess} />
     );
 
+    fireEvent.click(await screen.findByTestId('receive-tab-import'));
     fireEvent.click(await screen.findByRole('button', { name: /Select File/i }));
     expect(await screen.findByText('Invalid file type dropped.')).toBeInTheDocument();
 
     fireEvent.click(screen.getByTitle(/common\.back|Back|Zurück/i));
     expect(mockOnBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('preselects first non-test currency and disables/clears amount when Any Currency is selected', async () => {
+    const secondStandard: VoucherStandardInfo = {
+      id: 'minuto_v1',
+      displayName: 'Minuto',
+      content: 'name = "Minuto"\nunit = "Minuten"\namount_decimal_places = 2',
+    };
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_voucher_standards') return Promise.resolve([...mockStandards, secondStandard]);
+      if (cmd === 'get_app_config') return Promise.resolve(mockConfig);
+      if (cmd === 'get_user_id') return Promise.resolve('did:key:z6MkuT52y5aBqB9R5e6v18c8P4h5M8Z7v');
+      if (cmd === 'encode_text_qr_svg') return Promise.resolve('<svg data-testid="mock-qr-svg"></svg>');
+      if (cmd === 'get_user_profile') return Promise.resolve(null);
+      return Promise.resolve(undefined);
+    });
+
+    render(<UiModeProvider initialMode="expert"><ReceiveView onBack={mockOnBack} onReceiveSuccess={mockOnReceiveSuccess} /></UiModeProvider>);
+
+    const select = await screen.findByTestId('payment-request-standard-select') as HTMLSelectElement;
+    const amountInput = screen.getByTestId('payment-request-amount-input') as HTMLInputElement;
+
+    // Preselected first non-test standard (freetaler_v1) -> amount enabled
+    await waitFor(() => {
+      expect(select.value).toBe('freetaler_v1');
+    });
+    expect(amountInput).not.toBeDisabled();
+    fireEvent.change(amountInput, { target: { value: '25' } });
+    expect(amountInput.value).toBe('25');
+    expect(screen.getByText(/amount=25/)).toBeInTheDocument();
+
+    // Switch to "Any Currency" -> amount disabled, cleared, and omitted from URI/text
+    fireEvent.change(select, { target: { value: '' } });
+    expect(amountInput).toBeDisabled();
+    expect(amountInput.value).toBe('');
+    expect(screen.queryByText(/amount=25/)).not.toBeInTheDocument();
+  });
+
+  it('auto-switches directly to import tab when droppedFile is provided', async () => {
+    render(
+      <UiModeProvider initialMode="simple">
+        <ReceiveView
+          onBack={mockOnBack}
+          onReceiveSuccess={mockOnReceiveSuccess}
+          droppedFile={{ name: 'payment.transfer', bytes: [1, 2, 3] }}
+        />
+      </UiModeProvider>,
+    );
+
+    expect(await screen.findByTestId('receive-tab-import')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('File Detected')).toBeInTheDocument();
+    expect(screen.getByText('payment.transfer')).toBeInTheDocument();
+  });
+
+  it('preserves entered payment request amount across tab switches without unmounting state', async () => {
+    render(
+      <UiModeProvider initialMode="simple">
+        <ReceiveView onBack={mockOnBack} onReceiveSuccess={mockOnReceiveSuccess} />
+      </UiModeProvider>,
+    );
+
+    const amountInput = (await screen.findByTestId('payment-request-amount-input')) as HTMLInputElement;
+    fireEvent.change(amountInput, { target: { value: '42' } });
+    expect(amountInput.value).toBe('42');
+
+    fireEvent.click(screen.getByTestId('receive-tab-import'));
+    expect(screen.getByTestId('receive-tab-import')).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.click(screen.getByTestId('receive-tab-request'));
+    expect((screen.getByTestId('payment-request-amount-input') as HTMLInputElement).value).toBe('42');
   });
 });

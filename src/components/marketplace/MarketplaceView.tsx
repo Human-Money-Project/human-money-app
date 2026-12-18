@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import {
     ChevronDown,
     ChevronUp,
-    Edit3,
     LayoutGrid,
     Plus,
     RefreshCw,
@@ -16,6 +15,7 @@ import { isExactSameUserId } from '../../utils/userIdHelper';
 import { Button } from '../ui/Button';
 import { PageLayout } from '../ui/PageLayout';
 import { PageLoadingState } from '../ui/PageState';
+import { WotTrustCircleCard } from '../wot/WotTrustCircleCard';
 import { BoardTab } from './BoardTab';
 import { MarketplaceModals } from './MarketplaceModals';
 import { MarketplaceOptionsPanel } from './MarketplaceOptionsPanel';
@@ -123,30 +123,16 @@ export function MarketplaceView({
                         <span>{t('marketplace.optionsBtn', 'Optionen')}</span>
                         {view.isOptionsOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                     </Button>
-                    {view.activeTab === 'mine' && (
+                    {view.activeTab !== 'mine' && (
                         <Button
                             size="sm"
-                            variant="outline"
-                            onClick={() => {
-                                if (view.myProfile) view.setIsProfileEditorOpen(true);
-                            }}
-                            disabled={!view.myProfile}
-                            className="flex items-center gap-1.5"
+                            onClick={view.handleCreateAdClick}
+                            className="flex items-center gap-1.5 shadow-sm"
                         >
-                            <Edit3 size={15} />
-                            <span>
-                                {t('marketplace.editProfileCardBtn', 'Visitenkarte bearbeiten')}
-                            </span>
+                            <Plus size={15} />
+                            <span>{t('marketplace.createAdBtn', 'Inserat aufgeben')}</span>
                         </Button>
                     )}
-                    <Button
-                        size="sm"
-                        onClick={view.handleCreateAdClick}
-                        className="flex items-center gap-1.5 shadow-sm"
-                    >
-                        <Plus size={15} />
-                        <span>{t('marketplace.createAdBtn', 'Inserat aufgeben')}</span>
-                    </Button>
                 </div>
             }
         >
@@ -231,15 +217,7 @@ export function MarketplaceView({
                         >
                             <User size={15} />
                             <span>{t('marketplace.tabMine', 'Meins')}</span>
-                            {view.unreadInquiriesCount > 0 && (
-                                <span
-                                    data-testid="marketplace-unread-inquiries-badge"
-                                    className="px-1.5 py-0.2 rounded-full text-[10px] bg-rose-600 text-white font-bold"
-                                >
-                                    {view.unreadInquiriesCount}
-                                </span>
-                            )}
-                            {view.unreadInquiriesCount === 0 && view.totalMineAdsCount > 0 && (
+                            {view.totalMineAdsCount > 0 && (
                                 <span
                                     className={`px-1.5 py-0.2 rounded-full text-[10px] ${
                                         view.activeTab === 'mine'
@@ -262,6 +240,12 @@ export function MarketplaceView({
                         </span>
                     )}
                 </div>
+
+                <WotTrustCircleCard
+                    wotSummary={view.wotSummary}
+                    contactsCount={view.wotSummary?.ratedContactsCount ?? 0}
+                    compact
+                />
 
                 {/* Tab content */}
                 <div>
@@ -321,7 +305,6 @@ export function MarketplaceView({
                         <MineTab
                             myProfile={view.currentProfile}
                             inbox={view.inboxSummary || view.defaultEmptyInbox}
-                            contacts={view.contacts}
                             onOpenProfileEditor={() => {
                                 if (view.myProfile) view.setIsProfileEditorOpen(true);
                             }}
@@ -336,25 +319,7 @@ export function MarketplaceView({
                             onRenewAd={(ad) => view.setRenewingAd(ad)}
                             onQuickRenewAd={(ad) => view.handleRenewAd(ad.id, 90)}
                             onDeleteAd={view.handleDeleteAd}
-                            onSendInquiryMessage={view.handleSendInquiryMessage}
-                            onMarkInquiryRead={view.handleMarkInquiryRead}
-                            onPayInquiry={view.handlePayInquiry}
-                            onDismissInquiry={view.handleDismissInquiry}
-                            onAddContact={(did, suggestedName) =>
-                                view.setAddContactTarget({ did, suggestedName })
-                            }
-                            onViewCard={(did) => {
-                                const match =
-                                    view.snapshot?.people.find((p) =>
-                                        isExactSameUserId(p.recipientDid || p.did, did),
-                                    ) ||
-                                    view.snapshot?.people.find((p) =>
-                                        isExactSameUserId(p.did, did),
-                                    );
-                                if (match) {
-                                    view.setSelectedPersonDid(match.recipientDid || match.did);
-                                }
-                            }}
+                            onOpenAdMessages={view.handleOpenAdMessages}
                         />
                     )}
                 </div>
@@ -371,7 +336,6 @@ export function MarketplaceView({
                 isShareModalOpen={view.isShareModalOpen}
                 isImportModalOpen={view.isImportModalOpen}
                 isPublishPromptOpen={view.isPublishPromptOpen}
-                addContactTarget={view.addContactTarget}
                 onCloseAdEditor={() => {
                     view.setIsCreateAdOpen(false);
                     view.setEditingAd(null);
@@ -394,8 +358,6 @@ export function MarketplaceView({
                     view.setPendingPublishAdId(null);
                 }}
                 onConfirmPublishAndAd={view.handleConfirmPublishAndAd}
-                onCloseContactDialog={() => view.setAddContactTarget(null)}
-                onSaveContactFromInquiry={view.handleSaveContactFromInquiry}
             />
         </PageLayout>
     );

@@ -31,6 +31,7 @@ export function useVoucherSelection(vouchers: VoucherSummary[]) {
   const [selectedMap, setSelectedMap] = useState<Map<string, string>>(new Map());
   const [currentPlan, setCurrentPlan] = useState<TransferPlan | null>(null);
   const [resolvedDraftKey, setResolvedDraftKey] = useState<string | null>(null);
+  const [previewRevision, setPreviewRevision] = useState(0);
   const latestRequestId = useRef(0);
   const vouchersRef = useRef(vouchers);
   vouchersRef.current = vouchers;
@@ -39,6 +40,7 @@ export function useVoucherSelection(vouchers: VoucherSummary[]) {
     latestRequestId.current += 1;
     setResolvedDraftKey(null);
     setCurrentPlan(null);
+    setPreviewRevision((r) => r + 1);
   }, []);
 
   const toggleVoucher = useCallback((localInstanceId: string, amount: string) => {
@@ -175,7 +177,12 @@ export function useVoucherSelection(vouchers: VoucherSummary[]) {
     standardUuid: string | null = null,
     precision: number = 4,
     isTest: boolean | null = null,
-    draftKey?: string
+    draftKey?: string,
+    options?: {
+      recipientGeo?: string[] | null;
+      ephemeralWotList?: string | null;
+      standardDefinitionsToml?: Record<string, string>;
+    }
   ) => {
     const parsedTarget = parseStrictPositiveDecimal(targetAmountStr, precision);
     if (!parsedTarget) {
@@ -184,11 +191,19 @@ export function useVoucherSelection(vouchers: VoucherSummary[]) {
     const normalizedTarget = parsedTarget.normalized;
     const requestId = ++latestRequestId.current;
     try {
+      const hasGeo = Boolean(options?.recipientGeo && options.recipientGeo.length > 0);
+      const hasEphemeralWot = Boolean(options?.ephemeralWotList);
+      const hasStandards = Boolean(
+        options?.standardDefinitionsToml && Object.keys(options.standardDefinitionsToml).length > 0
+      );
       const plan = await transferService.prepareTransferPlan({
         targetAmount: normalizedTarget,
         standardUuidFilter: standardUuid,
         recipientId: recipientId.trim(),
         isTestVoucher: isTest,
+        ...(hasGeo ? { recipientGeo: options!.recipientGeo } : {}),
+        ...(hasEphemeralWot ? { ephemeralWotList: options!.ephemeralWotList } : {}),
+        ...(hasStandards ? { standardDefinitionsToml: options!.standardDefinitionsToml } : {}),
       });
       if (requestId !== latestRequestId.current) return null;
       if (!plan) {
@@ -293,6 +308,7 @@ export function useVoucherSelection(vouchers: VoucherSummary[]) {
     selectAmount,
     clearSelection,
     invalidatePreview,
+    previewRevision,
     resolvedDraftKey,
     selectionStats,
     currentPlan,

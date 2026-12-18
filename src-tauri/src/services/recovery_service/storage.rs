@@ -14,13 +14,13 @@ use crate::models::{FrontendError, RecoveryOwnerState};
 use crate::services::{
     common::collect_backup_sync_targets_with_service,
     post_service::{
-        collect_own_reply_syncs, flush_post_slots_impl, merge_post_state_with_service,
+        collect_own_reply_syncs_with_own, flush_post_slots_impl, merge_post_state_with_service,
         save_post_state_with_service,
     },
 };
 use crate::state::{
-    AppState, PostOutboxEntry, StoredPostState, RECOVERY_GUARDIAN_VAULT_KEY,
-    RECOVERY_OWNER_STATE_KEY,
+    load_store_opt, load_store_or_default, save_store, AppState, PostOutboxEntry,
+    ProfileBatchCommit, StoredPostState, STORE_GUARDIAN_VAULT, STORE_RECOVERY_OWNER,
 };
 
 // ============================================================================
@@ -31,8 +31,7 @@ pub fn load_recovery_owner_state(
     service: &mut AppService,
     password: Option<&str>,
 ) -> Result<Option<RecoveryOwnerState>, FrontendError> {
-    crate::state::load_encrypted_json_opt(service, RECOVERY_OWNER_STATE_KEY, password)
-        .map_err(FrontendError::from)
+    load_store_opt(service, STORE_RECOVERY_OWNER, password).map_err(FrontendError::from)
 }
 
 pub fn save_recovery_owner_state(
@@ -40,16 +39,14 @@ pub fn save_recovery_owner_state(
     owner_state: &RecoveryOwnerState,
     password: Option<&str>,
 ) -> Result<(), FrontendError> {
-    crate::state::save_encrypted_json(service, RECOVERY_OWNER_STATE_KEY, owner_state, password)
-        .map_err(FrontendError::from)
+    save_store(service, STORE_RECOVERY_OWNER, owner_state, password).map_err(FrontendError::from)
 }
 
 pub fn load_guardian_vault(
     service: &mut AppService,
     password: Option<&str>,
 ) -> Result<GuardianVaultStore, FrontendError> {
-    crate::state::load_encrypted_json_or_default(service, RECOVERY_GUARDIAN_VAULT_KEY, password)
-        .map_err(FrontendError::from)
+    load_store_or_default(service, STORE_GUARDIAN_VAULT, password).map_err(FrontendError::from)
 }
 
 pub fn save_guardian_vault(
@@ -57,8 +54,7 @@ pub fn save_guardian_vault(
     vault: &GuardianVaultStore,
     password: Option<&str>,
 ) -> Result<(), FrontendError> {
-    crate::state::save_encrypted_json(service, RECOVERY_GUARDIAN_VAULT_KEY, vault, password)
-        .map_err(FrontendError::from)
+    save_store(service, STORE_GUARDIAN_VAULT, vault, password).map_err(FrontendError::from)
 }
 
 pub(crate) fn load_recovery_owner_state_with_cache(
@@ -146,7 +142,7 @@ pub(super) fn save_post_and_recovery_owner_atomic(
 ) -> Result<(), FrontendError> {
     state.with_session_required(session, conflict_context, |service| {
         merge_post_state_with_service(service, baseline_post, working_post, password)?;
-        let mut batch = crate::state::EncryptedBatchCommit::new();
+        let mut batch = ProfileBatchCommit::new();
         batch
             .post_state(working_post.clone())
             .recovery_owner(owner_state.clone());
@@ -280,7 +276,7 @@ pub async fn enqueue_guardian_locator_updates_if_configured(
         return Ok(0);
     };
 
-    let Some((candidate_descriptors, security_policy)) =
+    let Some((candidate_descriptors, security_policy, own_sync_fe)) =
         state.with_session(session, |service| {
             let descriptors = collect_backup_sync_targets_with_service(
                 state,
@@ -291,13 +287,16 @@ pub async fn enqueue_guardian_locator_updates_if_configured(
             let policy = state
                 .get_or_load_security_policy(service, password)
                 .map_err(FrontendError::from)?;
-            Ok((descriptors, policy))
+            let own =
+                crate::services::common::load_active_own_sync_descriptor(state, service, password);
+            Ok((descriptors, policy, own))
         })?
     else {
         return Ok(0);
     };
-    let reply_drops: Vec<DropDescriptor> = collect_own_reply_syncs(
+    let reply_drops: Vec<DropDescriptor> = collect_own_reply_syncs_with_own(
         &security_policy,
+        own_sync_fe.as_ref(),
         human_money_core::crypto::get_prefix_from_user_id(&my_identity.user_id),
     )
     .into_iter()

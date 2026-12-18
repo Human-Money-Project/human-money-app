@@ -9,6 +9,8 @@ import { QrScannerModal } from '../ui/QrScannerModal';
 import { ContactBadge } from '../ui/ContactBadge';
 import { readFromClipboard } from '../../utils/clipboard';
 import { parseHumocoInput, normalizeUserIdInput } from '../../utils/humocoUri';
+import { findContactByDid } from '../../utils/userIdHelper';
+import { useContactResolver } from '../../hooks/useContactResolver';
 import { logger } from '../../utils/log';
 import { stringifyError } from '../../utils/errorHelper';
 import { Contact, TrustStatus } from '../../types';
@@ -40,6 +42,7 @@ export function RecipientSelector({
   onClearRecipient
 }: RecipientSelectorProps) {
   const { t } = useTranslation();
+  const { resolveIdentity } = useContactResolver();
   const [searchQuery, setSearchQuery] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
 
@@ -56,7 +59,14 @@ export function RecipientSelector({
       .slice(0, 6);
   }, [contacts, searchQuery]);
 
-  const currentContact = contacts.find(c => c.did === recipientId);
+  const currentContact = findContactByDid(contacts, recipientId);
+  const resolvedRecipientName = recipientId && !currentContact ? resolveIdentity(recipientId) : '';
+  const hasResolvedCardName =
+    Boolean(resolvedRecipientName) &&
+    resolvedRecipientName !== t('contacts.unknownPerson', 'Unbekannte Person') &&
+    resolvedRecipientName !== 'Unknown Sender' &&
+    !resolvedRecipientName.startsWith('did:') &&
+    !resolvedRecipientName.includes('@did:');
 
   const handleInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const rawVal = e.target.value;
@@ -153,9 +163,14 @@ export function RecipientSelector({
       }
     >
       <div className="space-y-4">
-        {currentContact ? (
+        {currentContact || (recipientId && hasResolvedCardName) ? (
           <div className="flex items-center justify-between p-3.5 bg-theme-primary/5 border-2 border-theme-primary rounded-2xl animate-in zoom-in duration-200 shadow-sm">
-            <ContactBadge did={currentContact.did} contacts={contacts} size="lg" />
+            <ContactBadge
+              did={currentContact?.did || recipientId}
+              contacts={contacts}
+              fallbackName={hasResolvedCardName ? resolvedRecipientName : undefined}
+              size="lg"
+            />
             <button
               type="button"
               onClick={handleClear}
@@ -193,6 +208,24 @@ export function RecipientSelector({
                 </div>
               )}
             </div>
+
+            {recipientError && !recipientId && (
+              <p
+                data-testid="recipient-selection-error"
+                role="alert"
+                className="text-xs font-semibold text-rose-600 px-1"
+              >
+                {searchQuery.trim().length > 0
+                  ? t(
+                      'transfer.recipientTypedNotSelectedError',
+                      'Bitte wähle einen Kontakt aus den Vorschlägen oder füge eine vollständige Kennung bzw. einen Zahlungscode ein.',
+                    )
+                  : t(
+                      'transfer.recipientRequiredError',
+                      'Bitte wähle einen Empfänger aus oder scanne seinen Zahlungscode.',
+                    )}
+              </p>
+            )}
 
             {!recipientId && quickContacts.length > 0 && (
               <div className="flex flex-wrap gap-2">

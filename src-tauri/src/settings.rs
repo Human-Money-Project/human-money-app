@@ -2,10 +2,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const UI_PREFERENCES_KEY: &str = "ui_preferences";
-pub const SECURITY_POLICY_KEY: &str = "security_policy";
-pub const INTERNAL_LIFECYCLE_STATE_KEY: &str = "internal_lifecycle_state";
-
 pub const MAX_POLLED_SYNCS: usize = 10;
 pub const SYNC_HEARTBEAT_SECS: u64 = 7 * 86_400;
 pub const SYNC_BASE_MAX_AGE_SECS: u64 = 7 * 86_400;
@@ -154,6 +150,10 @@ pub struct SecurityPolicy {
     pub market_selected_syncs: Vec<crate::models::FrontendSyncDescriptor>,
     #[serde(default)]
     pub public_syncs: Vec<StoredPublicSync>,
+    #[serde(default)]
+    pub sync_priority_urls: Vec<String>,
+    #[serde(default)]
+    pub disabled_sync_urls: std::collections::BTreeSet<String>,
 }
 
 impl Default for SecurityPolicy {
@@ -169,6 +169,8 @@ impl Default for SecurityPolicy {
             lock_trust_by_admin_pub: BTreeMap::new(),
             market_selected_syncs: Vec::new(),
             public_syncs: Vec::new(),
+            sync_priority_urls: Vec::new(),
+            disabled_sync_urls: std::collections::BTreeSet::new(),
         }
     }
 }
@@ -205,10 +207,18 @@ pub struct WalletSyncAlert {
     pub has_signed_ack_proof: bool,
 }
 
+pub const CURRENT_STORAGE_SCHEMA_VERSION: u32 = 1;
+
+fn default_storage_schema_version() -> u32 {
+    CURRENT_STORAGE_SCHEMA_VERSION
+}
+
 /// Backend-managed lifecycle flags and L2 probe/template metadata; never writable via patch commands.
-#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct InternalLifecycleState {
+    #[serde(default = "default_storage_schema_version")]
+    pub storage_schema_version: u32,
     #[serde(default)]
     pub pending_restore_l2_reconciliation: bool,
     #[serde(default)]
@@ -219,8 +229,28 @@ pub struct InternalLifecycleState {
     pub last_sync_backup_at: Option<String>,
     #[serde(default)]
     pub l2_probe_cache: BTreeMap<String, crate::sync_client::FrontendLockServerProbeResult>,
+    #[serde(default)]
+    pub l2_last_tick_secs: u64,
+    #[serde(default)]
+    pub l2_anchor_last_checked_secs: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wallet_sync_alert: Option<WalletSyncAlert>,
+}
+
+impl Default for InternalLifecycleState {
+    fn default() -> Self {
+        Self {
+            storage_schema_version: CURRENT_STORAGE_SCHEMA_VERSION,
+            pending_restore_l2_reconciliation: false,
+            backup_dirty: false,
+            last_backup_at: None,
+            last_sync_backup_at: None,
+            l2_probe_cache: BTreeMap::new(),
+            l2_last_tick_secs: 0,
+            l2_anchor_last_checked_secs: BTreeMap::new(),
+            wallet_sync_alert: None,
+        }
+    }
 }
 
 /// Public subset of `InternalLifecycleState` exposed to the React frontend via `AppConfigDto`.
@@ -553,10 +583,9 @@ mod tests {
             ui_unknown_err.contains("unknown field"),
             "expected deny_unknown_fields error, got: {ui_unknown_err}"
         );
-        let pol_unknown_err =
-            serde_json::from_str::<SecurityPolicyPatch>(r#"{"uiMode":"expert"}"#)
-                .unwrap_err()
-                .to_string();
+        let pol_unknown_err = serde_json::from_str::<SecurityPolicyPatch>(r#"{"uiMode":"expert"}"#)
+            .unwrap_err()
+            .to_string();
         assert!(
             pol_unknown_err.contains("unknown field"),
             "expected deny_unknown_fields error, got: {pol_unknown_err}"
@@ -636,11 +665,14 @@ mod tests {
             has_signed_ack_proof: true,
         };
         let lifecycle = InternalLifecycleState {
+            storage_schema_version: CURRENT_STORAGE_SCHEMA_VERSION,
             pending_restore_l2_reconciliation: true,
             backup_dirty: true,
             last_backup_at: Some("2026-11-25T09:00:00Z".to_string()),
             last_sync_backup_at: Some("2026-11-25T09:30:00Z".to_string()),
             l2_probe_cache: BTreeMap::new(),
+            l2_last_tick_secs: 0,
+            l2_anchor_last_checked_secs: BTreeMap::new(),
             wallet_sync_alert: Some(alert.clone()),
         };
         let dto = FrontendLifecycleStateDto::from(lifecycle);

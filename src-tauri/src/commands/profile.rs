@@ -65,57 +65,54 @@ pub fn get_my_quick_contact_impl(state: &AppState) -> Result<FrontendQuickContac
     } else {
         can_did
     };
+    let my_prefix = human_money_core::crypto::get_prefix_from_user_id(&own_did);
 
     let policy = state
         .get_or_load_security_policy(&mut service, None)
         .map_err(FrontendError::from)?;
-    let mut sync_urls = Vec::new();
-    let mut seen_norm_urls = std::collections::HashSet::new();
-    for s in policy.market_selected_syncs {
-        if crate::services::sync_endpoints::is_endpoint_revoked(&s.status) {
-            continue;
-        }
-        let trimmed = s.write_url.trim();
-        if crate::sync_client::validate_sync_url(trimmed).is_ok() {
-            let norm = crate::services::sync_endpoints::normalize_sync_url(trimmed);
-            let compact = compact_sync_url_for_contact_uri(trimmed);
-            if !norm.is_empty() && !compact.is_empty() && seen_norm_urls.insert(norm) {
-                sync_urls.push(compact);
-                if sync_urls.len() >= 2 {
-                    break;
-                }
+    let own_sync_fe = state
+        .get_or_load_own_sync_descriptor(&mut service, None)
+        .ok()
+        .flatten()
+        .map(|d| {
+            let mut fe: crate::models::FrontendSyncDescriptor = d.into();
+            if fe.status.trim().is_empty() || fe.status.eq_ignore_ascii_case("unverified") {
+                fe.status = "active".to_string();
             }
-        }
-    }
-    if sync_urls.len() < 2 {
-        for ps in policy.public_syncs {
-            let trimmed = ps.write_url.trim();
-            if ps.enabled
-                && !crate::services::sync_endpoints::is_endpoint_revoked(&ps.status)
-                && crate::sync_client::validate_sync_url(trimmed).is_ok()
-            {
-                let norm = crate::services::sync_endpoints::normalize_sync_url(trimmed);
-                let compact = compact_sync_url_for_contact_uri(trimmed);
-                if !norm.is_empty() && !compact.is_empty() && seen_norm_urls.insert(norm) {
-                    sync_urls.push(compact);
-                    if sync_urls.len() >= 2 {
-                        break;
-                    }
-                }
-            }
-        }
-    }
+            fe
+        });
+    let mut sync_urls: Vec<String> =
+        crate::services::sync_endpoints::resolve_active_prioritized_sync_descriptors(
+            &policy,
+            own_sync_fe.as_ref(),
+            &[],
+            my_prefix,
+            None,
+            Some(humoco_market::MAX_CARD_DROPS),
+        )
+        .into_iter()
+        .map(|d| compact_sync_url_for_contact_uri(d.write_url.trim()))
+        .filter(|u| !u.is_empty())
+        .collect();
 
-    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-    serializer.append_pair("did", &own_did);
-    if !full_name.is_empty() {
-        serializer.append_pair("name", &full_name);
+    const MAX_CONTACT_QR_URI_BYTES: usize = 600;
+    let build_uri = |urls: &[String]| -> String {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        serializer.append_pair("did", &own_did);
+        if !full_name.is_empty() {
+            serializer.append_pair("name", &full_name);
+        }
+        for u in urls {
+            serializer.append_pair("sync", u);
+        }
+        format!("humoco://contact?{}", serializer.finish())
+    };
+
+    let mut uri = build_uri(&sync_urls);
+    while sync_urls.len() > 1 && uri.len() > MAX_CONTACT_QR_URI_BYTES {
+        sync_urls.pop();
+        uri = build_uri(&sync_urls);
     }
-    for u in &sync_urls {
-        serializer.append_pair("sync", u);
-    }
-    let query = serializer.finish();
-    let uri = format!("humoco://contact?{}", query);
 
     let qr_svg = humoco_market::encode_qr_svg(uri.as_bytes()).ok();
 
@@ -230,9 +227,7 @@ mod tests {
         assert!(quick.uri.contains("sync=sync.example.com"));
         assert!(!quick.uri.contains("d-own12345"));
         assert!(!quick.uri.contains("d-pub67890"));
-        let svg = quick
-            .qr_svg
-            .expect("quick contact must produce QR SVG");
+        let svg = quick.qr_svg.expect("quick contact must produce QR SVG");
         assert!(svg.contains("<svg") && svg.contains("</svg>"));
     }
 
@@ -363,6 +358,7 @@ mod tests {
                         write_url: "https://revoked-public.example/sync.php".to_string(),
                         read_url: "https://revoked-public.example/data".to_string(),
                         drop_pub: crate::test_support::test_ed25519_pub_hex(0x33),
+                        access_pubkey: crate::test_support::test_ed25519_pub_hex(0x34),
                         enabled: true,
                         status: "revoked".to_string(),
                         ..Default::default()
@@ -371,6 +367,7 @@ mod tests {
                         write_url: "https://active-public.example/sync.php".to_string(),
                         read_url: "https://active-public.example/data".to_string(),
                         drop_pub: crate::test_support::test_ed25519_pub_hex(0x44),
+                        access_pubkey: crate::test_support::test_ed25519_pub_hex(0x45),
                         enabled: true,
                         status: "active".to_string(),
                         ..Default::default()
@@ -406,7 +403,9 @@ mod tests {
             "http://c.example/path"
         );
 
-        let dir = TempDirGuard(crate::test_support::temp_test_dir("quick_contact_dedup_org"));
+        let dir = TempDirGuard(crate::test_support::temp_test_dir(
+            "quick_contact_dedup_org",
+        ));
         let pw = "pw-dedup";
         let mut svc = crate::test_support::setup_test_app(
             &dir.0,
@@ -426,20 +425,19 @@ mod tests {
         .unwrap();
         let state = crate::test_support::create_test_state(svc);
         state.set_cached_security_policy(Some(crate::settings::SecurityPolicy {
-            market_selected_syncs: vec![
-                crate::models::FrontendSyncDescriptor {
-                    write_url: "https://one.example/sync.php".to_string(),
-                    read_url: "https://one.example/d".to_string(),
-                    drop_pub: crate::test_support::test_ed25519_pub_hex(0x11),
-                    status: "active".to_string(),
-                    ..Default::default()
-                },
-            ],
+            market_selected_syncs: vec![crate::models::FrontendSyncDescriptor {
+                write_url: "https://one.example/sync.php".to_string(),
+                read_url: "https://one.example/d".to_string(),
+                drop_pub: crate::test_support::test_ed25519_pub_hex(0x11),
+                status: "active".to_string(),
+                ..Default::default()
+            }],
             public_syncs: vec![
                 crate::settings::StoredPublicSync {
                     write_url: "https://disabled.example/sync.php".to_string(),
                     read_url: "https://disabled.example/d".to_string(),
                     drop_pub: crate::test_support::test_ed25519_pub_hex(0x12),
+                    access_pubkey: crate::test_support::test_ed25519_pub_hex(0x51),
                     enabled: false,
                     status: "active".to_string(),
                     ..Default::default()
@@ -448,6 +446,7 @@ mod tests {
                     write_url: "https://one.example/sync.php/".to_string(),
                     read_url: "https://one.example/d".to_string(),
                     drop_pub: crate::test_support::test_ed25519_pub_hex(0x11),
+                    access_pubkey: crate::test_support::test_ed25519_pub_hex(0x52),
                     enabled: true,
                     status: "active".to_string(),
                     ..Default::default()
@@ -456,6 +455,7 @@ mod tests {
                     write_url: "https://two.example/sync.php".to_string(),
                     read_url: "https://two.example/d".to_string(),
                     drop_pub: crate::test_support::test_ed25519_pub_hex(0x13),
+                    access_pubkey: crate::test_support::test_ed25519_pub_hex(0x53),
                     enabled: true,
                     status: "active".to_string(),
                     ..Default::default()
@@ -464,6 +464,7 @@ mod tests {
                     write_url: "https://three.example/sync.php".to_string(),
                     read_url: "https://three.example/d".to_string(),
                     drop_pub: crate::test_support::test_ed25519_pub_hex(0x14),
+                    access_pubkey: crate::test_support::test_ed25519_pub_hex(0x54),
                     enabled: true,
                     status: "active".to_string(),
                     ..Default::default()
@@ -476,7 +477,48 @@ mod tests {
         assert_eq!(quick.name, "Bakery Co");
         assert_eq!(
             quick.sync_urls,
-            vec!["one.example".to_string(), "two.example".to_string()]
+            vec![
+                "one.example".to_string(),
+                "two.example".to_string(),
+                "three.example".to_string(),
+            ]
         );
+        assert!(quick.uri.len() <= 600);
+
+        // Overlong URLs force URI trim from 3 down while preserving <= 600B and >= 1 URL
+        let long_host_a = format!("https://{}.example/sync.php", "a".repeat(160));
+        let long_host_b = format!("https://{}.example/sync.php", "b".repeat(160));
+        let long_host_c = format!("https://{}.example/sync.php", "c".repeat(160));
+        state.set_cached_security_policy(Some(crate::settings::SecurityPolicy {
+            market_selected_syncs: vec![
+                crate::models::FrontendSyncDescriptor {
+                    write_url: long_host_a,
+                    read_url: "https://a.example/d".to_string(),
+                    drop_pub: crate::test_support::test_ed25519_pub_hex(0x11),
+                    status: "active".to_string(),
+                    ..Default::default()
+                },
+                crate::models::FrontendSyncDescriptor {
+                    write_url: long_host_b,
+                    read_url: "https://b.example/d".to_string(),
+                    drop_pub: crate::test_support::test_ed25519_pub_hex(0x12),
+                    status: "active".to_string(),
+                    ..Default::default()
+                },
+                crate::models::FrontendSyncDescriptor {
+                    write_url: long_host_c,
+                    read_url: "https://c.example/d".to_string(),
+                    drop_pub: crate::test_support::test_ed25519_pub_hex(0x13),
+                    status: "active".to_string(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }));
+        let trimmed = get_my_quick_contact_impl(&state).unwrap();
+        assert!(!trimmed.sync_urls.is_empty());
+        assert!(trimmed.sync_urls.len() < 3);
+        assert!(trimmed.uri.len() <= 600);
+        assert!(trimmed.sync_urls[0].starts_with("aaaaaaaaaa"));
     }
 }

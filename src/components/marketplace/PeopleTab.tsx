@@ -7,8 +7,9 @@ import { TrustBadge } from '../ui/TrustBadge';
 import { UserAvatar } from '../ui/UserAvatar';
 import { Input } from '../ui/Input';
 import { Button } from '../ui/Button';
-import { truncateUserId } from '../../utils/userIdHelper';
 import { calculateDistanceKm, normalizeCoordinates } from '../../utils/geoUtils';
+import { useCreatorBalances } from '../../hooks/useCreatorBalances';
+import { CreatorBalanceBadge } from '../common/CreatorBalanceBadge';
 
 export interface PeopleTabProps {
     people: FrontendMarketPerson[];
@@ -26,6 +27,7 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
     onSelectPerson,
 }) => {
     const { t } = useTranslation();
+    const { getActiveBalanceForDid } = useCreatorBalances();
     const [searchQuery, setSearchQuery] = useState('');
     const [internalMaxDistance, setInternalMaxDistance] = useState<number | null>(null);
 
@@ -77,23 +79,33 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
 
     return (
         <div className="space-y-6">
-            {/* Missing coords hint when coordinates are missing */}
-            {((!hasCoords && !isPeopleEmptyOverall) || (effectiveMaxDistance !== null && effectiveMaxDistance > 0 && !hasCoords)) && (
+            {/* Missing coords hint only when user already has an active distance filter */}
+            {effectiveMaxDistance !== null && effectiveMaxDistance > 0 && !hasCoords && !isPeopleEmptyOverall && (
                 <div
-                    className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2"
+                    className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center justify-between gap-2 flex-wrap"
                     data-testid="missing-coordinates-hint"
                 >
-                    <MapPin size={14} className="text-amber-600 shrink-0" />
-                    <span>
-                        {t(
-                            'marketplace.radiusDisabledNoLocationHint',
-                            'Standort in deiner Visitenkarte angeben, um nach Umkreis zu filtern.'
-                        )}
-                    </span>
+                    <div className="flex items-center gap-2">
+                        <MapPin size={14} className="text-amber-600 shrink-0" />
+                        <span>
+                            {t(
+                                'marketplace.radiusDisabledNoLocationHint',
+                                'Standort in deiner Visitenkarte angeben, um nach Umkreis zu filtern.'
+                            )}
+                        </span>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => setEffectiveMaxDistance(null)}
+                        data-testid="people-reset-distance-btn"
+                        className="font-bold text-amber-800 hover:underline cursor-pointer"
+                    >
+                        {t('marketplace.resetFilterBtn', 'Filter zurücksetzen')}
+                    </button>
                 </div>
             )}
 
-            {/* Search input + Radius select: "Wer kann ...?" */}
+            {/* Search input + Radius select (shown when coordinates exist): "Wer kann ...?" */}
             {!isPeopleEmptyOverall && (
                 <div className="flex items-center gap-2 max-w-xl">
                     <div className="relative flex-1">
@@ -109,21 +121,21 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
                             data-testid="people-search-input"
                         />
                     </div>
-                    <select
-                        value={effectiveMaxDistance === null ? '' : String(effectiveMaxDistance)}
-                        onChange={(e) => setEffectiveMaxDistance(e.target.value === '' ? null : Number(e.target.value))}
-                        disabled={!hasCoords}
-                        title={!hasCoords ? t('marketplace.radiusDisabledNoLocationHint', 'Standort in deiner Visitenkarte angeben, um nach Umkreis zu filtern.') : undefined}
-                        className="px-3 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer shrink-0 disabled:opacity-50 disabled:bg-slate-100 disabled:cursor-not-allowed"
-                        data-testid="people-radius-select"
-                        aria-label={t('marketplace.radiusLabel', 'Umkreis')}
-                    >
-                        <option value="">{t('marketplace.radiusAll', 'Alle Entfernungen')}</option>
-                        <option value="10">{t('marketplace.radius10', 'Umkreis ≤ 10 km')}</option>
-                        <option value="25">{t('marketplace.radius25', 'Umkreis ≤ 25 km')}</option>
-                        <option value="50">{t('marketplace.radius50', 'Umkreis ≤ 50 km')}</option>
-                        <option value="100">{t('marketplace.radius100', 'Umkreis ≤ 100 km')}</option>
-                    </select>
+                    {hasCoords && (
+                        <select
+                            value={effectiveMaxDistance === null ? '' : String(effectiveMaxDistance)}
+                            onChange={(e) => setEffectiveMaxDistance(e.target.value === '' ? null : Number(e.target.value))}
+                            className="px-3 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer shrink-0"
+                            data-testid="people-radius-select"
+                            aria-label={t('marketplace.radiusLabel', 'Umkreis')}
+                        >
+                            <option value="">{t('marketplace.radiusAll', 'Alle Entfernungen')}</option>
+                            <option value="10">{t('marketplace.radius10', 'Umkreis ≤ 10 km')}</option>
+                            <option value="25">{t('marketplace.radius25', 'Umkreis ≤ 25 km')}</option>
+                            <option value="50">{t('marketplace.radius50', 'Umkreis ≤ 50 km')}</option>
+                            <option value="100">{t('marketplace.radius100', 'Umkreis ≤ 100 km')}</option>
+                        </select>
+                    )}
                 </div>
             )}
 
@@ -134,7 +146,9 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
                         const displayName =
                             nameParts.length > 0
                                 ? nameParts.join(' ')
-                                : person.profile.organization || truncateUserId(person.did);
+                                : person.profile.organization ||
+                                  person.profile.community ||
+                                  t('marketplace.unknownPerson', 'Unbekannte Person');
 
                         const locationParts = [person.profile.address?.city, person.profile.community].filter(Boolean);
                         const locationText = locationParts.join(' · ');
@@ -163,6 +177,14 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
                                                 <h3 className="text-sm font-bold text-theme-secondary truncate" title={displayName}>
                                                     {displayName}
                                                 </h3>
+                                                {person.isInAddressBook && (
+                                                    <span
+                                                        data-testid={`person-in-addressbook-${person.did}`}
+                                                        className="inline-flex items-center px-2 py-0.5 mt-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                                    >
+                                                        {t('marketplace.inAddressBookBadge', 'Im Adressbuch')}
+                                                    </span>
+                                                )}
                                                 {locationText && (
                                                     <p className="text-[11px] text-theme-light truncate flex items-center gap-1 mt-0.5" title={locationText}>
                                                         <MapPin size={11} className="shrink-0 text-theme-primary" />
@@ -189,17 +211,22 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
                                         </div>
                                     </div>
 
-                                    {/* Active ads badge */}
-                                    {activeAdsCount > 0 && (
-                                        <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-semibold">
-                                            <Tag size={11} />
-                                            <span>
-                                                {activeAdsCount === 1
-                                                    ? t('marketplace.oneActiveAdBadge', '1 aktives Inserat')
-                                                    : t('marketplace.activeAdsBadge', '{{count}} aktive Inserate', { count: activeAdsCount })}
-                                            </span>
-                                        </div>
-                                    )}
+                                    {/* Active ads & local creator balance badges */}
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        {activeAdsCount > 0 && (
+                                            <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-semibold">
+                                                <Tag size={11} />
+                                                <span>
+                                                    {activeAdsCount === 1
+                                                        ? t('marketplace.oneActiveAdBadge', '1 aktives Inserat')
+                                                        : t('marketplace.activeAdsBadge', '{{count}} aktive Inserate', { count: activeAdsCount })}
+                                                </span>
+                                            </div>
+                                        )}
+                                        <CreatorBalanceBadge
+                                            balance={getActiveBalanceForDid(person.recipientDid || person.did)}
+                                        />
+                                    </div>
 
                                     {/* Up to 3 skill chips */}
                                     {topSkills.length > 0 && (

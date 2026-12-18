@@ -7,6 +7,8 @@ import { AdCard, resolveAuthorHops } from './AdCard';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import { calculateDistanceKm, normalizeCoordinates } from '../../utils/geoUtils';
+import { findByDidKey, isExactSameUserId, isSameRootIdentity } from '../../utils/userIdHelper';
+import { useCreatorBalances } from '../../hooks/useCreatorBalances';
 
 export interface BoardTabProps {
     items: FrontendBoardItem[];
@@ -46,6 +48,7 @@ export const BoardTab: React.FC<BoardTabProps> = ({
     wifiOnly = false,
 }) => {
     const { t } = useTranslation();
+    const { getActiveBalanceForDid } = useCreatorBalances();
     const [searchQuery, setSearchQuery] = useState('');
     const [filterKind, setFilterKind] = useState<BoardFilter>('all');
     const [internalMaxDistance, setInternalMaxDistance] = useState<number | null>(null);
@@ -93,8 +96,9 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                 if (!item.ad.isRemote) {
                     const targetDid = item.recipientDid || item.ownerDid;
                     const ownerPerson =
-                        (people || []).find((p) => (p.recipientDid || p.did) === targetDid) ||
-                        (people || []).find((p) => p.did === item.ownerDid);
+                        (people || []).find((p) => isExactSameUserId(p.recipientDid || p.did, targetDid)) ||
+                        (people || []).find((p) => isExactSameUserId(p.did, item.ownerDid)) ||
+                        (people || []).find((p) => isSameRootIdentity(p.did, targetDid));
                     const ownerCoords = ownerPerson?.profile.coordinates;
                     if (!ownerCoords) {
                         return false;
@@ -126,27 +130,37 @@ export const BoardTab: React.FC<BoardTabProps> = ({
             {/* Subtle section subtitle */}
             {!isBoardEmptyOverall && (
                 <p className="text-xs font-semibold text-theme-light" data-testid="board-subtitle">
-                    {t('marketplace.tabBoardSubtitle', 'Aktuelle Anzeigen')}
+                    {t('marketplace.tabBoardSubtitle', 'Aktuelle Inserate')}
                 </p>
             )}
 
-            {/* Missing coords hint when coordinates are missing */}
-            {((!hasCoords && !isBoardEmptyOverall) || (effectiveMaxDistance !== null && effectiveMaxDistance > 0 && !hasCoords)) && (
+            {/* Missing coords hint only when user already has an active distance filter */}
+            {effectiveMaxDistance !== null && effectiveMaxDistance > 0 && !hasCoords && !isBoardEmptyOverall && (
                 <div
-                    className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2"
+                    className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center justify-between gap-2 flex-wrap"
                     data-testid="missing-coordinates-hint"
                 >
-                    <MapPin size={14} className="text-amber-600 shrink-0" />
-                    <span>
-                        {t(
-                            'marketplace.radiusDisabledNoLocationHint',
-                            'Standort in deiner Visitenkarte angeben, um nach Umkreis zu filtern.'
-                        )}
-                    </span>
+                    <div className="flex items-center gap-2">
+                        <MapPin size={14} className="text-amber-600 shrink-0" />
+                        <span>
+                            {t(
+                                'marketplace.radiusDisabledNoLocationHint',
+                                'Standort in deiner Visitenkarte angeben, um nach Umkreis zu filtern.'
+                            )}
+                        </span>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => setEffectiveMaxDistance(null)}
+                        data-testid="board-reset-distance-btn"
+                        className="font-bold text-amber-800 hover:underline cursor-pointer"
+                    >
+                        {t('marketplace.resetFilterBtn', 'Filter zurücksetzen')}
+                    </button>
                 </div>
             )}
 
-            {/* Filter toolbar: Search input + Radius select + Kind chips */}
+            {/* Filter toolbar: Search input + Radius select (when location configured) + Kind chips */}
             {!isBoardEmptyOverall && (
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
                     {/* Search box & Radius select */}
@@ -164,21 +178,21 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                                 data-testid="board-search-input"
                             />
                         </div>
-                        <select
-                            value={effectiveMaxDistance === null ? '' : String(effectiveMaxDistance)}
-                            onChange={(e) => setEffectiveMaxDistance(e.target.value === '' ? null : Number(e.target.value))}
-                            disabled={!hasCoords}
-                            title={!hasCoords ? t('marketplace.radiusDisabledNoLocationHint', 'Standort in deiner Visitenkarte angeben, um nach Umkreis zu filtern.') : undefined}
-                            className="px-3 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer shrink-0 disabled:opacity-50 disabled:bg-slate-100 disabled:cursor-not-allowed"
-                            data-testid="board-radius-select"
-                            aria-label={t('marketplace.radiusLabel', 'Umkreis')}
-                        >
-                            <option value="">{t('marketplace.radiusAll', 'Alle Entfernungen')}</option>
-                            <option value="10">{t('marketplace.radius10', 'Umkreis ≤ 10 km')}</option>
-                            <option value="25">{t('marketplace.radius25', 'Umkreis ≤ 25 km')}</option>
-                            <option value="50">{t('marketplace.radius50', 'Umkreis ≤ 50 km')}</option>
-                            <option value="100">{t('marketplace.radius100', 'Umkreis ≤ 100 km')}</option>
-                        </select>
+                        {hasCoords && (
+                            <select
+                                value={effectiveMaxDistance === null ? '' : String(effectiveMaxDistance)}
+                                onChange={(e) => setEffectiveMaxDistance(e.target.value === '' ? null : Number(e.target.value))}
+                                className="px-3 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer shrink-0"
+                                data-testid="board-radius-select"
+                                aria-label={t('marketplace.radiusLabel', 'Umkreis')}
+                            >
+                                <option value="">{t('marketplace.radiusAll', 'Alle Entfernungen')}</option>
+                                <option value="10">{t('marketplace.radius10', 'Umkreis ≤ 10 km')}</option>
+                                <option value="25">{t('marketplace.radius25', 'Umkreis ≤ 25 km')}</option>
+                                <option value="50">{t('marketplace.radius50', 'Umkreis ≤ 50 km')}</option>
+                                <option value="100">{t('marketplace.radius100', 'Umkreis ≤ 100 km')}</option>
+                            </select>
+                        )}
                     </div>
 
                     {/* Filter chips: Alle / Angebote / Gesuche / Termine */}
@@ -252,10 +266,11 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                                 authorHops={
                                     item.isOwn
                                         ? 0
-                                        : (hopsByDid.get(targetOwnerDid) ?? hopsByDid.get(item.ownerDid) ?? 99)
+                                        : (findByDidKey(hopsByDid, targetOwnerDid) ?? findByDidKey(hopsByDid, item.ownerDid) ?? 99)
                                 }
                                 mediaAutoLoadMaxHops={mediaAutoLoadMaxHops}
                                 wifiOnly={wifiOnly}
+                                creatorBalance={!item.isOwn ? getActiveBalanceForDid(targetOwnerDid) : null}
                                 onEditOwnAd={onEditOwnAd}
                                 onInquire={onInquire}
                                 onPay={onPay ? () => onPay(targetOwnerDid) : undefined}

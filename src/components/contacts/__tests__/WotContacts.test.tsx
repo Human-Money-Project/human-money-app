@@ -7,6 +7,7 @@ import { UiModeProvider } from '../../../context/UiModeContext';
 import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { readFile, writeFile } from '@tauri-apps/plugin-fs';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import { Contact, WotSummaryDto, WotImportResultDto, WotProviderDto } from '../../../types';
 
 vi.mock('../../../context/SessionContext', () => {
@@ -19,6 +20,7 @@ vi.mock('../../../context/SessionContext', () => {
 
 vi.mock('../../../utils/log', () => ({
   logger: {
+    debug: vi.fn(),
     info: vi.fn(),
     error: vi.fn(),
     warn: vi.fn(),
@@ -32,7 +34,7 @@ describe('WoT Contacts & Trust Ratings', () => {
   });
 
   describe('ContactDialog', () => {
-    it('removes "Trusted" from predefined tags for new contacts, but includes Friends, Business, Favorites', () => {
+    it('collapses empty Tags & Notes for new contacts and localizes Friends, Business, Favorites without Trusted', () => {
       render(
         <ContactDialog
           isOpen={true}
@@ -41,16 +43,19 @@ describe('WoT Contacts & Trust Ratings', () => {
         />
       );
 
-      // Standard tags should be visible
-      expect(screen.getByText('Friends')).toBeInTheDocument();
-      expect(screen.getByText('Business')).toBeInTheDocument();
-      expect(screen.getByText('Favorites')).toBeInTheDocument();
+      // Tags & Notes section starts collapsed when contact has no tags or notes
+      expect(screen.queryByTestId('contact-tags-notes-content')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('contact-tags-notes-toggle'));
+      expect(screen.getByTestId('contact-tags-notes-content')).toBeInTheDocument();
 
-      // "Trusted" should NOT be in predefined tags for new contacts
+      // Predefined tags are localized without "Trusted"
+      expect(screen.getByRole('button', { name: /^(Freunde|Friends)$/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^(Geschäftlich|Business)$/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^(Favoriten|Favorites)$/i })).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /^Trusted$/i })).not.toBeInTheDocument();
     });
 
-    it('preserves "Trusted" tag if already present in an existing contact', () => {
+    it('auto-opens Tags & Notes and preserves "Trusted" tag when present in an existing contact', () => {
       const existing: Contact = {
         did: 'did:key:zTrustedUser',
         profile: { id: 'did:key:zTrustedUser', firstName: 'Alice' },
@@ -67,7 +72,8 @@ describe('WoT Contacts & Trust Ratings', () => {
         />
       );
 
-      // "Trusted" should still show up because existingContact had it in its tags
+      // Auto-opened because existingContact already has tags, keeping "Trusted" accessible
+      expect(screen.getByTestId('contact-tags-notes-content')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /^Trusted$/i })).toBeInTheDocument();
     });
 
@@ -662,6 +668,8 @@ describe('WoT Contacts & Trust Ratings', () => {
         version: 1,
         issuedAt: Math.floor(Date.now() / 1000),
         sourceUrl: 'https://alliance.example/filter.wot',
+        description: 'Regional community solidarity fund up to 300 Minuto.',
+        infoUrl: 'https://alliance.example/terms',
         memberCount: 42,
         trustLevel: 1,
         importedAt: Math.floor(Date.now() / 1000),
@@ -679,7 +687,7 @@ describe('WoT Contacts & Trust Ratings', () => {
       await waitFor(() => {
         expect(screen.getByText('Alice')).toBeInTheDocument();
       });
-      expect(screen.getByRole('tab', { name: /contacts\.tabProviders|Community Seals & Providers/i })).toBeInTheDocument();
+      expect(screen.getByRole('tab', { name: /contacts\.tabProviders|Community Seals/i })).toBeInTheDocument();
       unmountSimple();
 
       // Test 1 (Expert mode): Empty providers -> Tab switcher is NOT rendered
@@ -700,14 +708,22 @@ describe('WoT Contacts & Trust Ratings', () => {
         expect(screen.getByText('Alice')).toBeInTheDocument();
       });
 
-      expect(screen.queryByText(/contacts\.tabProviders|Community Seals & Providers/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/contacts\.tabProviders|Community Seals/i)).not.toBeInTheDocument();
       unmount();
 
       // Test 2: Provider present -> Tab switcher is rendered, switch tab, update trust
+      const badProvider: WotProviderDto = {
+        ...mockProvider,
+        issuerDid: 'did:key:zBadProvider999',
+        name: 'Insecure Seal',
+        memberCount: 7,
+        description: 'Insecure description.',
+        infoUrl: 'http://evil.example/phish',
+      };
       (invoke as unknown as Mock).mockImplementation((cmd: string) => {
         if (cmd === 'get_contacts') return Promise.resolve(mockContacts);
         if (cmd === 'get_wot_summary') return Promise.resolve(mockSummary);
-        if (cmd === 'get_wot_providers') return Promise.resolve([mockProvider]);
+        if (cmd === 'get_wot_providers') return Promise.resolve([mockProvider, badProvider]);
         if (cmd === 'set_wot_provider_trust') return Promise.resolve([{ ...mockProvider, trustLevel: 2 }]);
         return Promise.resolve();
       });
@@ -715,21 +731,32 @@ describe('WoT Contacts & Trust Ratings', () => {
       render(<AddressBook onBack={vi.fn()} />);
 
       await waitFor(() => {
-        expect(screen.getByText(/contacts\.tabProviders|Community Seals & Providers/i)).toBeInTheDocument();
+        expect(screen.getByText(/contacts\.tabProviders|Community Seals/i)).toBeInTheDocument();
       });
 
       // Switch to providers tab
-      const providersTabBtn = screen.getByRole('tab', { name: /contacts\.tabProviders|Community Seals & Providers/i });
+      const providersTabBtn = screen.getByRole('tab', { name: /contacts\.tabProviders|Community Seals/i });
       fireEvent.click(providersTabBtn);
 
       await waitFor(() => {
         expect(screen.getByText('Regional Alliance')).toBeInTheDocument();
-        expect(screen.getByText(/contacts\.providerMembers|42 Members/i)).toBeInTheDocument();
+        expect(screen.getByText('Insecure Seal')).toBeInTheDocument();
+        expect(screen.getAllByText(/contacts\.providerMembers|Members/i)).toHaveLength(2);
+        expect(screen.getByText(/contacts\.sealsExplanation|effective only when you trust the seal itself/i)).toBeInTheDocument();
+        expect(screen.getByText('Regional community solidarity fund up to 300 Minuto.')).toBeInTheDocument();
       });
 
-      // Click trust level 2 button for provider
-      const trustLevel2Btn = screen.getByRole('button', { name: /contacts\.trustLevel2|Good Contact|Friend|Freund/i });
-      fireEvent.click(trustLevel2Btn);
+      // Only the valid strict https infoUrl renders an info link button (http:// is suppressed)
+      const infoBtns = screen.getAllByRole('button', { name: /contacts\.sealInfoLink|Open info & terms/i });
+      expect(infoBtns).toHaveLength(1);
+      fireEvent.click(infoBtns[0]);
+      await waitFor(() => {
+        expect(openUrl).toHaveBeenCalledWith('https://alliance.example/terms');
+      });
+
+      // Click trust level 2 button for the first provider (Regional Alliance)
+      const trustLevel2Btns = screen.getAllByRole('button', { name: /contacts\.trustLevel2|Good Contact|Friend|Freund/i });
+      fireEvent.click(trustLevel2Btns[0]);
 
       await waitFor(() => {
         expect(invoke).toHaveBeenCalledWith('set_wot_provider_trust', {
@@ -828,6 +855,7 @@ describe('WoT Contacts & Trust Ratings', () => {
 
       render(<ReceiveView onBack={vi.fn()} onReceiveSuccess={vi.fn()} />);
 
+      fireEvent.click(screen.getByTestId('receive-tab-import'));
       // Trigger file selection
       const selectBtn = screen.getByText(/transfer\.importFile\.selectFile|Select File/i);
       fireEvent.click(selectBtn);
@@ -849,10 +877,135 @@ describe('WoT Contacts & Trust Ratings', () => {
       const actionBtn = screen.getByText(/transfer\.wotImport\.updateContactAction|Adjust Trust Rating/i);
       fireEvent.click(actionBtn);
 
-      // ContactDialog should now be open with sender DID
+      // ContactDialog should now be open without exposing raw did:key in Simple mode
       await waitFor(() => {
-        expect(screen.getByDisplayValue('did:key:zAliceSender')).toBeInTheDocument();
+        expect(screen.getByTestId('contact-firstname-input')).toHaveValue('Alice');
       });
+      expect(screen.queryByDisplayValue('did:key:zAliceSender')).not.toBeInTheDocument();
+    });
+
+    it('renders community seal description, strict https info link, and Save Community Seal CTA on seal import', async () => {
+      const mockSealImport: WotImportResultDto = {
+        senderDid: 'did:key:zSealIssuer',
+        senderProfile: null,
+        imported: 1,
+        updated: 0,
+        merged: 0,
+        skippedUnchanged: 0,
+        rejectedSpam: 0,
+        isKnownContact: false,
+        existingTrustLevel: 0,
+        isProviderFilter: true,
+        providerName: 'Solidarfonds Süd',
+        providerMemberCount: 120,
+        providerDescription: 'Hilfe bei Ausfall bis 300 Minuto pro Fall.',
+        providerInfoUrl: 'https://solidarfonds.example/bedingungen',
+      };
+
+      (invoke as unknown as Mock).mockImplementation((cmd: string) => {
+        if (cmd === 'get_voucher_standards') return Promise.resolve([]);
+        if (cmd === 'get_app_config') {
+          return Promise.resolve({
+            uiPreferences: {},
+            securityPolicy: {},
+            lifecycle: {},
+          });
+        }
+        if (cmd === 'import_wot_package') return Promise.resolve(mockSealImport);
+        if (cmd === 'set_wot_provider_trust') return Promise.resolve([]);
+        return Promise.resolve();
+      });
+
+      (open as unknown as Mock).mockResolvedValue('/tmp/seal.wot');
+      (readFile as unknown as Mock).mockResolvedValue(new Uint8Array([1, 2, 3]));
+
+      render(<ReceiveView onBack={vi.fn()} onReceiveSuccess={vi.fn()} />);
+
+      fireEvent.click(screen.getByTestId('receive-tab-import'));
+      fireEvent.click(screen.getByText(/transfer\.importFile\.selectFile|Select File/i));
+
+      await waitFor(() => {
+        expect(
+          screen.getByText(/transfer\.wotImport\.providerTitle|Import Community Seal/i),
+        ).toBeInTheDocument();
+      });
+
+      expect(screen.getByText('Hilfe bei Ausfall bis 300 Minuto pro Fall.')).toBeInTheDocument();
+
+      fireEvent.click(
+        screen.getByRole('button', { name: /contacts\.sealInfoLink|Open info & terms/i }),
+      );
+      await waitFor(() => {
+        expect(openUrl).toHaveBeenCalledWith('https://solidarfonds.example/bedingungen');
+      });
+
+      fireEvent.click(
+        screen.getByRole('button', { name: /contacts\.trustLevel2|Good Contact|Friend|Freund/i }),
+      );
+      const saveBtn = screen.getByRole('button', {
+        name: /transfer\.wotImport\.saveSealAction|Save Community Seal/i,
+      });
+      expect(saveBtn).toBeInTheDocument();
+      fireEvent.click(saveBtn);
+
+      await waitFor(() => {
+        expect(invoke).toHaveBeenCalledWith('set_wot_provider_trust', {
+          issuerDid: 'did:key:zSealIssuer',
+          level: 2,
+          password: null,
+        });
+      });
+    });
+
+    it('suppresses info link button in seal import preview when providerInfoUrl is insecure', async () => {
+      const insecureSealImport: WotImportResultDto = {
+        senderDid: 'did:key:zInsecureSeal',
+        senderProfile: null,
+        imported: 1,
+        updated: 0,
+        merged: 0,
+        skippedUnchanged: 0,
+        rejectedSpam: 0,
+        isKnownContact: false,
+        existingTrustLevel: 0,
+        isProviderFilter: true,
+        providerName: 'Unverified Seal',
+        providerMemberCount: 5,
+        providerDescription: 'Test description',
+        providerInfoUrl: 'http://evil.example/phish',
+      };
+
+      (invoke as unknown as Mock).mockImplementation((cmd: string) => {
+        if (cmd === 'get_voucher_standards') return Promise.resolve([]);
+        if (cmd === 'get_app_config') {
+          return Promise.resolve({
+            uiPreferences: {},
+            securityPolicy: {},
+            lifecycle: {},
+          });
+        }
+        if (cmd === 'import_wot_package') return Promise.resolve(insecureSealImport);
+        return Promise.resolve();
+      });
+
+      (open as unknown as Mock).mockResolvedValue('/tmp/insecure-seal.wot');
+      (readFile as unknown as Mock).mockResolvedValue(new Uint8Array([1, 2, 3]));
+
+      render(<ReceiveView onBack={vi.fn()} onReceiveSuccess={vi.fn()} />);
+
+      fireEvent.click(screen.getByTestId('receive-tab-import'));
+      fireEvent.click(screen.getByText(/transfer\.importFile\.selectFile|Select File/i));
+
+      await waitFor(() => {
+        expect(
+          screen.getByText(/transfer\.wotImport\.providerTitle|Import Community Seal/i),
+        ).toBeInTheDocument();
+      });
+
+      expect(screen.getByText('Test description')).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: /contacts\.sealInfoLink|Open info & terms/i }),
+      ).toBeNull();
     });
   });
 });

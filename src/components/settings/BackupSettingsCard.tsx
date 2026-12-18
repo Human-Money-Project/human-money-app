@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import {
     AppConfigDto,
     BackupSummaryDto,
+    ExportedBackupFileDto,
     FrontendAutoBackupStatusDto,
     RecoveryProtectionStatusDto,
 } from '../../types';
@@ -14,12 +15,11 @@ import { useSession } from '../../context/SessionContext';
 import { Card } from '../ui/Card';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
-import { InfoHint } from '../ui/InfoHint';
-import { AdvancedDisclosure } from '../ui/AdvancedDisclosure';
+import { Disclosure } from '../ui/Disclosure';
 import { translateError, stringifyError } from '../../utils/errorHelper';
 import { logger } from '../../utils/log';
 import { BACKUP_UPDATED_EVENT, dispatchBackupUpdated } from '../../sync/syncBridge';
-import { pickDirectoryPath, pickSaveFilePath } from '../../utils/fileIo';
+import { canRevealInDir, pickDirectoryPath, saveBytesToFile } from '../../utils/fileIo';
 import { 
     Archive, 
     KeyRound, 
@@ -119,15 +119,18 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
     const [isExporting, setIsExporting] = useState(false);
     const [isSyncing, setIsSyncing] = useState(false);
     const [isSyncingBackup, setIsSyncingBackup] = useState(false);
+    const [optionsOpen, setOptionsOpen] = useState(false);
     const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
     const validateCustomPassword = (): boolean => {
         if (protectionMode !== 'custom_password') return true;
         if (backupPassword.length < 8) {
+            setOptionsOpen(true);
             setFeedback({ type: 'error', message: t('settings.backupPasswordMinLength') });
             return false;
         }
         if (backupPassword !== confirmBackupPassword) {
+            setOptionsOpen(true);
             setFeedback({ type: 'error', message: t('settings.backupPasswordMismatch') });
             return false;
         }
@@ -298,64 +301,92 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
         setFeedback(null);
         if (!validateCustomPassword()) return;
 
+        setIsExporting(true);
         try {
-            const defaultName = `humoco-backup-${new Date().toISOString().slice(0, 10)}.hmcbackup`;
-            const selectedPath = await pickSaveFilePath({
-                defaultFilename: defaultName,
-                filters: [{ name: 'HuMoCo Backup', extensions: ['hmcbackup'] }],
-                uiPreferences: config?.uiPreferences,
-            });
-
-            if (!selectedPath) return;
-
-            setIsExporting(true);
-            const summary = (await protectAction(
+            const prepared = (await protectAction(
                 async (walletPassword) => {
-                    return await backupService.exportBackupFile({
-                        destinationPath: selectedPath,
+                    const exported = await backupService.exportBackupFile({
                         protectionMode,
                         backupPassword: protectionMode === 'custom_password' ? backupPassword : null,
                         password: walletPassword,
                     });
+                    return { exported, walletPassword };
                 },
                 { requireFullAccess: true },
-            )) as BackupSummaryDto | undefined;
+            )) as { exported: ExportedBackupFileDto; walletPassword: string | null } | undefined;
 
-            if (summary) {
-                const fresh =
-                    typeof settingsService.getConfig === 'function'
-                        ? await settingsService.getConfig().catch(() => null)
-                        : null;
-                if (fresh && onConfigUpdated) {
-                    onConfigUpdated(fresh);
-                } else if (config && onConfigUpdated) {
-                    onConfigUpdated({
-                        ...config,
-                        securityPolicy: {
-                            ...config.securityPolicy,
-                            backupProtectionMode: protectionMode,
-                        },
-                        lifecycle: {
-                            ...config.lifecycle,
-                            lastBackupAt: summary.timestamp,
-                            backupDirty: false,
-                        },
-                    });
-                }
+            if (!prepared) return;
 
-                const updatedStatus = await backupService.getBackupStatus().catch(() => null);
-                if (updatedStatus) {
-                    setBackupStatus(updatedStatus);
-                    dispatchBackupUpdated(updatedStatus);
+            const defaultName = `humoco-backup-${new Date().toISOString().slice(0, 10)}.hmcbackup`;
+            const saved = await saveBytesToFile(
+                new TextEncoder().encode(prepared.exported.containerJson),
+                {
+                    defaultFilename: defaultName,
+                    filters: [{ name: 'HuMoCo Backup', extensions: ['hmcbackup'] }],
+                    uiPreferences: config?.uiPreferences,
+                    protectAction,
+                    mimeType: 'application/json',
+                },
+            );
+            if (!saved) return;
+
+            let markedExported = false;
+            const explicitWalletPassword = prepared.walletPassword;
+            try {
+                if (explicitWalletPassword) {
+                    await backupService.markBackupExported(explicitWalletPassword);
+                    markedExported = true;
                 } else {
-                    dispatchBackupUpdated();
+                    const marked = await protectAction(
+                        async (pw) => {
+                            await backupService.markBackupExported(pw || null);
+                            return true;
+                        },
+                        { requireFullAccess: true },
+                    );
+                    markedExported = Boolean(marked);
                 }
+            } catch (markErr) {
+                logger.warn(
+                    `Backup file saved, but updating backup status failed: ${stringifyError(markErr)}`,
+                );
+            }
 
-                setFeedback({
-                    type: 'success',
-                    message: t('settings.exportSuccess', { path: summary.destinationPath, count: summary.totalBlobs }),
+            const { summary } = prepared.exported;
+            const displayPath = canRevealInDir(saved.path) ? saved.path : defaultName;
+            const fresh =
+                typeof settingsService.getConfig === 'function'
+                    ? await settingsService.getConfig().catch(() => null)
+                    : null;
+            if (fresh && onConfigUpdated) {
+                onConfigUpdated(fresh);
+            } else if (config && onConfigUpdated && markedExported) {
+                onConfigUpdated({
+                    ...config,
+                    securityPolicy: {
+                        ...config.securityPolicy,
+                        backupProtectionMode: protectionMode,
+                    },
+                    lifecycle: {
+                        ...config.lifecycle,
+                        lastBackupAt: summary.timestamp,
+                        backupDirty: false,
+                    },
                 });
             }
+
+            const updatedStatus = await backupService.getBackupStatus().catch(() => null);
+            if (updatedStatus) {
+                setBackupStatus(updatedStatus);
+                dispatchBackupUpdated(updatedStatus);
+            } else {
+                dispatchBackupUpdated();
+            }
+
+            setFeedback({
+                type: 'success',
+                message: t('settings.exportSuccess', { path: displayPath, count: summary.totalBlobs }),
+            });
         } catch (err) {
             logger.error(`Backup export failed: ${stringifyError(err)}`);
             setFeedback({ type: 'error', message: translateError(err, t) });
@@ -547,7 +578,6 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                                     ? t('settings.backupBannerProtected', { time: new Date(effectiveBackupAt).toLocaleString() })
                                     : t('settings.backupBannerUnprotected')}
                             </span>
-                            <InfoHint topic="whichBackup" />
                         </div>
                     </div>
                     <Button
@@ -567,24 +597,28 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                     </Button>
                 </div>
 
-                <p className="text-xs text-theme-light font-medium">
-                    {t('settings.backupCardSubtitle')}
-                </p>
-
                 <p className="text-xs text-theme-secondary/90 leading-relaxed" data-testid="backup-which-help-hint">
                     {t('settings.backupWhichHelpHint')}
                 </p>
 
-                <AdvancedDisclosure
+                <Disclosure
                     title={t('common.moreOptions')}
-                    isCustom={
+                    open={optionsOpen}
+                    onOpenChange={setOptionsOpen}
+                    badge={
                         protectionMode !== 'mnemonic_only' ||
                         Boolean(syncFolder) ||
                         !autoBackupEnabled ||
-                        !syncBackupEnabled
+                        !syncBackupEnabled ? (
+                            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-theme-primary/10 text-theme-primary border border-theme-primary/20">
+                                {t('common.customized', 'Angepasst')}
+                            </span>
+                        ) : undefined
                     }
                     toggleTestId="backup-more-options-toggle"
                     contentTestId="backup-more-options-content"
+                    className="border border-theme-subtle rounded-2xl overflow-hidden bg-white/50 dark:bg-slate-900/50"
+                    buttonClassName="w-full flex items-center justify-between gap-3 p-4 bg-slate-50/70 dark:bg-slate-800/40 hover:bg-slate-100/70 transition-colors text-left cursor-pointer"
                     contentClassName="p-4 border-t border-theme-subtle bg-white dark:bg-slate-900 space-y-6"
                 >
                 {/* Protection Mode Section */}
@@ -887,7 +921,7 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                         </Button>
                     </div>
                 </div>
-                </AdvancedDisclosure>
+                </Disclosure>
 
                 {/* Feedback Notification */}
                 {feedback && (

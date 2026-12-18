@@ -6,16 +6,18 @@ use human_money_core::crypto::get_pubkey_from_user_id;
 use human_money_core::models::profile::UserIdentity;
 use human_money_core::models::secure_container::PayloadType;
 use humoco_market::{
-    validate_market_inquiry, validate_market_inquiry_message, validate_post_delivery_receipt,
-    validate_wot_handshake_assertion, InquiryTarget, MarketInquiry, MarketInquiryDecision,
-    MarketInquiryMessage, PostDeliveryReceipt, PostEnvelope, WotHandshakeAssertion,
-    MAX_INQUIRY_MESSAGES_PER_THREAD, PAYLOAD_MARKET_INQUIRY_MESSAGE_V1, PAYLOAD_MARKET_INQUIRY_V1,
-    PAYLOAD_POST_RECEIPT_V1,
+    validate_message_thread_reply, validate_message_thread_start,
+    validate_payment_request_post_payload, validate_post_delivery_receipt,
+    validate_wot_handshake_assertion, MessageThreadReply, MessageThreadStart,
+    PaymentRequestPostPayload, PostDeliveryReceipt, PostEnvelope, WotHandshakeAssertion,
+    MAX_MESSAGES_PER_THREAD, MAX_STORED_THREADS, PAYLOAD_MESSAGE_THREAD_REPLY_V1,
+    PAYLOAD_MESSAGE_THREAD_START_V1, PAYLOAD_PAYMENT_REQUEST_V1, PAYLOAD_POST_RECEIPT_V1,
 };
 
 use crate::models::{
-    FrontendInquiryChatMessage, FrontendMarketInquiryItem, FrontendPendingSignRequest,
-    FrontendPendingWotHandshake, FrontendSyncDescriptor, TransactionRecord,
+    FrontendMessageThread, FrontendPendingPaymentRequest, FrontendPendingSignRequest,
+    FrontendPendingWotHandshake, FrontendSyncDescriptor, FrontendThreadContext,
+    FrontendThreadMessage, TransactionRecord,
 };
 use crate::services::common::{are_dids_equal, load_all_standard_tomls};
 use crate::services::recovery_service::{
@@ -25,7 +27,8 @@ use crate::services::recovery_service::{
 use crate::state::{AppState, StoredPostState};
 
 use super::{
-    check_inquiry_target, queue_receipt, queue_sealed_reply, resolve_counterparty_info_for_session,
+    check_message_thread_context, queue_receipt, queue_sealed_reply,
+    resolve_counterparty_info_for_session,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,12 +46,13 @@ pub(crate) struct PostDispatchStats {
     pub imported_signatures: usize,
     pub new_sign_requests: usize,
     pub new_wot_handshakes: usize,
+    pub new_payment_requests: usize,
     pub imported_wot_lists: usize,
-    pub new_inquiries: usize,
-    pub new_inquiry_messages: usize,
+    pub new_message_threads: usize,
+    pub new_thread_messages: usize,
     pub new_tolerance_payments: usize,
     pub pruned_boxes: usize,
-    pub last_inquiry_notice_target: Option<(String, Option<String>)>,
+    pub last_message_notice_target: Option<(String, Option<String>)>,
     pub errors: Vec<String>,
 }
 
@@ -109,15 +113,17 @@ pub(crate) async fn dispatch_post_payload(
         )),
         PayloadType::TrustAssertion => as_outcome(handle_trust_assertion(ctx, post_state, stats)),
         PayloadType::Generic(ref s) if s == PAYLOAD_POST_RECEIPT_V1 => {
-            handle_post_receipt(ctx, post_state, stats);
+            as_outcome(handle_post_receipt(ctx, post_state, stats))
+        }
+        PayloadType::Generic(ref s) if s == PAYLOAD_MESSAGE_THREAD_START_V1 => {
+            handle_message_thread_start(ctx, post_state, stats);
             PostDispatchOutcome::Handled
         }
-        PayloadType::Generic(ref s) if s == PAYLOAD_MARKET_INQUIRY_V1 => {
-            handle_market_inquiry(ctx, post_state, stats);
-            PostDispatchOutcome::Handled
+        PayloadType::Generic(ref s) if s == PAYLOAD_MESSAGE_THREAD_REPLY_V1 => {
+            handle_message_thread_reply(ctx, post_state, stats)
         }
-        PayloadType::Generic(ref s) if s == PAYLOAD_MARKET_INQUIRY_MESSAGE_V1 => {
-            handle_market_inquiry_message(ctx, post_state, stats)
+        PayloadType::Generic(ref s) if s == PAYLOAD_PAYMENT_REQUEST_V1 => {
+            as_outcome(handle_payment_request(ctx, post_state, stats))
         }
         PayloadType::Generic(ref s) if s == humoco_market::PAYLOAD_GUARDIAN_ASSIGN_V1 => {
             as_outcome(handle_guardian_assign(ctx, post_state, stats))
@@ -259,6 +265,7 @@ pub(crate) fn commit_post_transaction_bundle(
                 bundle_id: result.header.bundle_id.clone(),
                 notes,
                 sender_profile_name: result.header.sender_profile_name.clone(),
+                acknowledged_at: None,
             };
             let (mut blobs, next_hist) =
                 crate::state::prepare_receive_history_companion(&baseline_history, record)
@@ -279,12 +286,12 @@ pub(crate) fn commit_post_transaction_bundle(
                 human_money_core::Error::Storage(human_money_core::StorageError::InvalidFormat(
                     format!(
                         "Failed to serialize {}: {}",
-                        crate::state::MARKET_POST_STATE_KEY,
+                        crate::state::STORE_POST_STATE.key,
                         e
                     ),
                 ))
             })?;
-            blobs.push((crate::state::MARKET_POST_STATE_KEY.to_string(), post_bytes));
+            blobs.push((crate::state::STORE_POST_STATE.key.to_string(), post_bytes));
             *next_history_cell.borrow_mut() = Some(next_hist);
             *committed_post_cell.borrow_mut() = Some(next_post);
             Ok(blobs)
@@ -635,14 +642,14 @@ fn handle_detached_signature(
                     human_money_core::Error::Storage(human_money_core::StorageError::InvalidFormat(
                         format!(
                             "Failed to serialize {}: {}",
-                            crate::state::MARKET_POST_STATE_KEY,
+                            crate::state::STORE_POST_STATE.key,
                             e
                         ),
                     ))
                 })?;
                 *committed_post_cell.borrow_mut() = Some(next_ps);
                 Ok(vec![(
-                    crate::state::MARKET_POST_STATE_KEY.to_string(),
+                    crate::state::STORE_POST_STATE.key.to_string(),
                     bytes,
                 )])
             },
@@ -838,8 +845,12 @@ fn handle_trust_assertion(
                         .ensure_wot_list_signed(service, &mut reg)
                         .map_err(crate::models::FrontendError::from)?;
                 }
-                let wot_sync_json = match reg.prepare_sync_package(Some(&can_recipient), None, true)
-                {
+                let wot_sync_json = match reg.prepare_sync_package(
+                    Some(&can_recipient),
+                    None,
+                    true,
+                    humoco_wot::SyncScope::WithThirdParty,
+                ) {
                     Ok((pkg, _)) => serde_json::to_string(&pkg).ok(),
                     Err(_) => None,
                 };
@@ -930,165 +941,215 @@ fn handle_trust_assertion(
     }
 }
 
-fn handle_post_receipt(
+pub(crate) fn handle_post_receipt(
     ctx: &PostEnvelopeContext<'_>,
     post_state: &mut StoredPostState,
     stats: &mut PostDispatchStats,
-) {
+) -> bool {
     let receipt = match serde_json::from_slice::<PostDeliveryReceipt>(ctx.decrypted_bytes) {
         Ok(r) => r,
         Err(e) => {
             stats
                 .errors
                 .push(format!("Failed to parse PostDeliveryReceipt: {}", e));
-            return;
+            return true;
         }
     };
     if let Err(e) = validate_post_delivery_receipt(&receipt) {
         stats
             .errors
             .push(format!("Invalid delivery receipt: {}", e));
-        return;
+        return true;
     }
-    let mut removed = 0usize;
-    post_state.outbox_entries.retain(|e| {
-        let matches_sender = are_dids_equal(&e.recipient_did, ctx.sender_did);
-        let matches_msg = e.msg_id == receipt.acknowledged_msg_id
-            || e.tag16_hex == receipt.acknowledged_tag16_hex;
+
+    let mut matched_indices: Vec<usize> = Vec::new();
+    let mut acked_bundle_ids: Vec<String> = Vec::new();
+    for (idx, entry) in post_state.outbox_entries.iter().enumerate() {
+        let matches_sender = are_dids_equal(&entry.recipient_did, ctx.sender_did);
+        let matches_msg = entry.msg_id == receipt.acknowledged_msg_id
+            || entry.tag16_hex == receipt.acknowledged_tag16_hex;
         if matches_sender && matches_msg {
-            removed += 1;
-            super::push_pruned_outbox_tag16(
-                &mut post_state.pruned_outbox_tag16s,
-                e.tag16_hex.clone(),
-            );
-            false
-        } else {
-            true
+            matched_indices.push(idx);
+            if let Some(ref bid) = entry.bundle_id {
+                if !bid.trim().is_empty()
+                    && !acked_bundle_ids.iter().any(|existing| existing == bid)
+                {
+                    acked_bundle_ids.push(bid.clone());
+                }
+            }
         }
-    });
+    }
+
+    if acked_bundle_ids.is_empty() {
+        if let Some(ref bid) = receipt.bundle_id {
+            let trimmed = bid.trim();
+            if !trimmed.is_empty() {
+                acked_bundle_ids.push(trimmed.to_string());
+            }
+        }
+    }
+
+    if !acked_bundle_ids.is_empty() {
+        let acked_ts = super::clamp_post_ts(receipt.received_at, ctx.now_secs);
+        let history_modified = match ctx.state.with_session(ctx.session, |service| {
+            let mut history = match ctx.state.load_history_from_disk(service, ctx.password) {
+                Ok(h) => h,
+                Err(e) => {
+                    return Ok(Err(format!(
+                        "Failed to load transaction history for receipt ack: {}",
+                        e
+                    )));
+                }
+            };
+            let mut modified = false;
+            for record in &mut history {
+                if record.direction == "sent"
+                    && record.acknowledged_at.is_none()
+                    && are_dids_equal(&record.recipient_id, ctx.sender_did)
+                    && acked_bundle_ids.iter().any(|bid| bid == &record.bundle_id)
+                {
+                    record.acknowledged_at = Some(acked_ts);
+                    modified = true;
+                }
+            }
+            if modified {
+                if let Err(e) = ctx.state.save_history(service, history, ctx.password) {
+                    return Ok(Err(format!(
+                        "Failed to save transaction history for receipt ack: {}",
+                        e
+                    )));
+                }
+            }
+            Ok(Ok(modified))
+        }) {
+            Ok(Some(Ok(modified))) => modified,
+            Ok(Some(Err(msg))) => {
+                stats.errors.push(msg);
+                return false;
+            }
+            Ok(None) => {
+                stats.errors.push(
+                    "Session not active while persisting delivery receipt acknowledgement"
+                        .to_string(),
+                );
+                return false;
+            }
+            Err(e) => {
+                stats.errors.push(format!(
+                    "Failed to acquire session while persisting delivery receipt acknowledgement: {}",
+                    e.message
+                ));
+                return false;
+            }
+        };
+        if history_modified && matched_indices.is_empty() {
+            stats.imported_receipts += 1;
+        }
+    }
+
+    let removed = matched_indices.len();
+    for idx in matched_indices.into_iter().rev() {
+        let removed_entry = post_state.outbox_entries.remove(idx);
+        super::push_pruned_outbox_tag16(
+            &mut post_state.pruned_outbox_tag16s,
+            removed_entry.tag16_hex,
+        );
+    }
     if removed > 0 {
         stats.imported_receipts += removed;
         stats.pruned_boxes += removed;
     }
+    true
 }
 
-fn handle_market_inquiry(
+fn handle_message_thread_start(
     ctx: &PostEnvelopeContext<'_>,
     post_state: &mut StoredPostState,
     stats: &mut PostDispatchStats,
 ) {
-    let inquiry = match serde_json::from_slice::<MarketInquiry>(ctx.decrypted_bytes) {
-        Ok(i) => i,
+    let start = match serde_json::from_slice::<MessageThreadStart>(ctx.decrypted_bytes) {
+        Ok(s) => s,
         Err(e) => {
             stats
                 .errors
-                .push(format!("Failed to parse MarketInquiry: {}", e));
+                .push(format!("Failed to parse MessageThreadStart: {}", e));
             return;
         }
     };
-    if let Err(e) = validate_market_inquiry(&inquiry) {
-        stats.errors.push(format!("Invalid market inquiry: {}", e));
+    if let Err(e) = validate_message_thread_start(&start) {
+        stats
+            .errors
+            .push(format!("Invalid message thread start: {}", e));
         return;
     }
 
-    let (canonical_target_opt, ad_exists_in_store) = check_inquiry_target(
+    let (sender_name, sender_pic, is_contact) =
+        resolve_counterparty_info_for_session(ctx.state, ctx.session, ctx.sender_did, ctx.password);
+
+    let Some(canonical_context) = check_message_thread_context(
         ctx.state,
         ctx.session,
-        &inquiry.target,
+        &start.context,
+        is_contact,
         ctx.now_secs,
         ctx.password,
-    );
-    let Some(canonical_target) = canonical_target_opt else {
-        match &inquiry.target {
-            InquiryTarget::Ad { ad_id, .. } => {
-                if ad_exists_in_store && get_pubkey_from_user_id(ctx.sender_did).is_ok() {
-                    let decline_msg = MarketInquiryMessage {
-                        inquiry_id: inquiry.inquiry_id.clone(),
-                        msg_id: uuid::Uuid::new_v4().to_string(),
-                        text: Some("Inserat nicht mehr verfügbar".to_string()),
-                        decision: Some(MarketInquiryDecision::Decline),
-                        payment_uri: None,
-                        amount_hint: None,
-                        standard_uuid: None,
-                        created_at: ctx.now_secs,
-                    };
-                    queue_sealed_reply(
-                        post_state,
-                        ctx.my_identity,
-                        ctx.my_ed_sk,
-                        ctx.sender_did,
-                        PayloadType::Generic(PAYLOAD_MARKET_INQUIRY_MESSAGE_V1.to_string()),
-                        &decline_msg,
-                        decline_msg.msg_id.clone(),
-                        ctx.own_reply_syncs,
-                        ctx.now_secs,
-                        "inquiry auto-decline",
-                    );
-                    queue_ack_receipt(ctx, post_state, None);
-                }
-                stats.errors.push(format!(
-                    "Inquiry for unknown or inquiries-disabled ad {}",
-                    ad_id
-                ));
-            }
-            InquiryTarget::Person { .. } => {
-                stats.errors.push(
-                    "Inquiry for person profile rejected (profile unpublished or inquiries disabled)"
-                        .to_string(),
-                );
-            }
-        }
+    ) else {
+        stats.errors.push(format!(
+            "Message thread start from {} rejected by local receive policy",
+            ctx.sender_did
+        ));
         return;
     };
 
     if let Some(existing) = post_state
-        .inquiries
+        .message_threads
         .iter()
-        .find(|i| i.inquiry_id == inquiry.inquiry_id)
+        .find(|t| t.thread_id == start.thread_id)
     {
         if are_dids_equal(&existing.counterparty_did, ctx.sender_did) {
             queue_ack_receipt(ctx, post_state, None);
         } else {
             stats.errors.push(format!(
-                "Rejected duplicate inquiry_id {} from different counterparty {}",
-                inquiry.inquiry_id, ctx.sender_did
+                "Rejected duplicate thread_id {} from different counterparty {}",
+                start.thread_id, ctx.sender_did
             ));
         }
+        return;
+    }
+
+    if post_state.message_threads.len() >= MAX_STORED_THREADS {
+        stats.errors.push(format!(
+            "Rejected new message thread {} from {}: local limit ({}) reached",
+            start.thread_id, ctx.sender_did, MAX_STORED_THREADS
+        ));
         return;
     }
 
     let sender_pk_hex = get_pubkey_from_user_id(ctx.sender_did)
         .map(|pk| hex::encode(pk.as_bytes()))
         .unwrap_or_default();
-    let frontend_target = crate::models::FrontendInquiryTarget::from(canonical_target);
-    let target_key = super::inquiry_rate_limit_key(&frontend_target);
+    let frontend_context = FrontendThreadContext::from(canonical_context);
+    let context_key = super::message_rate_limit_key(&frontend_context);
     if let Err(e) = post_state
-        .inquiry_rate_tracker
-        .record_inquiry(&sender_pk_hex, &target_key)
+        .message_rate_tracker
+        .record_thread(&sender_pk_hex, &context_key)
     {
         stats.errors.push(format!(
-            "Inquiry rate limit rejected for {}: {}",
+            "Message rate limit rejected for {}: {}",
             ctx.sender_did, e
         ));
         return;
     }
 
-    let ts = super::clamp_post_ts(inquiry.created_at, ctx.now_secs);
-    let (sender_name, sender_pic, is_contact) =
-        resolve_counterparty_info_for_session(ctx.state, ctx.session, ctx.sender_did, ctx.password);
-    stats.last_inquiry_notice_target = Some((inquiry.inquiry_id.clone(), sender_name.clone()));
-    post_state.inquiries.push(FrontendMarketInquiryItem {
-        inquiry_id: inquiry.inquiry_id.clone(),
-        role: "seller".to_string(),
-        target: frontend_target,
+    let ts = super::clamp_post_ts(start.created_at, ctx.now_secs);
+    stats.last_message_notice_target = Some((start.thread_id.clone(), sender_name.clone()));
+    post_state.message_threads.push(FrontendMessageThread {
+        thread_id: start.thread_id.clone(),
+        context: frontend_context,
         counterparty_did: ctx.sender_did.to_string(),
         counterparty_name: sender_name,
         counterparty_picture_url: sender_pic,
         is_contact,
-        status: "open".to_string(),
-        payment_uri: None,
-        amount_hint: None,
-        standard_uuid: None,
         created_at: ts,
         updated_at: ts,
         unread: true,
@@ -1096,65 +1157,39 @@ fn handle_market_inquiry(
             &ctx.envelope.reply_drops,
             humoco_market::MAX_CARD_DROPS,
         ),
-        messages: vec![FrontendInquiryChatMessage {
+        messages: vec![FrontendThreadMessage {
             msg_id: ctx.envelope.msg_id.clone(),
             sender: "them".to_string(),
-            text: Some(inquiry.message),
-            decision: None,
+            text: start.text.trim().to_string(),
             created_at: ts,
         }],
     });
-    stats.new_inquiries += 1;
+    stats.new_message_threads += 1;
     queue_ack_receipt(ctx, post_state, None);
 }
 
-fn extract_payment_uri_recipient(uri: &str) -> Option<String> {
-    let parsed = reqwest::Url::parse(uri.trim()).ok()?;
-    if !parsed.scheme().eq_ignore_ascii_case("humoco") {
-        return None;
-    }
-    let is_pay = parsed
-        .host_str()
-        .is_some_and(|h| h.eq_ignore_ascii_case("pay"))
-        || parsed.path().trim_matches('/').eq_ignore_ascii_case("pay");
-    if !is_pay {
-        return None;
-    }
-    let mut tos = parsed.query_pairs().filter(|(k, _)| k == "to");
-    let (_, first) = tos.next()?;
-    if tos.next().is_some() {
-        return None;
-    }
-    let trimmed = first.trim().to_string();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed)
-    }
-}
-
-fn handle_market_inquiry_message(
+fn handle_message_thread_reply(
     ctx: &PostEnvelopeContext<'_>,
     post_state: &mut StoredPostState,
     stats: &mut PostDispatchStats,
 ) -> PostDispatchOutcome {
-    let msg = match serde_json::from_slice::<MarketInquiryMessage>(ctx.decrypted_bytes) {
+    let reply = match serde_json::from_slice::<MessageThreadReply>(ctx.decrypted_bytes) {
         Ok(m) => m,
         Err(e) => {
             stats
                 .errors
-                .push(format!("Failed to parse MarketInquiryMessage: {}", e));
+                .push(format!("Failed to parse MessageThreadReply: {}", e));
             return PostDispatchOutcome::Handled;
         }
     };
-    if let Err(e) = validate_market_inquiry_message(&msg) {
+    if let Err(e) = validate_message_thread_reply(&reply) {
         stats
             .errors
-            .push(format!("Invalid market inquiry message: {}", e));
+            .push(format!("Invalid message thread reply: {}", e));
         return PostDispatchOutcome::Handled;
     }
-    let Some(item) = post_state.inquiries.iter_mut().find(|i| {
-        i.inquiry_id == msg.inquiry_id && are_dids_equal(&i.counterparty_did, ctx.sender_did)
+    let Some(thread) = post_state.message_threads.iter_mut().find(|t| {
+        t.thread_id == reply.thread_id && are_dids_equal(&t.counterparty_did, ctx.sender_did)
     }) else {
         return if super::is_within_retry_window(ctx.envelope.created_at, ctx.now_secs) {
             PostDispatchOutcome::RetryLater
@@ -1163,93 +1198,157 @@ fn handle_market_inquiry_message(
         };
     };
 
-    let mut notice_inquiry_id: Option<String> = None;
-    if !item.messages.iter().any(|m| m.msg_id == msg.msg_id)
-        && item.messages.len() < MAX_INQUIRY_MESSAGES_PER_THREAD
-    {
-        let valid_decision = match msg.decision {
-            Some(d) => {
-                if item.role == "buyer" && item.status == "open" {
-                    Some(match d {
-                        MarketInquiryDecision::Confirm => "confirm".to_string(),
-                        MarketInquiryDecision::Decline => "decline".to_string(),
-                    })
-                } else {
-                    stats.errors.push(format!(
-                        "Ignored invalid inquiry decision on thread {}",
-                        msg.inquiry_id
-                    ));
-                    None
-                }
-            }
-            None => None,
-        };
-
-        if let Some(ref dec_str) = valid_decision {
-            if dec_str == "confirm" {
-                item.status = "confirmed".to_string();
-                if let Some(ref raw_uri) = msg.payment_uri {
-                    if extract_payment_uri_recipient(raw_uri)
-                        .is_some_and(|to_did| are_dids_equal(&to_did, &item.counterparty_did))
-                    {
-                        item.payment_uri = Some(raw_uri.clone());
-                    } else {
-                        stats.errors.push(format!(
-                            "Dropped mismatched inquiry payment URI for thread {}",
-                            msg.inquiry_id
-                        ));
-                    }
-                }
-                if msg.amount_hint.is_some() {
-                    item.amount_hint = msg.amount_hint.clone();
-                }
-                if msg.standard_uuid.is_some() {
-                    item.standard_uuid = msg.standard_uuid.clone();
-                }
-            } else {
-                item.status = "declined".to_string();
-            }
-        }
-
-        if !ctx.envelope.reply_drops.is_empty() {
-            let sanitized_reply =
-                crate::services::sync_endpoints::sanitize_untrusted_sync_descriptors(
-                    &ctx.envelope.reply_drops,
-                    humoco_market::MAX_CARD_DROPS,
-                );
-            if !sanitized_reply.is_empty() {
-                item.reply_syncs = sanitized_reply;
-            }
-        }
-
-        let msg_ts = super::clamp_post_ts(msg.created_at, ctx.now_secs);
-        item.messages.push(FrontendInquiryChatMessage {
-            msg_id: msg.msg_id.clone(),
-            sender: "them".to_string(),
-            text: msg.text.clone(),
-            decision: valid_decision,
-            created_at: msg_ts,
-        });
-        item.messages
-            .sort_by(|a, b| a.created_at.cmp(&b.created_at));
-        item.updated_at = item.updated_at.max(msg_ts);
-        item.unread = true;
-        stats.new_inquiry_messages += 1;
-        notice_inquiry_id = Some(item.inquiry_id.clone());
+    if thread.messages.iter().any(|m| m.msg_id == reply.msg_id) {
+        queue_ack_receipt(ctx, post_state, None);
+        return PostDispatchOutcome::Handled;
     }
 
-    if let Some(inq_id) = notice_inquiry_id {
-        let cp_name = resolve_counterparty_info_for_session(
-            ctx.state,
-            ctx.session,
-            ctx.sender_did,
-            ctx.password,
-        )
-        .0;
-        stats.last_inquiry_notice_target = Some((inq_id, cp_name));
+    if thread.messages.len() >= MAX_MESSAGES_PER_THREAD {
+        stats.errors.push(format!(
+            "Thread {} reached MAX_MESSAGES_PER_THREAD ({}); reply ignored without eviction",
+            reply.thread_id, MAX_MESSAGES_PER_THREAD
+        ));
+        queue_ack_receipt(ctx, post_state, None);
+        return PostDispatchOutcome::Handled;
     }
+
+    if !ctx.envelope.reply_drops.is_empty() {
+        let sanitized_reply = crate::services::sync_endpoints::sanitize_untrusted_sync_descriptors(
+            &ctx.envelope.reply_drops,
+            humoco_market::MAX_CARD_DROPS,
+        );
+        if !sanitized_reply.is_empty() {
+            thread.reply_syncs = sanitized_reply;
+        }
+    }
+
+    let msg_ts = super::clamp_post_ts(reply.created_at, ctx.now_secs);
+    thread.messages.push(FrontendThreadMessage {
+        msg_id: reply.msg_id.clone(),
+        sender: "them".to_string(),
+        text: reply.text.trim().to_string(),
+        created_at: msg_ts,
+    });
+    thread
+        .messages
+        .sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    thread.updated_at = thread.updated_at.max(msg_ts);
+    thread.unread = true;
+    stats.new_thread_messages += 1;
+
+    let cp_name =
+        resolve_counterparty_info_for_session(ctx.state, ctx.session, ctx.sender_did, ctx.password)
+            .0;
+    stats.last_message_notice_target = Some((thread.thread_id.clone(), cp_name));
     queue_ack_receipt(ctx, post_state, None);
     PostDispatchOutcome::Handled
+}
+
+const MAX_PENDING_PAYMENT_REQUESTS: usize = 50;
+
+fn handle_payment_request(
+    ctx: &PostEnvelopeContext<'_>,
+    post_state: &mut StoredPostState,
+    stats: &mut PostDispatchStats,
+) -> bool {
+    let payload = match serde_json::from_slice::<PaymentRequestPostPayload>(ctx.decrypted_bytes) {
+        Ok(p) => p,
+        Err(e) => {
+            stats
+                .errors
+                .push(format!("Failed to parse PaymentRequestPostPayload: {}", e));
+            return true;
+        }
+    };
+    if let Err(e) = validate_payment_request_post_payload(&payload) {
+        stats
+            .errors
+            .push(format!("Invalid payment request payload rejected: {}", e));
+        return true;
+    }
+    if !are_dids_equal(&payload.to, ctx.sender_did) {
+        stats.errors.push(format!(
+            "Payment request `to` DID {} does not match sender {}",
+            payload.to, ctx.sender_did
+        ));
+        return true;
+    }
+
+    if post_state.pending_payment_requests.iter().any(|r| {
+        (r.msg_id == ctx.envelope.msg_id || r.request_id == payload.request_id)
+            && are_dids_equal(&r.sender_did, ctx.sender_did)
+    }) {
+        queue_ack_receipt(ctx, post_state, None);
+        return true;
+    }
+
+    let jwt_len = payload
+        .own_wot_list_sd_jwt
+        .as_deref()
+        .map(str::len)
+        .unwrap_or(0);
+    let current_bytes: usize = post_state
+        .pending_payment_requests
+        .iter()
+        .filter_map(|r| r.ephemeral_wot_list.as_deref().map(str::len))
+        .sum();
+    if post_state.pending_payment_requests.len() >= MAX_PENDING_PAYMENT_REQUESTS
+        || current_bytes.saturating_add(jwt_len) > MAX_PENDING_QUEUE_BYTES
+    {
+        stats.errors.push(
+            "Pending payment request queue limit reached; pay or dismiss existing requests first"
+                .to_string(),
+        );
+        return false;
+    }
+
+    // Verify optional ephemeral own_wot_list_sd_jwt signature & iss == canonicalize_did(sender_did).
+    let verified_wot_jwt = payload.own_wot_list_sd_jwt.as_deref().and_then(|jwt| {
+        let can_sender = crate::state::canonicalize_did(ctx.sender_did)
+            .unwrap_or_else(|_| ctx.sender_did.to_string());
+        let scratch_reg =
+            humoco_wot::TrustRegister::new(&can_sender, humoco_wot::WotPolicy::default()).ok()?;
+        if scratch_reg
+            .evaluate_voucher_with_ephemeral_list(
+                &can_sender,
+                jwt.trim(),
+                &can_sender,
+                &[],
+                false,
+                ctx.now_secs,
+            )
+            .is_ok()
+        {
+            Some(jwt.trim().to_string())
+        } else {
+            None
+        }
+    });
+
+    let (sender_name, _, _) =
+        resolve_counterparty_info_for_session(ctx.state, ctx.session, ctx.sender_did, ctx.password);
+
+    post_state
+        .pending_payment_requests
+        .push(FrontendPendingPaymentRequest {
+            msg_id: ctx.envelope.msg_id.clone(),
+            request_id: payload.request_id,
+            sender_did: ctx.sender_did.to_string(),
+            sender_name,
+            name: payload.name,
+            standard_uuid: payload.standard_uuid,
+            standard_name: payload.standard_name,
+            unit: payload.unit,
+            amount: payload.amount,
+            note: payload.note,
+            is_test: payload.is_test,
+            geo: payload.geo,
+            ephemeral_wot_list: verified_wot_jwt,
+            created_at: super::clamp_post_ts(ctx.envelope.created_at, ctx.now_secs),
+        });
+    stats.new_payment_requests += 1;
+    queue_ack_receipt(ctx, post_state, None);
+    true
 }
 
 fn handle_guardian_assign(
@@ -1651,7 +1750,10 @@ fn handle_guardian_revoke(
 mod tests {
     use super::*;
     use crate::services::fs_helpers::TempDirGuard;
-    use crate::state::RECOVERY_GUARDIAN_VAULT_KEY;
+    use crate::state::{
+        load_blob_opt, save_blob_bytes, save_store, StorageTier, STORE_GUARDIAN_VAULT,
+        STORE_POST_STATE,
+    };
     use crate::test_support::{create_test_state, setup_test_app, temp_test_dir, ALICE_PHRASE};
 
     #[tokio::test]
@@ -1665,9 +1767,10 @@ mod tests {
         let (session, my_identity, sender_did) = {
             let mut s = state.service.lock().unwrap();
             let session = state.session_token_for_service(&s).unwrap();
-            crate::state::save_encrypted_bytes(
+            save_blob_bytes(
                 &mut s,
-                RECOVERY_GUARDIAN_VAULT_KEY,
+                StorageTier::Sealed,
+                STORE_GUARDIAN_VAULT.key,
                 b"{corrupt-vault",
                 Some(password),
             )
@@ -1730,9 +1833,10 @@ mod tests {
 
         let stored_raw = {
             let mut s = state.service.lock().unwrap();
-            crate::state::load_encrypted_bytes_opt(
+            load_blob_opt(
                 &mut s,
-                RECOVERY_GUARDIAN_VAULT_KEY,
+                StorageTier::Sealed,
+                STORE_GUARDIAN_VAULT.key,
                 Some(password),
             )
             .unwrap()
@@ -1813,13 +1917,7 @@ mod tests {
             });
         {
             let mut s = state.service.lock().unwrap();
-            crate::state::save_encrypted_json(
-                &mut s,
-                crate::state::MARKET_POST_STATE_KEY,
-                &post_state,
-                Some(password),
-            )
-            .unwrap();
+            save_store(&mut s, STORE_POST_STATE, &post_state, Some(password)).unwrap();
         }
 
         let summary = super::super::inbox_poller::get_post_inbox_summary_impl(
@@ -1846,36 +1944,6 @@ mod tests {
         )
         .unwrap();
         assert!(after.unsupported_messages.is_empty());
-    }
-
-    #[test]
-    fn test_extract_payment_uri_recipient_enforces_scheme_pay_and_single_to() {
-        assert_eq!(
-            extract_payment_uri_recipient("humoco://pay?to=did:key:z1&amount=10"),
-            Some("did:key:z1".to_string())
-        );
-        assert_eq!(
-            extract_payment_uri_recipient("humoco:pay?to=did:key:z2"),
-            Some("did:key:z2".to_string())
-        );
-        assert_eq!(
-            extract_payment_uri_recipient("https://pay?to=did:key:z1"),
-            None
-        );
-        assert_eq!(
-            extract_payment_uri_recipient("humoco://send?to=did:key:z1"),
-            None
-        );
-        assert_eq!(
-            extract_payment_uri_recipient("humoco://pay?to=did:key:z1&to=did:key:z2"),
-            None
-        );
-        assert_eq!(extract_payment_uri_recipient("humoco://pay?to=%20"), None);
-        assert_eq!(
-            extract_payment_uri_recipient("humoco://pay?amount=5"),
-            None
-        );
-        assert_eq!(extract_payment_uri_recipient("not-a-uri"), None);
     }
 
     #[tokio::test]
@@ -2009,7 +2077,12 @@ mod tests {
         )
         .await;
         assert_eq!(valid_outcome, PostDispatchOutcome::Handled);
-        assert_eq!(stats.errors.len(), errors_before, "unexpected errors: {:?}", stats.errors);
+        assert_eq!(
+            stats.errors.len(),
+            errors_before,
+            "unexpected errors: {:?}",
+            stats.errors
+        );
         assert_eq!(post_state.outbox_entries.len(), 1);
         assert_eq!(post_state.outbox_entries[0].msg_id, "ack-msg-revoke-valid");
         let vault_after = {

@@ -4,6 +4,7 @@ use crc32fast::Hasher;
 const SYNC_PHP: &[u8] = include_bytes!("../../../humoco-sync/php/sync.php");
 const LOCK_HANDLER_PHP: &[u8] = include_bytes!("../../../humoco-sync/php/lock_handler.php");
 const LOCK_ROTATION_PHP: &[u8] = include_bytes!("../../../humoco-sync/php/lock_rotation.php");
+const CONFIG_EXAMPLE_PHP: &[u8] = include_bytes!("../../../humoco-sync/php/config.example.php");
 const HTACCESS: &[u8] = include_bytes!("../../../humoco-sync/php/.htaccess");
 const ROBOTS_TXT: &[u8] = include_bytes!("../../../humoco-sync/php/robots.txt");
 const INDEX_HTML: &[u8] = include_bytes!("../../../humoco-sync/php/index.html");
@@ -375,6 +376,47 @@ pub fn build_sync_zip_bytes(
     build_pkzip_archive(&entries)
 }
 
+/// Builds an overwrite-safe PHP update archive without `config.php` or `.htaccess`
+/// so existing server configuration and `dataDir` state are never overwritten.
+pub fn build_sync_update_zip_bytes() -> Vec<u8> {
+    let entries = [
+        ZipEntry {
+            name: "sync.php",
+            data: SYNC_PHP,
+        },
+        ZipEntry {
+            name: "lock_handler.php",
+            data: LOCK_HANDLER_PHP,
+        },
+        ZipEntry {
+            name: "lock_rotation.php",
+            data: LOCK_ROTATION_PHP,
+        },
+        ZipEntry {
+            name: "config.example.php",
+            data: CONFIG_EXAMPLE_PHP,
+        },
+        ZipEntry {
+            name: ".htaccess.example",
+            data: HTACCESS,
+        },
+        ZipEntry {
+            name: "README.md",
+            data: README_MD,
+        },
+        ZipEntry {
+            name: "robots.txt",
+            data: ROBOTS_TXT,
+        },
+        ZipEntry {
+            name: "index.html",
+            data: INDEX_HTML,
+        },
+    ];
+
+    build_pkzip_archive(&entries)
+}
+
 fn build_pkzip_archive(entries: &[ZipEntry]) -> Vec<u8> {
     let mut zip_bytes = Vec::new();
     let mut central_dir = Vec::new();
@@ -460,16 +502,22 @@ mod tests {
             if sig == [0x50, 0x4b, 0x01, 0x02] || sig == [0x50, 0x4b, 0x05, 0x06] {
                 break;
             }
-            assert_eq!(sig, [0x50, 0x4b, 0x03, 0x04], "Invalid local header at {offset}");
+            assert_eq!(
+                sig,
+                [0x50, 0x4b, 0x03, 0x04],
+                "Invalid local header at {offset}"
+            );
             let crc = u32::from_le_bytes(zip_bytes[offset + 14..offset + 18].try_into().unwrap());
-            let c_size =
-                u32::from_le_bytes(zip_bytes[offset + 18..offset + 22].try_into().unwrap()) as usize;
-            let u_size =
-                u32::from_le_bytes(zip_bytes[offset + 22..offset + 26].try_into().unwrap()) as usize;
+            let c_size = u32::from_le_bytes(zip_bytes[offset + 18..offset + 22].try_into().unwrap())
+                as usize;
+            let u_size = u32::from_le_bytes(zip_bytes[offset + 22..offset + 26].try_into().unwrap())
+                as usize;
             let name_len =
-                u16::from_le_bytes(zip_bytes[offset + 26..offset + 28].try_into().unwrap()) as usize;
+                u16::from_le_bytes(zip_bytes[offset + 26..offset + 28].try_into().unwrap())
+                    as usize;
             let extra_len =
-                u16::from_le_bytes(zip_bytes[offset + 28..offset + 30].try_into().unwrap()) as usize;
+                u16::from_le_bytes(zip_bytes[offset + 28..offset + 30].try_into().unwrap())
+                    as usize;
             assert_eq!(c_size, u_size);
             let name_start = offset + 30;
             let name = std::str::from_utf8(&zip_bytes[name_start..name_start + name_len]).unwrap();
@@ -537,35 +585,91 @@ mod tests {
                 &zip_bytes[cd_offset + 38..cd_offset + 42],
                 &[0x00, 0x00, 0xa4, 0x81]
             );
-            let cd_crc = u32::from_le_bytes(zip_bytes[cd_offset + 16..cd_offset + 20].try_into().unwrap());
-            let cd_csize = u32::from_le_bytes(zip_bytes[cd_offset + 20..cd_offset + 24].try_into().unwrap());
-            let cd_usize = u32::from_le_bytes(zip_bytes[cd_offset + 24..cd_offset + 28].try_into().unwrap());
-            let cd_name_len = u16::from_le_bytes(zip_bytes[cd_offset + 28..cd_offset + 30].try_into().unwrap()) as usize;
-            let cd_extra_len = u16::from_le_bytes(zip_bytes[cd_offset + 30..cd_offset + 32].try_into().unwrap()) as usize;
-            let cd_comment_len = u16::from_le_bytes(zip_bytes[cd_offset + 32..cd_offset + 34].try_into().unwrap()) as usize;
-            let local_off = u32::from_le_bytes(zip_bytes[cd_offset + 42..cd_offset + 46].try_into().unwrap()) as usize;
-            let name = std::str::from_utf8(&zip_bytes[cd_offset + 46..cd_offset + 46 + cd_name_len]).unwrap();
-            let file_data = extracted_files.get(name).expect("CD name must match local entry");
+            let cd_crc = u32::from_le_bytes(
+                zip_bytes[cd_offset + 16..cd_offset + 20]
+                    .try_into()
+                    .unwrap(),
+            );
+            let cd_csize = u32::from_le_bytes(
+                zip_bytes[cd_offset + 20..cd_offset + 24]
+                    .try_into()
+                    .unwrap(),
+            );
+            let cd_usize = u32::from_le_bytes(
+                zip_bytes[cd_offset + 24..cd_offset + 28]
+                    .try_into()
+                    .unwrap(),
+            );
+            let cd_name_len = u16::from_le_bytes(
+                zip_bytes[cd_offset + 28..cd_offset + 30]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let cd_extra_len = u16::from_le_bytes(
+                zip_bytes[cd_offset + 30..cd_offset + 32]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let cd_comment_len = u16::from_le_bytes(
+                zip_bytes[cd_offset + 32..cd_offset + 34]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let local_off = u32::from_le_bytes(
+                zip_bytes[cd_offset + 42..cd_offset + 46]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let name =
+                std::str::from_utf8(&zip_bytes[cd_offset + 46..cd_offset + 46 + cd_name_len])
+                    .unwrap();
+            let file_data = extracted_files
+                .get(name)
+                .expect("CD name must match local entry");
             assert_eq!(cd_csize, file_data.len() as u32);
             assert_eq!(cd_usize, file_data.len() as u32);
             let mut hasher = Hasher::new();
             hasher.update(file_data);
             assert_eq!(cd_crc, hasher.finalize());
-            assert_eq!(&zip_bytes[local_off..local_off + 4], &[0x50, 0x4b, 0x03, 0x04]);
+            assert_eq!(
+                &zip_bytes[local_off..local_off + 4],
+                &[0x50, 0x4b, 0x03, 0x04]
+            );
             cd_offset += 46 + cd_name_len + cd_extra_len + cd_comment_len;
             cd_count += 1;
         }
         assert_eq!(cd_count, 8);
         assert_eq!(cd_offset + 22, zip_bytes.len());
-        assert_eq!(&zip_bytes[cd_offset..cd_offset + 4], &[0x50, 0x4b, 0x05, 0x06]);
-        assert_eq!(u16::from_le_bytes(zip_bytes[cd_offset + 8..cd_offset + 10].try_into().unwrap()), 8);
-        assert_eq!(u16::from_le_bytes(zip_bytes[cd_offset + 10..cd_offset + 12].try_into().unwrap()), 8);
         assert_eq!(
-            u32::from_le_bytes(zip_bytes[cd_offset + 12..cd_offset + 16].try_into().unwrap()) as usize,
+            &zip_bytes[cd_offset..cd_offset + 4],
+            &[0x50, 0x4b, 0x05, 0x06]
+        );
+        assert_eq!(
+            u16::from_le_bytes(zip_bytes[cd_offset + 8..cd_offset + 10].try_into().unwrap()),
+            8
+        );
+        assert_eq!(
+            u16::from_le_bytes(
+                zip_bytes[cd_offset + 10..cd_offset + 12]
+                    .try_into()
+                    .unwrap()
+            ),
+            8
+        );
+        assert_eq!(
+            u32::from_le_bytes(
+                zip_bytes[cd_offset + 12..cd_offset + 16]
+                    .try_into()
+                    .unwrap()
+            ) as usize,
             cd_offset - cd_start
         );
         assert_eq!(
-            u32::from_le_bytes(zip_bytes[cd_offset + 16..cd_offset + 20].try_into().unwrap()) as usize,
+            u32::from_le_bytes(
+                zip_bytes[cd_offset + 16..cd_offset + 20]
+                    .try_into()
+                    .unwrap()
+            ) as usize,
             cd_start
         );
     }
@@ -607,7 +711,9 @@ mod tests {
                 .any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t'),
             "TOML output must not contain unescaped control chars"
         );
-        assert!(toml_ctrl.contains(r#"admin_pubkey = "ab\\\"\u0000\u0007\b\f\n\r\t\u001B\u007Fcd""#));
+        assert!(
+            toml_ctrl.contains(r#"admin_pubkey = "ab\\\"\u0000\u0007\b\f\n\r\t\u001B\u007Fcd""#)
+        );
         assert!(toml_ctrl.contains(r#"data_dir = "d-\u001B[31m""#));
         assert!(toml_ctrl.contains(r#"public_base_url = "https://sync.example.org:8443""#));
         assert!(toml_ctrl.contains("max_total_storage_mb = 3"));
@@ -668,5 +774,24 @@ mod tests {
         assert!(toml_cfg.contains("[profiles.free]"));
         assert!(toml_cfg.contains("[profiles.friends]"));
         assert!(toml_cfg.contains("[profiles.pro]"));
+    }
+
+    #[test]
+    fn test_build_sync_update_zip_excludes_live_config_and_htaccess() {
+        let zip_bytes = build_sync_update_zip_bytes();
+        let (extracted, _) = extract_local_zip_entries(&zip_bytes);
+
+        assert_eq!(extracted.len(), 8);
+        assert!(!extracted.contains_key("config.php"));
+        assert!(!extracted.contains_key(".htaccess"));
+
+        assert_eq!(extracted["sync.php"], SYNC_PHP);
+        assert_eq!(extracted["lock_handler.php"], LOCK_HANDLER_PHP);
+        assert_eq!(extracted["lock_rotation.php"], LOCK_ROTATION_PHP);
+        assert_eq!(extracted["config.example.php"], CONFIG_EXAMPLE_PHP);
+        assert_eq!(extracted[".htaccess.example"], HTACCESS);
+        assert_eq!(extracted["README.md"], README_MD);
+        assert_eq!(extracted["robots.txt"], ROBOTS_TXT);
+        assert_eq!(extracted["index.html"], INDEX_HTML);
     }
 }

@@ -13,12 +13,13 @@ use crate::models::{
 };
 use crate::services::common::{canonical_drop_pub_hex, get_wallet_master_seed, normalize_sync_url};
 use crate::services::market_service::{
-    build_card_drops, load_own_market_profile_state, rebuild_and_sign_own_card_with_drops,
+    load_own_market_profile_state, rebuild_and_sign_own_card_with_drops,
 };
 use crate::session::{AuthorizedSession, SessionToken};
 use crate::settings::SecurityPolicy;
 use crate::state::{
-    canonicalize_did, AppState, EncryptedBatchCommit, StoredSyncAdmin, MARKET_SYNC_ADMIN_KEY,
+    canonicalize_did, load_store_opt, save_store, AppState, ProfileBatchCommit, StoredSyncAdmin,
+    STORE_SYNC_ADMIN,
 };
 use crate::sync_client::{self, SyncServerAdminStatus};
 
@@ -58,13 +59,9 @@ pub(crate) fn load_stored_sync_admin_opt(
     service: &mut AppService,
     password: Option<&str>,
 ) -> Result<Option<StoredSyncAdmin>, FrontendError> {
-    crate::state::load_encrypted_json_opt::<Option<StoredSyncAdmin>>(
-        service,
-        MARKET_SYNC_ADMIN_KEY,
-        password,
-    )
-    .map(Option::flatten)
-    .map_err(FrontendError::from)
+    load_store_opt(service, STORE_SYNC_ADMIN, password)
+        .map(Option::flatten)
+        .map_err(FrontendError::from)
 }
 
 fn load_admin_with_signing_key(
@@ -97,7 +94,7 @@ fn save_stored_sync_admin(
     admin: &StoredSyncAdmin,
     password: Option<&str>,
 ) -> Result<(), FrontendError> {
-    crate::state::save_encrypted_json(service, MARKET_SYNC_ADMIN_KEY, admin, password)
+    save_store(service, STORE_SYNC_ADMIN, &Some(admin.clone()), password)
         .map_err(FrontendError::from)?;
     state.write_cache_slot_for_service(
         service,
@@ -123,9 +120,20 @@ pub(crate) fn build_resigned_own_card_profile_for_policy(
         })
         .ok()
         .flatten();
-    let drops = build_card_drops(
-        &policy.market_selected_syncs,
-        &policy.public_syncs,
+    let own_sync_fe = state
+        .get_or_load_own_sync_descriptor(service, password)
+        .ok()
+        .flatten()
+        .map(|d| {
+            let mut fe: FrontendSyncDescriptor = d.into();
+            if fe.status.trim().is_empty() {
+                fe.status = "active".to_string();
+            }
+            fe
+        });
+    let drops = crate::services::market_service::build_card_drops_for_policy(
+        policy,
+        own_sync_fe.as_ref(),
         my_prefix.as_deref(),
     );
     let now_unix = sync_client::current_unix_timestamp();
@@ -165,25 +173,40 @@ fn build_admin_status_dto(
 ) -> FrontendSyncAdminStatus {
     let card_policy = admin.policies.get("card").cloned().unwrap_or_default();
     let admin_pubkey = admin.descriptor.drop_pub.clone();
-    let (used_bytes, max_bytes, soft_warning, eff_max_members, eff_total_mb, eff_user_mb) =
-        match remote_status {
-            Some(s) => (
-                Some(s.used_bytes),
-                Some(s.max_bytes),
-                s.soft_warning,
-                s.max_members,
-                (s.max_bytes / (1024 * 1024)) as usize,
-                (s.max_user_bytes / (1024 * 1024)) as usize,
-            ),
-            None => (
-                None,
-                Some((admin.max_total_storage_mb as u64) * 1024 * 1024),
-                false,
-                admin.max_members,
-                admin.max_total_storage_mb,
-                admin.max_user_storage_mb,
-            ),
-        };
+    let (
+        used_bytes,
+        max_bytes,
+        soft_warning,
+        eff_max_members,
+        eff_total_mb,
+        eff_user_mb,
+        server_version,
+        protocol_version,
+        server_runtime,
+    ) = match remote_status {
+        Some(s) => (
+            Some(s.used_bytes),
+            Some(s.max_bytes),
+            s.soft_warning,
+            s.max_members,
+            (s.max_bytes / (1024 * 1024)) as usize,
+            (s.max_user_bytes / (1024 * 1024)) as usize,
+            s.server_version,
+            s.protocol_version,
+            s.runtime,
+        ),
+        None => (
+            None,
+            Some((admin.max_total_storage_mb as u64) * 1024 * 1024),
+            false,
+            admin.max_members,
+            admin.max_total_storage_mb,
+            admin.max_user_storage_mb,
+            None,
+            None,
+            None,
+        ),
+    };
 
     FrontendSyncAdminStatus {
         descriptor: admin.descriptor.into(),
@@ -199,6 +222,9 @@ fn build_admin_status_dto(
         allow: admin.allow,
         total_member_count: stats.total_count,
         revocation: admin.revocation.map(Into::into),
+        server_version,
+        protocol_version,
+        server_runtime,
     }
 }
 
@@ -850,7 +876,7 @@ pub async fn finalize_sync_setup_impl(
                 }
             }
 
-            let mut batch = EncryptedBatchCommit::new();
+            let mut batch = ProfileBatchCommit::new();
             batch.sync_admin(fresh_admin.clone());
             if policy_changed {
                 batch.security_policy(policy);
@@ -858,15 +884,12 @@ pub async fn finalize_sync_setup_impl(
             if let Some(prof) = updated_profile {
                 batch.own_market_profile(prof);
             }
+            if let Some(lc) = updated_lifecycle {
+                batch.internal_lifecycle(lc);
+            }
             batch
                 .commit(state, service, pw)
                 .map_err(FrontendError::from)?;
-
-            if let Some(lc) = updated_lifecycle {
-                state
-                    .save_internal_lifecycle(service, lc, pw)
-                    .map_err(FrontendError::from)?;
-            }
 
             let (stats, _) =
                 compute_admin_sync_members_with_stats(state, service, &fresh_admin, "card", pw)?;
@@ -1183,7 +1206,7 @@ pub fn delete_sync_admin_impl(
         None => (None, None),
     };
 
-    let mut batch = EncryptedBatchCommit::new();
+    let mut batch = ProfileBatchCommit::new();
     batch.clear_sync_admin();
     if let Some(pol) = next_policy_opt {
         batch.security_policy(pol);
@@ -1320,7 +1343,7 @@ pub async fn revoke_own_sync_server_impl(
                     pw,
                 )?;
 
-                let mut batch = EncryptedBatchCommit::new();
+                let mut batch = ProfileBatchCommit::new();
                 batch.sync_admin(fresh_admin);
                 if let Some((pol, prof_opt)) = policy_update {
                     batch.security_policy(pol);
@@ -1459,6 +1482,9 @@ mod tests {
             admin_pubkey: "aa".repeat(32),
             max_members: 42,
             max_user_bytes: 16 * 1024 * 1024,
+            protocol_version: Some(1),
+            server_version: Some("0.1.5".to_string()),
+            runtime: Some("php".to_string()),
         };
 
         let dto_remote = build_admin_status_dto(admin.clone(), stats.clone(), Some(remote));

@@ -7,6 +7,8 @@ import { Advanced } from '../ui/Advanced';
 import { TechId } from '../ui/TechId';
 import { UserAvatar } from '../ui/UserAvatar';
 import { formatAmount, getDecimalFractionLength } from '../../utils/format';
+import { findContactByDid } from '../../utils/userIdHelper';
+import { useContactResolver } from '../../hooks/useContactResolver';
 import type { ConfirmedTransferSnapshot } from './sendTransferHelpers';
 import type { Contact, VoucherSummary } from '../../types';
 
@@ -20,8 +22,15 @@ interface SendConfirmPanelProps {
     privacyMode: 'public' | 'stealth' | null;
     isProcessing: boolean;
     isPreviewPending: boolean;
+    isSpendBlocked?: boolean;
     showConfirm: boolean;
     confirmedSnapshot: ConfirmedTransferSnapshot | null;
+    courtesyRedeemMeta?: {
+        localInstanceId: string;
+        expiredDays: number;
+        pastL2Retention: boolean;
+        creatorId: string;
+    } | null;
     onPrepareTransfer: (e: React.FormEvent) => void;
     onConfirmExecute: () => void;
     onCancelConfirm: () => void;
@@ -37,22 +46,29 @@ export function SendConfirmPanel({
     privacyMode,
     isProcessing,
     isPreviewPending,
+    isSpendBlocked = false,
     showConfirm,
     confirmedSnapshot,
+    courtesyRedeemMeta,
     onPrepareTransfer,
     onConfirmExecute,
     onCancelConfirm,
 }: SendConfirmPanelProps) {
     const { t } = useTranslation();
+    const { resolveIdentity } = useContactResolver();
     const modalRecipientId = confirmedSnapshot?.recipientId ?? recipientId;
     const modalStats = confirmedSnapshot?.selectionStats ?? selectionStats;
     const modalPrivacyMode = confirmedSnapshot?.privacyMode ?? privacyMode;
-    const matched = contacts.find((c) => c.did === modalRecipientId);
+    const modalRoundUpSummary = confirmedSnapshot?.roundUpSummary ?? null;
+    const matched = findContactByDid(contacts, modalRecipientId);
     const matchedName = matched
         ? [`${matched.profile.firstName || ''}`, `${matched.profile.lastName || ''}`]
               .join(' ')
-              .trim() || matched.profile.organization
+              .trim() ||
+          matched.profile.organization ||
+          matched.profile.community
         : undefined;
+    const displayRecipientName = matchedName || resolveIdentity(modalRecipientId);
 
     return (
         <>
@@ -88,7 +104,7 @@ export function SendConfirmPanel({
                     type="button"
                     variant="primary"
                     onClick={onPrepareTransfer}
-                    disabled={isProcessing || isPreviewPending}
+                    disabled={isProcessing || isPreviewPending || isSpendBlocked}
                     className="gap-2 rounded-2xl px-6 py-3 font-black text-xs uppercase tracking-widest shrink-0"
                 >
                     <Send size={15} />
@@ -105,24 +121,18 @@ export function SendConfirmPanel({
                             <UserAvatar
                                 size={40}
                                 pictureUrl={matched?.profile.pictureUrl}
-                                name={matchedName || modalRecipientId}
+                                name={displayRecipientName}
                             />
                             <div className="min-w-0 flex-1 space-y-1">
                                 <p className="text-[10px] font-black text-theme-light uppercase tracking-widest">
                                     {t('transfer.confirmRecipient')}
                                 </p>
-                                {matchedName ? (
-                                    <>
-                                        <p className="text-sm font-black text-theme-secondary truncate">
-                                            {matchedName}
-                                        </p>
-                                        <Advanced>
-                                            <TechId value={modalRecipientId} kind="did" />
-                                        </Advanced>
-                                    </>
-                                ) : (
+                                <p className="text-sm font-black text-theme-secondary truncate">
+                                    {displayRecipientName}
+                                </p>
+                                <Advanced>
                                     <TechId value={modalRecipientId} kind="did" />
-                                )}
+                                </Advanced>
                             </div>
                         </div>
                         <div className="p-4 bg-slate-50 rounded-2xl border border-slate-100">
@@ -147,7 +157,68 @@ export function SendConfirmPanel({
                                     })
                                     .join(', ')}
                             </div>
+                            {modalRoundUpSummary && (() => {
+                                const firstEntry = Object.entries(modalStats)[0];
+                                const unit = firstEntry?.[0] ?? '';
+                                const voucher = unit
+                                    ? availableVouchers.find((v) => v.displayCurrency === unit)
+                                    : undefined;
+                                const stdPrecision = voucher
+                                    ? (uuidToPrecisionMap.get(voucher.voucherStandardUuid) ?? 2)
+                                    : 2;
+                                const basePrecision = Math.min(
+                                    18,
+                                    Math.max(
+                                        stdPrecision,
+                                        getDecimalFractionLength(modalRoundUpSummary.baseAmount, true),
+                                    ),
+                                );
+                                const deltaPrecision = Math.min(
+                                    18,
+                                    Math.max(
+                                        stdPrecision,
+                                        getDecimalFractionLength(modalRoundUpSummary.delta, true),
+                                    ),
+                                );
+                                return (
+                                    <p
+                                        data-testid="confirm-round-up-hint"
+                                        className="text-[11px] text-emerald-700 font-medium mt-1"
+                                    >
+                                        {t('transfer.confirmRoundUpHint', {
+                                            baseAmount: formatAmount(
+                                                modalRoundUpSummary.baseAmount,
+                                                basePrecision,
+                                            ),
+                                            delta: formatAmount(modalRoundUpSummary.delta, deltaPrecision),
+                                            unit,
+                                        })}
+                                    </p>
+                                );
+                            })()}
                         </div>
+                        {courtesyRedeemMeta && (
+                            <div
+                                data-testid="confirm-courtesy-redeem-notice"
+                                className="p-3 rounded-2xl bg-sky-50 border border-sky-200 text-xs text-sky-900 leading-relaxed space-y-1"
+                            >
+                                <p>
+                                    {t('voucher.courtesyRedeemConfirmHint', {
+                                        days: courtesyRedeemMeta.expiredDays,
+                                        defaultValue:
+                                            'Abgelaufener Gutschein ({{days}} Tage nach Ablauf): Kulanz-Rückgabe direkt an den Ersteller.',
+                                    })}
+                                </p>
+                                {courtesyRedeemMeta.pastL2Retention && (
+                                    <p className="text-[11px] text-amber-800 font-medium">
+                                        {t(
+                                            'voucher.courtesyRedeemPastRetentionHint',
+                                            'Hinweis: Das Online-Prüffenster ist bereits abgelaufen. Bitte nur als freiwillige Kulanz annehmen.',
+                                        )}
+                                    </p>
+                                )}
+                            </div>
+                        )}
                         <Advanced>
                             <div className="flex items-center gap-2 px-1">
                                 <Shield

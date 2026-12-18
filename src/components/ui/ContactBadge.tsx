@@ -3,7 +3,9 @@ import React from "react";
 import { useTranslation } from "react-i18next";
 import { UserPlus, IdCard } from "lucide-react";
 import { Contact } from "../../types";
-import { isExactSameUserId } from "../../utils/userIdHelper";
+import { findContactByDid } from "../../utils/userIdHelper";
+import { Advanced } from "./Advanced";
+import { TechId } from "./TechId";
 import { UserAvatar } from "./UserAvatar";
 
 interface ContactBadgeProps {
@@ -16,12 +18,6 @@ interface ContactBadgeProps {
     onAddContact?: (did: string, suggestedName?: string | null) => void;
     onViewCard?: (did: string) => void;
 }
-
-const truncateDid = (did: string | null | undefined) => {
-    if (!did) return "Anonymous";
-    if (did.length <= 20) return did;
-    return `${did.substring(0, 10)}...${did.substring(did.length - 6)}`;
-};
 
 export const ContactBadge: React.FC<ContactBadgeProps> = ({
     did,
@@ -42,7 +38,7 @@ export const ContactBadge: React.FC<ContactBadgeProps> = ({
         );
     }
 
-    const contact = contacts.find((c) => isExactSameUserId(c.did, did));
+    const contact = findContactByDid(contacts, did);
 
     const sizeConfig = {
         sm: {
@@ -70,11 +66,19 @@ export const ContactBadge: React.FC<ContactBadgeProps> = ({
 
     const config = sizeConfig[size];
 
+    const displayFallback =
+        fallbackName?.trim() && !fallbackName.trim().startsWith("did:") && !fallbackName.trim().includes("@did:")
+            ? fallbackName.trim()
+            : null;
+
     if (contact) {
         const contactName =
             contact.profile.firstName || contact.profile.lastName
                 ? `${contact.profile.firstName || ""} ${contact.profile.lastName || ""}`.trim()
-                : contact.profile.organization || fallbackName || t("common.anonymous", "Anonymous");
+                : contact.profile.organization ||
+                  contact.profile.community ||
+                  displayFallback ||
+                  t("contacts.unnamedContact", "Unbenannter Nutzer");
 
         return (
             <div
@@ -93,17 +97,19 @@ export const ContactBadge: React.FC<ContactBadgeProps> = ({
                     >
                         {contactName}
                     </p>
-                    <p
-                        className={`${config.text} text-theme-light font-mono opacity-60 truncate`}
-                        title={contact.did}
-                    >
-                        {truncateDid(contact.did)}
-                    </p>
+                    <Advanced>
+                        <div className="mt-0.5">
+                            <TechId value={contact.did} kind="did" />
+                        </div>
+                    </Advanced>
                 </div>
                 {onViewCard && (
                     <button
                         type="button"
-                        onClick={() => onViewCard(contact.did)}
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            onViewCard(contact.did);
+                        }}
                         className="shrink-0 p-1.5 rounded-xl hover:bg-theme-primary/10 text-theme-light hover:text-theme-primary transition-all cursor-pointer"
                         title={t("marketplace.viewPersonCard", "Visitenkarte ansehen")}
                         aria-label={t("marketplace.viewPersonCard", "Visitenkarte ansehen")}
@@ -114,7 +120,10 @@ export const ContactBadge: React.FC<ContactBadgeProps> = ({
                 {onEdit && (
                     <button
                         type="button"
-                        onClick={onEdit}
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            onEdit();
+                        }}
                         className="flex-shrink-0 p-1.5 rounded-xl hover:bg-theme-primary/10 text-theme-light hover:text-theme-primary transition-all cursor-pointer"
                         title={t("contacts.editContact", "Edit contact")}
                         aria-label={t("contacts.editContact", "Edit contact")}
@@ -133,7 +142,7 @@ export const ContactBadge: React.FC<ContactBadgeProps> = ({
         );
     }
 
-    const displayFallback = fallbackName?.trim() || null;
+    const labelText = displayFallback || t("contacts.unknownPerson", "Unbekannte Person");
 
     return (
         <div className={`flex items-center ${config.gap} ${config.padding} bg-slate-50 border border-slate-200 rounded-2xl`}>
@@ -141,30 +150,30 @@ export const ContactBadge: React.FC<ContactBadgeProps> = ({
                 size={config.avatar}
                 rounded="xl"
                 pictureUrl={fallbackPictureUrl}
-                name={displayFallback || did}
+                name={labelText}
             />
             <div className="flex-1 min-w-0 flex flex-col">
-                {displayFallback ? (
-                    <>
-                        <p className={`${config.name} font-bold text-theme-secondary truncate`} title={displayFallback}>
-                            {displayFallback}
-                        </p>
-                        <p className={`${config.text} text-theme-light font-mono truncate opacity-70`} title={did}>
-                            {truncateDid(did)}
-                        </p>
-                    </>
-                ) : (
-                    <p className={`${config.text} text-theme-light font-mono font-bold truncate`} title={did}>
-                        {truncateDid(did)}
-                    </p>
-                )}
+                <p
+                    className={`${config.name} font-bold text-theme-secondary truncate`}
+                    title={labelText}
+                >
+                    {labelText}
+                </p>
+                <Advanced>
+                    <div className="mt-0.5">
+                        <TechId value={did} kind="did" />
+                    </div>
+                </Advanced>
             </div>
             {(onViewCard || onAddContact) && (
                 <div className="flex items-center gap-1 shrink-0">
                     {onViewCard && (
                         <button
                             type="button"
-                            onClick={() => onViewCard(did)}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                onViewCard(did);
+                            }}
                             className="inline-flex items-center gap-1 px-2 py-1 rounded-xl text-[11px] font-semibold bg-white border border-slate-200 text-theme-secondary hover:border-theme-primary/40 hover:text-theme-primary transition-colors cursor-pointer"
                             title={t("marketplace.viewPersonCard", "Visitenkarte ansehen")}
                         >
@@ -175,7 +184,10 @@ export const ContactBadge: React.FC<ContactBadgeProps> = ({
                     {onAddContact && (
                         <button
                             type="button"
-                            onClick={() => onAddContact(did, displayFallback)}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                onAddContact(did, displayFallback);
+                            }}
                             className="inline-flex items-center gap-1 px-2 py-1 rounded-xl text-[11px] font-semibold bg-theme-primary/10 text-theme-primary hover:bg-theme-primary/20 transition-colors cursor-pointer"
                             title={t("contacts.addContactBtn", "Als Kontakt hinzufügen")}
                         >

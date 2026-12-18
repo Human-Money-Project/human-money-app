@@ -1,5 +1,5 @@
 // src/components/BugReportView.tsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { settingsService } from '../../services/settingsService';
@@ -7,9 +7,9 @@ import { PageLayout } from '../ui/PageLayout';
 import { Card } from '../ui/Card';
 import { Button } from '../ui/Button';
 import { AlertBanner } from '../ui/AlertBanner';
-import { Terminal, Copy, ExternalLink, Check, Loader2 } from 'lucide-react';
-import { logger } from '../../utils/log';
-import { translateError, stringifyError } from '../../utils/errorHelper';
+import { Terminal, Copy, ExternalLink, Check, Loader2, Bug } from 'lucide-react';
+import { logger, setFrontendDebugLogging } from '../../utils/log';
+import { translateError } from '../../utils/errorHelper';
 import { useCopyFeedback } from '../../hooks/useCopyFeedback';
 
 interface BugReportViewProps {
@@ -20,31 +20,91 @@ export const BugReportView: React.FC<BugReportViewProps> = ({ onBack }) => {
     const { t } = useTranslation();
     const [logs, setLogs] = useState<string>('');
     const [isLoading, setIsLoading] = useState<boolean>(true);
+    const [isLoadingDebug, setIsLoadingDebug] = useState<boolean>(true);
     const [error, setError] = useState<string>('');
     const [actionError, setActionError] = useState<string>('');
+    const [debugEnabled, setDebugEnabled] = useState<boolean>(false);
+    const [isTogglingDebug, setIsTogglingDebug] = useState<boolean>(false);
+    const mountedRef = useRef<boolean>(true);
+    const toggleSeqRef = useRef<number>(0);
     const { copied, copyText } = useCopyFeedback();
 
     useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
+
+    const loadLogs = useCallback(async () => {
+        logger.debug("BugReportView: Fetching application logs.");
+        const latestLogs = await settingsService.getLatestLogs();
+        return latestLogs;
+    }, []);
+
+    useEffect(() => {
         let active = true;
-        async function fetchLogs() {
+        const loadLogsOnMount = async () => {
             try {
-                logger.info("BugReportView: Fetching application logs.");
-                const latestLogs = await settingsService.getLatestLogs();
+                const latestLogs = await loadLogs();
                 if (active) setLogs(latestLogs);
             } catch (err) {
                 if (active) {
-                    logger.error(`Failed to fetch logs: ${stringifyError(err)}`);
+                    logger.error('Failed to fetch logs', err);
                     setError(translateError(err, t));
                 }
             } finally {
                 if (active) setIsLoading(false);
             }
-        }
-        fetchLogs();
+        };
+        const loadDebugStateOnMount = async () => {
+            try {
+                const enabled = await settingsService.getDebugLogging();
+                if (active && toggleSeqRef.current === 0 && typeof enabled === 'boolean') {
+                    setDebugEnabled(enabled);
+                    setFrontendDebugLogging(enabled);
+                }
+            } catch {
+                // Non-critical: debug toggle keeps default false if status lookup fails
+            } finally {
+                if (active) setIsLoadingDebug(false);
+            }
+        };
+        void loadLogsOnMount();
+        void loadDebugStateOnMount();
         return () => {
             active = false;
         };
-    }, [t]);
+    }, [loadLogs, t]);
+
+    const handleToggleDebug = async () => {
+        if (isTogglingDebug || isLoadingDebug) return;
+        const next = !debugEnabled;
+        toggleSeqRef.current += 1;
+        setIsTogglingDebug(true);
+        setActionError('');
+        try {
+            const confirmed = await settingsService.setDebugLogging(next);
+            const resolved = typeof confirmed === 'boolean' ? confirmed : next;
+            setFrontendDebugLogging(resolved);
+            if (mountedRef.current) {
+                setDebugEnabled(resolved);
+            }
+            const latestLogs = await loadLogs().catch(() => null);
+            if (mountedRef.current && typeof latestLogs === 'string') {
+                setLogs(latestLogs);
+            }
+        } catch (err) {
+            logger.error('Failed to toggle debug logging', err);
+            if (mountedRef.current) {
+                setActionError(translateError(err, t));
+            }
+        } finally {
+            if (mountedRef.current) {
+                setIsTogglingDebug(false);
+            }
+        }
+    };
 
     const handleCopy = async () => {
         const success = await copyText(logs);
@@ -60,7 +120,7 @@ export const BugReportView: React.FC<BugReportViewProps> = ({ onBack }) => {
         try {
             await openUrl('https://github.com/minutogit/human-money-app/issues/new');
         } catch (err) {
-            logger.error(`Failed to open GitHub issues link: ${stringifyError(err)}`);
+            logger.error('Failed to open GitHub issues link', err);
             setActionError(translateError(err, t));
         }
     };
@@ -76,6 +136,47 @@ export const BugReportView: React.FC<BugReportViewProps> = ({ onBack }) => {
                 <AlertBanner variant="warning" title={t('common.bugReportWarnTitle')}>
                     {t('common.bugReportWarnDesc')}
                 </AlertBanner>
+
+                {/* Session-only Debug Diagnostics Toggle */}
+                <Card className="p-4 sm:p-5">
+                    <div className="flex items-start sm:items-center justify-between gap-4">
+                        <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <Bug size={16} className="text-theme-primary shrink-0" />
+                                <span className="font-bold text-sm text-theme-secondary">
+                                    {t('common.bugReportDebugToggleTitle')}
+                                </span>
+                                {debugEnabled && (
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">
+                                        {t('common.bugReportDebugActiveBadge')}
+                                    </span>
+                                )}
+                            </div>
+                            <p className="text-xs text-theme-light leading-relaxed">
+                                {t('common.bugReportDebugToggleDesc')}
+                            </p>
+                        </div>
+                        <button
+                            type="button"
+                            role="switch"
+                            aria-checked={debugEnabled}
+                            aria-label={t('common.bugReportDebugToggleTitle')}
+                            disabled={isTogglingDebug || isLoadingDebug}
+                            onClick={handleToggleDebug}
+                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus:ring-2 focus:ring-theme-primary/40 disabled:opacity-50 ${
+                                debugEnabled
+                                    ? 'bg-theme-primary'
+                                    : 'bg-slate-300 dark:bg-slate-700'
+                            }`}
+                        >
+                            <span
+                                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ${
+                                    debugEnabled ? 'translate-x-5' : 'translate-x-0'
+                                }`}
+                            />
+                        </button>
+                    </div>
+                </Card>
 
                 {/* Log Viewer Card */}
                 <Card 

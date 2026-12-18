@@ -8,6 +8,7 @@
  */
 
 import type { TFunction } from 'i18next';
+import { normalizeGeoList } from './geoUtils';
 
 export interface ContactCardParams {
   did: string;
@@ -30,6 +31,7 @@ export interface PaymentRequestParams {
   amount?: string | number;
   note?: string;
   isTest?: boolean;
+  geo?: string[];
 }
 
 export interface ParsedPaymentRequest {
@@ -41,6 +43,7 @@ export interface ParsedPaymentRequest {
   amount?: string;
   note?: string;
   isTest?: boolean;
+  geo?: string[];
 }
 
 const CONTACT_URI_REGEX = /(?<![A-Za-z0-9/._-])humoco:\/\/contact\?([^\s<>"'`„“”‚‘’«»‹›#]+)/i;
@@ -151,7 +154,7 @@ function compactSyncUrlForUri(raw: string): string {
 }
 
 /**
- * Builds a canonical humoco://contact URI with optional name and up to 2 compact sync URLs.
+ * Builds a canonical humoco://contact URI with optional name and up to 3 compact sync URLs.
  */
 export function buildContactUri({ did, name, syncUrls }: ContactCardParams): string {
   const cleanDid = did.trim();
@@ -168,7 +171,7 @@ export function buildContactUri({ did, name, syncUrls }: ContactCardParams): str
       .filter(s => s.length > 0 && hasAllowedSyncSchemeOrHost(s))
       .map(compactSyncUrlForUri)
       .filter(Boolean)
-      .slice(0, 2);
+      .slice(0, 3);
     for (const url of valid) {
       params.append('sync', url);
     }
@@ -243,7 +246,7 @@ export function parseContactCard(input: string): ParsedContactCard | null {
         .filter(s => s.length > 0 && hasAllowedSyncSchemeOrHost(s))
         .map(s => normalizeSyncUrlInput(s))
         .filter(Boolean)
-        .slice(0, 2);
+        .slice(0, 3);
 
       if (did && isValidUserIdFormat(did)) {
         return {
@@ -300,9 +303,14 @@ export function buildPaymentRequestUri(params: PaymentRequestParams): string {
   const cleanStdUuid = params.standardUuid?.trim();
   const cleanStdName = params.standardName?.trim();
   const cleanNote = params.note?.trim();
-  const amountStr = params.amount !== undefined && params.amount !== null && String(params.amount).trim() !== ''
-    ? String(params.amount).trim()
-    : undefined;
+  const hasCurrencySpec = Boolean(cleanStdUuid || cleanStdName || cleanUnit);
+  const amountStr =
+    hasCurrencySpec &&
+    params.amount !== undefined &&
+    params.amount !== null &&
+    String(params.amount).trim() !== ''
+      ? String(params.amount).trim()
+      : undefined;
 
   const searchParams = new URLSearchParams();
   if (cleanTo) searchParams.set('to', cleanTo);
@@ -313,6 +321,9 @@ export function buildPaymentRequestUri(params: PaymentRequestParams): string {
   if (cleanStdName) searchParams.set('stdName', cleanStdName);
   if (cleanNote) searchParams.set('note', cleanNote);
   if (params.isTest) searchParams.set('test', 'true');
+  const validGeo = normalizeGeoList(params.geo);
+  if (validGeo.length > 0) searchParams.set('geo', validGeo.join(','));
+  searchParams.set('v', '1');
 
   return `humoco://pay?${searchParams.toString().replace(/\+/g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29')}`;
 }
@@ -322,10 +333,17 @@ export function buildPaymentRequestText(params: PaymentRequestParams, t?: TFunct
   const cleanTo = (params.to || '').trim();
   const cleanName = params.name?.trim();
   const cleanUnit = params.unit?.trim();
+  const cleanStdUuid = params.standardUuid?.trim();
+  const cleanStdName = params.standardName?.trim();
   const cleanNote = params.note?.trim();
-  const amountStr = params.amount !== undefined && params.amount !== null && String(params.amount).trim() !== ''
-    ? String(params.amount).trim()
-    : undefined;
+  const hasCurrencySpec = Boolean(cleanStdUuid || cleanStdName || cleanUnit);
+  const amountStr =
+    hasCurrencySpec &&
+    params.amount !== undefined &&
+    params.amount !== null &&
+    String(params.amount).trim() !== ''
+      ? String(params.amount).trim()
+      : undefined;
 
   const uri = buildPaymentRequestUri(params);
 
@@ -363,6 +381,29 @@ export function buildPaymentRequestText(params: PaymentRequestParams, t?: TFunct
 }
 
 /**
+ * Returns the requested major `v=` version number if the payment URI explicitly
+ * specifies an unsupported future version (`> 1`), or `null` otherwise.
+ */
+export function getUnsupportedPaymentRequestVersion(input: string): number | null {
+  if (!input || typeof input !== 'string') return null;
+
+  const unwrapped = unwrapHumocoUriLines(input, 'humoco://pay?');
+  const match = unwrapped.match(PAY_URI_REGEX);
+  if (!match || !match[1]) return null;
+
+  try {
+    const searchParams = new URLSearchParams(stripTrailingPunctuation(match[1]));
+    const rawV = searchParams.get('v')?.trim();
+    if (!rawV) return null;
+    if (!/^\d+$/.test(rawV)) return null;
+    const v = Number(rawV);
+    return Number.isSafeInteger(v) && v > 1 ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Parses a payment request from arbitrary chat/email text.
  * 
  * Extracts humoco://pay?... and ensures 'to' starts with 'did:'.
@@ -376,6 +417,14 @@ export function parsePaymentRequest(input: string): ParsedPaymentRequest | null 
 
   try {
     const searchParams = new URLSearchParams(stripTrailingPunctuation(match[1]));
+    const rawV = searchParams.get('v')?.trim();
+    if (rawV !== undefined) {
+      if (!/^\d+$/.test(rawV)) return null;
+      const v = Number(rawV);
+      if (!Number.isSafeInteger(v) || v !== 1) {
+        return null;
+      }
+    }
     const rawTo = searchParams.get('to');
     const to = rawTo ? canonicalizeUserIdCandidate(rawTo) : '';
 
@@ -393,6 +442,11 @@ export function parsePaymentRequest(input: string): ParsedPaymentRequest | null 
 
     const testParam = searchParams.get('test');
     const isTest = testParam !== null ? (testParam === 'true' || testParam === '1') : undefined;
+    const rawGeoParam = searchParams.get('geo');
+    const parsedGeo = rawGeoParam
+      ? normalizeGeoList(rawGeoParam.split(','))
+      : [];
+    const geo = parsedGeo.length > 0 ? parsedGeo : undefined;
 
     return {
       to,
@@ -403,6 +457,7 @@ export function parsePaymentRequest(input: string): ParsedPaymentRequest | null 
       amount,
       note,
       isTest,
+      geo,
     };
   } catch {
     return null;
@@ -526,6 +581,9 @@ export function parseHumocoInput(raw: string): ParsedHumocoInput | null {
   if (payment) {
     const deepLink = extractHumocoDeepLink(trimmed) || buildPaymentRequestUri(payment);
     return { kind: 'payment', payment, uri: deepLink };
+  }
+  if (PAY_URI_REGEX.test(unwrapHumocoUriLines(trimmed, 'humoco://pay?'))) {
+    return null;
   }
 
   const parsedCardUri = parseCardUri(trimmed);

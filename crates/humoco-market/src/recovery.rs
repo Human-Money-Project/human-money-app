@@ -721,6 +721,13 @@ pub fn unseal_recovery_master_payload(
         .deserialize(&plaintext)
         .map_err(|e| MarketError::Serialization(format!("AEAD master unsealing failed: {}", e)))?;
 
+    if payload.version > 1 {
+        return Err(MarketError::UnsupportedFutureFormat {
+            component: "RecoveryMasterPayload".to_string(),
+            found: u32::from(payload.version),
+            max_supported: 1,
+        });
+    }
     if payload.version != 1 {
         return Err(MarketError::Validation(format!(
             "Unsupported RecoveryMasterPayload version: {}",
@@ -1320,6 +1327,23 @@ fn extract_query_from_uri_text(uri: &str, action: &str) -> Option<String> {
 }
 
 /// Parses a `humoco://recovery-req` URI.
+fn precheck_future_uri_version(query_str: &str, component: &str) -> Result<(), MarketError> {
+    for (key, val) in form_urlencoded::parse(query_str.as_bytes()) {
+        if key == "v" {
+            if let Ok(ver) = val.trim().parse::<u32>() {
+                if ver > 1 {
+                    return Err(MarketError::UnsupportedFutureFormat {
+                        component: component.to_string(),
+                        found: ver,
+                        max_supported: 1,
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn parse_recovery_request_uri(uri: &str) -> Result<RecoveryRequestLink, MarketError> {
     if uri.len() > MAX_RECOVERY_URI_INPUT_BYTES {
         return Err(MarketError::PayloadTooLarge(format!(
@@ -1330,6 +1354,7 @@ pub fn parse_recovery_request_uri(uri: &str) -> Result<RecoveryRequestLink, Mark
     let query_str = extract_query_from_uri_text(uri, "recovery-req").ok_or_else(|| {
         MarketError::Validation("Invalid recovery request URI: missing 'recovery-req?'".to_string())
     })?;
+    precheck_future_uri_version(&query_str, "RecoveryRequestUri")?;
 
     let mut v: Option<u8> = None;
     let mut pk_opt: Option<[u8; 32]> = None;
@@ -1484,6 +1509,7 @@ pub fn open_and_verify_guardian_release_reply(
     let query_str = extract_query_from_uri_text(uri, "recovery-reply").ok_or_else(|| {
         MarketError::Validation("Invalid recovery reply URI: missing 'recovery-reply?'".to_string())
     })?;
+    precheck_future_uri_version(&query_str, "RecoveryReplyUri")?;
 
     let mut v: Option<u8> = None;
     let mut data_opt: Option<String> = None;
@@ -1808,6 +1834,13 @@ pub struct EmergencyKitData {
 
 /// Builds `humoco://kit?v=1&ent=<hex>&lang=<code>&prefix=...&pass=<0|1>&sync=<base64url_json>`
 pub fn build_emergency_kit_uri(kit: &EmergencyKitData) -> Result<String, MarketError> {
+    if kit.version > 1 {
+        return Err(MarketError::UnsupportedFutureFormat {
+            component: "EmergencyKitUri".to_string(),
+            found: u32::from(kit.version),
+            max_supported: 1,
+        });
+    }
     if kit.version != 1 {
         return Err(MarketError::Validation(format!(
             "Unsupported emergency kit version: {}",
@@ -1865,6 +1898,7 @@ pub fn parse_emergency_kit_uri(uri: &str) -> Result<EmergencyKitData, MarketErro
     let query_str = extract_query_from_uri_text(uri, "kit").ok_or_else(|| {
         MarketError::Validation("Invalid emergency kit URI: missing 'kit?'".to_string())
     })?;
+    precheck_future_uri_version(&query_str, "EmergencyKitUri")?;
 
     let mut v: Option<u8> = None;
     let mut ent: Option<String> = None;
@@ -1899,7 +1933,14 @@ pub fn parse_emergency_kit_uri(uri: &str) -> Result<EmergencyKitData, MarketErro
                 let code: u8 = val.parse().map_err(|_| {
                     MarketError::Validation("Invalid language code in kit".to_string())
                 })?;
-                if !(1..=11).contains(&code) {
+                if code > 11 {
+                    return Err(MarketError::UnsupportedFutureFormat {
+                        component: "EmergencyKitLanguage".to_string(),
+                        found: u32::from(code),
+                        max_supported: 11,
+                    });
+                }
+                if code == 0 {
                     return Err(MarketError::Validation(format!(
                         "Language code out of range: {}",
                         code

@@ -9,16 +9,14 @@ use log::warn;
 
 use crate::models::{FrontendError, FrontendSyncDescriptor};
 use crate::services::common::{are_dids_equal, SyncIdentityContext};
-use crate::services::sync_endpoints::{
-    canonical_drop_pub_hex, is_endpoint_revoked, sanitize_untrusted_sync_descriptors,
-};
+use crate::services::sync_endpoints::{is_endpoint_revoked, sanitize_untrusted_sync_descriptors};
 use crate::session::SessionToken;
 use crate::settings::SecurityPolicy;
 use crate::state::{
-    merge_btree_map_3way, AppState, PostOutboxEntry, StoredPostState, MARKET_CARD_STORE_KEY,
-    MARKET_POST_STATE_KEY,
+    load_store_opt, load_store_or_default, merge_btree_map_3way, save_store, AppState,
+    PostOutboxEntry, StoredPostPollCache, StoredPostState, STORE_MARKET_CARDS,
+    STORE_POST_POLL_CACHE, STORE_POST_STATE,
 };
-use crate::sync_client;
 
 mod handlers;
 pub mod inbox_poller;
@@ -27,15 +25,17 @@ pub mod outbox;
 mod tests;
 
 pub use inbox_poller::{
-    confirm_pending_post_payment_impl, dismiss_pending_post_item_impl, get_post_inbox_summary_impl,
-    mark_inquiry_read_impl, sync_post_channels_impl,
+    confirm_pending_post_payment_impl, dismiss_message_thread_impl, dismiss_pending_post_item_impl,
+    get_post_inbox_summary_impl, mark_message_thread_read_impl, sync_post_channels_impl,
+    sync_post_channels_with_options_impl,
 };
 #[cfg(test)]
 pub use outbox::send_wot_handshake_via_post_impl;
 pub use outbox::{
     accept_wot_handshake_impl, deposit_transfer_to_post_impl,
-    reply_detached_signature_via_post_impl, send_market_inquiry_message_via_post_impl,
-    send_market_inquiry_via_post_impl, send_signing_request_via_post_impl,
+    reply_detached_signature_via_post_impl, send_payment_request_via_post_impl,
+    send_signing_request_via_post_impl, send_thread_reply_via_post_impl,
+    start_message_thread_via_post_impl,
 };
 pub(crate) use outbox::{
     deposit_transfer_to_post_with_session, flush_post_slots_impl,
@@ -74,11 +74,21 @@ pub(crate) fn scoped_processed_msg_key(peer_did: &str, msg_id: &str) -> String {
     format!("{}\x00{}", can, msg_id)
 }
 
-/// Canonical rate-limit key per inquiry target (`"ad:<id>"` or `"person"`).
-pub(crate) fn inquiry_rate_limit_key(target: &crate::models::FrontendInquiryTarget) -> String {
-    match target {
-        crate::models::FrontendInquiryTarget::Ad { ad_id, .. } => format!("ad:{}", ad_id),
-        crate::models::FrontendInquiryTarget::Person { .. } => "person".to_string(),
+/// Canonical rate-limit key per thread context (`"ad:<id>"`, `"direct"`, or `"skill"`).
+pub(crate) fn message_rate_limit_key(context: &crate::models::FrontendThreadContext) -> String {
+    match context {
+        crate::models::FrontendThreadContext::Ad { ad_id, .. } => format!("ad:{}", ad_id),
+        crate::models::FrontendThreadContext::Direct => "direct".to_string(),
+        crate::models::FrontendThreadContext::Skill { .. } => "skill".to_string(),
+    }
+}
+
+/// Deduplication key for outgoing thread starts: `Direct` (1 per contact) and `Ad` (1 per contact + ad_id).
+pub(crate) fn thread_dedup_key(context: &crate::models::FrontendThreadContext) -> Option<String> {
+    match context {
+        crate::models::FrontendThreadContext::Direct => Some("direct".to_string()),
+        crate::models::FrontendThreadContext::Ad { ad_id, .. } => Some(format!("ad:{}", ad_id)),
+        crate::models::FrontendThreadContext::Skill { .. } => None,
     }
 }
 
@@ -112,8 +122,7 @@ pub(crate) fn load_post_state_with_service(
     service: &mut human_money_core::app_service::AppService,
     password: Option<&str>,
 ) -> Result<StoredPostState, FrontendError> {
-    crate::state::load_encrypted_json_or_default(service, MARKET_POST_STATE_KEY, password)
-        .map_err(FrontendError::from)
+    load_store_or_default(service, STORE_POST_STATE, password).map_err(FrontendError::from)
 }
 
 /// Persists `StoredPostState` and synchronizes the active profile cache.
@@ -123,10 +132,93 @@ pub(crate) fn save_post_state_with_service(
     post_state: &StoredPostState,
     password: Option<&str>,
 ) -> Result<(), FrontendError> {
-    crate::state::save_encrypted_json(service, MARKET_POST_STATE_KEY, post_state, password)
-        .map_err(FrontendError::from)?;
+    save_store(service, STORE_POST_STATE, post_state, password).map_err(FrontendError::from)?;
     state.write_cache_slot_for_service(service, |c| &mut c.post_state, Some(post_state.clone()));
     Ok(())
+}
+
+/// Loads `StoredPostPollCache` (`StorageTier::Cache`), falling back to default on `StorageError::NotFound`.
+pub(crate) fn load_post_poll_cache_with_service(
+    service: &mut human_money_core::app_service::AppService,
+    password: Option<&str>,
+) -> Result<StoredPostPollCache, FrontendError> {
+    load_store_or_default(service, STORE_POST_POLL_CACHE, password).map_err(FrontendError::from)
+}
+
+/// Persists `StoredPostPollCache` (`StorageTier::Cache`) and synchronizes the active profile cache.
+pub(crate) fn save_post_poll_cache_with_service(
+    state: &AppState,
+    service: &mut human_money_core::app_service::AppService,
+    poll_cache: &StoredPostPollCache,
+    password: Option<&str>,
+) -> Result<(), FrontendError> {
+    save_store(service, STORE_POST_POLL_CACHE, poll_cache, password)
+        .map_err(FrontendError::from)?;
+    state.write_cache_slot_for_service(
+        service,
+        |c| &mut c.post_poll_cache,
+        Some(poll_cache.clone()),
+    );
+    Ok(())
+}
+
+/// 3-way merges `StoredPostPollCache` relative to `baseline` into `working`.
+pub(crate) fn merge_post_poll_cache_3way(
+    baseline: &StoredPostPollCache,
+    working: &mut StoredPostPollCache,
+    latest: &StoredPostPollCache,
+) {
+    if latest == baseline {
+        return;
+    }
+    merge_btree_map_3way(
+        &baseline.slot_etags_by_write_url,
+        &mut working.slot_etags_by_write_url,
+        &latest.slot_etags_by_write_url,
+    );
+    merge_btree_map_3way(
+        &baseline.read_index_etags,
+        &mut working.read_index_etags,
+        &latest.read_index_etags,
+    );
+    merge_btree_map_3way(
+        &baseline.read_index_last_modified,
+        &mut working.read_index_last_modified,
+        &latest.read_index_last_modified,
+    );
+    merge_btree_map_3way(
+        &baseline.read_slot_etags,
+        &mut working.read_slot_etags,
+        &latest.read_slot_etags,
+    );
+    if working.last_senders_fingerprint == baseline.last_senders_fingerprint
+        && latest.last_senders_fingerprint != baseline.last_senders_fingerprint
+    {
+        working.last_senders_fingerprint = latest.last_senders_fingerprint.clone();
+    }
+    working.last_poll_at = match (working.last_poll_at, latest.last_poll_at) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+}
+
+/// Atomically merges `StoredPostPollCache` (`StorageTier::Cache`) relative to `baseline` and persists it.
+pub(crate) fn merge_and_save_post_poll_cache(
+    state: &AppState,
+    session: &SessionToken,
+    baseline: &StoredPostPollCache,
+    working: &mut StoredPostPollCache,
+    password: Option<&str>,
+) -> Result<(), FrontendError> {
+    state.with_session_required(
+        session,
+        "Active wallet session changed before post poll cache could be saved",
+        |service| {
+            let latest = load_post_poll_cache_with_service(service, password)?;
+            merge_post_poll_cache_3way(baseline, working, &latest);
+            save_post_poll_cache_with_service(state, service, working, password)
+        },
+    )
 }
 
 /// Reads `StoredPostState` for read-only views (using the session cache when `session_timeout_seconds == 0`).
@@ -229,35 +321,37 @@ fn merge_string_set_3way(
     }
 }
 
-fn merge_inquiries_3way(
-    baseline: &[crate::models::FrontendMarketInquiryItem],
-    working: &mut Vec<crate::models::FrontendMarketInquiryItem>,
-    latest: &[crate::models::FrontendMarketInquiryItem],
+fn merge_threads_3way(
+    baseline: &[crate::models::FrontendMessageThread],
+    working: &mut Vec<crate::models::FrontendMessageThread>,
+    latest: &[crate::models::FrontendMessageThread],
 ) {
     let base_ids: std::collections::HashSet<&str> =
-        baseline.iter().map(|i| i.inquiry_id.as_str()).collect();
+        baseline.iter().map(|t| t.thread_id.as_str()).collect();
     let latest_ids: std::collections::HashSet<&str> =
-        latest.iter().map(|i| i.inquiry_id.as_str()).collect();
+        latest.iter().map(|t| t.thread_id.as_str()).collect();
 
     working.retain(|item| {
-        !base_ids.contains(item.inquiry_id.as_str())
-            || latest_ids.contains(item.inquiry_id.as_str())
+        !base_ids.contains(item.thread_id.as_str()) || latest_ids.contains(item.thread_id.as_str())
     });
 
     for latest_item in latest {
         if let Some(w_item) = working
             .iter_mut()
-            .find(|i| i.inquiry_id == latest_item.inquiry_id)
+            .find(|t| t.thread_id == latest_item.thread_id)
         {
             let base_opt = baseline
                 .iter()
-                .find(|i| i.inquiry_id == latest_item.inquiry_id);
+                .find(|t| t.thread_id == latest_item.thread_id);
             let working_added_msgs =
                 w_item.messages.len() > base_opt.map_or(0, |b| b.messages.len());
             let mut existing_msg_ids: std::collections::HashSet<String> =
                 w_item.messages.iter().map(|m| m.msg_id.clone()).collect();
             let mut added_msg = false;
             for msg in &latest_item.messages {
+                if w_item.messages.len() >= humoco_market::MAX_MESSAGES_PER_THREAD {
+                    break;
+                }
                 if existing_msg_ids.insert(msg.msg_id.clone()) {
                     w_item.messages.push(msg.clone());
                     added_msg = true;
@@ -267,22 +361,6 @@ fn merge_inquiries_3way(
                 w_item.messages.sort_by_key(|m| m.created_at);
             }
             w_item.updated_at = w_item.updated_at.max(latest_item.updated_at);
-            if w_item.status == "open" && latest_item.status != "open" {
-                w_item.status = latest_item.status.clone();
-            }
-            if w_item.payment_uri.is_none() && latest_item.payment_uri.is_some() {
-                w_item.payment_uri = latest_item.payment_uri.clone();
-            }
-            if base_opt.is_none_or(|b| b.amount_hint == w_item.amount_hint)
-                && base_opt.is_none_or(|b| b.amount_hint != latest_item.amount_hint)
-            {
-                w_item.amount_hint = latest_item.amount_hint.clone();
-            }
-            if base_opt.is_none_or(|b| b.standard_uuid == w_item.standard_uuid)
-                && base_opt.is_none_or(|b| b.standard_uuid != latest_item.standard_uuid)
-            {
-                w_item.standard_uuid = latest_item.standard_uuid.clone();
-            }
             if base_opt.is_none_or(|b| b.reply_syncs == w_item.reply_syncs)
                 && base_opt.is_none_or(|b| b.reply_syncs != latest_item.reply_syncs)
             {
@@ -293,7 +371,9 @@ fn merge_inquiries_3way(
             } else if base_opt.is_some_and(|b| b.unread == w_item.unread) {
                 w_item.unread = latest_item.unread;
             }
-        } else if !base_ids.contains(latest_item.inquiry_id.as_str()) {
+        } else if !base_ids.contains(latest_item.thread_id.as_str())
+            && working.len() < humoco_market::MAX_STORED_THREADS
+        {
             working.push(latest_item.clone());
         }
     }
@@ -308,8 +388,7 @@ pub(crate) fn merge_post_state_with_service(
     password: Option<&str>,
 ) -> Result<(), FrontendError> {
     let latest: StoredPostState =
-        crate::state::load_encrypted_json_or_default(service, MARKET_POST_STATE_KEY, password)
-            .map_err(FrontendError::from)?;
+        load_store_or_default(service, STORE_POST_STATE, password).map_err(FrontendError::from)?;
 
     if &latest != baseline {
         merge_vec_by_id(
@@ -317,11 +396,6 @@ pub(crate) fn merge_post_state_with_service(
             &mut working.outbox_entries,
             &latest.outbox_entries,
             |e| e.tag16_hex.clone(),
-        );
-        merge_btree_map_3way(
-            &baseline.slot_etags_by_write_url,
-            &mut working.slot_etags_by_write_url,
-            &latest.slot_etags_by_write_url,
         );
         let now_secs = chrono::Utc::now().timestamp().max(0) as u64;
         prune_expired_processed_msg_ids(&mut working.processed_msg_ids, now_secs);
@@ -348,10 +422,10 @@ pub(crate) fn merge_post_state_with_service(
             &mut working.pending_wot_packages_by_msg_id,
             &latest.pending_wot_packages_by_msg_id,
         );
-        merge_inquiries_3way(
-            &baseline.inquiries,
-            &mut working.inquiries,
-            &latest.inquiries,
+        merge_threads_3way(
+            &baseline.message_threads,
+            &mut working.message_threads,
+            &latest.message_threads,
         );
         merge_vec_by_id(
             &baseline.unsupported_messages,
@@ -366,23 +440,23 @@ pub(crate) fn merge_post_state_with_service(
             |p| scoped_processed_msg_key(&p.sender_did, &p.msg_id),
         );
         {
-            let base_map = &baseline.inquiry_rate_tracker.inquiries;
-            let latest_map = &latest.inquiry_rate_tracker.inquiries;
+            let base_map = &baseline.message_rate_tracker.threads;
+            let latest_map = &latest.message_rate_tracker.threads;
             let mut keys: std::collections::HashSet<String> = base_map.keys().cloned().collect();
-            keys.extend(working.inquiry_rate_tracker.inquiries.keys().cloned());
+            keys.extend(working.message_rate_tracker.threads.keys().cloned());
             keys.extend(latest_map.keys().cloned());
             let empty = std::collections::BTreeSet::new();
             for k in keys {
                 let b_set = base_map.get(&k).unwrap_or(&empty);
                 let l_set = latest_map.get(&k).unwrap_or(&empty);
                 let w_set = working
-                    .inquiry_rate_tracker
-                    .inquiries
+                    .message_rate_tracker
+                    .threads
                     .entry(k.clone())
                     .or_default();
                 merge_string_set_3way(b_set, w_set, l_set);
                 if w_set.is_empty() {
-                    working.inquiry_rate_tracker.inquiries.remove(&k);
+                    working.message_rate_tracker.threads.remove(&k);
                 }
             }
         }
@@ -440,82 +514,40 @@ pub(crate) fn save_post_state(
     save_post_state_with_service(state, &mut service, post_state, password)
 }
 
-/// Collects all readable Sync endpoints for our own identity so peers know where to send replies.
-pub(crate) fn collect_own_reply_syncs(
+/// Collects up to 3 active readable Sync endpoints for our own identity in canonical priority
+/// order (`Own > Contact > Public`, respecting custom priority and paused syncs).
+pub(crate) fn collect_own_reply_syncs_with_own(
     security_policy: &SecurityPolicy,
+    own_sync: Option<&FrontendSyncDescriptor>,
     my_prefix: Option<&str>,
 ) -> Vec<FrontendSyncDescriptor> {
-    let mut reply_syncs = Vec::new();
-    for d in &security_policy.market_selected_syncs {
-        if !is_endpoint_revoked(&d.status) && !d.read_url.is_empty() {
-            reply_syncs.push(d.clone());
-        }
-    }
-    for pd in &security_policy.public_syncs {
-        if pd.enabled
-            && !is_endpoint_revoked(&pd.status)
-            && !pd.read_url.is_empty()
-            && pd.authorized_channels.iter().any(|c| c == "post")
-        {
-            let Ok(clean_access_pk) = canonical_drop_pub_hex(&pd.access_pubkey) else {
-                continue;
-            };
-            let Ok(slot_id) = humoco_market::format_slot_id(&clean_access_pk, my_prefix) else {
-                continue;
-            };
-            let Ok(clean_drop_pub) = canonical_drop_pub_hex(&pd.drop_pub) else {
-                continue;
-            };
-            let write_url = pd.write_url.trim().to_string();
-            let read_url = pd.read_url.trim().to_string();
-            if sync_client::validate_sync_url(&write_url).is_err()
-                || sync_client::validate_sync_read_url(&read_url).is_err()
-            {
-                continue;
-            }
-            reply_syncs.push(FrontendSyncDescriptor {
-                write_url,
-                read_url,
-                slot_id: Some(slot_id),
-                drop_pub: clean_drop_pub,
-                last_seen_at: None,
-                last_error_at: None,
-                fail_count: 0,
-                status: "active".to_string(),
-                last_probed_at: None,
-                ..Default::default()
-            });
-        }
-    }
-    reply_syncs
+    crate::services::sync_endpoints::resolve_active_prioritized_sync_descriptors(
+        security_policy,
+        own_sync,
+        &[],
+        my_prefix,
+        Some("post"),
+        Some(humoco_market::MAX_CARD_DROPS),
+    )
 }
 
-/// Collects all own writable Post Sync drop targets from user security policy.
-pub(crate) fn collect_post_upload_targets(
+/// Collects up to 3 active writable Post Sync drop targets in canonical priority order.
+pub(crate) fn collect_post_upload_targets_with_own(
     security_policy: &SecurityPolicy,
+    own_sync: Option<&FrontendSyncDescriptor>,
+    my_prefix: Option<&str>,
 ) -> Vec<humoco_market::DropDescriptor> {
-    let mut targets = Vec::new();
-    for d in &security_policy.market_selected_syncs {
-        if !is_endpoint_revoked(&d.status) && !d.write_url.is_empty() {
-            targets.push(d.clone().into());
-        }
-    }
-    for pd in &security_policy.public_syncs {
-        if pd.enabled
-            && !is_endpoint_revoked(&pd.status)
-            && !pd.write_url.is_empty()
-            && (pd.authorized_channels.is_empty()
-                || pd.authorized_channels.iter().any(|c| c == "post"))
-        {
-            targets.push(humoco_market::DropDescriptor {
-                write_url: pd.write_url.clone(),
-                read_url: pd.read_url.clone(),
-                slot_id: Some(pd.access_pubkey.clone()),
-                drop_pub: pd.drop_pub.clone(),
-            });
-        }
-    }
-    targets
+    crate::services::sync_endpoints::resolve_active_prioritized_sync_descriptors(
+        security_policy,
+        own_sync,
+        &[],
+        my_prefix,
+        Some("post"),
+        Some(humoco_market::MAX_CARD_DROPS),
+    )
+    .into_iter()
+    .map(Into::into)
+    .collect()
 }
 
 /// Loads identity, signing context, and own reply sync descriptors under `service -> security_policy`.
@@ -531,7 +563,22 @@ pub(crate) fn load_post_signing_context_for_service(
     let security_policy = state
         .get_or_load_security_policy(service, password)
         .map_err(FrontendError::from)?;
-    let own_reply_syncs = collect_own_reply_syncs(&security_policy, sync_ctx.my_prefix.as_deref());
+    let own_sync_fe = state
+        .get_or_load_own_sync_descriptor(service, password)
+        .ok()
+        .flatten()
+        .map(|d| {
+            let mut fe: FrontendSyncDescriptor = d.into();
+            if fe.status.trim().is_empty() || fe.status.eq_ignore_ascii_case("unverified") {
+                fe.status = "active".to_string();
+            }
+            fe
+        });
+    let own_reply_syncs = collect_own_reply_syncs_with_own(
+        &security_policy,
+        own_sync_fe.as_ref(),
+        sync_ctx.my_prefix.as_deref(),
+    );
     Ok(PostSigningContext {
         identity,
         sync_ctx,
@@ -566,6 +613,7 @@ fn format_name_parts(
     first_name: Option<&str>,
     last_name: Option<&str>,
     organization: Option<&str>,
+    community: Option<&str>,
 ) -> Option<String> {
     let first = first_name.unwrap_or("").trim();
     let last = last_name.unwrap_or("").trim();
@@ -577,6 +625,10 @@ fn format_name_parts(
     if !org.is_empty() {
         return Some(org.to_string());
     }
+    let com = community.unwrap_or("").trim();
+    if !com.is_empty() {
+        return Some(com.to_string());
+    }
     None
 }
 
@@ -584,12 +636,7 @@ fn find_card_in_store<'a>(
     card_store: &'a humoco_market::CardStore,
     did: &str,
 ) -> Option<&'a humoco_market::StoredCard> {
-    card_store.cards.get(did.trim()).or_else(|| {
-        card_store
-            .cards
-            .values()
-            .find(|sc| are_dids_equal(&sc.card.payload.did, did))
-    })
+    crate::state::find_card_in_store(card_store, did)
 }
 
 /// Batch counterparty resolver loaded once per session call to avoid N+1 disk decryption.
@@ -622,11 +669,7 @@ impl CounterpartyInfoResolver {
                 };
 
                 let card_store = if can_decrypt_disk {
-                    match crate::state::load_encrypted_json_opt::<humoco_market::CardStore>(
-                        service,
-                        MARKET_CARD_STORE_KEY,
-                        password,
-                    ) {
+                    match load_store_opt(service, STORE_MARKET_CARDS, password) {
                         Ok(opt) => opt,
                         Err(e) => {
                             warn!(
@@ -637,7 +680,7 @@ impl CounterpartyInfoResolver {
                         }
                     }
                 } else {
-                    None
+                    state.read_cache_slot_for_service(service, |c| &c.card_store)
                 };
                 Ok(Self {
                     contacts,
@@ -664,6 +707,7 @@ impl CounterpartyInfoResolver {
                 c.profile.first_name.as_deref(),
                 c.profile.last_name.as_deref(),
                 c.profile.organization.as_deref(),
+                c.profile.community.as_deref(),
             );
             picture_url = c
                 .profile
@@ -679,11 +723,7 @@ impl CounterpartyInfoResolver {
                 if let Some(stored) = find_card_in_store(card_store, trimmed) {
                     let card_prof = humoco_market::extract_public_profile(&stored.card);
                     if name.is_none() {
-                        name = format_name_parts(
-                            card_prof.first_name.as_deref(),
-                            card_prof.last_name.as_deref(),
-                            card_prof.organization.as_deref(),
-                        );
+                        name = crate::state::format_public_profile_name(&card_prof);
                     }
                     if picture_url.is_none() {
                         picture_url = card_prof
@@ -725,6 +765,7 @@ pub(crate) fn resolve_counterparty_info_with_service(
                 c.profile.first_name.as_deref(),
                 c.profile.last_name.as_deref(),
                 c.profile.organization.as_deref(),
+                c.profile.community.as_deref(),
             );
             picture_url = c
                 .profile
@@ -737,20 +778,12 @@ pub(crate) fn resolve_counterparty_info_with_service(
     }
 
     if !is_contact || name.is_none() || picture_url.is_none() {
-        match crate::state::load_encrypted_json_opt::<humoco_market::CardStore>(
-            service,
-            MARKET_CARD_STORE_KEY,
-            password,
-        ) {
+        match load_store_opt(service, STORE_MARKET_CARDS, password) {
             Ok(Some(card_store)) => {
                 if let Some(stored) = find_card_in_store(&card_store, trimmed) {
                     let card_prof = humoco_market::extract_public_profile(&stored.card);
                     if name.is_none() {
-                        name = format_name_parts(
-                            card_prof.first_name.as_deref(),
-                            card_prof.last_name.as_deref(),
-                            card_prof.organization.as_deref(),
-                        );
+                        name = crate::state::format_public_profile_name(&card_prof);
                     }
                     if picture_url.is_none() {
                         picture_url = card_prof
@@ -819,11 +852,7 @@ pub(crate) fn lookup_counterparty_syncs(
                 }
             }
             if result.is_empty() {
-                match crate::state::load_encrypted_json_opt::<humoco_market::CardStore>(
-                    service,
-                    MARKET_CARD_STORE_KEY,
-                    password,
-                ) {
+                match load_store_opt(service, STORE_MARKET_CARDS, password) {
                     Ok(Some(card_store)) => {
                         if let Some(stored) = find_card_in_store(&card_store, did) {
                             result.extend(sanitize_untrusted_sync_descriptors(
@@ -848,57 +877,74 @@ pub(crate) fn lookup_counterparty_syncs(
         .unwrap_or_default()
 }
 
-/// Checks whether our local marketplace profile/ad currently allows the given inquiry target
-/// and returns `(canonical_target, ad_exists_in_store)`.
-pub(crate) fn check_inquiry_target(
+/// Checks whether an incoming `MessageThreadStart` context is allowed by our local policy
+/// and returns the canonicalized `ThreadContext` (e.g. local ad title against spoofing).
+pub(crate) fn check_message_thread_context(
     state: &AppState,
     session: &SessionToken,
-    target: &humoco_market::InquiryTarget,
+    context: &humoco_market::ThreadContext,
+    is_contact: bool,
     now_secs: u64,
     password: Option<&str>,
-) -> (Option<humoco_market::InquiryTarget>, bool) {
+) -> Option<humoco_market::ThreadContext> {
     state
         .with_session(session, |service| {
-            if let Ok(stored) = crate::services::market_service::load_own_market_profile_state(
+            let stored_opt = crate::services::market_service::load_own_market_profile_state(
                 state, service, password,
-            ) {
-                match target {
-                    humoco_market::InquiryTarget::Ad { ad_id, .. } => {
-                        if let Some(entry) = stored.ads.iter().find(|a| &a.ad.id == ad_id) {
-                            if stored.published
-                                && entry.is_published_active(now_secs)
-                                && entry.ad.allow_inquiries
-                            {
-                                return Ok((
-                                    Some(humoco_market::InquiryTarget::Ad {
-                                        ad_id: entry.ad.id.clone(),
-                                        ad_title: entry.ad.title.clone(),
-                                    }),
-                                    true,
-                                ));
-                            }
-                            return Ok((None, true));
-                        }
-                        return Ok((None, false));
+            )
+            .ok();
+            match context {
+                humoco_market::ThreadContext::Direct => {
+                    let market_open = stored_opt
+                        .as_ref()
+                        .is_some_and(|s| s.published && s.allow_inquiries);
+                    if is_contact || market_open {
+                        Ok(Some(humoco_market::ThreadContext::Direct))
+                    } else {
+                        Ok(None)
                     }
-                    humoco_market::InquiryTarget::Person { skill_title } => {
-                        if stored.published && stored.allow_inquiries {
-                            return Ok((
-                                Some(humoco_market::InquiryTarget::Person {
-                                    skill_title: skill_title.clone(),
-                                }),
-                                false,
-                            ));
+                }
+                humoco_market::ThreadContext::Ad { ad_id, ad_title } => {
+                    if let Some(stored) = stored_opt.as_ref() {
+                        if let Some(entry) = stored.ads.iter().find(|a| &a.ad.id == ad_id) {
+                            let ad_open = stored.published
+                                && entry.is_published_active(now_secs)
+                                && entry.ad.allow_inquiries;
+                            if ad_open || is_contact {
+                                return Ok(Some(humoco_market::ThreadContext::Ad {
+                                    ad_id: entry.ad.id.clone(),
+                                    ad_title: entry.ad.title.clone(),
+                                }));
+                            }
+                            return Ok(None);
                         }
-                        return Ok((None, false));
+                    }
+                    if is_contact {
+                        Ok(Some(humoco_market::ThreadContext::Ad {
+                            ad_id: ad_id.clone(),
+                            ad_title: ad_title.clone(),
+                        }))
+                    } else {
+                        Ok(None)
+                    }
+                }
+                humoco_market::ThreadContext::Skill { skill_title } => {
+                    let market_open = stored_opt
+                        .as_ref()
+                        .is_some_and(|s| s.published && s.allow_inquiries);
+                    if is_contact || market_open {
+                        Ok(Some(humoco_market::ThreadContext::Skill {
+                            skill_title: skill_title.clone(),
+                        }))
+                    } else {
+                        Ok(None)
                     }
                 }
             }
-            Ok((None, false))
         })
         .ok()
         .flatten()
-        .unwrap_or((None, false))
+        .flatten()
 }
 
 /// Serializes `payload`, seals it into a `SecureContainer` targeted at `recipient_did`,

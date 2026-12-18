@@ -1,9 +1,9 @@
 // src-tauri/src/commands/vouchers.rs
 use crate::{
-    models::{FrontendError, FrontendNewVoucherData},
     AppState,
+    models::{FrontendError, FrontendNewVoucherData},
 };
-use human_money_core::{models::secure_container::ContainerConfig, NewVoucherData};
+use human_money_core::{NewVoucherData, models::secure_container::ContainerConfig};
 use log::{error, info};
 
 pub(crate) async fn create_new_voucher_impl(
@@ -74,6 +74,7 @@ pub(crate) async fn create_new_voucher_impl(
             validity_duration: data.validity_duration,
             non_redeemable_test_voucher: data.non_redeemable_test_voucher,
             layer2_anchor: explicit_anchor_bytes,
+            required_signatures: data.required_signatures,
         };
 
         let deletable_ms_opt = if explicit_anchor_bytes.is_none()
@@ -416,17 +417,28 @@ pub(crate) fn open_voucher_signing_request_impl(
                 .clone()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| v.nominal_value.unit.clone());
-            let display_currency = if is_test_voucher && !raw_currency.starts_with("TEST-") {
+            let display_currency = if is_test_voucher
+                && !raw_currency
+                    .trim_start()
+                    .to_ascii_uppercase()
+                    .starts_with("TEST")
+            {
                 format!("TEST-{}", raw_currency)
             } else {
                 raw_currency
             };
-            let display_standard_name =
-                if is_test_voucher && !v.voucher_standard.name.starts_with("TEST-") {
-                    format!("TEST-{}", v.voucher_standard.name)
-                } else {
-                    v.voucher_standard.name.clone()
-                };
+            let display_standard_name = if is_test_voucher
+                && !v
+                    .voucher_standard
+                    .name
+                    .trim_start()
+                    .to_ascii_uppercase()
+                    .starts_with("TEST")
+            {
+                format!("TEST-{}", v.voucher_standard.name)
+            } else {
+                v.voucher_standard.name.clone()
+            };
             let current_amount = v.nominal_value.amount.clone();
 
             let local_manifest = v.layer2_anchor.and_then(|aid| {
@@ -464,6 +476,8 @@ pub(crate) fn open_voucher_signing_request_impl(
                 .unwrap_or(false);
             let manifest_revision = resolved_manifest.as_ref().map(|m| m.revision);
 
+            let is_expired = v.is_expired(None);
+
             Ok(crate::models::FrontendVoucherDetails {
                 local_instance_id: format!(
                     "external-{}",
@@ -477,6 +491,9 @@ pub(crate) fn open_voucher_signing_request_impl(
                 is_test_voucher,
                 trust: Default::default(),
                 reduced_guarantor_protection,
+                is_expired,
+                expired_days: 0,
+                past_l2_retention: false,
                 manifest_revision,
                 anchor_manifest_json,
                 anchor_delegations_json,
@@ -545,6 +562,7 @@ pub(crate) fn create_detached_signature_response_bundle_impl(
     password: Option<String>,
     anchor_manifest_json: Option<String>,
     anchor_delegations_json: Option<String>,
+    statement: Option<String>,
     app_opt: Option<&tauri::AppHandle>,
     state: &AppState,
 ) -> Result<Vec<u8>, FrontendError> {
@@ -632,6 +650,7 @@ pub(crate) fn create_detached_signature_response_bundle_impl(
         .create_detached_signature_response_bundle(
             &core_voucher,
             &role,
+            statement.as_deref(),
             include_details,
             config,
             pw,
@@ -650,6 +669,7 @@ pub fn create_detached_signature_response_bundle(
     password: Option<String>,
     anchor_manifest_json: Option<String>,
     anchor_delegations_json: Option<String>,
+    statement: Option<String>,
     state: tauri::State<AppState>,
 ) -> Result<Vec<u8>, FrontendError> {
     create_detached_signature_response_bundle_impl(
@@ -660,6 +680,7 @@ pub fn create_detached_signature_response_bundle(
         password,
         anchor_manifest_json,
         anchor_delegations_json,
+        statement,
         Some(&app),
         &state,
     )
@@ -793,7 +814,11 @@ pub(crate) fn evaluate_guarantor_anchor_check_with_service(
         .allowed_signature_roles
         .iter()
         .any(|r| r.eq_ignore_ascii_case("guarantor"));
-    let requires_check = min_sigs > 0 && allows_guarantor;
+    let has_voucher_guarantor_req = core_voucher
+        .required_signatures
+        .iter()
+        .any(|(role, &count)| role.eq_ignore_ascii_case("guarantor") && count > 0);
+    let requires_check = (min_sigs > 0 || has_voucher_guarantor_req) && allows_guarantor;
 
     if !requires_check {
         return Ok(FrontendGuarantorAnchorCheckDto {
@@ -1013,7 +1038,7 @@ mod tests {
     use crate::settings::{InternalLifecycleState, SecurityPolicy};
     use ed25519_dalek::SigningKey;
     use human_money_core::{
-        humoco_proto::{encode_quarter, AnchorAuthority, AnchorManifest, NominatedBy, ServerEntry},
+        humoco_proto::{AnchorAuthority, AnchorManifest, NominatedBy, ServerEntry, encode_quarter},
         models::secure_container::{ContainerConfig, PrivacyMode},
         test_utils::{self, ACTORS},
         wallet::Wallet,
@@ -1027,7 +1052,11 @@ mod tests {
         .unwrap()
     }
 
-    fn make_server_entry(seed: u8, url: &str, nominated_by: NominatedBy) -> (ServerEntry, SigningKey) {
+    fn make_server_entry(
+        seed: u8,
+        url: &str,
+        nominated_by: NominatedBy,
+    ) -> (ServerEntry, SigningKey) {
         let sk = SigningKey::from_bytes(&[seed; 32]);
         let pub_bytes = sk.verifying_key().to_bytes();
         let entry = ServerEntry {
@@ -1237,6 +1266,7 @@ mod tests {
             expected_committee: None,
             force_reprobe: false,
             explicit_offline_only,
+            required_signatures: std::collections::BTreeMap::new(),
         }
     }
 
@@ -1258,12 +1288,8 @@ mod tests {
             pw,
         );
         svc_creator.unlock_session(pw, 600).unwrap();
-        let (mut svc_guarantor, _) = test_utils::setup_service_with_profile(
-            &dir_guard.0.join("g"),
-            &ACTORS.bob,
-            "Bob",
-            pw,
-        );
+        let (mut svc_guarantor, _) =
+            test_utils::setup_service_with_profile(&dir_guard.0.join("g"), &ACTORS.bob, "Bob", pw);
         svc_guarantor.unlock_session(pw, 600).unwrap();
         let creator_id = svc_creator
             .with_wallet(|w| w.get_user_id().to_string())
@@ -1389,11 +1415,16 @@ mod tests {
             None,
             None,
             None,
+            None,
             &guar_state,
         )
         .unwrap_err();
         assert_eq!(reject_err.code, "error.voucher.guarantorAnchorCheckFailed");
-        assert!(reject_err.message.contains(GUARANTOR_ISSUE_MISSING_ANCHOR_MANIFEST));
+        assert!(
+            reject_err
+                .message
+                .contains(GUARANTOR_ISSUE_MISSING_ANCHOR_MANIFEST)
+        );
 
         let check = evaluate_guarantor_anchor_check_impl(
             details.voucher,
@@ -1451,8 +1482,7 @@ mod tests {
             (id, p)
         };
 
-        let ft_toml =
-            test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+        let ft_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
         let minuto_toml =
             test_utils::generate_signed_standard_toml("voucher_standards/minuto_v1/standard.toml");
 
@@ -1517,6 +1547,7 @@ mod tests {
             false,
             ContainerConfig::TargetDid(creator_id, PrivacyMode::TrialDecryption),
             Some(pw.into()),
+            None,
             None,
             None,
             None,
@@ -1597,6 +1628,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             &signer_state,
         )
         .unwrap_err();
@@ -1608,6 +1640,7 @@ mod tests {
             false,
             ContainerConfig::TargetDid(creator_id, PrivacyMode::TrialDecryption),
             Some(pw.into()),
+            None,
             None,
             None,
             None,
@@ -1629,9 +1662,7 @@ mod tests {
         );
         let profile = svc.with_wallet(|w| w.profile.to_public_profile()).unwrap();
         let state = crate::test_support::create_test_state(svc);
-        let ft_toml = human_money_core::test_utils::generate_signed_standard_toml(
-            "voucher_standards/freetaler_v1/standard.toml",
-        );
+        let ft_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
 
         let err = create_new_voucher_impl(
             ft_toml.clone(),
@@ -1738,9 +1769,11 @@ mod tests {
         )
         .unwrap();
         assert!(!res_n1.passed);
-        assert!(res_n1
-            .issues
-            .contains(&GUARANTOR_ISSUE_SYBIL_BELOW_THRESHOLD.to_string()));
+        assert!(
+            res_n1
+                .issues
+                .contains(&GUARANTOR_ISSUE_SYBIL_BELOW_THRESHOLD.to_string())
+        );
 
         let rev2_manifest = build_migrated_rev2_manifest(
             &manifest_n1,
@@ -1782,9 +1815,11 @@ mod tests {
         .unwrap();
         assert!(!res_no_del.passed);
         assert_eq!(res_no_del.unverified_delegations_count, 2);
-        assert!(res_no_del
-            .issues
-            .contains(&GUARANTOR_ISSUE_SYBIL_BELOW_THRESHOLD.to_string()));
+        assert!(
+            res_no_del
+                .issues
+                .contains(&GUARANTOR_ISSUE_SYBIL_BELOW_THRESHOLD.to_string())
+        );
     }
 
     #[test]
@@ -1845,6 +1880,7 @@ mod tests {
             Some(rev1_json.clone()),
             Some(rev1_del_json.clone()),
             None,
+            None,
             &guar_state,
         )
         .unwrap_err();
@@ -1877,6 +1913,7 @@ mod tests {
             Some("{not-valid-manifest-json".into()),
             Some(rev1_del_json.clone()),
             None,
+            None,
             &guar_state,
         )
         .unwrap_err();
@@ -1898,6 +1935,7 @@ mod tests {
             Some(rev1_json),
             Some(rev1_del_json),
             None,
+            None,
             &guar_state,
         )
         .expect("S06-F1: first-contact guarantor signing must succeed");
@@ -1906,7 +1944,12 @@ mod tests {
             .service
             .lock()
             .unwrap()
-            .with_wallet(|w| w.profile.l2_anchor_manifests.get(&anchor_hex).map(|m| m.revision))
+            .with_wallet(|w| {
+                w.profile
+                    .l2_anchor_manifests
+                    .get(&anchor_hex)
+                    .map(|m| m.revision)
+            })
             .unwrap();
         assert_eq!(stored_rev, Some(1));
     }
@@ -2036,7 +2079,10 @@ mod tests {
 
         let (manifest, anchor_id, s1_sk, s2_sk, creator_mig_sk) = build_two_server_manifest(
             (41, 42, 43, 44),
-            ("https://private-lock-a.example", "https://private-lock-b.example"),
+            (
+                "https://private-lock-a.example",
+                "https://private-lock-b.example",
+            ),
             encode_quarter(2035, 4).unwrap(),
         );
         let creator_mig_pub_hex = hex::encode(creator_mig_sk.verifying_key().to_bytes());
@@ -2123,16 +2169,12 @@ mod tests {
             serde_json::Value::String("[{\"bogus\":true}]".to_string()),
         );
         let tampered_bytes = serde_json::to_vec(&outer_tampered).unwrap();
-        let opened_tampered =
-            open_voucher_signing_request_impl(&tampered_bytes, None, &svc_guarantor)
-                .expect("extra outer JSON keys must be ignored without breaking container decryption");
-        assert_eq!(
-            opened_tampered.anchor_manifest_json,
-            opened_target.anchor_manifest_json
-        );
-        assert_eq!(
-            opened_tampered.anchor_delegations_json,
-            opened_target.anchor_delegations_json
+        let err_tampered = open_voucher_signing_request_impl(&tampered_bytes, None, &svc_guarantor)
+            .expect_err("extra outer JSON keys must fail closed under strict v1 SecureContainer");
+        assert!(
+            err_tampered.message.contains("unknown field"),
+            "Expected unknown field rejection, got: {:?}",
+            err_tampered
         );
 
         let guar_state = AppState::new(svc_guarantor);
@@ -2144,6 +2186,7 @@ mod tests {
             Some(pw.to_string()),
             opened_target.anchor_manifest_json,
             opened_target.anchor_delegations_json,
+            None,
             None,
             &guar_state,
         )
@@ -2160,8 +2203,7 @@ mod tests {
         let guar_state = AppState::new(svc_guar);
 
         let minuto_toml = load_minuto_standard_toml();
-        let ft_toml =
-            test_utils::generate_signed_standard_toml("voucher_standards/freetaler_v1/standard.toml");
+        let ft_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
         let (manifest, anchor_id, s1_sk, s2_sk, _) = build_two_server_manifest(
             (61, 62, 63, 64),
             ("https://edge1.example", "https://edge2.example"),
@@ -2189,12 +2231,9 @@ mod tests {
             &svc_creator,
         )
         .unwrap();
-        let opened_test = open_voucher_signing_request_impl(
-            &ask_test,
-            None,
-            &guar_state.lock_service().unwrap(),
-        )
-        .unwrap();
+        let opened_test =
+            open_voucher_signing_request_impl(&ask_test, None, &guar_state.lock_service().unwrap())
+                .unwrap();
         assert!(opened_test.is_test_voucher);
         assert!(opened_test.display_currency.starts_with("TEST-"));
         assert!(!opened_test.display_currency.starts_with("TEST-TEST-"));
@@ -2273,12 +2312,16 @@ mod tests {
         .unwrap();
         assert!(!mismatch_res.passed);
         assert_eq!(mismatch_res.retention_ok, Some(false));
-        assert!(mismatch_res
-            .issues
-            .contains(&GUARANTOR_ISSUE_MANIFEST_ANCHOR_MISMATCH.to_string()));
-        assert!(mismatch_res
-            .issues
-            .contains(&GUARANTOR_ISSUE_RETENTION_MISMATCH.to_string()));
+        assert!(
+            mismatch_res
+                .issues
+                .contains(&GUARANTOR_ISSUE_MANIFEST_ANCHOR_MISMATCH.to_string())
+        );
+        assert!(
+            mismatch_res
+                .issues
+                .contains(&GUARANTOR_ISSUE_RETENTION_MISMATCH.to_string())
+        );
 
         // Without supplied manifest override, local manifest triggers banned-server rejection
         let banned_res = evaluate_guarantor_anchor_check_impl(
@@ -2297,8 +2340,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_create_new_voucher_explicit_anchor_template_guards_and_committee_mismatch() {
-        let dir_guard =
-            TempDirGuard(crate::test_support::temp_test_dir("vouchers_explicit_anchor"));
+        let dir_guard = TempDirGuard(crate::test_support::temp_test_dir(
+            "vouchers_explicit_anchor",
+        ));
         let pw = "StrongPassword123!";
         let svc = crate::test_support::setup_test_app(
             &dir_guard.0,
@@ -2308,9 +2352,7 @@ mod tests {
         );
         let profile = svc.with_wallet(|w| w.profile.to_public_profile()).unwrap();
         let state = crate::test_support::create_test_state(svc);
-        let ft_toml = human_money_core::test_utils::generate_signed_standard_toml(
-            "voucher_standards/freetaler_v1/standard.toml",
-        );
+        let ft_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
 
         let (manifest, anchor_id, s1_sk, _, _) = build_two_server_manifest(
             (81, 82, 83, 84),
@@ -2356,11 +2398,17 @@ mod tests {
             .unwrap_err();
         assert_eq!(committee_err.code, "error.voucher.l2CommitteeChanged");
         assert_eq!(
-            committee_err.details.get("expectedSource").map(String::as_str),
+            committee_err
+                .details
+                .get("expectedSource")
+                .map(String::as_str),
             Some("live")
         );
         assert_eq!(
-            committee_err.details.get("actualSource").map(String::as_str),
+            committee_err
+                .details
+                .get("actualSource")
+                .map(String::as_str),
             Some("none")
         );
     }
@@ -2478,8 +2526,9 @@ mod tests {
         {
             let mut s = guar_state.service.lock().unwrap();
             s.unlock_session(pw, 600).unwrap();
-            s.save_encrypted_data(
-                crate::l2_lifecycle::SERVER_OFFENDER_LIST_KEY,
+            s.save_blob(
+                crate::state::StorageTier::Sealed,
+                crate::state::STORE_SERVER_OFFENDERS.key,
                 b"{corrupt-offenders",
                 Some(pw),
             )
@@ -2500,6 +2549,188 @@ mod tests {
                 || corrupt_err.message.contains("Deserialization"),
             "corrupt offender store must fail closed with parse error, got: {:?}",
             corrupt_err
+        );
+    }
+
+    #[tokio::test]
+    async fn create_new_voucher_roundtrips_required_signatures_and_triggers_guarantor_anchor_check()
+    {
+        let dir_guard = TempDirGuard(crate::test_support::temp_test_dir("hm_req_sigs_tauri"));
+        let pw = "StrongPassword123!";
+        let svc = crate::test_support::setup_test_app(
+            &dir_guard.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let profile = svc.with_wallet(|w| w.profile.to_public_profile()).unwrap();
+        let state = crate::test_support::create_test_state(svc);
+        let ft_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+
+        // 1. Roundtrip: FreeTaler [0, 3] with required_signatures = {"guarantor": 3} -> Incomplete
+        let mut data = make_freetaler_voucher_data(&profile, "25.00", true, true);
+        data.required_signatures = std::collections::BTreeMap::from([("guarantor".into(), 3)]);
+        let created = create_new_voucher_impl(ft_toml.clone(), data, Some(pw.into()), &state)
+            .await
+            .expect("create_new_voucher_impl with valid required_signatures must succeed");
+        assert_eq!(
+            created.voucher.required_signatures,
+            std::collections::BTreeMap::from([("guarantor".into(), 3)])
+        );
+        assert_eq!(created.status, "incomplete");
+
+        // 2. Anchor check baseline vs voucher-level guarantor requirement on anchored FreeTaler [0, 3]
+        let mut anchored = created.voucher.clone();
+        anchored.layer2_anchor = Some(hex::encode([0x11u8; 32]));
+        let with_req = evaluate_guarantor_anchor_check_impl(
+            anchored.clone(),
+            ft_toml.clone(),
+            None,
+            None,
+            Some(pw),
+            &state,
+        )
+        .expect("check with required_signatures must evaluate");
+        assert!(with_req.required);
+        assert!(!with_req.passed);
+
+        // Case-insensitive guarantor role key triggers guarantor anchor check just as allowed_signature_roles does
+        let mut case_variant = anchored.clone();
+        case_variant.required_signatures =
+            std::collections::BTreeMap::from([("Guarantor".into(), 2)]);
+        let with_case_variant = evaluate_guarantor_anchor_check_impl(
+            case_variant,
+            ft_toml.clone(),
+            None,
+            None,
+            Some(pw),
+            &state,
+        )
+        .expect("check with case-variant Guarantor key must evaluate");
+        assert!(with_case_variant.required);
+        assert!(!with_case_variant.passed);
+
+        anchored.required_signatures.clear();
+        let without_req = evaluate_guarantor_anchor_check_impl(
+            anchored,
+            ft_toml.clone(),
+            None,
+            None,
+            Some(pw),
+            &state,
+        )
+        .expect("baseline check without required_signatures must evaluate");
+        assert!(!without_req.required);
+        assert!(without_req.passed);
+
+        // 3. Out-of-bounds required_signatures on Tauri creation fails closed before persisting
+        let mut oob_data = make_freetaler_voucher_data(&profile, "25.00", true, true);
+        oob_data.required_signatures = std::collections::BTreeMap::from([("guarantor".into(), 4)]);
+        let oob_err = create_new_voucher_impl(ft_toml, oob_data, Some(pw.into()), &state)
+            .await
+            .expect_err("required_signatures exceeding FreeTaler max=3 must fail");
+        assert!(
+            oob_err
+                .message
+                .contains("Invalid required_signatures configuration"),
+            "Expected Invalid required_signatures configuration error, got: {:?}",
+            oob_err
+        );
+    }
+
+    #[test]
+    fn test_create_detached_signature_response_statement_passthrough_and_bidi_rejection() {
+        let dir_guard = TempDirGuard(crate::test_support::temp_test_dir("vouchers_statement"));
+        let dir = &dir_guard.0;
+        let pw = "pw-statement";
+        let svc_creator = crate::test_support::setup_test_app(
+            &dir.join("creator"),
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let creator_id = svc_creator
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let minuto_toml =
+            test_utils::generate_signed_standard_toml("voucher_standards/minuto_v1/standard.toml");
+        let creator_state = AppState::new(svc_creator);
+        let fe_voucher: crate::models::FrontendVoucher = {
+            let mut s = creator_state.service.lock().unwrap();
+            s.create_new_voucher(
+                &minuto_toml,
+                human_money_core::NewVoucherData {
+                    creator_profile: human_money_core::models::profile::PublicProfile {
+                        id: Some(creator_id.clone()),
+                        first_name: Some("Alice".into()),
+                        last_name: Some("Creator".into()),
+                        ..Default::default()
+                    },
+                    nominal_value: human_money_core::models::voucher::ValueDefinition {
+                        amount: "40".into(),
+                        ..Default::default()
+                    },
+                    validity_duration: Some("P3Y".into()),
+                    ..Default::default()
+                },
+                Some(pw),
+            )
+            .unwrap()
+            .into()
+        };
+
+        let mut svc_signer = crate::test_support::setup_test_app(
+            &dir.join("signer"),
+            "Bob",
+            crate::test_support::BOB_PHRASE,
+            pw,
+        );
+        svc_signer.unlock_session(pw, 600).unwrap();
+        let signer_state = AppState::new(svc_signer);
+
+        // Forbidden Unicode BiDi override must fail closed with validation error
+        let bidi_err = create_detached_signature_response_bundle_impl(
+            fe_voucher.clone(),
+            "witness".into(),
+            false,
+            ContainerConfig::TargetDid(creator_id.clone(), PrivacyMode::TrialDecryption),
+            Some(pw.into()),
+            None,
+            None,
+            Some("bad\u{202E}rtl".into()),
+            None,
+            &signer_state,
+        )
+        .expect_err("BiDi override in signature statement must be rejected");
+        assert!(
+            bidi_err.message.contains("control character")
+                || bidi_err.message.contains("Invalid signature statement"),
+            "unexpected BiDi statement error: {:?}",
+            bidi_err
+        );
+
+        // Valid statement is trimmed, persisted in Endorsed local archive, and returned in overview
+        let sig_bytes = create_detached_signature_response_bundle_impl(
+            fe_voucher,
+            "witness".into(),
+            false,
+            ContainerConfig::TargetDid(creator_id, PrivacyMode::TrialDecryption),
+            Some(pw.into()),
+            None,
+            None,
+            Some("  Verified in person  ".into()),
+            None,
+            &signer_state,
+        )
+        .expect("Valid statement detached signing should succeed");
+        assert!(!sig_bytes.is_empty());
+
+        let overview =
+            crate::services::balance_service::get_endorsement_overview_impl(&signer_state).unwrap();
+        assert_eq!(overview.groups.len(), 1);
+        assert_eq!(
+            overview.groups[0].all_entries[0].statement.as_deref(),
+            Some("Verified in person")
         );
     }
 }

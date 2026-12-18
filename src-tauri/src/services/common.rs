@@ -58,9 +58,7 @@ pub(crate) fn get_wallet_master_seed(
     Ok(zeroize::Zeroizing::new(signing_key.to_bytes()))
 }
 
-pub(crate) use crate::services::sync_endpoints::{
-    canonical_drop_pub_hex, is_endpoint_revoked, normalize_sync_url,
-};
+pub(crate) use crate::services::sync_endpoints::{canonical_drop_pub_hex, normalize_sync_url};
 
 /// Unifies direct public-sync and stealth drop-channel signing across `sync`, `post`, and `backup`.
 pub(crate) struct DropChannelSigner<'a> {
@@ -131,6 +129,18 @@ pub(crate) fn are_dids_equal(a: &str, b: &str) -> bool {
     }
 }
 
+/// Built-in voucher standard TOMLs embedded directly in the binary (works identically on Desktop & Android).
+pub(crate) const BUNDLED_VOUCHER_STANDARD_ENTRIES: &[(&str, &str)] = &[
+    (
+        "minuto_v1",
+        include_str!("../../../voucher_standards/minuto_v1/standard.toml"),
+    ),
+    (
+        "freetaler_v1",
+        include_str!("../../../voucher_standards/freetaler_v1/standard.toml"),
+    ),
+];
+
 /// Loads built-in (`minuto_v1`, `freetaler_v1`), caller-supplied, and custom voucher standard TOMLs.
 pub(crate) fn load_all_standard_tomls(
     app: Option<&tauri::AppHandle>,
@@ -138,17 +148,23 @@ pub(crate) fn load_all_standard_tomls(
 ) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let mut built_in_uuids = std::collections::HashSet::new();
-    let minuto_toml =
-        include_str!("../../../voucher_standards/minuto_v1/standard.toml").to_string();
-    if let Ok((std, _)) = VoucherStandardDefinition::from_toml(&minuto_toml) {
-        built_in_uuids.insert(std.immutable.identity.uuid.clone());
-        map.insert(std.immutable.identity.uuid, minuto_toml);
+    for &(_slug, raw_toml) in BUNDLED_VOUCHER_STANDARD_ENTRIES {
+        if let Ok((std, _)) = VoucherStandardDefinition::from_toml(raw_toml) {
+            built_in_uuids.insert(std.immutable.identity.uuid.clone());
+            map.insert(std.immutable.identity.uuid, raw_toml.to_string());
+        }
     }
-    let freetaler_toml =
-        include_str!("../../../voucher_standards/freetaler_v1/standard.toml").to_string();
-    if let Ok((std, _)) = VoucherStandardDefinition::from_toml(&freetaler_toml) {
-        built_in_uuids.insert(std.immutable.identity.uuid.clone());
-        map.insert(std.immutable.identity.uuid, freetaler_toml);
+    #[cfg(test)]
+    {
+        let reg_uuid = human_money_core::test_utils::REGULAR_TEST_STANDARD
+            .0
+            .immutable
+            .identity
+            .uuid
+            .clone();
+        built_in_uuids.insert(reg_uuid.clone());
+        map.entry(reg_uuid)
+            .or_insert_with(|| human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone());
     }
     if let Some(extra_map) = extra {
         let mut extra_entries: Vec<(&String, &String)> = extra_map.iter().collect();
@@ -173,87 +189,58 @@ pub(crate) fn load_all_standard_tomls(
     map
 }
 
-/// Collects active, non-revoked, URL-validated backup sync descriptors in deterministic priority
-/// order (`own` -> `market_selected_syncs` -> `public_syncs`), deduplicated by normalized `write_url`.
+/// Loads the active own sync descriptor normalized for priority resolution (`status` defaults to `"active"`).
+pub(crate) fn load_active_own_sync_descriptor(
+    state: &AppState,
+    service: &mut AppService,
+    password: Option<&str>,
+) -> Option<crate::models::FrontendSyncDescriptor> {
+    state
+        .get_or_load_own_sync_descriptor(service, password)
+        .ok()
+        .flatten()
+        .map(|d| {
+            let mut fe: crate::models::FrontendSyncDescriptor = d.into();
+            if fe.status.trim().is_empty() || fe.status.eq_ignore_ascii_case("unverified") {
+                fe.status = "active".to_string();
+            }
+            fe
+        })
+}
+
+/// Collects active, non-revoked, non-paused URL-validated backup sync descriptors in deterministic
+/// priority order (`sync_priority_urls` if customized, else `own` -> `market_selected_syncs` ->
+/// `public_syncs`), deduplicated by normalized `write_url`.
 pub(crate) fn collect_backup_sync_targets(
     security_policy: &crate::settings::SecurityPolicy,
     own_sync_descriptor: Option<&humoco_market::DropDescriptor>,
     user_prefix: Option<&str>,
     max_count: Option<usize>,
 ) -> Vec<humoco_market::DropDescriptor> {
+    let own_fe: Option<crate::models::FrontendSyncDescriptor> = own_sync_descriptor.map(|d| {
+        let mut fe: crate::models::FrontendSyncDescriptor = d.clone().into();
+        if fe.status.trim().is_empty() || fe.status.eq_ignore_ascii_case("unverified") {
+            fe.status = "active".to_string();
+        }
+        fe
+    });
+    let resolved = crate::services::sync_endpoints::resolve_active_prioritized_sync_descriptors(
+        security_policy,
+        own_fe.as_ref(),
+        &[],
+        user_prefix,
+        Some("backup"),
+        max_count,
+    );
     let mut targets = Vec::new();
     let mut seen_write_urls = std::collections::HashSet::new();
-
-    let mut try_push = |mut desc: humoco_market::DropDescriptor| {
-        if let Some(cap) = max_count {
-            if targets.len() >= cap {
-                return;
-            }
-        }
-        let write_trimmed = desc.write_url.trim();
-        let read_trimmed = desc.read_url.trim();
-        if crate::sync_client::validate_sync_url(write_trimmed).is_err()
-            || crate::sync_client::validate_sync_read_url(read_trimmed).is_err()
-        {
-            return;
-        }
-        let Ok(clean_drop_pub) = canonical_drop_pub_hex(&desc.drop_pub) else {
-            return;
-        };
-        let slot_id = match desc
-            .slot_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(sid) => {
-                if humoco_market::parse_slot_id(sid).is_err() {
-                    return;
-                }
-                Some(sid.to_string())
-            }
-            None => None,
-        };
-        let norm_write = normalize_sync_url(write_trimmed);
+    for d in resolved {
+        let norm_write = normalize_sync_url(&d.write_url);
         if norm_write.is_empty() || !seen_write_urls.insert(norm_write) {
-            return;
-        }
-        desc.write_url = write_trimmed.to_string();
-        desc.read_url = read_trimmed.to_string();
-        desc.drop_pub = clean_drop_pub;
-        desc.slot_id = slot_id;
-        targets.push(desc);
-    };
-
-    if let Some(own) = own_sync_descriptor {
-        try_push(own.clone());
-    }
-
-    for sd in &security_policy.market_selected_syncs {
-        if is_endpoint_revoked(&sd.status) {
             continue;
         }
-        try_push(sd.clone().into());
+        targets.push(d.into());
     }
-
-    for pd in &security_policy.public_syncs {
-        if !pd.enabled || is_endpoint_revoked(&pd.status) {
-            continue;
-        }
-        let Ok(clean_access_pk) = canonical_drop_pub_hex(&pd.access_pubkey) else {
-            continue;
-        };
-        let Ok(slot_id) = humoco_market::format_slot_id(&clean_access_pk, user_prefix) else {
-            continue;
-        };
-        try_push(humoco_market::DropDescriptor {
-            write_url: pd.write_url.clone(),
-            read_url: pd.read_url.clone(),
-            slot_id: Some(slot_id),
-            drop_pub: pd.drop_pub.clone(),
-        });
-    }
-
     targets
 }
 
@@ -928,6 +915,7 @@ mod tests {
                 write_url: "https://friend1.example.org/sync.php".to_string(),
                 read_url: "https://friend1.example.org/data".to_string(),
                 drop_pub: pub4,
+                status: "active".to_string(),
                 ..Default::default()
             },
         ];
@@ -1061,11 +1049,17 @@ mod tests {
 
         let admin_sk = SigningKey::from_bytes(&[0x33u8; 32]);
         let admin_hex = hex::encode(admin_sk.verifying_key().as_bytes());
-        let lock_bytes = SigningKey::from_bytes(&[0x44u8; 32]).verifying_key().to_bytes();
+        let lock_bytes = SigningKey::from_bytes(&[0x44u8; 32])
+            .verifying_key()
+            .to_bytes();
         let lock_hex = hex::encode(lock_bytes);
-        let lock2_bytes = SigningKey::from_bytes(&[0x45u8; 32]).verifying_key().to_bytes();
+        let lock2_bytes = SigningKey::from_bytes(&[0x45u8; 32])
+            .verifying_key()
+            .to_bytes();
         let lock2_hex = hex::encode(lock2_bytes);
-        let lock3_bytes = SigningKey::from_bytes(&[0x46u8; 32]).verifying_key().to_bytes();
+        let lock3_bytes = SigningKey::from_bytes(&[0x46u8; 32])
+            .verifying_key()
+            .to_bytes();
         let lock3_hex = hex::encode(lock3_bytes);
         let w_url = "https://sync.example.org/sync.php";
         let r_url = "https://sync.example.org/data";
@@ -1103,17 +1097,27 @@ mod tests {
         let mut bad_sig = valid_del.clone();
         bad_sig.sig = "00".repeat(64);
         assert!(!is_valid_delegation_for_entry(&manifest_entry, &bad_sig));
-        let mut bad_scheme = make_signed_delegation(&admin_sk, &lock_hex, "http://10.0.0.1/s", r_url, 200);
+        let mut bad_scheme =
+            make_signed_delegation(&admin_sk, &lock_hex, "http://10.0.0.1/s", r_url, 200);
         assert!(!is_valid_delegation_for_entry(&manifest_entry, &bad_scheme));
         bad_scheme = make_signed_delegation(&admin_sk, &lock_hex, w_url, "http://10.0.0.1/d", 200);
         assert!(!is_valid_delegation_for_entry(&manifest_entry, &bad_scheme));
 
         let mut cache = std::collections::BTreeMap::new();
-        assert_eq!(collect_verified_delegations_for_manifest(&manifest, &cache), None);
-        assert_eq!(resolve_verified_server_locator(&manifest_entry, &cache), None);
+        assert_eq!(
+            collect_verified_delegations_for_manifest(&manifest, &cache),
+            None
+        );
+        assert_eq!(
+            resolve_verified_server_locator(&manifest_entry, &cache),
+            None
+        );
         assert_eq!(
             resolve_server_locator(&manifest_entry, &cache),
-            ("https://fallback.example/sync.php".to_string(), "https://fallback.example/data".to_string())
+            (
+                "https://fallback.example/sync.php".to_string(),
+                "https://fallback.example/data".to_string()
+            )
         );
 
         let embedded = std::collections::BTreeMap::from([(lock_hex.clone(), valid_del.clone())]);
@@ -1123,7 +1127,21 @@ mod tests {
         );
 
         // Cache entry resolution + URL/delegation mismatch guards
-        cache.insert(lock_hex.clone(), make_probe(&lock_hex, &admin_hex, w_url, r_url, true, 500, 20304, 14, 8, Some(valid_del.clone())));
+        cache.insert(
+            lock_hex.clone(),
+            make_probe(
+                &lock_hex,
+                &admin_hex,
+                w_url,
+                r_url,
+                true,
+                500,
+                20304,
+                14,
+                8,
+                Some(valid_del.clone()),
+            ),
+        );
         assert_eq!(
             resolve_verified_server_locator(&manifest_entry, &cache),
             Some((w_url.to_string(), r_url.to_string()))
@@ -1133,23 +1151,100 @@ mod tests {
         assert!(collected.contains(w_url));
 
         let mut url_mismatch_cache = cache.clone();
-        url_mismatch_cache.get_mut(&lock_hex).unwrap().write_url = "https://other.example/sync.php".into();
-        assert_eq!(resolve_verified_server_locator(&manifest_entry, &url_mismatch_cache), None);
-        assert_eq!(collect_verified_delegations_for_manifest(&manifest, &url_mismatch_cache), None);
+        url_mismatch_cache.get_mut(&lock_hex).unwrap().write_url =
+            "https://other.example/sync.php".into();
+        assert_eq!(
+            resolve_verified_server_locator(&manifest_entry, &url_mismatch_cache),
+            None
+        );
+        assert_eq!(
+            collect_verified_delegations_for_manifest(&manifest, &url_mismatch_cache),
+            None
+        );
 
         let mut del_invalid_cache = cache.clone();
-        del_invalid_cache.get_mut(&lock_hex).unwrap().delegation_valid = false;
-        assert_eq!(resolve_verified_server_locator(&manifest_entry, &del_invalid_cache), None);
-        assert_eq!(collect_verified_delegations_for_manifest(&manifest, &del_invalid_cache), None);
+        del_invalid_cache
+            .get_mut(&lock_hex)
+            .unwrap()
+            .delegation_valid = false;
+        assert_eq!(
+            resolve_verified_server_locator(&manifest_entry, &del_invalid_cache),
+            None
+        );
+        assert_eq!(
+            collect_verified_delegations_for_manifest(&manifest, &del_invalid_cache),
+            None
+        );
 
         // max_pow_base_bits_for_servers: ignores !passed or !delegation_valid, clamps at MAX_LOCK_POW_BITS
         let mut lc = InternalLifecycleState::default();
-        assert_eq!(max_pow_base_bits_for_servers(&lc, [lock_bytes]), DEFAULT_LOCK_POW_BASE_BITS);
-        lc.l2_probe_cache.insert(lock_hex.clone(), make_probe(&lock_hex, &admin_hex, w_url, r_url, true, 1, 1, 14, 8, Some(valid_del.clone())));
-        let mut no_del = make_probe(&lock2_hex, &admin_hex, w_url, r_url, true, 1, 1, 20, 8, None);
+        assert_eq!(
+            max_pow_base_bits_for_servers(&lc, [lock_bytes]),
+            DEFAULT_LOCK_POW_BASE_BITS
+        );
+        lc.l2_probe_cache.insert(
+            lock_hex.clone(),
+            make_probe(
+                &lock_hex,
+                &admin_hex,
+                w_url,
+                r_url,
+                true,
+                1,
+                1,
+                14,
+                8,
+                Some(valid_del.clone()),
+            ),
+        );
+        let mut no_del = make_probe(
+            &lock2_hex, &admin_hex, w_url, r_url, true, 1, 1, 20, 8, None,
+        );
         no_del.delegation_valid = false;
         lc.l2_probe_cache.insert(lock2_hex, no_del);
-        lc.l2_probe_cache.insert(lock3_hex.clone(), make_probe(&lock3_hex, &admin_hex, w_url, r_url, false, 1, 1, 20, 8, Some(valid_del)));
-        assert_eq!(max_pow_base_bits_for_servers(&lc, [lock_bytes, lock2_bytes, lock3_bytes]), 14);
+        lc.l2_probe_cache.insert(
+            lock3_hex.clone(),
+            make_probe(
+                &lock3_hex,
+                &admin_hex,
+                w_url,
+                r_url,
+                false,
+                1,
+                1,
+                20,
+                8,
+                Some(valid_del),
+            ),
+        );
+        assert_eq!(
+            max_pow_base_bits_for_servers(&lc, [lock_bytes, lock2_bytes, lock3_bytes]),
+            14
+        );
+    }
+
+    #[test]
+    fn test_app_builtin_standard_tomls_match_core_bytes_and_parse_v1() {
+        let app_minuto = include_str!("../../../voucher_standards/minuto_v1/standard.toml");
+        let app_freetaler = include_str!("../../../voucher_standards/freetaler_v1/standard.toml");
+        assert_eq!(
+            app_minuto,
+            human_money_core::BUILTIN_MINUTO_V1_TOML,
+            "App minuto_v1/standard.toml must stay byte-identical to Core"
+        );
+        assert_eq!(
+            app_freetaler,
+            human_money_core::BUILTIN_FREETALER_V1_TOML,
+            "App freetaler_v1/standard.toml must stay byte-identical to Core"
+        );
+        let (minuto_def, _) = VoucherStandardDefinition::from_toml(app_minuto)
+            .expect("bundled minuto_v1 TOML must verify cleanly");
+        assert!(!minuto_def.immutable.features.test_only);
+        assert_eq!(minuto_def.mutable.revision, 1);
+
+        let (freetaler_def, _) = VoucherStandardDefinition::from_toml(app_freetaler)
+            .expect("bundled freetaler_v1 TOML must verify cleanly");
+        assert!(freetaler_def.immutable.features.test_only);
+        assert_eq!(freetaler_def.mutable.revision, 1);
     }
 }

@@ -8,6 +8,7 @@ import {
     FrontendAdInput,
     FrontendForwardCardExport,
     FrontendImportCardResult,
+    FrontendKnownCardSummary,
     FrontendResolvedCardRecipient,
     FrontendMemberPolicyDto,
     FrontendSyncSetupDraft,
@@ -104,6 +105,10 @@ export const marketService = {
 
     getMarketView: async (password?: string): Promise<FrontendMarketSnapshot> => {
         return await invoke<FrontendMarketSnapshot>("get_market_view", password ? { password } : {});
+    },
+
+    getKnownCardNames: async (password?: string): Promise<FrontendKnownCardSummary[]> => {
+        return await invoke<FrontendKnownCardSummary[]>("get_known_card_names", password ? { password } : {});
     },
 
     exportForwardCard: async (did: string, password?: string): Promise<FrontendForwardCardExport> => {
@@ -257,10 +262,13 @@ export const marketService = {
 
     setSelectedUploadSyncs: async (
         syncs: FrontendSyncDescriptor[],
-        password?: string
+        password?: string,
+        options?: { priorityUrls?: string[]; disabledUrls?: string[] }
     ): Promise<FrontendSyncDescriptor[]> => {
         return await invoke<FrontendSyncDescriptor[]>("set_selected_upload_syncs", {
             syncs,
+            priorityUrls: options?.priorityUrls,
+            disabledUrls: options?.disabledUrls,
             password: password || undefined,
         });
     },
@@ -282,7 +290,8 @@ export const marketService = {
             if (hasRevokedOwnSyncs) {
                 notifySyncStatusUpdated();
             }
-            if (res.importedCards > 0 || (res.newAds ?? 0) > 0) {
+            const tombstones = res.appliedTombstones ?? 0;
+            if (res.importedCards > 0 || tombstones > 0 || (res.newAds ?? 0) > 0) {
                 emitAppEvent(APP_EVENTS.MARKET_CARD_UPDATED);
             }
             if (res.importedCards > 0) {
@@ -295,6 +304,7 @@ export const marketService = {
                 res.uploadedTo > 0 ||
                 res.polledSyncs > 0 ||
                 res.importedCards > 0 ||
+                tombstones > 0 ||
                 res.importedWotLists > 0 ||
                 hasRevokedOwnSyncs
             ) {
@@ -332,5 +342,9 @@ export const marketService = {
             newLevel,
             password: password || undefined,
         });
+    },
+
+    exportSyncUpdateZip: async (): Promise<number[]> => {
+        return await invoke<number[]>("export_sync_update_zip");
     },
 };

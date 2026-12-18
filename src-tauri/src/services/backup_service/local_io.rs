@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
     models::{
-        FrontendBackupInspectionDto, FrontendBackupSummaryDto, LocalProfileCollisionDto,
-        MnemonicIdentityPreviewDto, MnemonicLanguage,
+        FrontendBackupInspectionDto, FrontendBackupSummaryDto, FrontendExportedBackupDto,
+        LocalProfileCollisionDto, MnemonicIdentityPreviewDto, MnemonicLanguage,
     },
     services::fs_helpers::{
         cleanup_stale_tmp_restore_files, collect_custom_standards, get_wallet_data_dir,
@@ -17,71 +17,98 @@ use human_money_core::{
     AuthMethod, FileStorage, UserIdentity, Wallet,
 };
 
-pub(crate) fn export_backup_file_impl(
-    destination_path: &Path,
+pub(crate) fn build_portable_backup_container_impl(
     protection: BackupProtection<'_>,
     password: Option<&str>,
     service: &mut AppService,
     custom_standards: HashMap<String, String>,
-) -> Result<FrontendBackupSummaryDto, FrontendError> {
+) -> Result<FrontendExportedBackupDto, FrontendError> {
     let diff = service
         .create_differential_backup(None, protection, password)
         .map_err(FrontendError::from)?;
 
     let blobs_hex = encode_blobs_hex(diff.put_blobs);
     let timestamp = Utc::now().to_rfc3339();
+    let custom_standard_count = custom_standards.len();
     let container = PortableBackupContainer {
-        container_format: "humoco-app-backup-v1".to_string(),
+        container_format: BACKUP_CONTAINER_FORMAT_V1.to_string(),
         created_at: timestamp.clone(),
         manifest_hex: human_money_core::hex::encode(&diff.encrypted_manifest_bytes),
         blobs_hex,
         custom_standards,
     };
 
-    let container_bytes = serde_json::to_vec_pretty(&container)
+    let container_json = serde_json::to_string_pretty(&container)
         .map_err(|e| FrontendError::from(format!("Failed to serialize backup container: {}", e)))?;
-    write_file_atomic(destination_path, &container_bytes)?;
 
-    Ok(FrontendBackupSummaryDto {
-        total_blobs: diff.summary.total_blobs,
-        changed_blobs: diff.summary.changed_blobs,
-        deleted_blobs: diff.summary.deleted_blobs,
-        upload_bytes: diff.summary.upload_bytes,
-        timestamp,
-        destination_path: destination_path.to_string_lossy().to_string(),
-        custom_standard_count: container.custom_standards.len(),
+    Ok(FrontendExportedBackupDto {
+        container_json,
+        summary: FrontendBackupSummaryDto {
+            total_blobs: diff.summary.total_blobs,
+            changed_blobs: diff.summary.changed_blobs,
+            deleted_blobs: diff.summary.deleted_blobs,
+            upload_bytes: diff.summary.upload_bytes,
+            timestamp,
+            destination_path: String::new(),
+            custom_standard_count,
+        },
     })
 }
 
+pub(crate) fn export_wallet_backup_file_with_standards_impl(
+    protection_mode: BackupProtectionMode,
+    backup_password: Option<&str>,
+    password: Option<&str>,
+    state: &AppState,
+    custom_standards: HashMap<String, String>,
+) -> Result<FrontendExportedBackupDto, FrontendError> {
+    let (_expected_mode, protection) = parse_protection_mode(protection_mode, backup_password)?;
+    let (mut service, resolved_pw) =
+        state.authorize_and_lock_secret(crate::state::RequiredAccess::Full, password)?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    let exported =
+        build_portable_backup_container_impl(protection, pw, &mut service, custom_standards)?;
+
+    log::info!(
+        "Prepared portable wallet backup container (blobs={}, bytes={})",
+        exported.summary.total_blobs,
+        exported.summary.upload_bytes
+    );
+
+    Ok(exported)
+}
+
 pub(crate) fn export_wallet_backup_file_impl(
-    destination_path: &str,
     protection_mode: BackupProtectionMode,
     backup_password: Option<&str>,
     password: Option<&str>,
     state: &AppState,
     app: &tauri::AppHandle,
-) -> Result<FrontendBackupSummaryDto, FrontendError> {
-    let (_expected_mode, protection) = parse_protection_mode(protection_mode, backup_password)?;
+) -> Result<FrontendExportedBackupDto, FrontendError> {
     let custom_standards = collect_custom_standards(app);
+    export_wallet_backup_file_with_standards_impl(
+        protection_mode,
+        backup_password,
+        password,
+        state,
+        custom_standards,
+    )
+}
+
+pub(crate) fn mark_wallet_backup_exported_impl(
+    password: Option<&str>,
+    state: &AppState,
+) -> Result<(), FrontendError> {
     let (mut service, resolved_pw) =
         state.authorize_and_lock_secret(crate::state::RequiredAccess::Full, password)?;
     let pw = resolved_pw.as_deref().map(String::as_str);
-    let summary = export_backup_file_impl(
-        Path::new(destination_path),
-        protection,
-        pw,
-        &mut service,
-        custom_standards,
-    )?;
-
     state
         .mutate_internal_lifecycle(&mut service, pw, |lc| {
             lc.last_backup_at = Some(Utc::now().to_rfc3339());
             lc.backup_dirty = false;
         })
         .map_err(FrontendError::from)?;
-
-    Ok(summary)
+    Ok(())
 }
 
 pub(crate) fn sync_backup_folder_impl(
@@ -145,6 +172,11 @@ pub(crate) fn sync_backup_folder_impl(
     }
 
     let timestamp = Utc::now().to_rfc3339();
+    log::debug!(
+        "Synced local backup folder (changed={}, deleted={})",
+        diff.summary.changed_blobs,
+        diff.summary.deleted_blobs
+    );
     Ok(FrontendBackupSummaryDto {
         total_blobs: diff.summary.total_blobs,
         changed_blobs: diff.summary.changed_blobs,

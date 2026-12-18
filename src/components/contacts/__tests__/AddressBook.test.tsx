@@ -20,10 +20,12 @@ vi.mock('../../../context/SessionContext', () => {
   };
 });
 
+const mockNavigate = vi.fn();
 const mockNavigateToSettingsSection = vi.fn();
 const mockGoBack = vi.fn();
 vi.mock('../../../context/NavigationContext', () => ({
   useOptionalNavigation: () => ({
+    navigate: mockNavigate,
     navigateToSettingsSection: mockNavigateToSettingsSection,
     goBack: mockGoBack,
   }),
@@ -934,5 +936,98 @@ describe('AddressBook Component', () => {
       expect(screen.getByText(/delete permission denied/i)).toBeInTheDocument();
     });
     expect(screen.getByText(/John Doe/i)).toBeInTheDocument();
+  });
+
+  it('renders trust circle size and calm mini-graphic from WoT summary', async () => {
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_contacts') return Promise.resolve(mockContacts);
+      if (cmd === 'get_wot_summary') {
+        return Promise.resolve({
+          ratedContactsCount: 2,
+          verifiedHumansCount: 0,
+          closeConfidantsCount: 1,
+          friendsCount: 1,
+          acquaintancesCount: 0,
+          extendedReachableCount: 5,
+          reachableNetworkCount: 7,
+          importedPeerListsCount: 2,
+          ownListVersion: 1,
+          ownListMaxHops: 2,
+          providerFiltersCount: 0,
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(<AddressBook onBack={mockOnBack} />);
+
+    expect(await screen.findByTestId('wot-trust-circle-card')).toBeInTheDocument();
+    expect(screen.getByTestId('wot-mini-graphic')).toBeInTheDocument();
+    expect(screen.getByTestId('wot-trust-circle-total')).toHaveTextContent(/7/);
+    expect(screen.getByTestId('wot-trust-circle-direct')).toHaveTextContent(/2/);
+    expect(screen.getByTestId('wot-trust-circle-extended')).toHaveTextContent(/\+5/);
+  });
+
+  it('renders 3-tier breakdown (direct, friends-of-friends, 3rd+ degree) when split counts are provided', async () => {
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_contacts') return Promise.resolve(mockContacts);
+      if (cmd === 'get_wot_summary') {
+        return Promise.resolve({
+          ratedContactsCount: 3,
+          verifiedHumansCount: 0,
+          closeConfidantsCount: 1,
+          friendsCount: 2,
+          acquaintancesCount: 0,
+          extendedReachableCount: 11,
+          friendsOfFriendsCount: 7,
+          furtherReachableCount: 4,
+          reachableNetworkCount: 14,
+          importedPeerListsCount: 3,
+          ownListVersion: 1,
+          ownListMaxHops: 3,
+          providerFiltersCount: 0,
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(<AddressBook onBack={mockOnBack} />);
+
+    expect(await screen.findByTestId('wot-trust-circle-card')).toBeInTheDocument();
+    expect(screen.getByTestId('wot-trust-circle-total')).toHaveTextContent(/14/);
+    expect(screen.getByTestId('wot-trust-circle-direct')).toHaveTextContent(/3/);
+    expect(screen.getByTestId('wot-trust-circle-hop2')).toHaveTextContent(/\+7/);
+    expect(screen.getByTestId('wot-trust-circle-hop3')).toHaveTextContent(/\+4/);
+    expect(screen.queryByTestId('wot-trust-circle-extended')).not.toBeInTheDocument();
+  });
+
+  it('shows business card jump button for contacts with known cards and navigates to marketplace', async () => {
+    mockNavigate.mockClear();
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_contacts') return Promise.resolve(mockContacts);
+      if (cmd === 'get_known_card_names') {
+        return Promise.resolve([
+          {
+            did: 'shop:ab12@did:key:z123',
+            canonicalDid: 'did:key:z123',
+            displayName: 'John Card',
+            pictureUrl: null,
+            activeAdsCount: 2,
+          },
+        ]);
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(<AddressBook onBack={mockOnBack} />);
+
+    const cardBtn = await screen.findByTestId('open-contact-card-did:key:z123');
+    expect(cardBtn).toHaveTextContent('2');
+    fireEvent.click(cardBtn);
+
+    expect(mockNavigate).toHaveBeenCalledWith({
+      view: 'marketplace',
+      selectedDid: 'shop:ab12@did:key:z123',
+    });
   });
 });

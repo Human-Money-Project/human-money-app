@@ -94,6 +94,7 @@ async fn unseal_recovery_master_payload(
 
     // NOTE: On error, session_file_path is NOT deleted so user can retry!
     // Offload heavy Argon2id derivation to the blocking threadpool.
+    let share_count = matching_entries.len();
     let master_payload = tokio::task::spawn_blocking(move || {
         let ans_refs = [
             answers[0].as_str(),
@@ -103,11 +104,15 @@ async fn unseal_recovery_master_payload(
         recover_master_payload_from_shares(&matching_entries, &ans_refs)
     })
     .await
-    .map_err(|e| FrontendError::from(format!("Recovery KDF task failed: {}", e)))?
+    .map_err(|e| {
+        log::warn!("Recovery KDF task failed: {}", e);
+        FrontendError::from(format!("Recovery KDF task failed: {}", e))
+    })?
     .map_err(|err| match err {
         humoco_market::MarketError::Crypto(ref msg)
             if msg.starts_with("AEAD master unsealing failed") =>
         {
+            log::warn!("Recovery master payload unseal failed: wrong security answers");
             FrontendError::with_code(
                 "error.recovery.wrongAnswers",
                 format!(
@@ -116,8 +121,17 @@ async fn unseal_recovery_master_payload(
                 ),
             )
         }
-        other => FrontendError::from(other),
+        other => {
+            log::warn!("Recovery master payload unseal failed: {}", other);
+            FrontendError::from(other)
+        }
     })?;
+
+    log::info!(
+        "Recovery master payload unsealed (epoch={}, shares={})",
+        rotation_epoch,
+        share_count
+    );
 
     Ok((session, master_payload))
 }
@@ -649,38 +663,18 @@ async fn create_seed_only_recovered_profile(
                 crate::state::PendingProfileLock::None
             };
 
-            crate::state::save_encrypted_json(
-                &mut service,
-                crate::settings::UI_PREFERENCES_KEY,
-                &crate::settings::UiPreferences::default(),
-                Some(&new_password),
-            )
-            .map_err(FrontendError::from)?;
-            crate::state::save_encrypted_json(
-                &mut service,
-                crate::settings::SECURITY_POLICY_KEY,
-                &crate::settings::SecurityPolicy::default(),
-                Some(&new_password),
-            )
-            .map_err(FrontendError::from)?;
-            crate::state::save_local_sidecar_json(
-                &mut service,
-                crate::settings::INTERNAL_LIFECYCLE_STATE_KEY,
-                &crate::settings::InternalLifecycleState::default(),
-                Some(&new_password),
-            )
-            .map_err(FrontendError::from)?;
-
-            let initial_state = RecoveryOwnerState {
-                rotation_epoch,
-                ..Default::default()
-            };
-            save_recovery_owner_state_with_cache(
-                state,
-                &mut service,
-                &initial_state,
-                Some(&new_password),
-            )?;
+            let mut init_batch = crate::state::ProfileBatchCommit::new();
+            init_batch
+                .ui_preferences(crate::settings::UiPreferences::default())
+                .security_policy(crate::settings::SecurityPolicy::default())
+                .internal_lifecycle(crate::settings::InternalLifecycleState::default())
+                .recovery_owner(RecoveryOwnerState {
+                    rotation_epoch,
+                    ..Default::default()
+                });
+            init_batch
+                .commit(state, &mut service, Some(&new_password))
+                .map_err(FrontendError::from)?;
 
             if !folder.is_empty() {
                 let _ = record_profile_metadata_in_dir(
@@ -765,6 +759,11 @@ pub async fn complete_social_recovery_impl(
     app_opt: Option<&tauri::AppHandle>,
 ) -> Result<RecoveryCompletionResultDto, FrontendError> {
     validate_recovery_completion_params(&mode, &new_password, &local_instance_id)?;
+    log::info!(
+        "Starting social recovery completion (mode={}, epoch={})",
+        mode,
+        rotation_epoch
+    );
     let normalized_bip39_passphrase: Option<&str> =
         bip39_passphrase.as_deref().filter(|p| !p.is_empty());
 

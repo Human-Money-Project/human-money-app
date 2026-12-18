@@ -12,11 +12,12 @@ const mockStandardsWithNames = [
 
 const mockParsedStandard: VoucherStandardDefinition = {
     immutable: {
-        identity: { uuid: 'freetaler-uuid', name: 'FreeTaler', abbreviation: 'Taler', issuerId: '0:is@did:key:z6Mkexample' },
-        blueprint: { unit: 'Taler', primaryRedemptionType: 'goodsOrServices', collateralType: 'personalGuarantee' },
+        identity: { uuid: 'freetaler-uuid', name: 'FreeTaler', issuerId: '0:is@did:key:z6Mkexample' },
+        blueprint: { unit: 'Taler', abbreviation: 'Taler', collateralType: 'personal_guarantee' },
         features: {
             allowPartialTransfers: true,
             balancesAreSummable: true,
+            testOnly: false,
             amountDecimalPlaces: 4,
             privacyMode: 'public',
             allowedTTypes: [],
@@ -30,9 +31,10 @@ const mockParsedStandard: VoucherStandardDefinition = {
         customRules: {},
     },
     mutable: {
+        revision: 1,
         metadata: { issuerName: 'Human Money Project', keywords: [] },
         appConfig: { defaultValidityDuration: 'P1Y' },
-        i18n: { descriptions: {}, footnotes: {}, collateralDescriptions: {} },
+        i18n: {},
     },
 };
 
@@ -158,5 +160,285 @@ describe('VoucherBasicsForm', () => {
         const unitSelect = content.querySelector('select') as HTMLSelectElement;
         fireEvent.change(unitSelect, { target: { value: 'M' } });
         expect(onValidityUnitChange).toHaveBeenCalledWith('M');
+    });
+
+    it('locks real voucher mode and shows explanatory hint when isTestOnlyLocked is true', () => {
+        const onNonRedeemableChange = vi.fn();
+        renderForm({
+            nonRedeemable: true,
+            isTestOnlyLocked: true,
+            onNonRedeemableChange,
+        });
+
+        const realBtn = screen.getByTestId('voucher-mode-real') as HTMLButtonElement;
+        expect(realBtn).toBeDisabled();
+        expect(screen.getByTestId('voucher-test-only-lock-hint')).toBeInTheDocument();
+
+        fireEvent.click(realBtn);
+        expect(onNonRedeemableChange).not.toHaveBeenCalled();
+    });
+
+    it('renders all 4 signature-requirement UI states cleanly based on standard issuance rules', () => {
+        // 1. max == 0 -> hidden
+        const { rerender } = renderForm({ parsedStandard: mockParsedStandard });
+        expect(screen.queryByTestId('required-signatures-readonly')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('required-signatures-card')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('required-signatures-advanced-toggle')).not.toBeInTheDocument();
+
+        // 2. min == max && 1 role (Minuto [2, 2]) -> read-only info box
+        const minutoLike: VoucherStandardDefinition = {
+            ...mockParsedStandard,
+            immutable: {
+                ...mockParsedStandard.immutable,
+                issuance: {
+                    ...mockParsedStandard.immutable.issuance,
+                    additionalSignaturesRange: [2, 2],
+                    allowedSignatureRoles: ['guarantor'],
+                },
+            },
+        };
+        rerender(
+            <UiModeProvider initialMode="simple">
+                <VoucherBasicsForm
+                    standards={mockStandardsWithNames}
+                    selectedStandardId="minuto_v1"
+                    onStandardChange={() => {}}
+                    amount=""
+                    onAmountChange={() => {}}
+                    validityValue={1}
+                    onValidityValueChange={() => {}}
+                    validityUnit="Y"
+                    onValidityUnitChange={() => {}}
+                    nonRedeemable={true}
+                    onNonRedeemableChange={() => {}}
+                    isLoading={false}
+                    errors={{}}
+                    standardRef={{ current: null }}
+                    amountRef={{ current: null }}
+                    parsedStandard={minutoLike}
+                />
+            </UiModeProvider>
+        );
+        expect(screen.getByTestId('required-signatures-readonly')).toBeInTheDocument();
+        expect(screen.queryByTestId('required-sig-inc-guarantor')).not.toBeInTheDocument();
+
+        // 3. min > 0 && min < max ([1, 10]) -> visible stepper card in simple mode
+        const onReqChange = vi.fn();
+        const variableStd: VoucherStandardDefinition = {
+            ...mockParsedStandard,
+            immutable: {
+                ...mockParsedStandard.immutable,
+                issuance: {
+                    ...mockParsedStandard.immutable.issuance,
+                    additionalSignaturesRange: [1, 10],
+                    allowedSignatureRoles: ['guarantor'],
+                },
+            },
+        };
+        rerender(
+            <UiModeProvider initialMode="simple">
+                <VoucherBasicsForm
+                    standards={mockStandardsWithNames}
+                    selectedStandardId="var"
+                    onStandardChange={() => {}}
+                    amount=""
+                    onAmountChange={() => {}}
+                    validityValue={1}
+                    onValidityValueChange={() => {}}
+                    validityUnit="Y"
+                    onValidityUnitChange={() => {}}
+                    nonRedeemable={true}
+                    onNonRedeemableChange={() => {}}
+                    isLoading={false}
+                    errors={{}}
+                    standardRef={{ current: null }}
+                    amountRef={{ current: null }}
+                    parsedStandard={variableStd}
+                    requiredSignatures={{ guarantor: 2 }}
+                    onRequiredSignaturesChange={onReqChange}
+                />
+            </UiModeProvider>
+        );
+        expect(screen.getByTestId('required-signatures-card')).toBeInTheDocument();
+        expect(screen.getByTestId('required-sig-count-guarantor')).toHaveTextContent('2');
+        fireEvent.click(screen.getByTestId('required-sig-inc-guarantor'));
+        expect(onReqChange).toHaveBeenCalledWith({ guarantor: 3 });
+
+        // 4. min == 0 && max > 0 (FreeTaler [0, 3]) -> hidden in simple mode, tucked under Advanced in expert mode
+        const optionalStd: VoucherStandardDefinition = {
+            ...mockParsedStandard,
+            immutable: {
+                ...mockParsedStandard.immutable,
+                issuance: {
+                    ...mockParsedStandard.immutable.issuance,
+                    additionalSignaturesRange: [0, 3],
+                    allowedSignatureRoles: ['guarantor'],
+                },
+            },
+        };
+        rerender(
+            <UiModeProvider initialMode="simple">
+                <VoucherBasicsForm
+                    standards={mockStandardsWithNames}
+                    selectedStandardId="freetaler_v1"
+                    onStandardChange={() => {}}
+                    amount=""
+                    onAmountChange={() => {}}
+                    validityValue={1}
+                    onValidityValueChange={() => {}}
+                    validityUnit="Y"
+                    onValidityUnitChange={() => {}}
+                    nonRedeemable={true}
+                    onNonRedeemableChange={() => {}}
+                    isLoading={false}
+                    errors={{}}
+                    standardRef={{ current: null }}
+                    amountRef={{ current: null }}
+                    parsedStandard={optionalStd}
+                />
+            </UiModeProvider>
+        );
+        expect(screen.queryByTestId('required-signatures-advanced-toggle')).not.toBeInTheDocument();
+
+        rerender(
+            <UiModeProvider initialMode="expert">
+                <VoucherBasicsForm
+                    standards={mockStandardsWithNames}
+                    selectedStandardId="freetaler_v1"
+                    onStandardChange={() => {}}
+                    amount=""
+                    onAmountChange={() => {}}
+                    validityValue={1}
+                    onValidityValueChange={() => {}}
+                    validityUnit="Y"
+                    onValidityUnitChange={() => {}}
+                    nonRedeemable={true}
+                    onNonRedeemableChange={() => {}}
+                    isLoading={false}
+                    errors={{}}
+                    standardRef={{ current: null }}
+                    amountRef={{ current: null }}
+                    parsedStandard={optionalStd}
+                />
+            </UiModeProvider>
+        );
+        expect(screen.getByTestId('required-signatures-advanced-toggle')).toBeInTheDocument();
+    });
+
+    it('enforces decrement/lower/upper bounds and multi-role sum capping on steppers', () => {
+        const onReqChange = vi.fn();
+        const singleRangeStd: VoucherStandardDefinition = {
+            ...mockParsedStandard,
+            immutable: {
+                ...mockParsedStandard.immutable,
+                issuance: {
+                    ...mockParsedStandard.immutable.issuance,
+                    additionalSignaturesRange: [2, 5],
+                    allowedSignatureRoles: ['guarantor'],
+                },
+            },
+        };
+
+        const { rerender } = render(
+            <UiModeProvider initialMode="simple">
+                <VoucherBasicsForm
+                    standards={mockStandardsWithNames}
+                    selectedStandardId="freetaler_v1"
+                    onStandardChange={() => {}}
+                    amount=""
+                    onAmountChange={() => {}}
+                    validityValue={1}
+                    onValidityValueChange={() => {}}
+                    validityUnit="Y"
+                    onValidityUnitChange={() => {}}
+                    nonRedeemable={true}
+                    onNonRedeemableChange={() => {}}
+                    isLoading={false}
+                    errors={{}}
+                    standardRef={{ current: null }}
+                    amountRef={{ current: null }}
+                    parsedStandard={singleRangeStd}
+                    requiredSignatures={{ guarantor: 2 }}
+                    onRequiredSignaturesChange={onReqChange}
+                />
+            </UiModeProvider>,
+        );
+
+        // At lower bound (2 == min): decrement disabled, increment enabled
+        expect(screen.getByTestId('required-sig-dec-guarantor')).toBeDisabled();
+        expect(screen.getByTestId('required-sig-inc-guarantor')).toBeEnabled();
+
+        // At upper bound (5 == max): increment disabled, decrement enabled & emits 4
+        rerender(
+            <UiModeProvider initialMode="simple">
+                <VoucherBasicsForm
+                    standards={mockStandardsWithNames}
+                    selectedStandardId="freetaler_v1"
+                    onStandardChange={() => {}}
+                    amount=""
+                    onAmountChange={() => {}}
+                    validityValue={1}
+                    onValidityValueChange={() => {}}
+                    validityUnit="Y"
+                    onValidityUnitChange={() => {}}
+                    nonRedeemable={true}
+                    onNonRedeemableChange={() => {}}
+                    isLoading={false}
+                    errors={{}}
+                    standardRef={{ current: null }}
+                    amountRef={{ current: null }}
+                    parsedStandard={singleRangeStd}
+                    requiredSignatures={{ guarantor: 5 }}
+                    onRequiredSignaturesChange={onReqChange}
+                />
+            </UiModeProvider>,
+        );
+        expect(screen.getByTestId('required-sig-inc-guarantor')).toBeDisabled();
+        expect(screen.getByTestId('required-sig-dec-guarantor')).toBeEnabled();
+        fireEvent.click(screen.getByTestId('required-sig-dec-guarantor'));
+        expect(onReqChange).toHaveBeenCalledWith({ guarantor: 4 });
+
+        // Multi-role sum cap: guarantor=3 + witness=2 == max 5 locks both increment buttons,
+        // while decrementing guarantor keeps witness=2 untouched
+        const multiRoleStd: VoucherStandardDefinition = {
+            ...mockParsedStandard,
+            immutable: {
+                ...mockParsedStandard.immutable,
+                issuance: {
+                    ...mockParsedStandard.immutable.issuance,
+                    additionalSignaturesRange: [2, 5],
+                    allowedSignatureRoles: ['guarantor', 'witness'],
+                },
+            },
+        };
+        onReqChange.mockClear();
+        rerender(
+            <UiModeProvider initialMode="simple">
+                <VoucherBasicsForm
+                    standards={mockStandardsWithNames}
+                    selectedStandardId="freetaler_v1"
+                    onStandardChange={() => {}}
+                    amount=""
+                    onAmountChange={() => {}}
+                    validityValue={1}
+                    onValidityValueChange={() => {}}
+                    validityUnit="Y"
+                    onValidityUnitChange={() => {}}
+                    nonRedeemable={true}
+                    onNonRedeemableChange={() => {}}
+                    isLoading={false}
+                    errors={{}}
+                    standardRef={{ current: null }}
+                    amountRef={{ current: null }}
+                    parsedStandard={multiRoleStd}
+                    requiredSignatures={{ guarantor: 3, witness: 2 }}
+                    onRequiredSignaturesChange={onReqChange}
+                />
+            </UiModeProvider>,
+        );
+        expect(screen.getByTestId('required-sig-inc-guarantor')).toBeDisabled();
+        expect(screen.getByTestId('required-sig-inc-witness')).toBeDisabled();
+        fireEvent.click(screen.getByTestId('required-sig-dec-guarantor'));
+        expect(onReqChange).toHaveBeenCalledWith({ guarantor: 2, witness: 2 });
     });
 });

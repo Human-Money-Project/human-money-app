@@ -17,7 +17,7 @@ import { describeAppNotice } from "../../utils/appNotices";
 interface ActiveToast {
     id: string;
     noticeId?: string;
-    category: "payment" | "inquiry" | "market" | "trust" | "info";
+    category: "payment" | "message" | "market" | "trust" | "info";
     title: string;
     subtitle?: string;
     target?: AppState;
@@ -25,7 +25,7 @@ interface ActiveToast {
 
 export const EventToastStack: React.FC = () => {
     const { t } = useTranslation();
-    const { isAuthenticated } = useSession();
+    const { isAuthenticated, protectAction } = useSession();
     const { navigate } = useNavigation();
 
     const [toasts, setToasts] = useState<ActiveToast[]>([]);
@@ -145,7 +145,7 @@ export const EventToastStack: React.FC = () => {
         switch (category) {
             case "payment":
                 return <Wallet size={16} className="text-emerald-600" />;
-            case "inquiry":
+            case "message":
                 return <MessageSquare size={16} className="text-theme-primary" />;
             case "market":
                 return <Store size={16} className="text-sky-600" />;
@@ -160,7 +160,9 @@ export const EventToastStack: React.FC = () => {
         dismissToast(toast.id);
         if (toast.noticeId && typeof marketService?.markAppNoticesRead === "function") {
             try {
-                await marketService.markAppNoticesRead(toast.noticeId);
+                await protectAction(async (pwd) => {
+                    await marketService.markAppNoticesRead(toast.noticeId, pwd || undefined);
+                });
                 notifyAppNoticesUpdated();
             } catch {
                 // ignore
@@ -173,7 +175,7 @@ export const EventToastStack: React.FC = () => {
 
     return (
         <div
-            className="fixed bottom-4 right-4 z-50 flex flex-col gap-2.5 w-80 sm:w-96 max-w-[calc(100vw-2rem)] pointer-events-none"
+            className="fixed bottom-20 md:bottom-4 right-4 z-50 flex flex-col gap-2.5 w-80 sm:w-96 max-w-[calc(100vw-2rem)] pointer-events-none"
             data-testid="event-toast-stack"
         >
             {toasts.map((toast) => (

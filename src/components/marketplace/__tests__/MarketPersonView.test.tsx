@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MarketPersonView } from '../MarketPersonView';
+import { UiModeProvider } from '../../../context/UiModeContext';
 import { Contact, FrontendMarketPerson } from '../../../types';
 import { marketService } from '../../../services/marketService';
 import { contactService } from '../../../services/contactService';
@@ -29,7 +30,26 @@ vi.mock('../../../services/contactService', () => ({
 
 vi.mock('../../../services/postService', () => ({
   postService: {
-    sendMarketInquiryViaPost: vi.fn().mockResolvedValue(undefined),
+    getPostInboxSummary: vi.fn().mockResolvedValue({
+      pendingSignRequests: [],
+      pendingWotHandshakes: [],
+      messageThreads: [],
+      unacknowledgedPayments: [],
+      unsupportedMessages: [],
+      pendingTolerancePayments: [],
+    }),
+    startMessageThreadViaPost: vi.fn().mockResolvedValue({
+      threadId: 'thr_bob_1',
+      counterpartyDid: 'did:key:z6MkuBob456',
+      counterpartyName: 'Bob Builder',
+      context: { kind: 'direct' },
+      messages: [],
+      createdAt: 1000,
+      updatedAt: 1000,
+      unread: false,
+      replySyncs: [],
+      isContact: false,
+    }),
   },
 }));
 
@@ -47,12 +67,13 @@ vi.mock('../../../context/NavigationContext', () => ({
   }),
 }));
 
-vi.mock('../../../context/SessionContext', () => ({
-  useSession: () => ({
-    protectAction: vi.fn(async <T,>(cb: (pw?: string) => Promise<T>) => cb('mock-password')),
-  }),
-  useOptionalSession: () => null,
-}));
+vi.mock('../../../context/SessionContext', () => {
+  const protectAction = vi.fn(async <T,>(cb: (pw?: string) => Promise<T>) => cb('mock-password'));
+  return {
+    useSession: () => ({ protectAction }),
+    useOptionalSession: () => ({ protectAction }),
+  };
+});
 
 describe('MarketPersonView Component', () => {
   const basePerson: FrontendMarketPerson = {
@@ -273,21 +294,40 @@ describe('MarketPersonView Component', () => {
     const subDid = 'shop:ab12@did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH';
     const onBack = vi.fn();
 
-    render(
-      <MarketPersonView
-        person={{
-          ...basePerson,
-          did: 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH',
-          recipientDid: subDid,
-        }}
-        onBack={onBack}
-      />
+    const { container } = render(
+      <UiModeProvider initialMode="simple">
+        <MarketPersonView
+          person={{
+            ...basePerson,
+            did: 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH',
+            recipientDid: subDid,
+            profile: { id: subDid },
+            skills: [],
+          }}
+          onBack={onBack}
+        />
+      </UiModeProvider>
+    );
+    expect(container.textContent).not.toContain('did:key:');
+    expect(screen.getByText(/Unbekannte Person|Unknown person/i)).toBeInTheDocument();
+
+    const expertRender = render(
+      <UiModeProvider initialMode="expert">
+        <MarketPersonView
+          person={{
+            ...basePerson,
+            did: 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH',
+            recipientDid: subDid,
+          }}
+          onBack={onBack}
+        />
+      </UiModeProvider>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /Zurück|Back/i }));
+    fireEvent.click(expertRender.getAllByRole('button', { name: /Zurück|Back/i })[1]);
     expect(onBack).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole('button', { name: /^Bezahlen$|^Pay$/i }));
+    fireEvent.click(expertRender.getAllByRole('button', { name: /^Bezahlen$|^Pay$/i })[1]);
     expect(mockNavigate).toHaveBeenCalledWith({
       view: 'send_vouchers',
       initialRecipientId: subDid,
@@ -336,37 +376,69 @@ describe('MarketPersonView Component', () => {
     });
   });
 
-  it('opens inquiry modal, warns when sync is missing, submits via postService, and surfaces errors', async () => {
-    vi.mocked(postService.sendMarketInquiryViaPost)
+  it('opens compose message modal, disables submit when sync is missing, submits when reachable, and surfaces errors', async () => {
+    vi.mocked(postService.startMessageThreadViaPost)
       .mockRejectedValueOnce(new Error('Sync delivery failed'))
-      .mockResolvedValueOnce({} as never);
+      .mockResolvedValueOnce({
+        threadId: 'thr_bob_1',
+        counterpartyDid: basePerson.did,
+        counterpartyName: 'Bob Builder',
+        context: { kind: 'direct' },
+        messages: [],
+        createdAt: 1000,
+        updatedAt: 1000,
+        unread: false,
+        replySyncs: [],
+        isContact: false,
+      });
 
-    render(<MarketPersonView person={{ ...basePerson, cardSyncs: [] }} onBack={vi.fn()} />);
+    const { rerender } = render(<MarketPersonView person={{ ...basePerson, cardSyncs: [] }} onBack={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole('button', { name: /Anfrage senden|Send Inquiry/i }));
+    fireEvent.click(screen.getByTestId('market-person-message-btn'));
 
-    expect(screen.getByText(/keinen Sync-Dienst auf ihrer Visitenkarte|does not currently have a sync service/i)).toBeInTheDocument();
+    expect(screen.getByTestId('compose-no-sync-warning')).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId('compose-message-input'), {
+      target: { value: '  Hallo Bob, passt Samstag?  ' },
+    });
+    expect(screen.getByTestId('compose-message-submit')).toBeDisabled();
+    expect(postService.startMessageThreadViaPost).not.toHaveBeenCalled();
 
-    const textarea = screen.getByPlaceholderText(/Kurze Notiz|Short note/i);
+    fireEvent.click(screen.getByRole('button', { name: /^Abbrechen$|^Cancel$|^Close$|^Schließen$/i }));
+
+    rerender(
+      <MarketPersonView
+        person={{
+          ...basePerson,
+          cardSyncs: [{ readUrl: 'https://bob.example/sync.php', writeUrl: 'https://bob.example/sync.php', dropPub: 'pub' }],
+        }}
+        onBack={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByTestId('market-person-message-btn'));
+    expect(screen.queryByTestId('compose-no-sync-warning')).not.toBeInTheDocument();
+
+    const textarea = screen.getByTestId('compose-message-input');
     fireEvent.change(textarea, { target: { value: '  Hallo Bob, passt Samstag?  ' } });
+    expect(screen.getByTestId('compose-message-submit')).toBeEnabled();
 
-    const submitButtons = screen.getAllByRole('button', { name: /Anfrage senden|Send Inquiry/i });
-    fireEvent.click(submitButtons[submitButtons.length - 1]);
+    fireEvent.click(screen.getByTestId('compose-message-submit'));
 
     expect(await screen.findByText('Sync delivery failed')).toBeInTheDocument();
-    expect(postService.sendMarketInquiryViaPost).toHaveBeenCalledWith(
+    expect(postService.startMessageThreadViaPost).toHaveBeenCalledWith(
       basePerson.did,
-      { kind: 'person', skillTitle: undefined },
+      { kind: 'direct' },
       'Hallo Bob, passt Samstag?',
-      [],
+      [{ readUrl: 'https://bob.example/sync.php', writeUrl: 'https://bob.example/sync.php', dropPub: 'pub' }],
       'mock-password'
     );
 
-    fireEvent.click(submitButtons[submitButtons.length - 1]);
-    expect(await screen.findByText(/Anfrage erfolgreich gesendet!|Inquiry successfully sent!/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('compose-message-submit'));
+    expect(await screen.findByTestId('compose-message-feedback')).toHaveTextContent(
+      /Nachricht gesendet|Message sent/i
+    );
   });
 
-  it('hides inquiry triggers when allowInquiries is false', () => {
+  it('hides skill and ad message triggers when allowInquiries is false', () => {
     render(
       <MarketPersonView
         person={{
@@ -378,7 +450,7 @@ describe('MarketPersonView Component', () => {
       />
     );
 
-    expect(screen.queryByRole('button', { name: /Anfrage senden|Send Inquiry/i })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('market-person-message-btn')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Anfragen$|^Inquire$/i })).not.toBeInTheDocument();
   });
 

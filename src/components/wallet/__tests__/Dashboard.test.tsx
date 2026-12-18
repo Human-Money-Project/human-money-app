@@ -8,6 +8,7 @@ import { settingsService } from '../../../services/settingsService';
 import { transferService } from '../../../services/transferService';
 import { contactService } from '../../../services/contactService';
 import { marketService } from '../../../services/marketService';
+import { postService } from '../../../services/postService';
 import { recoveryService } from '../../../services/recoveryService';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { AggregatedBalance, VoucherSummary, AppConfigDto, IntegrityReport } from '../../../types';
@@ -18,6 +19,7 @@ vi.mock('../../../services/settingsService');
 vi.mock('../../../services/transferService');
 vi.mock('../../../services/contactService');
 vi.mock('../../../services/marketService');
+vi.mock('../../../services/postService');
 vi.mock('../../../services/recoveryService');
 vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({
     writeText: vi.fn(),
@@ -139,6 +141,25 @@ describe('Dashboard Component', () => {
         mockIntegrityReport = null;
         vi.mocked(writeText).mockResolvedValue(undefined);
         vi.mocked(recoveryService.getRecoveryProtectionStatus).mockResolvedValue(null as never);
+        vi.mocked(postService.getPostInboxSummary).mockResolvedValue({
+            pendingSignRequests: [],
+            pendingWotHandshakes: [],
+            messageThreads: [],
+            unacknowledgedPayments: [],
+        });
+        vi.mocked(postService.syncPostChannels).mockResolvedValue({
+            uploadedTo: 0,
+            polledSyncs: 0,
+            importedPayments: 0,
+            importedReceipts: 0,
+            importedSignatures: 0,
+            newSignRequests: 0,
+            newWotHandshakes: 0,
+            newMessageThreads: 0,
+            newThreadMessages: 0,
+            prunedBoxes: 0,
+            errors: [],
+        });
         vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValue({
             connectedCount: 0,
             pendingCount: 0,
@@ -191,7 +212,7 @@ describe('Dashboard Component', () => {
         });
     });
 
-    it('hides net balance toggle and user ID pill in simple mode', async () => {
+    it('hides net balance toggle and omits duplicate top identity header in simple mode', async () => {
         render(
             <UiModeProvider initialMode="simple">
                 <Dashboard />
@@ -204,10 +225,27 @@ describe('Dashboard Component', () => {
 
         expect(screen.queryByText('dashboard.modeNet')).not.toBeInTheDocument();
         expect(screen.queryByTestId('tech-id')).not.toBeInTheDocument();
+        expect(screen.queryByText('Alice')).not.toBeInTheDocument();
     });
 
-    it('shows balance breakdown popover when clicking the info button', async () => {
-        render(<Dashboard />);
+    it('shows balance breakdown popover only in expert mode and hides info button in simple mode', async () => {
+        const simpleRender = render(
+            <UiModeProvider initialMode="simple">
+                <Dashboard />
+            </UiModeProvider>
+        );
+
+        await waitFor(() => {
+            expect(screen.getByText('Minuto Standard')).toBeInTheDocument();
+        });
+        expect(screen.queryByLabelText('dashboard.balanceDetailsTooltip')).not.toBeInTheDocument();
+        simpleRender.unmount();
+
+        render(
+            <UiModeProvider initialMode="expert">
+                <Dashboard />
+            </UiModeProvider>
+        );
 
         await waitFor(() => {
             expect(screen.getByText('Minuto Standard')).toBeInTheDocument();
@@ -246,21 +284,18 @@ describe('Dashboard Component', () => {
         });
     });
 
-    it('provides copyable TechId in expert mode', async () => {
+    it('omits duplicate TechId and profile header pill even in expert mode because Sidebar shows identity', async () => {
         render(
             <UiModeProvider initialMode="expert">
                 <Dashboard />
             </UiModeProvider>
         );
         await waitFor(() => {
-            expect(screen.getByTestId('tech-id-value')).toHaveTextContent('did:key:own');
-            expect(screen.getByTestId('tech-id-copy')).toBeInTheDocument();
+            expect(screen.getByText(/700[.,]00/)).toBeInTheDocument();
         });
 
-        fireEvent.click(screen.getByTestId('tech-id-copy'));
-        await waitFor(() => {
-            expect(writeText).toHaveBeenCalledWith('did:key:own');
-        });
+        expect(screen.queryByTestId('tech-id')).not.toBeInTheDocument();
+        expect(screen.queryByText('Alice')).not.toBeInTheDocument();
     });
 
     it('renders primary action bar at the top with send, receive, and create buttons', async () => {
@@ -395,7 +430,12 @@ describe('Dashboard Component', () => {
         firstRender.unmount();
 
         vi.mocked(contactService.getContacts).mockResolvedValue([
-            { did: 'did:key:contact1', name: 'Bob', isFavorite: false } as never,
+            {
+                did: 'did:key:contact1',
+                profile: { id: 'did:key:contact1', firstName: 'Bob' },
+                tags: [],
+                addedAt: '2024-01-01T00:00:00Z',
+            },
         ]);
         vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValue({
             connectedCount: 1,
@@ -433,5 +473,131 @@ describe('Dashboard Component', () => {
             expect(screen.getByText('Minuto Standard')).toBeInTheDocument();
         });
         expect(screen.queryByTestId('first-steps-checklist')).not.toBeInTheDocument();
+    });
+
+    it('omits unread-messages-dashboard-card even when inbox has unread threads', async () => {
+        vi.mocked(postService.getPostInboxSummary).mockResolvedValue({
+            pendingSignRequests: [],
+            pendingWotHandshakes: [],
+            messageThreads: [
+                {
+                    threadId: 'thr-dash-1',
+                    counterpartyDid: 'did:key:zBob',
+                    counterpartyName: 'Bob',
+                    context: { kind: 'direct' },
+                    messages: [{ msgId: 'm1', sender: 'peer', text: 'Hi', createdAt: 1000 }],
+                    createdAt: 1000,
+                    updatedAt: 1000,
+                    unread: true,
+                    replySyncs: [],
+                    isContact: true,
+                },
+            ],
+            unacknowledgedPayments: [],
+        });
+
+        render(<Dashboard />);
+
+        await waitFor(() => {
+            expect(screen.getByText(/700[.,]00/)).toBeInTheDocument();
+        });
+        expect(screen.queryByTestId('unread-messages-dashboard-card')).not.toBeInTheDocument();
+    });
+
+    it('shows risk-based backup warning at zero balance when contacts exist, and omits it on zero-risk empty wallet', async () => {
+        vi.mocked(voucherService.getTotalBalanceByCurrency).mockResolvedValue([]);
+        vi.mocked(voucherService.getSummaries).mockResolvedValue([]);
+        vi.mocked(contactService.getContacts).mockResolvedValue([]);
+
+        const zeroRiskRender = render(<Dashboard />);
+        await waitFor(() => {
+            expect(screen.getByTestId('dashboard-empty-balances')).toBeInTheDocument();
+        });
+        expect(screen.queryByTestId('protection-warning-banner')).not.toBeInTheDocument();
+        zeroRiskRender.unmount();
+
+        vi.mocked(contactService.getContacts).mockResolvedValue([
+            {
+                did: 'did:key:alice',
+                profile: { id: 'did:key:alice', firstName: 'Alice' },
+                tags: [],
+                addedAt: '2026-01-01T00:00:00Z',
+            },
+        ]);
+
+        render(<Dashboard />);
+        const banner = await screen.findByTestId('protection-warning-banner');
+        fireEvent.click(banner);
+        expect(mockNavigate).toHaveBeenCalledWith({
+            view: 'settings',
+            initialSection: 'backup',
+        });
+    });
+
+    it('routes protection-warning-banner to security when voucher backup is healthy and only identity recovery is missing', async () => {
+        vi.mocked(recoveryService.getRecoveryProtectionStatus).mockResolvedValue({
+            hasVoucher: true,
+            confirmedGuardiansCount: 0,
+            requiredThreshold: 0,
+            guardians: [],
+            emergencySheetConfirmedAt: null,
+            hasIdentityRecovery: false,
+            syncBackupCount: 1,
+            hasSyncBackup: true,
+            hasLocalBackup: true,
+            hasVoucherBackup: true,
+            guardianWards: [],
+            rehearsalDue: false,
+        });
+        vi.mocked(settingsService.getConfig).mockResolvedValue({
+            ...mockConfig,
+            lifecycle: {
+                ...mockConfig.lifecycle,
+                lastBackupAt: new Date().toISOString(),
+            },
+        });
+
+        render(<Dashboard />);
+        const banner = await screen.findByTestId('protection-warning-banner');
+        fireEvent.click(banner);
+        expect(mockNavigate).toHaveBeenCalledWith({
+            view: 'settings',
+            initialSection: 'security',
+        });
+    });
+
+    it('groups multiple pending sign requests into one expandable banner', async () => {
+        vi.mocked(postService.getPostInboxSummary).mockResolvedValue({
+            pendingSignRequests: [
+                {
+                    msgId: 'sig-1',
+                    senderDid: 'did:key:z1',
+                    senderName: 'Bob',
+                    createdAt: 1000,
+                    replySyncs: [],
+                    containerBytes: [1, 2],
+                },
+                {
+                    msgId: 'sig-2',
+                    senderDid: 'did:key:z2',
+                    senderName: 'Clara',
+                    createdAt: 1001,
+                    replySyncs: [],
+                    containerBytes: [3, 4],
+                },
+            ],
+            pendingWotHandshakes: [],
+            messageThreads: [],
+            unacknowledgedPayments: [],
+        });
+
+        render(<Dashboard />);
+
+        const groupCard = await screen.findByTestId('pending-sign-requests-group-card');
+        expect(groupCard).toHaveTextContent('dashboard.pendingSignRequestsGroupTitle:2');
+        expect(screen.queryAllByTestId('pending-sign-request-card')).toHaveLength(0);
+
+        fireEvent.click(screen.getByTestId('toggle-sign-requests-group-button'));
+        expect(screen.getAllByTestId('pending-sign-request-card')).toHaveLength(2);
     });
 });

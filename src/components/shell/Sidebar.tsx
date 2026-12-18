@@ -7,11 +7,13 @@ import { useNavigation } from '../../context/NavigationContext';
 import { useUiMode } from '../../context/UiModeContext';
 import { profileService } from '../../services/profileService';
 import { integrityService } from '../../services/integrityService';
+import { postService } from '../../services/postService';
 import { error } from "@tauri-apps/plugin-log";
 import { stringifyError } from '../../utils/errorHelper';
 import { openOwnProfileEditor } from '../../utils/syncEvents';
 import { Disclosure } from '../ui/Disclosure';
 import { TechId } from '../ui/TechId';
+import { UiModeToggle } from '../ui/UiModeToggle';
 import { UserAvatar } from '../ui/UserAvatar';
 import { 
   LayoutDashboard, 
@@ -26,13 +28,15 @@ import {
   Bug,
   BookOpen,
   Lock,
-  Store
+  Store,
+  MessageSquare
 } from 'lucide-react';
 
 export const INTERNAL_VIEWS = [
   'logged_in', 
   'wallet', 
   'marketplace',
+  'messages',
   'transaction_history', 
   'address_book', 
   'conflict_list', 
@@ -75,8 +79,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
   const currentView = appState.view;
   const isLoggedIn = isAuthenticated;
 
-  // Local state for fetched conflicts count if not passed via props
+  // Local state for fetched conflicts count and unread messages badge
   const [fetchedClaimsCount, setFetchedClaimsCount] = useState<number>(0);
+  const [unreadMessagesCount, setUnreadMessagesCount] = useState<number>(0);
   const effectiveOpenClaims = openClaimsCount !== undefined ? openClaimsCount : fetchedClaimsCount;
   const [userId, setUserId] = useState<string>('');
 
@@ -105,6 +110,30 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
       window.removeEventListener('humoco:post-inbox-updated', onRefresh);
     };
   }, [openClaimsCount, isLoggedIn]);
+
+  useEffect(() => {
+    if (!isLoggedIn || typeof postService?.getPostInboxSummary !== 'function') {
+      setUnreadMessagesCount(0);
+      return;
+    }
+    let isMounted = true;
+    const loadUnreadMessages = () => {
+      Promise.resolve(postService.getPostInboxSummary())
+        .then((summary) => {
+          if (!isMounted) return;
+          const unread = (summary?.messageThreads || []).filter((t) => t.unread).length;
+          setUnreadMessagesCount(unread);
+        })
+        .catch(() => {});
+    };
+    loadUnreadMessages();
+    const onRefresh = () => loadUnreadMessages();
+    window.addEventListener('humoco:post-inbox-updated', onRefresh);
+    return () => {
+      isMounted = false;
+      window.removeEventListener('humoco:post-inbox-updated', onRefresh);
+    };
+  }, [isLoggedIn]);
 
   useEffect(() => {
     if (!isLoggedIn || typeof profileService?.getUserId !== 'function') {
@@ -150,6 +179,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
       items: [
         { id: 'address_book', label: t('contacts.addressBook'), icon: Contact, view: { view: 'address_book' } },
         { id: 'marketplace', label: t('marketplace.title'), icon: Store, view: { view: 'marketplace' } },
+        { id: 'messages', label: t('sidebar.messages', 'Nachrichten'), icon: MessageSquare, view: { view: 'messages' } },
       ]
     }
   ];
@@ -215,7 +245,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
                 name={displayProfileName || profileName || t('common.guest')}
               />
             </div>
-            <div className="flex flex-col min-w-0">
+            <div className="flex flex-col min-w-0 flex-1">
               <h2 className="text-sm font-bold text-theme-secondary truncate flex items-center gap-1.5">
                 {(displayProfileName || profileName) || (hasCachedSession ? t('auth.loggedIn') : t('auth.sessionLocked'))}
                 {!hasCachedSession && (displayProfileName || profileName) && (
@@ -253,11 +283,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
               )}
               {isExpert && userId && (
                 <div
-                  className="mt-1"
+                  className="mt-1 min-w-0 max-w-full"
                   data-testid="sidebar-user-id"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <TechId value={userId} kind="did" compact />
+                  <TechId value={userId} kind="did" compact truncateMiddle />
                 </div>
               )}
             </div>
@@ -314,7 +344,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
                         />
                         <span className="text-sm">{item.label}</span>
                       </div>
-                      {active && <ChevronRight size={14} className="text-theme-primary/50" />}
+                      <div className="flex items-center gap-1.5">
+                        {item.id === 'messages' && unreadMessagesCount > 0 && (
+                          <span
+                            data-testid="sidebar-unread-messages-badge"
+                            className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-theme-primary text-white"
+                          >
+                            {unreadMessagesCount}
+                          </span>
+                        )}
+                        {active && <ChevronRight size={14} className="text-theme-primary/50" />}
+                      </div>
                     </button>
                   );
                 })}
@@ -353,52 +393,44 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
             </div>
           )}
 
-          {/* Collapsible 'Mehr' section (Expert mode only; Help lives in footer) */}
+          {/* Collapsible 'Mehr' section (Expert mode only; Help & Bug Report live in footer) */}
           {isExpert && (
             <Disclosure
               storageKey="humoco_sidebar_more_open"
               toggleTestId="sidebar-more-toggle"
               contentTestId="sidebar-more-content"
-              indicatorDot={effectiveOpenClaims > 0}
-              indicatorDotTestId="sidebar-more-indicator-dot"
-              indicatorDotTitle={t('conflict.fraudReports')}
               className="space-y-2 pt-2 border-t border-theme-subtle/40"
               buttonClassName="w-full flex items-center justify-between px-4 py-2 text-[11px] font-bold text-theme-placeholder uppercase tracking-[0.15em] hover:text-theme-primary transition-colors cursor-pointer"
               contentClassName="space-y-1 animate-in fade-in duration-150"
               title={t('sidebar.groupMore', 'Mehr')}
             >
-                  {/* Konflikte */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigate({ view: 'conflict_list' });
-                      setSidebarOpen(false);
-                    }}
-                    className={`w-full group flex items-center justify-between px-4 py-2.5 rounded-xl transition-all duration-200 cursor-pointer ${
-                      isActive('conflict_list')
-                        ? "bg-theme-primary/10 text-theme-primary font-semibold shadow-sm"
-                        : "text-theme-light hover:bg-bg-app hover:text-theme-secondary"
-                    }`}
-                    data-testid="sidebar-more-item-conflicts"
-                  >
-                    <div className="flex items-center gap-3">
-                      <ShieldAlert
-                        size={18}
-                        className={`transition-transform duration-200 group-hover:scale-110 ${
-                          isActive('conflict_list') ? "text-theme-primary" : "text-theme-placeholder"
-                        }`}
-                      />
-                      <span className="text-sm">{t('conflict.fraudReports')}</span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {effectiveOpenClaims > 0 && (
-                        <span className="px-1.5 py-0.5 text-[10px] font-bold bg-rose-500 text-white rounded-full">
-                          {effectiveOpenClaims}
-                        </span>
-                      )}
+                  {/* Konflikte (omitted here when already promoted to top-level on open claims) */}
+                  {effectiveOpenClaims === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigate({ view: 'conflict_list' });
+                        setSidebarOpen(false);
+                      }}
+                      className={`w-full group flex items-center justify-between px-4 py-2.5 rounded-xl transition-all duration-200 cursor-pointer ${
+                        isActive('conflict_list')
+                          ? "bg-theme-primary/10 text-theme-primary font-semibold shadow-sm"
+                          : "text-theme-light hover:bg-bg-app hover:text-theme-secondary"
+                      }`}
+                      data-testid="sidebar-more-item-conflicts"
+                    >
+                      <div className="flex items-center gap-3">
+                        <ShieldAlert
+                          size={18}
+                          className={`transition-transform duration-200 group-hover:scale-110 ${
+                            isActive('conflict_list') ? "text-theme-primary" : "text-theme-placeholder"
+                          }`}
+                        />
+                        <span className="text-sm">{t('conflict.fraudReports')}</span>
+                      </div>
                       {isActive('conflict_list') && <ChevronRight size={14} className="text-theme-primary/50" />}
-                    </div>
-                  </button>
+                    </button>
+                  )}
 
                   {/* Unterstützen */}
                   <button
@@ -424,32 +456,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
                       <span className="text-sm">{t('common.supportMenu')}</span>
                     </div>
                     {currentView === 'support' && <ChevronRight size={14} className="text-theme-primary/50" />}
-                  </button>
-
-                  {/* Fehler melden */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigate({ view: 'bug_report' });
-                      setSidebarOpen(false);
-                    }}
-                    className={`w-full group flex items-center justify-between px-4 py-2.5 rounded-xl transition-all duration-200 cursor-pointer ${
-                      currentView === 'bug_report'
-                        ? "bg-theme-primary/10 text-theme-primary font-semibold shadow-sm"
-                        : "text-theme-light hover:bg-bg-app hover:text-theme-secondary"
-                    }`}
-                    data-testid="sidebar-more-item-bug"
-                  >
-                    <div className="flex items-center gap-3">
-                      <Bug
-                        size={18}
-                        className={`transition-transform duration-200 group-hover:scale-110 ${
-                          currentView === 'bug_report' ? "text-theme-primary" : "text-theme-placeholder"
-                        }`}
-                      />
-                      <span className="text-sm">{t('common.bugReportMenu')}</span>
-                    </div>
-                    {currentView === 'bug_report' && <ChevronRight size={14} className="text-theme-primary/50" />}
                   </button>
             </Disclosure>
           )}
@@ -492,17 +498,35 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
             <Settings size={18} className={currentView === 'settings' ? "text-theme-primary" : "text-theme-placeholder"} />
             <span className="text-sm">{t('settings.title')}</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              navigate({ view: 'bug_report' });
+              setSidebarOpen(false);
+            }}
+            className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-xl transition-all duration-200 cursor-pointer ${
+              currentView === 'bug_report'
+                ? "bg-theme-primary/10 text-theme-primary font-semibold"
+                : "text-theme-light hover:bg-bg-app hover:text-theme-secondary"
+            }`}
+            data-testid="sidebar-bug-report-button"
+          >
+            <Bug size={18} className={currentView === 'bug_report' ? "text-theme-primary" : "text-theme-placeholder"} />
+            <span className="text-sm">{t('common.bugReportMenu')}</span>
+          </button>
           
           <button 
             onClick={handleLogout}
-            className="w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-theme-light hover:bg-red-50 hover:text-theme-error transition-all duration-200 cursor-pointer"
+            className="w-full group flex items-center gap-3 px-4 py-2.5 rounded-xl text-theme-light hover:bg-red-50 hover:text-theme-error transition-all duration-200 cursor-pointer"
             data-testid="sidebar-logout-button"
           >
             <LogOut size={18} className="text-theme-placeholder group-hover:text-theme-error" />
             <span className="text-sm">{t('auth.logout')}</span>
           </button>
 
-          <div className="pt-4 text-center">
+          <div className="pt-2 flex flex-col items-center gap-2">
+            <UiModeToggle variant="compact" />
             <span className="text-[10px] font-medium text-theme-placeholder bg-theme-subtle/30 px-2 py-1 rounded-full">
               {t('common.version', { version: appVersion })}
             </span>

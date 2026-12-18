@@ -33,15 +33,40 @@ fn summary_from_register(reg: &humoco_wot::TrustRegister) -> FrontendWotSummaryD
     let rated_contacts_count = reg.own_contacts.values().filter(|e| e.level >= 1).count();
     let verified_humans_count = reg.own_contacts.values().filter(|e| e.level == 0).count();
     let close_confidants_count = reg.own_contacts.values().filter(|e| e.level == 3).count();
+    let friends_count = reg.own_contacts.values().filter(|e| e.level == 2).count();
+    let acquaintances_count = reg.own_contacts.values().filter(|e| e.level == 1).count();
     let imported_peer_lists_count = reg.raw_list_store.len();
     let own_list_version = reg.own_signed_list.as_ref().map(|l| l.v);
     let own_list_max_hops = reg.policy.own_list_max_hops;
     let provider_filters_count = reg.provider_filters.len();
 
+    let max_depth = reg.policy.max_eval_depth.max(1);
+    let graph = reg.get_or_build_graph_cache();
+    let distances = graph.shortest_distances_from_self();
+    let friends_of_friends_count = distances
+        .values()
+        .filter(|&&dist| dist == 2 && dist <= max_depth)
+        .count();
+    let further_reachable_count = distances
+        .values()
+        .filter(|&&dist| dist >= 3 && dist <= max_depth)
+        .count();
+    let extended_reachable_count = friends_of_friends_count + further_reachable_count;
+    let reachable_network_count = distances
+        .values()
+        .filter(|&&dist| dist >= 1 && dist <= max_depth)
+        .count();
+
     FrontendWotSummaryDto {
         rated_contacts_count,
         verified_humans_count,
         close_confidants_count,
+        friends_count,
+        acquaintances_count,
+        extended_reachable_count,
+        friends_of_friends_count,
+        further_reachable_count,
+        reachable_network_count,
         imported_peer_lists_count,
         own_list_version,
         own_list_max_hops,
@@ -76,12 +101,8 @@ fn is_known_contact_for_register(
     canonical_target: Option<&str>,
 ) -> bool {
     let book_opt = state.cache_contacts().or_else(|| {
-        crate::state::load_encrypted_json_or_default::<crate::models::FrontendAddressBook>(
-            service,
-            crate::state::CONTACTS_DATA_NAME,
-            password,
-        )
-        .ok()
+        crate::state::load_store_or_default(service, crate::state::STORE_ADDRESS_BOOK, password)
+            .ok()
     });
     book_opt
         .as_ref()
@@ -115,6 +136,8 @@ fn provider_filter_to_dto(
         version: prov.payload.v,
         issued_at: prov.payload.iat,
         source_url: prov.payload.source_url.clone(),
+        description: prov.payload.description.clone(),
+        info_url: prov.payload.info_url.clone(),
         member_count: prov.payload.member_count,
         trust_level,
         imported_at: prov.imported_at,
@@ -135,7 +158,10 @@ fn import_provider_filter_to_dto(
 
     let iss = reg
         .import_provider_filter(raw_json, now_secs)
-        .map_err(|e| FrontendError::from(e.to_string()))?;
+        .map_err(|e| {
+            log::warn!("WoT provider filter import rejected: {}", e);
+            FrontendError::from(e.to_string())
+        })?;
 
     state
         .save_wot_register(service, &reg, password)
@@ -144,6 +170,10 @@ fn import_provider_filter_to_dto(
     let stored = reg.provider_filters.get(&iss).ok_or_else(|| {
         FrontendError::from("Imported provider filter not found in register".to_string())
     })?;
+    log::info!(
+        "Imported WoT provider filter (members={})",
+        stored.payload.member_count
+    );
 
     let is_known_contact =
         is_known_contact_for_register(state, service, password, &iss, Some(&iss));
@@ -163,6 +193,8 @@ fn import_provider_filter_to_dto(
         is_provider_filter: true,
         provider_name: Some(stored.payload.name.clone()),
         provider_member_count: Some(stored.payload.member_count),
+        provider_description: stored.payload.description.clone(),
+        provider_info_url: stored.payload.info_url.clone(),
     })
 }
 
@@ -301,7 +333,12 @@ pub fn export_wot_package_impl(
         }
 
         let (pkg, rcpt) = reg
-            .prepare_sync_package(None, Some(2_000_000), true)
+            .prepare_sync_package(
+                None,
+                Some(2_000_000),
+                true,
+                humoco_wot::SyncScope::WithThirdParty,
+            )
             .map_err(|e| FrontendError::from(e.to_string()))?;
 
         (
@@ -320,8 +357,13 @@ pub fn export_wot_package_impl(
             .transpose()?;
         has_single_recipient = rcpt_can.is_some();
 
+        let scope = if rcpt_can.is_some() {
+            humoco_wot::SyncScope::WithThirdParty
+        } else {
+            humoco_wot::SyncScope::OwnListOnly
+        };
         let (pkg, rcpt) = reg
-            .prepare_sync_package(rcpt_can.as_deref(), Some(2_000_000), true)
+            .prepare_sync_package(rcpt_can.as_deref(), Some(2_000_000), true, scope)
             .map_err(|e| FrontendError::from(e.to_string()))?;
 
         let conf = if let Some(rcpt) = rcpt_can.as_deref() {
@@ -380,17 +422,33 @@ pub fn import_wot_package_impl(
             if let Some(raw_json) = looks_like_provider_filter(bytes) {
                 let now_secs = Utc::now().timestamp().max(0) as u64;
                 let parsed = humoco_wot::parse_and_verify_provider_filter(raw_json, now_secs)
-                    .map_err(|e| {
-                        human_money_core::Error::Validation(
+                    .map_err(|e| match e {
+                        humoco_wot::WotError::UnsupportedFutureFormat {
+                            component,
+                            found,
+                            max_supported,
+                        } => human_money_core::Error::UnsupportedFutureFormat {
+                            component,
+                            found,
+                            max_supported,
+                        },
+                        other => human_money_core::Error::Validation(
                             human_money_core::error::ValidationError::InvalidTransaction(
-                                e.to_string(),
+                                other.to_string(),
                             ),
-                        )
+                        ),
                     })?;
                 Ok(parsed.payload.iss)
             } else {
                 let env: WotFileEnvelope = serde_json::from_slice(bytes)
                     .map_err(|e| human_money_core::Error::Json(e.to_string()))?;
+                if env.format_version > 1 {
+                    return Err(human_money_core::Error::UnsupportedFutureFormat {
+                        component: "WotFileEnvelope".to_string(),
+                        found: u32::from(env.format_version),
+                        max_supported: 1,
+                    });
+                }
                 if env.format_version != 1 {
                     return Err(human_money_core::Error::Validation(
                         human_money_core::error::ValidationError::InvalidTransaction(format!(
@@ -418,6 +476,13 @@ pub fn import_wot_package_impl(
 
     let envelope: WotFileEnvelope = serde_json::from_slice(&plaintext)
         .map_err(|e| FrontendError::from(format!("Failed to parse envelope: {}", e)))?;
+    if envelope.format_version > 1 {
+        return Err(FrontendError::unsupported_future_format(
+            "WotFileEnvelope",
+            u32::from(envelope.format_version),
+            1,
+        ));
+    }
     if envelope.format_version != 1 {
         return Err(FrontendError::from(format!(
             "Unsupported WoT file envelope version: {}",
@@ -434,7 +499,10 @@ pub fn import_wot_package_impl(
     let now_secs = Utc::now().timestamp().max(0) as u64;
     let stats = reg
         .import_sync_package(&envelope.sync_package, Some(can_sender.as_str()), now_secs)
-        .map_err(|e| FrontendError::from(e.to_string()))?;
+        .map_err(|e| {
+            log::warn!("WoT sync package import failed: {}", e);
+            FrontendError::from(e.to_string())
+        })?;
 
     if reg.own_list_dirty {
         state
@@ -445,6 +513,15 @@ pub fn import_wot_package_impl(
     state
         .save_wot_register(&mut service, &reg, pw)
         .map_err(FrontendError::from)?;
+
+    log::info!(
+        "Imported WoT package (imported={}, updated={}, merged={}, skipped={}, rejected={})",
+        stats.imported,
+        stats.updated,
+        stats.merged,
+        stats.skipped_unchanged,
+        stats.rejected_spam
+    );
 
     let is_known_contact = is_known_contact_for_register(
         state,
@@ -469,6 +546,8 @@ pub fn import_wot_package_impl(
         is_provider_filter: false,
         provider_name: None,
         provider_member_count: None,
+        provider_description: None,
+        provider_info_url: None,
     })
 }
 
@@ -667,8 +746,11 @@ mod tests {
 
     impl TempDirGuard {
         fn new(name: &str) -> Self {
-            let p = std::env::temp_dir()
-                .join(format!("humoco_wot_test_{}_{}", name, uuid::Uuid::new_v4()));
+            let p = std::env::temp_dir().join(format!(
+                "humoco_wot_test_{}_{}",
+                name,
+                uuid::Uuid::new_v4()
+            ));
             std::fs::create_dir_all(&p).unwrap();
             Self(p)
         }
@@ -733,8 +815,18 @@ mod tests {
     ) -> String {
         svc.with_wallet_and_identity(|_w, id| {
             let signer = crate::state::DidWotSigner::from_identity(id);
-            humoco_wot::create_and_sign_provider_filter(&signer, name, version, iat, source_url, members)
-                .unwrap()
+            humoco_wot::create_and_sign_provider_filter(
+                &signer,
+                name,
+                version,
+                iat,
+                humoco_wot::ProviderFilterMetadata {
+                    source_url,
+                    ..Default::default()
+                },
+                members,
+            )
+            .unwrap()
         })
         .unwrap()
     }
@@ -823,8 +915,7 @@ mod tests {
             ALICE_PHRASE,
             password,
         );
-        let bob_service =
-            setup_test_app(&base_dir.path().join("bob"), "Bob", BOB_PHRASE, password);
+        let bob_service = setup_test_app(&base_dir.path().join("bob"), "Bob", BOB_PHRASE, password);
 
         let bob_did = bob_service
             .with_wallet(|w| w.get_user_id().to_string())
@@ -1099,8 +1190,7 @@ mod tests {
             ALICE_PHRASE,
             password,
         );
-        let mut bob_svc =
-            setup_test_app(&base_dir.path().join("bob"), "Bob", BOB_PHRASE, password);
+        let mut bob_svc = setup_test_app(&base_dir.path().join("bob"), "Bob", BOB_PHRASE, password);
         let charlie_svc = setup_test_app(
             &base_dir.path().join("charlie"),
             "Charlie",
@@ -1125,9 +1215,7 @@ mod tests {
             .with_wallet(|w| w.get_user_id().to_string())
             .unwrap();
 
-        let std_toml = human_money_core::test_utils::generate_signed_standard_toml(
-            "voucher_standards/freetaler_v1/standard.toml",
-        );
+        let std_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
         let (std_def, _) = VoucherStandardDefinition::from_toml(&std_toml).unwrap();
         let standards = HashMap::from([(std_def.immutable.identity.uuid, std_toml.clone())]);
 
@@ -1157,7 +1245,11 @@ mod tests {
         {
             let mut s = alice_state.service.lock().unwrap();
             alice_state
-                .save_contact(&mut s, make_contact(&charlie_did, "Charlie", 1, 2), Some(password))
+                .save_contact(
+                    &mut s,
+                    make_contact(&charlie_did, "Charlie", 1, 2),
+                    Some(password),
+                )
                 .unwrap();
             alice_state
                 .save_contact(&mut s, make_contact(&bob_did, "Bob", 0, 0), Some(password))
@@ -1222,8 +1314,7 @@ mod tests {
             ALICE_PHRASE,
             password,
         );
-        let bob_service =
-            setup_test_app(&base_dir.path().join("bob"), "Bob", BOB_PHRASE, password);
+        let bob_service = setup_test_app(&base_dir.path().join("bob"), "Bob", BOB_PHRASE, password);
         let dave_service = setup_test_app(
             &base_dir.path().join("dave"),
             "Dave",
@@ -1245,7 +1336,11 @@ mod tests {
                 .save_contact(&mut s, make_contact(&bob_did, "Bob", 2, 3), Some(password))
                 .unwrap();
             alice_state
-                .save_contact(&mut s, make_contact(&dave_did, "Dave", 0, 0), Some(password))
+                .save_contact(
+                    &mut s,
+                    make_contact(&dave_did, "Dave", 0, 0),
+                    Some(password),
+                )
                 .unwrap();
         }
 
@@ -1318,20 +1413,15 @@ mod tests {
             ALICE_PHRASE,
             password,
         );
-        let bob_service =
-            setup_test_app(&base_dir.path().join("bob"), "Bob", BOB_PHRASE, password);
+        let bob_service = setup_test_app(&base_dir.path().join("bob"), "Bob", BOB_PHRASE, password);
         let charlie_service = setup_test_app(
             &base_dir.path().join("charlie"),
             "Charlie",
             crate::test_support::CHARLIE_PHRASE,
             password,
         );
-        let dave_service = setup_test_app(
-            &base_dir.path().join("dave"),
-            "Dave",
-            DAVE_PHRASE,
-            password,
-        );
+        let dave_service =
+            setup_test_app(&base_dir.path().join("dave"), "Dave", DAVE_PHRASE, password);
 
         let alice_state = create_test_state(alice_service);
         let bob_state = create_test_state(bob_service);
@@ -1367,7 +1457,11 @@ mod tests {
         {
             let mut s = alice_state.service.lock().unwrap();
             alice_state
-                .save_contact(&mut s, make_contact(&dave_did, "Dave", 0, 0), Some(password))
+                .save_contact(
+                    &mut s,
+                    make_contact(&dave_did, "Dave", 0, 0),
+                    Some(password),
+                )
                 .unwrap();
         }
 
@@ -1395,7 +1489,11 @@ mod tests {
                 .save_contact(&mut s, make_contact(&bob_did, "Bob", 2, 3), Some(password))
                 .unwrap();
             alice_state
-                .save_contact(&mut s, make_contact(&charlie_did, "Charlie", 1, 3), Some(password))
+                .save_contact(
+                    &mut s,
+                    make_contact(&charlie_did, "Charlie", 1, 3),
+                    Some(password),
+                )
                 .unwrap();
         }
 
@@ -1417,9 +1515,7 @@ mod tests {
         )
         .expect_err("level-0 contact must not be encrypted for");
         assert!(
-            dave_err
-                .message
-                .contains("not in the list of recipients"),
+            dave_err.message.contains("not in the list of recipients"),
             "unexpected error for excluded level-0 recipient: {}",
             dave_err.message
         );
@@ -1586,7 +1682,10 @@ mod tests {
     #[test]
     fn test_looks_like_provider_filter_enforces_max_len_and_typ() {
         // Invariant: Only UTF-8 JSON with typ == PROVIDER_FILTER_TYP and byte length <= MAX_PROVIDER_FILTER_RAW_LEN is recognized.
-        let prefix = format!("{{\"typ\":\"{}\",\"pad\":\"", humoco_wot::PROVIDER_FILTER_TYP);
+        let prefix = format!(
+            "{{\"typ\":\"{}\",\"pad\":\"",
+            humoco_wot::PROVIDER_FILTER_TYP
+        );
         let suffix = "\"}";
         let max_pad_len = humoco_wot::MAX_PROVIDER_FILTER_RAW_LEN - prefix.len() - suffix.len();
         let exact_max = format!("{}{}{}", prefix, "a".repeat(max_pad_len), suffix);
@@ -1627,8 +1726,12 @@ mod tests {
         // Invariant: import_wot_package_impl must accept format_version=1 and reject any unsupported envelope version.
         let dir = TempDirGuard::new("wot_env_version");
         let pw = "pw-env-ver";
-        let mut alice_svc =
-            crate::test_support::setup_test_app(&dir.path().join("alice"), "Alice", ALICE_PHRASE, pw);
+        let mut alice_svc = crate::test_support::setup_test_app(
+            &dir.path().join("alice"),
+            "Alice",
+            ALICE_PHRASE,
+            pw,
+        );
         alice_svc.unlock_session(pw, 3600).unwrap();
         let alice_state = create_test_state(alice_svc);
         let prov_svc = crate::test_support::setup_test_app(
@@ -1637,13 +1740,21 @@ mod tests {
             BOB_PHRASE,
             pw,
         );
-        let prov_did = prov_svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let prov_did = prov_svc
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
 
         let (pkg, alice_did) = {
             let mut s = alice_state.service.lock().unwrap();
-            let mut reg = alice_state.get_or_load_wot_register(&mut s, Some(pw)).unwrap();
-            alice_state.ensure_wot_list_signed(&mut s, &mut reg).unwrap();
-            let (pkg, _) = reg.prepare_sync_package(None, None, false).unwrap();
+            let mut reg = alice_state
+                .get_or_load_wot_register(&mut s, Some(pw))
+                .unwrap();
+            alice_state
+                .ensure_wot_list_signed(&mut s, &mut reg)
+                .unwrap();
+            let (pkg, _) = reg
+                .prepare_sync_package(None, None, false, humoco_wot::SyncScope::OwnListOnly)
+                .unwrap();
             let alice_did = s.with_wallet(|w| w.get_user_id().to_string()).unwrap();
             (pkg, alice_did)
         };
@@ -1664,28 +1775,35 @@ mod tests {
                 .unwrap()
         };
 
-        let ok_res = import_wot_package_impl(
-            seal_for_alice(1),
-            None,
-            Some(pw.to_string()),
-            &alice_state,
-        )
-        .expect("format_version=1 envelope baseline must import");
+        let ok_res =
+            import_wot_package_impl(seal_for_alice(1), None, Some(pw.to_string()), &alice_state)
+                .expect("format_version=1 envelope baseline must import");
         assert_eq!(ok_res.sender_did, prov_did);
 
-        let v2_err = import_wot_package_impl(
-            seal_for_alice(2),
-            None,
-            Some(pw.to_string()),
-            &alice_state,
-        )
-        .expect_err("format_version=2 envelope must be rejected");
+        let v2_err =
+            import_wot_package_impl(seal_for_alice(2), None, Some(pw.to_string()), &alice_state)
+                .expect_err("format_version=2 envelope must be rejected");
+        assert_eq!(v2_err.code, "error.storage.unsupportedFutureFormat");
+        assert_eq!(
+            v2_err.details.get("component").map(String::as_str),
+            Some("WotFileEnvelope")
+        );
+        assert_eq!(v2_err.details.get("found").map(String::as_str), Some("2"));
+        assert_eq!(
+            v2_err.details.get("maxSupported").map(String::as_str),
+            Some("1")
+        );
+
+        let v0_err =
+            import_wot_package_impl(seal_for_alice(0), None, Some(pw.to_string()), &alice_state)
+                .expect_err("format_version=0 envelope must be rejected");
+        assert_ne!(v0_err.code, "error.storage.unsupportedFutureFormat");
         assert!(
-            v2_err
+            v0_err
                 .message
-                .contains("Unsupported WoT file envelope version: 2"),
-            "unexpected error for unsupported envelope version: {}",
-            v2_err.message
+                .contains("Unsupported WoT file envelope version: 0"),
+            "unexpected error for version 0 envelope: {}",
+            v0_err.message
         );
     }
 
@@ -1694,8 +1812,12 @@ mod tests {
         // Invariant: Export and provider-management operations must fail closed with Invalid DID on malformed DIDs/prefixes while valid DIDs succeed.
         let dir = TempDirGuard::new("wot_invalid_did");
         let pw = "pw-did-check";
-        let mut alice_svc =
-            crate::test_support::setup_test_app(&dir.path().join("alice"), "Alice", ALICE_PHRASE, pw);
+        let mut alice_svc = crate::test_support::setup_test_app(
+            &dir.path().join("alice"),
+            "Alice",
+            ALICE_PHRASE,
+            pw,
+        );
         alice_svc.unlock_session(pw, 3600).unwrap();
         let alice_state = create_test_state(alice_svc);
         let prov_svc = crate::test_support::setup_test_app(
@@ -1704,7 +1826,9 @@ mod tests {
             BOB_PHRASE,
             pw,
         );
-        let prov_did = prov_svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let prov_did = prov_svc
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
 
         let charlie_sk = ed25519_dalek::SigningKey::from_bytes(&[33u8; 32]);
         let charlie_did =
@@ -1786,8 +1910,12 @@ mod tests {
         // Invariant: evaluate_voucher_trust_preview_impl must reload TrustRegister from disk when cold-cached and resolve provider trust only for certified DIDs.
         let dir = TempDirGuard::new("wot_cold_cache");
         let pw = "pw-cold-cache";
-        let mut alice_svc =
-            crate::test_support::setup_test_app(&dir.path().join("alice"), "Alice", ALICE_PHRASE, pw);
+        let mut alice_svc = crate::test_support::setup_test_app(
+            &dir.path().join("alice"),
+            "Alice",
+            ALICE_PHRASE,
+            pw,
+        );
         alice_svc.unlock_session(pw, 3600).unwrap();
         let alice_state = create_test_state(alice_svc);
         let prov_svc = crate::test_support::setup_test_app(
@@ -1796,7 +1924,9 @@ mod tests {
             BOB_PHRASE,
             pw,
         );
-        let prov_did = prov_svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let prov_did = prov_svc
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
 
         let charlie_svc = setup_test_app(
             &dir.path().join("charlie"),
@@ -1851,8 +1981,12 @@ mod tests {
         // Invariant: Deleting a provider while refresh_wot_provider_url_impl is awaiting HTTP MUST abort saving without resurrecting the deleted provider.
         let dir = TempDirGuard::new("wot_concurrent_remove");
         let pw = "pw-concurrent-remove";
-        let mut alice_svc =
-            crate::test_support::setup_test_app(&dir.path().join("alice"), "Alice", ALICE_PHRASE, pw);
+        let mut alice_svc = crate::test_support::setup_test_app(
+            &dir.path().join("alice"),
+            "Alice",
+            ALICE_PHRASE,
+            pw,
+        );
         alice_svc.unlock_session(pw, 3600).unwrap();
         let alice_state = create_test_state(alice_svc);
         let prov_svc = crate::test_support::setup_test_app(
@@ -1861,7 +1995,9 @@ mod tests {
             BOB_PHRASE,
             pw,
         );
-        let prov_did = prov_svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let prov_did = prov_svc
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
 
         let charlie_sk = ed25519_dalek::SigningKey::from_bytes(&[55u8; 32]);
         let charlie_did =
@@ -1869,7 +2005,10 @@ mod tests {
         let can_charlie = humoco_wot::canonicalize_did(&charlie_did).unwrap();
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let source_url = format!("http://127.0.0.1:{}/filter.json", listener.local_addr().unwrap().port());
+        let source_url = format!(
+            "http://127.0.0.1:{}/filter.json",
+            listener.local_addr().unwrap().port()
+        );
         let now_secs = Utc::now().timestamp().max(0) as u64;
         let filter_v1 = sign_provider_filter_with(
             &prov_svc,
@@ -1934,8 +2073,12 @@ mod tests {
         // Invariant: Valid v2 refresh updates stored provider metadata; a response signed by a different issuer must fail Anti-hijack validation without overwriting v2.
         let dir = TempDirGuard::new("wot_refresh_hijack");
         let pw = "pw-refresh-hijack";
-        let mut alice_svc =
-            crate::test_support::setup_test_app(&dir.path().join("alice"), "Alice", ALICE_PHRASE, pw);
+        let mut alice_svc = crate::test_support::setup_test_app(
+            &dir.path().join("alice"),
+            "Alice",
+            ALICE_PHRASE,
+            pw,
+        );
         alice_svc.unlock_session(pw, 3600).unwrap();
         let alice_state = create_test_state(alice_svc);
         let prov_svc = crate::test_support::setup_test_app(
@@ -1950,7 +2093,9 @@ mod tests {
             DAVE_PHRASE,
             pw,
         );
-        let prov_did = prov_svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let prov_did = prov_svc
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
 
         let charlie_sk = ed25519_dalek::SigningKey::from_bytes(&[66u8; 32]);
         let charlie_did =
@@ -1958,7 +2103,10 @@ mod tests {
         let can_charlie = humoco_wot::canonicalize_did(&charlie_did).unwrap();
 
         let listener_ok = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let source_url = format!("http://127.0.0.1:{}/filter.json", listener_ok.local_addr().unwrap().port());
+        let source_url = format!(
+            "http://127.0.0.1:{}/filter.json",
+            listener_ok.local_addr().unwrap().port()
+        );
         let now_secs = Utc::now().timestamp().max(0) as u64;
         let filter_v1 = sign_provider_filter_with(
             &prov_svc,
@@ -1997,7 +2145,8 @@ mod tests {
         let (hit_tx1, hit_rx1) = tokio::sync::oneshot::channel::<()>();
         let (rel_tx1, rel_rx1) = tokio::sync::oneshot::channel::<()>();
         let srv1 = spawn_single_provider_server(listener_ok, filter_v2, hit_tx1, rel_rx1);
-        let fut1 = refresh_wot_provider_url_impl(prov_did.clone(), Some(pw.to_string()), &alice_state);
+        let fut1 =
+            refresh_wot_provider_url_impl(prov_did.clone(), Some(pw.to_string()), &alice_state);
         tokio::pin!(fut1);
         let updated = tokio::select! {
             res = &mut fut1 => res,
@@ -2013,15 +2162,12 @@ mod tests {
 
         // Negative test: hijacked issuer on same URL is rejected (reuse same port via rogue filter not possible on bound port -> test URL hijack directly by pointing provider source_url to rogue server)
         let listener_rogue = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let rogue_url = format!("http://127.0.0.1:{}/filter.json", listener_rogue.local_addr().unwrap().port());
-        let filter_v3_pointing_to_rogue = sign_provider_filter_with(
-            &prov_svc,
-            "Verband",
-            3,
-            now_secs + 3,
-            Some(rogue_url),
-            &[],
+        let rogue_url = format!(
+            "http://127.0.0.1:{}/filter.json",
+            listener_rogue.local_addr().unwrap().port()
         );
+        let filter_v3_pointing_to_rogue =
+            sign_provider_filter_with(&prov_svc, "Verband", 3, now_secs + 3, Some(rogue_url), &[]);
         import_wot_package_impl(
             filter_v3_pointing_to_rogue.as_bytes().to_vec(),
             None,
@@ -2057,8 +2203,12 @@ mod tests {
     async fn test_refresh_wot_provider_rejects_oversized_response() {
         let dir = TempDirGuard::new("wot_provider_oversized");
         let pw = "pw-oversized";
-        let mut alice_svc =
-            crate::test_support::setup_test_app(&dir.path().join("alice"), "Alice", ALICE_PHRASE, pw);
+        let mut alice_svc = crate::test_support::setup_test_app(
+            &dir.path().join("alice"),
+            "Alice",
+            ALICE_PHRASE,
+            pw,
+        );
         alice_svc.unlock_session(pw, 3600).unwrap();
         let alice_state = create_test_state(alice_svc);
 
@@ -2106,5 +2256,213 @@ mod tests {
         assert_eq!(err.code, "error.sync.responseTooLarge");
 
         server.await.unwrap();
+    }
+
+    #[test]
+    fn test_wot_summary_computes_direct_and_extended_network_reach() {
+        let dir = TempDirGuard::new("wot_summary_reach");
+        let pw = "TestPassword123!";
+        let mut alice_svc = crate::test_support::setup_test_app(
+            &dir.path().join("alice"),
+            "Alice",
+            ALICE_PHRASE,
+            pw,
+        );
+        alice_svc.unlock_session(pw, 3600).unwrap();
+        let alice_state = create_test_state(alice_svc);
+        let alice_did = alice_state
+            .service
+            .lock()
+            .unwrap()
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+
+        let mut bob_svc =
+            crate::test_support::setup_test_app(&dir.path().join("bob"), "Bob", BOB_PHRASE, pw);
+        bob_svc.unlock_session(pw, 3600).unwrap();
+        let bob_state = create_test_state(bob_svc);
+        let bob_did = bob_state
+            .service
+            .lock()
+            .unwrap()
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+
+        let charlie_sk = ed25519_dalek::SigningKey::from_bytes(&[12u8; 32]);
+        let charlie_did =
+            human_money_core::crypto::create_user_id(&charlie_sk.verifying_key(), None).unwrap();
+        let dave_sk = ed25519_dalek::SigningKey::from_bytes(&[13u8; 32]);
+        let dave_did =
+            human_money_core::crypto::create_user_id(&dave_sk.verifying_key(), None).unwrap();
+        let eve_sk = ed25519_dalek::SigningKey::from_bytes(&[14u8; 32]);
+        let eve_did =
+            human_money_core::crypto::create_user_id(&eve_sk.verifying_key(), None).unwrap();
+
+        {
+            let mut s = bob_state.service.lock().unwrap();
+            bob_state
+                .save_contact(
+                    &mut s,
+                    make_contact(&charlie_did, "Charlie", 2, 2),
+                    Some(pw),
+                )
+                .unwrap();
+            bob_state
+                .save_contact(&mut s, make_contact(&dave_did, "Dave", 1, 2), Some(pw))
+                .unwrap();
+        }
+        let bob_pkg = export_wot_package_impl(
+            Some(alice_did),
+            None,
+            None,
+            Some(pw.to_string()),
+            &bob_state,
+        )
+        .unwrap();
+
+        {
+            let mut s = alice_state.service.lock().unwrap();
+            alice_state
+                .save_contact(&mut s, make_contact(&bob_did, "Bob", 2, 2), Some(pw))
+                .unwrap();
+            alice_state
+                .save_contact(&mut s, make_contact(&eve_did, "Eve", 0, 0), Some(pw))
+                .unwrap();
+        }
+        import_wot_package_impl(bob_pkg, None, Some(pw.to_string()), &alice_state).unwrap();
+
+        let summary = get_wot_summary_impl(&alice_state).unwrap();
+        assert_eq!(summary.rated_contacts_count, 1);
+        assert_eq!(summary.verified_humans_count, 1);
+        assert_eq!(summary.friends_count, 1);
+        assert_eq!(summary.close_confidants_count, 0);
+        assert_eq!(summary.acquaintances_count, 0);
+        assert_eq!(summary.friends_of_friends_count, 2);
+        assert_eq!(summary.further_reachable_count, 0);
+        assert_eq!(summary.extended_reachable_count, 2);
+        assert_eq!(summary.reachable_network_count, 3);
+    }
+
+    #[test]
+    fn summary_from_register_splits_hop1_hop2_and_hop3_plus() {
+        use humoco_wot::WotSigner;
+        let alice_sk = ed25519_dalek::SigningKey::from_bytes(&[21u8; 32]);
+        let alice_signer = humoco_wot::Ed25519WotSigner::new(alice_sk).unwrap();
+        let bob_sk = ed25519_dalek::SigningKey::from_bytes(&[22u8; 32]);
+        let bob_signer = humoco_wot::Ed25519WotSigner::new(bob_sk).unwrap();
+        let charlie_sk = ed25519_dalek::SigningKey::from_bytes(&[23u8; 32]);
+        let charlie_signer = humoco_wot::Ed25519WotSigner::new(charlie_sk).unwrap();
+        let dave_sk = ed25519_dalek::SigningKey::from_bytes(&[24u8; 32]);
+        let dave_signer = humoco_wot::Ed25519WotSigner::new(dave_sk).unwrap();
+        let erin_sk = ed25519_dalek::SigningKey::from_bytes(&[25u8; 32]);
+        let erin_signer = humoco_wot::Ed25519WotSigner::new(erin_sk).unwrap();
+
+        let now = 1_750_000_000u64;
+        let policy_3hop = humoco_wot::WotPolicy {
+            own_list_max_hops: 3,
+            unreciprocated_hops: 3,
+            ..humoco_wot::WotPolicy::default()
+        };
+        let mut bob_reg =
+            humoco_wot::TrustRegister::new(bob_signer.did(), policy_3hop.clone()).unwrap();
+        bob_reg
+            .set_contact_trust(charlie_signer.did(), 2, 3, now)
+            .unwrap();
+        let bob_list = bob_reg.sign_own_list(&bob_signer, now).unwrap();
+
+        let mut charlie_reg =
+            humoco_wot::TrustRegister::new(charlie_signer.did(), policy_3hop.clone()).unwrap();
+        charlie_reg
+            .set_contact_trust(dave_signer.did(), 2, 3, now)
+            .unwrap();
+        let charlie_list = charlie_reg.sign_own_list(&charlie_signer, now).unwrap();
+
+        let mut dave_reg =
+            humoco_wot::TrustRegister::new(dave_signer.did(), policy_3hop.clone()).unwrap();
+        dave_reg
+            .set_contact_trust(erin_signer.did(), 1, 3, now)
+            .unwrap();
+        let dave_list = dave_reg.sign_own_list(&dave_signer, now).unwrap();
+
+        let mut alice_reg =
+            humoco_wot::TrustRegister::new(alice_signer.did(), policy_3hop).unwrap();
+        alice_reg
+            .set_contact_trust(bob_signer.did(), 3, 3, now)
+            .unwrap();
+        let pkg = humoco_wot::WotSyncPackage {
+            format_version: 1,
+            lists: vec![bob_list, charlie_list, dave_list],
+        };
+        alice_reg.import_sync_package(&pkg, None, now).unwrap();
+
+        let summary = summary_from_register(&alice_reg);
+        assert_eq!(summary.rated_contacts_count, 1); // Bob (hop 1)
+        assert_eq!(summary.friends_of_friends_count, 1); // Charlie (hop 2)
+        assert_eq!(summary.further_reachable_count, 2); // Dave (hop 3) + Erin (hop 4)
+        assert_eq!(summary.extended_reachable_count, 3);
+        assert_eq!(summary.reachable_network_count, 4);
+    }
+
+    #[test]
+    fn provider_filter_import_and_list_preserve_description_and_info_url() {
+        let dir_guard = crate::services::fs_helpers::TempDirGuard(
+            crate::test_support::temp_test_dir("wot_provider_metadata_roundtrip"),
+        );
+        let pw = "TestPassword123!";
+        let seal_svc = crate::test_support::setup_test_app(
+            &dir_guard.0.join("seal"),
+            "Verband",
+            crate::test_support::BOB_PHRASE,
+            pw,
+        );
+        let alice_svc = crate::test_support::setup_test_app(
+            &dir_guard.0.join("alice"),
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let alice_state = crate::test_support::create_test_state(alice_svc);
+
+        let now = Utc::now().timestamp().max(0) as u64;
+        let desc = "Solidarfonds für geprüfte Mitglieder bis 300 Minuto pro Fall.";
+        let info = "https://solidarfonds.example/bedingungen";
+        let raw_seal = seal_svc
+            .with_wallet_and_identity(|_w, id| {
+                let signer = crate::state::DidWotSigner::from_identity(id);
+                humoco_wot::create_and_sign_provider_filter(
+                    &signer,
+                    "Solidarfonds Süd",
+                    1,
+                    now,
+                    humoco_wot::ProviderFilterMetadata {
+                        source_url: Some("https://solidarfonds.example/seal.json".to_string()),
+                        description: Some(desc.to_string()),
+                        info_url: Some(info.to_string()),
+                    },
+                    &[],
+                )
+                .unwrap()
+            })
+            .unwrap();
+
+        let import_res = import_wot_package_impl(
+            raw_seal.into_bytes(),
+            None,
+            Some(pw.to_string()),
+            &alice_state,
+        )
+        .unwrap();
+        assert!(import_res.is_provider_filter);
+        assert_eq!(
+            import_res.provider_name.as_deref(),
+            Some("Solidarfonds Süd")
+        );
+        assert_eq!(import_res.provider_description.as_deref(), Some(desc));
+        assert_eq!(import_res.provider_info_url.as_deref(), Some(info));
+
+        let providers = get_wot_providers_impl(&alice_state).unwrap();
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].description.as_deref(), Some(desc));
+        assert_eq!(providers[0].info_url.as_deref(), Some(info));
     }
 }

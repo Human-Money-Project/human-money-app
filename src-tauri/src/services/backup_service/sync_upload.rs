@@ -497,12 +497,15 @@ fn load_backup_sync_prep(
 }
 
 async fn discover_authorized_backup_targets(
+    state: &AppState,
     probe_client: &reqwest::Client,
     candidate_targets: Vec<humoco_market::DropDescriptor>,
     my_ed_sk: &ed25519_dalek::SigningKey,
     my_prefix: Option<&str>,
-) -> Vec<AuthorizedBackupTarget> {
+) -> (Vec<AuthorizedBackupTarget>, Vec<String>, Option<u64>) {
     let mut authorized_targets = Vec::new();
+    let mut probe_errors = Vec::new();
+    let mut max_retry_after_secs: Option<u64> = None;
     for sync_desc in candidate_targets {
         let (cap_pubkey, is_public, cap_prefix) = if let Some(ref slot_id) = sync_desc.slot_id {
             match humoco_market::parse_slot_id(slot_id) {
@@ -520,7 +523,15 @@ async fn discover_authorized_backup_targets(
             }
         };
 
-        if let Ok(cap) = crate::sync_client::head_slot_capability(
+        if state.is_origin_cooling_down(&sync_desc.write_url, std::time::Instant::now()) {
+            probe_errors.push(format!(
+                "Backup probe for {} deferred: server origin cooling down after HTTP 429",
+                sync_desc.write_url
+            ));
+            continue;
+        }
+
+        match crate::sync_client::head_slot_capability(
             probe_client,
             &sync_desc.write_url,
             &cap_pubkey,
@@ -529,37 +540,53 @@ async fn discover_authorized_backup_targets(
         )
         .await
         {
-            if cap.authorized {
-                let delta_pfx = humoco_market::derive_delta_prefix(cap_prefix.as_deref());
-                let remote_delta_etag = crate::sync_client::head_slot_capability(
-                    probe_client,
-                    &sync_desc.write_url,
-                    &cap_pubkey,
-                    Some(delta_pfx.as_str()),
-                    "backup",
-                )
-                .await
-                .ok()
-                .and_then(|dcap| dcap.slot_etag);
-                let norm_write_url = normalize_sync_url(&sync_desc.write_url);
-                authorized_targets.push(AuthorizedBackupTarget {
-                    desc: sync_desc,
-                    norm_write_url,
-                    cap_pubkey,
-                    is_public,
-                    base_prefix: cap_prefix,
-                    remote_base_etag: cap.slot_etag,
-                    remote_delta_etag,
-                    ttl_days: cap.ttl_days,
-                    effective_max_bytes: cap
-                        .max_bytes
-                        .filter(|&v| v > 0)
-                        .unwrap_or(humoco_market::DROP_BACKUP_MAX_BYTES),
-                });
+            Ok(cap) => {
+                if cap.authorized {
+                    let delta_pfx = humoco_market::derive_delta_prefix(cap_prefix.as_deref());
+                    let remote_delta_etag = crate::sync_client::head_slot_capability(
+                        probe_client,
+                        &sync_desc.write_url,
+                        &cap_pubkey,
+                        Some(delta_pfx.as_str()),
+                        "backup",
+                    )
+                    .await
+                    .ok()
+                    .and_then(|dcap| dcap.slot_etag);
+                    let norm_write_url = normalize_sync_url(&sync_desc.write_url);
+                    authorized_targets.push(AuthorizedBackupTarget {
+                        desc: sync_desc,
+                        norm_write_url,
+                        cap_pubkey,
+                        is_public,
+                        base_prefix: cap_prefix,
+                        remote_base_etag: cap.slot_etag,
+                        remote_delta_etag,
+                        ttl_days: cap.ttl_days,
+                        effective_max_bytes: cap
+                            .max_bytes
+                            .filter(|&v| v > 0)
+                            .unwrap_or(humoco_market::DROP_BACKUP_MAX_BYTES),
+                    });
+                    if authorized_targets.len() >= humoco_market::MAX_CARD_DROPS {
+                        break;
+                    }
+                }
+            }
+            Err(err) => {
+                state.record_origin_cooldown_for_sync_error(&sync_desc.write_url, &err);
+                if let Some(secs) = err.retry_after_secs() {
+                    max_retry_after_secs =
+                        Some(max_retry_after_secs.map_or(secs, |prev| prev.max(secs)));
+                }
+                probe_errors.push(format!(
+                    "Backup capability probe failed for {}: {}",
+                    sync_desc.write_url, err
+                ));
             }
         }
     }
-    authorized_targets
+    (authorized_targets, probe_errors, max_retry_after_secs)
 }
 
 fn load_preflight_backup_context(
@@ -576,13 +603,12 @@ fn load_preflight_backup_context(
                 Some(s) => (s.payload.epoch, s.payload.tx_nonce),
                 None => (0, 0),
             };
-            let mut stored_state: crate::state::StoredBackupSyncState =
-                crate::state::load_local_sidecar_json_or_default(
-                    service,
-                    crate::state::BACKUP_SYNC_STATE_KEY,
-                    pw,
-                )
-                .map_err(FrontendError::from)?;
+            let mut stored_state = crate::state::load_store_or_default(
+                service,
+                crate::state::STORE_BACKUP_SYNC_STATE,
+                pw,
+            )
+            .map_err(FrontendError::from)?;
             // Normalize mirror keys consistently to canonical normalized write_url.
             let mut normalized_mirrors = std::collections::BTreeMap::new();
             for (raw_url, mirror) in std::mem::take(&mut stored_state.mirrors_by_write_url) {
@@ -997,15 +1023,16 @@ async fn upload_backup_to_target(
     }
     let upload_now_secs = crate::sync_client::current_unix_timestamp();
     let target_delta_prefix = humoco_market::derive_delta_prefix(target.base_prefix.as_deref());
-    let can_use_delta = payloads.delta_padded_opt.as_ref().is_some_and(|d| {
-        target_can_use_delta(
-            &target,
-            backup_sync_state,
-            d.len(),
-            upload_now_secs,
-            &inspection.force_base_urls,
-        )
-    });
+    let can_use_delta = payloads.base_padded_bytes.is_none()
+        && payloads.delta_padded_opt.as_ref().is_some_and(|d| {
+            target_can_use_delta(
+                &target,
+                backup_sync_state,
+                d.len(),
+                upload_now_secs,
+                &inspection.force_base_urls,
+            )
+        });
 
     let (upload_prefix, upload_bytes, is_delta_upload, if_match_val) = if can_use_delta {
         (
@@ -1222,9 +1249,9 @@ fn commit_post_upload_backup_state(
             session,
             "Active wallet session changed before backup sync state could be saved",
             |service| {
-                crate::state::save_local_sidecar_json(
+                crate::state::save_store(
                     service,
-                    crate::state::BACKUP_SYNC_STATE_KEY,
+                    crate::state::STORE_BACKUP_SYNC_STATE,
                     backup_sync_state,
                     pw,
                 )
@@ -1351,7 +1378,8 @@ pub(crate) async fn sync_backup_with_standards_impl(
 
     // Probe which candidate drops authorize channel "backup"
     let probe_client = crate::sync_client::create_sync_probe_client();
-    let authorized_targets = discover_authorized_backup_targets(
+    let (authorized_targets, probe_errors, probe_retry_after) = discover_authorized_backup_targets(
+        state,
         &probe_client,
         candidate_targets,
         &prep.my_ed_sk,
@@ -1366,8 +1394,8 @@ pub(crate) async fn sync_backup_with_standards_impl(
             authorized_targets: 0,
             padded_bytes: 0,
             timestamp: None,
-            errors: Vec::new(),
-            retry_after_secs: None,
+            errors: probe_errors,
+            retry_after_secs: probe_retry_after,
             skipped_wifi_only: false,
         });
     }
@@ -1409,13 +1437,15 @@ pub(crate) async fn sync_backup_with_standards_impl(
     )?;
 
     let client = crate::sync_client::create_sync_http_client();
+    let mut initial_errors = probe_errors;
+    initial_errors.extend(std::mem::take(&mut inspection.errors));
     let mut stats = BackupUploadStats {
         uploaded_to: 0,
         last_uploaded_bytes: 0,
         base_uploaded_any: false,
         state_dirty: false,
-        max_retry_after_secs: None,
-        errors: std::mem::take(&mut inspection.errors),
+        max_retry_after_secs: probe_retry_after,
+        errors: initial_errors,
     };
 
     for target in authorized_targets {

@@ -97,8 +97,8 @@ describe('UserAvatar, NotificationBell and EventToastStack', () => {
                     importedSignatures: 0,
                     newSignRequests: 0,
                     newWotHandshakes: 0,
-                    newInquiries: 0,
-                    newInquiryMessages: 0,
+                    newMessageThreads: 0,
+                    newThreadMessages: 0,
                     importedCards: 0,
                     newAds: 0,
                 },
@@ -141,8 +141,8 @@ describe('UserAvatar, NotificationBell and EventToastStack', () => {
                     importedSignatures: 0,
                     newSignRequests: 0,
                     newWotHandshakes: 0,
-                    newInquiries: 0,
-                    newInquiryMessages: 0,
+                    newMessageThreads: 0,
+                    newThreadMessages: 0,
                     importedCards: 0,
                     newAds: 0,
                 },
@@ -181,8 +181,8 @@ describe('UserAvatar, NotificationBell and EventToastStack', () => {
                     importedSignatures: 0,
                     newSignRequests: 0,
                     newWotHandshakes: 0,
-                    newInquiries: 0,
-                    newInquiryMessages: 0,
+                    newMessageThreads: 0,
+                    newThreadMessages: 0,
                     importedCards: 1,
                     newAds: 2,
                 },
@@ -203,7 +203,7 @@ describe('UserAvatar, NotificationBell and EventToastStack', () => {
             notices: [
                 {
                     id: 'fresh-notice',
-                    kind: 'inquiry',
+                    kind: 'message',
                     createdAt: nowSecs,
                     read: false,
                     importedPayments: 0,
@@ -211,8 +211,8 @@ describe('UserAvatar, NotificationBell and EventToastStack', () => {
                     importedSignatures: 0,
                     newSignRequests: 0,
                     newWotHandshakes: 0,
-                    newInquiries: 1,
-                    newInquiryMessages: 0,
+                    newMessageThreads: 1,
+                    newThreadMessages: 0,
                     importedCards: 0,
                     newAds: 0,
                     counterpartyName: 'Berta',
@@ -224,7 +224,7 @@ describe('UserAvatar, NotificationBell and EventToastStack', () => {
             notifyAppNoticesUpdated();
         });
 
-        expect(await screen.findByText('Neue Marktplatz-Anfrage')).toBeInTheDocument();
+        expect(await screen.findByText('Neue Nachricht')).toBeInTheDocument();
         expect(screen.getByText('Von Berta')).toBeInTheDocument();
 
         // Transient manual sync toast also displays
@@ -258,14 +258,14 @@ describe('UserAvatar, NotificationBell and EventToastStack', () => {
         });
     });
 
-    it('NotificationBell routes inquiry notice click to marketplace without extra markAppNoticesRead when already read', async () => {
+    it('NotificationBell routes message notice click to messages view without extra markAppNoticesRead when already read', async () => {
         const nowSecs = Math.floor(Date.now() / 1000);
         vi.mocked(marketService.getAppNotices).mockResolvedValue({
             lastSyncAt: nowSecs - 30,
             notices: [
                 {
-                    id: 'n-inq-read',
-                    kind: 'inquiry',
+                    id: 'n-msg-read',
+                    kind: 'message',
                     createdAt: nowSecs - 10,
                     read: true,
                     importedPayments: 0,
@@ -273,11 +273,12 @@ describe('UserAvatar, NotificationBell and EventToastStack', () => {
                     importedSignatures: 0,
                     newSignRequests: 0,
                     newWotHandshakes: 0,
-                    newInquiries: 1,
-                    newInquiryMessages: 0,
+                    newMessageThreads: 1,
+                    newThreadMessages: 0,
                     importedCards: 0,
                     newAds: 0,
                     counterpartyName: 'Berta',
+                    threadId: 'thr-berta-1',
                 },
             ],
         });
@@ -285,13 +286,63 @@ describe('UserAvatar, NotificationBell and EventToastStack', () => {
         render(<NotificationBell />);
 
         fireEvent.click(screen.getByTestId('notification-bell-button'));
-        expect(await screen.findByText('Neue Marktplatz-Anfrage')).toBeInTheDocument();
+        expect(await screen.findByText('Neue Nachricht')).toBeInTheDocument();
 
-        fireEvent.click(screen.getByText('Neue Marktplatz-Anfrage'));
+        fireEvent.click(screen.getByText('Neue Nachricht'));
         expect(marketService.markAppNoticesRead).not.toHaveBeenCalled();
         expect(mockNavigate).toHaveBeenCalledWith({
-            view: 'marketplace',
-            initialTab: 'mine',
+            view: 'messages',
+            initialThreadId: 'thr-berta-1',
+        });
+    });
+
+    it('EventToastStack marks notices read through protectAction on toast open', async () => {
+        const nowSecs = Math.floor(Date.now() / 1000);
+        vi.mocked(marketService.getAppNotices)
+            .mockResolvedValueOnce({ lastSyncAt: nowSecs - 60, notices: [] })
+            .mockResolvedValueOnce({
+                lastSyncAt: nowSecs - 10,
+                notices: [
+                    {
+                        id: 'n-toast-1',
+                        kind: 'payment',
+                        createdAt: nowSecs - 5,
+                        read: false,
+                        importedPayments: 1,
+                        importedReceipts: 0,
+                        importedSignatures: 0,
+                        newSignRequests: 0,
+                        newWotHandshakes: 0,
+                        newMessageThreads: 0,
+                        newThreadMessages: 0,
+                        importedCards: 0,
+                        newAds: 0,
+                    },
+                ],
+            });
+        vi.mocked(marketService.markAppNoticesRead).mockResolvedValue({
+            lastSyncAt: nowSecs - 5,
+            notices: [],
+        });
+
+        render(<EventToastStack />);
+
+        await waitFor(() => {
+            expect(marketService.getAppNotices).toHaveBeenCalledTimes(1);
+        });
+
+        await act(async () => {
+            notifyAppNoticesUpdated();
+        });
+
+        mockProtectAction.mockImplementationOnce(async (action) => action('toast-pw'));
+        const viewBtn = await screen.findByRole('button', { name: /Ansehen|View now/i });
+        fireEvent.click(viewBtn);
+
+        await waitFor(() => {
+            expect(mockProtectAction).toHaveBeenCalled();
+            expect(marketService.markAppNoticesRead).toHaveBeenCalledWith('n-toast-1', 'toast-pw');
+            expect(mockNavigate).toHaveBeenCalledWith({ view: 'wallet' });
         });
     });
 });

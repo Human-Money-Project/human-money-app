@@ -1,5 +1,5 @@
 import { TFunction } from "i18next";
-import { PublicProfile, VoucherStandardDefinition } from "../types";
+import { PublicProfile, Voucher, VoucherStandardDefinition } from "../types";
 
 /**
  * Mapping of CEL field references to human-readable display names
@@ -21,6 +21,10 @@ export const PROFILE_FIELD_MAPPINGS: Record<string, { label: string; checkFn: (p
     'coordinates': {
         label: 'Coordinates',
         checkFn: (profile) => !!profile.coordinates && profile.coordinates.trim() !== ''
+    },
+    'geo': {
+        label: 'Geo Region',
+        checkFn: (profile) => Array.isArray(profile.geo) && profile.geo.length > 0
     },
     'email': {
         label: 'Email',
@@ -192,7 +196,8 @@ export function translateGentleHint(hint: string, t: TFunction): string {
         // Map snake_case or standard core keywords to camelCase keys for localization lookup
         const keywordMap: Record<string, string> = {
             'gender': 'gender',
-            'location': 'coordinates',
+            'location': 'geo',
+            'geo': 'geo',
             'coordinates': 'coordinates',
             'age': 'age',
             'first_name': 'firstName',
@@ -220,5 +225,200 @@ export function translateGentleHint(hint: string, t: TFunction): string {
         });
     }
     return hint;
+}
+
+export interface RoleSignatureProgressItem {
+    role: string;
+    label: string;
+    current: number;
+    required: number;
+    satisfied: boolean;
+}
+
+export interface RequiredSignatureProgress {
+    items: RoleSignatureProgressItem[];
+    summary: string | null;
+    allSatisfied: boolean;
+}
+
+export type SignatureRoleCategory = "liability" | "authorization" | "verification" | "custody" | "custom";
+
+export interface RoleMeta {
+    role: string;
+    category: SignatureRoleCategory;
+    carriesLiability: boolean;
+    isKnown: boolean;
+    descriptionKey: string;
+}
+
+const CANONICAL_ROLE_META: Record<string, RoleMeta> = {
+    guarantor: {
+        role: "guarantor",
+        category: "liability",
+        carriesLiability: true,
+        isKnown: true,
+        descriptionKey: "voucher.roleDesc.guarantor",
+    },
+    approver: {
+        role: "approver",
+        category: "authorization",
+        carriesLiability: false,
+        isKnown: true,
+        descriptionKey: "voucher.roleDesc.approver",
+    },
+    witness: {
+        role: "witness",
+        category: "verification",
+        carriesLiability: false,
+        isKnown: true,
+        descriptionKey: "voucher.roleDesc.witness",
+    },
+    auditor: {
+        role: "auditor",
+        category: "verification",
+        carriesLiability: false,
+        isKnown: true,
+        descriptionKey: "voucher.roleDesc.auditor",
+    },
+    trustee: {
+        role: "trustee",
+        category: "custody",
+        carriesLiability: false,
+        isKnown: true,
+        descriptionKey: "voucher.roleDesc.trustee",
+    },
+    notary: {
+        role: "notary",
+        category: "verification",
+        carriesLiability: false,
+        isKnown: true,
+        descriptionKey: "voucher.roleDesc.notary",
+    },
+};
+
+const CANONICAL_ROLE_LABEL_KEYS: Record<string, string> = {
+    guarantor: "voucher.role.guarantor",
+    approver: "voucher.role.approver",
+    witness: "voucher.role.witness",
+    auditor: "voucher.role.auditor",
+    trustee: "voucher.role.trustee",
+    notary: "voucher.role.notary",
+};
+
+/**
+ * Returns structured semantic metadata (liability, category, explanation key)
+ * for a canonical or custom co-signer role.
+ */
+export function getRoleMeta(role: string): RoleMeta {
+    const normalized = role.trim().toLowerCase();
+    return (
+        CANONICAL_ROLE_META[normalized] ?? {
+            role: normalized || role,
+            category: "custom",
+            carriesLiability: false,
+            isKnown: false,
+            descriptionKey: "voucher.roleCustomHint",
+        }
+    );
+}
+
+/**
+ * Translates a signature role identifier (e.g. `guarantor`, `approver`, `witness`, `auditor`, `trustee`, `notary`).
+ */
+export function translateSignatureRole(role: string, t: TFunction): string {
+    const normalized = role.trim().toLowerCase();
+    const key = CANONICAL_ROLE_LABEL_KEYS[normalized] ?? `voucher.role.${normalized || role}`;
+    return t(key, { defaultValue: formatFieldName(normalized || role) });
+}
+
+/**
+ * Computes per-role signature progress for a voucher against its optional per-voucher
+ * `requiredSignatures` map and standard issuance bounds.
+ */
+export function getRequiredSignatureProgress(
+    voucher: Pick<Voucher, "signatures" | "requiredSignatures">,
+    standard: VoucherStandardDefinition | null | undefined,
+    t: TFunction,
+): RequiredSignatureProgress {
+    const nonCreatorSigs = (voucher.signatures || []).filter((s) => s.role !== "creator");
+    const minRequired = standard?.immutable?.issuance?.additionalSignaturesRange?.[0] ?? 0;
+    const reqEntries = Object.entries(voucher.requiredSignatures || {})
+        .filter(([, count]) => typeof count === "number" && Number.isFinite(count) && count > 0)
+        .sort(([a], [b]) => a.localeCompare(b));
+
+    if (reqEntries.length > 0) {
+        const items: RoleSignatureProgressItem[] = reqEntries.map(([role, required]) => {
+            const current = nonCreatorSigs.filter((s) => s.role === role).length;
+            return {
+                role,
+                label: translateSignatureRole(role, t),
+                current,
+                required,
+                satisfied: current >= required,
+            };
+        });
+        const totalRoleRequired = reqEntries.reduce((acc, [, c]) => acc + c, 0);
+        if (minRequired > totalRoleRequired) {
+            items.push({
+                role: "_total",
+                label: t("voucher.signaturesTotalLabel", {
+                    defaultValue: "Additional signatures (total)",
+                }),
+                current: nonCreatorSigs.length,
+                required: minRequired,
+                satisfied: nonCreatorSigs.length >= minRequired,
+            });
+        }
+        const allSatisfied = items.every((i) => i.satisfied);
+        const summary =
+            items.length === 1 && items[0].role === "guarantor"
+                ? t("voucher.guarantorStatusCount", {
+                      current: items[0].current,
+                      required: items[0].required,
+                  })
+                : items.map((i) => `${i.label}: ${i.current} / ${i.required}`).join(", ");
+        return { items, summary, allSatisfied };
+    }
+
+    const customRules = standard?.immutable?.customRules || {};
+    const hasMale = Object.values(customRules).some((r) => r.expression?.includes("gender == '1'"));
+    const hasFemale = Object.values(customRules).some((r) => r.expression?.includes("gender == '2'"));
+    if (hasMale && hasFemale && minRequired === 2) {
+        const m = nonCreatorSigs.filter((s) => s.details?.gender === "1").length;
+        const f = nonCreatorSigs.filter((s) => s.details?.gender === "2").length;
+        let summary: string;
+        if (m >= 1 && f >= 1) summary = t("voucher.guarantorStatusBothPresent");
+        else if (m >= 1) summary = t("voucher.guarantorStatusMaleDoneFemaleMissing");
+        else if (f >= 1) summary = t("voucher.guarantorStatusFemaleDoneMaleMissing");
+        else summary = t("voucher.guarantorStatusBothMissing");
+        return { items: [], summary, allSatisfied: m >= 1 && f >= 1 };
+    }
+
+    if (minRequired > 0) {
+        const allowedRoles = standard?.immutable?.issuance?.allowedSignatureRoles || [];
+        const singleRole = allowedRoles.length === 1 ? allowedRoles[0] : "guarantor";
+        const current = nonCreatorSigs.length;
+        const satisfied = current >= minRequired;
+        const label = translateSignatureRole(singleRole, t);
+        const summary =
+            singleRole === "guarantor"
+                ? t("voucher.guarantorStatusCount", { current, required: minRequired })
+                : `${current} / ${minRequired} ${label}`;
+        return {
+            items: [
+                {
+                    role: singleRole,
+                    label,
+                    current,
+                    required: minRequired,
+                    satisfied,
+                },
+            ],
+            summary,
+            allSatisfied: satisfied,
+        };
+    }
+
+    return { items: [], summary: null, allSatisfied: true };
 }
 

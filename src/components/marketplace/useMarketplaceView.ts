@@ -2,19 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigation } from '../../context/NavigationContext';
 import { useSession } from '../../context/SessionContext';
-import { contactService } from '../../services/contactService';
 import { marketService } from '../../services/marketService';
 import { postService } from '../../services/postService';
 import { settingsService } from '../../services/settingsService';
+import { wotService } from '../../services/wotService';
 import type {
     Ad,
-    Contact,
     FrontendAdInput,
     FrontendMarketSnapshot,
     FrontendMyAd,
     FrontendMyMarketProfile,
     FrontendPostInboxSummary,
     FrontendSaveMyMarketProfileRequest,
+    WotSummaryDto,
 } from '../../types';
 import { APP_EVENTS } from '../../utils/appEvents';
 import { stringifyError, translateError } from '../../utils/errorHelper';
@@ -32,7 +32,7 @@ export type MarketplaceTab = 'board' | 'people' | 'mine';
 const DEFAULT_EMPTY_INBOX: FrontendPostInboxSummary = {
     pendingSignRequests: [],
     pendingWotHandshakes: [],
-    inquiries: [],
+    messageThreads: [],
     unacknowledgedPayments: [],
     unsupportedMessages: [],
 };
@@ -81,13 +81,9 @@ export function useMarketplaceView({
     const [activeTab, setActiveTab] = useState<MarketplaceTab>(initialTab || 'board');
     const [snapshot, setSnapshot] = useState<FrontendMarketSnapshot | null>(null);
     const [myProfile, setMyProfile] = useState<FrontendMyMarketProfile | null>(null);
+    const [wotSummary, setWotSummary] = useState<WotSummaryDto | null>(null);
     const [inboxSummary, setInboxSummary] = useState<FrontendPostInboxSummary | null>(null);
-    const [contacts, setContacts] = useState<Contact[]>([]);
     const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
-    const [addContactTarget, setAddContactTarget] = useState<{
-        did: string;
-        suggestedName?: string | null;
-    } | null>(null);
     const [isLoading, setIsLoading] = useState<boolean>(true);
     const [isSyncing, setIsSyncing] = useState<boolean>(false);
     const [error, setError] = useState<string | null>(null);
@@ -173,16 +169,6 @@ export function useMarketplaceView({
             const inbox = await postService.getPostInboxSummary();
             if (!mountedRef.current || seq !== inboxSeqRef.current) return;
             setInboxSummary(inbox);
-            if (typeof contactService?.getContacts === 'function') {
-                contactService
-                    .getContacts()
-                    .then((list) => {
-                        if (mountedRef.current && seq === inboxSeqRef.current) {
-                            setContacts(list || []);
-                        }
-                    })
-                    .catch(() => {});
-            }
             if (typeof marketService?.getAppNotices === 'function') {
                 marketService
                     .getAppNotices()
@@ -204,13 +190,17 @@ export function useMarketplaceView({
             if (isInitial) setIsLoading(true);
             setError(null);
             try {
-                const [snap, profile] = await Promise.all([
+                const [snap, profile, wotSum] = await Promise.all([
                     marketService.getMarketView(),
                     marketService.getMyMarketProfile(),
+                    typeof wotService?.getSummary === 'function'
+                        ? wotService.getSummary().catch(() => null)
+                        : Promise.resolve(null),
                 ]);
                 if (!mountedRef.current || seq !== refreshSeqRef.current) return;
                 setSnapshot(snap);
                 setMyProfile(profile);
+                setWotSummary(wotSum ?? null);
                 await Promise.all([refreshInbox(), refreshSyncStatus()]);
             } catch (err) {
                 if (!mountedRef.current || seq !== refreshSeqRef.current) return;
@@ -267,6 +257,8 @@ export function useMarketplaceView({
         window.addEventListener(MY_PROFILE_UPDATED_EVENT, handleProfileUpdate);
         window.addEventListener(APP_NOTICES_UPDATED_EVENT, handleNoticesUpdate);
         window.addEventListener(APP_EVENTS.MARKET_CARD_UPDATED, handleMarketCardUpdate);
+        window.addEventListener(APP_EVENTS.CONTACTS_UPDATED, handleMarketCardUpdate);
+        window.addEventListener(APP_EVENTS.WOT_UPDATED, handleMarketCardUpdate);
 
         return () => {
             window.removeEventListener(APP_EVENTS.POST_INBOX_UPDATED, handleInboxUpdate);
@@ -274,6 +266,8 @@ export function useMarketplaceView({
             window.removeEventListener(MY_PROFILE_UPDATED_EVENT, handleProfileUpdate);
             window.removeEventListener(APP_NOTICES_UPDATED_EVENT, handleNoticesUpdate);
             window.removeEventListener(APP_EVENTS.MARKET_CARD_UPDATED, handleMarketCardUpdate);
+            window.removeEventListener(APP_EVENTS.CONTACTS_UPDATED, handleMarketCardUpdate);
+            window.removeEventListener(APP_EVENTS.WOT_UPDATED, handleMarketCardUpdate);
         };
     }, [refreshInbox, refreshSyncStatus, refreshData]);
 
@@ -427,71 +421,10 @@ export function useMarketplaceView({
         }
     };
 
-    const handleSendInquiryMessage = async (
-        inquiryId: string,
-        options: { text?: string; decision?: 'confirm' | 'decline' },
-    ) => {
-        try {
-            await protectAction(async (pwd) => {
-                await postService.sendMarketInquiryMessageViaPost(
-                    inquiryId,
-                    {
-                        text: options.text,
-                        decision: options.decision,
-                    },
-                    pwd || undefined,
-                );
-            });
-            await refreshInbox();
-        } catch (err) {
-            logger.error('Failed to send inquiry message: ' + stringifyError(err));
-            setError(translateError(err, t));
-            throw err;
-        }
-    };
-
-    const handleMarkInquiryRead = async (inquiryId: string) => {
-        const target = inboxSummary?.inquiries.find((i) => i.inquiryId === inquiryId);
-        if (target && !target.unread) {
-            return;
-        }
-        try {
-            if (typeof postService?.markInquiryRead === 'function') {
-                await protectAction(async (pwd) => {
-                    await postService.markInquiryRead(inquiryId, pwd || undefined);
-                });
-                await refreshInbox();
-            }
-        } catch (err) {
-            logger.debug('Failed to mark inquiry read: ' + stringifyError(err));
-        }
-    };
-
-    const handleDismissInquiry = async (inquiryId: string) => {
-        try {
-            await protectAction(async (pwd) => {
-                await postService.dismissPendingPostItem('inquiry', inquiryId, pwd || undefined);
-            });
-            await refreshInbox();
-        } catch (err) {
-            logger.error('Failed to dismiss inquiry: ' + stringifyError(err));
-            setError(translateError(err, t));
-        }
-    };
-
-    const handleSaveContactFromInquiry = async (contact: Contact) => {
-        await protectAction(async (pwd) => {
-            await contactService.saveContact(contact, pwd || undefined);
-        });
-        setAddContactTarget(null);
-        await refreshInbox();
-    };
-
-    const handlePayInquiry = (counterpartyDid: string, paymentUri?: string | null) => {
+    const handleOpenAdMessages = (adId: string) => {
         navigate({
-            view: 'send_vouchers',
-            initialRecipientId: counterpartyDid,
-            ...(paymentUri ? { initialPaymentUri: paymentUri } : {}),
+            view: 'messages',
+            initialFilterAdId: adId,
         });
     };
 
@@ -527,8 +460,8 @@ export function useMarketplaceView({
                 (mktRes?.importedCards ?? 0) > 0 ||
                 (mktRes?.newAds ?? 0) > 0 ||
                 (postRes?.importedPayments ?? 0) > 0 ||
-                (postRes?.newInquiries ?? 0) > 0 ||
-                (postRes?.newInquiryMessages ?? 0) > 0 ||
+                (postRes?.newMessageThreads ?? 0) > 0 ||
+                (postRes?.newThreadMessages ?? 0) > 0 ||
                 (postRes?.newWotHandshakes ?? 0) > 0 ||
                 (postRes?.importedWotLists ?? 0) > 0 ||
                 (postRes?.newSignRequests ?? 0) > 0 ||
@@ -568,6 +501,17 @@ export function useMarketplaceView({
     };
 
     const handleBoardInquire = (ad: Ad, ownerDid: string, _ownerName: string) => {
+        const existingThread = (inboxSummary?.messageThreads || []).find(
+            (tItem) =>
+                tItem.context.kind === 'ad' &&
+                tItem.context.adId === ad.id &&
+                (isExactSameUserId(tItem.counterpartyDid, ownerDid) ||
+                    isSameRootIdentity(tItem.counterpartyDid, ownerDid)),
+        );
+        if (existingThread) {
+            navigate({ view: 'messages', initialThreadId: existingThread.threadId });
+            return;
+        }
         setInquiryTargetAd(ad);
         setSelectedPersonDid(ownerDid);
     };
@@ -583,9 +527,7 @@ export function useMarketplaceView({
                 isExactSameUserId(p.recipientDid || p.did, selectedPersonDid),
             ) ||
             snapshot.people.find((p) => isExactSameUserId(p.did, selectedPersonDid)) ||
-            (!selectedPersonDid.includes('@')
-                ? snapshot.people.find((p) => isSameRootIdentity(p.did, selectedPersonDid))
-                : undefined) ||
+            snapshot.people.find((p) => isSameRootIdentity(p.did, selectedPersonDid)) ||
             null
         );
     }, [selectedPersonDid, snapshot]);
@@ -597,7 +539,6 @@ export function useMarketplaceView({
     const totalMineAdsCount = currentProfile.ads.filter(
         (a) => !a.published || a.status === 'active',
     ).length;
-    const unreadInquiriesCount = (inboxSummary?.inquiries || []).filter((i) => i.unread).length;
 
     return {
         handleBack,
@@ -606,13 +547,11 @@ export function useMarketplaceView({
         setActiveTab,
         snapshot,
         myProfile,
+        wotSummary,
         currentProfile,
         defaultEmptyInbox: DEFAULT_EMPTY_INBOX,
         inboxSummary,
-        contacts,
         lastSyncAt,
-        addContactTarget,
-        setAddContactTarget,
         isLoading,
         isSyncing,
         error,
@@ -645,7 +584,6 @@ export function useMarketplaceView({
         marketPollWifiOnly,
         activePublishedMyAdsCount,
         totalMineAdsCount,
-        unreadInquiriesCount,
         refreshData,
         handleCreateAdClick,
         handleToggleAdPublished,
@@ -656,11 +594,7 @@ export function useMarketplaceView({
         handleDeleteAd,
         handleSaveProfile,
         handleUpdateMyProfileOptions,
-        handleSendInquiryMessage,
-        handleMarkInquiryRead,
-        handleDismissInquiry,
-        handleSaveContactFromInquiry,
-        handlePayInquiry,
+        handleOpenAdMessages,
         handleManualSync,
         handleBoardInquire,
         handleBoardPay,

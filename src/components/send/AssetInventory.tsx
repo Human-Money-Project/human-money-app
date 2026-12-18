@@ -5,8 +5,14 @@ import { Card } from '../ui/Card';
 import { Input } from '../ui/Input';
 import { VoucherCard } from '../ui/VoucherCard';
 import { Disclosure } from '../ui/Disclosure';
-import { TransferPlan } from '../../services/transferService';
+import { TransferPlan, type RoundUpOption } from '../../services/transferService';
 import { VoucherSummary, AssetClassSummary } from '../../types';
+import {
+  formatAmount,
+  formatScaledBigInt,
+  getDecimalFractionLength,
+  parseDecimalToScaledBigInt,
+} from '../../utils/format';
 
 interface AssetInventoryProps {
   filteredVouchers: VoucherSummary[];
@@ -16,6 +22,7 @@ interface AssetInventoryProps {
   onStandardSelect: (id: string | null, isTest: boolean | null) => void;
   targetAmountStr: string;
   onTargetAmountChange: (val: string) => void;
+  maxAvailableAmount?: string;
   selection: Map<string, string>;
   onVoucherToggle: (v: VoucherSummary) => void;
   onAmountChange: (id: string, amt: string, max: string) => void;
@@ -23,6 +30,9 @@ interface AssetInventoryProps {
   standardIdToUuidMap: Map<string, string>;
   currentPlan?: TransferPlan | null;
   recipientSelected?: boolean;
+  roundUpAnchor?: { baseTarget: string; options: RoundUpOption[] } | null;
+  activeRoundUpSummary?: { baseAmount: string; delta: string; amount: string } | null;
+  onSelectRoundUp?: (amount: string | null) => void;
   onCreateVoucher?: () => void;
   onReceiveVoucher?: () => void;
 }
@@ -35,6 +45,7 @@ export function AssetInventory({
   onStandardSelect,
   targetAmountStr,
   onTargetAmountChange,
+  maxAvailableAmount,
   selection,
   onVoucherToggle,
   onAmountChange,
@@ -42,6 +53,9 @@ export function AssetInventory({
   standardIdToUuidMap,
   currentPlan,
   recipientSelected = false,
+  roundUpAnchor = null,
+  activeRoundUpSummary = null,
+  onSelectRoundUp,
   onCreateVoucher,
   onReceiveVoucher,
 }: AssetInventoryProps) {
@@ -59,13 +73,41 @@ export function AssetInventory({
   const activeOrFallbackClass = selectedClass ?? fallbackClass;
   const displayCurrencyUnit = filteredVouchers[0]?.displayCurrency ?? activeOrFallbackClass?.displayCurrency ?? '';
   const hasAnyActiveVouchers = activeAssetClasses.length > 0 || filteredVouchers.length > 0;
-  const currentSelectValue = selectedStandardId === null
-    ? 'ALL'
-    : activeOrFallbackClass
-      ? `${resolveStandardId(activeOrFallbackClass.standardUuid)}:${activeOrFallbackClass.isTestVoucher}`
-      : '';
+  const currentSelectValue = activeOrFallbackClass
+    ? `${resolveStandardId(activeOrFallbackClass.standardUuid)}:${activeOrFallbackClass.isTestVoucher}`
+    : '';
 
   const minTrustPercent = currentPlan?.minRecipientTrustPercent;
+  const displayPrecision = activeOrFallbackClass
+    ? (uuidToPrecisionMap.get(activeOrFallbackClass.standardUuid) ?? 2)
+    : filteredVouchers[0]
+      ? (uuidToPrecisionMap.get(filteredVouchers[0].voucherStandardUuid) ?? 2)
+      : 2;
+  const effectivePrecision = (val: string) =>
+    Math.min(18, Math.max(displayPrecision, getDecimalFractionLength(val, true)));
+
+  let splitRemainderStr: string | null = null;
+  if (currentPlan?.needsSplit) {
+    const remScale = Math.max(
+      displayPrecision,
+      getDecimalFractionLength(currentPlan.totalSelected, false),
+      getDecimalFractionLength(currentPlan.target, false),
+    );
+    const totalScaled = parseDecimalToScaledBigInt(currentPlan.totalSelected, remScale);
+    const targetScaled = parseDecimalToScaledBigInt(currentPlan.target, remScale);
+    if (totalScaled !== null && targetScaled !== null && totalScaled > targetScaled) {
+      const rawRem = formatScaledBigInt(totalScaled - targetScaled, remScale);
+      splitRemainderStr = formatAmount(rawRem, effectivePrecision(rawRem));
+    }
+  }
+
+  const roundUpOptions = roundUpAnchor?.options ?? currentPlan?.roundUpOptions ?? [];
+  const roundUpBaseAmount = roundUpAnchor?.baseTarget ?? currentPlan?.target ?? targetAmountStr;
+  const showRoundUpStrip =
+    Boolean(onSelectRoundUp) &&
+    recipientSelected &&
+    selection.size > 0 &&
+    (Boolean(roundUpAnchor) || (Boolean(currentPlan?.needsSplit) && roundUpOptions.length > 0));
 
   return (
     <Card header={
@@ -85,6 +127,8 @@ export function AssetInventory({
                   value={targetAmountStr}
                   onChange={(e) => onTargetAmountChange(e.target.value)}
                   type="number"
+                  min="0"
+                  max={maxAvailableAmount || undefined}
                   step="any"
                   placeholder="0.00"
                   className="py-4 px-5 rounded-2xl font-black text-2xl tracking-tighter"
@@ -95,17 +139,20 @@ export function AssetInventory({
                   </div>
                 )}
               </div>
-              {activeAssetClasses.length > 0 && (
+              {activeAssetClasses.length === 1 ? (
+                <div
+                  data-testid="currency-badge"
+                  className="bg-slate-50 border border-theme-subtle rounded-2xl px-4 flex items-center text-sm font-bold text-theme-primary shrink-0"
+                >
+                  {activeAssetClasses[0].displayStandardName}
+                </div>
+              ) : activeAssetClasses.length > 1 ? (
                 <select
                   data-testid="currency-select"
                   aria-label={t('transfer.currencyLabel')}
                   value={currentSelectValue}
                   onChange={(e) => {
                     const val = e.target.value;
-                    if (val === 'ALL') {
-                      onStandardSelect(null, null);
-                      return;
-                    }
                     const chosen = activeAssetClasses.find(group => {
                       const stdId = resolveStandardId(group.standardUuid);
                       return `${stdId}:${group.isTestVoucher}` === val;
@@ -125,9 +172,8 @@ export function AssetInventory({
                       </option>
                     );
                   })}
-                  <option value="ALL">{t('transfer.all')}</option>
                 </select>
-              )}
+              ) : null}
             </div>
 
             {selection.size > 0 && (
@@ -150,10 +196,80 @@ export function AssetInventory({
                     )
                   )}
                 </div>
-                {currentPlan?.needsSplit && (
-                  <p className="text-[11px] text-amber-800 leading-relaxed">
-                    {t('transfer.splitReassurance')}
+                {activeRoundUpSummary && !currentPlan?.needsSplit ? (
+                  <p className="text-[11px] text-emerald-800 leading-relaxed" data-testid="round-up-active-hint">
+                    {t('transfer.roundUpActiveHint', {
+                      delta: formatAmount(
+                        activeRoundUpSummary.delta,
+                        effectivePrecision(activeRoundUpSummary.delta),
+                      ),
+                      unit: displayCurrencyUnit,
+                    })}
                   </p>
+                ) : currentPlan?.needsSplit ? (
+                  <p className="text-[11px] text-amber-800 leading-relaxed">
+                    {splitRemainderStr
+                      ? t('transfer.splitReassuranceWithAmount', {
+                          amount: splitRemainderStr,
+                          unit: displayCurrencyUnit,
+                        })
+                      : t('transfer.splitReassurance')}
+                  </p>
+                ) : null}
+                {showRoundUpStrip && roundUpOptions.length > 0 && onSelectRoundUp && (
+                  <div className="pt-1.5 border-t border-theme-subtle/60 space-y-1.5" data-testid="round-up-options">
+                    <p className="text-[11px] font-semibold text-theme-secondary">
+                      {t('transfer.roundUpPrompt')}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        data-testid="round-up-chip-exact"
+                        onClick={() => onSelectRoundUp(null)}
+                        aria-pressed={!activeRoundUpSummary}
+                        className={`px-3 py-1.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                          !activeRoundUpSummary
+                            ? 'bg-theme-primary text-white border-theme-primary'
+                            : 'bg-white text-theme-secondary border-theme-subtle hover:border-theme-primary/50'
+                        }`}
+                      >
+                        <div className="text-xs font-bold leading-tight">
+                          {formatAmount(roundUpBaseAmount, effectivePrecision(roundUpBaseAmount))} {displayCurrencyUnit}
+                        </div>
+                        <div className={`text-[10px] leading-tight ${!activeRoundUpSummary ? 'text-white/85' : 'text-theme-light'}`}>
+                          {t('transfer.roundUpExactLabel')}
+                        </div>
+                      </button>
+                      {roundUpOptions.map((opt) => {
+                        const isActive = activeRoundUpSummary?.amount === opt.amount;
+                        const countLabel =
+                          opt.voucherCount === 1
+                            ? t('transfer.roundUpVoucherSingle')
+                            : t('transfer.roundUpVoucherPlural', { count: opt.voucherCount });
+                        return (
+                          <button
+                            key={opt.amount}
+                            type="button"
+                            data-testid={`round-up-chip-${opt.amount}`}
+                            onClick={() => onSelectRoundUp(opt.amount)}
+                            aria-pressed={isActive}
+                            className={`px-3 py-1.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                              isActive
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-white text-theme-secondary border-theme-subtle hover:border-emerald-500/60'
+                            }`}
+                          >
+                            <div className="text-xs font-bold leading-tight">
+                              {formatAmount(opt.amount, effectivePrecision(opt.amount))} {displayCurrencyUnit}
+                            </div>
+                            <div className={`text-[10px] leading-tight ${isActive ? 'text-white/90' : 'text-emerald-700'}`}>
+                              +{formatAmount(opt.delta, effectivePrecision(opt.delta))} · {countLabel}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 )}
               </div>
             )}

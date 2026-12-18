@@ -1,6 +1,5 @@
 // src-tauri/src/state/wot_repo.rs
-use super::contacts_repo::lookup_contact_name;
-use super::{app_state_err, load_encrypted_json_opt, save_encrypted_json, AppState, WOT_DATA_NAME};
+use super::{app_state_err, load_store_opt, save_store, AppState, STORE_WOT_REGISTER};
 use chrono::Utc;
 use human_money_core::app_service::{AppFacadeError, AppService};
 use log::info;
@@ -84,11 +83,7 @@ impl AppState {
         let own_can_did = canonicalize_did(&own_user_id).map_err(|e| {
             AppFacadeError::ValidationFailed(format!("Invalid own wallet DID: {}", e))
         })?;
-        let mut reg = match load_encrypted_json_opt::<humoco_wot::TrustRegister>(
-            service,
-            WOT_DATA_NAME,
-            password,
-        )? {
+        let mut reg = match load_store_opt(service, STORE_WOT_REGISTER, password)? {
             Some(loaded) => loaded,
             None => {
                 info!("No WoT register found, creating new one");
@@ -130,7 +125,7 @@ impl AppState {
         reg: &humoco_wot::TrustRegister,
         password: Option<&str>,
     ) -> Result<(), AppFacadeError> {
-        save_encrypted_json(service, WOT_DATA_NAME, reg, password)
+        save_store(service, STORE_WOT_REGISTER, reg, password)
             .map_err(|e| app_state_err(format!("Failed to save TrustRegister: {}", e)))?;
         self.write_cache_slot_for_service(service, |c| &mut c.wot, Some(reg.clone()));
         Ok(())
@@ -185,7 +180,7 @@ impl AppState {
             .filter_map(|gid| canonicalize_did(gid).ok())
             .collect();
 
-        let (eval, provider_filter_names, contacts_cache) = {
+        let (eval, provider_filter_names, contacts_cache, card_store_cache) = {
             let current_gen = self.current_session_generation();
             let caches_guard = self.profile_caches.lock().unwrap();
             let current_caches = caches_guard
@@ -228,7 +223,13 @@ impl AppState {
                 }
             }
             let contacts_cache = current_caches.and_then(|c| c.contacts.clone());
-            (eval, provider_filter_names, contacts_cache)
+            let card_store_cache = current_caches.and_then(|c| c.card_store.clone());
+            (
+                eval,
+                provider_filter_names,
+                contacts_cache,
+                card_store_cache,
+            )
         };
 
         let score = eval.score;
@@ -237,14 +238,16 @@ impl AppState {
         let additional_paths_count = eval.paths.len().saturating_sub(1);
 
         let contacts_ref = contacts_cache.as_ref();
+        let card_store_ref = card_store_cache.as_ref();
 
         let mut primary_bridge_did = None;
         let mut primary_bridge_name = None;
         let mut via_guarantor = false;
+        let mut primary_bridge_is_provider = false;
         let mut best_path_names = Vec::new();
 
         let resolve_name = |did: &str| -> Option<String> {
-            lookup_contact_name(contacts_ref, did).or_else(|| {
+            super::resolve_display_name(contacts_ref, card_store_ref, did).or_else(|| {
                 canonicalize_did(did)
                     .ok()
                     .and_then(|can| provider_filter_names.get(&can))
@@ -260,6 +263,10 @@ impl AppState {
                 primary_bridge_name = resolve_name(hop1);
 
                 if hops.len() >= 3 {
+                    primary_bridge_is_provider = canonicalize_did(hop1)
+                        .ok()
+                        .is_some_and(|can| provider_filter_names.contains_key(&can));
+
                     let penultimate = &hops[hops.len() - 2];
                     if let Ok(pen_can) = canonicalize_did(penultimate) {
                         if guarantor_canonical_set.contains(&pen_can) {
@@ -287,6 +294,7 @@ impl AppState {
             primary_bridge_name,
             additional_paths_count,
             via_guarantor,
+            primary_bridge_is_provider,
             best_path_names,
         }
     }
@@ -341,7 +349,8 @@ impl AppState {
                 .as_ref()
                 .filter(|c| c.generation == current_gen);
             let contacts_ref = current_caches.and_then(|c| c.contacts.as_ref());
-            lookup_contact_name(contacts_ref, did).or_else(|| {
+            let card_store_ref = current_caches.and_then(|c| c.card_store.as_ref());
+            super::resolve_display_name(contacts_ref, card_store_ref, did).or_else(|| {
                 let reg = current_caches.and_then(|c| c.wot.as_ref())?;
                 target_can
                     .as_ref()

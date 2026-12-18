@@ -196,6 +196,8 @@ pub struct TransactionRecord {
     pub bundle_id: String,
     pub notes: Option<String>,
     pub sender_profile_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acknowledged_at: Option<u64>,
 }
 
 /// Canonical persisted outgoing transfer bundle bytes keyed by `bundle_id`.
@@ -298,6 +300,12 @@ pub struct ReceiveSuccessPayload {
     pub wot_imported_lists: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unrelated_open_conflicts_count: Option<usize>,
+    #[serde(default)]
+    pub has_expired_redeem: bool,
+    #[serde(default)]
+    pub max_expired_days: u64,
+    #[serde(default)]
+    pub any_past_l2_retention: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -390,8 +398,7 @@ mod tests {
     #[test]
     fn test_wallet_dto_conversions_and_integrity_report_serde() {
         use super::{
-            FrontendInvolvedVoucherInfo, FrontendTransferSummary, IntegrityReport,
-            MnemonicLanguage,
+            FrontendInvolvedVoucherInfo, FrontendTransferSummary, IntegrityReport, MnemonicLanguage,
         };
         use human_money_core::models::storage_integrity::IntegrityReport as CoreIntegrity;
         use human_money_core::wallet::types::{InvolvedVoucherInfo, TransferSummary};
@@ -450,7 +457,10 @@ mod tests {
             summable_amounts: HashMap::from([("Minuto".into(), "12.5".into())]),
             countable_items: HashMap::from([("Coupon".into(), 2)]),
         });
-        assert_eq!(sum.summable_amounts.get("Minuto").map(String::as_str), Some("12.5"));
+        assert_eq!(
+            sum.summable_amounts.get("Minuto").map(String::as_str),
+            Some("12.5")
+        );
         assert_eq!(sum.countable_items.get("Coupon"), Some(&2));
 
         let info = FrontendInvolvedVoucherInfo::from(InvolvedVoucherInfo {

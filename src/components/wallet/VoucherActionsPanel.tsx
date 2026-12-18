@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import {
     Shield,
-    FileSignature,
     AlertTriangle,
     Info,
     Terminal as Json,
@@ -22,6 +21,7 @@ import { TrustBadge } from '../ui/TrustBadge';
 import { Advanced } from '../ui/Advanced';
 import { SignatureRequestBanner } from '../voucher/SignatureRequestBanner';
 import type { VoucherDetails, VoucherL2StatusDto } from '../../types';
+import { canRevealInDir } from '../../utils/fileIo';
 
 export interface VoucherStatusInfo {
     id: string;
@@ -40,7 +40,6 @@ interface VoucherHeaderActionsProps {
     onRedeemAtIssuer: () => void;
     onToggleClaimPanel: () => void;
     onCheckL2Status: () => void;
-    onOpenExportModal: () => void;
     onToggleJson: () => void;
 }
 
@@ -53,7 +52,6 @@ export function VoucherHeaderActions({
     onRedeemAtIssuer,
     onToggleClaimPanel,
     onCheckL2Status,
-    onOpenExportModal,
     onToggleJson,
 }: VoucherHeaderActionsProps) {
     const { t } = useTranslation();
@@ -100,11 +98,6 @@ export function VoucherHeaderActions({
                         {isCheckingL2 ? t('voucher.checkingL2Status') : t('voucher.checkL2Status')}
                     </Button>
                 </Advanced>
-            )}
-            {statusId === 'incomplete' && (
-                <Button variant="primary" size="sm" onClick={onOpenExportModal} className="gap-2">
-                    <FileSignature size={16} /> {t('voucher.signButton')}
-                </Button>
             )}
             <Advanced>
                 <button
@@ -190,15 +183,17 @@ export function VoucherActionsPanel({
                         </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => revealItemInDir(savedAskFilePath).catch(() => {})}
-                            className="bg-white hover:bg-white text-xs font-bold gap-1.5 shadow-sm"
-                        >
-                            <FolderOpen size={14} />
-                            {t('common.showInFolder')}
-                        </Button>
+                        {canRevealInDir(savedAskFilePath) && (
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => revealItemInDir(savedAskFilePath).catch(() => {})}
+                                className="bg-white hover:bg-white text-xs font-bold gap-1.5 shadow-sm"
+                            >
+                                <FolderOpen size={14} />
+                                {t('common.showInFolder')}
+                            </Button>
+                        )}
                         <button
                             onClick={onDismissSavedAskPath}
                             className="p-1.5 text-emerald-700 hover:text-emerald-900 rounded-lg hover:bg-emerald-100/50"

@@ -1,6 +1,7 @@
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi, Mock } from 'vitest';
 import { SignRequestView } from '../SignRequestView';
+import { UiModeProvider } from '../../../context/UiModeContext';
 import { invoke } from '@tauri-apps/api/core';
 import { save } from '@tauri-apps/plugin-dialog';
 import { writeFile } from '@tauri-apps/plugin-fs';
@@ -40,6 +41,7 @@ vi.mock('../../../context/SessionContext', () => ({
   useSession: () => ({
     protectAction: mockProtectAction,
   }),
+  useOptionalSession: () => null,
 }));
 
 vi.mock('../../../services/postService', () => ({
@@ -152,18 +154,18 @@ uuid = "minuto-uuid-123"`,
             identity: {
               uuid: 'minuto-uuid-123',
               name: 'Minuto Standard',
-              abbreviation: 'MIN',
               issuerId: '0:is@did:key:z6MkexampleIssuerDidKeyForTest1234567890',
             },
-            blueprint: { unit: 'Minutos', primaryRedemptionType: 'goodsOrServices', collateralType: 'personalGuarantee' },
-            features: { allowPartialTransfers: true, balancesAreSummable: true, amountDecimalPlaces: 0, privacyMode: 'flexible', allowedTTypes: ['init', 'transfer', 'split'] },
+            blueprint: { unit: 'Minutos', abbreviation: 'MIN', collateralType: 'personal_guarantee' },
+            features: { allowPartialTransfers: true, balancesAreSummable: true, testOnly: false, amountDecimalPlaces: 0, privacyMode: 'flexible', allowedTTypes: ['init', 'transfer', 'split'] },
             issuance: { validityDurationRange: ['P1Y', 'P10Y'], issuanceMinimumValidityDuration: 'P3Y', additionalSignaturesRange: [2, 2], allowedSignatureRoles: ['guarantor'], roundUpValidityTo: 'P1Y' },
             customRules: {},
           },
           mutable: {
+            revision: 1,
             metadata: { issuerName: 'Human Money Project', keywords: [] },
-            appConfig: { defaultValidityDuration: 'P5Y', serverHistoryRetention: 'P3M' },
-            i18n: { descriptions: {}, footnotes: {}, collateralDescriptions: {} },
+            appConfig: { defaultValidityDuration: 'P5Y' },
+            i18n: { en: { description: 'Minuto standard', ruleMessages: {} } },
           }
         });
       }
@@ -287,6 +289,7 @@ uuid = "minuto-uuid-123"`,
         password: 'test-password',
         anchorManifestJson: null,
         anchorDelegationsJson: null,
+        statement: null,
       });
       expect(writeFile).toHaveBeenCalledWith(
         '/tmp/signature-voucher-.sig',
@@ -404,11 +407,73 @@ uuid = "minuto-uuid-123"`,
       return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
     });
 
-    render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
+    const { unmount } = render(
+      <UiModeProvider initialMode="simple">
+        <SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />
+      </UiModeProvider>
+    );
 
+    const simpleCard = await screen.findByTestId('guarantor-anchor-check');
+    expect(simpleCard).toHaveTextContent('Online protection requirements are incomplete for guarantor signing.');
+    expect(simpleCard).not.toHaveTextContent(/Sybil|L2|Anchor|Quorum/i);
+    expect(screen.getByRole('button', { name: /Sign Now/i })).toBeDisabled();
+    unmount();
+
+    // Expert mode shows detailed Sybil/Anchor/Retention counters
+    render(
+      <UiModeProvider initialMode="expert">
+        <SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />
+      </UiModeProvider>
+    );
     const anchorCard = await screen.findByTestId('guarantor-anchor-check');
     expect(anchorCard).toHaveTextContent(/Sybil: 1\/2/);
     expect(screen.getByRole('button', { name: /Sign Now/i })).toBeDisabled();
+  });
+
+  it('disables trust-and-sign button when signature impact reports fatal conflicts', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'evaluate_signature_suitability') {
+        return Promise.resolve({
+          isAllowedRole: true,
+          fatalConflicts: ['Missing guarantor gender'],
+          resolvedRules: [],
+          gentleHints: [],
+        });
+      }
+      if (cmd === 'evaluate_guarantor_anchor_check') {
+        return Promise.resolve({
+          required: true,
+          passed: true,
+          hasLayer2Anchor: true,
+          retentionOk: true,
+          sybilIndependentCount: 2,
+          threshold: 2,
+          serverCount: 2,
+          untrustedServersCount: 1,
+          servers: [
+            {
+              lockPub: '11'.repeat(32),
+              adminPub: 'aa'.repeat(32),
+              writeUrl: 'https://s1.example/sync.php',
+              trusted: false,
+            },
+          ],
+          issues: [],
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />
+      </UiModeProvider>
+    );
+
+    const trustBtn = await screen.findByRole('button', { name: /Trust these services & sign/i });
+    expect(trustBtn).toBeDisabled();
+    expect(screen.queryByText('https://s1.example/sync.php')).not.toBeInTheDocument();
   });
 
   it('offers 1-click trust-and-sign when anchor has untrusted protection services', async () => {
@@ -468,6 +533,7 @@ uuid = "minuto-uuid-123"`,
       });
       expect(invoke).toHaveBeenCalledWith('create_detached_signature_response_bundle', expect.anything());
     });
+    expect(mockProtectAction).toHaveBeenCalledTimes(1);
   });
 
   it('blocks guarantor signing while anchor check is pending or when anchor check rejects', async () => {
@@ -718,5 +784,210 @@ uuid = "minuto-uuid-123"`,
       'create_detached_signature_response_bundle',
       expect.anything()
     );
+  });
+
+  it('displays per-voucher requiredSignatures progress notice before signing', async () => {
+    const voucherWithReq: VoucherDetails = {
+      ...mockVoucherDetails,
+      voucher: {
+        ...mockVoucherDetails.voucher,
+        signatures: [
+          {
+            voucherId: 'voucher-id-123',
+            signatureId: 'sig-g1',
+            signerId: 'did:key:g1',
+            signature: 'sig',
+            signatureTime: '2024-01-02T00:00:00Z',
+            role: 'guarantor',
+          },
+          {
+            voucherId: 'voucher-id-123',
+            signatureId: 'sig-g2',
+            signerId: 'did:key:g2',
+            signature: 'sig',
+            signatureTime: '2024-01-02T00:01:00Z',
+            role: 'guarantor',
+          },
+        ],
+        requiredSignatures: { guarantor: 5 },
+      },
+    };
+
+    render(<SignRequestView voucherData={voucherWithReq} onBack={mockOnBack} />);
+
+    const box = await screen.findByTestId('sign-request-required-signatures');
+    expect(box).toHaveTextContent(/2\s*(of|von)\s*5/i);
+  });
+
+  it('omits requiredSignatures progress notice when requiredSignatures is absent or empty', async () => {
+    const { unmount } = render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
+    await screen.findByText(/Signature Request/i);
+    expect(screen.queryByTestId('sign-request-required-signatures')).not.toBeInTheDocument();
+    unmount();
+
+    const emptyReqVoucher: VoucherDetails = {
+      ...mockVoucherDetails,
+      voucher: {
+        ...mockVoucherDetails.voucher,
+        requiredSignatures: {},
+      },
+    };
+    render(<SignRequestView voucherData={emptyReqVoucher} onBack={mockOnBack} />);
+    await screen.findByText(/Signature Request/i);
+    expect(screen.queryByTestId('sign-request-required-signatures')).not.toBeInTheDocument();
+  });
+
+  it('displays multi-role requiredSignatures progress before signing', async () => {
+    const multiRoleVoucher: VoucherDetails = {
+      ...mockVoucherDetails,
+      voucher: {
+        ...mockVoucherDetails.voucher,
+        signatures: [
+          {
+            voucherId: 'voucher-id-123',
+            signatureId: 'sig-g1',
+            signerId: 'did:key:g1',
+            signature: 'sig',
+            signatureTime: '2024-01-02T00:00:00Z',
+            role: 'guarantor',
+          },
+          {
+            voucherId: 'voucher-id-123',
+            signatureId: 'sig-n1',
+            signerId: 'did:key:n1',
+            signature: 'sig',
+            signatureTime: '2024-01-02T00:01:00Z',
+            role: 'notary',
+          },
+        ],
+        requiredSignatures: { guarantor: 3, notary: 1 },
+      },
+    };
+
+    render(<SignRequestView voucherData={multiRoleVoucher} onBack={mockOnBack} />);
+
+    const box = await screen.findByTestId('sign-request-required-signatures');
+    expect(box).toHaveTextContent(/1\s*\/\s*3/);
+    expect(box).toHaveTextContent(/1\s*\/\s*1/);
+  });
+
+  it('shows liability badge distinction across guarantor vs witness and auto-preselects sole unfulfilled role', async () => {
+    const multiRoleStandard: VoucherStandardInfo = {
+      id: 'community_std',
+      displayName: 'Community Standard',
+      content: `name = "Community Standard"
+uuid = "minuto-uuid-123"
+[immutable.issuance]
+allowed_signature_roles = ["guarantor", "witness"]
+`,
+    };
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'get_voucher_standards') {
+        return Promise.resolve([multiRoleStandard]);
+      }
+      if (cmd === 'parse_standard_toml') {
+        return Promise.resolve({
+          immutable: {
+            identity: { uuid: 'minuto-uuid-123', name: 'Community Standard' },
+            issuance: { allowedSignatureRoles: ['guarantor', 'witness'] },
+            customRules: {},
+          },
+          mutable: {},
+        });
+      }
+      if (baseImpl) return baseImpl(cmd, args);
+      return Promise.resolve(undefined);
+    });
+
+    const voucherWithFulfilledGuarantor: VoucherDetails = {
+      ...mockVoucherDetails,
+      voucher: {
+        ...mockVoucherDetails.voucher,
+        requiredSignatures: { guarantor: 1, witness: 1 },
+        signatures: [
+          {
+            voucherId: 'voucher-id-123',
+            signatureId: 'sig-g1',
+            signerId: 'did:key:zOtherGuarantor',
+            signature: 'sig',
+            signatureTime: '2024-01-02T00:00:00Z',
+            role: 'guarantor',
+          },
+        ],
+      },
+    };
+
+    render(<SignRequestView voucherData={voucherWithFulfilledGuarantor} onBack={mockOnBack} />);
+
+    // Sole unfulfilled role ('witness') auto-selected, showing non-liability badge
+    const roleBanner = await screen.findByTestId('role-meta-banner');
+    expect(roleBanner).toHaveTextContent(/No financial liability|Keine finanzielle Haftung/i);
+
+    // Switching role to guarantor flips badge explicitly to financial liability
+    const roleSelect = screen.getByRole('combobox');
+    fireEvent.change(roleSelect, { target: { value: 'guarantor' } });
+    expect(screen.getByTestId('role-meta-banner')).toHaveTextContent(
+      /Carries financial liability|Mit finanzieller Haftung/i,
+    );
+  });
+
+  it('shows warning banner when own canonical root identity already signed', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'get_user_id') {
+        return Promise.resolve('00:me@did:key:zSelfSigner');
+      }
+      if (baseImpl) return baseImpl(cmd, args);
+      return Promise.resolve(undefined);
+    });
+
+    const alreadySignedVoucher: VoucherDetails = {
+      ...mockVoucherDetails,
+      voucher: {
+        ...mockVoucherDetails.voucher,
+        signatures: [
+          {
+            voucherId: 'voucher-id-123',
+            signatureId: 'sig-self-g',
+            signerId: 'did:key:zSelfSigner',
+            signature: 'sig',
+            signatureTime: '2024-01-02T00:00:00Z',
+            role: 'guarantor',
+          },
+        ],
+      },
+    };
+
+    render(<SignRequestView voucherData={alreadySignedVoucher} onBack={mockOnBack} />);
+
+    const notice = await screen.findByTestId('already-signed-notice');
+    expect(notice).toHaveTextContent(/one signature per identity|pro Identität ist nur eine Signatur/i);
+  });
+
+  it('trims optional statement before invoking detached signing and enforces 256 UTF-8 byte input limit', async () => {
+    render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
+
+    await screen.findByTestId('role-meta-banner');
+    const statementInput = screen.getByTestId('signature-statement-input') as HTMLInputElement;
+
+    // Attempting to enter >256 UTF-8 bytes (e.g. 130x 'ü' = 260 bytes, though <200 chars) is blocked
+    fireEvent.change(statementInput, { target: { value: 'ü'.repeat(130) } });
+    expect(statementInput.value).toBe('');
+
+    fireEvent.change(statementInput, { target: { value: '  Verified in town hall  ' } });
+    expect(statementInput.value).toBe('  Verified in town hall  ');
+
+    fireEvent.click(screen.getByRole('button', { name: /Sign Now/i }));
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'create_detached_signature_response_bundle',
+        expect.objectContaining({
+          role: 'guarantor',
+          statement: 'Verified in town hall',
+        }),
+      );
+    });
   });
 });

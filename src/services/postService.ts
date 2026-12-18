@@ -2,13 +2,13 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import {
+    FrontendMessageThread,
     FrontendPostDepositResult,
     FrontendPostInboxSummary,
     FrontendPostSyncResult,
-    FrontendMarketInquiryItem,
     FrontendSyncDescriptor,
-    InquiryTarget,
     ReceiveSuccessPayload,
+    ThreadContext,
 } from "../types";
 import { afterWalletMutation, triggerAutoBackup } from "../sync/syncBridge";
 import { APP_EVENTS, emitAppEvent } from "../utils/appEvents";
@@ -86,17 +86,17 @@ export const postService = {
         return res;
     },
 
-    sendMarketInquiryViaPost: async (
+    startMessageThreadViaPost: async (
         recipientDid: string,
-        target: InquiryTarget,
-        message: string,
+        context: ThreadContext,
+        text: string,
         recipientSyncs: FrontendSyncDescriptor[],
         password?: string
-    ): Promise<FrontendMarketInquiryItem> => {
-        const res = await invoke<FrontendMarketInquiryItem>("send_market_inquiry_via_post", {
+    ): Promise<FrontendMessageThread> => {
+        const res = await invoke<FrontendMessageThread>("start_message_thread_via_post", {
             recipientDid,
-            target,
-            message,
+            context,
+            text,
             recipientSyncs,
             password: password || undefined,
         });
@@ -104,43 +104,44 @@ export const postService = {
         return res;
     },
 
-    sendMarketInquiryMessageViaPost: async (
-        inquiryId: string,
-        options: {
-            text?: string | null;
-            decision?: 'confirm' | 'decline' | null;
-            paymentUri?: string | null;
-            amountHint?: string | null;
-            standardUuid?: string | null;
-        },
+    sendThreadReplyViaPost: async (
+        threadId: string,
+        text: string,
         password?: string
-    ): Promise<FrontendMarketInquiryItem> => {
-        const res = await invoke<FrontendMarketInquiryItem>("send_market_inquiry_message_via_post", {
-            inquiryId,
-            text: options.text || undefined,
-            decision: options.decision || undefined,
-            paymentUri: options.paymentUri || undefined,
-            amountHint: options.amountHint || undefined,
-            standardUuid: options.standardUuid || undefined,
+    ): Promise<FrontendMessageThread> => {
+        const res = await invoke<FrontendMessageThread>("send_thread_reply_via_post", {
+            threadId,
+            text,
             password: password || undefined,
         });
         notifyPostInboxUpdated();
         return res;
     },
 
-    markInquiryRead: async (
-        inquiryId: string,
+    markMessageThreadRead: async (
+        threadId: string,
         password?: string
     ): Promise<void> => {
-        await invoke<void>("mark_inquiry_read", {
-            inquiryId,
+        await invoke<void>("mark_message_thread_read", {
+            threadId,
+            password: password || undefined,
+        });
+        notifyPostInboxUpdated();
+    },
+
+    dismissMessageThread: async (
+        threadId: string,
+        password?: string
+    ): Promise<void> => {
+        await invoke<void>("dismiss_message_thread", {
+            threadId,
             password: password || undefined,
         });
         notifyPostInboxUpdated();
     },
 
     dismissPendingPostItem: async (
-        itemKind: 'sign_request' | 'wot_handshake' | 'inquiry' | 'unsupported' | 'tolerance_payment',
+        itemKind: 'sign_request' | 'wot_handshake' | 'unsupported' | 'tolerance_payment' | 'payment_request',
         id: string,
         password?: string
     ): Promise<void> => {
@@ -150,6 +151,36 @@ export const postService = {
             password: password || undefined,
         });
         notifyPostInboxUpdated();
+    },
+
+    sendPaymentRequestViaPost: async (args: {
+        recipientDid: string;
+        standardUuid?: string | null;
+        standardName?: string | null;
+        unit?: string | null;
+        amount?: string | null;
+        note?: string | null;
+        isTest?: boolean | null;
+        includeGeo: boolean;
+        includeOwnWotList: boolean;
+        recipientSyncs?: FrontendSyncDescriptor[];
+        password?: string;
+    }): Promise<FrontendPostDepositResult> => {
+        const res = await invoke<FrontendPostDepositResult>("send_payment_request_via_post", {
+            recipientDid: args.recipientDid,
+            standardUuid: args.standardUuid ?? null,
+            standardName: args.standardName ?? null,
+            unit: args.unit ?? null,
+            amount: args.amount ?? null,
+            note: args.note ?? null,
+            isTest: args.isTest ?? null,
+            includeGeo: args.includeGeo,
+            includeOwnWotList: args.includeOwnWotList,
+            recipientSyncs: args.recipientSyncs ?? [],
+            password: args.password || undefined,
+        });
+        notifyPostInboxUpdated();
+        return res;
     },
 
     confirmPendingPostPayment: async (
@@ -175,10 +206,12 @@ export const postService = {
 
     syncPostChannels: async (
         isWifi?: boolean,
-        password?: string
+        password?: string,
+        options?: { respectCooldown?: boolean }
     ): Promise<FrontendPostSyncResult> => {
         const res = await invoke<FrontendPostSyncResult>("sync_post_channels", {
             isWifi: typeof isWifi === 'boolean' ? isWifi : detectIsWifiConnection(),
+            respectCooldown: options?.respectCooldown,
             password: password || undefined,
         });
         if (!res) {
@@ -191,9 +224,10 @@ export const postService = {
             res.importedSignatures > 0 ||
             res.newSignRequests > 0 ||
             res.newWotHandshakes > 0 ||
+            (res.newPaymentRequests ?? 0) > 0 ||
             (res.importedWotLists ?? 0) > 0 ||
-            res.newInquiries > 0 ||
-            res.newInquiryMessages > 0 ||
+            res.newMessageThreads > 0 ||
+            res.newThreadMessages > 0 ||
             (res.newTolerancePayments ?? 0) > 0;
         const hasInboxChanges = hasBackupChanges || res.prunedBoxes > 0;
 

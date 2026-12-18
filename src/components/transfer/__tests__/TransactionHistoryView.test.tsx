@@ -175,30 +175,39 @@ describe('TransactionHistoryView', () => {
         });
     });
 
-    it('shows compact TechId fingerprints and copies full transaction ID and DID to clipboard in simple mode', async () => {
-        renderWithMode('simple');
+    it('hides transaction and counterparty IDs in simple mode while keeping TechIds available in expert mode', async () => {
+        const { unmount } = renderWithMode('simple');
 
         await waitFor(() => {
             expect(screen.getByText('Alice Wonder')).toBeInTheDocument();
         });
 
-        // Open Alice's row
+        // Open Alice's row in simple mode
         const aliceRow = screen.getByText('Alice Wonder').closest('.p-4');
         expect(aliceRow).toBeInstanceOf(HTMLElement);
         fireEvent.click(aliceRow as HTMLElement);
 
         await waitFor(() => {
-            expect(screen.getAllByTestId('tech-id-copy')).toHaveLength(2);
+            expect(screen.getByText('history.txStatus')).toBeInTheDocument();
         });
 
-        // Raw DID is not exposed directly in simple mode
+        // Neither full IDs nor truncated TechId fingerprints should leak in simple mode
+        expect(screen.queryByTestId('tech-id-copy')).not.toBeInTheDocument();
+        expect(screen.queryByText('bundle-alice-1111')).not.toBeInTheDocument();
         expect(screen.queryByText('did:key:z6MkhaXG')).not.toBeInTheDocument();
-        expect(screen.getByText('…MkhaXG')).toBeInTheDocument();
+        expect(screen.queryByText('…MkhaXG')).not.toBeInTheDocument();
+        unmount();
 
+        // Expert mode exposes both TechId values and copy actions
+        renderWithMode('expert');
+        const expertRow = (await screen.findByText('Alice Wonder')).closest('.p-4') as HTMLElement;
+        fireEvent.click(expertRow);
+        await waitFor(() => {
+            expect(screen.getAllByTestId('tech-id-copy')).toHaveLength(2);
+        });
         const [copyTxBtn, copyDidBtn] = screen.getAllByTestId('tech-id-copy');
         fireEvent.click(copyTxBtn);
         expect(writeText).toHaveBeenCalledWith('bundle-alice-1111');
-
         fireEvent.click(copyDidBtn);
         expect(writeText).toHaveBeenCalledWith('did:key:z6MkhaXG');
     });
@@ -271,7 +280,7 @@ describe('TransactionHistoryView', () => {
         fireEvent.click(bobRow as HTMLElement);
 
         await waitFor(() => {
-            expect(screen.getByText('…b-2222')).toBeInTheDocument();
+            expect(screen.getByText('history.txStatus')).toBeInTheDocument();
         });
         // Bob is known -> no save contact button
         expect(screen.queryByText('history.saveAsContact')).not.toBeInTheDocument();
@@ -474,5 +483,69 @@ describe('TransactionHistoryView', () => {
             expect(save).toHaveBeenCalledTimes(1);
         });
         expect(writeFile).not.toHaveBeenCalled();
+    });
+
+    it('shows acknowledged badge and detail timestamp on sent Sync payments once PostDeliveryReceipt was recorded', async () => {
+        const ackedTs = 1795600000;
+        vi.mocked(transferService.getHistory).mockResolvedValue([
+            {
+                id: 'tx-sent-acked',
+                direction: 'sent',
+                senderId: 'did:key:zMe',
+                recipientId: 'did:key:z6MkpTHR',
+                timestamp: '2026-11-20T10:00:00.000Z',
+                summableAmounts: { Minuto: '25.00' },
+                countableItems: {},
+                involvedVouchers: ['v-1'],
+                bundleId: 'bundle-acked-1',
+                bundleData: [1, 2, 3],
+                acknowledgedAt: ackedTs,
+            },
+            {
+                id: 'tx-sent-pending',
+                direction: 'sent',
+                senderId: 'did:key:zMe',
+                recipientId: 'did:key:z6MkpTHR',
+                timestamp: '2026-11-21T10:00:00.000Z',
+                summableAmounts: { Minuto: '10.00' },
+                countableItems: {},
+                involvedVouchers: ['v-2'],
+                bundleId: 'bundle-pending-2',
+                bundleData: [4, 5, 6],
+            },
+        ]);
+        const { postService } = await import('../../../services/postService');
+        const postSummarySpy = vi.spyOn(postService, 'getPostInboxSummary').mockResolvedValueOnce({
+            pendingSignRequests: [],
+            pendingWotHandshakes: [],
+            pendingTolerancePayments: [],
+            messageThreads: [],
+            unsupportedMessages: [],
+            unacknowledgedPayments: ['bundle-pending-2'],
+        });
+
+        try {
+            renderWithMode('simple');
+
+            expect(await screen.findByTestId('acknowledged-payment-badge')).toHaveTextContent(
+                'history.postAcknowledgedBadge',
+            );
+            expect(screen.getByTestId('unacknowledged-payment-badge')).toHaveTextContent(
+                'history.postWaitingForPickup',
+            );
+
+            // Expanding the acknowledged row shows detail notice and hides redeposit CTA
+            fireEvent.click(screen.getByTestId('acknowledged-payment-badge'));
+            expect(await screen.findByTestId('acknowledged-payment-detail')).toHaveTextContent(
+                'history.postAcknowledgedAt',
+            );
+            expect(screen.queryByTestId('history-redeposit-button')).not.toBeInTheDocument();
+
+            // Expanding the unacknowledged row shows redeposit CTA
+            fireEvent.click(screen.getByTestId('unacknowledged-payment-badge'));
+            expect(await screen.findByTestId('history-redeposit-button')).toBeInTheDocument();
+        } finally {
+            postSummarySpy.mockRestore();
+        }
     });
 });

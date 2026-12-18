@@ -1,8 +1,10 @@
 import { render, screen, waitFor, fireEvent, within, act } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { SyncServiceSettingsCard, normalizeSyncUrlInput } from '../SyncServiceSettingsCard';
+import { UiModeProvider } from '../../../context/UiModeContext';
 import { marketService } from '../../../services/marketService';
 import { settingsService } from '../../../services/settingsService';
+import { updateService } from '../../../services/updateService';
 import { save } from '@tauri-apps/plugin-dialog';
 import { writeFile } from '@tauri-apps/plugin-fs';
 import { openUrl } from '@tauri-apps/plugin-opener';
@@ -76,6 +78,21 @@ vi.mock('../../../services/marketService', () => ({
         deleteSyncAdmin: vi.fn(),
         getSyncOverviewStatus: vi.fn(),
         probeContactSyncs: vi.fn().mockResolvedValue([]),
+        setSelectedUploadSyncs: vi.fn().mockResolvedValue([]),
+        exportSyncUpdateZip: vi.fn().mockResolvedValue([80, 75, 5, 6]),
+    },
+}));
+
+vi.mock('../../../services/updateService', () => ({
+    updateService: {
+        getUpdateSettings: vi.fn().mockResolvedValue({
+            autoCheckOptIn: false,
+            lastCheckedAt: null,
+            distChannel: 'dev',
+            canDownloadInstaller: false,
+            syncLatestVersion: null,
+            syncReleaseUrl: null,
+        }),
     },
 }));
 
@@ -92,6 +109,7 @@ vi.mock('../../../context/SessionContext', () => ({
     useSession: () => ({
         protectAction: mockProtectAction,
     }),
+    useOptionalSession: () => null,
 }));
 
 describe('SyncServiceSettingsCard Component', () => {
@@ -143,10 +161,12 @@ describe('SyncServiceSettingsCard Component', () => {
 
     it('renders card header and default connected tab with channel toggles', async () => {
         render(
-            <SyncServiceSettingsCard
-                config={createDefaultConfig()}
-                onConfigUpdated={vi.fn()}
-            />
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard
+                    config={createDefaultConfig()}
+                    onConfigUpdated={vi.fn()}
+                />
+            </UiModeProvider>
         );
 
         expect(screen.getByText(/HuMoCo Sync-Dienst|HuMoCo Sync Service/i)).toBeInTheDocument();
@@ -195,10 +215,12 @@ describe('SyncServiceSettingsCard Component', () => {
         vi.mocked(marketService.savePublicSync).mockResolvedValue(probeInfo);
 
         render(
-            <SyncServiceSettingsCard
-                config={createDefaultConfig()}
-                onConfigUpdated={vi.fn()}
-            />
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard
+                    config={createDefaultConfig()}
+                    onConfigUpdated={vi.fn()}
+                />
+            </UiModeProvider>
         );
 
         const input = screen.getByPlaceholderText(/https:\/\//i);
@@ -244,10 +266,12 @@ describe('SyncServiceSettingsCard Component', () => {
         });
 
         render(
-            <SyncServiceSettingsCard
-                config={createDefaultConfig()}
-                onConfigUpdated={vi.fn()}
-            />
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard
+                    config={createDefaultConfig()}
+                    onConfigUpdated={vi.fn()}
+                />
+            </UiModeProvider>
         );
 
         const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
@@ -308,10 +332,12 @@ describe('SyncServiceSettingsCard Component', () => {
         vi.mocked(marketService.getSyncAdminStatus).mockResolvedValue(mockAdmin);
 
         render(
-            <SyncServiceSettingsCard
-                config={createDefaultConfig()}
-                onConfigUpdated={vi.fn()}
-            />
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard
+                    config={createDefaultConfig()}
+                    onConfigUpdated={vi.fn()}
+                />
+            </UiModeProvider>
         );
 
         const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
@@ -362,10 +388,12 @@ describe('SyncServiceSettingsCard Component', () => {
         });
 
         render(
-            <SyncServiceSettingsCard
-                config={createDefaultConfig()}
-                onConfigUpdated={vi.fn()}
-            />
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard
+                    config={createDefaultConfig()}
+                    onConfigUpdated={vi.fn()}
+                />
+            </UiModeProvider>
         );
 
         const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
@@ -416,10 +444,12 @@ describe('SyncServiceSettingsCard Component', () => {
         });
 
         render(
-            <SyncServiceSettingsCard
-                config={createDefaultConfig()}
-                onConfigUpdated={vi.fn()}
-            />
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard
+                    config={createDefaultConfig()}
+                    onConfigUpdated={vi.fn()}
+                />
+            </UiModeProvider>
         );
 
         const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
@@ -511,10 +541,12 @@ describe('SyncServiceSettingsCard Component', () => {
         ]);
 
         render(
-            <SyncServiceSettingsCard
-                config={createDefaultConfig()}
-                onConfigUpdated={vi.fn()}
-            />
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard
+                    config={createDefaultConfig()}
+                    onConfigUpdated={vi.fn()}
+                />
+            </UiModeProvider>
         );
 
         await waitFor(() => {
@@ -678,10 +710,12 @@ describe('SyncServiceSettingsCard Component', () => {
         });
 
         render(
-            <SyncServiceSettingsCard
-                config={createDefaultConfig()}
-                onConfigUpdated={vi.fn()}
-            />
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard
+                    config={createDefaultConfig()}
+                    onConfigUpdated={vi.fn()}
+                />
+            </UiModeProvider>
         );
 
         const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
@@ -698,10 +732,12 @@ describe('SyncServiceSettingsCard Component', () => {
 
     it('renders concise PHP ZIP and Rust config.toml setup instructions in host wizard', async () => {
         render(
-            <SyncServiceSettingsCard
-                config={createDefaultConfig()}
-                onConfigUpdated={vi.fn()}
-            />
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard
+                    config={createDefaultConfig()}
+                    onConfigUpdated={vi.fn()}
+                />
+            </UiModeProvider>
         );
 
         const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
@@ -810,10 +846,12 @@ describe('SyncServiceSettingsCard Component', () => {
         vi.mocked(marketService.getSyncAdminStatus).mockResolvedValue(mockAdmin);
 
         render(
-            <SyncServiceSettingsCard
-                config={createDefaultConfig()}
-                onConfigUpdated={vi.fn()}
-            />
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard
+                    config={createDefaultConfig()}
+                    onConfigUpdated={vi.fn()}
+                />
+            </UiModeProvider>
         );
 
         const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
@@ -848,10 +886,12 @@ describe('SyncServiceSettingsCard Component', () => {
         );
 
         render(
-            <SyncServiceSettingsCard
-                config={createDefaultConfig()}
-                onConfigUpdated={vi.fn()}
-            />
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard
+                    config={createDefaultConfig()}
+                    onConfigUpdated={vi.fn()}
+                />
+            </UiModeProvider>
         );
 
         await waitFor(() => {
@@ -888,10 +928,12 @@ describe('SyncServiceSettingsCard Component', () => {
         vi.mocked(marketService.savePublicSync).mockResolvedValue(unauthInfo);
 
         render(
-            <SyncServiceSettingsCard
-                config={createDefaultConfig()}
-                onConfigUpdated={vi.fn()}
-            />
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard
+                    config={createDefaultConfig()}
+                    onConfigUpdated={vi.fn()}
+                />
+            </UiModeProvider>
         );
 
         fireEvent.change(screen.getByPlaceholderText(/https:\/\//i), {
@@ -925,10 +967,12 @@ describe('SyncServiceSettingsCard Component', () => {
         });
 
         render(
-            <SyncServiceSettingsCard
-                config={createDefaultConfig()}
-                onConfigUpdated={vi.fn()}
-            />
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard
+                    config={createDefaultConfig()}
+                    onConfigUpdated={vi.fn()}
+                />
+            </UiModeProvider>
         );
 
         const mailboxToggle = screen.getByLabelText(/Postfach aktivieren|mailbox/i) as HTMLInputElement;
@@ -943,5 +987,416 @@ describe('SyncServiceSettingsCard Component', () => {
             ).toBeInTheDocument();
         });
         expect(screen.queryByText('raw session error')).not.toBeInTheDocument();
+    });
+
+    it('renders unified priority badges, reorders entries, pauses #1, and resets custom priority', async () => {
+        const cfg = createDefaultConfig();
+        const mkDrop = (
+            url: string,
+            label: string,
+            rank: number | null,
+            isPaused = false,
+            hasCustomPriority = false,
+        ): FrontendDiscoveredSync => ({
+            descriptor: {
+                readUrl: `${url}/d`,
+                writeUrl: `${url}/sync.php`,
+                dropPub: 'a'.repeat(64),
+                status: 'active',
+                failCount: 0,
+            },
+            isAuthorized: true,
+            isSelected: rank !== null,
+            sourceLabel: label,
+            status: 'active',
+            kind: label === 'Own' ? 'own' : 'contact',
+            trustLevel: label === 'Own' ? null : 3,
+            isPaused,
+            activeRank: rank,
+            hasCustomPriority,
+        });
+
+        vi.mocked(marketService.discoverAvailableSyncs).mockResolvedValue([
+            mkDrop('https://own.example', 'Own', 1, false, true),
+            mkDrop('https://alice.example', 'Alice', 2, false, true),
+            mkDrop('https://bob.example', 'Bob', 3, false, true),
+            mkDrop('https://carol.example', 'Carol', null, false, true),
+        ]);
+        const setSelectedMock = vi.mocked(marketService.setSelectedUploadSyncs);
+        setSelectedMock.mockResolvedValue([]);
+
+        render(
+            <SyncServiceSettingsCard
+                config={cfg}
+                onConfigUpdated={vi.fn()}
+            />
+        );
+
+        await waitFor(() => {
+            expect(screen.getByText('#1 Active')).toBeInTheDocument();
+            expect(screen.getByText('#2 Active')).toBeInTheDocument();
+            expect(screen.getByText('#3 Active (Reserve)')).toBeInTheDocument();
+            expect(screen.getByText('Ready (Standby)')).toBeInTheDocument();
+        });
+
+        // Reorder Alice up above Own
+        const aliceRow = screen.getByTestId('unified-sync-row-1');
+        fireEvent.click(within(aliceRow).getByRole('button', { name: /Move up/i }));
+
+        await waitFor(() => {
+            expect(setSelectedMock).toHaveBeenCalledWith(
+                expect.arrayContaining([
+                    expect.objectContaining({ writeUrl: 'https://alice.example/sync.php' }),
+                ]),
+                'mock-wallet-pw',
+                expect.objectContaining({
+                    priorityUrls: [
+                        'https://alice.example/sync.php',
+                        'https://own.example/sync.php',
+                        'https://bob.example/sync.php',
+                        'https://carol.example/sync.php',
+                    ],
+                }),
+            );
+        });
+
+        // Pause #1 Own -> Own URL added to disabledUrls
+        const ownRow = screen.getByTestId('unified-sync-row-0');
+        fireEvent.click(within(ownRow).getByRole('button', { name: /^Pause$/i }));
+
+        await waitFor(() => {
+            expect(setSelectedMock).toHaveBeenCalledWith(
+                expect.any(Array),
+                'mock-wallet-pw',
+                expect.objectContaining({
+                    disabledUrls: ['https://own.example/sync.php'],
+                }),
+            );
+        });
+
+        // Reset custom priority -> priorityUrls: []
+        fireEvent.click(screen.getByTestId('reset-sync-priority-btn'));
+        await waitFor(() => {
+            expect(setSelectedMock).toHaveBeenCalledWith(
+                expect.any(Array),
+                'mock-wallet-pw',
+                expect.objectContaining({
+                    priorityUrls: [],
+                }),
+            );
+        });
+    });
+
+    it('preserves mixed-case URL paths in priorityUrls and disabledUrls', async () => {
+        const cfg = createDefaultConfig();
+        const mkDrop = (
+            baseUrl: string,
+            label: string,
+            rank: number | null,
+        ): FrontendDiscoveredSync => ({
+            descriptor: {
+                readUrl: `${baseUrl}/d`,
+                writeUrl: `${baseUrl}/sync.php`,
+                dropPub: 'b'.repeat(64),
+                status: 'active',
+                failCount: 0,
+            },
+            isAuthorized: true,
+            isSelected: rank !== null,
+            sourceLabel: label,
+            status: 'active',
+            kind: label === 'Own' ? 'own' : 'contact',
+            trustLevel: label === 'Own' ? null : 2,
+            isPaused: false,
+            activeRank: rank,
+            hasCustomPriority: true,
+        });
+
+        vi.mocked(marketService.discoverAvailableSyncs).mockResolvedValue([
+            mkDrop('https://Own.Example.org/HuMoCo', 'Own', 1),
+            mkDrop('https://Peer.Example.org/CasePath', 'Ausgewählter Sync-Dienst', 2),
+            mkDrop('https://Anon.Example.org', 'Kontakt', 3),
+        ]);
+        const setSelectedMock = vi.mocked(marketService.setSelectedUploadSyncs);
+        setSelectedMock.mockResolvedValue([]);
+
+        render(
+            <SyncServiceSettingsCard
+                config={cfg}
+                onConfigUpdated={vi.fn()}
+            />
+        );
+
+        await waitFor(() => {
+            expect(screen.getByText('#1 Active')).toBeInTheDocument();
+            expect(screen.getByText('#2 Active')).toBeInTheDocument();
+        });
+        expect(screen.queryByText(/Ausgewählter Sync-Dienst/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/Sync service of https:\/\/peer/i)).not.toBeInTheDocument();
+        const peerRow = screen.getByTestId('unified-sync-row-1');
+        expect(within(peerRow).getAllByText('https://Peer.Example.org/CasePath/sync.php')[0]).toBeInTheDocument();
+        expect(screen.getByText(/Unknown person/)).toBeInTheDocument();
+
+        // Reorder Peer above Own -> path casing MUST stay intact (only host lowercased)
+        fireEvent.click(within(peerRow).getByRole('button', { name: /Move up/i }));
+
+        await waitFor(() => {
+            expect(setSelectedMock).toHaveBeenCalledWith(
+                expect.any(Array),
+                'mock-wallet-pw',
+                expect.objectContaining({
+                    priorityUrls: [
+                        'https://peer.example.org/CasePath/sync.php',
+                        'https://own.example.org/HuMoCo/sync.php',
+                        'https://anon.example.org/sync.php',
+                    ],
+                }),
+            );
+        });
+
+        // Pause Own -> disabledUrls must preserve /HuMoCo/sync.php path case
+        const ownRow = screen.getByTestId('unified-sync-row-0');
+        fireEvent.click(within(ownRow).getByRole('button', { name: /^Pause$/i }));
+
+        await waitFor(() => {
+            expect(setSelectedMock).toHaveBeenCalledWith(
+                expect.any(Array),
+                'mock-wallet-pw',
+                expect.objectContaining({
+                    disabledUrls: ['https://own.example.org/HuMoCo/sync.php'],
+                }),
+            );
+        });
+    });
+
+    it('displays host server version, outdated notice when syncLatestVersion is newer, and exports humoco-sync-update.zip', async () => {
+        const cfg = createDefaultConfig();
+        const adminStatus: FrontendSyncAdminStatus = {
+            descriptor: {
+                writeUrl: 'https://host.example.org/sync.php',
+                readUrl: 'https://host.example.org/data',
+                dropPub: 'c'.repeat(64),
+                status: 'active',
+                failCount: 0,
+            },
+            adminPubkey: 'd'.repeat(64),
+            dataDir: 'd-1234',
+            maxMembers: 50,
+            maxTotalStorageMb: 500,
+            maxUserStorageMb: 20,
+            usedBytes: 1024,
+            maxBytes: 500 * 1024 * 1024,
+            softWarning: false,
+            cardPolicy: { directMin: 2, hop2Enabled: true, bridgeMin: 2, hop2Min: 2 },
+            allow: [],
+            totalMemberCount: 1,
+            revocation: null,
+            protocolVersion: 1,
+            serverVersion: '0.1.5',
+            serverRuntime: 'php',
+        };
+        vi.mocked(marketService.getSyncAdminStatus).mockResolvedValue(adminStatus);
+        vi.mocked(updateService.getUpdateSettings).mockResolvedValueOnce({
+            autoCheckOptIn: false,
+            lastCheckedAt: 1700000000,
+            distChannel: 'appimage',
+            canDownloadInstaller: true,
+            syncLatestVersion: '0.1.6',
+            syncReleaseUrl: 'https://github.com/minutogit/humoco-sync/releases/tag/v0.1.6',
+        });
+        vi.mocked(save).mockResolvedValueOnce('/tmp/humoco-sync-update.zip');
+
+        render(
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard config={cfg} onConfigUpdated={vi.fn()} />
+            </UiModeProvider>
+        );
+
+        fireEvent.click(screen.getByText(/Eigenen Dienst bereitstellen|Host Own Service/i));
+
+        await waitFor(() => {
+            expect(screen.getByTestId('sync-host-server-version')).toHaveTextContent('v0.1.5 (php)');
+            expect(screen.getByTestId('sync-host-outdated-banner')).toHaveTextContent('0.1.6');
+        });
+
+        fireEvent.click(screen.getByTestId('export-sync-update-zip-button'));
+
+        await waitFor(() => {
+            expect(marketService.exportSyncUpdateZip).toHaveBeenCalledTimes(1);
+            expect(writeFile).toHaveBeenCalledWith(
+                '/tmp/humoco-sync-update.zip',
+                new Uint8Array([80, 75, 5, 6]),
+            );
+            expect(screen.getByTestId('sync-host-update-zip-feedback')).toBeInTheDocument();
+        });
+    });
+
+    it('hides outdated banner when host matches syncLatestVersion and hides PHP ZIP export on rust runtime', async () => {
+        const cfg = createDefaultConfig();
+        const rustStatus: FrontendSyncAdminStatus = {
+            descriptor: {
+                writeUrl: 'https://rust-host.example.org/sync.php',
+                readUrl: 'https://rust-host.example.org/data',
+                dropPub: 'e'.repeat(64),
+                status: 'active',
+                failCount: 0,
+            },
+            adminPubkey: 'f'.repeat(64),
+            dataDir: 'd-rust',
+            maxMembers: 50,
+            maxTotalStorageMb: 500,
+            maxUserStorageMb: 20,
+            usedBytes: 1024,
+            maxBytes: 500 * 1024 * 1024,
+            softWarning: false,
+            cardPolicy: { directMin: 2, hop2Enabled: true, bridgeMin: 2, hop2Min: 2 },
+            allow: [],
+            totalMemberCount: 1,
+            revocation: null,
+            protocolVersion: 1,
+            serverVersion: '0.1.6',
+            serverRuntime: 'rust',
+        };
+        vi.mocked(marketService.getSyncAdminStatus).mockResolvedValue(rustStatus);
+        vi.mocked(updateService.getUpdateSettings).mockResolvedValueOnce({
+            autoCheckOptIn: false,
+            lastCheckedAt: 1700000000,
+            distChannel: 'appimage',
+            canDownloadInstaller: true,
+            syncLatestVersion: '0.1.6',
+            syncReleaseUrl: 'https://github.com/minutogit/humoco-sync/releases/tag/v0.1.6',
+        });
+
+        render(
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard config={cfg} onConfigUpdated={vi.fn()} />
+            </UiModeProvider>
+        );
+
+        fireEvent.click(screen.getByText(/Eigenen Dienst bereitstellen|Host Own Service/i));
+
+        await waitFor(() => {
+            expect(screen.getByTestId('sync-host-server-version')).toHaveTextContent('v0.1.6 (rust)');
+        });
+        expect(screen.queryByTestId('sync-host-outdated-banner')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('export-sync-update-zip-button')).not.toBeInTheDocument();
+        expect(screen.getByTestId('sync-host-rust-release-link')).toBeInTheDocument();
+    });
+
+    it('QuotaNumberField allows typing multi-digit values like 50 without snapping to min=10 and guards zero division', async () => {
+        const cfg = createDefaultConfig();
+        const zeroQuotaStatus: FrontendSyncAdminStatus = {
+            descriptor: {
+                readUrl: 'https://sync.example/zero',
+                writeUrl: 'https://sync.example/zero',
+                dropPub: 'pub-zero',
+                status: 'active',
+                failCount: 0,
+            },
+            adminPubkey: 'a'.repeat(64),
+            dataDir: 'd-zero',
+            maxMembers: 0,
+            maxTotalStorageMb: 0,
+            maxUserStorageMb: 20,
+            usedBytes: 0,
+            maxBytes: 0,
+            softWarning: false,
+            cardPolicy: { directMin: 2, hop2Enabled: true, bridgeMin: 2, hop2Min: 2 },
+            allow: [],
+            totalMemberCount: 0,
+            revocation: null,
+        };
+        vi.mocked(marketService.getSyncAdminStatus).mockResolvedValue(zeroQuotaStatus);
+        vi.mocked(marketService.updateSyncAdminConfig).mockResolvedValue({
+            ...zeroQuotaStatus,
+            maxTotalStorageMb: 50,
+            maxUserStorageMb: 20,
+        });
+
+        const { container } = render(
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard config={cfg} onConfigUpdated={vi.fn()} />
+            </UiModeProvider>
+        );
+
+        fireEvent.click(screen.getByText(/Eigenen Dienst bereitstellen|Host Own Service/i));
+        await screen.findByText(/0 \/ 0 MB/);
+        expect(container.innerHTML).not.toContain('NaN%');
+
+        const storageInput = document.getElementById('admin-maxTotalStorageMb') as HTMLInputElement;
+        expect(storageInput).toBeInTheDocument();
+
+        fireEvent.change(storageInput, { target: { value: '5' } });
+        expect(storageInput.value).toBe('5');
+
+        fireEvent.change(storageInput, { target: { value: '50' } });
+        expect(storageInput.value).toBe('50');
+
+        const updatePolicyBtn = screen.getByRole('button', {
+            name: /Update Access Rules on Server|Zugriffsregeln auf dem Server aktualisieren/i,
+        });
+        fireEvent.click(updatePolicyBtn);
+        await waitFor(() => {
+            expect(marketService.updateSyncAdminConfig).toHaveBeenCalledWith(
+                expect.objectContaining({ maxTotalStorageMb: 50 }),
+                true,
+                'mock-wallet-pw',
+            );
+        });
+
+        fireEvent.change(storageInput, { target: { value: '3' } });
+        fireEvent.blur(storageInput);
+        expect(storageInput.value).toBe('10');
+
+        fireEvent.click(updatePolicyBtn);
+        await waitFor(() => {
+            // Host policy clamps maxTotalStorageMb >= maxUserStorageMb (20), proving onBlur committed 10 instead of leaving 50
+            expect(marketService.updateSyncAdminConfig).toHaveBeenLastCalledWith(
+                expect.objectContaining({ maxTotalStorageMb: 20 }),
+                true,
+                'mock-wallet-pw',
+            );
+        });
+    });
+
+    it('hides Host Own Service tab in Simple mode and gates public sync auth buttons on pending_auth', async () => {
+        const cfg = createDefaultConfig();
+        cfg.securityPolicy.publicSyncs = [
+            {
+                readUrl: 'https://active.example/sync.php',
+                writeUrl: 'https://active.example/sync.php',
+                dropPub: 'pub-active',
+                registerUrl: 'https://active.example/register',
+                accessPubkey: 'c'.repeat(64),
+                enabled: true,
+                authorizedChannels: ['card', 'wot', 'backup', 'post'],
+                status: 'active',
+            },
+            {
+                readUrl: 'https://pending.example/sync.php',
+                writeUrl: 'https://pending.example/sync.php',
+                dropPub: 'pub-pending',
+                registerUrl: 'https://pending.example/register',
+                accessPubkey: 'd'.repeat(64),
+                enabled: false,
+                authorizedChannels: [],
+                status: 'pending_auth',
+            },
+        ];
+        vi.mocked(settingsService.getConfig).mockResolvedValue(cfg);
+
+        render(
+            <UiModeProvider initialMode="simple">
+                <SyncServiceSettingsCard config={cfg} onConfigUpdated={vi.fn()} />
+            </UiModeProvider>
+        );
+
+        expect(screen.queryByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i })).not.toBeInTheDocument();
+
+        await waitFor(() => {
+            expect(screen.getByText('https://pending.example/sync.php')).toBeInTheDocument();
+        });
+        expect(screen.getAllByRole('button', { name: /Unlock on website/i })).toHaveLength(1);
+        expect(screen.getAllByRole('button', { name: /Check activation/i })).toHaveLength(1);
     });
 });

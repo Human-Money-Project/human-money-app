@@ -34,7 +34,7 @@ export interface VoucherSummary {
     hasCollateral: boolean;
     creatorFirstName?: string;
     creatorLastName?: string;
-    creatorCoordinates?: string;
+    creatorGeo?: string[];
     isTestVoucher: boolean;
     displayCurrency: string;
     displayStandardName: string;
@@ -64,12 +64,9 @@ export interface DynamicRule {
 export interface ImmutableIdentity {
     uuid: string;
     name: string;
-    abbreviation: string;
     issuerId: string;
 }
 
-export type PrimaryRedemptionType = "goodsOrServices" | "time" | "physicalAsset";
-export type CollateralType = "personalGuarantee" | "fiatBacked" | "cryptoBacked" | "physicalAsset";
 export type PrivacyMode = "public" | "stealth" | "flexible";
 
 export type ContainerConfig = 
@@ -80,13 +77,14 @@ export type ContainerConfig =
 
 export interface ImmutableBlueprint {
     unit: string;
-    primaryRedemptionType: PrimaryRedemptionType;
-    collateralType: CollateralType;
+    abbreviation?: string;
+    collateralType?: string;
 }
 
 export interface ImmutableFeatures {
     allowPartialTransfers: boolean;
     balancesAreSummable: boolean;
+    testOnly: boolean;
     amountDecimalPlaces: number;
     privacyMode: PrivacyMode;
     allowedTTypes: string[];
@@ -117,19 +115,22 @@ export interface MutableMetadata {
 
 export interface MutableAppConfig {
     defaultValidityDuration?: string;
-    serverHistoryRetention?: string;
 }
 
-export interface MutableI18n {
-    descriptions: Record<string, string>;
-    footnotes: Record<string, string>;
-    collateralDescriptions: Record<string, string>;
+export interface LocalizedStandardText {
+    description: string;
+    footnote?: string;
+    collateralDescription?: string;
+    unitSingular?: string;
+    unitPlural?: string;
+    ruleMessages: Record<string, string>;
 }
 
 export interface MutableZone {
+    revision: number;
     metadata: MutableMetadata;
     appConfig: MutableAppConfig;
-    i18n: MutableI18n;
+    i18n: Record<string, LocalizedStandardText>;
 }
 
 export interface SignatureBlock {
@@ -172,6 +173,7 @@ export interface VoucherSignature {
     signature: string;
     signatureTime: string;
     role: string;
+    statement?: string | null;
     details?: PublicProfile;
 }
 
@@ -195,6 +197,7 @@ export interface NewVoucherData {
     expectedCommittee?: ExpectedL2Committee | null;
     forceReprobe?: boolean;
     explicitOfflineOnly?: boolean;
+    requiredSignatures?: Record<string, number>;
 }
 
 export interface TransactionHistoryEntry {
@@ -219,6 +222,7 @@ export interface Voucher {
     signatures: VoucherSignature[];
     transactions: TransactionHistoryEntry[];
     layer2Anchor?: string | null;
+    requiredSignatures?: Record<string, number>;
 }
 
 export interface VoucherDetails {
@@ -231,9 +235,28 @@ export interface VoucherDetails {
     isTestVoucher: boolean;
     trust?: VoucherTrustDto;
     reducedGuarantorProtection?: boolean;
+    isExpired?: boolean;
+    expiredDays?: number;
+    pastL2Retention?: boolean;
     manifestRevision?: number | null;
     anchorManifestJson?: string;
     anchorDelegationsJson?: string;
+}
+
+export interface CreatorCurrencyBalance {
+    standardUuid: string;
+    unit: string;
+    abbreviation?: string | null;
+    isTestVoucher: boolean;
+    activeAmount: string;
+    expiredAmount: string;
+    activeCount: number;
+    expiredCount: number;
+}
+
+export interface CreatorBalanceSummary {
+    creatorDid: string;
+    balances: CreatorCurrencyBalance[];
 }
 
 export interface SignatureImpact {
@@ -259,5 +282,70 @@ export interface VoucherL2StatusDto {
     successorTId?: string;
     reducedGuarantorProtection?: boolean;
     manifestRevision?: number | null;
+}
+
+export type EndorsementStatus = "active" | "draft" | "expiredOrSettled";
+export type EndorsementDirection = "given" | "received";
+export type RoleCategory = "liability" | "authorization" | "verification" | "custody" | "custom";
+
+export interface EndorsementVoucherEntry {
+    localInstanceId: string;
+    voucherId: string;
+    direction: EndorsementDirection;
+    status: EndorsementStatus;
+    role: string;
+    nominalAmount: string;
+    validUntil: string;
+    signatureTime?: string | null;
+    statement?: string | null;
+    counterpartyDid: string;
+    counterpartyName?: string | null;
+    isFullyRedeemed: boolean;
+}
+
+export interface EndorsementCounterpartySummary {
+    counterpartyKeyHex: string;
+    counterpartyDid: string;
+    counterpartyName?: string | null;
+    givenActiveAmount: string;
+    givenActiveCount: number;
+    receivedActiveAmount: string;
+    receivedActiveCount: number;
+    netActiveBalance: string;
+    givenAllAmount: string;
+    givenAllCount: number;
+    receivedAllAmount: string;
+    receivedAllCount: number;
+    netAllBalance: string;
+    draftCount: number;
+    earliestActiveValidUntil?: string | null;
+    latestActiveValidUntil?: string | null;
+    entries: EndorsementVoucherEntry[];
+}
+
+export interface EndorsementGroup {
+    standardUuid: string;
+    displayStandardName: string;
+    displayCurrency: string;
+    isTestVoucher: boolean;
+    role: string;
+    roleCategory: RoleCategory;
+    carriesLiability: boolean;
+    givenActiveTotal: string;
+    givenActiveCount: number;
+    receivedActiveTotal: string;
+    receivedActiveCount: number;
+    givenAllTotal: string;
+    givenAllCount: number;
+    receivedAllTotal: string;
+    receivedAllCount: number;
+    draftCount: number;
+    counterparties: EndorsementCounterpartySummary[];
+    allEntries: EndorsementVoucherEntry[];
+}
+
+export interface EndorsementOverview {
+    groups: EndorsementGroup[];
+    ownIncompleteDraftsCount: number;
 }
 

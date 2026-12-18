@@ -5,7 +5,9 @@ use crate::models::{
     FrontendMarketPerson, FrontendMarketSnapshot, FrontendResolvedCardRecipient, FrontendTrustTier,
     StoredOwnMarketProfile,
 };
-use crate::state::{AppState, CONTACTS_DATA_NAME, MARKET_CARD_STORE_KEY};
+use crate::state::{
+    load_store_or_default, AppState, ProfileBatchCommit, STORE_ADDRESS_BOOK, STORE_MARKET_CARDS,
+};
 use human_money_core::app_service::AppService;
 
 fn auto_renew_own_card_if_needed(
@@ -15,22 +17,22 @@ fn auto_renew_own_card_if_needed(
     can_persist: bool,
     pw: Option<&str>,
     now: u64,
-) {
+) -> bool {
     if !can_persist {
-        return;
+        return false;
     }
     let Some(ref mut stored) = stored_opt else {
-        return;
+        return false;
     };
     if !stored.published {
-        return;
+        return false;
     }
     let active_user_id = service
         .with_wallet(|w| w.get_user_id().to_string())
         .ok()
         .unwrap_or_default();
     let Some(ref last_card) = stored.last_card else {
-        return;
+        return false;
     };
     let active_ads_count = stored
         .ads
@@ -44,47 +46,35 @@ fn auto_renew_own_card_if_needed(
         || last_card.payload.ad_count != active_ads_count
         || recipient_changed
     {
-        if let Ok(()) = rebuild_and_sign_own_card(service, stored, now) {
-            let _ = save_own_market_profile_state(state, service, stored, pw);
+        let has_items = service
+            .with_wallet(|w| w.profile.to_public_profile())
+            .ok()
+            .is_none_or(|p| super::card_signing::has_disclosable_card_items(&p, stored, now));
+        if !has_items {
+            if super::card_signing::sign_unpublish_tombstone_card(service, stored, now).is_ok() {
+                stored.published = false;
+                return save_own_market_profile_state(state, service, stored, pw).is_ok();
+            }
+        } else if rebuild_and_sign_own_card(service, stored, now).is_ok() {
+            return save_own_market_profile_state(state, service, stored, pw).is_ok();
         }
     }
+    false
 }
 
-fn load_known_contact_canonical_dids(
+fn load_address_book_for_market(
     state: &AppState,
     service: &mut AppService,
     pw: Option<&str>,
-) -> Result<std::collections::HashSet<String>, FrontendError> {
-    let ab =
-        match state.cache_contacts() {
-            Some(ab) => ab,
-            None => crate::state::load_encrypted_json_or_default::<
-                crate::models::FrontendAddressBook,
-            >(service, CONTACTS_DATA_NAME, pw)
-            .map_err(FrontendError::from)?,
-        };
-    Ok(ab
-        .contacts
-        .keys()
-        .map(|k| crate::state::canonicalize_did(k).unwrap_or_else(|_| k.clone()))
-        .collect())
+) -> Result<crate::models::FrontendAddressBook, FrontendError> {
+    match state.cache_contacts() {
+        Some(ab) => Ok(ab),
+        None => load_store_or_default(service, STORE_ADDRESS_BOOK, pw).map_err(FrontendError::from),
+    }
 }
 
 fn wallet_owner_display_name(prof: &human_money_core::models::profile::PublicProfile) -> String {
-    let name = [prof.first_name.as_deref(), prof.last_name.as_deref()]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if !name.is_empty() {
-        name
-    } else if let Some(ref org) = prof.organization {
-        org.clone()
-    } else if let Some(ref com) = prof.community {
-        com.clone()
-    } else {
-        "Ich".to_string()
-    }
+    crate::state::format_public_profile_name(prof).unwrap_or_else(|| "Ich".to_string())
 }
 
 fn append_own_ads_and_sort_board(
@@ -159,7 +149,11 @@ pub fn get_market_view_impl(
 
     // Auto-renew own card if published and (validity < 30 days OR active ads count changed)
     let mut stored_opt = load_own_market_profile_state(state, &mut service, pw).ok();
-    auto_renew_own_card_if_needed(state, &mut service, &mut stored_opt, can_persist, pw, now);
+    let card_auto_mutated =
+        auto_renew_own_card_if_needed(state, &mut service, &mut stored_opt, can_persist, pw, now);
+    if card_auto_mutated {
+        super::profile::wake_market_and_backup(state, true);
+    }
 
     let ui_prefs = state
         .get_or_load_ui_preferences(&mut service, pw)
@@ -181,7 +175,12 @@ pub fn get_market_view_impl(
     let sync_state = state
         .load_sync_state_or_cached(&mut service, pw)
         .map_err(FrontendError::from)?;
-    let known_contact_dids = load_known_contact_canonical_dids(state, &mut service, pw)?;
+    let address_book = load_address_book_for_market(state, &mut service, pw)?;
+    let known_contact_dids: std::collections::HashSet<String> = address_book
+        .contacts
+        .keys()
+        .map(|k| crate::state::canonicalize_did(k).unwrap_or_else(|_| k.clone()))
+        .collect();
 
     let (raw_persons, own_did, wallet_owner_name) = service
         .with_wallet(|wallet| {
@@ -229,7 +228,21 @@ pub fn get_market_view_impl(
     let mut board: Vec<FrontendBoardItem> = humoco_market::build_ad_board(&raw_persons)
         .into_iter()
         .filter(|bi| ui_prefs.market_show_unknown || bi.trust == humoco_market::TrustTier::Trusted)
-        .map(|bi| FrontendBoardItem::from_board_item(bi, now))
+        .map(|bi| {
+            let mut item = FrontendBoardItem::from_board_item(bi, now);
+            if let Some(contact_name) =
+                crate::state::lookup_contact_name(Some(&address_book), &item.recipient_did).or_else(
+                    || crate::state::lookup_contact_name(Some(&address_book), &item.owner_did),
+                )
+            {
+                item.owner_name = contact_name;
+            } else if item.owner_name.trim().starts_with("did:")
+                || item.owner_name.contains("@did:")
+            {
+                item.owner_name = String::new();
+            }
+            item
+        })
         .collect();
     append_own_ads_and_sort_board(
         &mut board,
@@ -252,7 +265,64 @@ pub fn get_market_view_impl(
             let can_did = crate::state::canonicalize_did(&p.did).unwrap_or_else(|_| p.did.clone());
             known_contact_dids.contains(&can_did)
         })
-        .map(FrontendMarketPerson::from)
+        .map(|p| {
+            let mut fp = FrontendMarketPerson::from(p);
+            if let Some(contact) =
+                crate::state::find_contact_in_book(&address_book, &fp.recipient_did)
+                    .or_else(|| crate::state::find_contact_in_book(&address_book, &fp.did))
+            {
+                fp.is_in_address_book = true;
+                let has_contact_name = contact
+                    .profile
+                    .first_name
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                    || contact
+                        .profile
+                        .last_name
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
+                    || contact
+                        .profile
+                        .organization
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
+                    || contact
+                        .profile
+                        .community
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty());
+                if has_contact_name {
+                    fp.profile.first_name = contact.profile.first_name.clone();
+                    fp.profile.last_name = contact.profile.last_name.clone();
+                    if contact
+                        .profile
+                        .organization
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
+                    {
+                        fp.profile.organization = contact.profile.organization.clone();
+                    }
+                    if contact
+                        .profile
+                        .community
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
+                    {
+                        fp.profile.community = contact.profile.community.clone();
+                    }
+                }
+                if fp
+                    .profile
+                    .picture_url
+                    .as_deref()
+                    .is_none_or(|s| s.trim().is_empty())
+                {
+                    fp.profile.picture_url = contact.profile.picture_url.clone();
+                }
+            }
+            fp
+        })
         .collect();
     attach_sync_sources_to_persons(&mut persons, &sync_state.sync_sources_by_did);
 
@@ -264,6 +334,39 @@ pub fn get_market_view_impl(
     })
 }
 
+pub fn get_known_card_names_impl(
+    password: Option<String>,
+    state: &AppState,
+) -> Result<Vec<crate::models::FrontendKnownCardSummary>, FrontendError> {
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let (mut service, resolved_pw) = state
+        .authorize_and_lock_secret(crate::state::RequiredAccess::Unlocked, password.as_deref())?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    let store = state
+        .load_card_store_or_cached(&mut service, pw)
+        .map_err(FrontendError::from)?;
+    let mut summaries = Vec::with_capacity(store.cards.len());
+    for sc in store.cards.values() {
+        if sc.card.disclosures.is_empty() || sc.card.payload.valid_until <= now {
+            continue;
+        }
+        let prof = humoco_market::extract_public_profile(&sc.card);
+        let display_name = crate::state::format_public_profile_name(&prof);
+        let did = sc.card.payload.recipient_id().to_string();
+        let canonical_did =
+            crate::state::canonicalize_did(&sc.card.payload.did).unwrap_or_else(|_| did.clone());
+        let active_ads_count = humoco_market::sd_card::active_ads(&sc.card, now).len();
+        summaries.push(crate::models::FrontendKnownCardSummary {
+            did,
+            canonical_did,
+            display_name,
+            picture_url: prof.picture_url.filter(|s| !s.trim().is_empty()),
+            active_ads_count,
+        });
+    }
+    Ok(summaries)
+}
+
 pub fn export_forward_card_impl(
     did: String,
     password: Option<String>,
@@ -273,16 +376,13 @@ pub fn export_forward_card_impl(
         .authorize_and_lock_secret(crate::state::RequiredAccess::Unlocked, password.as_deref())?;
     let pw = resolved_pw.as_deref().map(String::as_str);
 
-    let store: humoco_market::CardStore =
-        crate::state::load_encrypted_json_or_default(&mut service, MARKET_CARD_STORE_KEY, pw)
-            .map_err(FrontendError::from)?;
+    let store =
+        load_store_or_default(&mut service, STORE_MARKET_CARDS, pw).map_err(FrontendError::from)?;
 
     let validated_did = human_money_core::ValidatedUserId::parse(&did)
         .map_err(|e| FrontendError::from(format!("Invalid DID: {}", e)))?;
 
-    let stored = store
-        .cards
-        .get(validated_did.as_str())
+    let stored = crate::state::find_card_in_store(&store, validated_did.as_str())
         .ok_or_else(|| FrontendError::from("Card not found in store".to_string()))?;
 
     let env = humoco_market::forward_envelope(stored)
@@ -392,24 +492,7 @@ pub(super) fn parse_card_envelope_payload(
 pub(super) fn format_card_display_name(
     profile: &human_money_core::models::profile::PublicProfile,
 ) -> Option<String> {
-    let full = [
-        profile.first_name.as_deref().map(str::trim),
-        profile.last_name.as_deref().map(str::trim),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|s| !s.is_empty())
-    .collect::<Vec<_>>()
-    .join(" ");
-    if !full.is_empty() {
-        return Some(full);
-    }
-    profile
-        .organization
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+    crate::state::format_public_profile_name(profile)
 }
 
 pub fn resolve_card_recipient_impl(
@@ -439,15 +522,31 @@ pub fn import_contact_card_impl(
 
     let env = parse_card_envelope_payload(&payload)?;
 
+    if let Ok(card) = humoco_market::verify_sd_card(&env.card_wire) {
+        let is_own_root = service
+            .with_wallet_and_identity(|_, id| {
+                human_money_core::crypto::get_pubkey_from_user_id(&card.payload.did)
+                    .ok()
+                    .map(|pk| *pk.as_bytes())
+                    == Some(*id.public_key.as_bytes())
+            })
+            .unwrap_or(false);
+        if is_own_root {
+            return Err(FrontendError::with_code(
+                "error.market.ownCard",
+                "Own business card cannot be imported as a contact.",
+            ));
+        }
+    }
+
     let ui_prefs = state
         .get_or_load_ui_preferences(&mut service, pw)
         .map_err(FrontendError::from)?;
     let max_stored_cards = ui_prefs.max_stored_cards.clamp(100, 10_000);
     let now = chrono::Utc::now().timestamp().max(0) as u64;
 
-    let mut store: humoco_market::CardStore =
-        crate::state::load_encrypted_json_or_default(&mut service, MARKET_CARD_STORE_KEY, pw)
-            .map_err(FrontendError::from)?;
+    let mut store =
+        load_store_or_default(&mut service, STORE_MARKET_CARDS, pw).map_err(FrontendError::from)?;
 
     let outcome = service
         .with_wallet(|wallet| {
@@ -474,42 +573,54 @@ pub fn import_contact_card_impl(
     match outcome {
         humoco_market::AcceptOutcome::Accepted { did, replaced } => {
             let mut updated_address_book: Option<crate::models::FrontendAddressBook> = None;
+            let mut imported_profile: Option<crate::models::FrontendUserProfile> = None;
+            let mut imported_syncs: Vec<crate::models::FrontendSyncDescriptor> = Vec::new();
 
             if let Some(stored) = store.cards.get(&did) {
-                let card_syncs =
-                    crate::services::sync_endpoints::sanitize_untrusted_sync_descriptors(
-                        &stored.card.payload.drops,
-                        humoco_market::MAX_CARD_DROPS,
-                    );
+                if !stored.card.disclosures.is_empty() {
+                    let card_syncs =
+                        crate::services::sync_endpoints::sanitize_untrusted_sync_descriptors(
+                            &stored.card.payload.drops,
+                            humoco_market::MAX_CARD_DROPS,
+                        );
+                    let card_profile = humoco_market::extract_public_profile(&stored.card);
+                    let card_coords = humoco_market::extract_card_coordinates(&stored.card);
+                    let mut fe_card_profile: crate::models::FrontendUserProfile =
+                        card_profile.clone().into();
+                    fe_card_profile.coordinates = card_coords.clone();
+                    imported_profile = Some(fe_card_profile);
+                    imported_syncs = card_syncs.clone();
 
-                let is_exact_own_profile = service
-                    .with_wallet(|w| w.get_user_id().trim() == did.trim())
-                    .unwrap_or(false);
+                    let mut address_book =
+                        load_store_or_default(&mut service, STORE_ADDRESS_BOOK, pw)
+                            .map_err(FrontendError::from)?;
 
-                if !is_exact_own_profile {
-                    let mut address_book: crate::models::FrontendAddressBook =
-                        crate::state::load_encrypted_json_or_default(
-                            &mut service,
-                            CONTACTS_DATA_NAME,
-                            pw,
-                        )
-                        .map_err(FrontendError::from)?;
-
-                    if address_book.contacts.keys().any(|k| k.trim() == did.trim()) {
-                        let card_profile = humoco_market::extract_public_profile(&stored.card);
-                        if crate::state::apply_contact_update_from_card(
-                            &mut address_book,
+                    if crate::state::apply_contact_update_from_card(
+                        &mut address_book,
+                        &did,
+                        &card_syncs,
+                        Some(&card_profile),
+                    ) {
+                        updated_address_book = Some(address_book);
+                    }
+                    if let Some(coords) = card_coords.as_deref() {
+                        let book_ref = updated_address_book.get_or_insert_with(|| {
+                            load_store_or_default(&mut service, STORE_ADDRESS_BOOK, pw)
+                                .unwrap_or_default()
+                        });
+                        if !crate::state::apply_card_coordinates_to_contact(
+                            book_ref,
                             &did,
-                            &card_syncs,
-                            Some(&card_profile),
-                        ) {
-                            updated_address_book = Some(address_book);
+                            Some(coords),
+                        ) && updated_address_book.is_none()
+                        {
+                            // no-op
                         }
                     }
                 }
             }
 
-            let mut batch = crate::state::EncryptedBatchCommit::new();
+            let mut batch = ProfileBatchCommit::new();
             batch.card_store(store);
             if let Some(ab) = updated_address_book {
                 batch.contacts(ab);
@@ -522,32 +633,44 @@ pub fn import_contact_card_impl(
                 status: "accepted".to_string(),
                 did: Some(did),
                 replaced,
+                imported_profile,
+                imported_syncs,
             })
         }
         humoco_market::AcceptOutcome::IgnoredStale => Ok(FrontendImportCardResult {
             status: "ignored_stale".to_string(),
             did: None,
             replaced: false,
+            imported_profile: None,
+            imported_syncs: Vec::new(),
         }),
         humoco_market::AcceptOutcome::RejectedExpired => Ok(FrontendImportCardResult {
             status: "rejected_expired".to_string(),
             did: None,
             replaced: false,
+            imported_profile: None,
+            imported_syncs: Vec::new(),
         }),
         humoco_market::AcceptOutcome::RejectedHops => Ok(FrontendImportCardResult {
             status: "rejected_hops".to_string(),
             did: None,
             replaced: false,
+            imported_profile: None,
+            imported_syncs: Vec::new(),
         }),
         humoco_market::AcceptOutcome::RejectedOffender => Ok(FrontendImportCardResult {
             status: "rejected_offender".to_string(),
             did: None,
             replaced: false,
+            imported_profile: None,
+            imported_syncs: Vec::new(),
         }),
         humoco_market::AcceptOutcome::Invalid(msg) => Ok(FrontendImportCardResult {
             status: format!("invalid: {}", msg),
             did: None,
             replaced: false,
+            imported_profile: None,
+            imported_syncs: Vec::new(),
         }),
     }
 }

@@ -3,6 +3,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi, Mock } from 'vitest';
 import { SendView } from '../SendView';
 import { sendReducer, initialSendState } from '../sendTransferHelpers';
+import { invalidateContactResolverCache } from '../../../hooks/useContactResolver';
 import { invoke } from '@tauri-apps/api/core';
 import { VoucherSummary, VoucherStandardInfo, Contact, AppConfigDto } from '../../../types';
 import { UiModeProvider } from '../../../context/UiModeContext';
@@ -417,6 +418,7 @@ amount_decimal_places = 4`,
 
     render(<UiModeProvider initialMode="expert"><SendView /></UiModeProvider>);
 
+    fireEvent.click(await screen.findByTestId('send-more-options-toggle'));
     fireEvent.click(await screen.findByTestId('edit-sender-name-btn'));
 
     await waitFor(() => {
@@ -472,7 +474,8 @@ amount_decimal_places = 4`,
 
     render(<UiModeProvider initialMode="expert"><SendView /></UiModeProvider>);
 
-    // Fixed sender display is shown by default until pencil icon is clicked
+    fireEvent.click(await screen.findByTestId('send-more-options-toggle'));
+    // Fixed sender display is shown inside More Options until pencil icon is clicked
     await waitFor(() => {
       expect(screen.getByText('Test User')).toBeInTheDocument();
     });
@@ -527,21 +530,18 @@ amount_decimal_places = 4`,
     });
   });
 
-  it('keeps #target-amount visible even when "All" standard filter is active and auto-selects when typing', async () => {
+  it('renders static currency badge for a single asset class without an ALL option', async () => {
     render(<UiModeProvider initialMode="expert"><SendView /></UiModeProvider>);
 
     await waitFor(() => {
-      expect(screen.getAllByText('FreeTaler').length).toBeGreaterThan(0);
+      expect(screen.getByTestId('currency-badge')).toHaveTextContent('FreeTaler');
     });
+    expect(screen.queryByTestId('currency-select')).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'All' })).not.toBeInTheDocument();
 
-    // Select "All" in unified currency dropdown (sets selectedStandardId = null)
-    const currencySelect = screen.getByTestId('currency-select');
-    fireEvent.change(currencySelect, { target: { value: 'ALL' } });
-
-    const amountInput = document.getElementById('target-amount') as HTMLInputElement | null;
+    const amountInput = document.getElementById('target-amount') as HTMLInputElement;
     expect(amountInput).toBeInTheDocument();
-
-    fireEvent.change(amountInput as HTMLInputElement, { target: { value: '25' } });
+    fireEvent.change(amountInput, { target: { value: '25' } });
     await waitFor(() => {
       expect(amountInput).toHaveValue(25);
       expect(screen.getByText(/1 Vouchers Selected/i)).toBeInTheDocument();
@@ -828,6 +828,7 @@ amount_decimal_places = 4`,
 
     render(<UiModeProvider initialMode="expert"><SendView /></UiModeProvider>);
 
+    fireEvent.click(await screen.findByTestId('send-more-options-toggle'));
     await waitFor(() => {
       expect(screen.getByText('Alice Card')).toBeInTheDocument();
     });
@@ -1192,6 +1193,688 @@ amount_decimal_places = 4`,
 
     expect(screen.queryByText(/1 Vouchers Selected/i)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Send Vouchers/i })).toBeDisabled();
+  });
+
+  it('caps targetAmountStr to available balance when typed amount exceeds balance', async () => {
+    render(<UiModeProvider initialMode="simple"><SendView /></UiModeProvider>);
+
+    const amountInput = (await screen.findByPlaceholderText('0.00')) as HTMLInputElement;
+    expect(amountInput.getAttribute('max')).toBe('100');
+
+    fireEvent.change(amountInput, { target: { value: '250' } });
+
+    expect(amountInput).toHaveValue(100);
+    await waitFor(() => {
+      expect(screen.getByText(/1 Vouchers Selected/i)).toBeInTheDocument();
+    });
+  });
+
+  it('ignores unitless amount in humoco://pay URI when no standard or unit is specified', async () => {
+    render(<UiModeProvider initialMode="expert"><SendView /></UiModeProvider>);
+    const recipientInput = await screen.findByRole('textbox', { name: /User ID/i });
+
+    const unitlessPayUri = 'humoco://pay?to=did:key:z6MkuRecipient99999999999999999999&amount=15&note=Spende';
+    fireEvent.change(recipientInput, { target: { value: unitlessPayUri } });
+
+    await waitFor(() => {
+      expect(recipientInput).toHaveValue('did:key:z6MkuRecipient99999999999999999999');
+    });
+
+    const amountInput = document.getElementById('target-amount') as HTMLInputElement;
+    expect(amountInput.value).toBe('');
+    expect(screen.getByPlaceholderText(/note or reference/i)).toHaveValue('Spende');
+  });
+
+  it('keeps external humoco://pay request amount unclamped when it exceeds balance', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'prepare_transfer_plan' && String(args?.targetAmount ?? '') === '250') {
+        return Promise.reject(new Error('Insufficient funds for requested 250 Taler'));
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(<UiModeProvider initialMode="simple"><SendView /></UiModeProvider>);
+    const recipientInput = await screen.findByTestId('recipient-search-input');
+
+    const overBalancePayUri = 'humoco://pay?to=did:key:z6MkuRecipient99999999999999999999&amount=250&unit=Taler&std=FreeTaler';
+    fireEvent.change(recipientInput, { target: { value: overBalancePayUri } });
+
+    const amountInput = await screen.findByPlaceholderText('0.00') as HTMLInputElement;
+    await waitFor(() => {
+      expect(amountInput).toHaveValue(250);
+    });
+    await waitFor(
+      () => {
+        expect(invoke).toHaveBeenCalledWith(
+          'prepare_transfer_plan',
+          expect.objectContaining({ targetAmount: '250' }),
+        );
+        expect(screen.getByText(/Insufficient funds for requested 250 Taler/i)).toBeInTheDocument();
+      },
+      { timeout: 2500 },
+    );
+    expect(amountInput).toHaveValue(250);
+    expect(screen.getByRole('button', { name: /Send Vouchers/i })).toBeDisabled();
+  });
+
+  it('resolves known card display name for non-contact recipient in RecipientSelector and SendConfirmPanel', async () => {
+    invalidateContactResolverCache();
+    try {
+      const cardOnlyDid = 'did:key:z6MkuCardOnly88888888888888888';
+      const baseImpl = (invoke as Mock).getMockImplementation();
+      (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'get_known_card_names') {
+          return Promise.resolve([
+            {
+              did: cardOnlyDid,
+              canonicalDid: cardOnlyDid,
+              displayName: 'Bäckerei Korn',
+              activeAdsCount: 1,
+            },
+          ]);
+        }
+        return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+      });
+
+      render(<UiModeProvider initialMode="expert"><SendView /></UiModeProvider>);
+      const recipientInput = await screen.findByTestId('recipient-search-input');
+      fireEvent.change(recipientInput, { target: { value: cardOnlyDid } });
+
+      expect(await screen.findByText('Bäckerei Korn')).toBeInTheDocument();
+
+      const amountInput = document.getElementById('target-amount') as HTMLInputElement;
+      fireEvent.change(amountInput, { target: { value: '10' } });
+
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: /Send Vouchers/i })).not.toBeDisabled();
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Send Vouchers/i }));
+
+      expect(await screen.findByRole('button', { name: /Execute/i })).toBeInTheDocument();
+      expect(screen.getAllByText('Bäckerei Korn').length).toBeGreaterThanOrEqual(2);
+    } finally {
+      invalidateContactResolverCache();
+    }
+  });
+
+  it('forwards &geo= from payment request URI into prepare_transfer_plan', async () => {
+    render(
+      <UiModeProvider initialMode="simple">
+        <SendView initialPaymentUri="humoco://pay?to=did:key:z6MkuRecipient99999999999999999999&amount=10&unit=Taler&std=FreeTaler&geo=u0t8%2Cu33d" />
+      </UiModeProvider>,
+    );
+
+    await waitFor(
+      () => {
+        expect(invoke).toHaveBeenCalledWith(
+          'prepare_transfer_plan',
+          expect.objectContaining({
+            targetAmount: '10',
+            recipientId: 'did:key:z6MkuRecipient99999999999999999999',
+            recipientGeo: ['u0t8', 'u33d'],
+          }),
+        );
+      },
+      { timeout: 2500 },
+    );
+  });
+
+  it('locks post-expiry courtesy redeem to original creator and full remaining amount before confirm modal', async () => {
+    const expiredId = 'expired-v1';
+    const creatorDid = 'did:key:z6MkuCreator11111111111111111111';
+    const otherDid = 'did:key:z6MkuThirdParty2222222222222222';
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'get_voucher_summaries') {
+        return Promise.resolve([
+          {
+            ...mockVouchers[0],
+            localInstanceId: expiredId,
+            status: 'expired',
+            currentAmount: '0',
+            creatorId: creatorDid,
+          },
+        ]);
+      }
+      if (cmd === 'get_voucher_details') {
+        return Promise.resolve({
+          localInstanceId: expiredId,
+          status: 'expired',
+          currentAmount: '0',
+          isExpired: true,
+          expiredDays: 10,
+          pastL2Retention: false,
+          displayCurrency: 'Taler',
+          displayStandardName: 'FreeTaler',
+          isTestVoucher: false,
+          voucher: {
+            voucherStandard: {
+              name: 'FreeTaler',
+              uuid: 'a1b2c3d4-e5f6-4789-8012-3456789abcde',
+              standardDefinitionHash: 'h',
+            },
+            voucherId: 'vid-exp-1',
+            voucherNonce: 'n-1',
+            creationDate: '2024-01-01T00:00:00Z',
+            validUntil: '2025-01-01T00:00:00Z',
+            nonRedeemableTestVoucher: false,
+            nominalValue: { amount: '50', unit: 'Taler' },
+            creator: { id: creatorDid, firstName: 'Alice' },
+            signatures: [],
+            transactions: [{ tId: 't1', tType: 'transfer', tTime: '2024-02-01T00:00:00Z', recipientId: 'did:key:z789', amount: '50' }],
+          },
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <SendView initialRecipientId={creatorDid} initialVoucherId={expiredId} />
+      </UiModeProvider>,
+    );
+
+    expect(await screen.findByTestId('courtesy-redeem-banner')).toHaveTextContent(/10/);
+
+    // 1. Changing recipient to third party must be rejected before confirmation modal
+    const recipientInput = await screen.findByTestId('recipient-search-input');
+    fireEvent.change(recipientInput, { target: { value: otherDid } });
+    fireEvent.click(screen.getByRole('button', { name: /Send Vouchers|Gutscheine senden/i }));
+    expect(
+      await screen.findByText(/only be returned directly to its original creator|ausschließlich an den ursprünglichen Ersteller/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Execute|Ausführen/i })).not.toBeInTheDocument();
+
+    // 2. Restore creator, open Expert manual amount & reduce amount -> rejected for partial split
+    fireEvent.change(recipientInput, { target: { value: creatorDid } });
+    const partialAmountInput = await screen.findByPlaceholderText('0.00');
+    fireEvent.change(partialAmountInput, { target: { value: '25' } });
+    fireEvent.click(screen.getByRole('button', { name: /Send Vouchers|Gutscheine senden/i }));
+    expect(
+      await screen.findByText(/only be redeemed in full without splitting|nur vollständig und ohne Teilung/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Execute|Ausführen/i })).not.toBeInTheDocument();
+  });
+
+  it('rejects unsupported future humoco://pay v=2 URIs with version error instead of falling back to DID', async () => {
+    render(
+      <UiModeProvider initialMode="expert">
+        <SendView />
+      </UiModeProvider>,
+    );
+
+    const recipientInput = (await screen.findByTestId('recipient-search-input')) as HTMLInputElement;
+    const futurePayUri = 'humoco://pay?to=did%3Akey%3Az6MkuFutureRecipient1111111111111111&amount=10&v=2';
+    fireEvent.change(recipientInput, { target: { value: futurePayUri } });
+
+    expect(
+      await screen.findByText(/humoco:\/\/pay.*version 2|Formatversion 2/i),
+    ).toBeInTheDocument();
+    expect(recipientInput.value).not.toBe('did:key:z6MkuFutureRecipient1111111111111111');
+    expect(invoke).not.toHaveBeenCalledWith('check_reputation', expect.anything());
+  });
+
+  it('shows concrete split remainder and voluntary round-up chips only when split is needed', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'prepare_transfer_plan') {
+        const target = String(args?.targetAmount ?? '');
+        if (target === '18.50') {
+          return Promise.resolve({
+            selected: [
+              {
+                localInstanceId: 'voucher1',
+                score: 5000,
+                breakdown: { sClosure: 0, sWot: 5000, sGeo: 0, sRouting: 5000, sEigen: 0, sAge: 0, sChain: 0, sFit: 0 },
+                reason: 'greedy',
+                amount: '19.00',
+                standardUuid: 'a1b2c3d4-e5f6-4789-8012-3456789abcde',
+              },
+            ],
+            totalSelected: '19.00',
+            target: '18.50',
+            needsSplit: true,
+            planReason: 'greedy',
+            minRecipientTrustPercent: 85,
+            roundUpOptions: [
+              { amount: '19.00', delta: '0.50', voucherCount: 2 },
+              { amount: '20.00', delta: '1.50', voucherCount: 1 },
+            ],
+          });
+        }
+        return Promise.resolve({
+          selected: [
+            {
+              localInstanceId: 'voucher1',
+              score: 5000,
+              breakdown: { sClosure: 0, sWot: 5000, sGeo: 0, sRouting: 5000, sEigen: 0, sAge: 0, sChain: 0, sFit: 300 },
+              reason: 'exactMatch',
+              amount: target,
+              standardUuid: 'a1b2c3d4-e5f6-4789-8012-3456789abcde',
+            },
+          ],
+          totalSelected: target,
+          target,
+          needsSplit: false,
+          planReason: 'exactMatch',
+          minRecipientTrustPercent: 85,
+          roundUpOptions: [],
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(<UiModeProvider initialMode="simple"><SendView /></UiModeProvider>);
+    const recipientInput = await screen.findByTestId('recipient-search-input');
+    fireEvent.change(recipientInput, { target: { value: 'did:key:z999999999999' } });
+
+    const amountInput = document.getElementById('target-amount') as HTMLInputElement;
+    fireEvent.change(amountInput, { target: { value: '18.50' } });
+
+    expect(await screen.findByText(/0[.,]50 Taler automatically stay|0[.,]50 Taler automatisch als Wechselgeld/i)).toBeInTheDocument();
+    expect(screen.getByTestId('round-up-options')).toBeInTheDocument();
+    expect(screen.getByTestId('round-up-chip-exact')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('round-up-chip-19.00')).toHaveTextContent(/\+0[.,]50.*2/);
+    expect(screen.getByTestId('round-up-chip-20.00')).toHaveTextContent(/\+1[.,]50.*1/);
+
+    fireEvent.change(amountInput, { target: { value: '10' } });
+    await waitFor(() => {
+      expect(screen.queryByTestId('round-up-options')).not.toBeInTheDocument();
+    });
+  });
+
+  it('switches immediately between round-up chips and exact, shows confirm hint, and clears anchor on manual edit or recipient change', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'prepare_transfer_plan') {
+        const target = String(args?.targetAmount ?? '');
+        if (target === '18.50') {
+          return Promise.resolve({
+            selected: [
+              {
+                localInstanceId: 'voucher1',
+                score: 5000,
+                breakdown: { sClosure: 0, sWot: 5000, sGeo: 0, sRouting: 5000, sEigen: 0, sAge: 0, sChain: 0, sFit: 0 },
+                reason: 'greedy',
+                amount: '19.00',
+                standardUuid: 'a1b2c3d4-e5f6-4789-8012-3456789abcde',
+              },
+            ],
+            totalSelected: '19.00',
+            target: '18.50',
+            needsSplit: true,
+            planReason: 'greedy',
+            minRecipientTrustPercent: 85,
+            roundUpOptions: [
+              { amount: '19.00', delta: '0.50', voucherCount: 2 },
+              { amount: '20.00', delta: '1.50', voucherCount: 1 },
+            ],
+          });
+        }
+        return Promise.resolve({
+          selected: [
+            {
+              localInstanceId: 'voucher1',
+              score: 5300,
+              breakdown: { sClosure: 0, sWot: 5000, sGeo: 0, sRouting: 5000, sEigen: 0, sAge: 0, sChain: 0, sFit: 300 },
+              reason: 'exactMatch',
+              amount: target,
+              standardUuid: 'a1b2c3d4-e5f6-4789-8012-3456789abcde',
+            },
+          ],
+          totalSelected: target,
+          target,
+          needsSplit: false,
+          planReason: 'exactMatch',
+          minRecipientTrustPercent: 85,
+          roundUpOptions: [],
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(<UiModeProvider initialMode="simple"><SendView /></UiModeProvider>);
+    const recipientInput = await screen.findByTestId('recipient-search-input');
+    fireEvent.change(recipientInput, { target: { value: 'did:key:z999999999999' } });
+    const amountInput = document.getElementById('target-amount') as HTMLInputElement;
+    fireEvent.change(amountInput, { target: { value: '18.50' } });
+
+    const chip20 = await screen.findByTestId('round-up-chip-20.00');
+    fireEvent.click(chip20);
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'prepare_transfer_plan',
+        expect.objectContaining({ targetAmount: '20.00' }),
+      );
+      expect(screen.getByTestId('round-up-active-hint')).toBeInTheDocument();
+    });
+    expect(amountInput).toHaveValue(20);
+    expect(screen.getByTestId('round-up-chip-20.00')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('round-up-chip-exact')).toBeInTheDocument();
+    expect(screen.getByTestId('round-up-chip-19.00')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Send Vouchers|Gutscheine senden/i }));
+    expect(await screen.findByTestId('confirm-round-up-hint')).toHaveTextContent(/18[.,]50.*\+1[.,]50/);
+    fireEvent.click(screen.getByRole('button', { name: /Cancel|Abbrechen/i }));
+
+    fireEvent.click(screen.getByTestId('round-up-chip-exact'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('round-up-active-hint')).not.toBeInTheDocument();
+    });
+    expect(amountInput).toHaveValue(18.5);
+
+    fireEvent.click(await screen.findByTestId('round-up-chip-20.00'));
+    await waitFor(() => {
+      expect(screen.getByTestId('round-up-active-hint')).toBeInTheDocument();
+    });
+
+    // Manual typing clears anchor immediately
+    fireEvent.change(amountInput, { target: { value: '15' } });
+    expect(screen.queryByTestId('round-up-active-hint')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByTestId('round-up-options')).not.toBeInTheDocument();
+    });
+
+    // Re-anchor at 18.50 -> 20.00, then changing recipient clears anchor immediately
+    fireEvent.change(amountInput, { target: { value: '18.50' } });
+    fireEvent.click(await screen.findByTestId('round-up-chip-20.00'));
+    await waitFor(() => {
+      expect(screen.getByTestId('round-up-active-hint')).toBeInTheDocument();
+    });
+    fireEvent.change(recipientInput, { target: { value: 'did:key:z888888888888' } });
+    expect(screen.queryByTestId('round-up-active-hint')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('round-up-options')).not.toBeInTheDocument();
+  });
+
+  it('keeps send enabled when re-clicking an already-active round-up chip and switches chip-to-chip without debounce', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'prepare_transfer_plan') {
+        const target = String(args?.targetAmount ?? '');
+        if (target === '18.50') {
+          return Promise.resolve({
+            selected: [
+              {
+                localInstanceId: 'voucher1',
+                score: 5000,
+                breakdown: { sClosure: 0, sWot: 5000, sGeo: 0, sRouting: 5000, sEigen: 0, sAge: 0, sChain: 0, sFit: 0 },
+                reason: 'greedy',
+                amount: '19.00',
+                standardUuid: 'a1b2c3d4-e5f6-4789-8012-3456789abcde',
+              },
+            ],
+            totalSelected: '19.00',
+            target: '18.50',
+            needsSplit: true,
+            planReason: 'greedy',
+            minRecipientTrustPercent: 85,
+            roundUpOptions: [
+              { amount: '19.00', delta: '0.50', voucherCount: 2 },
+              { amount: '20.00', delta: '1.50', voucherCount: 1 },
+            ],
+          });
+        }
+        return Promise.resolve({
+          selected: [
+            {
+              localInstanceId: 'voucher1',
+              score: 5300,
+              breakdown: { sClosure: 0, sWot: 5000, sGeo: 0, sRouting: 5000, sEigen: 0, sAge: 0, sChain: 0, sFit: 300 },
+              reason: 'exactMatch',
+              amount: target,
+              standardUuid: 'a1b2c3d4-e5f6-4789-8012-3456789abcde',
+            },
+          ],
+          totalSelected: target,
+          target,
+          needsSplit: false,
+          planReason: 'exactMatch',
+          minRecipientTrustPercent: 85,
+          roundUpOptions: [],
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(<UiModeProvider initialMode="simple"><SendView /></UiModeProvider>);
+    const recipientInput = await screen.findByTestId('recipient-search-input');
+    fireEvent.change(recipientInput, { target: { value: 'did:key:z999999999999' } });
+    const amountInput = document.getElementById('target-amount') as HTMLInputElement;
+    fireEvent.change(amountInput, { target: { value: '18.50' } });
+
+    const chip19 = await screen.findByTestId('round-up-chip-19.00');
+    fireEvent.click(chip19);
+    // Synchronous/immediate dispatch (no 400ms debounce) must already call prepare_transfer_plan for 19.00
+    expect(invoke).toHaveBeenCalledWith(
+      'prepare_transfer_plan',
+      expect.objectContaining({ targetAmount: '19.00' }),
+    );
+    expect(await screen.findByTestId('round-up-active-hint')).toHaveTextContent(/\+0[.,]50/);
+
+    // Direct chip-to-chip switch 19.00 -> 20.00 without returning to exact
+    const chip20 = screen.getByTestId('round-up-chip-20.00');
+    fireEvent.click(chip20);
+    expect(invoke).toHaveBeenCalledWith(
+      'prepare_transfer_plan',
+      expect.objectContaining({ targetAmount: '20.00' }),
+    );
+    expect(await screen.findByTestId('round-up-active-hint')).toHaveTextContent(/\+1[.,]50/);
+
+    const callsBeforeReclick = (invoke as Mock).mock.calls.filter(
+      ([cmd]) => cmd === 'prepare_transfer_plan',
+    ).length;
+
+    // Re-clicking already-active 20.00 chip must be a no-op (must NOT deadlock Send button)
+    fireEvent.click(screen.getByTestId('round-up-chip-20.00'));
+    const callsAfterReclick = (invoke as Mock).mock.calls.filter(
+      ([cmd]) => cmd === 'prepare_transfer_plan',
+    ).length;
+    expect(callsAfterReclick).toBe(callsBeforeReclick);
+
+    const sendBtn = screen.getByRole('button', { name: /Send Vouchers|Gutscheine senden/i });
+    expect(sendBtn).not.toBeDisabled();
+    fireEvent.click(sendBtn);
+    expect(await screen.findByTestId('confirm-round-up-hint')).toHaveTextContent(/18[.,]50.*\+1[.,]50/);
+  });
+
+  it('re-runs preview instead of deadlocking when target amount is clamped back to the same max value', async () => {
+    render(<UiModeProvider initialMode="simple"><SendView /></UiModeProvider>);
+    const recipientInput = await screen.findByTestId('recipient-search-input');
+    fireEvent.change(recipientInput, { target: { value: 'did:key:z999999999999' } });
+    const amountInput = document.getElementById('target-amount') as HTMLInputElement;
+    fireEvent.change(amountInput, { target: { value: '100' } });
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'prepare_transfer_plan',
+        expect.objectContaining({ targetAmount: '100' }),
+      );
+      expect(screen.getByRole('button', { name: /Send Vouchers|Gutscheine senden/i })).not.toBeDisabled();
+    });
+
+    const callsBefore = (invoke as Mock).mock.calls.filter(
+      ([cmd]) => cmd === 'prepare_transfer_plan',
+    ).length;
+
+    fireEvent.change(amountInput, { target: { value: '1000' } });
+    expect(amountInput.value).toBe('100');
+
+    await waitFor(() => {
+      const callsAfter = (invoke as Mock).mock.calls.filter(
+        ([cmd]) => cmd === 'prepare_transfer_plan',
+      ).length;
+      expect(callsAfter).toBeGreaterThan(callsBefore);
+      expect(screen.getByRole('button', { name: /Send Vouchers|Gutscheine senden/i })).not.toBeDisabled();
+    });
+  });
+
+  it('keeps frozen roundUpSummary visible in confirmation modal even if live recipient context changes', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'prepare_transfer_plan') {
+        const target = String(args?.targetAmount ?? '');
+        if (target === '18.50') {
+          return Promise.resolve({
+            selected: [
+              {
+                localInstanceId: 'voucher1',
+                score: 5000,
+                breakdown: { sClosure: 0, sWot: 5000, sGeo: 0, sRouting: 5000, sEigen: 0, sAge: 0, sChain: 0, sFit: 0 },
+                reason: 'greedy',
+                amount: '19.00',
+                standardUuid: 'a1b2c3d4-e5f6-4789-8012-3456789abcde',
+              },
+            ],
+            totalSelected: '19.00',
+            target: '18.50',
+            needsSplit: true,
+            planReason: 'greedy',
+            minRecipientTrustPercent: 85,
+            roundUpOptions: [
+              { amount: '20.00', delta: '1.50', voucherCount: 1 },
+            ],
+          });
+        }
+        return Promise.resolve({
+          selected: [
+            {
+              localInstanceId: 'voucher1',
+              score: 5300,
+              breakdown: { sClosure: 0, sWot: 5000, sGeo: 0, sRouting: 5000, sEigen: 0, sAge: 0, sChain: 0, sFit: 300 },
+              reason: 'exactMatch',
+              amount: target,
+              standardUuid: 'a1b2c3d4-e5f6-4789-8012-3456789abcde',
+            },
+          ],
+          totalSelected: target,
+          target,
+          needsSplit: false,
+          planReason: 'exactMatch',
+          minRecipientTrustPercent: 85,
+          roundUpOptions: [],
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    const { rerender } = render(
+      <UiModeProvider initialMode="simple">
+        <SendView initialRecipientId="did:key:z999999999999" />
+      </UiModeProvider>,
+    );
+
+    await screen.findByTestId('recipient-search-input');
+    const amountInput = document.getElementById('target-amount') as HTMLInputElement;
+    fireEvent.change(amountInput, { target: { value: '18.50' } });
+
+    const chip20 = await screen.findByTestId('round-up-chip-20.00');
+    fireEvent.click(chip20);
+    expect(await screen.findByTestId('round-up-active-hint')).toHaveTextContent(/\+1[.,]50/);
+
+    const sendBtn = screen.getByRole('button', { name: /Send Vouchers|Gutscheine senden/i });
+    await waitFor(() => {
+      expect(sendBtn).not.toBeDisabled();
+    });
+    fireEvent.click(sendBtn);
+    expect(await screen.findByTestId('confirm-round-up-hint')).toHaveTextContent(/18[.,]50.*\+1[.,]50/);
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <SendView initialRecipientId="did:key:z888888888888" />
+      </UiModeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('round-up-active-hint')).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId('confirm-round-up-hint')).toHaveTextContent(/18[.,]50.*\+1[.,]50/);
+  });
+
+  it.each(['stale_local_backup', 'fork_detected'] as const)(
+    'blocks sending in UI when walletSyncAlert is %s',
+    async (alertKind) => {
+      const baseImpl = (invoke as Mock).getMockImplementation();
+      (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'get_app_config') {
+          return Promise.resolve({
+            ...mockConfig,
+            uiPreferences: { ...mockConfig.uiPreferences, uiMode: 'simple' },
+            lifecycle: {
+              ...mockConfig.lifecycle,
+              pendingRestoreL2Reconciliation: false,
+              walletSyncAlert: {
+                kind: alertKind,
+                mirrorWriteUrl: 'https://sync.example/sync.php',
+                localEpoch: 2,
+                localTxNonce: 4,
+                remoteEpoch: 3,
+                remoteTxNonce: 5,
+                detectedAt: '2026-11-28T00:00:00Z',
+                hasSignedAckProof: false,
+              },
+            },
+          });
+        }
+        return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+      });
+
+      render(
+        <UiModeProvider initialMode="simple">
+          <SendView initialRecipientId="did:key:z999999999999" />
+        </UiModeProvider>,
+      );
+
+      expect(
+        await screen.findByText(
+          alertKind === 'fork_detected'
+            ? /Abweichender Synchronisationsstand erkannt|Conflicting sync state detected/i
+            : /Veralteter Profilstand erkannt|Outdated local profile state detected/i,
+        ),
+      ).toBeInTheDocument();
+      const sendBtn = screen.getByRole('button', { name: /Send Vouchers|Gutscheine senden/i });
+      expect(sendBtn).toBeDisabled();
+    },
+  );
+
+  it('renders friendly empty-balance actions instead of form hurdles when spendable balance is 0', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'get_voucher_summaries') return Promise.resolve([]);
+      if (cmd === 'get_active_asset_classes') return Promise.resolve([]);
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <SendView />
+      </UiModeProvider>,
+    );
+
+    const emptyCard = await screen.findByTestId('send-empty-balance-card');
+    expect(emptyCard).toBeInTheDocument();
+    expect(screen.queryByTestId('recipient-search-input')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Create Voucher|Gutschein erstellen/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Receive|Empfangen/i })).toBeInTheDocument();
+  });
+
+  it('shows inline error in RecipientSelector when text is typed without selecting a valid recipient', async () => {
+    render(
+      <UiModeProvider initialMode="simple">
+        <SendView />
+      </UiModeProvider>,
+    );
+
+    const recipientInput = await screen.findByTestId('recipient-search-input');
+    fireEvent.change(recipientInput, { target: { value: 'Alice Unselected' } });
+    expect(screen.queryByTestId('recipient-selection-error')).not.toBeInTheDocument();
+
+    const sendBtn = screen.getByRole('button', { name: /Send Vouchers|Gutscheine senden/i });
+    fireEvent.click(sendBtn);
+
+    const err = await screen.findByTestId('recipient-selection-error');
+    expect(err).toHaveTextContent(/select a contact from the suggestions|wähle einen Kontakt aus den Vorschlägen/i);
   });
 });
 

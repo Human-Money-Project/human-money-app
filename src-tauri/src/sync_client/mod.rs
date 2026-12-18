@@ -1,3 +1,4 @@
+pub const SUPPORTED_SYNC_PROTOCOL_VERSION: u32 = 1;
 const MAX_ERROR_BODY_BYTES: usize = 4 * 1024;
 const MAX_ERROR_DETAIL_CHARS: usize = 256;
 const MAX_JSON_META_BODY_BYTES: usize = 256 * 1024;
@@ -14,12 +15,13 @@ mod http;
 mod lock_api;
 mod revocation;
 mod slots;
-mod ssrf;
+pub(crate) mod ssrf;
 mod types;
 
 #[cfg(test)]
 mod tests;
 
+pub(crate) use http::normalize_etag_token;
 pub use http::{current_unix_timestamp, extract_etag, generate_sync_nonce, parse_retry_after};
 pub use lock_api::{
     anchor_manifest_candidate_urls, fetch_anchor_manifest_bin, fetch_static_lock_entry,
@@ -42,9 +44,10 @@ pub use ssrf::{
     validate_sync_url, validate_sync_url_strict,
 };
 pub use types::{
-    FrontendLockServerProbeResult, GenesisTicketResponse, IndexFetchResult, LockFreezeStatusDto,
-    LockTicketAuth, PutSlotOutcome, SlotAckReceipt, SlotFetchResult, SyncCapabilityResult,
-    SyncClientError, SyncIndexEntry, SyncLockBatchOutcome, SyncLockDelegationDto, SyncLockInfoDto,
-    SyncLockProbeResponseDto, SyncLockSelftestChecksDto, SyncLockSelftestReportDto,
-    SyncReplacementTarget, SyncRevocationNotice, SyncServerAdminStatus, SyncServerInfo,
+    validate_sync_protocol_version, FrontendLockServerProbeResult, GenesisTicketResponse,
+    IndexFetchResult, LockFreezeStatusDto, LockTicketAuth, PutSlotOutcome, SlotAckReceipt,
+    SlotFetchResult, SyncCapabilityResult, SyncClientError, SyncIndexEntry, SyncLockBatchOutcome,
+    SyncLockDelegationDto, SyncLockInfoDto, SyncLockProbeResponseDto, SyncLockSelftestChecksDto,
+    SyncLockSelftestReportDto, SyncReplacementTarget, SyncRevocationNotice, SyncServerAdminStatus,
+    SyncServerInfo,
 };

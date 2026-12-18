@@ -30,6 +30,26 @@ pub enum SyncClientError {
         context: String,
     },
     InvalidPayload(String),
+    UnsupportedFutureFormat {
+        component: String,
+        found: u32,
+        max_supported: u32,
+    },
+}
+
+/// Validates an optional server-reported `protocol_version` against [`SUPPORTED_SYNC_PROTOCOL_VERSION`].
+pub fn validate_sync_protocol_version(protocol_version: Option<u32>) -> Result<(), SyncClientError> {
+    match protocol_version {
+        None | Some(1..=SUPPORTED_SYNC_PROTOCOL_VERSION) => Ok(()),
+        Some(0) => Err(SyncClientError::InvalidPayload(
+            "Invalid sync server protocol_version: 0".to_string(),
+        )),
+        Some(v) => Err(SyncClientError::UnsupportedFutureFormat {
+            component: "SyncProtocol".to_string(),
+            found: v,
+            max_supported: SUPPORTED_SYNC_PROTOCOL_VERSION,
+        }),
+    }
 }
 
 impl SyncClientError {
@@ -142,6 +162,15 @@ impl std::fmt::Display for SyncClientError {
                     )
                 }
             }
+            Self::UnsupportedFutureFormat {
+                component,
+                found,
+                max_supported,
+            } => write!(
+                f,
+                "Unsupported future {} format version {} (max supported: {}). Please update the app.",
+                component, found, max_supported
+            ),
         }
     }
 }
@@ -255,6 +284,8 @@ pub struct SyncLockInfoDto {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SyncServerInfo {
+    #[serde(default)]
+    pub protocol_version: Option<u32>,
     pub drop_pub: String,
     pub read_url: String,
     #[serde(default)]
@@ -388,6 +419,12 @@ pub struct SyncServerAdminStatus {
     pub admin_pubkey: String,
     pub max_members: usize,
     pub max_user_bytes: u64,
+    #[serde(default)]
+    pub protocol_version: Option<u32>,
+    #[serde(default)]
+    pub server_version: Option<String>,
+    #[serde(default)]
+    pub runtime: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

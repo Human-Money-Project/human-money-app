@@ -6,6 +6,8 @@ import { UiModeProvider } from '../../../context/UiModeContext';
 import { backupService } from '../../../services/backupService';
 import { settingsService } from '../../../services/settingsService';
 import { save, open } from '@tauri-apps/plugin-dialog';
+import { writeFile } from '@tauri-apps/plugin-fs';
+import { updateLastUsedDirectory } from '../../../utils/settingsUtils';
 import { AppConfigDto, UiMode } from '../../../types';
 
 vi.mock('react-i18next', () => {
@@ -43,9 +45,15 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
     open: vi.fn(),
 }));
 
+vi.mock('@tauri-apps/plugin-fs', () => ({
+    writeFile: vi.fn().mockResolvedValue(undefined),
+    readFile: vi.fn(),
+}));
+
 vi.mock('../../../services/backupService', () => ({
     backupService: {
         exportBackupFile: vi.fn(),
+        markBackupExported: vi.fn().mockResolvedValue(undefined),
         syncBackupFolder: vi.fn(),
         syncBackup: vi.fn(),
         getBackupStatus: vi.fn().mockResolvedValue({
@@ -68,7 +76,7 @@ vi.mock('../../../services/settingsService', () => ({
     },
 }));
 
-const mockProtectAction = vi.fn(async (cb: (pw: string) => Promise<any>) => cb('mock-wallet-pw'));
+const mockProtectAction = vi.fn(async (cb: (pw: string | null) => Promise<unknown>) => cb('mock-wallet-pw'));
 
 vi.mock('../../../context/SessionContext', () => ({
     useSession: () => ({
@@ -125,17 +133,25 @@ describe('BackupSettingsCard', () => {
         config: AppConfigDto,
         onConfigUpdated?: (next: AppConfigDto) => void,
         uiMode: UiMode = 'expert',
-    ) =>
-        render(
+        autoOpenDetails = true,
+    ) => {
+        const res = render(
             <UiModeProvider initialMode={uiMode}>
                 <BackupSettingsCard config={config} onConfigUpdated={onConfigUpdated} />
             </UiModeProvider>
         );
+        if (autoOpenDetails) {
+            fireEvent.click(screen.getByTestId('backup-more-options-toggle'));
+        }
+        return res;
+    };
 
     beforeEach(() => {
         vi.clearAllMocks();
-        mockProtectAction.mockImplementation(async (cb: (pw: string) => Promise<any>) => cb('mock-wallet-pw'));
+        vi.mocked(writeFile).mockResolvedValue(undefined);
+        vi.mocked(backupService.markBackupExported).mockResolvedValue(undefined);
         const cfg = createDefaultConfig();
+        mockProtectAction.mockImplementation(async (cb: (pw: string | null) => Promise<unknown>) => cb('mock-wallet-pw'));
         vi.mocked(settingsService.getConfig).mockResolvedValue(cfg);
         vi.mocked(settingsService.patchSecurityPolicy).mockImplementation(async (patch) => ({
             ...cfg.securityPolicy,
@@ -260,15 +276,19 @@ describe('BackupSettingsCard', () => {
 
     it('exports backup file and invokes onConfigUpdated upon success', async () => {
         const onConfigUpdated = vi.fn();
+        const containerJson = '{"container_format":"humoco-app-backup-v1"}';
         vi.mocked(save).mockResolvedValue('/tmp/backup.hmcbackup');
         vi.mocked(backupService.exportBackupFile).mockResolvedValue({
-            totalBlobs: 42,
-            changedBlobs: 42,
-            deletedBlobs: 0,
-            uploadBytes: 1024,
-            timestamp: '2026-10-30T14:00:00Z',
-            destinationPath: '/tmp/backup.hmcbackup',
-            customStandardCount: 1,
+            containerJson,
+            summary: {
+                totalBlobs: 42,
+                changedBlobs: 42,
+                deletedBlobs: 0,
+                uploadBytes: 1024,
+                timestamp: '2026-10-30T14:00:00Z',
+                destinationPath: '',
+                customStandardCount: 1,
+            },
         });
         const refreshed = createDefaultConfig();
         refreshed.lifecycle.lastBackupAt = '2026-10-30T14:00:00Z';
@@ -282,19 +302,157 @@ describe('BackupSettingsCard', () => {
         await waitFor(() => {
             expect(save).toHaveBeenCalled();
             expect(backupService.exportBackupFile).toHaveBeenCalledWith({
-                destinationPath: '/tmp/backup.hmcbackup',
                 protectionMode: 'mnemonic_only',
                 backupPassword: null,
                 password: 'mock-wallet-pw',
             });
+            expect(writeFile).toHaveBeenCalledTimes(1);
+            expect(backupService.markBackupExported).toHaveBeenCalledWith('mock-wallet-pw');
             expect(onConfigUpdated).toHaveBeenCalledWith(
                 expect.objectContaining({
                     lifecycle: expect.objectContaining({ lastBackupAt: '2026-10-30T14:00:00Z' }),
                     securityPolicy: expect.objectContaining({ backupProtectionMode: 'mnemonic_only' }),
                 })
             );
-            expect(screen.getByText(/Backup exported successfully/i)).toBeInTheDocument();
+            expect(screen.getByText(/Backup exported successfully to \/tmp\/backup\.hmcbackup/i)).toBeInTheDocument();
         });
+        const [savedPath, savedBytes] = vi.mocked(writeFile).mock.calls[0];
+        expect(savedPath).toBe('/tmp/backup.hmcbackup');
+        if (!ArrayBuffer.isView(savedBytes)) {
+            throw new Error('Expected byte view passed to writeFile');
+        }
+        expect(new TextDecoder().decode(savedBytes)).toBe(containerJson);
+        expect(updateLastUsedDirectory).toHaveBeenCalledWith(
+            '/tmp/backup.hmcbackup',
+            expect.objectContaining({ uiMode: 'expert' }),
+            mockProtectAction,
+        );
+    });
+
+    it('writes portable container bytes to Android content:// URI without polluting lastUsedDirectory', async () => {
+        const onConfigUpdated = vi.fn();
+        const contentUri = 'content://com.android.externalstorage.documents/document/42';
+        const containerJson = '{"container_format":"humoco-app-backup-v1","blobs_hex":{}}';
+        vi.mocked(save).mockResolvedValue(contentUri);
+        vi.mocked(backupService.exportBackupFile).mockResolvedValue({
+            containerJson,
+            summary: {
+                totalBlobs: 7,
+                changedBlobs: 7,
+                deletedBlobs: 0,
+                uploadBytes: 512,
+                timestamp: '2026-11-28T16:00:00Z',
+                destinationPath: '',
+                customStandardCount: 0,
+            },
+        });
+
+        renderCard(createDefaultConfig(), onConfigUpdated);
+        fireEvent.click(screen.getByRole('button', { name: /Export Backup File/i }));
+
+        await waitFor(() => {
+            expect(writeFile).toHaveBeenCalledTimes(1);
+            expect(backupService.markBackupExported).toHaveBeenCalledWith('mock-wallet-pw');
+            expect(screen.getByText(/Backup exported successfully to humoco-backup-\d{4}-\d{2}-\d{2}\.hmcbackup/i)).toBeInTheDocument();
+        });
+        const [savedPath, savedBytes] = vi.mocked(writeFile).mock.calls[0];
+        expect(savedPath).toBe(contentUri);
+        if (!ArrayBuffer.isView(savedBytes)) {
+            throw new Error('Expected byte view passed to writeFile');
+        }
+        expect(new TextDecoder().decode(savedBytes)).toBe(containerJson);
+        expect(updateLastUsedDirectory).not.toHaveBeenCalled();
+        expect(screen.queryByText(/content:\/\//i)).toBeNull();
+    });
+
+    it('re-authorizes markBackupExported in cached session mode and avoids false clean fallback if marking fails', async () => {
+        const onConfigUpdated = vi.fn();
+        mockProtectAction.mockImplementation(async (cb: (pw: string | null) => Promise<unknown>) => cb(null));
+        vi.mocked(save).mockResolvedValue('/tmp/cached-session.hmcbackup');
+        vi.mocked(backupService.exportBackupFile).mockResolvedValue({
+            containerJson: '{"container_format":"humoco-app-backup-v1"}',
+            summary: {
+                totalBlobs: 3,
+                changedBlobs: 3,
+                deletedBlobs: 0,
+                uploadBytes: 256,
+                timestamp: '2026-11-28T16:20:00Z',
+                destinationPath: '',
+                customStandardCount: 0,
+            },
+        });
+        vi.mocked(backupService.markBackupExported).mockRejectedValue(new Error('Session expired'));
+        vi.mocked(settingsService.getConfig).mockRejectedValue(new Error('Config unavailable'));
+
+        const dirtyCfg = createDefaultConfig();
+        dirtyCfg.lifecycle.backupDirty = true;
+        renderCard(dirtyCfg, onConfigUpdated);
+        fireEvent.click(screen.getByRole('button', { name: /Export Backup File/i }));
+
+        await waitFor(() => {
+            expect(screen.getByText(/Backup exported successfully to \/tmp\/cached-session\.hmcbackup/i)).toBeInTheDocument();
+        });
+        expect(mockProtectAction).toHaveBeenCalledTimes(2);
+        expect(mockProtectAction).toHaveBeenNthCalledWith(1, expect.any(Function), { requireFullAccess: true });
+        expect(mockProtectAction).toHaveBeenNthCalledWith(2, expect.any(Function), { requireFullAccess: true });
+        expect(backupService.markBackupExported).toHaveBeenCalledWith(null);
+        expect(onConfigUpdated).not.toHaveBeenCalled();
+    });
+
+    it('does not mark backup exported or update config when save dialog is cancelled', async () => {
+        const onConfigUpdated = vi.fn();
+        vi.mocked(save).mockResolvedValue(null);
+        vi.mocked(backupService.exportBackupFile).mockResolvedValue({
+            containerJson: '{"container_format":"humoco-app-backup-v1"}',
+            summary: {
+                totalBlobs: 5,
+                changedBlobs: 5,
+                deletedBlobs: 0,
+                uploadBytes: 128,
+                timestamp: '2026-11-28T16:00:00Z',
+                destinationPath: '',
+                customStandardCount: 0,
+            },
+        });
+
+        renderCard(createDefaultConfig(), onConfigUpdated);
+        fireEvent.click(screen.getByRole('button', { name: /Export Backup File/i }));
+
+        await waitFor(() => {
+            expect(save).toHaveBeenCalledTimes(1);
+        });
+        expect(writeFile).not.toHaveBeenCalled();
+        expect(backupService.markBackupExported).not.toHaveBeenCalled();
+        expect(onConfigUpdated).not.toHaveBeenCalled();
+        expect(screen.queryByText(/Backup exported successfully/i)).toBeNull();
+    });
+
+    it('shows error banner and does not mark backup exported when writeFile fails', async () => {
+        const onConfigUpdated = vi.fn();
+        vi.mocked(save).mockResolvedValue('content://com.android.externalstorage.documents/document/99');
+        vi.mocked(writeFile).mockRejectedValue(new Error('No space left on device'));
+        vi.mocked(backupService.exportBackupFile).mockResolvedValue({
+            containerJson: '{"container_format":"humoco-app-backup-v1"}',
+            summary: {
+                totalBlobs: 5,
+                changedBlobs: 5,
+                deletedBlobs: 0,
+                uploadBytes: 128,
+                timestamp: '2026-11-28T16:00:00Z',
+                destinationPath: '',
+                customStandardCount: 0,
+            },
+        });
+
+        renderCard(createDefaultConfig(), onConfigUpdated);
+        fireEvent.click(screen.getByRole('button', { name: /Export Backup File/i }));
+
+        await waitFor(() => {
+            expect(screen.getByText(/No space left on device/i)).toBeInTheDocument();
+        });
+        expect(backupService.markBackupExported).not.toHaveBeenCalled();
+        expect(onConfigUpdated).not.toHaveBeenCalled();
+        expect(screen.queryByText(/Backup exported successfully/i)).toBeNull();
     });
 
     it('allows folder selection and syncs differential backup with exact 1 selection button', async () => {
@@ -395,8 +553,8 @@ describe('BackupSettingsCard', () => {
         }
     });
 
-    it('hides Protection Mode behind more-options disclosure in simple mode while keeping backup button and hint visible', async () => {
-        renderCard(createDefaultConfig(), vi.fn(), 'simple');
+    it('hides Protection Mode behind more-options disclosure in both modes while keeping backup button and hint visible, and auto-opens on customPassword error', async () => {
+        const simpleRender = renderCard(createDefaultConfig(), vi.fn(), 'simple', false);
 
         expect(screen.getByTestId('backup-now-button')).toBeInTheDocument();
         expect(screen.getByTestId('backup-which-help-hint')).toBeInTheDocument();
@@ -407,6 +565,20 @@ describe('BackupSettingsCard', () => {
         await waitFor(() => {
             expect(screen.getByTestId('backup-more-options-content')).toBeInTheDocument();
             expect(screen.getByText(/Protection Mode/i)).toBeInTheDocument();
+        });
+        simpleRender.unmount();
+
+        // Expert mode also starts collapsed and auto-opens when custom_password validation fails
+        const customCfg = createDefaultConfig();
+        customCfg.securityPolicy.backupProtectionMode = 'custom_password';
+        customCfg.securityPolicy.syncBackupEnabled = false;
+        renderCard(customCfg, vi.fn(), 'expert', false);
+        expect(screen.queryByTestId('backup-more-options-content')).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByTestId('backup-now-button'));
+        await waitFor(() => {
+            expect(screen.getByTestId('backup-more-options-content')).toBeInTheDocument();
+            expect(screen.getByText('Backup password must be at least 8 characters.')).toBeInTheDocument();
         });
     });
 
@@ -618,7 +790,7 @@ describe('BackupSettingsCard', () => {
             customStandardCount: 0,
         });
 
-        const { unmount: unmountA } = renderCard(cfgFolder, vi.fn());
+        const { unmount: unmountA } = renderCard(cfgFolder, vi.fn(), 'expert', false);
         fireEvent.click(screen.getByTestId('backup-now-button'));
         await waitFor(() => {
             expect(backupService.syncBackupFolder).toHaveBeenCalledTimes(1);
@@ -628,7 +800,7 @@ describe('BackupSettingsCard', () => {
         unmountA();
 
         vi.clearAllMocks();
-        mockProtectAction.mockImplementation(async (cb: (pw: string) => Promise<any>) => cb('mock-wallet-pw'));
+        mockProtectAction.mockImplementation(async (cb: (pw: string | null) => Promise<unknown>) => cb('mock-wallet-pw'));
         vi.mocked(backupService.getBackupStatus).mockResolvedValue({
             status: 'ok',
             lastBackupAt: null,
@@ -649,7 +821,7 @@ describe('BackupSettingsCard', () => {
 
         // Case B: No folder, syncBackupEnabled & authorized target -> routes to syncBackup
         const cfgSync = createDefaultConfig();
-        const { unmount: unmountB } = renderCard(cfgSync, vi.fn());
+        const { unmount: unmountB } = renderCard(cfgSync, vi.fn(), 'expert', true);
         await waitFor(() => {
             expect(screen.getByText(/Active & ready/i)).toBeInTheDocument();
         });
@@ -661,22 +833,27 @@ describe('BackupSettingsCard', () => {
         unmountB();
 
         vi.clearAllMocks();
-        mockProtectAction.mockImplementation(async (cb: (pw: string) => Promise<any>) => cb('mock-wallet-pw'));
+        vi.mocked(writeFile).mockResolvedValue(undefined);
+        vi.mocked(backupService.markBackupExported).mockResolvedValue(undefined);
+        mockProtectAction.mockImplementation(async (cb: (pw: string | null) => Promise<unknown>) => cb('mock-wallet-pw'));
         vi.mocked(save).mockResolvedValue('/tmp/manual-fallback.hmcbackup');
         vi.mocked(backupService.exportBackupFile).mockResolvedValue({
-            totalBlobs: 4,
-            changedBlobs: 4,
-            deletedBlobs: 0,
-            uploadBytes: 256,
-            timestamp: '2026-10-30T15:20:00Z',
-            destinationPath: '/tmp/manual-fallback.hmcbackup',
-            customStandardCount: 0,
+            containerJson: '{"container_format":"humoco-app-backup-v1"}',
+            summary: {
+                totalBlobs: 4,
+                changedBlobs: 4,
+                deletedBlobs: 0,
+                uploadBytes: 256,
+                timestamp: '2026-10-30T15:20:00Z',
+                destinationPath: '',
+                customStandardCount: 0,
+            },
         });
 
         // Case C: No folder & sync backup disabled -> routes to single file export
         const cfgFile = createDefaultConfig();
         cfgFile.securityPolicy.syncBackupEnabled = false;
-        renderCard(cfgFile, vi.fn());
+        renderCard(cfgFile, vi.fn(), 'expert', false);
         fireEvent.click(screen.getByTestId('backup-now-button'));
         await waitFor(() => {
             expect(save).toHaveBeenCalledTimes(1);

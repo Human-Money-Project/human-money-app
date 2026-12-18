@@ -65,6 +65,23 @@ fn setup_test_app(dir: &Path, profile_name: &str, password: &str) -> AppService 
     service
 }
 
+fn export_backup_file_for_test(
+    destination_path: &Path,
+    protection: BackupProtection<'_>,
+    password: Option<&str>,
+    service: &mut AppService,
+    custom_standards: HashMap<String, String>,
+) -> Result<crate::models::FrontendBackupSummaryDto, FrontendError> {
+    let mut exported =
+        build_portable_backup_container_impl(protection, password, service, custom_standards)?;
+    crate::services::fs_helpers::write_file_atomic(
+        destination_path,
+        exported.container_json.as_bytes(),
+    )?;
+    exported.summary.destination_path = destination_path.to_string_lossy().to_string();
+    Ok(exported.summary)
+}
+
 #[test]
 fn test_file_backup_roundtrip_mnemonic_and_password() {
     let base_dir = temp_test_dir("file_roundtrip");
@@ -76,7 +93,7 @@ fn test_file_backup_roundtrip_mnemonic_and_password() {
     let mnemonic_export_file = base_dir.join("mnemonic_backup.hmcbackup");
     let mut custom_stds = HashMap::new();
     custom_stds.insert("test_std".to_string(), "name = 'Test Standard'".to_string());
-    let summary1 = export_backup_file_impl(
+    let summary1 = export_backup_file_for_test(
         &mnemonic_export_file,
         BackupProtection::MnemonicOnly,
         Some(password),
@@ -130,7 +147,7 @@ fn test_file_backup_roundtrip_mnemonic_and_password() {
     // 2. CustomBackupPassword file export
     let pwd_export_file = base_dir.join("pwd_backup.hmcbackup");
     let backup_pwd = "MySecretBackupPassword!";
-    let summary2 = export_backup_file_impl(
+    let summary2 = export_backup_file_for_test(
         &pwd_export_file,
         BackupProtection::CustomBackupPassword(backup_pwd),
         Some(password),
@@ -390,7 +407,7 @@ async fn export_and_finalize_restore_for_test(
     password: &str,
 ) -> (crate::models::FrontendRestoreOutcomeDto, crate::AppState) {
     let bkp_file = base_dir.join(format!("{tag}.hmcbackup"));
-    export_backup_file_impl(
+    export_backup_file_for_test(
         &bkp_file,
         BackupProtection::MnemonicOnly,
         Some(password),
@@ -438,13 +455,13 @@ async fn test_restore_anchored_voucher_offline_sets_pending_l2_reconciliation_an
     // whereas restoring an unanchored wallet clears pending_restore_l2_reconciliation=false.
     let base_dir = temp_test_dir("restore_pending_l2_reconcile");
     let password = "TestPassword123!";
-    let std_toml = human_money_core::test_utils::generate_signed_standard_toml(
-        "voucher_standards/freetaler_v1/standard.toml",
-    );
+    let std_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
 
     // 1. Positive baseline: wallet with only unanchored (N=0) voucher clears reconciliation gate
     let mut svc_clean = setup_test_app(&base_dir.join("clean_src"), "Alice Clean", password);
-    let clean_uid = svc_clean.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+    let clean_uid = svc_clean
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
     svc_clean
         .create_new_voucher(
             &std_toml,
@@ -820,13 +837,28 @@ async fn test_sync_backup_small_vs_large_base_and_delta_restore() {
     .unwrap();
     assert_eq!(res1.uploaded_to, 1, "errors: {:?}", res1.errors);
     assert_eq!(res1.padded_bytes, 65_536);
-    assert!(h.server.slots.lock().unwrap().contains_key(&h.base_slot_key));
-    assert!(!h.server.slots.lock().unwrap().contains_key(&h.delta_slot_key));
+    assert!(h
+        .server
+        .slots
+        .lock()
+        .unwrap()
+        .contains_key(&h.base_slot_key));
+    assert!(!h
+        .server
+        .slots
+        .lock()
+        .unwrap()
+        .contains_key(&h.delta_slot_key));
 
     {
         let mut s = h.state.service.lock().unwrap();
-        s.save_encrypted_data("small_key", b"small-v2", Some(password))
-            .unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "small_key",
+            b"small-v2",
+            Some(password),
+        )
+        .unwrap();
     }
     let res2 = super::sync_backup_with_standards_impl(
         Some(password.to_string()),
@@ -838,16 +870,31 @@ async fn test_sync_backup_small_vs_large_base_and_delta_restore() {
     .unwrap();
     assert_eq!(res2.uploaded_to, 1, "errors: {:?}", res2.errors);
     assert_eq!(res2.padded_bytes, 65_536);
-    assert!(h.server.slots.lock().unwrap().contains_key(&h.base_slot_key));
-    assert!(!h.server.slots.lock().unwrap().contains_key(&h.delta_slot_key));
+    assert!(h
+        .server
+        .slots
+        .lock()
+        .unwrap()
+        .contains_key(&h.base_slot_key));
+    assert!(!h
+        .server
+        .slots
+        .lock()
+        .unwrap()
+        .contains_key(&h.delta_slot_key));
 
     // 2. Large wallet (>= 128 KiB padded Base): triggers fresh Base rollover
     let mut big_random = vec![0u8; 150 * 1024];
     OsRng.fill_bytes(&mut big_random);
     {
         let mut s = h.state.service.lock().unwrap();
-        s.save_encrypted_data("big_blob", &big_random, Some(password))
-            .unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "big_blob",
+            &big_random,
+            Some(password),
+        )
+        .unwrap();
     }
     let res3 = super::sync_backup_with_standards_impl(
         Some(password.to_string()),
@@ -859,14 +906,29 @@ async fn test_sync_backup_small_vs_large_base_and_delta_restore() {
     .unwrap();
     assert_eq!(res3.uploaded_to, 1, "errors: {:?}", res3.errors);
     assert!(res3.padded_bytes >= 131_072);
-    assert!(h.server.slots.lock().unwrap().contains_key(&h.base_slot_key));
-    assert!(!h.server.slots.lock().unwrap().contains_key(&h.delta_slot_key));
+    assert!(h
+        .server
+        .slots
+        .lock()
+        .unwrap()
+        .contains_key(&h.base_slot_key));
+    assert!(!h
+        .server
+        .slots
+        .lock()
+        .unwrap()
+        .contains_key(&h.delta_slot_key));
 
     // 3. Small mutation after large Base -> uploads Delta slot & restores full merged state
     {
         let mut s = h.state.service.lock().unwrap();
-        s.save_encrypted_data("small_after_base", b"delta-payload", Some(password))
-            .unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "small_after_base",
+            b"delta-payload",
+            Some(password),
+        )
+        .unwrap();
     }
     let res4 = super::sync_backup_with_standards_impl(
         Some(password.to_string()),
@@ -878,18 +940,24 @@ async fn test_sync_backup_small_vs_large_base_and_delta_restore() {
     .unwrap();
     assert_eq!(res4.uploaded_to, 1, "errors: {:?}", res4.errors);
     assert_eq!(res4.padded_bytes, 65_536);
-    assert!(h.server.slots.lock().unwrap().contains_key(&h.base_slot_key));
-    assert!(h.server.slots.lock().unwrap().contains_key(&h.delta_slot_key));
+    assert!(h
+        .server
+        .slots
+        .lock()
+        .unwrap()
+        .contains_key(&h.base_slot_key));
+    assert!(h
+        .server
+        .slots
+        .lock()
+        .unwrap()
+        .contains_key(&h.delta_slot_key));
 
     let fetch_client = crate::sync_client::create_sync_http_client();
-    let merged_bytes = super::fetch_and_merge_backup_slot(
-        &fetch_client,
-        &h.read_url,
-        &h.stealth_pk,
-        Some("pc"),
-    )
-    .await
-    .expect("merged backup container must be fetched");
+    let merged_bytes =
+        super::fetch_and_merge_backup_slot(&fetch_client, &h.read_url, &h.stealth_pk, Some("pc"))
+            .await
+            .expect("merged backup container must be fetched");
     let staged_file = h.base_dir_path.join("merged_sync_restore.hmcbackup");
     crate::services::fs_helpers::write_file_atomic(&staged_file, &merged_bytes).unwrap();
 
@@ -921,13 +989,21 @@ async fn test_sync_backup_small_vs_large_base_and_delta_restore() {
         .unwrap();
     assert_eq!(
         verify_service
-            .load_encrypted_data("big_blob", Some(password))
+            .load_blob(
+                crate::state::StorageTier::Sealed,
+                "big_blob",
+                Some(password)
+            )
             .unwrap(),
         big_random
     );
     assert_eq!(
         verify_service
-            .load_encrypted_data("small_after_base", Some(password))
+            .load_blob(
+                crate::state::StorageTier::Sealed,
+                "small_after_base",
+                Some(password)
+            )
             .unwrap(),
         b"delta-payload"
     );
@@ -944,8 +1020,13 @@ async fn test_sync_backup_remote_base_wipe_heals_and_cleans_orphaned_delta() {
     OsRng.fill_bytes(&mut big_random);
     {
         let mut s = h.state.service.lock().unwrap();
-        s.save_encrypted_data("big_blob", &big_random, Some(password))
-            .unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "big_blob",
+            &big_random,
+            Some(password),
+        )
+        .unwrap();
     }
     let res_base = super::sync_backup_with_standards_impl(
         Some(password.to_string()),
@@ -959,8 +1040,13 @@ async fn test_sync_backup_remote_base_wipe_heals_and_cleans_orphaned_delta() {
 
     {
         let mut s = h.state.service.lock().unwrap();
-        s.save_encrypted_data("small_after_base", b"delta-payload", Some(password))
-            .unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "small_after_base",
+            b"delta-payload",
+            Some(password),
+        )
+        .unwrap();
     }
     super::sync_backup_with_standards_impl(
         Some(password.to_string()),
@@ -970,12 +1056,22 @@ async fn test_sync_backup_remote_base_wipe_heals_and_cleans_orphaned_delta() {
     )
     .await
     .unwrap();
-    assert!(h.server.slots.lock().unwrap().contains_key(&h.delta_slot_key));
+    assert!(h
+        .server
+        .slots
+        .lock()
+        .unwrap()
+        .contains_key(&h.delta_slot_key));
 
     // Remote Base wipe auto-recovery & orphaned Delta cleanup
     h.server.slots.lock().unwrap().remove(&h.base_slot_key);
     h.server.etags.lock().unwrap().remove(&h.base_slot_key);
-    assert!(h.server.slots.lock().unwrap().contains_key(&h.delta_slot_key));
+    assert!(h
+        .server
+        .slots
+        .lock()
+        .unwrap()
+        .contains_key(&h.delta_slot_key));
 
     let res_heal = super::sync_backup_with_standards_impl(
         Some(password.to_string()),
@@ -987,9 +1083,18 @@ async fn test_sync_backup_remote_base_wipe_heals_and_cleans_orphaned_delta() {
     .unwrap();
     assert_eq!(res_heal.uploaded_to, 1, "errors: {:?}", res_heal.errors);
     assert!(res_heal.padded_bytes >= 131_072);
-    assert!(h.server.slots.lock().unwrap().contains_key(&h.base_slot_key));
+    assert!(h
+        .server
+        .slots
+        .lock()
+        .unwrap()
+        .contains_key(&h.base_slot_key));
     assert!(
-        !h.server.slots.lock().unwrap().contains_key(&h.delta_slot_key),
+        !h.server
+            .slots
+            .lock()
+            .unwrap()
+            .contains_key(&h.delta_slot_key),
         "orphaned delta slot must be deleted after Base re-upload"
     );
 }
@@ -1097,8 +1202,13 @@ async fn test_acknowledge_seal_sync_marks_wallet_synced() {
     {
         let mut s = state.service.lock().unwrap();
         s.unlock_session(password, 3600).unwrap();
-        s.save_encrypted_data("seal_sync_check", b"initial-data", Some(password))
-            .unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "seal_sync_check",
+            b"initial-data",
+            Some(password),
+        )
+        .unwrap();
         assert_eq!(s.get_seal_sync_status().unwrap(), SyncStatus::PendingUpload);
     }
 
@@ -1160,10 +1270,20 @@ async fn setup_advanced_mirror_with_v1_clone(name: &str, password: &str) -> Clon
 
     {
         let mut s = state_a.service.lock().unwrap();
-        s.save_encrypted_data("tx_step_1", b"state-a-2", Some(password))
-            .unwrap();
-        s.save_encrypted_data("tx_step_2", b"state-a-3", Some(password))
-            .unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "tx_step_1",
+            b"state-a-2",
+            Some(password),
+        )
+        .unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "tx_step_2",
+            b"state-a-3",
+            Some(password),
+        )
+        .unwrap();
     }
     let res_a2 = super::sync_backup_with_standards_impl(
         Some(password.to_string()),
@@ -1213,9 +1333,9 @@ async fn test_sync_backup_stale_clone_aborts_upload_and_blocks_spend() {
             .unwrap();
         lc.backup_dirty = true;
         let mut s = state_b_stale.service.lock().unwrap();
-        crate::state::save_local_sidecar_json(
+        crate::state::save_store(
             &mut s,
-            crate::settings::INTERNAL_LIFECYCLE_STATE_KEY,
+            crate::state::STORE_INTERNAL_LIFECYCLE,
             &lc,
             Some(password),
         )
@@ -1311,7 +1431,12 @@ async fn test_sync_backup_divergent_fork_aborts_upload_and_locks_seal() {
         )
         .unwrap();
     service_b_fork
-        .save_encrypted_data("tx_fork_b", b"state-b-fork", Some(password))
+        .save_blob(
+            crate::state::StorageTier::Sealed,
+            "tx_fork_b",
+            b"state-b-fork",
+            Some(password),
+        )
         .unwrap();
     let state_b_fork = create_test_state(service_b_fork);
 
@@ -1372,8 +1497,13 @@ async fn test_sync_backup_detects_server_rollback_with_signed_ack_and_heals() {
     // 2. Advance to v2 and sync -> server issues verified SlotAckReceipt
     {
         let mut s = state.service.lock().unwrap();
-        s.save_encrypted_data("rollback_step_2", b"v2-data", Some(password))
-            .unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "rollback_step_2",
+            b"v2-data",
+            Some(password),
+        )
+        .unwrap();
     }
     let res2 = super::sync_backup_with_standards_impl(
         Some(password.to_string()),
@@ -1392,8 +1522,13 @@ async fn test_sync_backup_detects_server_rollback_with_signed_ack_and_heals() {
     *server.etags.lock().unwrap() = v1_etags;
     {
         let mut s = state.service.lock().unwrap();
-        s.save_encrypted_data("rollback_step_3", b"v3-data", Some(password))
-            .unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "rollback_step_3",
+            b"v3-data",
+            Some(password),
+        )
+        .unwrap();
     }
 
     let res3 = super::sync_backup_with_standards_impl(
@@ -1445,8 +1580,13 @@ async fn test_sync_backup_wipe_alert_respects_server_ttl() {
     server.etags.lock().unwrap().clear();
     {
         let mut s = state.service.lock().unwrap();
-        s.save_encrypted_data("wipe_within_ttl", b"step-2", Some(password))
-            .unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "wipe_within_ttl",
+            b"step-2",
+            Some(password),
+        )
+        .unwrap();
     }
     let res2 = super::sync_backup_with_standards_impl(
         Some(password.to_string()),
@@ -1472,9 +1612,9 @@ async fn test_sync_backup_wipe_alert_respects_server_ttl() {
         lc.wallet_sync_alert = None;
         let now_secs = chrono::Utc::now().timestamp().max(0) as u64;
         let mut s = state.service.lock().unwrap();
-        crate::state::save_local_sidecar_json(
+        crate::state::save_store(
             &mut s,
-            crate::settings::INTERNAL_LIFECYCLE_STATE_KEY,
+            crate::state::STORE_INTERNAL_LIFECYCLE,
             &lc,
             Some(password),
         )
@@ -1482,18 +1622,18 @@ async fn test_sync_backup_wipe_alert_respects_server_ttl() {
         state.set_cached_internal_lifecycle(Some(lc));
 
         let mut bkp_state: crate::state::StoredBackupSyncState =
-            crate::state::load_local_sidecar_json_or_default(
+            crate::state::load_store_or_default(
                 &mut s,
-                crate::state::BACKUP_SYNC_STATE_KEY,
+                crate::state::STORE_BACKUP_SYNC_STATE,
                 Some(password),
             )
             .unwrap();
         for mirror in bkp_state.mirrors_by_write_url.values_mut() {
             mirror.base_uploaded_at = now_secs.saturating_sub(10 * 86_400);
         }
-        crate::state::save_local_sidecar_json(
+        crate::state::save_store(
             &mut s,
-            crate::state::BACKUP_SYNC_STATE_KEY,
+            crate::state::STORE_BACKUP_SYNC_STATE,
             &bkp_state,
             Some(password),
         )
@@ -1504,8 +1644,13 @@ async fn test_sync_backup_wipe_alert_respects_server_ttl() {
     server.etags.lock().unwrap().clear();
     {
         let mut s = state.service.lock().unwrap();
-        s.save_encrypted_data("wipe_past_ttl", b"step-3", Some(password))
-            .unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "wipe_past_ttl",
+            b"step-3",
+            Some(password),
+        )
+        .unwrap();
     }
     let res3 = super::sync_backup_with_standards_impl(
         Some(password.to_string()),
@@ -1695,7 +1840,7 @@ async fn test_replace_local_profile_and_reset_password_via_backup() {
         .unwrap();
 
     let bkp_file = base_dir.join("alice.hmcbackup");
-    super::export_backup_file_impl(
+    export_backup_file_for_test(
         &bkp_file,
         BackupProtection::CustomBackupPassword(bkp_pass),
         Some(old_pass),
@@ -1869,9 +2014,7 @@ async fn k3_reconcile_restored_wallet_honors_fork_alert_vs_honest_offline() {
 
     // 2. Wallet with an active offline (N=0) voucher AND active stale_local_backup alert stays blocked
     {
-        let ft_toml = human_money_core::test_utils::generate_signed_standard_toml(
-            "voucher_standards/freetaler_v1/standard.toml",
-        );
+        let ft_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
         let mut s = state.lock_service().unwrap();
         let creator = s.with_wallet(|w| w.profile.to_public_profile()).unwrap();
         let v_data = human_money_core::models::voucher::NewVoucherData {
@@ -1885,6 +2028,7 @@ async fn k3_reconcile_restored_wallet_honors_fork_alert_vs_honest_offline() {
             collateral: None,
             creator_profile: creator,
             layer2_anchor: None,
+            required_signatures: std::collections::BTreeMap::new(),
         };
         s.create_new_voucher(&ft_toml, v_data, Some(password))
             .unwrap();
@@ -1925,7 +2069,7 @@ async fn s07_f14_container_format_and_sync_input_cap_enforced() {
     let base_dir = temp_test_dir("s07_f14_container_bounds");
     let mut src_svc = setup_test_app(&base_dir.join("src"), "Alice", "pw-src");
     let good_file = base_dir.join("good_format.hmcbackup");
-    export_backup_file_impl(
+    export_backup_file_for_test(
         &good_file,
         BackupProtection::MnemonicOnly,
         Some("pw-src"),
@@ -2063,7 +2207,7 @@ async fn s07_f3_reset_password_via_backup_preserves_fork_lock_reason() {
         .unwrap();
     let folder_name = service.list_profiles().unwrap()[0].folder_name.clone();
     let bkp_file = base_dir.join("alice.hmcbackup");
-    super::export_backup_file_impl(
+    export_backup_file_for_test(
         &bkp_file,
         BackupProtection::CustomBackupPassword(bkp_pass),
         Some(old_pass),
@@ -2151,7 +2295,7 @@ async fn s07_f7_f8_restore_rejects_metadata_spoof_replace_and_preserves_unrelate
     let user_dir = base_dir.join("my_tmp_restore_backups");
     fs::create_dir_all(&user_dir).unwrap();
     let user_bkp = user_dir.join("alice.hmcbackup");
-    super::export_backup_file_impl(
+    export_backup_file_for_test(
         &user_bkp,
         BackupProtection::MnemonicOnly,
         Some(pass),
@@ -2292,9 +2436,9 @@ async fn s07_f10_f17_uncached_ack_rejected_no_tofu_and_timeout_zero_backup_statu
 
     let stored_sync_state: crate::state::StoredBackupSyncState = {
         let mut s = state.service.lock().unwrap();
-        crate::state::load_local_sidecar_json_or_default(
+        crate::state::load_store_or_default(
             &mut s,
-            crate::state::BACKUP_SYNC_STATE_KEY,
+            crate::state::STORE_BACKUP_SYNC_STATE,
             Some(password),
         )
         .unwrap()
@@ -2336,10 +2480,10 @@ async fn s07_f10_f17_uncached_ack_rejected_no_tofu_and_timeout_zero_backup_statu
             last_members_hash: Default::default(),
             revocation: None,
         };
-        crate::state::save_encrypted_json(
+        crate::state::save_store(
             &mut s,
-            crate::state::MARKET_SYNC_ADMIN_KEY,
-            &own_admin,
+            crate::state::STORE_SYNC_ADMIN,
+            &Some(own_admin),
             Some(password),
         )
         .unwrap();
@@ -2408,9 +2552,7 @@ async fn s07_f1_reconcile_restored_wallet_blocks_clear_when_fork_alert_with_offl
     let anchor_id = manifest.rev1_anchor_id().unwrap();
 
     {
-        let ft_toml = human_money_core::test_utils::generate_signed_standard_toml(
-            "voucher_standards/freetaler_v1/standard.toml",
-        );
+        let ft_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
         let mut s = state.lock_service().unwrap();
         let creator = s.with_wallet(|w| w.profile.to_public_profile()).unwrap();
 
@@ -2428,6 +2570,7 @@ async fn s07_f1_reconcile_restored_wallet_blocks_clear_when_fork_alert_with_offl
                 collateral: None,
                 creator_profile: creator.clone(),
                 layer2_anchor: None,
+                required_signatures: std::collections::BTreeMap::new(),
             },
             Some(password),
         )
@@ -2449,6 +2592,7 @@ async fn s07_f1_reconcile_restored_wallet_blocks_clear_when_fork_alert_with_offl
                 collateral: None,
                 creator_profile: creator,
                 layer2_anchor: Some(anchor_id),
+                required_signatures: std::collections::BTreeMap::new(),
             },
             Some(password),
         )
@@ -2499,5 +2643,455 @@ async fn s07_f1_reconcile_restored_wallet_blocks_clear_when_fork_alert_with_offl
         seal_lock,
         Some(human_money_core::models::seal::SealLockReason::ForkDetected),
         "S07-F1: ForkDetected seal lock must NOT be cleared while offline voucher is exposed"
+    );
+}
+
+async fn setup_3way_backup_harness(
+    dir_tag: &str,
+    password: &str,
+) -> (
+    TempDirGuard,
+    crate::AppState,
+    crate::test_support::MockSyncServer,
+    crate::test_support::MockSyncServer,
+    crate::test_support::MockSyncServer,
+    String,
+) {
+    use crate::test_support::{
+        create_test_state, setup_test_app as setup_sync_test_app, MockSyncServer, ALICE_PHRASE,
+    };
+    use rand::{rngs::OsRng, RngCore};
+
+    let base_dir = temp_test_dir(dir_tag);
+    let service = setup_sync_test_app(&base_dir.join("wallet"), "Alice", ALICE_PHRASE, password);
+    let state = create_test_state(service);
+
+    let pk1 = crate::test_support::test_ed25519_pub_hex(0x61);
+    let pk2 = crate::test_support::test_ed25519_pub_hex(0x62);
+    let pk3 = crate::test_support::test_ed25519_pub_hex(0x63);
+
+    let m1 = MockSyncServer::start("bkp1".to_string(), pk1.clone()).await;
+    let m2 = MockSyncServer::start("bkp2".to_string(), pk2.clone()).await;
+    let m3 = MockSyncServer::start("bkp3".to_string(), pk3.clone()).await;
+
+    let my_ed_sk = {
+        let s = state.service.lock().unwrap();
+        s.with_wallet_and_identity(|_, id| id.signing_key.clone())
+            .unwrap()
+    };
+    for (srv, pk) in [(&m1, &pk1), (&m2, &pk2), (&m3, &pk3)] {
+        let stealth = humoco_market::derive_member_stealth_pubkey(&my_ed_sk, pk).unwrap();
+        srv.members.lock().unwrap().push(stealth);
+    }
+
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(password), |policy| {
+                policy.sync_backup_enabled = true;
+                policy.market_selected_syncs = vec![
+                    crate::models::FrontendSyncDescriptor {
+                        write_url: format!("{}/sync.php", m1.base_url),
+                        read_url: format!("{}/bkp1", m1.base_url),
+                        drop_pub: pk1,
+                        status: "active".to_string(),
+                        ..Default::default()
+                    },
+                    crate::models::FrontendSyncDescriptor {
+                        write_url: format!("{}/sync.php", m2.base_url),
+                        read_url: format!("{}/bkp2", m2.base_url),
+                        drop_pub: pk2,
+                        status: "active".to_string(),
+                        ..Default::default()
+                    },
+                    crate::models::FrontendSyncDescriptor {
+                        write_url: format!("{}/sync.php", m3.base_url),
+                        read_url: format!("{}/bkp3", m3.base_url),
+                        drop_pub: pk3,
+                        status: "active".to_string(),
+                        ..Default::default()
+                    },
+                ];
+            })
+            .unwrap();
+
+        let mut big_random = vec![0u8; 150 * 1024];
+        OsRng.fill_bytes(&mut big_random);
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "large_wallet_data",
+            &big_random,
+            Some(password),
+        )
+        .unwrap();
+    }
+
+    let seal_hash = {
+        let s = state.service.lock().unwrap();
+        s.get_current_seal()
+            .ok()
+            .flatten()
+            .and_then(|seal| seal.compute_hash().ok())
+            .unwrap_or_default()
+    };
+    (base_dir, state, m1, m2, m3, seal_hash)
+}
+
+#[tokio::test]
+async fn wave2_backup_3way_base_convergence_prevents_delta_ping_pong() {
+    let password = "TestPassword123!";
+    let (_base_dir, state, m1, m2, m3, _seal) =
+        setup_3way_backup_harness("wave2_backup_3way_converge", password).await;
+
+    let r1 = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r1.uploaded_to, 3, "errors: {:?}", r1.errors);
+
+    // Wipe m3's remote Base + mutate local state -> m3 forces Base; ALL 3 converge onto new base_sha256
+    m3.slots.lock().unwrap().clear();
+    m3.etags.lock().unwrap().clear();
+    {
+        let mut s = state.service.lock().unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "after_wipe_delta",
+            b"step-2",
+            Some(password),
+        )
+        .unwrap();
+    }
+    let r2 = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r2.uploaded_to, 3, "errors: {:?}", r2.errors);
+
+    {
+        let mut s = state.service.lock().unwrap();
+        let st = crate::state::load_store_or_default(
+            &mut s,
+            crate::state::STORE_BACKUP_SYNC_STATE,
+            Some(password),
+        )
+        .unwrap();
+        let k1 = crate::services::common::normalize_sync_url(&format!("{}/sync.php", m1.base_url));
+        let k2 = crate::services::common::normalize_sync_url(&format!("{}/sync.php", m2.base_url));
+        let k3 = crate::services::common::normalize_sync_url(&format!("{}/sync.php", m3.base_url));
+        let sha1 = st.mirrors_by_write_url[&k1].base_manifest_sha256.clone();
+        let sha2 = st.mirrors_by_write_url[&k2].base_manifest_sha256.clone();
+        let sha3 = st.mirrors_by_write_url[&k3].base_manifest_sha256.clone();
+        assert_eq!(
+            sha1, sha2,
+            "m1 & m2 must converge onto identical base_sha256"
+        );
+        assert_eq!(
+            sha2, sha3,
+            "m2 & m3 must converge onto identical base_sha256"
+        );
+    }
+
+    // Round 3 uses compact Delta cleanly without Base ping-pong
+    {
+        let mut s = state.service.lock().unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "delta_after_converge",
+            b"step-3",
+            Some(password),
+        )
+        .unwrap();
+    }
+    let r3 = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r3.uploaded_to, 3, "errors: {:?}", r3.errors);
+    assert!(r3.padded_bytes < 131_072);
+}
+
+#[tokio::test]
+async fn wave2_backup_mirror3_head_error_keeps_backup_dirty() {
+    let password = "TestPassword123!";
+    let (_base_dir, state, _m1, _m2, mut m3, _seal) =
+        setup_3way_backup_harness("wave2_backup_m3_head_err", password).await;
+
+    let r1 = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r1.uploaded_to, 3);
+
+    m3._shutdown_tx
+        .take()
+        .expect("m3 shutdown channel must exist")
+        .send(())
+        .expect("m3 shutdown send must succeed");
+    {
+        let mut s = state.service.lock().unwrap();
+        s.save_blob(
+            crate::state::StorageTier::Sealed,
+            "mirror3_down_mut",
+            b"step-4",
+            Some(password),
+        )
+        .unwrap();
+        let mut lc = state
+            .get_or_load_internal_lifecycle(&mut s, Some(password))
+            .unwrap();
+        lc.backup_dirty = true;
+        state
+            .save_internal_lifecycle(&mut s, lc, Some(password))
+            .unwrap();
+    }
+    let r2 = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r2.uploaded_to, 2);
+    assert!(!r2.errors.is_empty());
+    let mut s = state.service.lock().unwrap();
+    let lc = state
+        .get_or_load_internal_lifecycle(&mut s, Some(password))
+        .unwrap();
+    assert!(
+        lc.backup_dirty,
+        "backup_dirty must remain true when Mirror #3 fails HEAD capability probe"
+    );
+}
+
+#[tokio::test]
+async fn wave5_backup_caps_authorized_mirrors_at_top3_with_fallthrough() {
+    let password = "TestPassword123!";
+    let (_base_dir, state, m1, m2, m3, _seal) =
+        setup_3way_backup_harness("wave5_backup_top3_cap", password).await;
+    let pk4 = crate::test_support::test_ed25519_pub_hex(0x64);
+    let m4 = crate::test_support::MockSyncServer::start("bkp4".to_string(), pk4.clone()).await;
+    let m4_write_url =
+        humoco_market::canonicalize_write_url(&format!("{}/sync.php", m4.base_url)).unwrap();
+    let acc4 = {
+        let s = state.service.lock().unwrap();
+        let id_ctx =
+            crate::services::common::SyncIdentityContext::from_service(&s, Some(password)).unwrap();
+        let (_, _, acc) =
+            humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &m4_write_url).unwrap();
+        acc
+    };
+    m4.members.lock().unwrap().push(acc4.clone());
+
+    // Add a genuinely authorized 4th public sync -> total 4 eligible, must cap uploads at 3 (skipping m4)
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(password), |policy| {
+                policy.public_syncs.push(crate::settings::StoredPublicSync {
+                    write_url: m4_write_url.clone(),
+                    read_url: format!("{}/bkp4", m4.base_url),
+                    drop_pub: pk4,
+                    access_pubkey: acc4,
+                    enabled: true,
+                    authorized_channels: vec!["backup".to_string()],
+                    status: "active".to_string(),
+                    ..Default::default()
+                });
+            })
+            .unwrap();
+    }
+
+    let res = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.authorized_targets, 3);
+    assert_eq!(res.uploaded_to, 3);
+    assert!(!m1.slots.lock().unwrap().is_empty());
+    assert!(!m2.slots.lock().unwrap().is_empty());
+    assert!(!m3.slots.lock().unwrap().is_empty());
+    assert!(
+        m4.slots.lock().unwrap().is_empty(),
+        "Standby #4 backup mirror must NOT receive uploads when Top-3 succeed"
+    );
+
+    // Revoke authorization on Mirror #1 -> fallthrough must promote authorized #4 to maintain 3-way redundancy
+    m1.members.lock().unwrap().clear();
+    {
+        let mut s = state.service.lock().unwrap();
+        let mut bstate = crate::state::load_store_or_default(
+            &mut s,
+            crate::state::STORE_BACKUP_SYNC_STATE,
+            Some(password),
+        )
+        .unwrap();
+        bstate.base_manifest_sha256 = None;
+        bstate.mirrors_by_write_url.clear();
+        crate::state::save_store(
+            &mut s,
+            crate::state::STORE_BACKUP_SYNC_STATE,
+            &bstate,
+            Some(password),
+        )
+        .unwrap();
+    }
+    let res2 = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res2.authorized_targets, 3);
+    assert_eq!(res2.uploaded_to, 3);
+    assert!(
+        !m4.slots.lock().unwrap().is_empty(),
+        "Standby #4 backup mirror must receive fallthrough upload when Mirror #1 becomes unauthorized"
+    );
+}
+
+#[test]
+fn export_wallet_backup_file_requires_full_access_and_preserves_dirty_state() {
+    let base_dir = temp_test_dir("export_wallet_full_gate_no_dirty_clear");
+    let password = "TestPassword123!";
+    let service = setup_test_app(&base_dir.join("wallet"), "Alice", password);
+    let state = crate::test_support::create_test_state(service);
+
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_internal_lifecycle(&mut s, Some(password), |lc| {
+                lc.backup_dirty = true;
+                lc.last_backup_at = None;
+            })
+            .unwrap();
+        let folder = s.list_profiles().unwrap()[0].folder_name.clone();
+        s.enable_secondary_auth(
+            password,
+            "123456",
+            human_money_core::SecondaryScope::DailyPay,
+        )
+        .unwrap();
+        s.logout();
+        let mode = s
+            .login_with_secondary(&folder, "123456", false, "device-test-1".into())
+            .unwrap();
+        assert_eq!(mode, human_money_core::AccessMode::DailyPay);
+    }
+
+    let daily_err = export_wallet_backup_file_with_standards_impl(
+        crate::models::BackupProtectionMode::MnemonicOnly,
+        None,
+        Some("123456"),
+        &state,
+        HashMap::new(),
+    )
+    .unwrap_err();
+    assert_eq!(daily_err.code, "error.auth.insufficientAccessMode");
+
+    let exported = export_wallet_backup_file_with_standards_impl(
+        crate::models::BackupProtectionMode::MnemonicOnly,
+        None,
+        Some(password),
+        &state,
+        HashMap::new(),
+    )
+    .unwrap();
+
+    assert!(exported.summary.total_blobs > 0);
+    assert!(exported.summary.destination_path.is_empty());
+    let parsed = parse_portable_backup_container(exported.container_json.as_bytes())
+        .expect("container_json must parse as valid humoco-app-backup-v1");
+    assert_eq!(parsed.container_format, BACKUP_CONTAINER_FORMAT_V1);
+    assert_eq!(parsed.blobs_hex.len(), exported.summary.total_blobs);
+
+    let mut s = state.service.lock().unwrap();
+    let lc = state
+        .get_or_load_internal_lifecycle(&mut s, Some(password))
+        .unwrap();
+    assert!(
+        lc.backup_dirty,
+        "export_wallet_backup_file must NOT clear backup_dirty before frontend write succeeds"
+    );
+    assert_eq!(
+        lc.last_backup_at, None,
+        "export_wallet_backup_file must NOT set last_backup_at before frontend write succeeds"
+    );
+}
+
+#[test]
+fn mark_wallet_backup_exported_requires_full_access_and_clears_dirty_flag() {
+    let base_dir = temp_test_dir("mark_exported_full_gate");
+    let password = "TestPassword123!";
+    let service = setup_test_app(&base_dir.join("wallet"), "Alice", password);
+    let state = crate::test_support::create_test_state(service);
+
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_internal_lifecycle(&mut s, Some(password), |lc| {
+                lc.backup_dirty = true;
+                lc.last_backup_at = None;
+            })
+            .unwrap();
+        let folder = s.list_profiles().unwrap()[0].folder_name.clone();
+        s.enable_secondary_auth(
+            password,
+            "123456",
+            human_money_core::SecondaryScope::DailyPay,
+        )
+        .unwrap();
+        s.logout();
+        let mode = s
+            .login_with_secondary(&folder, "123456", false, "device-test-1".into())
+            .unwrap();
+        assert_eq!(mode, human_money_core::AccessMode::DailyPay);
+    }
+
+    let daily_err = mark_wallet_backup_exported_impl(Some("123456"), &state).unwrap_err();
+    assert_eq!(daily_err.code, "error.auth.insufficientAccessMode");
+
+    {
+        let mut s = state.service.lock().unwrap();
+        let lc_before = state
+            .get_or_load_internal_lifecycle(&mut s, Some(password))
+            .unwrap();
+        assert!(lc_before.backup_dirty);
+        assert_eq!(lc_before.last_backup_at, None);
+    }
+
+    mark_wallet_backup_exported_impl(Some(password), &state).unwrap();
+
+    let mut s = state.service.lock().unwrap();
+    let lc_after = state
+        .get_or_load_internal_lifecycle(&mut s, Some(password))
+        .unwrap();
+    assert!(!lc_after.backup_dirty);
+    assert!(
+        lc_after.last_backup_at.is_some(),
+        "mark_wallet_backup_exported_impl must set last_backup_at after Full elevation"
     );
 }

@@ -1,7 +1,8 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { Shield, ShieldCheck, ShieldAlert, ArrowRight } from 'lucide-react';
+import { Shield, ShieldCheck, ShieldAlert, BadgeCheck, ArrowRight } from 'lucide-react';
+import { useUiMode } from '../../context/UiModeContext';
 import { VoucherTrustDto } from '../../types';
 
 export interface TrustBadgeProps {
@@ -18,6 +19,7 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
   binaryTrust = false,
 }) => {
   const { t } = useTranslation();
+  const { isExpert } = useUiMode();
   const [showPopover, setShowPopover] = useState(false);
   const [coords, setCoords] = useState<{ top: number; left: number; isAbove: boolean }>({
     top: 0,
@@ -25,6 +27,7 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
     isAbove: false,
   });
   const badgeRef = useRef<HTMLSpanElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const closeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const updateCoords = useCallback(() => {
@@ -43,9 +46,43 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
     updateCoords();
     window.addEventListener('resize', updateCoords);
     window.addEventListener('scroll', updateCoords, true);
+
+    const clearCloseTimeout = () => {
+      if (closeTimeoutRef.current) {
+        clearTimeout(closeTimeoutRef.current);
+        closeTimeoutRef.current = null;
+      }
+    };
+
+    const handleDocKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        clearCloseTimeout();
+        setShowPopover(false);
+        badgeRef.current?.focus();
+      }
+    };
+
+    const handleDocPointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (badgeRef.current?.contains(target) || popoverRef.current?.contains(target)) {
+        return;
+      }
+      clearCloseTimeout();
+      setShowPopover(false);
+    };
+
+    document.addEventListener('keydown', handleDocKeyDown);
+    document.addEventListener('mousedown', handleDocPointerDown);
+    document.addEventListener('touchstart', handleDocPointerDown);
+
     return () => {
       window.removeEventListener('resize', updateCoords);
       window.removeEventListener('scroll', updateCoords, true);
+      document.removeEventListener('keydown', handleDocKeyDown);
+      document.removeEventListener('mousedown', handleDocPointerDown);
+      document.removeEventListener('touchstart', handleDocPointerDown);
     };
   }, [showPopover, updateCoords]);
 
@@ -85,6 +122,27 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
       updateCoords();
       setShowPopover(true);
     } else {
+      setShowPopover(false);
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLSpanElement>) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (closeTimeoutRef.current) {
+        clearTimeout(closeTimeoutRef.current);
+        closeTimeoutRef.current = null;
+      }
+      if (!showPopover) {
+        updateCoords();
+        setShowPopover(true);
+      } else {
+        setShowPopover(false);
+      }
+    } else if (e.key === 'Escape' && showPopover) {
+      e.preventDefault();
+      e.stopPropagation();
       setShowPopover(false);
     }
   };
@@ -133,6 +191,18 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
 
     if (trust.shortestHops === 1 && !trust.viaGuarantor) {
       label = t('voucher.trustDirect', { percent: trust.trustPercent }) + extra;
+    } else if (trust.primaryBridgeIsProvider && trust.primaryBridgeName) {
+      Icon = BadgeCheck;
+      label =
+        (trust.viaGuarantor
+          ? t('voucher.trustViaSealGuarantor', {
+              percent: trust.trustPercent,
+              name: trust.primaryBridgeName,
+            })
+          : t('voucher.trustViaSeal', {
+              percent: trust.trustPercent,
+              name: trust.primaryBridgeName,
+            })) + extra;
     } else if (trust.viaGuarantor && trust.primaryBridgeName) {
       label =
         t('voucher.trustViaGuarantor', {
@@ -151,6 +221,10 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
     }
   }
 
+  const isSealBridge = Boolean(
+    trust.primaryBridgeIsProvider && !(trust.shortestHops === 1 && !trust.viaGuarantor)
+  );
+
   const sizeClasses =
     size === 'sm'
       ? 'text-[10px] px-2 py-0.5 gap-1'
@@ -163,11 +237,13 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
         ref={badgeRef}
         data-testid="trust-badge"
         onClick={binaryTrust ? undefined : handleClick}
+        onKeyDown={binaryTrust ? undefined : handleKeyDown}
         onMouseEnter={binaryTrust ? undefined : handleMouseEnter}
         onMouseLeave={binaryTrust ? undefined : handleMouseLeave}
         className={`inline-flex items-center font-bold rounded-full border select-none transition-colors ${binaryTrust ? '' : 'cursor-pointer '} ${sizeClasses} ${colorClasses} ${className}`}
         role={binaryTrust ? undefined : "button"}
         tabIndex={binaryTrust ? undefined : 0}
+        aria-expanded={binaryTrust ? undefined : showPopover}
       >
         <Icon size={iconSize} className="shrink-0" />
         <span className="truncate">{label}</span>
@@ -175,6 +251,7 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
 
       {!binaryTrust && showPopover && createPortal(
         <div
+          ref={popoverRef}
           data-testid="trust-badge-popover"
           onClick={(e) => e.stopPropagation()}
           onMouseEnter={handleMouseEnter}
@@ -196,6 +273,12 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
             {t('voucher.trustBadgeExplanation')}
           </p>
 
+          {isSealBridge && (
+            <p className="text-sky-200 leading-relaxed text-[11px] bg-sky-500/15 border border-sky-400/30 rounded-xl p-2">
+              {t('voucher.trustBadgeSealNote')}
+            </p>
+          )}
+
           {trust.blockedByOffender && (
             <div className="p-2 bg-rose-500/20 border border-rose-500/30 rounded-xl text-rose-300 text-[11px]">
               {t('voucher.trustBadgeBlockedWarning')}
@@ -209,12 +292,18 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
               </span>
               <div className="flex flex-wrap items-center gap-1 font-mono text-[11px] text-sky-300">
                 <span>{t('voucher.trustPathYou')}</span>
-                {trust.bestPathNames.map((name, i) => (
-                  <React.Fragment key={i}>
-                    <ArrowRight size={10} className="text-white/40" />
-                    <span>{name}</span>
-                  </React.Fragment>
-                ))}
+                {trust.bestPathNames.map((name, i) => {
+                  const isDidLike = !name || name.startsWith('did:') || name.includes('@did:');
+                  const displayName = isDidLike
+                    ? (isExpert && name ? name : t('contacts.unknownPerson', 'Unbekannte Person'))
+                    : name;
+                  return (
+                    <React.Fragment key={i}>
+                      <ArrowRight size={10} className="text-white/40" />
+                      <span>{displayName}</span>
+                    </React.Fragment>
+                  );
+                })}
               </div>
             </div>
           )}

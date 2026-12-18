@@ -5,6 +5,7 @@ import { Advanced } from '../ui/Advanced';
 import { TechId } from '../ui/TechId';
 import { useTranslation } from 'react-i18next';
 import { VoucherDetails, VoucherStatus } from '../../types';
+import { translateSignatureRole } from '../../utils/signatureHints';
 
 interface TimelineSectionProps {
   signatures: VoucherDetails['voucher']['signatures'];
@@ -23,6 +24,11 @@ export function TimelineSection({
 }: TimelineSectionProps) {
   const { t } = useTranslation();
   const formatDateTime = (iso?: string) => iso ? new Date(iso).toLocaleString() : t('common.na');
+  const normalizedStatus = (
+    typeof voucherStatus === 'string'
+      ? voucherStatus
+      : Object.keys(voucherStatus || {})[0] || ''
+  ).toLowerCase();
 
   return (
     <div className="space-y-6">
@@ -47,20 +53,36 @@ export function TimelineSection({
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
                       <span className="text-[10px] font-black uppercase tracking-widest text-theme-light">
-                        {t(`voucher.role.${sig.role}`, { defaultValue: sig.role })}
+                        {translateSignatureRole(sig.role, t)}
                       </span>
                       <span className="text-xs font-bold text-theme-secondary">
-                        {sig.details?.firstName} {sig.details?.lastName}
+                        {[sig.details?.firstName, sig.details?.lastName]
+                          .filter(Boolean)
+                          .join(' ') ||
+                          sig.details?.organization ||
+                          sig.details?.community ||
+                          ''}
                       </span>
                     </div>
-                    {sig.signerId && <TechId value={sig.signerId} kind="did" />}
+                    {sig.statement && (
+                      <p className="mt-1 text-xs italic text-theme-secondary bg-theme-surface/70 px-2 py-1 rounded border border-theme-border/60">
+                        &ldquo;{sig.statement}&rdquo;
+                      </p>
+                    )}
+                    {sig.signerId && (
+                      <Advanced>
+                        <TechId value={sig.signerId} kind="did" />
+                      </Advanced>
+                    )}
                   </div>
                   <div className="flex items-center gap-3">
                     <span className="text-[10px] font-bold text-theme-light opacity-60">{formatDateTime(sig.signatureTime)}</span>
-                    {voucherStatus === "incomplete" && !isCreator && (
+                    {normalizedStatus === "incomplete" && !isCreator && (
                       <button 
-                        className="p-1.5 rounded-lg opacity-0 group-hover:opacity-100 hover:bg-rose-50 text-rose-500 transition-all"
+                        type="button"
+                        className="p-1.5 rounded-lg opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-rose-50 text-rose-500 transition-all"
                         onClick={() => onRemoveSignature(sig.signatureId)}
+                        aria-label={t('voucher.removeSignatureTitle', 'Unterschrift entfernen')}
                         data-testid="remove-signature"
                       >
                         <Trash2 size={14} />

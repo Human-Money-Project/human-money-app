@@ -5,6 +5,7 @@ import { AddContactModal } from '../AddContactModal';
 import { UiModeProvider } from '../../../context/UiModeContext';
 import { readFromClipboard } from '../../../utils/clipboard';
 import { marketService } from '../../../services/marketService';
+import { contactService } from '../../../services/contactService';
 import { profileService } from '../../../services/profileService';
 import { open } from '@tauri-apps/plugin-dialog';
 import { readFile } from '@tauri-apps/plugin-fs';
@@ -21,6 +22,14 @@ vi.mock('../../../services/marketService', () => ({
   marketService: {
     importContactCard: vi.fn(),
     probeContactSyncs: vi.fn().mockResolvedValue([]),
+    getMarketView: vi.fn().mockResolvedValue({ board: [], people: [], now: 0 }),
+    getKnownCardNames: vi.fn().mockResolvedValue([]),
+  },
+}));
+
+vi.mock('../../../services/contactService', () => ({
+  contactService: {
+    getContacts: vi.fn().mockResolvedValue([]),
   },
 }));
 
@@ -59,6 +68,9 @@ describe('AddContactModal Component', () => {
       async (action: (password: string | null) => Promise<unknown>) => await action(null),
     );
     vi.mocked(marketService.probeContactSyncs).mockResolvedValue([]);
+    vi.mocked(marketService.getMarketView).mockResolvedValue({ board: [], people: [], now: 0 });
+    vi.mocked(marketService.getKnownCardNames).mockResolvedValue([]);
+    vi.mocked(contactService.getContacts).mockResolvedValue([]);
     vi.mocked(profileService.getUserId).mockResolvedValue(
       'did:key:z6MkTestDid2222222222222222222222222222222222222',
     );
@@ -207,11 +219,39 @@ describe('AddContactModal Component', () => {
     });
   });
 
-  it('imports business card from file when clicking file tile', async () => {
+  it('imports business card from file and opens manual add prefilled for new contacts', async () => {
     const canonicalCardJson = '{"card_wire":"header.payload.sig"}';
+    const syncEp = {
+      writeUrl: 'https://sync.example.org/sync.php',
+      readUrl: 'https://sync.example.org/d',
+      dropPub: 'pubhex',
+      status: 'active',
+    };
     (open as unknown as Mock).mockResolvedValue('/path/to/contact.hmcard');
     (readFile as unknown as Mock).mockResolvedValue(new TextEncoder().encode(canonicalCardJson));
     vi.mocked(marketService.importContactCard).mockResolvedValue({ status: 'accepted', did: 'did:key:zTest', replaced: false });
+    vi.mocked(contactService.getContacts).mockResolvedValueOnce([]);
+    vi.mocked(marketService.getMarketView).mockResolvedValueOnce({
+      board: [],
+      now: 0,
+      people: [
+        {
+          did: 'did:key:zTest',
+          recipientDid: 'did:key:zTest',
+          profile: { id: 'did:key:zTest', firstName: 'Lena', lastName: 'Bauer', pictureUrl: 'data:image/webp;base64,AA==' },
+          skills: [],
+          activeAds: [],
+          adsPending: 0,
+          allowInquiries: true,
+          sources: [{ kind: 'card', hops: 1 }],
+          asOf: 1,
+          standards: [],
+          trust: 'unknown',
+          canForward: true,
+          cardSyncs: [syncEp],
+        },
+      ],
+    });
 
     render(
       <UiModeProvider initialMode="expert">
@@ -232,8 +272,14 @@ describe('AddContactModal Component', () => {
       expect(open).toHaveBeenCalled();
       expect(marketService.importContactCard).toHaveBeenCalledWith(canonicalCardJson, undefined);
       expect(mockOnContactAdded).toHaveBeenCalled();
-      expect(mockOnSuccess).toHaveBeenCalled();
+      expect(mockOnSuccess).not.toHaveBeenCalled();
       expect(mockOnClose).toHaveBeenCalled();
+      expect(mockOnOpenManualAdd).toHaveBeenCalledWith(
+        'did:key:zTest',
+        { firstName: 'Lena', lastName: 'Bauer', organization: undefined, pictureUrl: 'data:image/webp;base64,AA==' },
+        ['https://sync.example.org/sync.php'],
+        [syncEp],
+      );
     });
   });
 
@@ -373,6 +419,14 @@ describe('AddContactModal Component', () => {
     mockProtectAction.mockImplementationOnce(
       async (action: (pwd: string | null) => Promise<unknown>) => await action('hmc_grant_oneshot_abc'),
     );
+    vi.mocked(contactService.getContacts).mockResolvedValueOnce([
+      {
+        did: 'did:key:zCardImported',
+        profile: { id: 'did:key:zCardImported', firstName: 'Existing' },
+        tags: [],
+        addedAt: '2026-01-01',
+      },
+    ]);
     vi.mocked(marketService.importContactCard).mockResolvedValueOnce({
       status: 'accepted',
       did: 'did:key:zCardImported',
@@ -493,5 +547,60 @@ describe('AddContactModal Component', () => {
 
     expect(mockOnSuccess).not.toHaveBeenCalled();
     expect(mockOnContactAdded).not.toHaveBeenCalled();
+  });
+
+  it('populates profile (including organization and community) and importedSyncs from import result even when getMarketView is empty', async () => {
+    const importedSync = {
+      writeUrl: 'https://solar.example.org/HuMoCo/sync.php',
+      readUrl: 'https://solar.example.org/HuMoCo/d',
+      dropPub: 'ab'.repeat(32),
+      status: 'active',
+      failCount: 0,
+    };
+    vi.mocked(marketService.importContactCard).mockResolvedValueOnce({
+      status: 'accepted',
+      did: 'did:key:z6MkuCard9999999999999999999999999999',
+      replaced: false,
+      importedProfile: {
+        id: 'did:key:z6MkuCard9999999999999999999999999999',
+        firstName: 'Lena',
+        lastName: 'Krenn',
+        organization: 'Solarwerk',
+        community: 'Waldorf',
+      },
+      importedSyncs: [importedSync],
+    });
+
+    render(
+      <AddContactModal
+        isOpen={true}
+        onClose={mockOnClose}
+        onOpenManualAdd={mockOnOpenManualAdd}
+        onContactAdded={mockOnContactAdded}
+        onSuccess={mockOnSuccess}
+        onError={mockOnError}
+      />
+    );
+
+    fireEvent.change(screen.getByTestId('smart-contact-input'), {
+      target: { value: '{"card_wire":"h.p.s"}' },
+    });
+    fireEvent.click(screen.getByTestId('smart-contact-submit'));
+
+    await waitFor(() => {
+      expect(mockOnOpenManualAdd).toHaveBeenCalledWith(
+        'did:key:z6MkuCard9999999999999999999999999999',
+        expect.objectContaining({
+          firstName: 'Lena',
+          lastName: 'Krenn',
+          organization: 'Solarwerk',
+          community: 'Waldorf',
+        }),
+        ['https://solar.example.org/HuMoCo/sync.php'],
+        [importedSync],
+      );
+    });
+    expect(marketService.getMarketView).not.toHaveBeenCalled();
+    expect(marketService.getKnownCardNames).not.toHaveBeenCalled();
   });
 });

@@ -4,14 +4,14 @@ use crate::services::fs_helpers::{
     load_profile_metadata, load_profile_metadata_map_from_dir, record_profile_metadata,
     resolve_or_create_local_instance_id,
 };
-use crate::settings::{
-    InternalLifecycleState, SecurityPolicy, UiPreferences, INTERNAL_LIFECYCLE_STATE_KEY,
-    SECURITY_POLICY_KEY, UI_PREFERENCES_KEY,
+use crate::settings::{InternalLifecycleState, SecurityPolicy, UiPreferences};
+use crate::state::{
+    save_store, PendingProfileLock, RequiredAccess, STORE_INTERNAL_LIFECYCLE,
+    STORE_SECURITY_POLICY, STORE_UI_PREFERENCES,
 };
-use crate::state::{PendingProfileLock, RequiredAccess};
 use crate::AppState;
 use chrono::{DateTime, Utc};
-use log::{error, info};
+use log::{debug, error, info};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tauri::Manager;
@@ -21,7 +21,7 @@ pub fn list_profiles(
     state: tauri::State<AppState>,
     app: tauri::AppHandle,
 ) -> Result<Vec<ProfileInfo>, FrontendError> {
-    info!("Listing available profiles...");
+    debug!("Listing available profiles...");
     let service = state.service.lock().unwrap();
 
     // Load profile metadata for last_used timestamps without mutating disk on read errors
@@ -89,10 +89,7 @@ pub async fn create_profile(
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<String, FrontendError> {
-    info!(
-        "Attempting to create profile '{}' with language {:?}...",
-        profile_name, language
-    );
+    info!("Creating new profile (language={:?})...", language);
     let (created_folder_name, session) = {
         let mut service = state.service.lock().unwrap();
         let existing_folders: std::collections::HashSet<String> = service
@@ -142,9 +139,9 @@ pub async fn create_profile(
                         }
 
                         // 1. Initialize and save split default configuration stores for the new profile
-                        crate::state::save_encrypted_json(
+                        save_store(
                             &mut service,
-                            UI_PREFERENCES_KEY,
+                            STORE_UI_PREFERENCES,
                             &UiPreferences::default(),
                             Some(&password),
                         )
@@ -154,9 +151,9 @@ pub async fn create_profile(
                                 e
                             ))
                         })?;
-                        crate::state::save_encrypted_json(
+                        save_store(
                             &mut service,
-                            SECURITY_POLICY_KEY,
+                            STORE_SECURITY_POLICY,
                             &SecurityPolicy::default(),
                             Some(&password),
                         )
@@ -166,9 +163,9 @@ pub async fn create_profile(
                                 e
                             ))
                         })?;
-                        crate::state::save_local_sidecar_json(
+                        save_store(
                             &mut service,
-                            INTERNAL_LIFECYCLE_STATE_KEY,
+                            STORE_INTERNAL_LIFECYCLE,
                             &InternalLifecycleState::default(),
                             Some(&password),
                         )
@@ -382,10 +379,7 @@ pub fn handover_to_this_device(
     state: tauri::State<AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), FrontendError> {
-    info!(
-        "Attempting device handover for profile in folder '{}'...",
-        folder_name
-    );
+    info!("Attempting device handover...");
     let pending_lock = state.acquire_profile_lock(&folder_name)?;
     let mut service = state.service.lock().unwrap();
     match service.handover_to_this_device(&folder_name, &password, local_instance_id) {
@@ -569,10 +563,7 @@ pub fn verify_profile_password(
     password: String,
     state: tauri::State<AppState>,
 ) -> Result<String, FrontendError> {
-    info!(
-        "Verifying password for profile in folder '{}'...",
-        folder_name
-    );
+    debug!("Verifying profile password...");
     let service = state.service.lock().unwrap();
     service
         .get_profile_id_with_password(&folder_name, &password)
@@ -586,10 +577,7 @@ pub(crate) fn delete_profile_impl(
     metadata_wallet_dir: Option<&Path>,
     config_dir: Option<&Path>,
 ) -> Result<(), FrontendError> {
-    info!(
-        "Attempting to delete profile in folder '{}'...",
-        folder_name
-    );
+    info!("Attempting to delete profile...");
 
     // Hold the exclusive RAII profile lock across the entire delete + cleanup lifecycle.
     let _delete_lock = state.acquire_profile_lock(folder_name)?;
@@ -624,7 +612,7 @@ pub(crate) fn delete_profile_impl(
         state.clear_sync_cooldown();
     }
 
-    info!("Profile '{}' deleted successfully.", folder_name);
+    info!("Profile deleted successfully.");
     Ok(())
 }
 
@@ -1124,7 +1112,7 @@ pub fn login_with_pin(
     state: tauri::State<AppState>,
     app: tauri::AppHandle,
 ) -> Result<String, FrontendError> {
-    info!("Attempting PIN login for folder '{}'...", folder_name);
+    info!("Attempting PIN login...");
     let (keystore_dir, device_id) = resolve_pin_keystore_dir_and_device_id(&app)?;
     login_with_pin_impl(
         &folder_name,
@@ -1271,7 +1259,8 @@ mod tests {
             user_id: None,
         };
 
-        let serialized = serde_json::to_string(&metadata).expect("ProfileMetadata should serialize");
+        let serialized =
+            serde_json::to_string(&metadata).expect("ProfileMetadata should serialize");
         let deserialized: ProfileMetadata =
             serde_json::from_str(&serialized).expect("ProfileMetadata should deserialize");
         assert_eq!(deserialized.last_used, metadata.last_used);
@@ -1439,16 +1428,18 @@ mod tests {
         assert_eq!(st.base_access_mode, "dailyPay");
 
         env.app_state.set_cached_security_policy(None);
-        let fail_closed = elevate_session_with_password_impl(env.master_pw, &env.app_state).unwrap();
+        let fail_closed =
+            elevate_session_with_password_impl(env.master_pw, &env.app_state).unwrap();
         assert!(fail_closed.is_unlocked);
         assert!(!fail_closed.has_cached_session);
         assert_eq!(fail_closed.access_mode, "dailyPay");
         assert_eq!(fail_closed.base_access_mode, "dailyPay");
 
-        env.app_state.set_cached_security_policy(Some(SecurityPolicy {
-            session_timeout_seconds: 300,
-            ..Default::default()
-        }));
+        env.app_state
+            .set_cached_security_policy(Some(SecurityPolicy {
+                session_timeout_seconds: 300,
+                ..Default::default()
+            }));
         let elevated = elevate_session_with_password_impl(env.master_pw, &env.app_state).unwrap();
         assert_eq!(
             elevated,
@@ -1472,10 +1463,11 @@ mod tests {
             }
         );
 
-        env.app_state.set_cached_security_policy(Some(SecurityPolicy {
-            session_timeout_seconds: 0,
-            ..Default::default()
-        }));
+        env.app_state
+            .set_cached_security_policy(Some(SecurityPolicy {
+                session_timeout_seconds: 0,
+                ..Default::default()
+            }));
         let ephemeral = unlock_session_with_pin_impl(
             &env.folder,
             "246810",
@@ -1490,10 +1482,11 @@ mod tests {
             .as_deref()
             .is_some_and(|g| g.starts_with(crate::state::ONE_SHOT_PIN_GRANT_PREFIX)));
 
-        env.app_state.set_cached_security_policy(Some(SecurityPolicy {
-            session_timeout_seconds: 300,
-            ..Default::default()
-        }));
+        env.app_state
+            .set_cached_security_policy(Some(SecurityPolicy {
+                session_timeout_seconds: 300,
+                ..Default::default()
+            }));
         let wrong_once = unlock_session_with_pin_impl(
             &env.folder,
             "000000",
@@ -1771,10 +1764,11 @@ mod tests {
         )
         .unwrap();
         env.app_state.service.lock().unwrap().lock_session();
-        env.app_state.set_cached_security_policy(Some(SecurityPolicy {
-            session_timeout_seconds: 0,
-            ..Default::default()
-        }));
+        env.app_state
+            .set_cached_security_policy(Some(SecurityPolicy {
+                session_timeout_seconds: 0,
+                ..Default::default()
+            }));
 
         let denied_daily = env
             .app_state
@@ -1841,10 +1835,11 @@ mod tests {
             clear_err
         );
 
-        env.app_state.set_cached_security_policy(Some(SecurityPolicy {
-            session_timeout_seconds: 300,
-            ..Default::default()
-        }));
+        env.app_state
+            .set_cached_security_policy(Some(SecurityPolicy {
+                session_timeout_seconds: 300,
+                ..Default::default()
+            }));
         unlock_session_with_pin_impl(
             &env.folder,
             "246810",
@@ -1944,8 +1939,9 @@ mod tests {
             crate::test_support::ALICE_PHRASE,
             pw,
         );
-        svc.save_encrypted_data(
-            crate::settings::SECURITY_POLICY_KEY,
+        svc.save_blob(
+            crate::state::StorageTier::Sealed,
+            crate::state::STORE_SECURITY_POLICY.key,
             b"{corrupt-json",
             Some(pw),
         )

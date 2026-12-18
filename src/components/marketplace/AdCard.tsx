@@ -4,11 +4,14 @@ import { useTranslation } from 'react-i18next';
 import { MessageSquare, ArrowRight, Clock, Calendar, Tag, ChevronDown, ChevronUp, User, Globe, ImageOff, Image as ImageIcon, Edit3 } from 'lucide-react';
 import { Ad, FrontendEntrySource, FrontendTrustTier } from '../../types';
 import { Button } from '../ui/Button';
+import { Advanced } from '../ui/Advanced';
 import { TrustBadge } from '../ui/TrustBadge';
 import { truncateUserId } from '../../utils/userIdHelper';
 import { isMeteredOrCellularConnection } from '../../utils/networkStatus';
 import { formatEventDateTime, getAdKindBadgeClass } from '../../utils/adEventFormat';
 import { marketService } from '../../services/marketService';
+import type { ResolvedCreatorBalance } from '../../hooks/useCreatorBalances';
+import { CreatorBalanceBadge } from '../common/CreatorBalanceBadge';
 
 const MAX_AD_IMAGE_CACHE_ENTRIES = 128;
 const adImageCache = new Map<string, string | null>();
@@ -47,6 +50,7 @@ export interface AdCardProps {
     mediaAutoLoadMaxHops?: number;
     wifiOnly?: boolean;
     authorHops?: number;
+    creatorBalance?: ResolvedCreatorBalance | null;
     onEditOwnAd?: (ad: Ad) => void;
     onInquire?: (ad: Ad, ownerDid: string, ownerName: string) => void;
     onPay?: (ownerDid: string) => void;
@@ -64,6 +68,7 @@ export const AdCard: React.FC<AdCardProps> = ({
     mediaAutoLoadMaxHops = 2,
     wifiOnly = false,
     authorHops,
+    creatorBalance,
     onEditOwnAd,
     onInquire,
     onPay,
@@ -160,9 +165,10 @@ export const AdCard: React.FC<AdCardProps> = ({
                 : t('marketplace.adKindEvent', 'Termin');
 
     const trimmedName = ownerName.trim();
-    const displayName = trimmedName.startsWith('did:key:')
-        ? truncateUserId(trimmedName)
-        : (trimmedName || truncateUserId(ownerDid));
+    const displayName =
+        trimmedName && !trimmedName.startsWith('did:key:') && !trimmedName.includes('@did:key:')
+            ? trimmedName
+            : t('marketplace.unknownPerson', 'Unbekannte Person');
 
     const trustDto = useMemo(() => {
         if (!trust) return null;
@@ -312,11 +318,16 @@ export const AdCard: React.FC<AdCardProps> = ({
                     </div>
                 )}
 
-                {/* Pricing badge */}
-                {ad.pricing && (
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-theme-primary/5 text-theme-primary text-xs font-semibold border border-theme-primary/10">
-                        <Tag size={12} />
-                        <span>{ad.pricing}</span>
+                {/* Pricing badge & passive creator balance pull */}
+                {(ad.pricing || (!isOwn && creatorBalance)) && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        {ad.pricing && (
+                            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-theme-primary/5 text-theme-primary text-xs font-semibold border border-theme-primary/10">
+                                <Tag size={12} />
+                                <span>{ad.pricing}</span>
+                            </div>
+                        )}
+                        {!isOwn && <CreatorBalanceBadge balance={creatorBalance} />}
                     </div>
                 )}
             </div>
@@ -336,6 +347,11 @@ export const AdCard: React.FC<AdCardProps> = ({
                         <span className="text-xs font-bold text-theme-secondary group-hover:text-theme-primary truncate block transition-colors">
                             {displayName}
                         </span>
+                        <Advanced>
+                            <span className="text-[10px] font-mono text-theme-light truncate block">
+                                {truncateUserId(ownerDid)}
+                            </span>
+                        </Advanced>
                     </div>
                     {!isOwn && <TrustBadge trust={trustDto} size="sm" binaryTrust />}
                 </button>

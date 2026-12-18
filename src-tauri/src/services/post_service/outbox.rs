@@ -2,17 +2,17 @@ use chrono::Utc;
 use human_money_core::models::secure_container::{EncryptionType, PayloadType, SecureContainer};
 use human_money_core::ValidatedUserId;
 use humoco_market::{
-    merge_and_pack_post_slot, pack_post_slot, validate_market_inquiry,
-    validate_market_inquiry_message, validate_wot_handshake_assertion, DropDescriptor,
-    MarketInquiry, MarketInquiryDecision, MarketInquiryMessage, PostBoxEntry,
-    WotHandshakeAssertion, DROP_POST_MAX_BYTES, MAX_INQUIRY_MESSAGES_PER_THREAD,
-    PAYLOAD_MARKET_INQUIRY_MESSAGE_V1, PAYLOAD_MARKET_INQUIRY_V1,
+    merge_and_pack_post_slot, pack_post_slot, validate_message_thread_reply,
+    validate_message_thread_start, validate_wot_handshake_assertion, DropDescriptor,
+    MessageThreadReply, MessageThreadStart, PostBoxEntry, WotHandshakeAssertion,
+    DROP_POST_MAX_BYTES, MAX_MESSAGES_PER_THREAD, MAX_STORED_THREADS,
+    PAYLOAD_MESSAGE_THREAD_REPLY_V1, PAYLOAD_MESSAGE_THREAD_START_V1,
 };
 use log::warn;
 
 use crate::models::{
-    FrontendContact, FrontendError, FrontendInquiryChatMessage, FrontendMarketInquiryItem,
-    FrontendPostDepositResult, FrontendSyncDescriptor, FrontendUserProfile,
+    FrontendContact, FrontendError, FrontendMessageThread, FrontendPostDepositResult,
+    FrontendSyncDescriptor, FrontendThreadContext, FrontendThreadMessage, FrontendUserProfile,
 };
 use crate::services::common::{
     are_dids_equal, normalize_sync_url, DropChannelSigner, SyncIdentityContext,
@@ -22,12 +22,11 @@ use crate::state::{AppState, StoredPostState};
 use crate::sync_client::{self as sync_client, PutSlotOutcome};
 
 use super::{
-    collect_own_reply_syncs, collect_post_upload_targets, enqueue_post_envelope,
-    inquiry_rate_limit_key, load_post_signing_context_for_service,
+    enqueue_post_envelope, load_post_signing_context_for_service,
     load_post_signing_context_for_session, load_post_state_for_session,
     load_post_state_with_service, lookup_counterparty_syncs, merge_and_save_post_state,
     merge_post_state_with_service, resolve_counterparty_info_for_session, scoped_processed_msg_key,
-    seal_post_container_bytes,
+    seal_post_container_bytes, thread_dedup_key,
 };
 use crate::services::sync_endpoints::{
     canonical_drop_pub_hex, is_endpoint_revoked, sanitize_untrusted_frontend_sync_descriptors,
@@ -41,6 +40,7 @@ struct FlushContext {
     recipient_write_urls: std::collections::HashSet<String>,
     recipient_dids_by_write_url:
         std::collections::HashMap<String, std::collections::HashSet<String>>,
+    slot_etags_by_write_url: std::collections::BTreeMap<String, String>,
     value_outflow_blocked: bool,
     blocked_offender_dids: std::collections::HashSet<String>,
     now_secs: u64,
@@ -72,8 +72,11 @@ fn verify_outgoing_post_container(
     expected_sender_did: &str,
     label: &str,
 ) -> Result<(), FrontendError> {
-    let container: SecureContainer = serde_json::from_slice(container_bytes)
-        .map_err(|e| FrontendError::from(format!("Invalid {} container JSON: {}", label, e)))?;
+    let container: SecureContainer =
+        SecureContainer::from_json_bytes(container_bytes).map_err(|e| match e {
+            human_money_core::Error::UnsupportedFutureFormat { .. } => FrontendError::from(e),
+            other => FrontendError::from(format!("Invalid {} container JSON: {}", label, other)),
+        })?;
     if container.et != EncryptionType::Asymmetric || container.c != expected_payload {
         return Err(FrontendError::from(format!(
             "{} must be an asymmetrically encrypted {:?} container",
@@ -241,17 +244,84 @@ fn collect_flush_context(
                     .map_err(|e| {
                         FrontendError::from(format!("Failed to load security policy: {}", e))
                     })?;
-                let mut targets = collect_post_upload_targets(&security_policy);
-                let own_write_urls: std::collections::HashSet<String> = targets
-                    .iter()
-                    .map(|d| normalize_sync_url(&d.write_url))
-                    .filter(|u| !u.is_empty())
-                    .collect();
+                let own_sync_fe = state
+                    .get_or_load_own_sync_descriptor(service, password)
+                    .ok()
+                    .flatten()
+                    .map(|d| {
+                        let mut fe: FrontendSyncDescriptor = d.into();
+                        if fe.status.trim().is_empty() {
+                            fe.status = "active".to_string();
+                        }
+                        fe
+                    });
+                let own_targets = super::collect_post_upload_targets_with_own(
+                    &security_policy,
+                    own_sync_fe.as_ref(),
+                    id_ctx.my_prefix.as_deref(),
+                );
+                let own_target_by_norm: std::collections::HashMap<String, DropDescriptor> =
+                    own_targets
+                        .iter()
+                        .filter_map(|d| {
+                            let norm = normalize_sync_url(&d.write_url);
+                            (!norm.is_empty()).then_some((norm, d.clone()))
+                        })
+                        .collect();
+                let own_write_urls: std::collections::HashSet<String> =
+                    own_target_by_norm.keys().cloned().collect();
+                let mut targets: Vec<DropDescriptor> = Vec::new();
                 let mut recipient_write_urls = std::collections::HashSet::new();
                 let mut recipient_dids_by_write_url: std::collections::HashMap<
                     String,
                     std::collections::HashSet<String>,
                 > = std::collections::HashMap::new();
+                let now_instant = std::time::Instant::now();
+                let mut recipient_health_by_write_url: std::collections::HashMap<
+                    String,
+                    (u8, u32),
+                > = std::collections::HashMap::new();
+                let mut note_descriptor_health = |d: &FrontendSyncDescriptor| {
+                    let norm = normalize_sync_url(&d.write_url);
+                    if norm.is_empty() {
+                        return;
+                    }
+                    let tier: u8 = if state.is_origin_cooling_down(&d.write_url, now_instant) {
+                        2
+                    } else if d.status == "active" && d.fail_count == 0 {
+                        0
+                    } else if d.status == "active"
+                        || d.status == "deprecating"
+                        || d.status == "unverified"
+                        || d.status.is_empty()
+                    {
+                        1
+                    } else {
+                        2
+                    };
+                    let cand = (tier, d.fail_count);
+                    recipient_health_by_write_url
+                        .entry(norm)
+                        .and_modify(|prev| {
+                            if cand < *prev {
+                                *prev = cand;
+                            }
+                        })
+                        .or_insert(cand);
+                };
+                for d in extra_recipient_syncs {
+                    note_descriptor_health(d);
+                }
+                for req in &post_state.pending_sign_requests {
+                    for d in &req.reply_syncs {
+                        note_descriptor_health(d);
+                    }
+                }
+                for thread in &post_state.message_threads {
+                    for d in &thread.reply_syncs {
+                        note_descriptor_health(d);
+                    }
+                }
 
                 let extra_trimmed = extra_recipient_did.map(str::trim).filter(|s| !s.is_empty());
                 let mut exact_matched_recipients = std::collections::HashSet::new();
@@ -291,9 +361,14 @@ fn collect_flush_context(
                     .collect();
 
                 let contacts = state.load_contacts(service, password)?;
-                let card_store = crate::state::load_encrypted_json_opt::<humoco_market::CardStore>(
+                for c in &contacts {
+                    for d in &c.syncs {
+                        note_descriptor_health(d);
+                    }
+                }
+                let card_store = crate::state::load_store_opt(
                     service,
-                    crate::state::MARKET_CARD_STORE_KEY,
+                    crate::state::STORE_MARKET_CARDS,
                     password,
                 )
                 .map_err(|e| {
@@ -302,6 +377,7 @@ fn collect_flush_context(
                         e
                     ))
                 })?;
+                let poll_cache = super::load_post_poll_cache_with_service(service, password)?;
 
                 for rcpt in &queued_recipients {
                     let mut found_exact = false;
@@ -322,9 +398,9 @@ fn collect_flush_context(
                             }
                         }
                     }
-                    for inq in &post_state.inquiries {
-                        if inq.counterparty_did.trim() == rcpt {
-                            for d in &inq.reply_syncs {
+                    for thread in &post_state.message_threads {
+                        if thread.counterparty_did.trim() == rcpt {
+                            for d in &thread.reply_syncs {
                                 if is_endpoint_revoked(&d.status) {
                                     continue;
                                 }
@@ -402,11 +478,11 @@ fn collect_flush_context(
                             }
                         }
                     }
-                    for inq in &post_state.inquiries {
-                        let can_inq = crate::state::canonicalize_did(&inq.counterparty_did)
-                            .unwrap_or_else(|_| inq.counterparty_did.clone());
-                        if can_inq == can_rcpt {
-                            for d in &inq.reply_syncs {
+                    for thread in &post_state.message_threads {
+                        let can_thread = crate::state::canonicalize_did(&thread.counterparty_did)
+                            .unwrap_or_else(|_| thread.counterparty_did.clone());
+                        if can_thread == can_rcpt {
+                            for d in &thread.reply_syncs {
                                 if is_endpoint_revoked(&d.status) {
                                     continue;
                                 }
@@ -466,19 +542,35 @@ fn collect_flush_context(
                     );
 
                 let mut recipient_targets = Vec::new();
-                let mut own_targets = Vec::new();
                 let mut seen_urls = std::collections::HashSet::new();
                 for t in targets {
                     let norm = normalize_sync_url(&t.write_url);
                     if !norm.is_empty() && seen_urls.insert(norm.clone()) {
-                        if recipient_write_urls.contains(&norm) {
-                            recipient_targets.push(t);
-                        } else {
-                            own_targets.push(t);
-                        }
+                        // Preserve recipient list position [S1, S2, S3]; for shared public syncs,
+                        // substitute our own DropDescriptor so signing uses our own slot_id.
+                        let effective = own_target_by_norm.get(&norm).cloned().unwrap_or(t);
+                        recipient_targets.push(effective);
                     }
                 }
-                recipient_targets.extend(own_targets);
+                recipient_targets.sort_by_key(|t| {
+                    let norm = normalize_sync_url(&t.write_url);
+                    let cooling = if state.is_origin_cooling_down(&t.write_url, now_instant) {
+                        1u8
+                    } else {
+                        0u8
+                    };
+                    let (tier, fails) = recipient_health_by_write_url
+                        .get(&norm)
+                        .copied()
+                        .unwrap_or((1, 0));
+                    (cooling, tier, fails)
+                });
+                for own_t in own_targets {
+                    let norm = normalize_sync_url(&own_t.write_url);
+                    if !norm.is_empty() && seen_urls.insert(norm) {
+                        recipient_targets.push(own_t);
+                    }
+                }
                 let deduped_targets = recipient_targets;
 
                 Ok(FlushContext {
@@ -487,6 +579,7 @@ fn collect_flush_context(
                     own_write_urls,
                     recipient_write_urls,
                     recipient_dids_by_write_url,
+                    slot_etags_by_write_url: poll_cache.slot_etags_by_write_url,
                     value_outflow_blocked,
                     blocked_offender_dids,
                     now_secs: sync_client::current_unix_timestamp(),
@@ -501,6 +594,7 @@ fn select_prioritized_entries_for_target(
     flush_ctx: &FlushContext,
     is_own_target: bool,
     target_recipient_dids: Option<&std::collections::HashSet<String>>,
+    recipient_uploaded_counts_by_tag: &std::collections::HashMap<[u8; 16], usize>,
 ) -> Vec<PostBoxEntry> {
     let mut small: Vec<&crate::state::PostOutboxEntry> = Vec::new();
     let mut large: Vec<&crate::state::PostOutboxEntry> = Vec::new();
@@ -513,11 +607,18 @@ fn select_prioritized_entries_for_target(
         {
             continue;
         }
+        let recipient_delivered = recipient_uploaded_counts_by_tag
+            .get(&entry.entry.tag16)
+            .copied()
+            .unwrap_or(0);
         if !is_own_target {
             if let Some(recipients) = target_recipient_dids {
                 if !recipients.contains(entry.recipient_did.trim()) {
                     continue;
                 }
+            }
+            if recipient_delivered >= 2 {
+                continue;
             }
         }
         if entry.entry.ciphertext.len() >= 131_072 {
@@ -801,6 +902,13 @@ async fn flush_post_slots_with_scope(
     let mut recipient_uploaded_counts_by_tag = std::collections::HashMap::new();
     let mut all_deferred_tags = std::collections::HashSet::new();
     let mut reported_oversize_tags = std::collections::HashSet::new();
+    let mut updated_slot_etags: Vec<(String, String, String)> = Vec::new();
+
+    let tag_to_recipient: std::collections::HashMap<[u8; 16], &str> = post_state
+        .outbox_entries
+        .iter()
+        .map(|e| (e.entry.tag16, e.recipient_did.trim()))
+        .collect();
 
     for sync_desc in &flush_ctx.upload_targets {
         if !state.is_generation_current(session.generation) {
@@ -833,18 +941,22 @@ async fn flush_post_slots_with_scope(
                 }
             }
         }
-        let if_match = post_state
+        let if_match = flush_ctx
             .slot_etags_by_write_url
             .get(&norm_url)
-            .or_else(|| post_state.slot_etags_by_write_url.get(&sync_desc.write_url))
+            .or_else(|| flush_ctx.slot_etags_by_write_url.get(&sync_desc.write_url))
             .cloned();
+        let remove_tags = collect_remove_tags_for_flush(post_state, &flush_ctx);
         let target_entries = select_prioritized_entries_for_target(
             post_state,
             &flush_ctx,
             is_own_target,
             flush_ctx.recipient_dids_by_write_url.get(&norm_url),
+            &recipient_uploaded_counts_by_tag,
         );
-        if target_entries.is_empty() && !is_own_target {
+        if target_entries.is_empty()
+            && (!is_own_target || (is_recipient_target && remove_tags.is_empty()))
+        {
             continue;
         }
 
@@ -878,7 +990,6 @@ async fn flush_post_slots_with_scope(
             );
         }
 
-        let remove_tags = collect_remove_tags_for_flush(post_state, &flush_ctx);
         if state.is_origin_cooling_down(&sync_desc.write_url, std::time::Instant::now()) {
             errors.push(format!(
                 "Upload to {} deferred: server origin cooling down after HTTP 429",
@@ -909,8 +1020,16 @@ async fn flush_post_slots_with_scope(
                 for t in &included_tags {
                     *uploaded_counts_by_tag.entry(*t).or_insert(0) += 1;
                     if is_recipient_target {
-                        recipient_uploaded_tags.insert(*t);
-                        *recipient_uploaded_counts_by_tag.entry(*t).or_insert(0) += 1;
+                        let target_dids = flush_ctx.recipient_dids_by_write_url.get(&norm_url);
+                        let matches_recipient = target_dids.is_none_or(|dids| {
+                            tag_to_recipient
+                                .get(t)
+                                .is_some_and(|rcpt| dids.contains(*rcpt))
+                        });
+                        if matches_recipient {
+                            recipient_uploaded_tags.insert(*t);
+                            *recipient_uploaded_counts_by_tag.entry(*t).or_insert(0) += 1;
+                        }
                     }
                 }
                 for t in deferred_tags {
@@ -927,10 +1046,13 @@ async fn flush_post_slots_with_scope(
                 }
                 health_updates.push((sync_desc.write_url.clone(), true));
                 if let Some(et) = etag {
-                    post_state
+                    flush_ctx
                         .slot_etags_by_write_url
                         .remove(&sync_desc.write_url);
-                    post_state.slot_etags_by_write_url.insert(norm_url, et);
+                    flush_ctx
+                        .slot_etags_by_write_url
+                        .insert(norm_url.clone(), et.clone());
+                    updated_slot_etags.push((sync_desc.write_url.clone(), norm_url, et));
                 }
             }
             Err(err) => {
@@ -968,6 +1090,20 @@ async fn flush_post_slots_with_scope(
                 flush_ctx.now_secs,
                 password,
             );
+            Ok(())
+        });
+    }
+
+    if !updated_slot_etags.is_empty() {
+        let _ = state.with_session(session, |service| {
+            let mut poll_cache = super::load_post_poll_cache_with_service(service, password)?;
+            for (raw_url, norm_url, et) in &updated_slot_etags {
+                poll_cache.slot_etags_by_write_url.remove(raw_url);
+                poll_cache
+                    .slot_etags_by_write_url
+                    .insert(norm_url.clone(), et.clone());
+            }
+            super::save_post_poll_cache_with_service(state, service, &poll_cache, password)?;
             Ok(())
         });
     }
@@ -1449,7 +1585,12 @@ pub(crate) async fn send_wot_handshake_via_post_with_session(
                     .unwrap_or_else(|_| recipient_did.clone());
 
                 let (pkg, _receipt) = reg
-                    .prepare_sync_package(Some(&can_recipient), None, true)
+                    .prepare_sync_package(
+                        Some(&can_recipient),
+                        None,
+                        true,
+                        humoco_wot::SyncScope::WithThirdParty,
+                    )
                     .map_err(FrontendError::from)?;
                 let wot_sync_json = serde_json::to_string(&pkg).map_err(|e| {
                     FrontendError::from(format!("Failed to serialize sync package: {}", e))
@@ -1458,8 +1599,20 @@ pub(crate) async fn send_wot_handshake_via_post_with_session(
                 let security_policy = state
                     .get_or_load_security_policy(service, pw)
                     .map_err(FrontendError::from)?;
-                let reply_syncs = collect_own_reply_syncs(
+                let own_sync_fe = state
+                    .get_or_load_own_sync_descriptor(service, pw)
+                    .ok()
+                    .flatten()
+                    .map(|d| {
+                        let mut fe: FrontendSyncDescriptor = d.into();
+                        if fe.status.trim().is_empty() {
+                            fe.status = "active".to_string();
+                        }
+                        fe
+                    });
+                let reply_syncs = super::collect_own_reply_syncs_with_own(
                     &security_policy,
+                    own_sync_fe.as_ref(),
                     human_money_core::crypto::get_prefix_from_user_id(&my_did),
                 );
                 let now_secs = sync_client::current_unix_timestamp();
@@ -1654,15 +1807,16 @@ pub async fn accept_wot_handshake_impl(
     }
 }
 
-/// Initiates a 1-step marketplace inquiry thread to a seller or person via Post.
-pub async fn send_market_inquiry_via_post_impl(
+/// Starts a new asynchronous message thread (`Direct`, `Ad`, or `Skill`) via Post,
+/// automatically appending as a reply if an identical `(counterparty, Direct | Ad)` thread exists.
+pub async fn start_message_thread_via_post_impl(
     recipient_did: String,
-    target: crate::models::FrontendInquiryTarget,
-    message: String,
+    context: FrontendThreadContext,
+    text: String,
     recipient_syncs: Vec<FrontendSyncDescriptor>,
     password: Option<String>,
     state: &AppState,
-) -> Result<FrontendMarketInquiryItem, FrontendError> {
+) -> Result<FrontendMessageThread, FrontendError> {
     let (session, resolved_pw) = state.authorize_and_begin_session_secret(
         crate::state::RequiredAccess::DailyPay,
         password.as_deref(),
@@ -1673,34 +1827,67 @@ pub async fn send_market_inquiry_via_post_impl(
     let recipient_did = validated_recipient.as_str().to_string();
     let recipient_ed_pk = validated_recipient.public_key();
     let now_secs = sync_client::current_unix_timestamp();
-    let inquiry_id = uuid::Uuid::new_v4().to_string();
-
-    let inquiry = MarketInquiry {
-        inquiry_id: inquiry_id.clone(),
-        target: target.clone().into(),
-        message: message.clone(),
-        created_at: now_secs,
-    };
-    validate_market_inquiry(&inquiry).map_err(FrontendError::from)?;
+    let clean_text = text.trim().to_string();
     let recipient_syncs = sanitize_untrusted_frontend_sync_descriptors(
         &recipient_syncs,
         humoco_market::MAX_CARD_DROPS,
     );
 
+    let thread_id = uuid::Uuid::new_v4().to_string();
+    let start = MessageThreadStart {
+        thread_id: thread_id.clone(),
+        context: context.clone().into(),
+        text: clean_text.clone(),
+        created_at: now_secs,
+    };
+    validate_message_thread_start(&start).map_err(FrontendError::from)?;
+
+    let _post_guard = state.post_op_lock.lock().await;
+    let dedup_key = thread_dedup_key(&context);
+    let existing_thread_id = {
+        let mut post_state = load_post_state_for_session(state, &session, pw)?;
+        let baseline = post_state.clone();
+        let matched = dedup_key.as_ref().and_then(|key| {
+            post_state.message_threads.iter_mut().find(|t| {
+                are_dids_equal(&t.counterparty_did, &recipient_did)
+                    && thread_dedup_key(&t.context).as_deref() == Some(key.as_str())
+            })
+        });
+        if let Some(existing) = matched {
+            let tid = existing.thread_id.clone();
+            if existing.reply_syncs.is_empty() && !recipient_syncs.is_empty() {
+                existing.reply_syncs = recipient_syncs.clone();
+                merge_and_save_post_state(state, &session, &baseline, &mut post_state, pw)?;
+            }
+            Some(tid)
+        } else {
+            None
+        }
+    };
+
+    if let Some(existing_id) = existing_thread_id {
+        return send_thread_reply_locked(state, &session, pw, existing_id, clean_text).await;
+    }
+
+    let msg_id = uuid::Uuid::new_v4().to_string();
+    let mut post_state = load_post_state_for_session(state, &session, pw)?;
+    if post_state.message_threads.len() >= MAX_STORED_THREADS {
+        return Err(FrontendError::from(format!(
+            "Maximum stored message threads ({}) reached",
+            MAX_STORED_THREADS
+        )));
+    }
+    let baseline = post_state.clone();
     let signing_ctx = load_post_signing_context_for_session(state, &session, pw)?;
 
     let container_bytes = seal_post_container_bytes(
         &signing_ctx.identity,
         &recipient_did,
-        PayloadType::Generic(PAYLOAD_MARKET_INQUIRY_V1.to_string()),
-        &inquiry,
-        "inquiry",
+        PayloadType::Generic(PAYLOAD_MESSAGE_THREAD_START_V1.to_string()),
+        &start,
+        "message thread start",
     )?;
 
-    let _post_guard = state.post_op_lock.lock().await;
-    let msg_id = uuid::Uuid::new_v4().to_string();
-    let mut post_state = load_post_state_for_session(state, &session, pw)?;
-    let baseline = post_state.clone();
     enqueue_post_envelope(
         &mut post_state,
         &signing_ctx.identity.user_id,
@@ -1734,7 +1921,7 @@ pub async fn send_market_inquiry_via_post_impl(
         return Err(FrontendError::with_code(
             "error.post.recipientUnreachable",
             format!(
-                "Recipient sync inbox unreachable for marketplace inquiry. Errors: {:?}",
+                "Recipient sync inbox unreachable for message thread. Errors: {:?}",
                 flush_outcome.errors
             ),
         ));
@@ -1743,7 +1930,7 @@ pub async fn send_market_inquiry_via_post_impl(
     if !recipient_syncs.is_empty() {
         state.with_session_required(
             &session,
-            "Wallet session changed before saving inquiry recipient syncs",
+            "Wallet session changed before saving thread recipient syncs",
             |service| {
                 if let Err(e) = state.update_contact_from_card(
                     service,
@@ -1753,7 +1940,7 @@ pub async fn send_market_inquiry_via_post_impl(
                     pw,
                 ) {
                     warn!(
-                        "Failed to save inquiry recipient syncs on contact: {}",
+                        "Failed to save message thread recipient syncs on contact: {}",
                         e.message
                     );
                 }
@@ -1765,31 +1952,25 @@ pub async fn send_market_inquiry_via_post_impl(
     let (counterparty_name, counterparty_picture_url, is_contact) =
         resolve_counterparty_info_for_session(state, &session, &recipient_did, pw);
 
-    let item = FrontendMarketInquiryItem {
-        inquiry_id,
-        role: "buyer".to_string(),
-        target,
+    let thread = FrontendMessageThread {
+        thread_id,
+        context,
         counterparty_did: recipient_did.clone(),
         counterparty_name,
         counterparty_picture_url,
         is_contact,
-        status: "open".to_string(),
-        payment_uri: None,
-        amount_hint: None,
-        standard_uuid: None,
         created_at: now_secs,
         updated_at: now_secs,
         unread: false,
         reply_syncs: recipient_syncs.clone(),
-        messages: vec![FrontendInquiryChatMessage {
+        messages: vec![FrontendThreadMessage {
             msg_id,
             sender: "me".to_string(),
-            text: Some(message),
-            decision: None,
+            text: clean_text,
             created_at: now_secs,
         }],
     };
-    post_state.inquiries.push(item.clone());
+    post_state.message_threads.push(thread.clone());
     merge_and_save_post_state(state, &session, &baseline, &mut post_state, pw)?;
 
     let own_baseline = post_state.clone();
@@ -1803,136 +1984,96 @@ pub async fn send_market_inquiry_via_post_impl(
         FlushTargetScope::OwnExcludingRecipient,
     )
     .await;
-    if post_state.slot_etags_by_write_url != own_baseline.slot_etags_by_write_url
-        || post_state.outbox_rotation_tick != own_baseline.outbox_rotation_tick
-    {
+    if post_state.outbox_rotation_tick != own_baseline.outbox_rotation_tick {
         let _ = merge_and_save_post_state(state, &session, &own_baseline, &mut post_state, pw);
     }
 
-    Ok(item)
+    Ok(thread)
 }
 
-/// Appends a chat message and/or seller decision (`confirm`/`decline`) to an existing inquiry thread.
-#[allow(clippy::too_many_arguments)]
-pub async fn send_market_inquiry_message_via_post_impl(
-    inquiry_id: String,
-    text: Option<String>,
-    decision: Option<String>,
-    payment_uri: Option<String>,
-    amount_hint: Option<String>,
-    standard_uuid: Option<String>,
+/// Appends a reply message to an existing asynchronous message thread.
+pub async fn send_thread_reply_via_post_impl(
+    thread_id: String,
+    text: String,
     password: Option<String>,
     state: &AppState,
-) -> Result<FrontendMarketInquiryItem, FrontendError> {
+) -> Result<FrontendMessageThread, FrontendError> {
     let (session, resolved_pw) = state.authorize_and_begin_session_secret(
         crate::state::RequiredAccess::DailyPay,
         password.as_deref(),
     )?;
     let pw = resolved_pw.as_deref().map(String::as_str);
-    let dec = match decision
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("confirm") => Some(MarketInquiryDecision::Confirm),
-        Some("decline") => Some(MarketInquiryDecision::Decline),
-        Some(other) => return Err(FrontendError::from(format!("Invalid decision: {}", other))),
-        None => None,
-    };
-
-    let clean_text = text.and_then(|s| {
-        let trimmed = s.trim().to_string();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed)
-        }
-    });
-
     let _post_guard = state.post_op_lock.lock().await;
+    send_thread_reply_locked(state, &session, pw, thread_id, text).await
+}
+
+async fn send_thread_reply_locked(
+    state: &AppState,
+    session: &SessionToken,
+    pw: Option<&str>,
+    thread_id: String,
+    text: String,
+) -> Result<FrontendMessageThread, FrontendError> {
+    let clean_text = text.trim().to_string();
     let now_secs = sync_client::current_unix_timestamp();
-    let mut post_state = load_post_state_for_session(state, &session, pw)?;
+    let mut post_state = load_post_state_for_session(state, session, pw)?;
     let baseline = post_state.clone();
 
-    let (item_idx, counterparty_did, target, has_reply_syncs) = {
-        let (idx, item) = post_state
-            .inquiries
+    let (thread_idx, counterparty_did, has_reply_syncs) = {
+        let (idx, thread) = post_state
+            .message_threads
             .iter()
             .enumerate()
-            .find(|(_, i)| i.inquiry_id == inquiry_id)
-            .ok_or_else(|| FrontendError::from(format!("Inquiry {} not found", inquiry_id)))?;
+            .find(|(_, t)| t.thread_id == thread_id)
+            .ok_or_else(|| {
+                FrontendError::from(format!("Message thread {} not found", thread_id))
+            })?;
 
-        if item.messages.len() >= MAX_INQUIRY_MESSAGES_PER_THREAD {
+        if thread.messages.len() >= MAX_MESSAGES_PER_THREAD {
             return Err(FrontendError::from(format!(
-                "Inquiry thread reached maximum message limit ({})",
-                MAX_INQUIRY_MESSAGES_PER_THREAD
+                "Message thread reached maximum message limit ({})",
+                MAX_MESSAGES_PER_THREAD
             )));
-        }
-        if dec.is_some() {
-            if item.role != "seller" {
-                return Err(FrontendError::from(
-                    "Only the seller can confirm or decline an inquiry".to_string(),
-                ));
-            }
-            if item.status != "open" {
-                return Err(FrontendError::from(
-                    "Inquiry status has already been decided".to_string(),
-                ));
-            }
         }
         (
             idx,
-            item.counterparty_did.clone(),
-            item.target.clone(),
-            !item.reply_syncs.is_empty(),
+            thread.counterparty_did.clone(),
+            !thread.reply_syncs.is_empty(),
         )
     };
 
     if !has_reply_syncs {
-        let discovered_syncs = lookup_counterparty_syncs(state, &session, &counterparty_did, pw);
+        let discovered_syncs = lookup_counterparty_syncs(state, session, &counterparty_did, pw);
         if discovered_syncs.is_empty() {
             return Err(FrontendError::from(
                 "Counterparty has no sync service configured for replies".to_string(),
             ));
         }
-        post_state.inquiries[item_idx].reply_syncs = discovered_syncs;
+        post_state.message_threads[thread_idx].reply_syncs = discovered_syncs;
     }
 
-    let (wire_payment_uri, wire_amount_hint, wire_standard_uuid) =
-        if dec == Some(MarketInquiryDecision::Confirm) {
-            (payment_uri, amount_hint, standard_uuid)
-        } else {
-            (None, None, None)
-        };
-
     let msg_id = uuid::Uuid::new_v4().to_string();
-    let msg_payload = MarketInquiryMessage {
-        inquiry_id: inquiry_id.clone(),
+    let reply_payload = MessageThreadReply {
+        thread_id: thread_id.clone(),
         msg_id: msg_id.clone(),
         text: clean_text.clone(),
-        decision: dec,
-        payment_uri: wire_payment_uri.clone(),
-        amount_hint: wire_amount_hint.clone(),
-        standard_uuid: wire_standard_uuid.clone(),
         created_at: now_secs,
     };
-    validate_market_inquiry_message(&msg_payload).map_err(FrontendError::from)?;
+    validate_message_thread_reply(&reply_payload).map_err(FrontendError::from)?;
 
     let validated_counterparty =
         ValidatedUserId::parse(&counterparty_did).map_err(FrontendError::from)?;
     let counterparty_did = validated_counterparty.as_str().to_string();
     let recipient_ed_pk = validated_counterparty.public_key();
 
-    let signing_ctx = load_post_signing_context_for_session(state, &session, pw)?;
+    let signing_ctx = load_post_signing_context_for_session(state, session, pw)?;
 
     let container_bytes = seal_post_container_bytes(
         &signing_ctx.identity,
         &counterparty_did,
-        PayloadType::Generic(PAYLOAD_MARKET_INQUIRY_MESSAGE_V1.to_string()),
-        &msg_payload,
-        "inquiry message",
+        PayloadType::Generic(PAYLOAD_MESSAGE_THREAD_REPLY_V1.to_string()),
+        &reply_payload,
+        "message thread reply",
     )?;
 
     enqueue_post_envelope(
@@ -1956,7 +2097,7 @@ pub async fn send_market_inquiry_message_via_post_impl(
 
     let flush_outcome = flush_post_slots_with_scope(
         state,
-        &session,
+        session,
         &mut post_state,
         None,
         &[],
@@ -1968,58 +2109,29 @@ pub async fn send_market_inquiry_message_via_post_impl(
         return Err(FrontendError::with_code(
             "error.post.recipientUnreachable",
             format!(
-                "Recipient sync inbox unreachable for inquiry message. Errors: {:?}",
+                "Recipient sync inbox unreachable for thread reply. Errors: {:?}",
                 flush_outcome.errors
             ),
         ));
     }
 
-    if dec.is_some() {
-        post_state.inquiry_rate_tracker.resolve_inquiry(
-            &hex::encode(recipient_ed_pk.as_bytes()),
-            &inquiry_rate_limit_key(&target),
-        );
-    }
-
-    let dec_str = dec.map(|d| match d {
-        MarketInquiryDecision::Confirm => "confirm".to_string(),
-        MarketInquiryDecision::Decline => "decline".to_string(),
-    });
-
-    let item = &mut post_state.inquiries[item_idx];
-    item.messages.push(FrontendInquiryChatMessage {
+    let thread = &mut post_state.message_threads[thread_idx];
+    thread.messages.push(FrontendThreadMessage {
         msg_id,
         sender: "me".to_string(),
         text: clean_text,
-        decision: dec_str.clone(),
         created_at: now_secs,
     });
-    if let Some(ref d) = dec_str {
-        if d == "confirm" {
-            item.status = "confirmed".to_string();
-            if wire_payment_uri.is_some() {
-                item.payment_uri = wire_payment_uri;
-            }
-            if wire_amount_hint.is_some() {
-                item.amount_hint = wire_amount_hint;
-            }
-            if wire_standard_uuid.is_some() {
-                item.standard_uuid = wire_standard_uuid;
-            }
-        } else {
-            item.status = "declined".to_string();
-        }
-    }
-    item.updated_at = now_secs;
-    item.unread = false;
+    thread.updated_at = now_secs;
+    thread.unread = false;
 
-    let mut updated_item = item.clone();
-    merge_and_save_post_state(state, &session, &baseline, &mut post_state, pw)?;
+    let mut updated_thread = thread.clone();
+    merge_and_save_post_state(state, session, &baseline, &mut post_state, pw)?;
 
     let own_baseline = post_state.clone();
     let _own_outcome = flush_post_slots_with_scope(
         state,
-        &session,
+        session,
         &mut post_state,
         None,
         &[],
@@ -2027,17 +2139,244 @@ pub async fn send_market_inquiry_message_via_post_impl(
         FlushTargetScope::OwnExcludingRecipient,
     )
     .await;
-    if post_state.slot_etags_by_write_url != own_baseline.slot_etags_by_write_url
-        || post_state.outbox_rotation_tick != own_baseline.outbox_rotation_tick
-    {
-        let _ = merge_and_save_post_state(state, &session, &own_baseline, &mut post_state, pw);
+    if post_state.outbox_rotation_tick != own_baseline.outbox_rotation_tick {
+        let _ = merge_and_save_post_state(state, session, &own_baseline, &mut post_state, pw);
     }
 
     let (name, pic, is_contact) =
-        resolve_counterparty_info_for_session(state, &session, &updated_item.counterparty_did, pw);
-    updated_item.counterparty_name = name;
-    updated_item.counterparty_picture_url = pic;
-    updated_item.is_contact = is_contact;
+        resolve_counterparty_info_for_session(state, session, &updated_thread.counterparty_did, pw);
+    updated_thread.counterparty_name = name;
+    updated_thread.counterparty_picture_url = pic;
+    updated_thread.is_contact = is_contact;
 
-    Ok(updated_item)
+    Ok(updated_thread)
+}
+
+/// Sends a 1:1 PoST payment request (`PAYLOAD_PAYMENT_REQUEST_V1`) carrying optional ManualGeo
+/// regions (`[]` when `include_geo == false` or own `geo` is empty) and an optional ephemeral
+/// `SyncScope::OwnListOnly` WoT list (strictly 0 third-party lists).
+#[allow(clippy::too_many_arguments)]
+pub async fn send_payment_request_via_post_impl(
+    recipient_did: String,
+    standard_uuid: Option<String>,
+    standard_name: Option<String>,
+    unit: Option<String>,
+    amount: Option<String>,
+    note: Option<String>,
+    is_test: Option<bool>,
+    include_geo: bool,
+    include_own_wot_list: bool,
+    recipient_syncs: Vec<FrontendSyncDescriptor>,
+    password: Option<String>,
+    state: &AppState,
+) -> Result<FrontendPostDepositResult, FrontendError> {
+    let (session, resolved_pw) = state.authorize_and_begin_session_secret(
+        crate::state::RequiredAccess::DailyPay,
+        password.as_deref(),
+    )?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    let validated_recipient =
+        ValidatedUserId::parse(&recipient_did).map_err(FrontendError::from)?;
+    let recipient_did = validated_recipient.as_str().to_string();
+    let recipient_ed_pk = validated_recipient.public_key();
+    let now_secs = sync_client::current_unix_timestamp();
+
+    let mut clean_syncs = sanitize_untrusted_frontend_sync_descriptors(
+        &recipient_syncs,
+        humoco_market::MAX_CARD_DROPS,
+    );
+    if clean_syncs.is_empty() {
+        clean_syncs = lookup_counterparty_syncs(state, &session, &recipient_did, pw);
+    }
+
+    let _post_guard = state.post_op_lock.lock().await;
+    let mut post_state = load_post_state_for_session(state, &session, pw)?;
+    let signing_ctx = load_post_signing_context_for_session(state, &session, pw)?;
+
+    let (sender_name, sender_geo, own_wot_list_sd_jwt) = state.with_session_required(
+        &session,
+        "Wallet session changed while preparing payment request",
+        |service| {
+            let (name_opt, wallet_geo) = service
+                .with_wallet(|w| {
+                    let first = w.profile.first_name.as_deref().unwrap_or("").trim();
+                    let last = w.profile.last_name.as_deref().unwrap_or("").trim();
+                    let full = format!("{} {}", first, last).trim().to_string();
+                    let resolved_name = if !full.is_empty() {
+                        Some(full)
+                    } else {
+                        w.profile
+                            .organization
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    };
+                    (resolved_name, w.profile.geo.clone())
+                })
+                .map_err(FrontendError::from)?;
+
+            let geo_to_send = if include_geo {
+                let mut valid = Vec::new();
+                for raw in wallet_geo {
+                    let g = raw.trim().to_ascii_lowercase();
+                    if human_money_core::services::geo::is_valid_geohash(&g)
+                        && !valid.contains(&g)
+                        && valid.len() < human_money_core::services::geo::MAX_GEO_ENTRIES
+                    {
+                        valid.push(g);
+                    }
+                }
+                valid
+            } else {
+                Vec::new()
+            };
+
+            let wot_jwt = if include_own_wot_list {
+                let mut reg = state
+                    .get_or_load_wot_register(service, pw)
+                    .map_err(FrontendError::from)?;
+                if reg.own_list_dirty || reg.own_signed_list.is_none() {
+                    state
+                        .ensure_wot_list_signed(service, &mut reg)
+                        .map_err(FrontendError::from)?;
+                    state
+                        .save_wot_register(service, &reg, pw)
+                        .map_err(FrontendError::from)?;
+                }
+                let (pkg, _rcpt) = reg
+                    .prepare_sync_package(
+                        None,
+                        Some(humoco_market::MAX_PAYMENT_REQUEST_WOT_JWT_BYTES),
+                        true,
+                        humoco_wot::SyncScope::OwnListOnly,
+                    )
+                    .map_err(FrontendError::from)?;
+                debug_assert!(
+                    pkg.lists.len() <= 1,
+                    "OwnListOnly must never export third-party lists"
+                );
+                pkg.lists.into_iter().next()
+            } else {
+                None
+            };
+
+            Ok((name_opt, geo_to_send, wot_jwt))
+        },
+    )?;
+
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let msg_id = uuid::Uuid::new_v4().to_string();
+    let trim_opt = |o: Option<String>| o.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let payload = humoco_market::PaymentRequestPostPayload {
+        request_id,
+        to: signing_ctx.identity.user_id.clone(),
+        name: sender_name,
+        standard_uuid: trim_opt(standard_uuid),
+        standard_name: trim_opt(standard_name),
+        unit: trim_opt(unit),
+        amount: trim_opt(amount).map(|a| a.replace(',', ".")),
+        note: trim_opt(note),
+        is_test,
+        geo: sender_geo,
+        own_wot_list_sd_jwt,
+    };
+    humoco_market::validate_payment_request_post_payload(&payload).map_err(FrontendError::from)?;
+
+    let container_bytes = seal_post_container_bytes(
+        &signing_ctx.identity,
+        &recipient_did,
+        PayloadType::Generic(humoco_market::PAYLOAD_PAYMENT_REQUEST_V1.to_string()),
+        &payload,
+        "payment request",
+    )?;
+
+    enqueue_post_envelope(
+        &mut post_state,
+        &signing_ctx.identity.user_id,
+        &signing_ctx.sync_ctx.my_ed_sk,
+        &recipient_did,
+        recipient_ed_pk,
+        msg_id.clone(),
+        None,
+        crate::state::OutboxMessageClass::Control,
+        &signing_ctx.own_reply_syncs,
+        container_bytes,
+        now_secs,
+    )?;
+
+    let target_tag16 = post_state
+        .outbox_entries
+        .iter()
+        .find(|e| e.msg_id == msg_id)
+        .map(|e| e.entry.tag16);
+
+    let baseline = load_post_state_for_session(state, &session, pw)?;
+    merge_and_save_post_state(state, &session, &baseline, &mut post_state, pw)?;
+
+    let post_flush_baseline = post_state.clone();
+    let flush_outcome = flush_post_slots_with_scope(
+        state,
+        &session,
+        &mut post_state,
+        Some(&recipient_did),
+        &clean_syncs,
+        pw,
+        FlushTargetScope::All,
+    )
+    .await;
+
+    if post_state != post_flush_baseline {
+        let _ =
+            merge_and_save_post_state(state, &session, &post_flush_baseline, &mut post_state, pw);
+    }
+
+    let recipient_deposited = usize::from(
+        target_tag16.is_some_and(|t| flush_outcome.recipient_uploaded_tags.contains(&t)),
+    );
+    Ok(FrontendPostDepositResult {
+        deposited_to: flush_outcome.deposited_to,
+        recipient_deposited_to: recipient_deposited,
+        msg_id,
+        deferred_count: flush_outcome.deferred_count,
+        queued_for_next_flush: recipient_deposited == 0,
+        errors: flush_outcome.errors,
+    })
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::verify_outgoing_post_container;
+    use human_money_core::models::secure_container::PayloadType;
+
+    #[test]
+    fn verify_outgoing_post_container_preserves_unsupported_future_format() {
+        let future_json = br#"{"schema_version":2,"protected":"e30","recipients":[],"iv":"AA","ciphertext":"AA","tag":"AA","signature":"AA","et":"asymmetric","i":"id","c":{"Generic":"post"}}"#;
+        let err = verify_outgoing_post_container(
+            future_json,
+            PayloadType::Generic("post".to_string()),
+            "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+            "test-post",
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "error.storage.unsupportedFutureFormat");
+        assert_eq!(
+            err.details.get("component").map(String::as_str),
+            Some("secure_container")
+        );
+        assert_eq!(err.details.get("found").map(String::as_str), Some("2"));
+        assert_eq!(
+            err.details.get("maxSupported").map(String::as_str),
+            Some("1")
+        );
+
+        let corrupt_err = verify_outgoing_post_container(
+            b"{not-valid-json",
+            PayloadType::Generic("post".to_string()),
+            "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+            "test-post",
+        )
+        .unwrap_err();
+        assert_ne!(corrupt_err.code, "error.storage.unsupportedFutureFormat");
+    }
 }

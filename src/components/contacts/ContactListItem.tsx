@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import {
     Building2,
     Edit3,
+    IdCard,
     Server,
     Share2,
     ShieldCheck,
@@ -12,15 +13,21 @@ import {
     Trash2,
     UserCheck,
 } from 'lucide-react';
-import { Contact, FrontendSyncDescriptor } from '../../types';
+import { Contact, FrontendKnownCardSummary, FrontendSyncDescriptor } from '../../types';
+import type { ResolvedCreatorBalance } from '../../hooks/useCreatorBalances';
+import { CreatorBalanceBadge } from '../common/CreatorBalanceBadge';
 import { Advanced } from '../ui/Advanced';
 import { TechId } from '../ui/TechId';
+import { localizeContactTag } from './contactTagUtils';
 import { UserAvatar } from '../ui/UserAvatar';
 
 export interface ContactListItemProps {
     contact: Contact;
     isGuardian: boolean;
     isGuardianWard: boolean;
+    knownCard?: FrontendKnownCardSummary;
+    creatorBalance?: ResolvedCreatorBalance | null;
+    onOpenCard?: (did: string) => void;
     onShareWot: (contact: Contact) => void;
     onEdit: (contact: Contact) => void;
     onDelete: (did: string) => void;
@@ -109,6 +116,9 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
     contact,
     isGuardian,
     isGuardianWard,
+    knownCard,
+    creatorBalance,
+    onOpenCard,
     onShareWot,
     onEdit,
     onDelete,
@@ -118,7 +128,9 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
     const displayName =
         contact.profile.firstName || contact.profile.lastName
             ? `${contact.profile.firstName || ''} ${contact.profile.lastName || ''}`.trim()
-            : contact.profile.organization || t('contacts.unnamedIdentity');
+            : contact.profile.organization ||
+              contact.profile.community ||
+              t('contacts.unnamedIdentity');
 
     const trustBadge =
         contact.trustLevel !== null && contact.trustLevel !== undefined
@@ -144,16 +156,14 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
                                         .filter(Boolean)
                                         .join(' ') ||
                                     contact.profile.organization ||
-                                    contact.did
+                                    contact.profile.community ||
+                                    t('contacts.unnamedIdentity')
                                 }
                             />
                         </div>
-                        <div className="absolute -bottom-1 -right-1 bg-white p-1 rounded-full shadow-sm border border-theme-subtle">
-                            <div className="bg-emerald-500 w-3 h-3 rounded-full border-2 border-white"></div>
-                        </div>
                     </div>
 
-                    <div className="flex gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
+                    <div className="flex gap-1 opacity-100 transition-opacity">
                         <Advanced>
                             <button
                                 onClick={() => onShareWot(contact)}
@@ -239,6 +249,25 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
                             {t(trustBadge ? trustBadge.key : 'contacts.trustLevelUnrated')}
                         </span>
 
+                        {knownCard && onOpenCard && (
+                            <button
+                                type="button"
+                                data-testid={`open-contact-card-${contact.did}`}
+                                onClick={() => onOpenCard(contact.did)}
+                                className="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider border shadow-sm bg-theme-primary/5 hover:bg-theme-primary/15 text-theme-primary border-theme-primary/25 flex items-center gap-1 cursor-pointer transition-colors"
+                            >
+                                <IdCard size={10} />
+                                <span>{t('contacts.openCardBtn', 'Visitenkarte')}</span>
+                                {knownCard.activeAdsCount > 0 && (
+                                    <span className="px-1 py-0 rounded-full bg-theme-primary text-white text-[8px] leading-tight">
+                                        {knownCard.activeAdsCount}
+                                    </span>
+                                )}
+                            </button>
+                        )}
+
+                        <CreatorBalanceBadge balance={creatorBalance} />
+
                         <Advanced>
                             {contact.hasPeerList &&
                                 (isPeerListStale ? (
@@ -292,7 +321,7 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
                                 className="flex items-center gap-1 px-2.5 py-1 bg-white border border-theme-subtle/50 rounded-lg text-[9px] uppercase tracking-widest font-black text-theme-light shadow-sm"
                             >
                                 <Tag size={8} />
-                                {tag}
+                                {localizeContactTag(tag, t)}
                             </span>
                         ))}
                         <Advanced>
@@ -302,7 +331,7 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
                                     className="flex items-center gap-1 px-2.5 py-1 bg-white border border-theme-subtle/50 rounded-lg text-[9px] uppercase tracking-widest font-black text-theme-light shadow-sm"
                                 >
                                     <Tag size={8} />
-                                    {tag}
+                                    {localizeContactTag(tag, t)}
                                 </span>
                             ))}
                             {contact.tags.length === 0 && (

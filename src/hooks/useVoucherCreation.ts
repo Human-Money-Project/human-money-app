@@ -16,8 +16,21 @@ import {
     PublicProfile,
     LockProtectionOverviewDto
 } from "../types";
-import { normalizeCoordinates } from "../utils/geoUtils";
+import { normalizeGeoList } from "../utils/geoUtils";
 import { APP_EVENTS, useAppEvent } from "../utils/appEvents";
+import { resolveStandardLocale } from "../utils/standardI18n";
+
+/**
+ * Checks whether a parsed standard enforces non-redeemable test vouchers only.
+ */
+export function isTestOnlyStandard(
+    parsedStandard?: VoucherStandardDefinition | null
+): boolean {
+    if (!parsedStandard) return false;
+    if (parsedStandard.immutable?.features?.testOnly) return true;
+    const rawName = parsedStandard.immutable?.identity?.name ?? "";
+    return rawName.trimStart().toUpperCase().startsWith("TEST");
+}
 
 /**
  * Checks whether a voucher standard's immutable custom CEL rules require the creator's own gender.
@@ -46,13 +59,7 @@ export function getStandardShortSummary(
     fallback: (name: string, unit: string) => string
 ): string | null {
     if (!parsedStandard) return null;
-    const descriptions = parsedStandard.mutable?.i18n?.descriptions || {};
-    const langCode = language.split(/[-_]/)[0]?.toLowerCase() || "";
-    const rawTemplate =
-        (langCode ? descriptions[langCode] : undefined) ||
-        descriptions.de ||
-        descriptions.en ||
-        Object.values(descriptions).find((val) => typeof val === "string" && val.trim().length > 0);
+    const rawTemplate = resolveStandardLocale(parsedStandard, language)?.description;
     if (rawTemplate && rawTemplate.trim().length > 0) {
         return rawTemplate.replace(/\{\{amount\}\}/g, amount.trim() || "1");
     }
@@ -77,7 +84,7 @@ function mergeProfileIntoCreatorIdentity(
         email: profile.email || prev.email,
         phone: profile.phone || prev.phone,
         url: profile.url || prev.url,
-        coordinates: profile.coordinates || prev.coordinates,
+        geo: profile.geo && profile.geo.length > 0 ? normalizeGeoList(profile.geo) : prev.geo,
         serviceOffer: serviceOffer || prev.serviceOffer,
         needs: profile.needs || prev.needs,
         pictureUrl: profile.pictureUrl || prev.pictureUrl,
@@ -102,13 +109,14 @@ export function useVoucherCreation() {
     const [validityUnit, setValidityUnit] = useState<"Y" | "M" | "D">("Y");
     const [nonRedeemable, setNonRedeemable] = useState(true);
     const [allowOfflineOnly, setAllowOfflineOnly] = useState(false);
+    const [requiredSignatures, setRequiredSignatures] = useState<Record<string, number>>({});
 
     const [identity, setIdentity] = useState<CreatorData>({
         firstName: "",
         lastName: "",
         address: { street: "", houseNumber: "", zipCode: "", city: "", country: "" },
         gender: "0",
-        coordinates: "",
+        geo: [],
     });
 
     const [collateral, setCollateral] = useState<CollateralData>({
@@ -119,12 +127,12 @@ export function useVoucherCreation() {
 
     const [isLoading, setIsLoading] = useState(true);
     const [isParsingStandard, setIsParsingStandard] = useState(false);
-    const [coordWarning, setCoordWarning] = useState("");
     const [errors, setErrors] = useState<Record<string, boolean>>({});
     const [lockOverview, setLockOverview] = useState<LockProtectionOverviewDto | null>(null);
     const isMountedRef = useRef(true);
     const standardParseSeqRef = useRef(0);
     const overviewSeqRef = useRef(0);
+    const hasAutoSelectedStandardRef = useRef(false);
 
     useEffect(() => {
         isMountedRef.current = true;
@@ -176,7 +184,8 @@ export function useVoucherCreation() {
         const seq = ++standardParseSeqRef.current;
         setSelectedStandardId(newId);
         setParsedStandard(null);
-        setErrors(prev => ({ ...prev, standard: false }));
+        setRequiredSignatures({});
+        setErrors(prev => ({ ...prev, standard: false, requiredSignatures: false }));
 
         const selectedStd = standards.find(s => s.id === newId);
         if (selectedStd) {
@@ -185,6 +194,9 @@ export function useVoucherCreation() {
                 const parsed = await standardsService.parseStandard(selectedStd.content);
                 if (!isMountedRef.current || standardParseSeqRef.current !== seq) return;
                 setParsedStandard(parsed);
+                if (isTestOnlyStandard(parsed)) {
+                    setNonRedeemable(true);
+                }
 
                 if (parsed.mutable.appConfig.defaultValidityDuration) {
                     const duration = parsed.mutable.appConfig.defaultValidityDuration;
@@ -208,6 +220,13 @@ export function useVoucherCreation() {
             setParsedStandard(null);
         }
     }, [standards]);
+
+    useEffect(() => {
+        if (!hasAutoSelectedStandardRef.current && standards.length > 0 && !selectedStandardId) {
+            hasAutoSelectedStandardRef.current = true;
+            void handleStandardChange(standards[0].id);
+        }
+    }, [standards, selectedStandardId, handleStandardChange]);
 
     const syncProfileIdentity = useCallback(async (isActive: () => boolean) => {
         try {
@@ -246,22 +265,9 @@ export function useVoucherCreation() {
         return () => { active = false; };
     }, [syncProfileIdentity]);
 
-    const handleCoordBlur = useCallback(() => {
-        if (!identity.coordinates) {
-            setCoordWarning("");
-            return;
-        }
-        const normalized = normalizeCoordinates(identity.coordinates);
-        if (normalized) {
-            setIdentity(prev => ({ ...prev, coordinates: normalized }));
-            setCoordWarning("");
-        } else {
-            setCoordWarning("Invalid GPS coordinate format.");
-        }
-    }, [identity.coordinates]);
-
     useEffect(() => {
-        if (amount) {
+        const parsed = Number(amount.trim().replace(',', '.'));
+        if (amount.trim() && Number.isFinite(parsed) && parsed > 0) {
             setErrors(prev => prev.amount ? { ...prev, amount: false } : prev);
         }
     }, [amount]);
@@ -284,9 +290,18 @@ export function useVoucherCreation() {
         }
     }, [parsedStandard, identity.gender]);
 
+    const forcedTestOnly = isTestOnlyStandard(parsedStandard);
+    const effectiveNonRedeemable = forcedTestOnly ? true : nonRedeemable;
+
+    useEffect(() => {
+        if (forcedTestOnly && !nonRedeemable) {
+            setNonRedeemable(true);
+        }
+    }, [forcedTestOnly, nonRedeemable]);
+
     const hasOnlineProtection =
         (lockOverview?.readyTrustedCount ?? 0) > 0 || Boolean(lockOverview?.hasOfflineCachedAnchor);
-    const requiresOfflineOnlyConfirm = !nonRedeemable && !hasOnlineProtection;
+    const requiresOfflineOnlyConfirm = !effectiveNonRedeemable && !hasOnlineProtection;
 
     useEffect(() => {
         if (!requiresOfflineOnlyConfirm) {
@@ -304,7 +319,10 @@ export function useVoucherCreation() {
     const validate = useCallback(() => {
         const newErrors: Record<string, boolean> = {};
         if (!selectedStandardId) newErrors.standard = true;
-        if (!amount) newErrors.amount = true;
+        const parsedAmount = Number(amount.trim().replace(',', '.'));
+        if (!amount.trim() || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+            newErrors.amount = true;
+        }
         if (!identity.firstName) newErrors.firstName = true;
         if (!identity.lastName) newErrors.lastName = true;
         if (standardRequiresCreatorGender(parsedStandard) && identity.gender !== "1" && identity.gender !== "2") {
@@ -313,10 +331,22 @@ export function useVoucherCreation() {
         if (requiresOfflineOnlyConfirm && !allowOfflineOnly) {
             newErrors.offlineOnlyConfirm = true;
         }
-        
+        const sigRange = parsedStandard?.immutable?.issuance?.additionalSignaturesRange;
+        const maxSigs = sigRange?.[1] ?? 0;
+        const allowedRoles = parsedStandard?.immutable?.issuance?.allowedSignatureRoles ?? [];
+        const sigEntries = Object.entries(requiredSignatures).filter(([, v]) => v !== undefined);
+        const hasInvalidSigEntry = sigEntries.some(
+            ([role, count]) =>
+                !allowedRoles.includes(role) || !Number.isInteger(count) || count < 0,
+        );
+        const totalReqSigs = sigEntries.reduce((acc, [, count]) => acc + (count > 0 ? count : 0), 0);
+        if (hasInvalidSigEntry || (totalReqSigs > 0 && totalReqSigs > maxSigs)) {
+            newErrors.requiredSignatures = true;
+        }
+
         setErrors(newErrors);
         return newErrors;
-    }, [selectedStandardId, amount, identity, parsedStandard, requiresOfflineOnlyConfirm, allowOfflineOnly]);
+    }, [selectedStandardId, amount, identity, parsedStandard, requiresOfflineOnlyConfirm, allowOfflineOnly, requiredSignatures]);
 
     const prepareVoucherData = useCallback((
         allowOfflineOnlyOverride?: boolean,
@@ -337,7 +367,7 @@ export function useVoucherCreation() {
             (s) => s.trusted && s.status === 'ok' && Boolean(s.lockPub?.trim())
         );
         const derivedExpectedCommittee: ExpectedL2Committee | null =
-            !nonRedeemable && !effectiveOfflineOnly
+            !effectiveNonRedeemable && !effectiveOfflineOnly
                 ? lockOverview?.expectedLockPubs &&
                   lockOverview.expectedLockPubs.length > 0 &&
                   (lockOverview.expectedThreshold ?? 0) > 0 &&
@@ -360,9 +390,27 @@ export function useVoucherCreation() {
                 ? options.expectedCommitteeOverride
                 : derivedExpectedCommittee;
 
+        const sigRange = parsedStandard?.immutable?.issuance?.additionalSignaturesRange;
+        const minSigs = sigRange?.[0] ?? 0;
+        const allowedRoles = parsedStandard?.immutable?.issuance?.allowedSignatureRoles ?? [];
+        const cleanedRequiredSignatures: Record<string, number> = {};
+        for (const [role, count] of Object.entries(requiredSignatures)) {
+            if (allowedRoles.includes(role) && Number.isInteger(count) && count > 0) {
+                cleanedRequiredSignatures[role] = count;
+            }
+        }
+        const cleanedEntries = Object.entries(cleanedRequiredSignatures);
+        const shouldSendRequiredSignatures =
+            cleanedEntries.length > 0 &&
+            !(
+                allowedRoles.length === 1 &&
+                cleanedEntries.length === 1 &&
+                cleanedEntries[0][1] <= minSigs
+            );
+
         return {
             validityDuration,
-            nonRedeemableTestVoucher: nonRedeemable,
+            nonRedeemableTestVoucher: effectiveNonRedeemable,
             nominalValue: { amount: normalizedAmount, unit: parsedStandard?.immutable.blueprint.unit || "Units" },
             collateral: { ...collateral, amount: normalizedCollateral },
             creator: {
@@ -375,24 +423,28 @@ export function useVoucherCreation() {
             expectedCommittee,
             forceReprobe: Boolean(options?.forceReprobe),
             explicitOfflineOnly: Boolean(options?.explicitOfflineOnly ?? effectiveOfflineOnly),
+            ...(shouldSendRequiredSignatures
+                ? { requiredSignatures: cleanedRequiredSignatures }
+                : {}),
         };
-    }, [identity, collateral, amount, nonRedeemable, parsedStandard, validityValue, validityUnit, allowOfflineOnly, lockOverview]);
+    }, [identity, collateral, amount, effectiveNonRedeemable, parsedStandard, validityValue, validityUnit, allowOfflineOnly, lockOverview, requiredSignatures]);
 
     return {
         standards,
         selectedStandardId,
         parsedStandard,
         isParsingStandard,
+        isTestOnlyLocked: forcedTestOnly,
         amount,
         validityValue,
         validityUnit,
-        nonRedeemable,
+        nonRedeemable: effectiveNonRedeemable,
         allowOfflineOnly,
         requiresOfflineOnlyConfirm,
+        requiredSignatures,
         identity,
         collateral,
         isLoading,
-        coordWarning,
         errors,
         lockOverview,
         refreshLockOverview,
@@ -401,12 +453,12 @@ export function useVoucherCreation() {
         setValidityUnit,
         setNonRedeemable,
         setAllowOfflineOnly,
+        setRequiredSignatures,
         setIdentity,
         setCollateral,
         setErrors,
         handleStandardChange,
         handleLoadProfile,
-        handleCoordBlur,
         validate,
         prepareVoucherData,
         setIsLoading

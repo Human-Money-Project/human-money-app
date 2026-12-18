@@ -1,7 +1,11 @@
 // src/components/contacts/AddressBook.tsx
-import React from 'react';
+import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Building2, QrCode, Search, UserPlus, Users, X } from 'lucide-react';
+import { useOptionalNavigation } from '../../context/NavigationContext';
+import { postService } from '../../services/postService';
+import type { Contact } from '../../types';
+import { isExactSameUserId } from '../../utils/userIdHelper';
 import { PageLayout } from '../ui/PageLayout';
 import { Button } from '../ui/Button';
 import { ConfirmationModal } from '../ui/ConfirmationModal';
@@ -12,6 +16,9 @@ import { SegmentedTabs } from '../ui/SegmentedTabs';
 import { GuardianSetupModal } from '../auth/GuardianSetupModal';
 import { QuickContactModal } from '../profile/QuickContactModal';
 import { WotNetworkOptionsPanel } from '../wot/WotNetworkOptionsPanel';
+import { WotTrustCircleCard } from '../wot/WotTrustCircleCard';
+import { ComposeMessageModal } from '../messages/ComposeMessageModal';
+import { localizeContactTag } from './contactTagUtils';
 import ContactDialog from './ContactDialog';
 import { AddContactModal } from './AddContactModal';
 import { ContactListItem } from './ContactListItem';
@@ -19,6 +26,7 @@ import { PendingHandshakesList } from './PendingHandshakesList';
 import { WotProvidersGrid } from './WotProvidersGrid';
 import { WotSyncActionsBar, WotTrustPackageModals } from './WotSyncActionsBar';
 import { useAddressBook } from './useAddressBook';
+import { useCreatorBalances } from '../../hooks/useCreatorBalances';
 
 export interface AddressBookProps {
     onBack?: () => void;
@@ -34,11 +42,36 @@ const AddressBook: React.FC<AddressBookProps> = ({
     initialContactPayload,
 }) => {
     const { t } = useTranslation();
+    const navigation = useOptionalNavigation();
+    const { getActiveBalanceForDid } = useCreatorBalances();
+    const [composeContact, setComposeContact] = useState<Contact | null>(null);
     const state = useAddressBook({
         initialSearchQuery,
         initialOpenAddModal,
         initialContactPayload,
     });
+
+    const handleMessageContact = async (contact: Contact) => {
+        state.closeContactDialog();
+        try {
+            if (typeof postService?.getPostInboxSummary === 'function') {
+                const summary = await postService.getPostInboxSummary();
+                const existing = summary?.messageThreads?.find(
+                    (thread) =>
+                        thread.context.kind === 'direct' &&
+                        (thread.counterpartyDid === contact.did ||
+                            isExactSameUserId(thread.counterpartyDid, contact.did)),
+                );
+                if (existing) {
+                    navigation?.navigate({ view: 'messages', initialThreadId: existing.threadId });
+                    return;
+                }
+            }
+        } catch {
+            // Fall through to ComposeMessageModal if inbox check fails
+        }
+        setComposeContact(contact);
+    };
 
     const tagFiltersSlot = (
         <div className="flex items-center gap-2 overflow-x-auto pb-2 sm:pb-0 no-scrollbar scroll-smooth px-1 max-w-full">
@@ -64,7 +97,7 @@ const AddressBook: React.FC<AddressBookProps> = ({
                             : 'bg-white border-theme-subtle text-theme-light hover:border-theme-primary/30'
                     }`}
                 >
-                    {tag}
+                    {localizeContactTag(tag, t)}
                 </button>
             ))}
         </div>
@@ -72,6 +105,11 @@ const AddressBook: React.FC<AddressBookProps> = ({
 
     const contactsSection = (
         <>
+            <WotTrustCircleCard
+                wotSummary={state.wotSummary}
+                contactsCount={state.contacts.length}
+            />
+
             <SearchFilterBar
                 value={state.searchQuery}
                 onChange={state.setSearchQuery}
@@ -130,8 +168,11 @@ const AddressBook: React.FC<AddressBookProps> = ({
                         <ContactListItem
                             key={contact.did}
                             contact={contact}
-                            isGuardian={state.guardianDids.has(contact.did)}
-                            isGuardianWard={state.guardianWardDids.has(contact.did)}
+                            isGuardian={state.isGuardianFor(contact.did)}
+                            isGuardianWard={state.isWardFor(contact.did)}
+                            knownCard={state.findKnownCardForContact(contact.did)}
+                            creatorBalance={getActiveBalanceForDid(contact.did)}
+                            onOpenCard={state.navigation ? state.handleOpenContactCard : undefined}
                             onShareWot={state.handleShareContactWot}
                             onEdit={state.openEditContactDialog}
                             onDelete={state.setDeleteRequest}
@@ -281,11 +322,12 @@ const AddressBook: React.FC<AddressBookProps> = ({
             <AddContactModal
                 isOpen={state.isAddContactModalOpen}
                 onClose={() => state.setIsAddContactModalOpen(false)}
-                onOpenManualAdd={(initialDid, initialProfile, initialSyncUrls) => {
+                onOpenManualAdd={(initialDid, initialProfile, initialSyncUrls, initialSyncs) => {
                     state.setEditingContact(null);
                     state.setInitialAddDid(initialDid);
                     state.setInitialAddProfile(initialProfile);
                     state.setInitialAddSyncUrls(initialSyncUrls);
+                    state.setInitialAddSyncs(initialSyncs);
                     state.setIsDialogOpen(true);
                 }}
                 onContactAdded={state.loadContacts}
@@ -296,6 +338,7 @@ const AddressBook: React.FC<AddressBookProps> = ({
             <QuickContactModal
                 isOpen={state.isQuickContactModalOpen}
                 onClose={() => state.setIsQuickContactModalOpen(false)}
+                onNavigate={state.navigation?.navigate}
             />
 
             <WotTrustPackageModals
@@ -348,7 +391,32 @@ const AddressBook: React.FC<AddressBookProps> = ({
                 initialDid={state.initialAddDid}
                 initialProfile={state.initialAddProfile}
                 initialSyncUrls={state.initialAddSyncUrls}
+                initialSyncs={state.initialAddSyncs}
+                onMessageContact={handleMessageContact}
             />
+
+            {composeContact && (
+                <ComposeMessageModal
+                    isOpen={Boolean(composeContact)}
+                    onClose={() => setComposeContact(null)}
+                    recipientDid={composeContact.did}
+                    recipientName={
+                        [composeContact.profile?.firstName, composeContact.profile?.lastName]
+                            .filter(Boolean)
+                            .join(' ')
+                            .trim() ||
+                        composeContact.profile?.organization ||
+                        composeContact.did
+                    }
+                    recipientSyncs={composeContact.syncs || []}
+                    context={{ kind: 'direct' }}
+                    hasReachableSync={(composeContact.syncs?.length ?? 0) > 0}
+                    onSent={(thread) => {
+                        setComposeContact(null);
+                        navigation?.navigate({ view: 'messages', initialThreadId: thread.threadId });
+                    }}
+                />
+            )}
 
             <ConfirmationModal
                 isOpen={!!state.deleteRequest}

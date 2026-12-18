@@ -5,14 +5,14 @@ import { postService } from "../../services/postService";
 import { marketService } from "../../services/marketService";
 import { settingsService } from "../../services/settingsService";
 import { contactService } from "../../services/contactService";
-import { save } from "@tauri-apps/plugin-dialog";
 import { logger } from "../../utils/log";
 import { translateError } from "../../utils/errorHelper";
 import { ConfirmationModal } from "../ui/ConfirmationModal";
 import { Button } from "../ui/Button";
 import { AppConfigDto, Contact } from "../../types";
-import { updateLastUsedDirectory } from "../../utils/settingsUtils";
+import { saveBytesToFile } from "../../utils/fileIo";
 import { normalizeUserIdInput, parseHumocoInput } from "../../utils/humocoUri";
+import { findContactByDid } from "../../utils/userIdHelper";
 import { RefreshCw, UploadCloud, CheckCircle2 } from "lucide-react";
 
 interface ExportSigningRequestModalProps {
@@ -24,6 +24,7 @@ interface ExportSigningRequestModalProps {
     onConfigRefresh: (config: AppConfigDto) => void;
     contacts?: Contact[];
     onSuccess?: (savedFilePath: string) => void;
+    missingSignaturesSummary?: string | null;
 }
 
 export function ExportSigningRequestModal({
@@ -34,7 +35,8 @@ export function ExportSigningRequestModal({
     protectAction,
     onConfigRefresh,
     contacts,
-    onSuccess
+    onSuccess,
+    missingSignaturesSummary,
 }: ExportSigningRequestModalProps) {
     const { t } = useTranslation();
     const [recipientId, setRecipientId] = useState("");
@@ -126,31 +128,26 @@ export function ExportSigningRequestModal({
             });
             if (!bundleBytes) return;
 
-            const filePath = await save({
-                defaultPath: config?.uiPreferences.lastUsedDirectory
-                    ? `${config.uiPreferences.lastUsedDirectory}/signature-request-${voucherId.slice(0, 8)}.ask`
-                    : `signature-request-${voucherId.slice(0, 8)}.ask`,
+            const saved = await saveBytesToFile(bundleBytes, {
+                defaultFilename: `signature-request-${voucherId.slice(0, 8)}.ask`,
                 filters: [
                     { name: t('voucher.export.fileFilter'), extensions: ['ask'] },
                     { name: t('voucher.export.allFiles'), extensions: ['*'] }
-                ]
+                ],
+                uiPreferences: config?.uiPreferences,
+                protectAction,
             });
 
-            if (filePath) {
-                const uint8Array = new Uint8Array(bundleBytes);
-                const { writeFile } = await import("@tauri-apps/plugin-fs");
-                await writeFile(filePath, uint8Array);
-
-                if (config) {
-                    await updateLastUsedDirectory(filePath, config.uiPreferences, protectAction);
+            if (saved) {
+                if (saved.path && config) {
                     const freshConfig = await settingsService.getConfig().catch(() => null);
                     if (freshConfig) {
                         onConfigRefresh(freshConfig);
                     }
                 }
 
-                if (onSuccess) {
-                    onSuccess(filePath);
+                if (saved.path && onSuccess) {
+                    onSuccess(saved.path);
                 }
 
                 resetAndClose();
@@ -231,6 +228,14 @@ export function ExportSigningRequestModal({
             title={t('voucher.export.title')}
             description={
                 <div className="space-y-6 pt-2">
+                    {missingSignaturesSummary && (
+                        <div
+                            data-testid="export-missing-signatures-summary"
+                            className="px-3.5 py-2.5 rounded-xl bg-amber-50/80 border border-amber-200 text-xs font-semibold text-amber-900"
+                        >
+                            {t('voucher.signRequest.missingSummaryLabel', { summary: missingSignaturesSummary })}
+                        </div>
+                    )}
                     <div className="flex items-center gap-3 p-4 bg-theme-primary/5 rounded-2xl border border-theme-primary/20">
                         <input
                             type="checkbox"
@@ -253,7 +258,7 @@ export function ExportSigningRequestModal({
                                     </label>
                                     <select
                                         className="w-full px-4 py-2.5 border border-theme-subtle rounded-xl bg-bg-input text-theme-primary focus:outline-none focus:ring-2 focus:ring-theme-primary/20 text-xs font-semibold"
-                                        value={availableContacts.some(c => c.did === recipientId) ? recipientId : ""}
+                                        value={findContactByDid(availableContacts, recipientId)?.did || ""}
                                         onChange={(e) => {
                                             if (e.target.value) {
                                                 cardResolveGenRef.current += 1;
@@ -317,14 +322,13 @@ export function ExportSigningRequestModal({
                                     }}
                                     placeholder={t('contacts.didPlaceholder')}
                                     className="w-full px-4 py-3 border border-theme-subtle rounded-xl bg-bg-input text-theme-primary focus:outline-none focus:ring-2 focus:ring-theme-primary/20 focus:border-theme-primary shadow-inner-soft transition-all"
-                                    autoFocus
                                 />
                             </div>
 
                             <div className="pt-2">
                                 <Button
                                     type="button"
-                                    variant="primary"
+                                    variant={recipientId.trim() ? 'primary' : 'outline'}
                                     disabled={!recipientId.trim() || isResolvingCard || isSendingViaPost || isExporting}
                                     onClick={handleSendSigningRequestViaPost}
                                     data-testid="send-signing-request-post-button"
@@ -400,6 +404,7 @@ export function ExportSigningRequestModal({
                 </div>
             }
             confirmText={t('voucher.export.exportRequest')}
+            confirmVariant={encryptToDid && recipientId.trim() ? 'secondary' : 'primary'}
             onConfirm={handleExportSigningRequest}
             onCancel={resetAndClose}
             isProcessing={isExporting}
