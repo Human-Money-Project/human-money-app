@@ -5,16 +5,30 @@ import { settingsService } from '../../services/settingsService';
 import { triggerAutoBackup } from '../../sync/syncBridge';
 import { standardsService } from '../../services/standardsService';
 import { profileService } from '../../services/profileService';
+import { marketService } from '../../services/marketService';
 import { wotService } from '../../services/wotService';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { logger } from '../../utils/log';
 import { translateError, stringifyError } from '../../utils/errorHelper';
 import { translateRuleMessage, translateGentleHint, getRequiredSignatureProgress, getRoleMeta } from '../../utils/signatureHints';
 import { isSameRootIdentity } from '../../utils/userIdHelper';
-import { VoucherDetails, VoucherStandardInfo, AppConfigDto, SignatureImpact, VoucherTrustDto, PublicProfile, VoucherStandardDefinition, GuarantorAnchorCheckDto } from '../../types';
+import {
+    clearSignerFields,
+    createEmptyIdentity,
+    fillSignerFromProfile,
+    hasClearableSignerFields,
+    listExtendedFieldLabels,
+    prefillSignerFromProfile,
+    sanitizeEmbeddedProfile,
+    summarizeDisclosedFields,
+} from '../../utils/profileDisclosure';
+import { VoucherDetails, VoucherStandardInfo, AppConfigDto, SignatureImpact, VoucherTrustDto, PublicProfile, CreatorData, VoucherStandardDefinition, GuarantorAnchorCheckDto } from '../../types';
 import { canRevealInDir, saveBytesToFile } from '../../utils/fileIo';
 import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
+import { Input } from '../ui/Input';
+import { Disclosure } from '../ui/Disclosure';
+import { HelpIcon } from '../ui/HelpIcon';
 import { PageLayout } from '../ui/PageLayout';
 import { AlertBanner } from '../ui/AlertBanner';
 import { TrustBadge } from '../ui/TrustBadge';
@@ -36,9 +50,14 @@ import {
     FileText,
     ArrowRight,
     Lock,
-    AlertTriangle,
     AlertCircle,
-    FolderOpen
+    FolderOpen,
+    Edit3,
+    Eraser,
+    Building2,
+    Mail,
+    Phone,
+    Globe
 } from 'lucide-react';
 
 interface SignRequestViewProps {
@@ -57,7 +76,8 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
     const [selectedRole, setSelectedRole] = useState<string>('');
     const [statement, setStatement] = useState<string>('');
     const [ownUserId, setOwnUserId] = useState<string>('');
-    const [includeDetails, setIncludeDetails] = useState(true);
+    const [signerIdentity, setSignerIdentity] = useState<CreatorData>(() => createEmptyIdentity());
+    const [isEditingSignerDetails, setIsEditingSignerDetails] = useState(false);
     const [feedbackMsg, setFeedbackMsg] = useState('');
     const [feedbackType, setFeedbackType] = useState<'error' | 'success' | null>(null);
     const [isSigning, setIsSigning] = useState(false);
@@ -71,7 +91,6 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
     const [savedSigFilePath, setSavedSigFilePath] = useState<string | null>(null);
     const [postSentSuccess, setPostSentSuccess] = useState(false);
     const [cachedSigBundle, setCachedSigBundle] = useState<{ key: string; bytes: number[] } | null>(null);
-    const [selectedGender, setSelectedGender] = useState<string>("1");
     const [isSavingGender, setIsSavingGender] = useState(false);
     const [standardsLoaded, setStandardsLoaded] = useState(false);
     const [guarantorCheck, setGuarantorCheck] = useState<GuarantorAnchorCheckDto | null>(null);
@@ -110,20 +129,21 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
         async function fetchData() {
             try {
                 logger.info("SignRequestView opened, fetching standards and roles.");
-                const [standards, currentConfig, profile, fetchedOwnId] = await Promise.all([
+                const [standards, currentConfig, profile, fetchedOwnId, marketProf] = await Promise.all([
                     standardsService.getStandards(),
                     settingsService.getConfig().catch(() => null),
                     profileService.getProfile().catch(() => null),
                     voucherService.getUserId().catch(() => ''),
+                    typeof marketService?.getMyMarketProfile === 'function'
+                        ? marketService.getMyMarketProfile().catch(() => null)
+                        : Promise.resolve(null),
                 ]);
                 if (!active) return;
                 setConfig(currentConfig);
                 setUserProfile(profile);
                 setOwnUserId(fetchedOwnId || profile?.id || '');
-                if (profile?.gender === '1' || profile?.gender === '2') {
-                    setSelectedGender(profile.gender);
-                }
 
+                let stdRequiresGender = false;
                 const matchingStandard = standards.find((s: VoucherStandardInfo) => {
                     const uuidMatch = s.content.match(/uuid\s*=\s*["']([^"']+)["']/);
                     return uuidMatch && uuidMatch[1] === voucherData.voucher.voucherStandard.uuid;
@@ -135,6 +155,10 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                         const parsed = await standardsService.parseStandard(matchingStandard.content);
                         if (!active) return;
                         setParsedStandard(parsed);
+                        const customRules = parsed.immutable?.customRules || {};
+                        stdRequiresGender = Object.values(customRules).some((r) =>
+                            r.expression?.includes('details.gender'),
+                        );
                         
                         // Extract roles from allowedSignatureRoles
                         const roles = parsed.immutable.issuance?.allowedSignatureRoles || [];
@@ -150,6 +174,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                 } else {
                     setSelectedRole((prev) => prev || 'guarantor');
                 }
+                setSignerIdentity(prefillSignerFromProfile(profile, marketProf, stdRequiresGender));
             } catch (e) {
                 if (!active) return;
                 setFeedbackMsg(t('voucher.signRequest.initError', { error: translateError(e, t) }));
@@ -191,27 +216,60 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
         );
     }, [ownUserId, userProfile?.id, voucherData.voucher.signatures]);
 
-    const hasValidGender = userProfile?.gender === '1' || userProfile?.gender === '2';
+    const sanitizedSignerDetails = useMemo(
+        () => sanitizeEmbeddedProfile(signerIdentity, { includeGender: requiresGender }),
+        [signerIdentity, requiresGender],
+    );
+    const signerDetailsKey = useMemo(
+        () => JSON.stringify(sanitizedSignerDetails ?? null),
+        [sanitizedSignerDetails],
+    );
+    const disclosedSignerItems = useMemo(
+        () => summarizeDisclosedFields(signerIdentity, { includeGender: requiresGender }, t),
+        [signerIdentity, requiresGender, t],
+    );
+    const extendedSignerLabels = useMemo(
+        () => listExtendedFieldLabels(signerIdentity, t),
+        [signerIdentity, t],
+    );
+    const hasValidSignerGender =
+        signerIdentity.gender === '1' || signerIdentity.gender === '2';
+    const canClearSignerFields = useMemo(
+        () => hasClearableSignerFields(signerIdentity),
+        [signerIdentity],
+    );
+
+    const handleSignerFieldChange = (field: keyof CreatorData, value: string) => {
+        setSignerIdentity((prev) => ({ ...prev, [field]: value }));
+    };
+
+    const handleSignerAddressChange = (field: string, value: string) => {
+        setSignerIdentity((prev) => ({
+            ...prev,
+            address: { ...prev.address, [field]: value },
+        }));
+    };
+
+    const handleFillSignerFromProfile = () => {
+        setSignerIdentity(fillSignerFromProfile(userProfile, requiresGender));
+    };
+
+    const handleClearSignerDetails = () => {
+        setSignerIdentity((prev) => clearSignerFields(prev, requiresGender));
+    };
 
     const handleSaveGenderToProfile = async () => {
+        if (!hasValidSignerGender) return;
         setIsSavingGender(true);
         try {
             await protectAction(async (pwd) => {
                 const updated: PublicProfile = {
                     ...(userProfile || { id: "" }),
-                    gender: selectedGender
+                    gender: signerIdentity.gender
                 };
                 await profileService.saveProfile(updated, pwd || undefined);
                 setUserProfile(updated);
             }, { requireFullAccess: true });
-            if (selectedRole && standardContent) {
-                setIsImpactLoading(true);
-                standardsService.evaluateSignatureSuitability({
-                    voucher: voucherData.voucher,
-                    role: selectedRole,
-                    standardTomlContent: standardContent
-                }).then(setImpact).finally(() => setIsImpactLoading(false));
-            }
         } catch (e) {
             logger.error(`Failed to save gender to profile: ${stringifyError(e)}`);
             setFeedbackMsg(translateError(e, t));
@@ -225,9 +283,6 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
         let active = true;
         if (!selectedRole || !standardContent) {
             setImpact(null);
-            setGuarantorCheck(null);
-            setIsGuarantorCheckLoading(false);
-            setGuarantorCheckError(null);
             return;
         }
 
@@ -237,7 +292,8 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                 const impactResult = await standardsService.evaluateSignatureSuitability({
                     voucher: voucherData.voucher,
                     role: selectedRole,
-                    standardTomlContent: standardContent as string
+                    standardTomlContent: standardContent as string,
+                    signerDetails: sanitizedSignerDetails,
                 });
                 if (!active) return;
                 setImpact(impactResult);
@@ -251,6 +307,17 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
         }
 
         fetchImpact();
+        return () => { active = false; };
+    }, [selectedRole, standardContent, voucherData, signerDetailsKey, sanitizedSignerDetails]);
+
+    useEffect(() => {
+        let active = true;
+        if (!selectedRole || !standardContent) {
+            setGuarantorCheck(null);
+            setIsGuarantorCheckLoading(false);
+            setGuarantorCheckError(null);
+            return;
+        }
 
         if (selectedRole.toLowerCase() === 'guarantor') {
             setGuarantorCheck(null);
@@ -332,7 +399,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
         try {
             const targetCreatorDid = senderDid || voucherData.voucher?.creator?.id;
             const trimmedStatement = statement.trim();
-            const bundleKey = `${voucherData.voucher.voucherId}:${selectedRole}:${includeDetails}:${trimmedStatement}`;
+            const bundleKey = `${voucherData.voucher.voucherId}:${selectedRole}:${signerDetailsKey}:${trimmedStatement}`;
             const recipient = senderDid || voucherData.voucher?.creator?.id;
             const needsPostReply = Boolean((senderDid || requestMsgId) && recipient);
             let bundleBytes: number[] | undefined =
@@ -364,7 +431,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                             voucher: voucherData.voucher,
                             role: selectedRole,
                             statement: trimmedStatement || null,
-                            includeDetails: includeDetails,
+                            signerDetails: sanitizedSignerDetails,
                             config: { type: "TargetDid", value: [targetCreatorDid!, "TrialDecryption"] },
                             password: password || undefined,
                             anchorManifestJson: effectiveManifestJson ?? null,
@@ -466,8 +533,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
     if (postSentSuccess) {
         return (
             <PageLayout 
-                title={t('voucher.signRequest.postSentTitle')} 
-                description={t('voucher.signRequest.postSentDesc')} 
+                title={t('voucher.signRequest.title')} 
                 onBack={onBack}
             >
                 <div className="max-w-xl mx-auto space-y-6 py-12 text-center animate-in fade-in">
@@ -495,8 +561,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
     if (savedSigFilePath) {
         return (
             <PageLayout 
-                title={t('voucher.signRequest.signatureSavedTitle')} 
-                description={t('voucher.signRequest.signatureSavedDesc')} 
+                title={t('voucher.signRequest.title')} 
                 onBack={onBack}
             >
                 <div className="max-w-xl mx-auto space-y-6 py-12 text-center">
@@ -511,9 +576,11 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                             {t('voucher.signRequest.signatureSavedDesc')}
                         </p>
                     </div>
-                    <div className="p-4 bg-white/60 border border-theme-subtle rounded-2xl break-all font-mono text-xs text-theme-secondary">
-                        {savedSigFilePath}
-                    </div>
+                    {canRevealInDir(savedSigFilePath) && (
+                        <div className="p-4 bg-white/60 border border-theme-subtle rounded-2xl break-all font-mono text-xs text-theme-secondary">
+                            {savedSigFilePath}
+                        </div>
+                    )}
                     <div className="flex flex-col sm:flex-row gap-3 justify-center pt-4">
                         {canRevealInDir(savedSigFilePath) && (
                             <Button
@@ -548,13 +615,19 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                     <AlertBanner variant={feedbackType || undefined}>{feedbackMsg}</AlertBanner>
                 )}
 
-                {alreadySignedBySelf && (
+                {(alreadySignedBySelf || impact?.alreadySigned) && (
                     <AlertBanner variant="warning" data-testid="already-signed-notice">
                         {t('voucher.signRequest.alreadySignedNotice')}
                     </AlertBanner>
                 )}
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                {impact?.maxSignaturesReached && (
+                    <AlertBanner variant="warning" data-testid="max-signatures-reached-notice">
+                        {t('voucher.signRequest.maxSignaturesReachedNotice')}
+                    </AlertBanner>
+                )}
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 lg:gap-8">
                     {/* Voucher Summary */}
                     <Card header={
                         <div className="flex items-center gap-2">
@@ -564,11 +637,11 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                     }>
                         <div className="space-y-4">
                             <div className="p-4 bg-theme-primary/5 rounded-2xl border border-theme-primary/10">
-                                <div className="flex items-center justify-between mb-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                                     <span className="text-[10px] font-black uppercase tracking-widest text-theme-light">{t('voucher.signRequest.value')}</span>
-                                    <div className="bg-emerald-500 text-white px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-widest">{t('voucher.signRequest.validAsset')}</div>
+                                    <div className="bg-emerald-500 text-white px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-widest shrink-0">{t('voucher.signRequest.validAsset')}</div>
                                 </div>
-                                <p className="text-2xl font-black text-theme-primary tracking-tight">
+                                <p className="text-2xl font-black text-theme-primary tracking-tight break-words">
                                     {formatAmount(
                                         voucherData.voucher.nominalValue.amount,
                                         parsedStandard?.immutable?.features?.amountDecimalPlaces ??
@@ -579,20 +652,20 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                             </div>
                             
                             <div className="space-y-3 px-1">
-                                <div className="flex items-center justify-between text-xs font-medium">
-                                    <span className="text-theme-light flex items-center gap-1.5"><ShieldCheck size={14}/> {t('voucher.standardLabel')}</span>
-                                    <span className="text-theme-secondary font-bold">{voucherData.displayStandardName}</span>
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
+                                    <span className="text-theme-light flex items-center gap-1.5 shrink-0"><ShieldCheck size={14}/> {t('voucher.standardLabel')}</span>
+                                    <span className="text-theme-secondary font-bold min-w-0 break-words text-right">{voucherData.displayStandardName}</span>
                                 </div>
-                                <div className="flex items-center justify-between text-xs font-medium">
-                                    <span className="text-theme-light flex items-center gap-1.5"><User size={14}/> {t('voucher.creatorHeader')}</span>
-                                    <span className="text-theme-secondary font-bold">{voucherData.voucher.creator.firstName} {voucherData.voucher.creator.lastName}</span>
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
+                                    <span className="text-theme-light flex items-center gap-1.5 shrink-0"><User size={14}/> {t('voucher.creatorHeader')}</span>
+                                    <span className="text-theme-secondary font-bold min-w-0 break-words text-right">{voucherData.voucher.creator.firstName} {voucherData.voucher.creator.lastName}</span>
                                 </div>
-                                <div className="flex items-center justify-between text-xs font-medium">
-                                    <span className="text-theme-light flex items-center gap-1.5"><Calendar size={14}/> {t('voucher.signRequest.created')}</span>
-                                    <span className="text-theme-secondary font-bold">{formatDateTime(voucherData.voucher.creationDate)}</span>
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
+                                    <span className="text-theme-light flex items-center gap-1.5 shrink-0"><Calendar size={14}/> {t('voucher.signRequest.created')}</span>
+                                    <span className="text-theme-secondary font-bold min-w-0 text-right">{formatDateTime(voucherData.voucher.creationDate)}</span>
                                 </div>
-                                <div className="flex items-center justify-between text-xs font-medium">
-                                    <span className="text-theme-light flex items-center gap-1.5"><ShieldCheck size={14}/> {t('voucher.signRequest.requesterTrustLabel')}</span>
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
+                                    <span className="text-theme-light flex items-center gap-1.5 shrink-0"><ShieldCheck size={14}/> {t('voucher.signRequest.requesterTrustLabel')}</span>
                                     <TrustBadge trust={previewTrust} size="sm" />
                                 </div>
                             </div>
@@ -682,18 +755,405 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                 })()}
                             </div>
 
-                            <label className="flex items-center gap-4 p-4 bg-white/40 border border-theme-subtle rounded-2xl cursor-pointer group hover:border-theme-primary/40 transition-all shadow-sm">
-                                <input
-                                    type="checkbox"
-                                    checked={includeDetails}
-                                    onChange={(e) => setIncludeDetails(e.target.checked)}
-                                    className="w-6 h-6 rounded-lg border-theme-subtle text-theme-primary focus:ring-theme-primary transition-all"
-                                />
-                                <div>
-                                    <span className="block text-sm font-bold text-theme-secondary group-hover:text-theme-primary transition-colors">{t('voucher.signRequest.discloseIdentity')}</span>
-                                    <span className="block text-[10px] text-theme-light font-medium">{t('voucher.signRequest.embedProfileData')}</span>
+                            {/* Transparent Signer Identity Disclosure (WYSIWYS) */}
+                            <div
+                                data-testid="signer-disclosure-section"
+                                className="p-4 bg-bg-app/50 border border-theme-subtle rounded-2xl space-y-3"
+                            >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex items-center gap-1.5">
+                                        <span className="text-[10px] font-black text-theme-primary uppercase tracking-widest">
+                                            {t(
+                                                'voucher.signRequest.yourDisclosedDetails',
+                                                'Deine Angaben auf diesem Gutschein',
+                                            )}
+                                        </span>
+                                        <HelpIcon topic="voucherDisclosure" size={14} />
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        <Button
+                                            type="button"
+                                            variant="secondary"
+                                            size="xs"
+                                            onClick={handleFillSignerFromProfile}
+                                            data-testid="signer-fill-profile-btn"
+                                            className="rounded-lg text-[10px]"
+                                        >
+                                            {t('voucher.creator.syncFromProfile')}
+                                        </Button>
+                                        {canClearSignerFields && (
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="xs"
+                                                onClick={handleClearSignerDetails}
+                                                data-testid="signer-clear-details-btn"
+                                                className="rounded-lg text-[10px] gap-1"
+                                            >
+                                                <Eraser size={11} />
+                                                <span>
+                                                    {t('voucher.signRequest.clearDetails', 'Felder leeren')}
+                                                </span>
+                                            </Button>
+                                        )}
+                                    </div>
                                 </div>
-                            </label>
+
+                                <p className="text-[11px] text-theme-secondary leading-relaxed">
+                                    {t(
+                                        'voucher.signRequest.disclosureHint',
+                                        'Ausgefüllte Angaben und dein Statement stehen dauerhaft im Klartext am Gutschein. Name und PLZ/Ort stärken Vertrauen und Zuordenbarkeit — gerade bei einer Bürgschaft. Du kannst Felder jederzeit anpassen oder leeren.',
+                                    )}
+                                </p>
+
+                                {!isEditingSignerDetails ? (
+                                    <div
+                                        data-testid="signer-disclosure-summary"
+                                        className="space-y-2.5 pt-2 border-t border-theme-subtle/60"
+                                    >
+                                        {disclosedSignerItems.length > 0 ? (
+                                            <div className="flex flex-wrap gap-1.5">
+                                                {disclosedSignerItems.map((item) => (
+                                                    <span
+                                                        key={item.key}
+                                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-theme-subtle text-[11px] text-theme-secondary"
+                                                    >
+                                                        <span className="font-bold text-theme-light">
+                                                            {item.label}:
+                                                        </span>
+                                                        <span className="font-medium truncate max-w-[200px]">
+                                                            {item.value}
+                                                        </span>
+                                                    </span>
+                                                ))}
+                                            </div>
+                                        ) : (
+                                            <p className="text-xs italic text-theme-light">
+                                                {t(
+                                                    'voucher.signRequest.noDisclosedDetails',
+                                                    'Keine persönlichen Angaben (nur kryptografische Kennung).',
+                                                )}
+                                            </p>
+                                        )}
+                                        <div className="flex justify-end">
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="xs"
+                                                onClick={() => setIsEditingSignerDetails(true)}
+                                                data-testid="signer-edit-details-btn"
+                                                className="gap-1.5"
+                                            >
+                                                <Edit3 size={12} />
+                                                <span>{t('common.edit', 'Bearbeiten')}</span>
+                                            </Button>
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <div
+                                        data-testid="signer-details-editor"
+                                        className="space-y-3 pt-2 border-t border-theme-subtle/60"
+                                    >
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                            <div className="space-y-1">
+                                                <label
+                                                    htmlFor="signer-first-name"
+                                                    className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                                                >
+                                                    {t('voucher.create.firstName')}
+                                                </label>
+                                                <Input
+                                                    id="signer-first-name"
+                                                    value={signerIdentity.firstName}
+                                                    onChange={(e) =>
+                                                        handleSignerFieldChange('firstName', e.target.value)
+                                                    }
+                                                />
+                                            </div>
+                                            <div className="space-y-1">
+                                                <label
+                                                    htmlFor="signer-last-name"
+                                                    className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                                                >
+                                                    {t('voucher.create.lastName')}
+                                                </label>
+                                                <Input
+                                                    id="signer-last-name"
+                                                    value={signerIdentity.lastName}
+                                                    onChange={(e) =>
+                                                        handleSignerFieldChange('lastName', e.target.value)
+                                                    }
+                                                />
+                                            </div>
+                                        </div>
+                                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                            <div className="space-y-1">
+                                                <label
+                                                    htmlFor="signer-zip"
+                                                    className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                                                >
+                                                    {t('profile.zipCode')}
+                                                </label>
+                                                <Input
+                                                    id="signer-zip"
+                                                    value={signerIdentity.address.zipCode || ''}
+                                                    onChange={(e) =>
+                                                        handleSignerAddressChange('zipCode', e.target.value)
+                                                    }
+                                                />
+                                            </div>
+                                            <div className="sm:col-span-2 space-y-1">
+                                                <label
+                                                    htmlFor="signer-city"
+                                                    className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                                                >
+                                                    {t('profile.city')}
+                                                </label>
+                                                <Input
+                                                    id="signer-city"
+                                                    value={signerIdentity.address.city || ''}
+                                                    onChange={(e) =>
+                                                        handleSignerAddressChange('city', e.target.value)
+                                                    }
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <Disclosure
+                                            title={
+                                                <span className="text-xs font-bold text-theme-secondary">
+                                                    {t(
+                                                        'voucher.signRequest.moreDetailsTitle',
+                                                        'Weitere Angaben (Firma, Anschrift & Kontakt)',
+                                                    )}
+                                                </span>
+                                            }
+                                            subtitle={
+                                                extendedSignerLabels.length > 0
+                                                    ? t('voucher.creator.moreDetailsActiveSubtitle', {
+                                                          fields: extendedSignerLabels.join(', '),
+                                                          defaultValue: 'Enthalten: {{fields}}',
+                                                      })
+                                                    : t('common.optional')
+                                            }
+                                            badge={
+                                                extendedSignerLabels.length > 0 ? (
+                                                    <span className="px-2 py-0.5 rounded-full bg-theme-primary/10 text-theme-primary text-[10px] font-black">
+                                                        {extendedSignerLabels.length}
+                                                    </span>
+                                                ) : undefined
+                                            }
+                                            icon={<Building2 size={13} className="text-theme-primary" />}
+                                            defaultOpen={extendedSignerLabels.length > 0}
+                                            toggleTestId="signer-extended-toggle"
+                                            contentTestId="signer-extended-content"
+                                            className="border border-theme-subtle rounded-xl overflow-hidden bg-white"
+                                            buttonClassName="w-full flex items-center justify-between gap-2 p-2.5 bg-slate-50/70 hover:bg-slate-100/70 transition-colors text-left cursor-pointer"
+                                            contentClassName="p-3 border-t border-theme-subtle space-y-3"
+                                        >
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                                <div className="space-y-1">
+                                                    <label
+                                                        htmlFor="signer-org"
+                                                        className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                                                    >
+                                                        {t('profile.organizationCompany')}
+                                                    </label>
+                                                    <Input
+                                                        id="signer-org"
+                                                        value={signerIdentity.organization || ''}
+                                                        onChange={(e) =>
+                                                            handleSignerFieldChange(
+                                                                'organization',
+                                                                e.target.value,
+                                                            )
+                                                        }
+                                                    />
+                                                </div>
+                                                <div className="space-y-1">
+                                                    <label
+                                                        htmlFor="signer-community"
+                                                        className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                                                    >
+                                                        {t('profile.community')}
+                                                    </label>
+                                                    <Input
+                                                        id="signer-community"
+                                                        value={signerIdentity.community || ''}
+                                                        onChange={(e) =>
+                                                            handleSignerFieldChange(
+                                                                'community',
+                                                                e.target.value,
+                                                            )
+                                                        }
+                                                    />
+                                                </div>
+                                            </div>
+                                            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                                                <div className="sm:col-span-2 space-y-1">
+                                                    <label
+                                                        htmlFor="signer-street"
+                                                        className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                                                    >
+                                                        {t('profile.street')}
+                                                    </label>
+                                                    <Input
+                                                        id="signer-street"
+                                                        value={signerIdentity.address.street || ''}
+                                                        onChange={(e) =>
+                                                            handleSignerAddressChange('street', e.target.value)
+                                                        }
+                                                    />
+                                                </div>
+                                                <div className="space-y-1">
+                                                    <label
+                                                        htmlFor="signer-house"
+                                                        className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                                                    >
+                                                        {t('profile.houseNumber')}
+                                                    </label>
+                                                    <Input
+                                                        id="signer-house"
+                                                        value={signerIdentity.address.houseNumber || ''}
+                                                        onChange={(e) =>
+                                                            handleSignerAddressChange(
+                                                                'houseNumber',
+                                                                e.target.value,
+                                                            )
+                                                        }
+                                                    />
+                                                </div>
+                                                <div className="space-y-1">
+                                                    <label
+                                                        htmlFor="signer-country"
+                                                        className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                                                    >
+                                                        {t('profile.country')}
+                                                    </label>
+                                                    <Input
+                                                        id="signer-country"
+                                                        value={signerIdentity.address.country || ''}
+                                                        onChange={(e) =>
+                                                            handleSignerAddressChange('country', e.target.value)
+                                                        }
+                                                    />
+                                                </div>
+                                            </div>
+                                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                                <div className="space-y-1">
+                                                    <label
+                                                        htmlFor="signer-email"
+                                                        className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1"
+                                                    >
+                                                        <Mail size={10} /> {t('profile.publicEmail')}
+                                                    </label>
+                                                    <Input
+                                                        id="signer-email"
+                                                        type="email"
+                                                        value={signerIdentity.email || ''}
+                                                        onChange={(e) =>
+                                                            handleSignerFieldChange('email', e.target.value)
+                                                        }
+                                                    />
+                                                </div>
+                                                <div className="space-y-1">
+                                                    <label
+                                                        htmlFor="signer-phone"
+                                                        className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1"
+                                                    >
+                                                        <Phone size={10} /> {t('profile.publicPhone')}
+                                                    </label>
+                                                    <Input
+                                                        id="signer-phone"
+                                                        type="tel"
+                                                        value={signerIdentity.phone || ''}
+                                                        onChange={(e) =>
+                                                            handleSignerFieldChange('phone', e.target.value)
+                                                        }
+                                                    />
+                                                </div>
+                                                <div className="space-y-1">
+                                                    <label
+                                                        htmlFor="signer-url"
+                                                        className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1"
+                                                    >
+                                                        <Globe size={10} /> {t('profile.website')}
+                                                    </label>
+                                                    <Input
+                                                        id="signer-url"
+                                                        value={signerIdentity.url || ''}
+                                                        onChange={(e) =>
+                                                            handleSignerFieldChange('url', e.target.value)
+                                                        }
+                                                    />
+                                                </div>
+                                            </div>
+                                        </Disclosure>
+
+                                        {requiresGender && (
+                                            <div className="space-y-1">
+                                                <label
+                                                    htmlFor="signer-editor-gender"
+                                                    className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                                                >
+                                                    {t('profile.gender')}
+                                                </label>
+                                                <select
+                                                    id="signer-editor-gender"
+                                                    data-testid="signer-editor-gender-select"
+                                                    value={
+                                                        signerIdentity.gender === '1' ||
+                                                        signerIdentity.gender === '2'
+                                                            ? signerIdentity.gender
+                                                            : ''
+                                                    }
+                                                    onChange={(e) =>
+                                                        handleSignerFieldChange(
+                                                            'gender',
+                                                            e.target.value || '0',
+                                                        )
+                                                    }
+                                                    className="w-full bg-white border border-theme-subtle rounded-xl px-3 py-2 text-xs font-bold text-theme-secondary focus:ring-2 focus:ring-theme-primary/10 outline-none"
+                                                >
+                                                    <option value="">
+                                                        {t('profile.genderSelectPlaceholder', {
+                                                            defaultValue: 'Bitte Geschlecht wählen...',
+                                                        })}
+                                                    </option>
+                                                    <option value="1">
+                                                        {t('profile.genderMale', {
+                                                            defaultValue: 'Männlich',
+                                                        })}
+                                                    </option>
+                                                    <option value="2">
+                                                        {t('profile.genderFemale', {
+                                                            defaultValue: 'Weiblich',
+                                                        })}
+                                                    </option>
+                                                </select>
+                                            </div>
+                                        )}
+
+                                        <div className="flex items-center justify-between gap-2 pt-1">
+                                            <span className="text-[11px] text-theme-light">
+                                                {t(
+                                                    'voucher.signRequest.signatureOnlyHint',
+                                                    'Änderungen gelten nur für diese Unterschrift.',
+                                                )}
+                                            </span>
+                                            <Button
+                                                type="button"
+                                                variant="secondary"
+                                                size="xs"
+                                                onClick={() => setIsEditingSignerDetails(false)}
+                                                data-testid="signer-done-details-btn"
+                                            >
+                                                {t('common.done', 'Fertig')}
+                                            </Button>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
 
                             <div className="space-y-1.5">
                                 <div className="flex items-center justify-between px-1">
@@ -722,45 +1182,68 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                     placeholder={t('voucher.statementPlaceholder')}
                                     className="w-full bg-white border border-theme-subtle rounded-2xl px-4 py-2.5 text-xs font-medium text-theme-secondary focus:ring-2 focus:ring-theme-primary/10 outline-none shadow-inner-soft transition-all"
                                 />
+                                <p className="text-[11px] text-theme-light px-1">
+                                    {t(
+                                        'voucher.signRequest.statementPublicHint',
+                                        'Wird dauerhaft im Klartext auf dem Gutschein gespeichert.',
+                                    )}
+                                </p>
                             </div>
 
-                            {/* Schutz 1: Wenn requiresGender && !includeDetails */}
-                            {requiresGender && !includeDetails && (
-                                <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex items-start gap-3">
-                                    <AlertTriangle size={18} className="text-amber-600 shrink-0 mt-0.5" />
-                                    <p className="text-xs font-bold text-amber-800 leading-relaxed">
-                                        {t('voucher.signRequest.warnDetailsRequiredForGender')}
-                                    </p>
-                                </div>
-                            )}
-
-                            {/* Schutz 2: Wenn requiresGender && includeDetails && !hasValidGender */}
-                            {requiresGender && includeDetails && !hasValidGender && (
-                                <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl space-y-3">
+                            {/* Schutz: Wenn Standard details.gender verlangt und noch nicht im Profil gespeichert */}
+                            {requiresGender &&
+                                (!hasValidSignerGender ||
+                                    userProfile?.gender !== signerIdentity.gender) && (
+                                <div
+                                    data-testid="signer-gender-card"
+                                    className={`p-4 border rounded-2xl space-y-3 ${
+                                        hasValidSignerGender
+                                            ? 'bg-emerald-50/70 border-emerald-200'
+                                            : 'bg-amber-50 border-amber-200'
+                                    }`}
+                                >
                                     <div className="flex items-start gap-3">
-                                        <AlertCircle size={18} className="text-amber-600 shrink-0 mt-0.5" />
+                                        {hasValidSignerGender ? (
+                                            <CheckCircle2 size={18} className="text-emerald-600 shrink-0 mt-0.5" />
+                                        ) : (
+                                            <AlertCircle size={18} className="text-amber-600 shrink-0 mt-0.5" />
+                                        )}
                                         <div>
-                                            <p className="text-xs font-black uppercase tracking-wider text-amber-900">
+                                            <p
+                                                className={`text-xs font-black uppercase tracking-wider ${
+                                                    hasValidSignerGender
+                                                        ? 'text-emerald-900'
+                                                        : 'text-amber-900'
+                                                }`}
+                                            >
                                                 {t('voucher.signRequest.genderRequiredTitle')}
                                             </p>
-                                            <p className="text-xs font-medium text-amber-800 mt-0.5">
+                                            <p
+                                                className={`text-xs font-medium mt-0.5 ${
+                                                    hasValidSignerGender
+                                                        ? 'text-emerald-800'
+                                                        : 'text-amber-800'
+                                                }`}
+                                            >
                                                 {t('voucher.signRequest.genderRequiredDesc')}
                                             </p>
                                         </div>
                                     </div>
                                     <div className="flex items-center gap-3 pt-1">
                                         <select
-                                            value={selectedGender}
-                                            onChange={(e) => setSelectedGender(e.target.value)}
+                                            data-testid="signer-gender-select"
+                                            value={signerIdentity.gender === '1' || signerIdentity.gender === '2' ? signerIdentity.gender : ''}
+                                            onChange={(e) => handleSignerFieldChange('gender', e.target.value || '0')}
                                             className="flex-1 bg-white border border-amber-300 rounded-xl px-3 py-2 text-xs font-bold text-theme-secondary focus:ring-2 focus:ring-amber-400 outline-none"
                                         >
+                                            <option value="">{t('profile.genderSelectPlaceholder', { defaultValue: 'Bitte Geschlecht wählen...' })}</option>
                                             <option value="1">{t('profile.genderMale', { defaultValue: 'Männlich' })}</option>
                                             <option value="2">{t('profile.genderFemale', { defaultValue: 'Weiblich' })}</option>
                                         </select>
                                         <Button
                                             size="sm"
                                             onClick={handleSaveGenderToProfile}
-                                            disabled={isSavingGender}
+                                            disabled={isSavingGender || !hasValidSignerGender}
                                             className="text-xs shrink-0"
                                         >
                                             {isSavingGender ? t('common.loading') : t('voucher.signRequest.saveGenderAndVerify')}
@@ -785,6 +1268,12 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                                 )}
                                             </p>
                                             <p>{requiredSignatureProgress.summary}</p>
+                                            <p className="text-[11px] text-sky-800/90">
+                                                {t(
+                                                    'voucher.signRequest.requiredSignaturesHint',
+                                                    'The voucher only becomes valid once at least these signatures are present.',
+                                                )}
+                                            </p>
                                         </div>
                                     </div>
                                 )}
@@ -1063,8 +1552,13 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                         disabled={
                             !selectedRole ||
                             isSigning ||
+                            alreadySignedBySelf ||
                             isGuarantorAnchorBlocked ||
-                            (impact !== null && (!impact.isAllowedRole || impact.fatalConflicts.length > 0))
+                            (impact !== null &&
+                                (!impact.isAllowedRole ||
+                                    Boolean(impact.alreadySigned) ||
+                                    Boolean(impact.maxSignaturesReached) ||
+                                    impact.fatalConflicts.length > 0))
                         }
                         className="w-full py-5 rounded-3xl shadow-premium-lg text-lg gap-3 disabled:opacity-30 disabled:grayscale transition-all"
                     >

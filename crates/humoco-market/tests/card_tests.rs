@@ -8,7 +8,7 @@ use humoco_market::{
     render_wire, should_attach_card, sign_sd_card, verify_sd_card, AcceptOutcome, Ad, AdKind,
     CardEnvelope, CardItem, CardPayloadInput, CardStore, DropDescriptor, MarketError, Skill,
     WireFilter, CARD_SD_PADDED_LEN, MAX_BUNDLE_CARD_WIRE_BYTES, MAX_PRICING_CHARS,
-    MAX_QR_SHARE_BYTES, MAX_SKILL_TEXT_CHARS, MAX_SKILL_TITLE_CHARS,
+    MAX_SCREEN_QR_BYTES, MAX_SKILL_TEXT_CHARS, MAX_SKILL_TITLE_CHARS,
 };
 use proptest::prelude::*;
 
@@ -75,6 +75,7 @@ fn sample_items() -> Vec<(CardItem, u8)> {
             CardItem::Ad(Ad {
                 id: new_ad_id(),
                 kind: AdKind::Offer,
+                category: Default::default(),
                 title: "Fresh Sourdough Bread".to_string(),
                 text: Some("Ready for pickup this Friday afternoon".to_string()),
                 pricing: Some("1 Minuto".to_string()),
@@ -213,8 +214,11 @@ fn test_fit_bytes_budget_2900() {
     let items = sample_items();
     let card = sign_sd_card(payload_input, items, &sk).unwrap();
 
-    let qr_wire = render_wire(&card, 1, WireFilter::FitBytes(MAX_QR_SHARE_BYTES)).unwrap();
-    assert!(qr_wire.len() <= MAX_QR_SHARE_BYTES);
+    // Tight FitBytes(MAX_SCREEN_QR_BYTES) returns None when bare_wire exceeds screen QR capacity;
+    // FitBytes(2400) selects high-priority disclosures within budget.
+    assert!(render_wire(&card, 1, WireFilter::FitBytes(MAX_SCREEN_QR_BYTES)).is_none());
+    let qr_wire = render_wire(&card, 1, WireFilter::FitBytes(2400)).unwrap();
+    assert!(qr_wire.len() <= 2400);
 
     let verified = verify_sd_card(&qr_wire).unwrap();
     let decoded = humoco_market::sd_card::decoded_items(&verified);
@@ -267,6 +271,7 @@ fn test_no_ads_wire_filter_fits_7168_with_8_skills() {
         CardItem::Ad(Ad {
             id: new_ad_id(),
             kind: AdKind::Offer,
+            category: Default::default(),
             title: "Omitted Ad".to_string(),
             text: Some("Text".to_string()),
             pricing: None,
@@ -515,6 +520,7 @@ fn test_limits_skills_and_ads() {
                 CardItem::Ad(Ad {
                     id: format!("{:016x}", i + 1),
                     kind: AdKind::Offer,
+                    category: Default::default(),
                     title: format!("Ad {}", i),
                     text: None,
                     pricing: None,
@@ -538,6 +544,7 @@ fn test_limits_skills_and_ads() {
         CardItem::Ad(Ad {
             id: format!("{:016x}", 11),
             kind: AdKind::Offer,
+            category: Default::default(),
             title: "Ad 11".to_string(),
             text: None,
             pricing: None,
@@ -569,6 +576,7 @@ fn test_event_ad_validation_and_500_char_text() {
         CardItem::Ad(Ad {
             id: new_ad_id(),
             kind: AdKind::Event,
+            category: Default::default(),
             title: "Minuto Stammtisch".to_string(),
             text: Some("E".repeat(500)),
             pricing: Some("Kostenlos".to_string()),
@@ -590,6 +598,7 @@ fn test_event_ad_validation_and_500_char_text() {
         CardItem::Ad(Ad {
             id: new_ad_id(),
             kind: AdKind::Event,
+            category: Default::default(),
             title: "Missing date".to_string(),
             text: None,
             pricing: None,
@@ -614,6 +623,7 @@ fn test_event_ad_validation_and_500_char_text() {
         CardItem::Ad(Ad {
             id: new_ad_id(),
             kind: AdKind::Event,
+            category: Default::default(),
             title: "Late event".to_string(),
             text: None,
             pricing: None,
@@ -638,6 +648,7 @@ fn test_event_ad_validation_and_500_char_text() {
         CardItem::Ad(Ad {
             id: new_ad_id(),
             kind: AdKind::Offer,
+            category: Default::default(),
             title: "Bad offer".to_string(),
             text: None,
             pricing: None,
@@ -669,6 +680,7 @@ fn test_ad_duration_and_validity_invariants() {
         CardItem::Ad(Ad {
             id: new_ad_id(),
             kind: AdKind::Offer,
+            category: Default::default(),
             title: "Long Ad".to_string(),
             text: None,
             pricing: None,
@@ -693,6 +705,7 @@ fn test_ad_duration_and_validity_invariants() {
         CardItem::Ad(Ad {
             id: new_ad_id(),
             kind: AdKind::Offer,
+            category: Default::default(),
             title: "Beyond Valid".to_string(),
             text: None,
             pricing: None,
@@ -718,6 +731,7 @@ fn test_ad_duration_and_validity_invariants() {
         CardItem::Ad(Ad {
             id: duplicate_id.clone(),
             kind: AdKind::Offer,
+            category: Default::default(),
             title: "Ad 1".to_string(),
             text: None,
             pricing: None,
@@ -736,6 +750,7 @@ fn test_ad_duration_and_validity_invariants() {
         CardItem::Ad(Ad {
             id: duplicate_id,
             kind: AdKind::Request,
+            category: Default::default(),
             title: "Ad 2".to_string(),
             text: None,
             pricing: None,
@@ -760,6 +775,7 @@ fn test_ad_duration_and_validity_invariants() {
         CardItem::Ad(Ad {
             id: new_ad_id(),
             kind: AdKind::Offer,
+            category: Default::default(),
             title: "Expired Ad".to_string(),
             text: None,
             pricing: None,
@@ -820,16 +836,23 @@ fn test_sent_log_and_versioning() {
 
 #[test]
 fn test_qr_svg_generation() {
-    let sk = make_key(12);
-    let card = sign_sd_card(valid_payload_input(&sk), sample_items(), &sk).unwrap();
-    let wire = render_wire(&card, 1, WireFilter::Full).unwrap();
-    let uri = format!("humoco://card?c={}", wire);
-
-    let svg = encode_qr_svg(uri.as_bytes());
+    let contact_uri = "humoco://contact?did=did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK&name=Alice";
+    let svg = encode_qr_svg(contact_uri.as_bytes());
     assert!(svg.is_ok());
     let svg_str = svg.unwrap();
     assert!(svg_str.starts_with("<svg"));
     assert!(svg_str.ends_with("</svg>"));
+
+    // Oversized signed card URI (> MAX_SCREEN_QR_BYTES) is rejected by encode_qr_svg
+    let sk = make_key(12);
+    let card = sign_sd_card(valid_payload_input(&sk), sample_items(), &sk).unwrap();
+    let wire = render_wire(&card, 1, WireFilter::Full).unwrap();
+    let card_uri = format!("humoco://card?c={}", wire);
+    assert!(card_uri.len() > MAX_SCREEN_QR_BYTES);
+    assert!(matches!(
+        encode_qr_svg(card_uri.as_bytes()),
+        Err(humoco_market::MarketError::Validation(_))
+    ));
 }
 
 #[test]

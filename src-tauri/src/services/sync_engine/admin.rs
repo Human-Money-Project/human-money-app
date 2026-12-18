@@ -4,7 +4,6 @@ use base64::Engine;
 use human_money_core::app_service::AppService;
 use human_money_core::models::conflict::TrustStatus;
 use sha2::Digest;
-use zeroize::Zeroizing;
 
 use crate::models::{
     FrontendError, FrontendMemberPolicyDto, FrontendSyncAdminStatus,
@@ -30,6 +29,18 @@ fn default_policy_for_channel(channel: &str) -> humoco_market::MemberPolicy {
         bridge_min: 2,
         hop2_min: 2,
     }
+}
+
+fn apply_policy_to_all_channels(
+    policies: &mut BTreeMap<String, humoco_market::MemberPolicy>,
+    cp: &humoco_market::MemberPolicy,
+) {
+    for ch in ["card", "wot", "post", "lock"] {
+        policies.insert(ch.to_string(), cp.clone());
+    }
+    let mut backup_policy = cp.clone();
+    backup_policy.hop2_enabled = false;
+    policies.insert("backup".to_string(), backup_policy);
 }
 
 fn validate_admin_quotas(
@@ -101,6 +112,7 @@ fn save_stored_sync_admin(
         |c| &mut c.own_sync_descriptor,
         Some(crate::state::active_own_sync_descriptor(Some(admin))),
     );
+    state.write_cache_slot_for_service(service, |c| &mut c.own_sync_unreachable_url, None);
     Ok(())
 }
 
@@ -569,10 +581,8 @@ pub fn prepare_sync_setup_impl(
     validate_admin_quotas(max_storage_mb, max_mem, max_user_mb)?;
 
     let mut policies = BTreeMap::new();
-    policies.insert("card".to_string(), card_policy.clone().into());
-    for ch in ["wot", "backup", "post", "lock"] {
-        policies.insert(ch.to_string(), default_policy_for_channel(ch));
-    }
+    let card_policy_inner: humoco_market::MemberPolicy = card_policy.clone().into();
+    apply_policy_to_all_channels(&mut policies, &card_policy_inner);
 
     let stored_admin = StoredSyncAdmin {
         descriptor: humoco_market::DropDescriptor {
@@ -897,6 +907,18 @@ pub async fn finalize_sync_setup_impl(
         },
     )?;
 
+    drop(_market_guard);
+    if let Err(e) = crate::services::recovery_service::enqueue_guardian_locator_updates_if_configured(
+        state, session, pw,
+    )
+    .await
+    {
+        log::warn!(
+            "Failed to enqueue guardian locator updates after sync setup: {}",
+            e.message
+        );
+    }
+
     Ok(build_admin_status_dto(
         saved_admin,
         stats,
@@ -1097,7 +1119,7 @@ pub async fn update_sync_admin_config_impl(
     let next_max_user_mb = update.max_user_storage_mb;
 
     if let Some(ref cp) = next_card_policy {
-        admin.policies.insert("card".to_string(), cp.clone());
+        apply_policy_to_all_channels(&mut admin.policies, cp);
     }
     if let Some(ref allow) = next_allow {
         admin.allow = allow.clone();
@@ -1153,7 +1175,7 @@ pub async fn update_sync_admin_config_impl(
                 ));
             }
             if let Some(cp) = next_card_policy.clone() {
-                fresh_admin.policies.insert("card".to_string(), cp);
+                apply_policy_to_all_channels(&mut fresh_admin.policies, &cp);
             }
             if let Some(allow) = next_allow.clone() {
                 fresh_admin.allow = allow;
@@ -1186,37 +1208,61 @@ pub async fn update_sync_admin_config_impl(
     Ok(build_admin_status_dto(saved_admin, stats, pushed_status))
 }
 
-pub fn delete_sync_admin_impl(
+pub async fn delete_sync_admin_impl(
     password: Option<String>,
     state: &AppState,
 ) -> Result<(), FrontendError> {
-    let password_z = password.clone().map(Zeroizing::new);
-    let pw = password_z.as_deref().map(String::as_str);
-    let mut service = state.authorize_and_lock(crate::state::RequiredAccess::Full, pw)?;
-    let admin_opt = load_stored_sync_admin_opt(&mut service, pw)?;
+    let _market_guard = state.market_op_lock.lock().await;
+    let auth = state.authorize_session(crate::state::RequiredAccess::Full, password.as_deref())?;
+    let session = &auth.token;
+    let pw = auth.pw();
 
-    let policy_update = if let Some(ref admin) = admin_opt {
-        prepare_policy_without_sync(state, &mut service, &admin.descriptor.read_url, pw)?
-    } else {
-        None
-    };
+    let had_admin = state.with_session_required(
+        session,
+        "Session changed while deleting sync admin.",
+        |service| {
+        let admin_opt = load_stored_sync_admin_opt(service, pw)?;
 
-    let (next_policy_opt, next_profile_opt) = match policy_update {
-        Some((pol, prof)) => (Some(pol), prof),
-        None => (None, None),
-    };
+        let policy_update = if let Some(ref admin) = admin_opt {
+            prepare_policy_without_sync(state, service, &admin.descriptor.read_url, pw)?
+        } else {
+            None
+        };
 
-    let mut batch = ProfileBatchCommit::new();
-    batch.clear_sync_admin();
-    if let Some(pol) = next_policy_opt {
-        batch.security_policy(pol);
+        let (next_policy_opt, next_profile_opt) = match policy_update {
+            Some((pol, prof)) => (Some(pol), prof),
+            None => (None, None),
+        };
+
+        let mut batch = ProfileBatchCommit::new();
+        batch.clear_sync_admin();
+        if let Some(pol) = next_policy_opt {
+            batch.security_policy(pol);
+        }
+        if let Some(prof) = next_profile_opt {
+            batch.own_market_profile(prof);
+        }
+        batch
+            .commit(state, service, pw)
+            .map_err(FrontendError::from)?;
+        Ok(admin_opt.is_some())
+    },
+    )?;
+
+    drop(_market_guard);
+    if had_admin {
+        if let Err(e) =
+            crate::services::recovery_service::enqueue_guardian_locator_updates_if_configured(
+                state, session, pw,
+            )
+            .await
+        {
+            log::warn!(
+                "Failed to enqueue guardian locator updates after deleting sync admin: {}",
+                e.message
+            );
+        }
     }
-    if let Some(prof) = next_profile_opt {
-        batch.own_market_profile(prof);
-    }
-    batch
-        .commit(state, &mut service, pw)
-        .map_err(FrontendError::from)?;
 
     Ok(())
 }
@@ -1394,6 +1440,18 @@ pub async fn revoke_own_sync_server_impl(
         )?;
     }
 
+    drop(_market_guard);
+    if let Err(e) = crate::services::recovery_service::enqueue_guardian_locator_updates_if_configured(
+        state, session, pw,
+    )
+    .await
+    {
+        log::warn!(
+            "Failed to enqueue guardian locator updates after sync revocation: {}",
+            e.message
+        );
+    }
+
     if !state.is_generation_current(session.generation) {
         return Ok(None);
     }
@@ -1518,5 +1576,30 @@ mod tests {
             compute_channel_members_hash(&["aa".to_string(), "bb".to_string()]),
             compute_channel_members_hash(&["bb".to_string(), "aa".to_string()])
         );
+    }
+
+    #[test]
+    fn p0_apply_policy_to_all_channels_propagates_non_backup_and_keeps_backup_hop1() {
+        let mut policies = BTreeMap::new();
+        let custom_policy = humoco_market::MemberPolicy {
+            direct_min: 1,
+            hop2_enabled: true,
+            bridge_min: 1,
+            hop2_min: 2,
+        };
+        apply_policy_to_all_channels(&mut policies, &custom_policy);
+
+        for ch in ["card", "wot", "post", "lock"] {
+            assert_eq!(
+                policies.get(ch),
+                Some(&custom_policy),
+                "channel {ch} must adopt the updated policy identically"
+            );
+        }
+        let backup = policies.get("backup").expect("backup policy present");
+        assert_eq!(backup.direct_min, 1);
+        assert_eq!(backup.bridge_min, 1);
+        assert_eq!(backup.hop2_min, 2);
+        assert!(!backup.hop2_enabled, "backup must never allow hop2");
     }
 }

@@ -3,6 +3,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 pub mod commands;
+#[cfg(feature = "e2e-pilot")]
+mod e2e_pilot;
 mod gateway_resolver;
 pub(crate) mod intent_reconciliation;
 pub mod l2_lifecycle;
@@ -21,6 +23,7 @@ pub(crate) mod test_support;
 pub use state::AppState;
 
 use chrono::Local;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::fs;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::io::{Read, Write};
@@ -164,6 +167,7 @@ fn push_and_emit_launch_items(app: &AppHandle, raw_items: Vec<String>) {
         }
         let _ = app.emit("humoco://launch-items", &items);
     }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
@@ -482,6 +486,15 @@ pub fn run() {
             startup_items.truncate(MAX_STARTUP_LAUNCH_ITEMS);
 
             // Get the application's data directory
+            #[cfg(feature = "e2e-pilot")]
+            let data_dir = match std::env::var("HUMOCO_DATA_DIR") {
+                Ok(custom) if !custom.trim().is_empty() => std::path::PathBuf::from(custom.trim()),
+                _ => app
+                    .path()
+                    .app_data_dir()
+                    .expect("Failed to find app data directory"),
+            };
+            #[cfg(not(feature = "e2e-pilot"))]
             let data_dir = app
                 .path()
                 .app_data_dir()
@@ -510,7 +523,8 @@ pub fn run() {
 
             let wallet_path = data_dir.join("wallet_data");
             if !wallet_path.exists() {
-                fs::create_dir_all(&wallet_path).expect("Failed to create wallet data directory");
+                crate::services::fs_helpers::create_dir_all_restricted(&wallet_path)
+                    .expect("Failed to create wallet data directory");
             }
             log::debug!("Wallet data directory initialized");
 
@@ -531,6 +545,8 @@ pub fn run() {
             }
             crate::intent_reconciliation::spawn_intent_reconciliation_worker(app.handle().clone());
             crate::services::sync_coordinator::spawn_background_sync_coordinator(app.handle().clone());
+            #[cfg(feature = "e2e-pilot")]
+            crate::e2e_pilot::maybe_start(app.handle());
 
             Ok(())
         })
@@ -588,6 +604,7 @@ pub fn run() {
             recover_wallet_and_set_new_password,
             logout,
             delete_profile,
+            rename_profile,
             verify_profile_password,
             handover_to_this_device,
             unlock_session,
@@ -620,7 +637,6 @@ pub fn run() {
             patch_ui_preferences,
             patch_security_policy,
             get_reach_preset,
-            apply_reach_preset,
             get_storage_usage_summary,
             clear_local_cache,
             log_to_backend,
@@ -692,6 +708,7 @@ pub fn run() {
             get_my_market_profile,
             save_my_market_profile,
             set_card_published,
+            set_card_max_hops,
             upsert_ad,
             set_ad_published,
             renew_ad,
@@ -751,6 +768,8 @@ pub fn run() {
             approve_guardian_recovery_request,
             complete_social_recovery,
             inspect_emergency_kit_uri,
+            export_guardian_share_package,
+            import_recovery_package,
             verify_recovery_rehearsal,
             snooze_recovery_rehearsal,
             export_sync_update_zip,

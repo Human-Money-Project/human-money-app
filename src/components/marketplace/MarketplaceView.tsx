@@ -1,4 +1,5 @@
 // src/components/marketplace/MarketplaceView.tsx
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     ChevronDown,
@@ -13,8 +14,10 @@ import {
 import { formatLastSyncLabel } from '../../utils/appNotices';
 import { isExactSameUserId } from '../../utils/userIdHelper';
 import { Button } from '../ui/Button';
+import { ConfirmationModal } from '../ui/ConfirmationModal';
 import { PageLayout } from '../ui/PageLayout';
 import { PageLoadingState } from '../ui/PageState';
+import { SegmentedTabs } from '../ui/SegmentedTabs';
 import { WotTrustCircleCard } from '../wot/WotTrustCircleCard';
 import { BoardTab } from './BoardTab';
 import { MarketplaceModals } from './MarketplaceModals';
@@ -46,6 +49,45 @@ export function MarketplaceView({
         initialTab,
         initialOpenEditor,
     });
+    const [muteTarget, setMuteTarget] = useState<{ did: string; name: string } | null>(null);
+    const [isMuting, setIsMuting] = useState(false);
+
+    const requestMutePerson = (did: string, name: string) => {
+        setMuteTarget({ did, name });
+    };
+
+    const confirmMutePerson = async () => {
+        if (!muteTarget) return;
+        setIsMuting(true);
+        try {
+            await view.handleMutePerson(muteTarget.did);
+            setMuteTarget(null);
+        } catch {
+            // Error banner handled by useMarketplaceView
+            setMuteTarget(null);
+        } finally {
+            setIsMuting(false);
+        }
+    };
+
+    const muteConfirmationModal = (
+        <ConfirmationModal
+            isOpen={muteTarget !== null}
+            title={t('marketplace.mutePersonConfirmTitle', 'Person ausblenden?')}
+            description={t('marketplace.mutePersonConfirmDesc', {
+                name: muteTarget?.name || t('marketplace.unknownPerson', 'Unbekannte Person'),
+                defaultValue:
+                    'Alle Inserate von {{name}} werden ausgeblendet und die Visitenkarte wird nicht mehr an deine Kontakte weitergeleitet. Du kannst das jederzeit in den Marktplatz-Optionen rückgängig machen.',
+            })}
+            confirmVariant="danger"
+            confirmText={t('marketplace.mutePersonConfirmBtn', 'Ausblenden')}
+            isProcessing={isMuting}
+            onConfirm={confirmMutePerson}
+            onCancel={() => {
+                if (!isMuting) setMuteTarget(null);
+            }}
+        />
+    );
 
     if (view.isLoading) {
         return (
@@ -61,17 +103,21 @@ export function MarketplaceView({
 
     if (view.selectedPerson) {
         return (
-            <MarketPersonView
-                key={view.selectedPerson.recipientDid || view.selectedPerson.did}
-                person={view.selectedPerson}
-                initialInquiryAd={view.inquiryTargetAd}
-                mediaAutoLoadMaxHops={view.mediaAutoLoadMaxHops}
-                wifiOnly={view.marketPollWifiOnly}
-                onBack={() => {
-                    view.setSelectedPersonDid(null);
-                    view.setInquiryTargetAd(null);
-                }}
-            />
+            <>
+                <MarketPersonView
+                    key={view.selectedPerson.recipientDid || view.selectedPerson.did}
+                    person={view.selectedPerson}
+                    initialInquiryAd={view.inquiryTargetAd}
+                    mediaAutoLoadMaxHops={view.mediaAutoLoadMaxHops}
+                    wifiOnly={view.marketPollWifiOnly}
+                    onMutePerson={requestMutePerson}
+                    onBack={() => {
+                        view.setSelectedPersonDid(null);
+                        view.setInquiryTargetAd(null);
+                    }}
+                />
+                {muteConfirmationModal}
+            </>
         );
     }
 
@@ -86,6 +132,8 @@ export function MarketplaceView({
                         myProfile={view.currentProfile}
                         onUpdateMyProfile={view.handleUpdateMyProfileOptions}
                         storedCardCount={view.snapshot?.storedCardCount}
+                        mutedPeople={view.snapshot?.mutedPeople}
+                        onUnmutePerson={view.handleUnmutePerson}
                         onSettingsChanged={() => view.refreshData(false)}
                         onClose={() => view.setIsOptionsOpen(false)}
                         hasSyncService={(view.connectedSyncCount ?? 0) > 0}
@@ -94,7 +142,7 @@ export function MarketplaceView({
                 ) : null
             }
             actions={
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                     <Button
                         size="sm"
                         variant="outline"
@@ -112,9 +160,13 @@ export function MarketplaceView({
                     </Button>
                     <Button
                         size="sm"
-                        variant={view.isOptionsOpen ? 'primary' : 'outline'}
+                        variant={view.isOptionsOpen ? 'secondary' : 'outline'}
                         onClick={() => view.setIsOptionsOpen((prev) => !prev)}
-                        className="flex items-center gap-1.5"
+                        className={
+                            view.isOptionsOpen
+                                ? 'flex items-center gap-1.5 border-theme-primary bg-theme-primary/10 text-theme-secondary font-bold'
+                                : 'flex items-center gap-1.5'
+                        }
                         data-testid="toggle-marketplace-options-button"
                         title={t('marketplace.optionsTitle', 'Marktplatz-Optionen & Reichweite')}
                         aria-label={t('marketplace.optionsTitle', 'Marktplatz-Optionen & Reichweite')}
@@ -153,83 +205,43 @@ export function MarketplaceView({
 
                 {/* Segmented Control Tabs & Last Updated */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div className="inline-flex p-1 bg-theme-subtle/40 rounded-2xl border border-theme-subtle/60 shadow-xs self-center sm:self-auto">
-                        <button
-                            type="button"
-                            onClick={() => view.setActiveTab('board')}
-                            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                                view.activeTab === 'board'
-                                    ? 'bg-white text-theme-secondary shadow-xs font-black'
-                                    : 'text-theme-light hover:text-theme-secondary'
-                            }`}
-                        >
-                            <LayoutGrid size={15} />
-                            <span>{t('marketplace.tabBoard', 'Pinnwand')}</span>
-                            {view.snapshot && view.snapshot.board.length > 0 && (
-                                <span
-                                    className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                                        view.activeTab === 'board'
-                                            ? 'bg-theme-primary/10 text-theme-primary font-bold'
-                                            : 'bg-theme-subtle/50 text-theme-light'
-                                    }`}
-                                >
-                                    {view.snapshot.board.length}
-                                </span>
-                            )}
-                        </button>
-
-                        <button
-                            type="button"
-                            onClick={() => view.setActiveTab('people')}
-                            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                                view.activeTab === 'people'
-                                    ? 'bg-white text-theme-secondary shadow-xs font-black'
-                                    : 'text-theme-light hover:text-theme-secondary'
-                            }`}
-                        >
-                            <Users size={15} />
-                            <span>{t('marketplace.tabPeople', 'Menschen')}</span>
-                            {view.snapshot && view.snapshot.people.length > 0 && (
-                                <span
-                                    className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                                        view.activeTab === 'people'
-                                            ? 'bg-theme-primary/10 text-theme-primary font-bold'
-                                            : 'bg-theme-subtle/50 text-theme-light'
-                                    }`}
-                                >
-                                    {view.snapshot.people.length}
-                                </span>
-                            )}
-                        </button>
-
-                        <button
-                            type="button"
-                            onClick={() => {
-                                view.setActiveTab('mine');
+                    <SegmentedTabs<MarketplaceTab>
+                        className="self-center sm:self-auto"
+                        activeTab={view.activeTab}
+                        onChange={(tab) => {
+                            view.setActiveTab(tab);
+                            if (tab === 'mine') {
                                 view.setSelectedPersonDid(null);
                                 view.setInquiryTargetAd(null);
-                            }}
-                            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                                view.activeTab === 'mine'
-                                    ? 'bg-white text-theme-secondary shadow-xs font-black'
-                                    : 'text-theme-light hover:text-theme-secondary'
-                            }`}
-                        >
-                            <User size={15} />
-                            <span>{t('marketplace.tabMine', 'Meins')}</span>
-                            {view.totalMineAdsCount > 0 && (
-                                <span
-                                    className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                                        view.activeTab === 'mine'
-                                            ? 'bg-theme-primary/10 text-theme-primary font-bold'
-                                            : 'bg-theme-subtle/50 text-theme-light'
-                                    }`}
-                                >
-                                    {view.totalMineAdsCount}
-                                </span>
-                            )}
-                        </button>
-                    </div>
+                            }
+                        }}
+                        tabs={[
+                            {
+                                id: 'board',
+                                label: t('marketplace.tabBoard', 'Pinnwand'),
+                                icon: <LayoutGrid size={15} />,
+                                badge:
+                                    view.snapshot && view.snapshot.board.length > 0
+                                        ? view.snapshot.board.length
+                                        : undefined,
+                            },
+                            {
+                                id: 'people',
+                                label: t('marketplace.tabPeople', 'Menschen'),
+                                icon: <Users size={15} />,
+                                badge:
+                                    view.snapshot && view.snapshot.people.length > 0
+                                        ? view.snapshot.people.length
+                                        : undefined,
+                            },
+                            {
+                                id: 'mine',
+                                label: t('marketplace.tabMine', 'Meins'),
+                                icon: <User size={15} />,
+                                badge: view.totalMineAdsCount > 0 ? view.totalMineAdsCount : undefined,
+                            },
+                        ]}
+                    />
                     {view.lastSyncAt && (
                         <span
                             className="text-[11px] text-theme-light self-center sm:self-auto"
@@ -254,6 +266,7 @@ export function MarketplaceView({
                             items={view.snapshot?.board || []}
                             people={view.snapshot?.people || []}
                             myCoordinates={view.currentProfile.profile.coordinates}
+                            myPictureUrl={view.currentProfile.profile.pictureUrl}
                             maxDistanceKm={view.maxDistanceKm}
                             onMaxDistanceChange={view.setMaxDistanceKm}
                             mediaAutoLoadMaxHops={view.mediaAutoLoadMaxHops}
@@ -268,6 +281,7 @@ export function MarketplaceView({
                             }
                             onInquire={view.handleBoardInquire}
                             onPay={view.handleBoardPay}
+                            onMutePerson={requestMutePerson}
                             onOwnerClick={(ownerDid, isOwn) => {
                                 if (
                                     isOwn ||
@@ -359,6 +373,7 @@ export function MarketplaceView({
                 }}
                 onConfirmPublishAndAd={view.handleConfirmPublishAndAd}
             />
+            {muteConfirmationModal}
         </PageLayout>
     );
 }

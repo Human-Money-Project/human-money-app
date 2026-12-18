@@ -1,6 +1,7 @@
 import { useState, useEffect, FormEvent, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { voucherService } from "../../services/voucherService";
+import { settingsService } from "../../services/settingsService";
 import { Button } from "../ui/Button";
 import { useSession } from "../../context/SessionContext";
 import { protectCommandOptions } from "../../services/commandPolicy";
@@ -9,6 +10,7 @@ import { ModalShell } from "../ui/ModalShell";
 import { isBackendError, translateError } from "../../utils/errorHelper";
 import { PageLayout } from "../ui/PageLayout";
 import { AlertBanner } from "../ui/AlertBanner";
+import { HelpIcon } from "../ui/HelpIcon";
 import { useOptionalNavigation } from "../../context/NavigationContext";
 import { 
     ShieldAlert, 
@@ -20,9 +22,11 @@ import {
     WifiOff
 } from "lucide-react";
 
-import type { VoucherDetails, ExpectedL2Committee } from "../../types";
+import type { VoucherDetails, ExpectedL2Committee, FrontendLifecycleStateDto } from "../../types";
+import { evaluateWalletSyncAlert } from "../../utils/walletSyncAlert";
 import { useVoucherCreation, standardRequiresCreatorGender } from "../../hooks/useVoucherCreation";
 import { translateSignatureRole } from "../../utils/signatureHints";
+import { summarizeDisclosedFields } from "../../utils/profileDisclosure";
 import { VoucherBasicsForm } from "../voucher/VoucherBasicsForm";
 import { CreatorIdentityForm } from "../voucher/CreatorIdentityForm";
 
@@ -61,12 +65,15 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
         setIdentity,
         handleStandardChange,
         handleLoadProfile,
+        handleClearOptionalFields,
         validate,
         prepareVoucherData,
-        setIsLoading
+        setIsLoading,
+        requiresOfflineOnlyConfirm,
     } = useVoucherCreation();
 
     const [feedback, setFeedback] = useState<{ type: 'error' | 'success', msg: string } | null>(null);
+    const [lifecycleState, setLifecycleState] = useState<FrontendLifecycleStateDto | null>(null);
     const [showConfirm, setShowConfirm] = useState(false);
     const [showTestVoucherWarning, setShowTestVoucherWarning] = useState(false);
     const [showL2UnavailableModal, setShowL2UnavailableModal] = useState(false);
@@ -79,14 +86,32 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
     } | null>(null);
 
     const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const feedbackRef = useRef<HTMLDivElement | null>(null);
 
     useEffect(() => {
+        let active = true;
+        if (typeof settingsService?.getConfig === 'function') {
+            Promise.resolve(settingsService.getConfig())
+                .then((cfg) => {
+                    if (active) setLifecycleState(cfg?.lifecycle ?? null);
+                })
+                .catch(() => {});
+        }
         return () => {
+            active = false;
             if (timerRef.current) {
                 clearTimeout(timerRef.current);
             }
         };
     }, []);
+
+    useEffect(() => {
+        if (feedback?.type === 'error') {
+            feedbackRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        }
+    }, [feedback]);
+
+    const syncAlertSummary = evaluateWalletSyncAlert(lifecycleState, t);
 
     const fieldLabels: Record<string, string> = {
         standard: t('voucher.create.voucherType'),
@@ -121,7 +146,7 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
 
     const handleCreateClick = (event: FormEvent) => {
         event.preventDefault();
-        if (isLoading || isParsingStandard) return;
+        if (isLoading || isParsingStandard || syncAlertSummary.isSpendBlocked) return;
         
         const currentErrors = validate();
         if (Object.keys(currentErrors).length > 0) {
@@ -231,8 +256,16 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
             onBack={onCancel}
         >
             <div className="max-w-5xl mx-auto space-y-8 pb-20">
+                {syncAlertSummary.isSpendBlocked && (
+                    <AlertBanner variant="error" title={syncAlertSummary.title}>
+                        {syncAlertSummary.description}
+                    </AlertBanner>
+                )}
+
                 {feedback && (
-                    <AlertBanner variant={feedback.type}>{feedback.msg}</AlertBanner>
+                    <div ref={feedbackRef} data-testid="create-voucher-feedback">
+                        <AlertBanner variant={feedback.type}>{feedback.msg}</AlertBanner>
+                    </div>
                 )}
 
                 <form onSubmit={handleCreateClick} noValidate className="space-y-8">
@@ -271,6 +304,7 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                         identity={identity}
                         onIdentityChange={setIdentity}
                         onLoadProfile={handleLoadProfile}
+                        onClearOptionalFields={handleClearOptionalFields}
                         errors={errors}
                         firstNameRef={firstNameRef}
                         lastNameRef={lastNameRef}
@@ -282,7 +316,12 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                         <AlertBanner 
                             variant="warning" 
                             icon={<Info size={20} className="text-amber-600" />} 
-                            title={t('voucher.create.publicDataNotice')}
+                            title={
+                                <span className="inline-flex items-center gap-1.5">
+                                    <span>{t('voucher.create.publicDataNotice')}</span>
+                                    <HelpIcon topic="voucherDisclosure" size={14} />
+                                </span>
+                            }
                         >
                             {t('voucher.create.publicDataNoticeDesc')}
                         </AlertBanner>
@@ -295,7 +334,16 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                                 <span className="text-xs font-bold">{t('voucher.create.missingPrefix')}{getMissingFieldNames(errors)}</span>
                             </div>
                         )}
-                        <Button type="submit" disabled={isLoading || isParsingStandard} className="w-full sm:w-auto sm:min-w-[320px] py-5 rounded-3xl shadow-premium-lg text-lg gap-3">
+                        <Button
+                            type="submit"
+                            disabled={
+                                isLoading ||
+                                isParsingStandard ||
+                                syncAlertSummary.isSpendBlocked ||
+                                (requiresOfflineOnlyConfirm && !allowOfflineOnly)
+                            }
+                            className="w-full sm:w-auto sm:min-w-[320px] py-5 rounded-3xl shadow-premium-lg text-lg gap-3"
+                        >
                             {isLoading ? <Clock className="animate-spin" size={24} /> : <PlusCircle size={24} />}
                             {isLoading ? t('voucher.create.creating') : t('voucher.create')}
                         </Button>
@@ -330,11 +378,44 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                             {t('voucher.create.confirmDescription')}
                         </p>
                         {(() => {
+                            const disclosed = summarizeDisclosedFields(
+                                identity,
+                                { includeGender: requiresGender },
+                                t,
+                            );
+                            if (disclosed.length === 0) return null;
+                            return (
+                                <div
+                                    data-testid="create-confirm-disclosed-fields"
+                                    className="p-3.5 rounded-2xl bg-bg-app/70 border border-theme-subtle space-y-2 text-left"
+                                >
+                                    <p className="text-[10px] font-black uppercase tracking-widest text-theme-light">
+                                        {t(
+                                            'voucher.create.confirmDisclosedHeader',
+                                            'Im Gutschein dauerhaft sichtbar',
+                                        )}
+                                    </p>
+                                    <dl className="space-y-1 text-xs">
+                                        {disclosed.map((item) => (
+                                            <div key={item.key} className="flex justify-between gap-3">
+                                                <dt className="font-semibold text-theme-light shrink-0">
+                                                    {item.label}
+                                                </dt>
+                                                <dd className="font-bold text-theme-secondary text-right break-words min-w-0">
+                                                    {item.value}
+                                                </dd>
+                                            </div>
+                                        ))}
+                                    </dl>
+                                </div>
+                            );
+                        })()}
+                        {(() => {
                             const preparedReqs = prepareVoucherData().requiredSignatures;
                             const entries = preparedReqs ? Object.entries(preparedReqs) : [];
                             if (entries.length === 0) return null;
                             const summary = entries
-                                .map(([role, count]) => `${count} ${translateSignatureRole(role, t)}`)
+                                .map(([role, count]) => `${count}× ${translateSignatureRole(role, t)}`)
                                 .join(", ");
                             return (
                                 <p

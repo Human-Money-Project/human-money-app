@@ -9,7 +9,7 @@ import { logger } from '../../utils/log';
 import { AuthLayout } from './AuthLayout';
 import { DeviceLockoutModal, PostHandoverSuccessModal } from './DeviceLockoutModals';
 import { LoginCredentialPanel, LoginOnboardingCards } from './LoginCredentialPanel';
-import { LoginDeleteModals } from './ProfileDeleteModals';
+import { LoginDeleteModals, ProfileRenameModal } from './ProfileDeleteModals';
 import { ResumeSocialRecoveryBanner } from './ResumeSocialRecoveryBanner';
 import { useLoginFlow } from './useLoginFlow';
 
@@ -60,7 +60,6 @@ export function Login({
                     flow.setDeletePassword('');
                     flow.setDeleteError('');
                 }}
-                zIndexClass="z-50"
             />
 
             <DeviceLockoutModal
@@ -80,7 +79,6 @@ export function Login({
                     flow.setShowCloneUI(false);
                     flow.setFeedback('', null);
                 }}
-                zIndexClass="z-50"
             />
 
             <LoginDeleteModals
@@ -106,6 +104,21 @@ export function Login({
                     flow.setDeleteError('');
                     flow.setDeletePassword('');
                 }}
+            />
+            <ProfileRenameModal
+                isOpen={flow.showRenameModal}
+                value={flow.renameValue}
+                error={flow.renameError}
+                isSaving={flow.isRenaming}
+                onChange={(val) => {
+                    flow.setRenameValue(val);
+                    flow.setRenameError('');
+                }}
+                onCancel={() => {
+                    flow.setShowRenameModal(false);
+                    flow.setRenameError('');
+                }}
+                onConfirm={flow.handleRenameProfile}
             />
 
             <PostHandoverSuccessModal
@@ -133,7 +146,7 @@ export function Login({
                             <h1 className="text-2xl sm:text-4xl font-black text-theme-primary tracking-tighter leading-none">
                                 HUMAN MONEY
                             </h1>
-                            <p className="text-[9px] sm:text-[10px] font-black uppercase tracking-[0.4em] text-theme-light">
+                            <p className="text-[9px] sm:text-[10px] font-black uppercase tracking-[0.2em] sm:tracking-[0.4em] text-theme-light">
                                 {flow.profiles.length > 0
                                     ? t('auth.loginToYourWallet')
                                     : t('dashboard.welcomeTitle')}
@@ -168,6 +181,7 @@ export function Login({
                                 flow.setShowCloneUI(false);
                                 flow.setFeedback('', null);
                             }}
+                            onRequestRename={flow.handleOpenRename}
                             onRequestDelete={() => {
                                 flow.setShowDeletePasswordPrompt(true);
                                 flow.setDeletePassword('');
@@ -218,7 +232,7 @@ export function Login({
                             feedbackType={flow.feedbackType}
                         />
                     ) : (
-                        <div className="space-y-6 pt-6">
+                        <div className="space-y-4 sm:space-y-6 pt-2 sm:pt-6">
                             <LoginOnboardingCards
                                 onSwitchToCreate={onSwitchToCreate}
                                 onSwitchToRestoreBackup={onSwitchToRestoreBackup}
@@ -226,11 +240,11 @@ export function Login({
                         </div>
                     )}
 
-                    <div className="pt-4 border-t border-theme-subtle/40 flex flex-col items-center gap-1.5 text-center">
+                    <div className="pt-3 sm:pt-4 border-t border-theme-subtle/40 flex flex-col items-center gap-1.5 text-center">
                         <button
                             type="button"
                             onClick={() => navigate({ view: 'help_center' })}
-                            className="text-xs text-theme-primary hover:text-theme-primary/85 font-bold hover:underline focus:outline-none flex items-center gap-1.5 mt-4 cursor-pointer transition-colors"
+                            className="text-xs text-theme-primary hover:text-theme-primary/85 font-bold hover:underline focus:outline-none flex items-center gap-1.5 mt-1 sm:mt-4 cursor-pointer transition-colors"
                         >
                             <BookOpen size={14} /> {t('helpCenter.readConceptLink')}
                         </button>
@@ -244,7 +258,7 @@ export function Login({
                                     logger.error(`Failed to open URL: ${stringifyError(err)}`);
                                 }
                             }}
-                            className="text-xs text-theme-light hover:text-theme-secondary hover:underline focus:outline-none mt-2 font-medium cursor-pointer"
+                            className="text-xs text-theme-light hover:text-theme-secondary hover:underline focus:outline-none mt-1 sm:mt-2 font-medium cursor-pointer"
                         >
                             {t('auth.supportTeaserLink')}
                         </button>

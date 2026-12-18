@@ -207,7 +207,7 @@ export function useMarketplaceView({
                 logger.error('Failed to load market snapshot: ' + stringifyError(err));
                 setError(translateError(err, t));
             } finally {
-                if (isInitial && mountedRef.current && seq === refreshSeqRef.current) {
+                if (mountedRef.current && seq === refreshSeqRef.current) {
                     setIsLoading(false);
                 }
             }
@@ -389,7 +389,6 @@ export function useMarketplaceView({
     };
 
     const handleUpdateMyProfileOptions = async (patch: {
-        maxHops?: number;
         validityYears?: number;
         allowInquiries?: boolean;
     }) => {
@@ -399,7 +398,7 @@ export function useMarketplaceView({
                 profile: myProfile.profile,
                 visibility: myProfile.visibility,
                 skills: myProfile.skills,
-                maxHops: patch.maxHops ?? myProfile.maxHops,
+                maxHops: myProfile.maxHops,
                 validityYears: patch.validityYears ?? myProfile.validityYears ?? 2,
                 allowInquiries: patch.allowInquiries ?? myProfile.allowInquiries,
                 published: myProfile.published,
@@ -520,6 +519,56 @@ export function useMarketplaceView({
         navigate({ view: 'send_vouchers', initialRecipientId: ownerDid });
     };
 
+    const handleMutePerson = useCallback(
+        async (did: string) => {
+            try {
+                await protectAction(async (pwd) => {
+                    const cfg = await settingsService.getConfig();
+                    const existing = cfg.uiPreferences.mutedMarketDids ?? [];
+                    const next = existing.some((d) => isSameRootIdentity(d, did))
+                        ? existing
+                        : [...existing, did];
+                    await settingsService.patchUiPreferences(
+                        { mutedMarketDids: next },
+                        pwd || undefined,
+                    );
+                });
+                if (selectedPersonDid && isSameRootIdentity(selectedPersonDid, did)) {
+                    setSelectedPersonDid(null);
+                    setInquiryTargetAd(null);
+                }
+                await refreshData(false);
+            } catch (err) {
+                logger.error('Failed to mute market person: ' + stringifyError(err));
+                setError(translateError(err, t));
+                throw err;
+            }
+        },
+        [protectAction, refreshData, selectedPersonDid, t],
+    );
+
+    const handleUnmutePerson = useCallback(
+        async (did: string) => {
+            try {
+                await protectAction(async (pwd) => {
+                    const cfg = await settingsService.getConfig();
+                    const existing = cfg.uiPreferences.mutedMarketDids ?? [];
+                    const next = existing.filter((d) => !isSameRootIdentity(d, did));
+                    await settingsService.patchUiPreferences(
+                        { mutedMarketDids: next },
+                        pwd || undefined,
+                    );
+                });
+                await refreshData(false);
+            } catch (err) {
+                logger.error('Failed to unmute market person: ' + stringifyError(err));
+                setError(translateError(err, t));
+                throw err;
+            }
+        },
+        [protectAction, refreshData, t],
+    );
+
     const selectedPerson = useMemo(() => {
         if (!selectedPersonDid || !snapshot) return null;
         return (
@@ -598,5 +647,7 @@ export function useMarketplaceView({
         handleManualSync,
         handleBoardInquire,
         handleBoardPay,
+        handleMutePerson,
+        handleUnmutePerson,
     };
 }

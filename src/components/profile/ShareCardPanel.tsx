@@ -91,13 +91,13 @@ export const ShareCardPanel: React.FC<ShareCardPanelProps> = ({
 
     return (
         <div className={className} data-testid={testId}>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                 <Button
                     type="button"
                     variant="primary"
                     onClick={handleSaveFile}
                     disabled={isSavingFile || !fileWire}
-                    className="h-auto py-3 px-3.5 flex items-start gap-2.5 text-left shadow-sm"
+                    className="h-auto py-3 px-3.5 flex items-start gap-2.5 text-left shadow-sm min-w-0"
                     data-testid="share-card-save-file-button"
                 >
                     <Download size={18} className="shrink-0 mt-0.5" />
@@ -105,7 +105,7 @@ export const ShareCardPanel: React.FC<ShareCardPanelProps> = ({
                         <div className="text-xs font-bold">
                             {t('marketplace.saveCardFileBtn', 'Als Datei speichern / teilen (.hmcard)')}
                         </div>
-                        <div className="text-[10px] opacity-90 truncate">
+                        <div className="text-[10px] opacity-90 break-words">
                             {t('marketplace.saveCardFileDesc', 'Empfohlen für Bluetooth, AirDrop & Chat')}
                         </div>
                     </div>
@@ -116,7 +116,7 @@ export const ShareCardPanel: React.FC<ShareCardPanelProps> = ({
                     variant="outline"
                     onClick={handleCopyLink}
                     disabled={!shareUri}
-                    className="h-auto py-3 px-3.5 flex items-start gap-2.5 text-left border-theme-subtle hover:border-theme-primary/30"
+                    className="h-auto py-3 px-3.5 flex items-start gap-2.5 text-left border-theme-subtle hover:border-theme-primary/30 min-w-0"
                     data-testid="share-card-copy-link-button"
                 >
                     {linkCopied ? (
@@ -128,8 +128,8 @@ export const ShareCardPanel: React.FC<ShareCardPanelProps> = ({
                         <div className="text-xs font-bold text-theme-secondary">
                             {linkCopied ? t('marketplace.linkCopied', 'Link kopiert!') : t('marketplace.copyCardLinkBtn', 'Link kopieren')}
                         </div>
-                        <div className="text-[10px] text-theme-light truncate">
-                            {t('marketplace.copyCardLinkDesc', 'Kopiert humoco://card Link')}
+                        <div className="text-[10px] text-theme-light break-words">
+                            {t('marketplace.copyCardLinkDesc', 'Direktlink in die Zwischenablage kopieren')}
                         </div>
                     </div>
                 </Button>
@@ -188,7 +188,7 @@ export const ShareCardPanel: React.FC<ShareCardPanelProps> = ({
                             {t('marketplace.qrTooLargeTitle', 'Zu groß für QR-Code')}
                         </h4>
                         <p className="text-[11px] text-theme-light max-w-xs mx-auto leading-relaxed">
-                            {t('marketplace.qrTooLargeDesc', 'Aufgrund umfangreicher Angaben ist der Datenumfang zu groß für einen QR-Code. Bitte teile die Visitenkarte als Datei oder Direktlink.')}
+                            {t('marketplace.qrTooLargeDesc', 'Die signierte Visitenkarte ist für einen zuverlässigen QR-Code zu groß. Nutze den Schnellkontakt-QR (lädt die Karte über Sync) oder teile sie als Datei bzw. Direktlink.')}
                         </p>
                     </div>
                 )}

@@ -8,6 +8,7 @@ import { useUiMode } from '../../context/UiModeContext';
 import { profileService } from '../../services/profileService';
 import { integrityService } from '../../services/integrityService';
 import { postService } from '../../services/postService';
+import { voucherService } from '../../services/voucherService';
 import { error } from "@tauri-apps/plugin-log";
 import { stringifyError } from '../../utils/errorHelper';
 import { openOwnProfileEditor } from '../../utils/syncEvents';
@@ -32,27 +33,8 @@ import {
   MessageSquare
 } from 'lucide-react';
 
-export const INTERNAL_VIEWS = [
-  'logged_in', 
-  'wallet', 
-  'marketplace',
-  'messages',
-  'transaction_history', 
-  'address_book', 
-  'conflict_list', 
-  'settings', 
-  'create_voucher', 
-  'send_vouchers', 
-  'receive_bundle', 
-  'voucher_details', 
-  'conflict_details',
-  'receive_success',
-  'transfer_success',
-  'sign_request',
-  'support',
-  'bug_report',
-  'help_center'
-];
+import { INTERNAL_VIEWS } from './shellRoutes';
+export { INTERNAL_VIEWS };
 
 export interface SidebarProps {
   openClaimsCount?: number;
@@ -89,14 +71,23 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
     if (openClaimsCount !== undefined || !isLoggedIn) return;
     let isMounted = true;
     const loadClaimsCount = () => {
-      integrityService
-        .getDoubleSpendConflicts()
-        .then((conflicts) => {
+      const summariesPromise =
+        typeof voucherService?.getSummaries === 'function'
+          ? Promise.resolve(voucherService.getSummaries()).catch(() => [])
+          : Promise.resolve([]);
+      Promise.all([
+        integrityService.getDoubleSpendConflicts().catch(() => []),
+        summariesPromise,
+      ])
+        .then(([conflicts, summaries]) => {
           if (!isMounted) return;
           const unresolved = (conflicts || []).filter(
             (c) => !c.localOverride && (!c.conflictRole || c.conflictRole === 'victim')
           ).length;
-          setFetchedClaimsCount(unresolved);
+          const quarantined = Array.isArray(summaries)
+            ? summaries.filter((v) => v.status === 'quarantined').length
+            : 0;
+          setFetchedClaimsCount(Math.max(unresolved, quarantined));
         })
         .catch(() => {});
     };
@@ -194,18 +185,19 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
       {/* Sidebar Overlay for Mobile */}
       {isSidebarOpen && (
         <div 
-          className="fixed inset-0 z-30 bg-black/40 backdrop-blur-sm transition-opacity md:hidden"
+          className="fixed inset-0 z-40 bg-black/40 backdrop-blur-sm transition-opacity md:hidden"
           onClick={() => setSidebarOpen(false)}
         />
       )}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-72 transform bg-white dark:bg-gray-900 shadow-2xl transition-all duration-300 ease-in-out will-change-transform md:relative ${
+        className={`fixed inset-y-0 left-0 z-50 w-72 md:w-64 lg:w-72 transform bg-white shadow-2xl transition-all duration-300 ease-in-out will-change-transform md:relative ${
           isSidebarOpen ? "translate-x-0" : "max-md:-translate-x-full"
-        } md:translate-x-0 flex flex-col border-r border-theme-subtle`}
+        } md:translate-x-0 flex flex-col border-r border-theme-subtle pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]`}
       >
         {/* Profile Header */}
-        <div className="p-3 border-b border-theme-subtle bg-bg-app/30 flex items-center justify-between gap-2 shrink-0">
+        <div className="px-3 py-2.5 min-h-16 flex flex-col justify-center gap-1.5 border-b border-theme-subtle bg-bg-app/30 shrink-0">
+          <div className="flex items-center justify-between gap-2">
           <div
             onClick={() => {
               if (!hasCachedSession && sessionTimeoutSeconds !== 0) {
@@ -238,13 +230,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
                 : "hover:bg-theme-primary/5"
             }`}
           >
-            <div className="ring-2 ring-theme-primary/20 rounded-full p-0.5 shadow-sm shrink-0">
-              <UserAvatar
-                size={34}
-                pictureUrl={userAvatarUrl}
-                name={displayProfileName || profileName || t('common.guest')}
-              />
-            </div>
+            <UserAvatar
+              size={44}
+              pictureUrl={userAvatarUrl}
+              name={displayProfileName || profileName || t('common.guest')}
+              className="ring-2 ring-theme-primary/25 shadow-sm"
+            />
             <div className="flex flex-col min-w-0 flex-1">
               <h2 className="text-sm font-bold text-theme-secondary truncate flex items-center gap-1.5">
                 {(displayProfileName || profileName) || (hasCachedSession ? t('auth.loggedIn') : t('auth.sessionLocked'))}
@@ -262,7 +253,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
                 <div className="mt-1 flex items-center gap-1.5 flex-wrap">
                   <span
                     data-testid="sidebar-access-mode-badge"
-                    className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold tracking-wide border bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800/50"
+                    className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold tracking-wide border bg-sky-50 text-sky-800 border-sky-200"
                   >
                     {t('auth.quickPinModeBadge')}
                   </span>
@@ -281,23 +272,16 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
                   )}
                 </div>
               )}
-              {isExpert && userId && (
-                <div
-                  className="mt-1 min-w-0 max-w-full"
-                  data-testid="sidebar-user-id"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <TechId value={userId} kind="did" compact truncateMiddle />
-                </div>
-              )}
             </div>
           </div>
           {hasCachedSession && (
             <button
               type="button"
+              data-testid="sidebar-lock-session-btn"
               onClick={(e) => {
                 e.stopPropagation();
-                lockSession();
+                setSidebarOpen(false);
+                void lockSession({ showLockScreen: true });
               }}
               title={t('auth.lockSession')}
               className="p-2 text-theme-light hover:text-theme-primary hover:bg-theme-primary/10 rounded-xl transition-colors cursor-pointer shrink-0"
@@ -305,21 +289,30 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
               <Lock size={16} />
             </button>
           )}
+          </div>
+          {isExpert && userId && (
+            <div
+              className="w-full min-w-0 px-0.5"
+              data-testid="sidebar-user-id"
+            >
+              <TechId value={userId} kind="did" compact truncateMiddle />
+            </div>
+          )}
         </div>
 
         {/* Navigation Content */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-4 pt-4 pb-8 space-y-6 scrollbar-hide">
+        <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-2 pb-2 space-y-3">
           {navGroups.map((group) => {
             const visibleItems = group.items.filter(
               (item) => item.mode !== 'expert' || isExpert
             );
             if (visibleItems.length === 0) return null;
             return (
-            <div key={group.label} className="space-y-2">
-              <h3 className="px-4 text-[11px] font-bold text-theme-placeholder uppercase tracking-[0.15em]">
+            <div key={group.label} className="space-y-1">
+              <h3 className="px-3 text-[11px] font-bold text-theme-placeholder uppercase tracking-[0.15em]">
                 {group.label}
               </h3>
-              <div className="space-y-1">
+              <div className="space-y-0.5">
                 {visibleItems.map((item) => {
                   const active = isActive(item.id);
                   return (
@@ -329,7 +322,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
                         navigate(item.view);
                         setSidebarOpen(false);
                       }}
-                      className={`w-full group flex items-center justify-between px-4 py-2.5 rounded-xl transition-all duration-200 cursor-pointer ${
+                      className={`w-full group flex items-center justify-between px-3 py-1.5 rounded-xl transition-all duration-200 cursor-pointer ${
                         active 
                           ? "bg-theme-primary/10 text-theme-primary font-semibold shadow-sm" 
                           : "text-theme-light hover:bg-bg-app hover:text-theme-secondary"
@@ -372,10 +365,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
                   navigate({ view: 'conflict_list' });
                   setSidebarOpen(false);
                 }}
-                className={`w-full group flex items-center justify-between px-4 py-2.5 rounded-xl transition-all duration-200 cursor-pointer ${
+                className={`w-full group flex items-center justify-between px-4 py-2 rounded-xl transition-all duration-200 cursor-pointer ${
                   isActive('conflict_list')
-                    ? "bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 font-semibold shadow-sm"
-                    : "text-rose-600 hover:bg-rose-50/60 dark:hover:bg-rose-950/30"
+                    ? "bg-rose-50 text-rose-700 font-semibold shadow-sm"
+                    : "text-rose-600 hover:bg-rose-50/60"
                 }`}
                 data-testid="sidebar-conflict-top-entry"
               >
@@ -412,7 +405,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
                         navigate({ view: 'conflict_list' });
                         setSidebarOpen(false);
                       }}
-                      className={`w-full group flex items-center justify-between px-4 py-2.5 rounded-xl transition-all duration-200 cursor-pointer ${
+                      className={`w-full group flex items-center justify-between px-4 py-2 rounded-xl transition-all duration-200 cursor-pointer ${
                         isActive('conflict_list')
                           ? "bg-theme-primary/10 text-theme-primary font-semibold shadow-sm"
                           : "text-theme-light hover:bg-bg-app hover:text-theme-secondary"
@@ -439,7 +432,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
                       navigate({ view: 'support' });
                       setSidebarOpen(false);
                     }}
-                    className={`w-full group flex items-center justify-between px-4 py-2.5 rounded-xl transition-all duration-200 cursor-pointer ${
+                    className={`w-full group flex items-center justify-between px-4 py-2 rounded-xl transition-all duration-200 cursor-pointer ${
                       currentView === 'support'
                         ? "bg-theme-primary/10 text-theme-primary font-semibold shadow-sm"
                         : "text-theme-light hover:bg-bg-app hover:text-theme-secondary"
@@ -462,7 +455,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
         </div>
 
         {/* Footer Section */}
-        <div className="p-4 mt-auto border-t border-theme-subtle bg-bg-app/10 space-y-2 shrink-0">
+        <div className="p-2.5 mt-auto border-t border-theme-subtle bg-bg-app/10 space-y-0.5 shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -472,7 +465,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
               });
               setSidebarOpen(false);
             }}
-            className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-xl transition-all duration-200 cursor-pointer ${
+            className={`w-full flex items-center gap-3 px-3 py-1.5 rounded-xl transition-all duration-200 cursor-pointer ${
               currentView === 'help_center'
                 ? "bg-theme-primary/10 text-theme-primary font-semibold"
                 : "text-theme-light hover:bg-bg-app hover:text-theme-secondary"
@@ -488,7 +481,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
               navigate({ view: 'settings' });
               setSidebarOpen(false);
             }}
-            className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-xl transition-all duration-200 cursor-pointer ${
+            className={`w-full flex items-center gap-3 px-3 py-1.5 rounded-xl transition-all duration-200 cursor-pointer ${
               currentView === 'settings' 
                 ? "bg-theme-primary/10 text-theme-primary font-semibold" 
                 : "text-theme-light hover:bg-bg-app hover:text-theme-secondary"
@@ -505,7 +498,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
               navigate({ view: 'bug_report' });
               setSidebarOpen(false);
             }}
-            className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-xl transition-all duration-200 cursor-pointer ${
+            className={`w-full flex items-center gap-3 px-3 py-1.5 rounded-xl transition-all duration-200 cursor-pointer ${
               currentView === 'bug_report'
                 ? "bg-theme-primary/10 text-theme-primary font-semibold"
                 : "text-theme-light hover:bg-bg-app hover:text-theme-secondary"
@@ -518,14 +511,14 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
           
           <button 
             onClick={handleLogout}
-            className="w-full group flex items-center gap-3 px-4 py-2.5 rounded-xl text-theme-light hover:bg-red-50 hover:text-theme-error transition-all duration-200 cursor-pointer"
+            className="w-full group flex items-center gap-3 px-3 py-1.5 rounded-xl text-theme-light hover:bg-red-50 hover:text-theme-error transition-all duration-200 cursor-pointer"
             data-testid="sidebar-logout-button"
           >
             <LogOut size={18} className="text-theme-placeholder group-hover:text-theme-error" />
             <span className="text-sm">{t('auth.logout')}</span>
           </button>
 
-          <div className="pt-2 flex flex-col items-center gap-2">
+          <div className="pt-1.5 flex flex-col items-center gap-1.5">
             <UiModeToggle variant="compact" />
             <span className="text-[10px] font-medium text-theme-placeholder bg-theme-subtle/30 px-2 py-1 rounded-full">
               {t('common.version', { version: appVersion })}

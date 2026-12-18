@@ -7,11 +7,14 @@ import { Advanced } from '../ui/Advanced';
 import { TechId } from '../ui/TechId';
 import { useTranslation } from 'react-i18next';
 import { PublicProfile, TrustStatus } from '../../types';
+import { formatGeoChipLabel } from '../../utils/offlineGeoMap';
+import { buildCleanAddress } from '../../utils/profileDisclosure';
 
 interface CreatorSectionProps {
   creator: PublicProfile;
   trustStatus: TrustStatus;
   isContact: boolean;
+  isOwnVoucher?: boolean;
   onManageContact: () => void;
 }
 
@@ -19,6 +22,7 @@ export function CreatorSection({
   creator,
   trustStatus,
   isContact,
+  isOwnVoucher = false,
   onManageContact
 }: CreatorSectionProps) {
   const { t } = useTranslation();
@@ -32,21 +36,23 @@ export function CreatorSection({
             <span className="font-black text-xs uppercase tracking-widest">{t('voucher.creatorHeader')}</span>
             <HelpIcon topic="voucherCreator" size={13} />
           </div>
-          <Button 
-            variant="outline" 
-            size="xs" 
-            data-testid="creator-manage-contact-btn"
-            aria-label={isContact ? t('contacts.editContact') : t('history.saveAsContact')}
-            className="h-8 rounded-lg"
-            onClick={onManageContact}
-          >
-            {isContact ? <MoreVertical size={14} /> : <UserPlus size={14} />}
-          </Button>
+          {!isOwnVoucher && (
+            <Button 
+              variant="outline" 
+              size="xs" 
+              data-testid="creator-manage-contact-btn"
+              aria-label={isContact ? t('contacts.editContact') : t('history.saveAsContact')}
+              className="h-8 rounded-lg"
+              onClick={onManageContact}
+            >
+              {isContact ? <MoreVertical size={14} /> : <UserPlus size={14} />}
+            </Button>
+          )}
         </div>
       }>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-8 p-2">
           <div className="space-y-6">
-            <InfoRow label={t('voucher.legalNameLabel')} icon={User}>{creator.firstName} {creator.lastName}</InfoRow>
+            <InfoRow label={t('voucher.legalNameLabel')} icon={User}>{[creator.firstName, creator.lastName].filter(Boolean).join(' ')}</InfoRow>
             {creator.id && (
               <Advanced>
                 <InfoRow label={t('voucher.accountIdLabel')} icon={Shield}>
@@ -54,21 +60,36 @@ export function CreatorSection({
                 </InfoRow>
               </Advanced>
             )}
-            {[creator.address?.street, creator.address?.houseNumber, creator.address?.zipCode, creator.address?.city, creator.address?.country].some((v) => Boolean(v?.trim())) && (
-              <InfoRow label={t('voucher.postalAddressLabel')} icon={MapPin}>
-                {creator.address?.street} {creator.address?.houseNumber}<br/>
-                {creator.address?.zipCode} {creator.address?.city}
-                {creator.address?.country && <><br/>{creator.address.country}</>}
-              </InfoRow>
-            )}
+            {(() => {
+              const cleanAddr = buildCleanAddress(creator.address);
+              if (!cleanAddr) return null;
+              const streetLine = [cleanAddr.street, cleanAddr.houseNumber].filter(Boolean).join(' ');
+              const cityLine = [cleanAddr.zipCode, cleanAddr.city].filter(Boolean).join(' ');
+              const lines = [streetLine, cityLine, cleanAddr.country].filter(Boolean);
+              const displayLines = lines.length > 0 ? lines : [cleanAddr.fullAddress].filter(Boolean);
+              return (
+                <InfoRow label={t('voucher.postalAddressLabel')} icon={MapPin}>
+                  {displayLines.map((line, idx) => (
+                    <span key={`${idx}-${line}`} className="block">
+                      {line}
+                    </span>
+                  ))}
+                </InfoRow>
+              );
+            })()}
             <Advanced>
-              <InfoRow label={t('voucher.geoLabel', 'Einlöse-Region (Geohash)')} icon={MapPin}>
-                {creator.geo && creator.geo.length > 0 ? creator.geo.join(', ') : '—'}
+              <InfoRow label={t('voucher.geoLabel', 'Einlöse-Region')} icon={MapPin}>
+                {creator.geo && creator.geo.length > 0
+                  ? creator.geo.map((entry) => formatGeoChipLabel(entry, t)).join(' · ')
+                  : '—'}
               </InfoRow>
             </Advanced>
           </div>
           <div className="space-y-6">
-            <InfoRow label={t('voucher.orgCommunityLabel')} icon={Building2}>{creator.organization || creator.community || t('voucher.independent')}</InfoRow>
+            <InfoRow label={t('voucher.orgCommunityLabel')} icon={Building2}>
+              {[creator.organization?.trim(), creator.community?.trim()].filter(Boolean).join(' · ') ||
+                t('voucher.independent')}
+            </InfoRow>
             {(creator.email?.trim() || creator.phone?.trim() || creator.url?.trim()) && (
               <InfoRow label={t('voucher.contactChannelsLabel')} icon={ExternalLink}>
                 {creator.email && <div className="text-theme-accent">{creator.email}</div>}

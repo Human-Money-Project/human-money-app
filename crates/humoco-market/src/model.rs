@@ -24,7 +24,10 @@ pub const CARD_SD_PADDED_LEN: usize = 32;
 
 pub const MAX_CARD_WIRE_BYTES: usize = 16_384;
 pub const MAX_BUNDLE_CARD_WIRE_BYTES: usize = 7_168;
-pub const MAX_QR_SHARE_BYTES: usize = 2900;
+/// Practical screen-to-screen smartphone QR byte limit (ECC Level M, <= v18).
+pub const MAX_SCREEN_QR_BYTES: usize = 550;
+/// Larger QR byte limit for A4 printed Emergency Kits (ECC Level M, <= v23).
+pub const MAX_PRINT_QR_BYTES: usize = 850;
 
 pub const DEFAULT_MAX_HOPS: u8 = 2;
 pub const MAX_CARD_DROPS: usize = 3;
@@ -55,11 +58,33 @@ pub enum AdKind {
     Event,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdCategory {
+    Food,
+    Goods,
+    Crafts,
+    Services,
+    Mobility,
+    Spaces,
+    Community,
+    #[default]
+    Other,
+}
+
+impl AdCategory {
+    pub fn is_other(&self) -> bool {
+        matches!(self, Self::Other)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Ad {
     pub id: String, // 16 lowercase hex chars, CSPRNG, stable across edits & renewals
     pub kind: AdKind,
+    #[serde(default, skip_serializing_if = "AdCategory::is_other")]
+    pub category: AdCategory,
     pub title: String, // 1..=MAX_AD_TITLE_CHARS
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>, // ..=MAX_AD_TEXT_CHARS

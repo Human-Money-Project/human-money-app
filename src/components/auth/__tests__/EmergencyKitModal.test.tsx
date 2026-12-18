@@ -51,6 +51,8 @@ describe('EmergencyKitModal Component', () => {
             />
         );
 
+        expect(screen.getByText(/Print a 1-page emergency sheet/i)).toBeInTheDocument();
+
         const passwordInput = screen.getByPlaceholderText(/Password|Passwort/i);
         fireEvent.change(passwordInput, { target: { value: 'CorrectPassword123' } });
 
@@ -535,5 +537,69 @@ describe('EmergencyKitModal Component', () => {
             expect(el).not.toBeNull();
             expect(el!.textContent).toContain('25th passphrase word');
         });
+    });
+
+    it('renders clean omitted-QR notice when backend returns qrSvg: null', async () => {
+        vi.mocked(recoveryService.exportProfileMnemonic).mockResolvedValueOnce({
+            ...mockKitData,
+            qrSvg: null,
+        });
+
+        render(
+            <EmergencyKitModal
+                isOpen={true}
+                onClose={mockOnClose}
+                onSuccess={mockOnSuccess}
+            />
+        );
+
+        fireEvent.change(screen.getByPlaceholderText(/Password|Passwort/i), {
+            target: { value: 'CorrectPassword123' },
+        });
+        fireEvent.click(screen.getByTestId('unlock-emergency-kit-btn'));
+
+        await waitFor(() => {
+            expect(screen.getByText('apple')).toBeInTheDocument();
+        });
+        expect(screen.getByTestId('emergency-kit-qr-omitted')).toBeInTheDocument();
+        expect(screen.getByTestId('emergency-kit-qr-omitted')).toHaveTextContent(
+            /850 bytes|850 Bytes/i
+        );
+    });
+
+    it('hides the unsupported print button on Android while keeping HTML download available', async () => {
+        const originalUaDescriptor = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
+        Object.defineProperty(navigator, 'userAgent', {
+            configurable: true,
+            get: () => 'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 Mobile Safari/537.36',
+        });
+
+        try {
+            render(
+                <EmergencyKitModal
+                    isOpen={true}
+                    onClose={mockOnClose}
+                    onSuccess={mockOnSuccess}
+                />
+            );
+
+            expect(screen.getByText(/Save a 1-page offline emergency sheet/i)).toBeInTheDocument();
+
+            fireEvent.change(screen.getByPlaceholderText(/Password|Passwort/i), {
+                target: { value: 'CorrectPassword123' },
+            });
+            fireEvent.click(screen.getByTestId('unlock-emergency-kit-btn'));
+
+            await waitFor(() => {
+                expect(screen.getByText('apple')).toBeInTheDocument();
+            });
+
+            expect(screen.queryByRole('button', { name: /Print emergency sheet/i })).not.toBeInTheDocument();
+            expect(screen.getByRole('button', { name: /Save as offline HTML/i })).toBeInTheDocument();
+        } finally {
+            if (originalUaDescriptor) {
+                Object.defineProperty(navigator, 'userAgent', originalUaDescriptor);
+            }
+        }
     });
 });

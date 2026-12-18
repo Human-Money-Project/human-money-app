@@ -7,8 +7,9 @@ import { contactService } from '../../../services/contactService';
 import { postService } from '../../../services/postService';
 import { protectCommandOptions } from '../../../services/commandPolicy';
 import { useOptionalSession } from '../../../context/SessionContext';
-import { buildPaymentRequestText, buildPaymentRequestUri } from '../../../utils/humocoUri';
+import { buildPaymentRequestText, buildPaymentRequestUri, MAX_PAYMENT_AMOUNT_CHARS, MAX_PAYMENT_NOTE_CHARS } from '../../../utils/humocoUri';
 import { normalizeGeoList } from '../../../utils/geoUtils';
+import { formatGeoChipLabel } from '../../../utils/offlineGeoMap';
 import { translateError } from '../../../utils/errorHelper';
 import { parseStandardInfo } from '../../../hooks/useParsedStandards';
 import { Input } from '../../ui/Input';
@@ -40,6 +41,7 @@ export function ReceivePaymentRequestCard({
     const [reqNote, setReqNote] = useState('');
     const [reqIsTest, setReqIsTest] = useState(false);
     const [qrSvg, setQrSvg] = useState<string | null>(null);
+    const [qrError, setQrError] = useState(false);
 
     const ownGeo = normalizeGeoList(ownProfile?.geo);
     const hasOwnGeo = ownGeo.length > 0;
@@ -152,6 +154,7 @@ export function ReceivePaymentRequestCard({
     useEffect(() => {
         if (!generatedPaymentUri) {
             setQrSvg(null);
+            setQrError(false);
             return;
         }
         let active = true;
@@ -159,11 +162,16 @@ export function ReceivePaymentRequestCard({
             .encodeTextQrSvg(generatedPaymentUri)
             .then((svg) => {
                 if (active) {
-                    setQrSvg(typeof svg === 'string' && svg.includes('<svg') ? svg : null);
+                    const valid = typeof svg === 'string' && svg.includes('<svg');
+                    setQrSvg(valid ? svg : null);
+                    setQrError(!valid);
                 }
             })
             .catch(() => {
-                if (active) setQrSvg(null);
+                if (active) {
+                    setQrSvg(null);
+                    setQrError(true);
+                }
             });
         return () => {
             active = false;
@@ -183,9 +191,17 @@ export function ReceivePaymentRequestCard({
                     <QrCodeDisplay
                         svg={qrSvg}
                         qrTestId="receive-qr-svg"
-                        size={192}
+                        size={256}
                         ariaLabel={t('transfer.myCodeTitle')}
                     />
+                    {qrError && (
+                        <p
+                            data-testid="payment-request-qr-fallback-notice"
+                            className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 text-center"
+                        >
+                            {t('transfer.requestPayment.qrTooLargeHint', 'QR code unavailable for this length — shorten the note or copy the payment link below.')}
+                        </p>
+                    )}
                     <CopyButton
                         value={generatedPaymentRequest}
                         label={t('transfer.requestPayment.copyButton')}
@@ -238,9 +254,10 @@ export function ReceivePaymentRequestCard({
                             type="number"
                             min="0"
                             step="any"
+                            maxLength={MAX_PAYMENT_AMOUNT_CHARS}
                             disabled={!hasCurrencySelected}
                             value={hasCurrencySelected ? reqAmount : ''}
-                            onChange={(e) => setReqAmount(e.target.value)}
+                            onChange={(e) => setReqAmount(e.target.value.slice(0, MAX_PAYMENT_AMOUNT_CHARS))}
                             placeholder={
                                 hasCurrencySelected
                                     ? t('transfer.requestPayment.amountPlaceholder', 'z. B. 15')
@@ -251,13 +268,20 @@ export function ReceivePaymentRequestCard({
                     </div>
 
                     <div>
-                        <label className="block text-xs font-bold text-theme-light uppercase tracking-widest mb-1.5">
-                            {t('transfer.requestPayment.purpose')} ({t('common.optional')})
-                        </label>
+                        <div className="flex items-center justify-between mb-1.5">
+                            <label className="block text-xs font-bold text-theme-light uppercase tracking-widest">
+                                {t('transfer.requestPayment.purpose')} ({t('common.optional')})
+                            </label>
+                            <span className="text-[10px] font-bold text-theme-light tabular-nums">
+                                {reqNote.length}/{MAX_PAYMENT_NOTE_CHARS}
+                            </span>
+                        </div>
                         <Input
+                            data-testid="payment-request-note-input"
                             type="text"
+                            maxLength={MAX_PAYMENT_NOTE_CHARS}
                             value={reqNote}
-                            onChange={(e) => setReqNote(e.target.value)}
+                            onChange={(e) => setReqNote(e.target.value.slice(0, MAX_PAYMENT_NOTE_CHARS))}
                             placeholder={t('transfer.requestPayment.purposePlaceholder')}
                             className="text-sm font-medium"
                         />
@@ -282,7 +306,7 @@ export function ReceivePaymentRequestCard({
                                 <Globe size={14} className="text-theme-primary shrink-0" />
                                 <span className="font-semibold text-theme-secondary">
                                     {t('transfer.requestPayment.includeGeo', {
-                                        regions: ownGeo.join(', '),
+                                        regions: ownGeo.map((g) => formatGeoChipLabel(g, t)).join(', '),
                                         defaultValue: 'Ungefähre Region(en) mitsenden ({{regions}})',
                                     })}
                                 </span>
@@ -319,7 +343,7 @@ export function ReceivePaymentRequestCard({
                                 buttonClassName="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-slate-50 transition-colors cursor-pointer"
                                 contentClassName="p-3.5 pt-2 space-y-2.5 border-t border-theme-subtle/50 bg-white"
                             >
-                            <div className="flex flex-col sm:flex-row gap-2">
+                            <div className="flex flex-col md:flex-row flex-wrap gap-2">
                                 <select
                                     data-testid="payment-request-direct-recipient-select"
                                     value={directRecipientDid}
@@ -328,7 +352,7 @@ export function ReceivePaymentRequestCard({
                                         setIncludeOwnWotList(false);
                                         setDirectSendMsg(null);
                                     }}
-                                    className="flex-1 bg-white border border-theme-subtle rounded-xl px-3 py-2 text-xs font-medium text-theme-secondary"
+                                    className="w-full md:flex-1 min-w-0 bg-white border border-theme-subtle rounded-xl px-3 py-2 text-xs font-medium text-theme-secondary"
                                 >
                                     <option value="">
                                         {t('transfer.requestPayment.selectContactPlaceholder', 'Kontakt wählen...')}
@@ -352,7 +376,7 @@ export function ReceivePaymentRequestCard({
                                     disabled={!directRecipientDid || isSendingDirect}
                                     onClick={() => void handleSendDirectPaymentRequest()}
                                     data-testid="payment-request-direct-send-btn"
-                                    className="gap-1.5 shrink-0"
+                                    className="gap-1.5 w-full md:w-auto"
                                 >
                                     <Send size={13} />
                                     <span>

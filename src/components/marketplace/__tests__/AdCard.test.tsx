@@ -503,4 +503,71 @@ describe('AdCard Component', () => {
       }
     }
   });
+
+  it('shows category badge for non-other, shows city/distance only when not remote, and invokes mute callback', () => {
+    const onMutePerson = vi.fn();
+    const { rerender } = render(
+      <AdCard
+        ad={{ ...mockAdOffer, category: 'food', isRemote: false }}
+        ownerDid="did:key:z6MkuAlice"
+        ownerName="Alice Imkerei"
+        ownerCity="Augsburg"
+        distanceKm={3.7}
+        onMutePerson={onMutePerson}
+      />
+    );
+
+    expect(screen.getByTestId('ad-category-badge')).toHaveTextContent(/Lebensmittel & Garten|Food & Garden/i);
+    expect(screen.getByTestId('ad-location-badge')).toHaveTextContent('Augsburg · ~4 km');
+
+    fireEvent.click(screen.getByTestId('ad-mute-person-btn'));
+    expect(onMutePerson).toHaveBeenCalledWith('did:key:z6MkuAlice', 'Alice Imkerei');
+
+    rerender(
+      <AdCard
+        ad={{ ...mockAdOffer, category: 'other', isRemote: true }}
+        ownerDid="did:key:z6MkuAlice"
+        ownerName="Alice Imkerei"
+        ownerCity="Augsburg"
+        distanceKm={3.7}
+        isOwn={true}
+        onMutePerson={onMutePerson}
+      />
+    );
+
+    expect(screen.queryByTestId('ad-category-badge')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('ad-location-badge')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('ad-mute-person-btn')).not.toBeInTheDocument();
+  });
+
+  it('renders author avatar image inside owner link when ownerPictureUrl is supplied and falls back when omitted', () => {
+    const validAvatarUri = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+    const { rerender } = render(
+      <AdCard
+        ad={mockAdOffer}
+        ownerDid="did:key:z6MkuAlice"
+        ownerName="Alice Imkerei"
+        ownerPictureUrl={validAvatarUri}
+        onOwnerClick={vi.fn()}
+      />
+    );
+
+    const ownerBtn = screen.getByText('Alice Imkerei').closest('button');
+    expect(ownerBtn).not.toBeNull();
+    const avatarImg = ownerBtn?.querySelector('img');
+    expect(avatarImg).not.toBeNull();
+    expect(avatarImg).toHaveAttribute('src', validAvatarUri);
+
+    rerender(
+      <AdCard
+        ad={mockAdOffer}
+        ownerDid="did:key:z6MkuAlice"
+        ownerName="Alice Imkerei"
+        ownerPictureUrl={null}
+        onOwnerClick={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Alice Imkerei').closest('button')?.querySelector('img')).toBeNull();
+  });
 });

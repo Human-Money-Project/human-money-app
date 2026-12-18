@@ -9,6 +9,8 @@ import { MY_PROFILE_UPDATED_EVENT, openOwnProfileEditor } from "../../utils/sync
 import { Button } from "../ui/Button";
 import { UserAvatar } from "../ui/UserAvatar";
 import { hasPublicCardContent } from "../marketplace/useProfileCardEditor";
+import { normalizeGeoList } from "../../utils/geoUtils";
+import { formatGeoChipLabel } from "../../utils/offlineGeoMap";
 import { translateError } from "../../utils/errorHelper";
 
 export interface MyProfileCardProps {
@@ -212,13 +214,17 @@ export const MyProfileCard: React.FC<MyProfileCardProps> = ({
         ? ownCardName || session?.profileName || t("marketplace.anonymousUser", "Mein Profil")
         : ownCardName || t("marketplace.emptyCardTitle", "Visitenkarte noch leer");
 
+    const firstGeo = normalizeGeoList(effectiveProfile.profile.geo)[0];
     const subtitleParts = [
         effectiveProfile.profile.organization,
         effectiveProfile.profile.address?.city,
+        firstGeo ? formatGeoChipLabel(firstGeo, t) : null,
         effectiveProfile.skills.length > 0
-            ? t("marketplace.skillsCount", "{{count}} Fähigkeit(en)", {
-                  count: effectiveProfile.skills.length,
-              })
+            ? (effectiveProfile.skills.length === 1
+                  ? t("marketplace.skillsCountOne", "1 Fähigkeit")
+                  : t("marketplace.skillsCount", "{{count}} Fähigkeiten", {
+                        count: effectiveProfile.skills.length,
+                    }))
             : null,
     ].filter(Boolean);
 
@@ -229,15 +235,15 @@ export const MyProfileCard: React.FC<MyProfileCardProps> = ({
             } border border-theme-subtle space-y-4`}
             data-testid={effectiveProfile.published ? "my-published-card-summary" : "my-local-card-summary"}
         >
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                <div className="flex items-center gap-3.5 min-w-0">
+            <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 min-w-0">
+                <div className="flex items-center gap-3.5 min-w-0 flex-1 w-full">
                     <UserAvatar
                         size={48}
                         rounded="2xl"
                         pictureUrl={effectiveProfile.profile.pictureUrl}
                         name={displayName}
                     />
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                             <h4 className="text-sm font-bold text-theme-secondary truncate">
                                 {displayName}
@@ -254,7 +260,7 @@ export const MyProfileCard: React.FC<MyProfileCardProps> = ({
                                 </span>
                             )}
                         </div>
-                        <p className="text-xs text-theme-light truncate mt-0.5">
+                        <p className="text-xs text-theme-light mt-0.5 leading-relaxed break-words">
                             {!cardHasContent
                                 ? t(
                                       "marketplace.emptyCardHint",
@@ -267,7 +273,7 @@ export const MyProfileCard: React.FC<MyProfileCardProps> = ({
                     </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto">
+                <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
                     <label
                         className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-theme-subtle cursor-pointer text-xs font-semibold text-theme-secondary select-none hover:border-theme-primary/40 transition-colors"
                         title={t(

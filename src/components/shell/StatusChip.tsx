@@ -10,16 +10,29 @@ import {
     X,
     Tag,
     RefreshCw,
+    ListChecks,
+    ArrowRight,
 } from "lucide-react";
 import { backupService } from "../../services/backupService";
 import { marketService } from "../../services/marketService";
 import { postService } from "../../services/postService";
 import { integrityService } from "../../services/integrityService";
+import { voucherService } from "../../services/voucherService";
+import { settingsService } from "../../services/settingsService";
 import { useNavigation } from "../../context/NavigationContext";
 import { useSession } from "../../context/SessionContext";
-import { FrontendAutoBackupStatusDto, FrontendSyncOverviewStatus } from "../../types";
+import {
+    FrontendAutoBackupStatusDto,
+    FrontendLifecycleStateDto,
+    FrontendSyncOverviewStatus,
+} from "../../types";
+import { evaluateWalletSyncAlert } from "../../utils/walletSyncAlert";
 import { APP_EVENTS, useAppEvent } from "../../utils/appEvents";
-import { notifySyncStatusUpdated, SYNC_STATUS_UPDATED_EVENT } from "../../utils/syncEvents";
+import {
+    notifySyncStatusUpdated,
+    openSetupChecklist,
+    SYNC_STATUS_UPDATED_EVENT,
+} from "../../utils/syncEvents";
 import { formatLastSyncLabel } from "../../utils/appNotices";
 import { useRateLimitCooldown } from "../../hooks/useRateLimitCooldown";
 import { rateLimitManager } from "../../sync/rateLimitManager";
@@ -66,6 +79,9 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
     // 4. Expiring ads state
     const [expiringAdsCount, setExpiringAdsCount] = useState<number>(0);
     const [minExpiringDays, setMinExpiringDays] = useState<number>(0);
+
+    // 5. Lifecycle sync lock / fork state
+    const [lifecycleState, setLifecycleState] = useState<FrontendLifecycleStateDto | null>(null);
 
     // Popover state
     const [isOpen, setIsOpen] = useState(false);
@@ -143,20 +159,28 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
         }
     }, [isAuthenticated, maybeTriggerGentleDailySync]);
 
-    // Fetch voucher conflicts count (unresolved victim conflicts requiring action)
+    // Fetch voucher conflicts count (unresolved victim conflicts + locally quarantined vouchers)
     const refreshConflicts = useCallback(async () => {
         if (!isAuthenticated || typeof integrityService?.getDoubleSpendConflicts !== "function") {
             setConflictsCount(0);
             return;
         }
         try {
-            const conflicts = await integrityService.getDoubleSpendConflicts();
+            const [conflicts, summaries] = await Promise.all([
+                integrityService.getDoubleSpendConflicts(),
+                typeof voucherService?.getSummaries === "function"
+                    ? Promise.resolve(voucherService.getSummaries()).catch(() => [])
+                    : Promise.resolve([]),
+            ]);
             const unresolved = Array.isArray(conflicts)
                 ? conflicts.filter(
                       (c) => !c.localOverride && (!c.conflictRole || c.conflictRole === "victim")
                   ).length
                 : 0;
-            setConflictsCount(unresolved);
+            const quarantined = Array.isArray(summaries)
+                ? summaries.filter((v) => v.status === "quarantined").length
+                : 0;
+            setConflictsCount(Math.max(unresolved, quarantined));
         } catch {
             // Retain last known count
         }
@@ -182,17 +206,31 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
         }
     }, [isAuthenticated]);
 
+    const refreshLifecycle = useCallback(async () => {
+        if (!isAuthenticated || typeof settingsService?.getConfig !== "function") {
+            return;
+        }
+        try {
+            const cfg = await settingsService.getConfig();
+            setLifecycleState(cfg?.lifecycle ?? null);
+        } catch {
+            // Silently retain last known lifecycle state
+        }
+    }, [isAuthenticated]);
+
     const refreshAll = useCallback(() => {
         if (!isAuthenticated) return;
         void refreshBackup();
         void refreshSync();
         void refreshConflicts();
         void refreshAds();
-    }, [isAuthenticated, refreshBackup, refreshSync, refreshConflicts, refreshAds]);
+        void refreshLifecycle();
+    }, [isAuthenticated, refreshBackup, refreshSync, refreshConflicts, refreshAds, refreshLifecycle]);
 
     useEffect(() => {
         if (!isAuthenticated) {
             hasTriggeredDailySyncRef.current = false;
+            setLifecycleState(null);
             setBackupStatus({
                 status: "notConfigured",
                 lastBackupAt: null,
@@ -227,6 +265,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
             } else {
                 void refreshSync();
             }
+            void refreshLifecycle();
         };
 
         window.addEventListener(SYNC_STATUS_UPDATED_EVENT, onSyncUpdated);
@@ -235,7 +274,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
             window.clearInterval(refreshInterval);
             window.removeEventListener(SYNC_STATUS_UPDATED_EVENT, onSyncUpdated);
         };
-    }, [isAuthenticated, refreshAll, refreshSync]);
+    }, [isAuthenticated, refreshAll, refreshLifecycle, refreshSync]);
 
     useAppEvent(
         APP_EVENTS.BACKUP_UPDATED,
@@ -264,6 +303,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
             void refreshBackup();
             void refreshSync();
             void refreshAds();
+            void refreshLifecycle();
         },
         isAuthenticated,
     );
@@ -353,16 +393,30 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
     };
 
     // Row 2: Sync-Dienst (unconfigured local mode is neutral info, not a warning)
+    const walletSyncAlert = lifecycleState?.walletSyncAlert ?? null;
+    const syncAlertSummary = evaluateWalletSyncAlert(lifecycleState, t);
     const syncHasIssue =
+        syncAlertSummary.isCriticalLock ||
         (syncOverview.failingCount ?? 0) > 0 ||
         (syncOverview.connectedCount === 0 && (syncOverview.pendingAuthCount ?? 0) > 0);
     const syncIsOptional = syncOverview.connectedCount === 0 && !syncHasIssue;
-    const syncLevel: StatusLevel = syncHasIssue ? "warning" : "healthy";
+    const syncLevel: StatusLevel = syncAlertSummary.isCriticalLock
+        ? "critical"
+        : syncHasIssue
+        ? "warning"
+        : "healthy";
 
     const handlePullSyncNow = async () => {
         if (isManualSyncing || !isAuthenticated) return;
         setIsManualSyncing(true);
         try {
+            if (
+                (syncOverview.failingCount ?? 0) > 0 &&
+                typeof marketService?.probeContactSyncs === "function"
+            ) {
+                await Promise.resolve(marketService.probeContactSyncs(true)).catch(() => null);
+                await refreshSync();
+            }
             await runManualSyncChannelsWithFeedback(t);
             await refreshSync();
         } finally {
@@ -371,14 +425,17 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
     };
 
     const getSyncSummary = (): string => {
+        if (syncAlertSummary.isCriticalLock && syncAlertSummary.statusChipLabel) {
+            return syncAlertSummary.statusChipLabel;
+        }
+        if ((syncOverview.failingCount ?? 0) > 0) {
+            return t("statusChip.syncFailing", "Mindestens ein Sync-Dienst ist derzeit nicht erreichbar.");
+        }
         if (syncOverview.connectedCount === 0) {
             if ((syncOverview.pendingAuthCount ?? 0) > 0) {
                 return t("statusChip.syncPendingAuth", "Sync wartet auf Freigabe.");
             }
             return t("statusChip.syncOptionalHint", "Optional: Sync-Dienst für automatischen Abgleich einrichten.");
-        }
-        if ((syncOverview.failingCount ?? 0) > 0) {
-            return t("statusChip.syncFailing", "Mindestens ein Sync-Dienst ist derzeit nicht erreichbar.");
         }
         return t("statusChip.syncOk", "Verbunden mit {{count}} Sync-Dienst(en).", {
             count: syncOverview.connectedCount,
@@ -387,6 +444,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
 
     // Row 3: Voucher protection & conflict check
     const protectionLevel: StatusLevel = conflictsCount > 0 ? "critical" : "healthy";
+    const protectionIsOfflineOnly = conflictsCount === 0 && syncOverview.connectedCount === 0;
 
     const getProtectionSummary = (): string => {
         if (conflictsCount > 0) {
@@ -394,12 +452,19 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                 count: conflictsCount,
             });
         }
+        if (protectionIsOfflineOnly) {
+            return t(
+                "statusChip.voucherProtectionOffline",
+                "Offline-Schutz aktiv (Fälschungsschutz) – ohne Sync-Dienst keine Online-Konfliktprüfung.",
+            );
+        }
         return t("statusChip.voucherProtectionOk", "Gutscheinschutz aktiv – Fälschungsschutz & Konfliktprüfung bereit.");
     };
 
     // Overall count & level
     const criticalCount =
         (backupLevel === "critical" ? 1 : 0) +
+        (syncLevel === "critical" ? 1 : 0) +
         (protectionLevel === "critical" ? 1 : 0);
 
     const adsIsWarning = expiringAdsCount > 0;
@@ -426,10 +491,10 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
 
     const pillStyle =
         overallLevel === "critical"
-            ? "bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800"
+            ? "bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200"
             : overallLevel === "warning"
-            ? "bg-amber-50 hover:bg-amber-100 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800"
-            : "bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800";
+            ? "bg-amber-50 hover:bg-amber-100 text-amber-700 border-amber-200"
+            : "bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200";
 
     const dotStyle =
         overallLevel === "critical"
@@ -470,7 +535,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                     ref={popoverRef}
                     role="dialog"
                     aria-label={t("statusChip.dialogTitle", "Systemstatus")}
-                    className="fixed inset-x-3 top-16 w-auto sm:inset-auto sm:right-0 sm:top-auto sm:absolute sm:mt-2 sm:w-96 p-4 rounded-2xl bg-white dark:bg-gray-900 border border-theme-subtle shadow-2xl z-50 animate-in fade-in zoom-in-95 duration-150 text-theme-secondary"
+                    className="fixed inset-x-3 top-16 w-auto sm:inset-auto sm:right-0 sm:top-auto sm:absolute sm:mt-2 sm:w-96 p-4 rounded-2xl bg-white border border-theme-subtle shadow-2xl z-50 animate-in fade-in zoom-in-95 duration-150 text-theme-secondary"
                     data-testid="status-chip-popover"
                 >
                     <div className="flex items-center justify-between pb-3 border-b border-theme-subtle/50 mb-3">
@@ -546,7 +611,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                                     <p className="text-xs text-theme-light mt-0.5 leading-tight">
                                         {getSyncSummary()}
                                     </p>
-                                    {(syncOverview.connectedCount > 0 || syncOverview.lastSyncAt) && (
+                                    {!syncIsOptional && (syncOverview.connectedCount > 0 || syncOverview.lastSyncAt != null) && (
                                         <p className="text-[11px] text-theme-light/80 mt-0.5">
                                             {t("common.lastUpdatedPrefix", "Zuletzt aktualisiert:")}{" "}
                                             {formatLastSyncLabel(syncOverview.lastSyncAt, t)}
@@ -555,7 +620,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                                 </div>
                             </div>
                             <div className="flex flex-col items-end gap-1.5 shrink-0">
-                                {syncOverview.connectedCount > 0 && (
+                                {(syncOverview.connectedCount > 0 || (syncOverview.failingCount ?? 0) > 0) && (
                                     <Button
                                         size="xs"
                                         variant="outline"
@@ -569,13 +634,21 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                                 )}
                                 <Button
                                     size="xs"
-                                    variant="outline"
+                                    variant={syncAlertSummary.isCriticalLock ? "primary" : "outline"}
                                     onClick={() => {
                                         setIsOpen(false);
-                                        navigateToSettingsSection("sync");
+                                        navigateToSettingsSection(
+                                            syncAlertSummary.isForkDetected && walletSyncAlert
+                                                ? "backup"
+                                                : "sync",
+                                        );
                                     }}
                                 >
-                                    {syncOverview.connectedCount === 0
+                                    {syncAlertSummary.isForkDetected
+                                        ? t("dashboard.syncAlertOpenBackup", "Sicherung öffnen")
+                                        : syncOverview.connectedCount === 0 &&
+                                            (syncOverview.failingCount ?? 0) === 0 &&
+                                            (syncOverview.pendingAuthCount ?? 0) === 0
                                         ? t("statusChip.setup", "Einrichten")
                                         : t("statusChip.open", "Öffnen")}
                                 </Button>
@@ -597,7 +670,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                                 </div>
                                 <div className="min-w-0">
                                     <div className="flex items-center gap-1.5">
-                                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${getRowDot(protectionLevel)}`} />
+                                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${getRowDot(protectionLevel, protectionIsOfflineOnly)}`} />
                                         <p className="text-xs font-bold text-theme-primary">
                                             {t("statusChip.voucherProtectionTitle", "Gutscheinschutz")}
                                         </p>
@@ -629,11 +702,11 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                         {/* Row 4: Ablaufende Inserate */}
                         {expiringAdsCount > 0 && (
                             <div
-                                className="p-3 rounded-xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/60 dark:border-amber-800/40 flex items-start justify-between gap-3"
+                                className="p-3 rounded-xl bg-amber-50/50 border border-amber-200/60 flex items-start justify-between gap-3"
                                 data-testid="status-chip-row-ads"
                             >
                                 <div className="flex items-start gap-2.5 min-w-0">
-                                    <div className="p-1.5 rounded-lg bg-amber-100 text-amber-700 dark:bg-amber-900/60 dark:text-amber-300 shrink-0 mt-0.5">
+                                    <div className="p-1.5 rounded-lg bg-amber-100 text-amber-700 shrink-0 mt-0.5">
                                         <Tag size={16} />
                                     </div>
                                     <div className="min-w-0">
@@ -663,6 +736,26 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                                 </Button>
                             </div>
                         )}
+                    </div>
+
+                    <div className="mt-3 pt-2.5 border-t border-theme-subtle/50">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setIsOpen(false);
+                                openSetupChecklist();
+                            }}
+                            data-testid="status-chip-checklist-btn"
+                            className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs font-semibold text-theme-secondary hover:text-theme-primary hover:bg-bg-app/70 transition-colors cursor-pointer"
+                        >
+                            <span className="flex items-center gap-2">
+                                <ListChecks size={14} className="text-theme-primary shrink-0" />
+                                <span>
+                                    {t("statusChip.openSetupChecklistBtn", "Einrichtungs-Checkliste öffnen")}
+                                </span>
+                            </span>
+                            <ArrowRight size={14} className="text-theme-light shrink-0" />
+                        </button>
                     </div>
                 </div>
             )}

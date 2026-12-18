@@ -129,6 +129,8 @@ uuid = "minuto-uuid-123"`,
 
   const mockSignatureImpact: SignatureImpact = {
     isAllowedRole: true,
+    maxSignaturesReached: false,
+    alreadySigned: false,
     fatalConflicts: [],
     resolvedRules: ['Guarantor signature required'],
     gentleHints: [],
@@ -204,11 +206,37 @@ uuid = "minuto-uuid-123"`,
     });
   });
 
-  it('shows inline gender selection when gender is required and profile lacks valid gender', async () => {
+  it('shows inline gender selection when gender is required, keeps it editable, and allows saving to profile', async () => {
     (invoke as Mock).mockImplementation((cmd: string) => {
       if (cmd === 'get_voucher_standards') return Promise.resolve(mockStandards);
       if (cmd === 'get_app_config') return Promise.resolve(mockConfig);
-      if (cmd === 'get_profile') return Promise.resolve({ id: 'did:key:signer', firstName: 'Alice' });
+      if (cmd === 'get_user_profile') return Promise.resolve({ id: 'did:key:signer', firstName: 'Alice' });
+      if (cmd === 'get_my_market_profile') {
+        return Promise.resolve({
+          profile: { id: 'did:key:signer', firstName: 'Alice' },
+          visibility: {
+            name: 'everyone',
+            organization: 'contacts',
+            community: 'contacts',
+            city: 'everyone',
+            street: 'nobody',
+            email: 'contacts',
+            phone: 'contacts',
+            url: 'everyone',
+            picture: 'everyone',
+            gender: 'contacts',
+            coordinates: 'nobody',
+          },
+          skills: [],
+          ads: [],
+          maxHops: 2,
+          validityYears: 2,
+          allowInquiries: false,
+          published: false,
+          qrIsPartial: false,
+        });
+      }
+      if (cmd === 'save_my_market_profile') return Promise.resolve(undefined);
       if (cmd === 'parse_standard_toml') {
         return Promise.resolve({
           immutable: {
@@ -221,22 +249,71 @@ uuid = "minuto-uuid-123"`,
         });
       }
       if (cmd === 'evaluate_signature_suitability') return Promise.resolve(mockSignatureImpact);
+      if (cmd === 'evaluate_guarantor_anchor_check') {
+        return Promise.resolve({
+          required: false,
+          passed: true,
+          hasLayer2Anchor: false,
+          retentionOk: null,
+          sybilIndependentCount: 0,
+          threshold: 0,
+          serverCount: 0,
+          untrustedServersCount: 0,
+          servers: [],
+          issues: [],
+        });
+      }
       return Promise.resolve(undefined);
     });
 
     render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
 
+    const saveBtn = await screen.findByRole('button', { name: /Save to Profile & Verify/i });
+    expect(screen.getByText(/Gender Specification Required in Profile/i)).toBeInTheDocument();
+    expect(saveBtn).toBeDisabled();
+
+    // Selecting '1' keeps the card mounted, enables Save, and still allows switching to '2'
+    const select = screen.getByTestId('signer-gender-select') as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: '1' } });
+    expect(select.value).toBe('1');
+    expect(saveBtn).toBeEnabled();
+
+    fireEvent.change(select, { target: { value: '2' } });
+    expect(select.value).toBe('2');
+
+    // Clicking Save persists the chosen gender via save_my_market_profile
+    fireEvent.click(saveBtn);
     await waitFor(() => {
-      expect(screen.getByText(/Gender Specification Required in Profile/i)).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /Save to Profile & Verify/i })).toBeInTheDocument();
+      expect(invoke).toHaveBeenCalledWith('save_my_market_profile', {
+        request: expect.objectContaining({
+          profile: expect.objectContaining({ gender: '2' }),
+        }),
+        password: 'test-password',
+      });
     });
   });
 
-  it('shows gender warning when gender is required and includeDetails is unchecked', async () => {
+  it('prefills compactly without leaking private street/phone and clears fields while preserving required gender', async () => {
     (invoke as Mock).mockImplementation((cmd: string) => {
       if (cmd === 'get_voucher_standards') return Promise.resolve(mockStandards);
       if (cmd === 'get_app_config') return Promise.resolve(mockConfig);
-      if (cmd === 'get_profile') return Promise.resolve({ id: 'did:key:signer', firstName: 'Alice', gender: '1' });
+      if (cmd === 'get_user_profile') {
+        return Promise.resolve({
+          id: 'did:key:signer',
+          firstName: 'Alice',
+          lastName: 'Buerger',
+          gender: '1',
+          email: 'private@example.org',
+          phone: '+49 170 9999999',
+          address: {
+            street: 'Geheimweg',
+            houseNumber: '42',
+            zipCode: '79098',
+            city: 'Freiburg',
+            country: 'DE',
+          },
+        });
+      }
       if (cmd === 'parse_standard_toml') {
         return Promise.resolve({
           immutable: {
@@ -249,22 +326,59 @@ uuid = "minuto-uuid-123"`,
         });
       }
       if (cmd === 'evaluate_signature_suitability') return Promise.resolve(mockSignatureImpact);
+      if (cmd === 'evaluate_guarantor_anchor_check') {
+        return Promise.resolve({
+          required: false,
+          passed: true,
+          hasLayer2Anchor: false,
+          retentionOk: null,
+          sybilIndependentCount: 0,
+          threshold: 0,
+          serverCount: 0,
+          untrustedServersCount: 0,
+          servers: [],
+          issues: [],
+        });
+      }
+      if (cmd === 'create_detached_signature_response_bundle') return Promise.resolve([1, 2, 3, 4]);
       return Promise.resolve(undefined);
     });
+    (save as Mock).mockResolvedValue('/tmp/signature-selective.sig');
 
     render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
 
-    // Initially gender is set, so inline selection is not needed
+    // Compact auto-fill shows Name + ZIP/City + required Gender, NEVER private street/phone/email
     await waitFor(() => {
-      expect(screen.queryByText(/Gender Specification Required in Profile/i)).not.toBeInTheDocument();
+      const summary = screen.getByTestId('signer-disclosure-summary');
+      expect(summary).toHaveTextContent('Alice Buerger');
+      expect(summary).toHaveTextContent('79098 Freiburg');
+      expect(summary).not.toHaveTextContent('Geheimweg');
+      expect(summary).not.toHaveTextContent('private@example.org');
+      expect(summary).not.toHaveTextContent('+49 170 9999999');
     });
 
-    // Uncheck includeDetails
-    const checkbox = screen.getByRole('checkbox');
-    fireEvent.click(checkbox);
+    // Clicking "Clear fields" removes name/city while retaining required gender and hiding the now-empty Clear button
+    fireEvent.click(screen.getByTestId('signer-clear-details-btn'));
+    await waitFor(() => {
+      const updatedSummary = screen.getByTestId('signer-disclosure-summary');
+      expect(updatedSummary).not.toHaveTextContent('Alice Buerger');
+      expect(updatedSummary).not.toHaveTextContent('79098 Freiburg');
+      expect(screen.queryByTestId('signer-clear-details-btn')).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Sign Now/i }));
 
     await waitFor(() => {
-      expect(screen.getByText(/requires disclosing your identity to verify gender parity/i)).toBeInTheDocument();
+      expect(invoke).toHaveBeenCalledWith('create_detached_signature_response_bundle', {
+        voucher: mockVoucherDetails.voucher,
+        role: 'guarantor',
+        signerDetails: { gender: '1' },
+        config: { type: 'TargetDid', value: ['did:key:z123', 'TrialDecryption'] },
+        password: 'test-password',
+        anchorManifestJson: null,
+        anchorDelegationsJson: null,
+        statement: null,
+      });
     });
   });
 
@@ -284,7 +398,7 @@ uuid = "minuto-uuid-123"`,
       expect(invoke).toHaveBeenCalledWith('create_detached_signature_response_bundle', {
         voucher: mockVoucherDetails.voucher,
         role: 'guarantor',
-        includeDetails: true,
+        signerDetails: null,
         config: { type: 'TargetDid', value: ['did:key:z123', 'TrialDecryption'] },
         password: 'test-password',
         anchorManifestJson: null,
@@ -649,7 +763,7 @@ uuid = "minuto-uuid-123"`,
     render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
 
     expect(
-      await screen.findByText('Standard Violation: The specified role is not authorized for this asset.')
+      await screen.findByText('Standard Violation: The specified role is not authorized for this voucher.')
     ).toBeInTheDocument();
     expect(screen.getByText('Creator cannot co-sign')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Sign Now/i })).toBeDisabled();
@@ -963,6 +1077,27 @@ allowed_signature_roles = ["guarantor", "witness"]
 
     const notice = await screen.findByTestId('already-signed-notice');
     expect(notice).toHaveTextContent(/one signature per identity|pro Identität ist nur eine Signatur/i);
+    expect(screen.getByRole('button', { name: /Sign Now/i })).toBeDisabled();
+  });
+
+  it('disables sign button and warns when maximum additional signatures are already reached', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'evaluate_signature_suitability') {
+        return Promise.resolve({
+          ...mockSignatureImpact,
+          maxSignaturesReached: true,
+        });
+      }
+      if (baseImpl) return baseImpl(cmd, args);
+      return Promise.resolve(undefined);
+    });
+
+    render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
+
+    const notice = await screen.findByTestId('max-signatures-reached-notice');
+    expect(notice).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Sign Now/i })).toBeDisabled();
   });
 
   it('trims optional statement before invoking detached signing and enforces 256 UTF-8 byte input limit', async () => {
@@ -989,5 +1124,33 @@ allowed_signature_roles = ["guarantor", "witness"]
         }),
       );
     });
+  });
+
+  it('shows local .sig path on desktop with a single saved title, while hiding raw Android content:// URIs', async () => {
+    // 1. Desktop local filesystem path
+    (save as Mock).mockResolvedValueOnce('/tmp/exports/signature-voucher-.sig');
+    const firstRender = render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Sign Now/i })).toBeEnabled();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Sign Now/i }));
+
+    expect(await screen.findByText('/tmp/exports/signature-voucher-.sig')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Show in File Manager|Reveal in Folder|Im Dateimanager zeigen/i })).toBeInTheDocument();
+    expect(screen.getAllByText(/Signature \(\.sig\) Saved!|Unterschrift \(\.sig\) gespeichert!/i)).toHaveLength(1);
+    firstRender.unmount();
+
+    // 2. Android SAF content:// URI must not leak into Simple Mode UI
+    const androidUri = 'content://com.android.providers.downloads.documents/document/25';
+    (save as Mock).mockResolvedValueOnce(androidUri);
+    render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Sign Now/i })).toBeEnabled();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Sign Now/i }));
+
+    expect(await screen.findByRole('button', { name: /^Done$|^Fertig$/i })).toBeInTheDocument();
+    expect(screen.queryByText(androidUri)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Show in File Manager|Reveal in Folder|Im Dateimanager zeigen/i })).not.toBeInTheDocument();
   });
 });

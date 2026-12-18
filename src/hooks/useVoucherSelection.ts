@@ -267,7 +267,7 @@ export function useVoucherSelection(vouchers: VoucherSummary[]) {
       return plan;
     } catch (e) {
       if (requestId !== latestRequestId.current) return null;
-      // On failure keep previous selection but clear plan
+      // On failure clear plan; callers clear or replace selection explicitly.
       setCurrentPlan(null);
       throw e;
     }

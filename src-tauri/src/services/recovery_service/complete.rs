@@ -16,7 +16,7 @@ use crate::models::{
 use crate::services::{
     backup_service::{
         finalize_restored_wallet_and_reconcile_l2, find_local_profile_collision_impl,
-        probe_sync_backup_impl, user_ids_from_metadata_dir,
+        user_ids_from_metadata_dir,
     },
     fs_helpers::{
         is_canonical_child_of, is_safe_filename_component, record_profile_metadata_in_dir,
@@ -123,7 +123,7 @@ async fn unseal_recovery_master_payload(
         }
         other => {
             log::warn!("Recovery master payload unseal failed: {}", other);
-            FrontendError::from(other)
+            map_recovery_market_error(other, "error.recovery.invalidShareData")
         }
     })?;
 
@@ -158,12 +158,29 @@ fn complete_local_password_reset(
             "target_folder_name ist erforderlich für lokalen Passwort-Reset.".to_string(),
         )
     })?;
+    if !crate::services::backup_service::is_safe_folder_name(&target_folder) {
+        return Err(FrontendError::from(
+            "Invalid target profile folder name".to_string(),
+        ));
+    }
 
     let pending_lock = state.acquire_profile_lock(&target_folder)?;
-    let reset_session = {
+    let (reset_session, resolved_profile_name) = {
         let mut service = state.lock_service()?;
-        service
-            .recover_wallet_and_set_new_password(
+        let metadata_profile_name = service
+            .list_profiles()
+            .ok()
+            .and_then(|profiles| {
+                profiles
+                    .into_iter()
+                    .find(|p| p.folder_name == target_folder)
+                    .map(|p| p.profile_name)
+            })
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty());
+
+        let preserved_lock_reason = service
+            .reset_local_password_with_mnemonic(
                 &target_folder,
                 phrase,
                 normalized_bip39_passphrase,
@@ -173,10 +190,36 @@ fn complete_local_password_reset(
             )
             .map_err(FrontendError::from)?;
 
+        if let Some(app) = app_opt {
+            if let Ok(config_dir) = app.path().app_config_dir() {
+                let _ = crate::pin_keystore::remove_entry(&config_dir, &target_folder);
+            }
+        }
+        if let Some(lock_reason) = preserved_lock_reason {
+            delete_active_session_from_path(session_file_path);
+            state.rollback_failed_session(&mut service);
+            return Err(crate::services::post_service::outbox::map_seal_lock_error(
+                lock_reason,
+            ));
+        }
+
         let user_id = service
             .with_wallet_and_identity(|_, id| id.user_id.clone())
             .ok();
         let _ = record_profile_metadata_in_dir(wallet_data_dir, &target_folder, user_id);
+        if let Some(mut local_state) = load_recovery_owner_state(&mut service, Some(new_password))?
+        {
+            if local_state.rotation_epoch < rotation_epoch {
+                local_state.rotation_epoch = rotation_epoch;
+                let _ = save_recovery_owner_state_with_cache(
+                    state,
+                    &mut service,
+                    &local_state,
+                    Some(new_password),
+                );
+            }
+        }
+
         let session_res = (|| -> Result<crate::session::SessionToken, FrontendError> {
             state
                 .initialize_profile_session(&mut service, new_password)
@@ -193,25 +236,10 @@ fn complete_local_password_reset(
                 return Err(err);
             }
         };
-        if let Some(app) = app_opt {
-            if let Ok(config_dir) = app.path().app_config_dir() {
-                let _ = crate::pin_keystore::remove_entry(&config_dir, &target_folder);
-            }
-        }
-
-        if let Some(mut local_state) = load_recovery_owner_state(&mut service, Some(new_password))?
-        {
-            if local_state.rotation_epoch < rotation_epoch {
-                local_state.rotation_epoch = rotation_epoch;
-                let _ = save_recovery_owner_state_with_cache(
-                    state,
-                    &mut service,
-                    &local_state,
-                    Some(new_password),
-                );
-            }
-        }
-        session
+        let resolved_name = metadata_profile_name
+            .or(profile_name)
+            .unwrap_or_else(|| target_folder.clone());
+        (session, resolved_name)
     };
 
     if let Some(app) = app_opt {
@@ -221,13 +249,14 @@ fn complete_local_password_reset(
     delete_active_session_from_path(session_file_path);
 
     Ok(RecoveryCompletionResultDto {
-        folder_name: target_folder.clone(),
-        profile_name: profile_name.unwrap_or(target_folder),
+        folder_name: target_folder,
+        profile_name: resolved_profile_name,
         mode,
         outcome: "password_reset".to_string(),
         backup_epoch: None,
         backup_tx_nonce: None,
         active_voucher_queries_count: 0,
+        restored_active_vouchers_count: 0,
         reconciled_spent_count: 0,
         restored_standards_count: 0,
         l2_reconciliation_status: "reconciled".to_string(),
@@ -241,7 +270,7 @@ fn collect_recovery_sync_inputs(
     session: &ActiveRecoverySessionFile,
     owner_did: &str,
     rotation_epoch: u32,
-) -> Vec<String> {
+) -> Vec<crate::services::backup_service::PastedSyncInput> {
     let mut candidate_descriptors = Vec::new();
     for r in &session.replies {
         if is_same_account_id(&r.entry.owner_did, owner_did)
@@ -264,8 +293,14 @@ fn collect_recovery_sync_inputs(
         }
     }
     candidate_descriptors
-        .iter()
-        .filter_map(|d| serde_json::to_string(d).ok())
+        .into_iter()
+        .map(|d| crate::services::backup_service::PastedSyncInput {
+            write_url: Some(d.write_url),
+            read_url: (!d.read_url.trim().is_empty()).then_some(d.read_url),
+            drop_pub: (!d.drop_pub.trim().is_empty()).then_some(d.drop_pub),
+            slot_id: d.slot_id.filter(|s| !s.trim().is_empty()),
+            register_url: None,
+        })
         .collect()
 }
 
@@ -318,6 +353,7 @@ async fn complete_found_sync_backup(
             backup_epoch: probe.inspection.as_ref().map(|i| i.epoch),
             backup_tx_nonce: probe.inspection.as_ref().map(|i| i.tx_nonce),
             active_voucher_queries_count: 0,
+            restored_active_vouchers_count: 0,
             reconciled_spent_count: 0,
             restored_standards_count: 0,
             l2_reconciliation_status: "no_servers".to_string(),
@@ -390,7 +426,8 @@ async fn complete_found_sync_backup(
     delete_active_session_from_path(session_file_path);
 
     let pending_l2 = restore_outcome.active_voucher_queries_count > 0
-        && restore_outcome.l2_reconciliation_status != "reconciled";
+        && restore_outcome.l2_reconciliation_status != "reconciled"
+        && restore_outcome.l2_reconciliation_status != "no_anchored_vouchers";
 
     Ok(RecoveryCompletionResultDto {
         folder_name: restore_outcome.folder_name,
@@ -400,6 +437,7 @@ async fn complete_found_sync_backup(
         backup_epoch: probe.inspection.as_ref().map(|i| i.epoch),
         backup_tx_nonce: probe.inspection.as_ref().map(|i| i.tx_nonce),
         active_voucher_queries_count: restore_outcome.active_voucher_queries_count,
+        restored_active_vouchers_count: restore_outcome.restored_active_vouchers_count,
         reconciled_spent_count: restore_outcome.reconciled_spent_count,
         restored_standards_count: restore_outcome.restored_standards_count,
         l2_reconciliation_status: restore_outcome.l2_reconciliation_status,
@@ -411,7 +449,7 @@ async fn complete_found_sync_backup(
 
 #[allow(clippy::too_many_arguments)]
 async fn resolve_new_device_sync_phase(
-    sync_inputs: Vec<String>,
+    sync_inputs: Vec<crate::services::backup_service::PastedSyncInput>,
     phrase: &str,
     normalized_bip39_passphrase: Option<&str>,
     master_payload: &RecoveryMasterPayload,
@@ -436,7 +474,7 @@ async fn resolve_new_device_sync_phase(
     let fe_lang: crate::models::MnemonicLanguage = lang.into();
 
     let (resolved_targets, local_collision) = if has_sync_inputs {
-        let probe = probe_sync_backup_impl(
+        let probe = crate::services::backup_service::probe_sync_backup_from_inputs(
             sync_inputs,
             phrase.to_string(),
             normalized_bip39_passphrase.map(str::to_string),
@@ -495,6 +533,7 @@ async fn resolve_new_device_sync_phase(
                             backup_epoch: None,
                             backup_tx_nonce: None,
                             active_voucher_queries_count: 0,
+                            restored_active_vouchers_count: 0,
                             reconciled_spent_count: 0,
                             restored_standards_count: 0,
                             l2_reconciliation_status: "no_servers".to_string(),
@@ -535,6 +574,7 @@ async fn resolve_new_device_sync_phase(
                 backup_epoch: None,
                 backup_tx_nonce: None,
                 active_voucher_queries_count: 0,
+                restored_active_vouchers_count: 0,
                 reconciled_spent_count: 0,
                 restored_standards_count: 0,
                 l2_reconciliation_status: "no_servers".to_string(),
@@ -564,6 +604,7 @@ async fn resolve_new_device_sync_phase(
                 backup_epoch: None,
                 backup_tx_nonce: None,
                 active_voucher_queries_count: 0,
+                restored_active_vouchers_count: 0,
                 reconciled_spent_count: 0,
                 restored_standards_count: 0,
                 l2_reconciliation_status: "no_servers".to_string(),
@@ -730,6 +771,7 @@ async fn create_seed_only_recovered_profile(
         backup_epoch: None,
         backup_tx_nonce: None,
         active_voucher_queries_count: 0,
+        restored_active_vouchers_count: 0,
         reconciled_spent_count: 0,
         restored_standards_count: 0,
         l2_reconciliation_status: "no_servers".to_string(),

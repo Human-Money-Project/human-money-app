@@ -20,6 +20,7 @@ import { Advanced } from '../../ui/Advanced';
 import { ToleranceConfirmationModal } from '../../transfer/receive/ToleranceConfirmationModal';
 import { recoveryService } from '../../../services/recoveryService';
 import { useOptionalSession } from '../../../context/SessionContext';
+import { evaluateWalletSyncAlert } from '../../../utils/walletSyncAlert';
 import type { useNavigation } from '../../../context/NavigationContext';
 import type {
     FrontendPendingSignRequest,
@@ -157,6 +158,10 @@ export function DashboardBanners({
     const isCriticalSyncAlert =
         walletSyncAlert?.kind === 'stale_local_backup' ||
         walletSyncAlert?.kind === 'fork_detected';
+    const syncAlertEval = evaluateWalletSyncAlert(
+        walletSyncAlert ? { pendingRestoreL2Reconciliation: false, backupDirty: false, walletSyncAlert } : null,
+        t,
+    );
 
     return (
         <div className="space-y-3">
@@ -223,9 +228,7 @@ export function DashboardBanners({
                                           url: walletSyncAlert.mirrorWriteUrl,
                                       })
                                     : walletSyncAlert.kind === 'fork_detected'
-                                      ? t('dashboard.syncAlertForkDesc', {
-                                            url: walletSyncAlert.mirrorWriteUrl,
-                                        })
+                                      ? syncAlertEval.description
                                       : walletSyncAlert.kind === 'server_rollback'
                                         ? t('dashboard.syncAlertRollbackDesc', {
                                               url: walletSyncAlert.mirrorWriteUrl,
@@ -256,7 +259,7 @@ export function DashboardBanners({
                             <div className="flex flex-wrap items-center gap-2 pt-1">
                                 {isCriticalSyncAlert ? (
                                     <>
-                                        {onReconcileL2 && (
+                                        {onReconcileL2 && !syncAlertEval.isForkDetected && (
                                             <button
                                                 type="button"
                                                 onClick={onReconcileL2}
@@ -356,7 +359,9 @@ export function DashboardBanners({
                                 {t('auth.actionRequired')}
                             </p>
                             <p className="text-sm font-bold text-theme-primary truncate">
-                                {t('dashboard.needSignatures', { count: incompleteCount })}
+                                {incompleteCount === 1
+                                    ? t('dashboard.needSignaturesSingle', { count: 1 })
+                                    : t('dashboard.needSignatures', { count: incompleteCount })}
                             </p>
                         </div>
                     </div>
@@ -371,7 +376,7 @@ export function DashboardBanners({
                     className="py-3 px-4 border-l-4 border-l-teal-500 bg-teal-50/40 space-y-2.5"
                     data-testid="pending-sign-requests-group-card"
                 >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
                         <div className="flex items-center gap-3 min-w-0">
                             <div className="p-2 rounded-xl bg-teal-500 text-white shrink-0">
                                 <FileSignature size={20} />
@@ -383,7 +388,7 @@ export function DashboardBanners({
                                         defaultValue: '{{count}} offene Bürgschafts-Anfragen',
                                     })}
                                 </p>
-                                <p className="text-xs text-theme-light truncate">
+                                <p className="text-xs text-theme-light leading-snug">
                                     {t('dashboard.pendingSignRequestDesc')}
                                 </p>
                             </div>
@@ -394,7 +399,7 @@ export function DashboardBanners({
                             size="xs"
                             onClick={() => setShowAllSignRequests((prev) => !prev)}
                             data-testid="toggle-sign-requests-group-button"
-                            className="shrink-0 self-end sm:self-center gap-1"
+                            className="shrink-0 self-end lg:self-center gap-1"
                         >
                             {showAllSignRequests ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                             <span>
@@ -414,7 +419,7 @@ export function DashboardBanners({
                         <Card
                             key={req.msgId}
                             variant="glass"
-                            className="py-3 px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-l-4 border-l-teal-500 bg-teal-50/40"
+                            className="py-3 px-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-l-4 border-l-teal-500 bg-teal-50/40"
                             data-testid="pending-sign-request-card"
                         >
                             <div className="flex items-center gap-3 min-w-0">
@@ -422,15 +427,15 @@ export function DashboardBanners({
                                     <FileSignature size={20} />
                                 </div>
                                 <div className="min-w-0">
-                                    <p className="font-bold text-sm text-theme-secondary truncate">
+                                    <p className="font-bold text-sm text-theme-secondary leading-snug">
                                         {t('dashboard.pendingSignRequestTitle', { name: senderName })}
                                     </p>
-                                    <p className="text-xs text-theme-light truncate">
+                                    <p className="text-xs text-theme-light leading-snug">
                                         {t('dashboard.pendingSignRequestDesc')}
                                     </p>
                                 </div>
                             </div>
-                            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                            <div className="flex flex-wrap items-center justify-end gap-2 self-end lg:self-center">
                                 <Button
                                     variant="outline"
                                     size="xs"
@@ -694,22 +699,33 @@ export function DashboardBanners({
             {quarantinedCount > 0 && (
                 <Card
                     variant="glass"
-                    className="py-2 px-4 flex items-center justify-between border-l-4 border-l-rose-500"
+                    className="p-0 border-l-4 border-l-rose-500 overflow-hidden"
                     hover
-                    onClick={() => onNavigate({ view: 'conflict_list' })}
                 >
-                    <div className="flex items-center gap-4">
-                        <div className="p-2 rounded-xl bg-rose-500 text-white">
-                            <AlertCircle size={20} />
+                    <button
+                        type="button"
+                        data-testid="dashboard-quarantine-banner-btn"
+                        onClick={() => onNavigate({ view: 'conflict_list' })}
+                        className="w-full py-2.5 px-4 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-rose-50/40 transition-colors"
+                    >
+                        <div className="flex items-center gap-3 min-w-0">
+                            <div className="p-2 rounded-xl bg-rose-500 text-white shrink-0">
+                                <AlertCircle size={20} />
+                            </div>
+                            <div className="min-w-0">
+                                <p className="font-bold text-sm text-theme-secondary">
+                                    {quarantinedCount === 1
+                                        ? t('dashboard.quarantineLockedSingle', { count: 1 })
+                                        : t('dashboard.quarantineLocked', { count: quarantinedCount })}
+                                </p>
+                                <p className="text-xs opacity-70">{t('dashboard.quarantineDesc')}</p>
+                            </div>
                         </div>
-                        <div>
-                            <p className="font-bold text-sm text-theme-secondary">
-                                {t('dashboard.quarantineLocked', { count: quarantinedCount })}
-                            </p>
-                            <p className="text-xs opacity-70">{t('dashboard.quarantineDesc')}</p>
-                        </div>
-                    </div>
-                    <ArrowUpRight size={18} className="opacity-30" />
+                        <span className="inline-flex items-center gap-1 text-xs font-bold text-rose-700 shrink-0">
+                            <span>{t('statusChip.checkConflictsBtn', 'Konflikte prüfen')}</span>
+                            <ArrowUpRight size={16} />
+                        </span>
+                    </button>
                 </Card>
             )}
 
@@ -747,7 +763,7 @@ export function DashboardBanners({
                     isBackupOutdated) && (
                     <Card
                         variant="glass"
-                        className="py-3 px-4 flex flex-wrap gap-3 items-center justify-between border-l-4 border-l-amber-500 bg-amber-50/40 dark:bg-amber-950/20"
+                        className="py-3 px-4 flex flex-wrap gap-3 items-center justify-between border-l-4 border-l-amber-500 bg-amber-50/40"
                         hover
                         onClick={() =>
                             onNavigate({
@@ -799,7 +815,7 @@ export function DashboardBanners({
                 !rehearsalSnoozed && (
                     <Card
                         variant="glass"
-                        className="py-3 px-4 flex flex-wrap gap-3 items-center justify-between border-l-4 border-l-indigo-500 bg-indigo-50/40 dark:bg-indigo-950/20"
+                        className="py-3 px-4 flex flex-wrap gap-3 items-center justify-between border-l-4 border-l-indigo-500 bg-indigo-50/40"
                         data-testid="rehearsal-reminder-banner"
                     >
                         <div className="flex items-center gap-4 min-w-0">

@@ -14,7 +14,7 @@ use crate::services::common::{
 use crate::services::market_service::sync_own_card_drops_on_settings_change;
 use crate::services::recovery_service::enqueue_guardian_locator_updates_if_configured;
 use crate::services::sync_endpoints::{
-    descriptors_compatible_for_policy, is_endpoint_revoked,
+    descriptors_compatible_for_policy, descriptors_overlap, is_endpoint_revoked,
     resolve_active_prioritized_sync_descriptors, resolve_all_sync_candidates,
     sanitize_untrusted_sync_descriptors, sync_endpoint_key, validate_upload_sync_descriptor,
 };
@@ -53,6 +53,7 @@ struct CardUploadContext {
     own_coords: Option<(f64, f64)>,
     trust_by_did: HashMap<String, u8>,
     offenders: HashSet<String>,
+    muted: HashSet<String>,
     active_media_blobs: Vec<(String, Vec<u8>)>,
 }
 
@@ -147,6 +148,12 @@ fn collect_contact_sync_entries_from_service(
     Ok(contact_entries)
 }
 
+pub(crate) fn canonical_own_sync_probe_key(write_url: &str) -> String {
+    let canonical =
+        humoco_market::canonicalize_write_url(write_url).unwrap_or_else(|_| write_url.to_string());
+    normalize_sync_url(&canonical)
+}
+
 pub async fn discover_available_syncs_impl(
     password: Option<String>,
     state: &AppState,
@@ -170,6 +177,17 @@ pub async fn discover_available_syncs_impl(
                 .ok()
                 .flatten();
 
+            let own_unreachable =
+                state.read_cache_slot_for_service(service, |c| &c.own_sync_unreachable_url);
+            let mark_if_own_unreachable = |desc: &mut FrontendSyncDescriptor| {
+                if desc.status == "active"
+                    && own_unreachable.as_deref()
+                        == Some(canonical_own_sync_probe_key(&desc.write_url).as_str())
+                {
+                    desc.status = "unreachable".to_string();
+                }
+            };
+
             if pw.is_some() || service.is_session_active() {
                 // 1. Own drop admin
                 if let Some(admin) = load_stored_sync_admin_opt(service, pw)? {
@@ -181,6 +199,7 @@ pub async fn discover_available_syncs_impl(
                         if let Some(ref rev) = admin.revocation {
                             apply_revocation_notice(&mut desc, rev, now);
                         }
+                        mark_if_own_unreachable(&mut desc);
                         own_sync_opt = Some(desc);
                     }
                 }
@@ -188,9 +207,22 @@ pub async fn discover_available_syncs_impl(
                 // 2. Contacts + Card store
                 contact_entries = collect_contact_sync_entries_from_service(state, service, pw)?;
 
-                let policy = state
+                let mut policy = state
                     .get_or_load_security_policy(service, pw)
                     .map_err(FrontendError::from)?;
+                let unreachable_public = state
+                    .read_caches_for_service(service, |c| c.unreachable_public_sync_urls.clone())
+                    .unwrap_or_default();
+                for ps in &mut policy.public_syncs {
+                    if ps.enabled
+                        && !is_endpoint_revoked(&ps.status)
+                        && !ps.status.trim().eq_ignore_ascii_case("pending_auth")
+                        && !ps.authorized_channels.is_empty()
+                        && unreachable_public.contains(&canonical_own_sync_probe_key(&ps.write_url))
+                    {
+                        ps.status = "unreachable".to_string();
+                    }
+                }
                 Ok((own_sync_opt, contact_entries, policy, my_prefix))
             } else {
                 // timeout == 0 graceful cache fallback (no master key in RAM)
@@ -200,6 +232,7 @@ pub async fn discover_available_syncs_impl(
                     if !desc.read_url.is_empty() && !desc.write_url.is_empty() {
                         let mut fe_desc: FrontendSyncDescriptor = desc.into();
                         fe_desc.status = "active".to_string();
+                        mark_if_own_unreachable(&mut fe_desc);
                         own_sync_opt = Some(fe_desc);
                     }
                 }
@@ -214,9 +247,22 @@ pub async fn discover_available_syncs_impl(
                         }
                     }
                 }
-                let policy = state
+                let mut policy = state
                     .read_cache_slot_for_service(service, |c| &c.security_policy)
                     .unwrap_or_default();
+                let unreachable_public = state
+                    .read_caches_for_service(service, |c| c.unreachable_public_sync_urls.clone())
+                    .unwrap_or_default();
+                for ps in &mut policy.public_syncs {
+                    if ps.enabled
+                        && !is_endpoint_revoked(&ps.status)
+                        && !ps.status.trim().eq_ignore_ascii_case("pending_auth")
+                        && !ps.authorized_channels.is_empty()
+                        && unreachable_public.contains(&canonical_own_sync_probe_key(&ps.write_url))
+                    {
+                        ps.status = "unreachable".to_string();
+                    }
+                }
                 Ok((own_sync_opt, contact_entries, policy, my_prefix))
             }
         },
@@ -251,6 +297,7 @@ pub async fn discover_available_syncs_impl(
             register_url: c.register_url,
             access_pubkey: c.access_pubkey,
             authorized_channels: c.authorized_channels,
+            additional_source_count: c.additional_source_count,
         })
         .collect();
 
@@ -647,7 +694,14 @@ pub(crate) async fn probe_contact_syncs_with_session(
                 crate::services::common::load_active_own_sync_descriptor(state, service, password);
             let ab = load_store_or_default(service, STORE_ADDRESS_BOOK, password)
                 .map_err(FrontendError::from)?;
-            let targets: Vec<(String, String, FrontendSyncDescriptor)> = ab
+            let disabled_set: HashSet<String> = s
+                .disabled_sync_urls
+                .iter()
+                .map(|u| normalize_sync_url(u))
+                .filter(|u| !u.is_empty())
+                .collect();
+            let mut seen_target_urls: HashSet<String> = HashSet::new();
+            let mut targets: Vec<(String, String, FrontendSyncDescriptor)> = ab
                 .contacts
                 .into_iter()
                 .flat_map(|(c_key, c)| {
@@ -656,7 +710,70 @@ pub(crate) async fn probe_contact_syncs_with_session(
                         (c_key.clone(), norm, ep)
                     })
                 })
+                .inspect(|(_, norm, _)| {
+                    if !norm.is_empty() {
+                        seen_target_urls.insert(norm.clone());
+                    }
+                })
                 .collect();
+
+            // Pre-seed seen_target_urls with already-known own/selected/active-public syncs
+            // so CardStore Hop-2 discovery budget is spent only on genuinely new endpoints.
+            let mut card_discovery_seen_urls = seen_target_urls.clone();
+            if let Some(ref own) = own_sync_fe {
+                let norm = normalize_sync_url(&own.write_url);
+                if !norm.is_empty() {
+                    card_discovery_seen_urls.insert(norm);
+                }
+            }
+            for sel in &s.market_selected_syncs {
+                let norm = normalize_sync_url(&sel.write_url);
+                if !norm.is_empty() {
+                    card_discovery_seen_urls.insert(norm);
+                }
+            }
+            for p in &s.public_syncs {
+                if !p.status.trim().eq_ignore_ascii_case("pending_auth") {
+                    let norm = normalize_sync_url(&p.write_url);
+                    if !norm.is_empty() {
+                        card_discovery_seen_urls.insert(norm);
+                    }
+                }
+            }
+
+            // P1: Collect organic discovery candidates from validated Hop-2 cards in CardStore (max 8 per run).
+            if let Ok(Some(card_store)) = crate::state::load_store_opt::<humoco_market::CardStore>(
+                service,
+                STORE_MARKET_CARDS,
+                password,
+            ) {
+                const MAX_CARD_STORE_DISCOVERY_PROBES: usize = 8;
+                let mut added_discovery = 0usize;
+                'cards: for sc in card_store.cards.values() {
+                    for ep in sanitize_untrusted_sync_descriptors(
+                        &sc.card.payload.drops,
+                        humoco_market::MAX_CARD_DROPS,
+                    ) {
+                        let norm = normalize_sync_url(&ep.write_url);
+                        if norm.is_empty()
+                            || is_endpoint_revoked(&ep.status)
+                            || crate::services::sync_endpoints::is_url_in_disabled_set(
+                                &disabled_set,
+                                &ep,
+                            )
+                            || !card_discovery_seen_urls.insert(norm.clone())
+                        {
+                            continue;
+                        }
+                        // Sentinel empty contact_key keeps address_book clean while allowing full auto-activation
+                        targets.push((String::new(), norm, ep));
+                        added_discovery += 1;
+                        if added_discovery >= MAX_CARD_STORE_DISCOVERY_PROBES {
+                            break 'cards;
+                        }
+                    }
+                }
+            }
             Ok((id_ctx, s, own_sync_fe, targets))
         },
     )?;
@@ -684,6 +801,129 @@ pub(crate) async fn probe_contact_syncs_with_session(
     let mut probe_cache: HashMap<String, ProbeCacheEntry> = HashMap::new();
     let mut verified_revocations: Vec<(String, SyncRevocationNotice)> = Vec::new();
     let mut channel_max_bytes_updates: Vec<(String, String, usize)> = Vec::new();
+
+    let should_probe_own = force
+        || state
+            .with_session(session, |service| {
+                Ok(state
+                    .read_cache_slot_for_service(service, |c| &c.own_sync_unreachable_url)
+                    .is_some())
+            })
+            .ok()
+            .flatten()
+            .unwrap_or(false);
+
+    if should_probe_own {
+        if let Some(ref own) = own_sync_fe {
+            let target_url = humoco_market::canonicalize_write_url(&own.write_url)
+                .unwrap_or_else(|_| own.write_url.clone());
+            let own_norm = canonical_own_sync_probe_key(&own.write_url);
+            if !own_norm.is_empty() {
+                let pinned_drop_pub = canonical_drop_pub_hex(&own.drop_pub).ok();
+                let own_unreachable = match sync_client::fetch_sync_info(&client, &target_url).await
+                {
+                    Ok(info) => {
+                        let pin_matches = pinned_drop_pub
+                            .as_ref()
+                            .is_none_or(|pinned| {
+                                canonical_drop_pub_hex(&info.drop_pub).ok().as_ref() == Some(pinned)
+                            });
+                        if pin_matches {
+                            None
+                        } else {
+                            Some(own_norm)
+                        }
+                    }
+                    Err(e) if !e.is_local_validation() => Some(own_norm),
+                    Err(_) => None,
+                };
+                if state.is_generation_current(session.generation) {
+                    let _ = state.with_session(session, |service| {
+                        state.write_cache_slot_for_service(
+                            service,
+                            |c| &mut c.own_sync_unreachable_url,
+                            own_unreachable,
+                        );
+                        Ok(())
+                    });
+                }
+            }
+        } else if state.is_generation_current(session.generation) {
+            let _ = state.with_session(session, |service| {
+                state.write_cache_slot_for_service(
+                    service,
+                    |c| &mut c.own_sync_unreachable_url,
+                    None,
+                );
+                Ok(())
+            });
+        }
+    }
+
+    let prev_unreachable_public: HashSet<String> = state
+        .with_session(session, |service| {
+            Ok(state
+                .read_caches_for_service(service, |c| c.unreachable_public_sync_urls.clone())
+                .unwrap_or_default())
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let should_probe_public = force || !prev_unreachable_public.is_empty();
+    if should_probe_public {
+        let disabled_set: HashSet<String> = initial_policy
+            .disabled_sync_urls
+            .iter()
+            .map(|u| normalize_sync_url(u))
+            .filter(|u| !u.is_empty())
+            .collect();
+        let mut public_probe_updates: Vec<(String, bool)> = Vec::new();
+        for ps in &initial_policy.public_syncs {
+            if !ps.enabled
+                || is_endpoint_revoked(&ps.status)
+                || ps.status.trim().eq_ignore_ascii_case("pending_auth")
+                || ps.authorized_channels.is_empty()
+            {
+                continue;
+            }
+            let nw = normalize_sync_url(&ps.write_url);
+            let nr = normalize_sync_url(&ps.read_url);
+            if (!nw.is_empty() && disabled_set.contains(&nw))
+                || (!nr.is_empty() && disabled_set.contains(&nr))
+            {
+                continue;
+            }
+            let pub_key = canonical_own_sync_probe_key(&ps.write_url);
+            if pub_key.is_empty() {
+                continue;
+            }
+            let target_url = humoco_market::canonicalize_write_url(&ps.write_url)
+                .unwrap_or_else(|_| ps.write_url.clone());
+            let pinned_drop_pub = canonical_drop_pub_hex(&ps.drop_pub).ok();
+            let is_unreachable = match sync_client::fetch_sync_info(&client, &target_url).await {
+                Ok(info) => pinned_drop_pub.as_ref().is_some_and(|pinned| {
+                    canonical_drop_pub_hex(&info.drop_pub).ok().as_ref() != Some(pinned)
+                }),
+                Err(e) if !e.is_local_validation() => true,
+                Err(_) => false,
+            };
+            public_probe_updates.push((pub_key, is_unreachable));
+        }
+        if state.is_generation_current(session.generation) {
+            let _ = state.with_session(session, |service| {
+                let current_policy = state
+                    .get_or_load_security_policy(service, password)
+                    .ok()
+                    .or_else(|| state.read_cache_slot_for_service(service, |c| &c.security_policy));
+                state.update_public_sync_reachability(
+                    service,
+                    &public_probe_updates,
+                    current_policy.as_ref(),
+                );
+                Ok(())
+            });
+        }
+    }
 
     for (contact_key, orig_norm_write, ep) in &mut probe_targets {
         if !state.is_generation_current(session.generation) {
@@ -788,6 +1028,7 @@ pub(crate) async fn probe_contact_syncs_with_session(
             .unwrap_or_default();
 
         let mut top3_changed = false;
+        let mut unlocked_first_sync = false;
         let updated_policy =
             state.mutate_security_policy_for_session(session, password, |policy| {
                 let before_top3 = resolve_active_prioritized_sync_descriptors(
@@ -808,9 +1049,12 @@ pub(crate) async fn probe_contact_syncs_with_session(
                     }
                 }
 
-                let public_norm_urls: HashSet<String> = policy
+                // Only non-pending public syncs (active/revoked/deprecating) block stealth auto-activation;
+                // a pending_auth private entry at the same URL gets promoted once stealth auth succeeds.
+                let blocking_public_norm_urls: HashSet<String> = policy
                     .public_syncs
                     .iter()
+                    .filter(|p| !p.status.trim().eq_ignore_ascii_case("pending_auth"))
                     .map(|p| normalize_sync_url(&p.write_url))
                     .filter(|u| !u.is_empty())
                     .collect();
@@ -830,7 +1074,7 @@ pub(crate) async fn probe_contact_syncs_with_session(
                         continue;
                     }
                     if own_write_norm.as_deref() == Some(norm_ep.as_str())
-                        || public_norm_urls.contains(&norm_ep)
+                        || blocking_public_norm_urls.contains(&norm_ep)
                         || crate::services::sync_endpoints::is_url_in_disabled_set(
                             &disabled_set,
                             ep,
@@ -838,11 +1082,42 @@ pub(crate) async fn probe_contact_syncs_with_session(
                     {
                         continue;
                     }
-                    let already_selected = policy
+                    let public_pin_mismatch = policy.public_syncs.iter().any(|p| {
+                        crate::services::sync_endpoints::endpoints_overlap(
+                            &p.read_url,
+                            &p.write_url,
+                            &ep.read_url,
+                            &ep.write_url,
+                        ) && !p.drop_pub.trim().is_empty()
+                            && !crate::services::sync_endpoints::drop_pub_matches(
+                                &p.drop_pub,
+                                &ep.drop_pub,
+                            )
+                    });
+                    if public_pin_mismatch {
+                        continue;
+                    }
+                    let overlapping_selected = policy
                         .market_selected_syncs
                         .iter()
-                        .any(|s| descriptors_compatible_for_policy(s, ep));
-                    if already_selected {
+                        .find(|s| descriptors_overlap(s, ep));
+                    if let Some(existing_sel) = overlapping_selected {
+                        if descriptors_compatible_for_policy(existing_sel, ep) {
+                            let before_pub = policy.public_syncs.len();
+                            policy.public_syncs.retain(|p| {
+                                !(p.status.trim().eq_ignore_ascii_case("pending_auth")
+                                    && crate::services::sync_endpoints::endpoints_overlap(
+                                        &p.read_url,
+                                        &p.write_url,
+                                        &ep.read_url,
+                                        &ep.write_url,
+                                    ))
+                            });
+                            if policy.public_syncs.len() != before_pub {
+                                modified = true;
+                            }
+                        }
+                        // Reject key-pin mismatch (different pinned drop_pub at same URL)
                         continue;
                     }
                     let new_entry = FrontendSyncDescriptor {
@@ -859,9 +1134,11 @@ pub(crate) async fn probe_contact_syncs_with_session(
                         revocation_reason: ep.revocation_reason.clone(),
                         replacement: ep.replacement.clone(),
                     };
+                    let mut promoted = false;
                     if policy.market_selected_syncs.len() < humoco_market::MAX_CARD_DROPS {
                         policy.market_selected_syncs.push(new_entry);
                         modified = true;
+                        promoted = true;
                     } else if let Some(rev_idx) = policy
                         .market_selected_syncs
                         .iter()
@@ -869,6 +1146,7 @@ pub(crate) async fn probe_contact_syncs_with_session(
                     {
                         policy.market_selected_syncs[rev_idx] = new_entry;
                         modified = true;
+                        promoted = true;
                     } else if policy.sync_priority_urls.is_empty() {
                         let new_trust = trust_by_norm_write.get(&norm_ep).copied().unwrap_or(0);
                         let worst =
@@ -901,8 +1179,20 @@ pub(crate) async fn probe_contact_syncs_with_session(
                             if worst_paused || new_trust > worst_trust {
                                 policy.market_selected_syncs[worst_idx] = new_entry;
                                 modified = true;
+                                promoted = true;
                             }
                         }
+                    }
+                    if promoted {
+                        policy.public_syncs.retain(|p| {
+                            !(p.status.trim().eq_ignore_ascii_case("pending_auth")
+                                && crate::services::sync_endpoints::endpoints_overlap(
+                                    &p.read_url,
+                                    &p.write_url,
+                                    &ep.read_url,
+                                    &ep.write_url,
+                                ))
+                        });
                     }
                 }
 
@@ -950,7 +1240,21 @@ pub(crate) async fn probe_contact_syncs_with_session(
                         None,
                         Some(humoco_market::MAX_CARD_DROPS),
                     );
-                    top3_changed = before_top3 != after_top3;
+                    let route_sig =
+                        |list: &[FrontendSyncDescriptor]| -> Vec<(String, String, String, bool)> {
+                            list.iter()
+                                .map(|d| {
+                                    (
+                                        normalize_sync_url(&d.write_url),
+                                        normalize_sync_url(&d.read_url),
+                                        d.drop_pub.trim().to_ascii_lowercase(),
+                                        is_endpoint_revoked(&d.status),
+                                    )
+                                })
+                                .collect()
+                        };
+                    top3_changed = route_sig(&before_top3) != route_sig(&after_top3);
+                    unlocked_first_sync = before_top3.is_empty() && !after_top3.is_empty();
                 }
                 modified
             })?;
@@ -968,6 +1272,8 @@ pub(crate) async fn probe_contact_syncs_with_session(
                 let _ =
                     enqueue_guardian_locator_updates_if_configured(state, session, password).await;
                 state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+                    market: unlocked_first_sync,
+                    post: unlocked_first_sync,
                     sync_backup: true,
                     ..Default::default()
                 });
@@ -1035,7 +1341,14 @@ pub async fn set_selected_upload_syncs_with_options_impl(
                     policy.sync_priority_urls = deduped_prio;
                 }
 
+                let mut resumed_public_clears: Vec<(String, bool)> = Vec::new();
                 if let Some(ref raw_disabled) = disabled_urls {
+                    let prev_disabled_set: std::collections::BTreeSet<String> = policy
+                        .disabled_sync_urls
+                        .iter()
+                        .map(|u| normalize_sync_url(u))
+                        .filter(|u| !u.is_empty())
+                        .collect();
                     let disabled_set: std::collections::BTreeSet<String> = raw_disabled
                         .iter()
                         .map(|u| normalize_sync_url(u))
@@ -1053,9 +1366,15 @@ pub async fn set_selected_upload_syncs_with_options_impl(
                         if !is_rev && !is_pending {
                             let nw = normalize_sync_url(&pd.write_url);
                             let nr = normalize_sync_url(&pd.read_url);
+                            let was_paused = !pd.enabled
+                                || (!nw.is_empty() && prev_disabled_set.contains(&nw))
+                                || (!nr.is_empty() && prev_disabled_set.contains(&nr));
                             let paused = (!nw.is_empty() && disabled_set.contains(&nw))
                                 || (!nr.is_empty() && disabled_set.contains(&nr));
                             pd.enabled = !paused;
+                            if was_paused && !paused && !pd.write_url.is_empty() {
+                                resumed_public_clears.push((pd.write_url.clone(), false));
+                            }
                         }
                     }
                 }
@@ -1129,6 +1448,7 @@ pub async fn set_selected_upload_syncs_with_options_impl(
                 );
                 let result_syncs = policy.market_selected_syncs.clone();
 
+                let policy_for_reachability = policy.clone();
                 let mut batch = ProfileBatchCommit::new();
                 batch.security_policy(policy);
                 if let Some(prof) = updated_profile {
@@ -1137,6 +1457,13 @@ pub async fn set_selected_upload_syncs_with_options_impl(
                 batch
                     .commit(state, service, auth.pw())
                     .map_err(FrontendError::from)?;
+                if disabled_urls.is_some() {
+                    state.update_public_sync_reachability(
+                        service,
+                        &resumed_public_clears,
+                        Some(&policy_for_reachability),
+                    );
+                }
                 Ok(result_syncs)
             },
         )?
@@ -1422,6 +1749,13 @@ fn load_card_upload_context(
                 Vec::new()
             };
 
+            let muted: HashSet<String> = ui_prefs
+                .muted_market_dids
+                .iter()
+                .map(|d| canonicalize_did(d).unwrap_or_else(|_| d.clone()))
+                .filter(|d| !d.is_empty())
+                .collect();
+
             Ok(CardUploadContext {
                 own_card_opt,
                 readers,
@@ -1432,6 +1766,7 @@ fn load_card_upload_context(
                 own_coords,
                 trust_by_did,
                 offenders,
+                muted,
                 active_media_blobs,
             })
         },
@@ -1712,7 +2047,10 @@ pub(crate) async fn sync_card_upload_channel(
             }
             let can = canonicalize_did(&sc.card.payload.did)
                 .unwrap_or_else(|_| sc.card.payload.did.clone());
-            if my_can_did.as_deref() == Some(can.as_str()) || ctx.offenders.contains(&can) {
+            if my_can_did.as_deref() == Some(can.as_str())
+                || ctx.offenders.contains(&can)
+                || ctx.muted.contains(&can)
+            {
                 continue;
             }
             if let Some(sole_pk) = sole_reader_pk {
@@ -3079,5 +3417,297 @@ mod tests {
         apply_probe_result_fields(&mut target_pinned, &probed);
         assert_eq!(target_pinned.drop_pub, "aa".repeat(32));
         assert_eq!(target_pinned.slot_id.as_deref(), Some("slot-target"));
+    }
+
+    #[tokio::test]
+    async fn test_probe_contact_syncs_tracks_own_sync_reachability_in_discover() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let base_dir = TempDirGuard(temp_test_dir("probe_own_sync_reachability"));
+        let password = "TestPassword123!";
+        let state = create_test_state(setup_test_app(
+            &base_dir.0.join("alice"),
+            "Alice",
+            ALICE_PHRASE,
+            password,
+        ));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let write_url = format!("http://127.0.0.1:{}/sync.php/", port);
+        let read_url = format!("http://127.0.0.1:{}/d", port);
+        let admin_drop_pub = crate::test_support::test_ed25519_pub_hex(0x42);
+
+        let own_admin = crate::state::StoredSyncAdmin {
+            descriptor: humoco_market::DropDescriptor {
+                write_url,
+                read_url: read_url.clone(),
+                slot_id: None,
+                drop_pub: admin_drop_pub.clone(),
+            },
+            sync_index: 0,
+            data_dir: "d".to_string(),
+            max_members: 50,
+            max_total_storage_mb: 100,
+            max_user_storage_mb: 10,
+            policies: Default::default(),
+            allow: vec![],
+            last_members_hash: Default::default(),
+            revocation: None,
+        };
+
+        {
+            let mut s = state.service.lock().unwrap();
+            let mut batch = crate::state::ProfileBatchCommit::new();
+            batch.sync_admin(own_admin);
+            batch.commit(&state, &mut s, Some(password)).unwrap();
+        }
+
+        let respond_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let respond_flag = std::sync::Arc::clone(&respond_ok);
+        let dp_srv = admin_drop_pub.clone();
+        let ru_srv = read_url.clone();
+        let server_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                if !respond_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                    // Close immediately without HTTP response to simulate offline server.
+                    stream
+                        .shutdown()
+                        .await
+                        .expect("mock socket shutdown must succeed");
+                    continue;
+                }
+                let mut buf = [0u8; 4096];
+                let n = stream
+                    .read(&mut buf)
+                    .await
+                    .expect("mock request read must succeed");
+                assert!(n > 0, "expected non-empty HTTP request");
+                let body = serde_json::json!({
+                    "drop_pub": dp_srv,
+                    "read_url": ru_srv,
+                    "register_url": null,
+                    "channels": ["card", "wot", "backup", "post"]
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream
+                    .write_all(resp.as_bytes())
+                    .await
+                    .expect("mock HTTP write must succeed");
+            }
+        });
+
+        let auth = state
+            .authorize_session(crate::state::RequiredAccess::Unlocked, Some(password))
+            .unwrap();
+
+        // 1. Offline own sync + force probe marks own sync as unreachable in discover and overview.
+        probe_contact_syncs_with_session(&auth.token, true, auth.pw(), &state)
+            .await
+            .unwrap();
+        let offline_discovered = discover_available_syncs_impl(Some(password.to_string()), &state)
+            .await
+            .unwrap();
+        assert_eq!(offline_discovered.len(), 1);
+        assert_eq!(offline_discovered[0].status, "unreachable");
+        assert_eq!(offline_discovered[0].descriptor.status, "unreachable");
+        assert!(!offline_discovered[0].is_authorized);
+        let offline_overview = crate::services::sync_engine::get_sync_overview_status_impl(
+            Some(password.to_string()),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(offline_overview.connected_count, 0);
+        assert_eq!(offline_overview.failing_count, 1);
+
+        // 2. Rewriting sync_admin via ProfileBatchCommit must clear stale unreachable state immediately.
+        {
+            let mut s = state.service.lock().unwrap();
+            let refreshed_admin = crate::services::sync_engine::admin::load_stored_sync_admin_opt(
+                &mut s,
+                Some(password),
+            )
+            .unwrap()
+            .unwrap();
+            let mut batch = crate::state::ProfileBatchCommit::new();
+            batch.sync_admin(refreshed_admin);
+            batch.commit(&state, &mut s, Some(password)).unwrap();
+        }
+        let reset_overview = crate::services::sync_engine::get_sync_overview_status_impl(
+            Some(password.to_string()),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(reset_overview.connected_count, 1);
+        assert_eq!(reset_overview.failing_count, 0);
+
+        // 3. Re-probe offline, then recover server: non-force probe still clears unreachable in both discover and overview.
+        probe_contact_syncs_with_session(&auth.token, true, auth.pw(), &state)
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::services::sync_engine::get_sync_overview_status_impl(
+                Some(password.to_string()),
+                &state,
+            )
+            .unwrap()
+            .failing_count,
+            1
+        );
+        respond_ok.store(true, std::sync::atomic::Ordering::SeqCst);
+        probe_contact_syncs_with_session(&auth.token, false, auth.pw(), &state)
+            .await
+            .unwrap();
+        let online_discovered = discover_available_syncs_impl(Some(password.to_string()), &state)
+            .await
+            .unwrap();
+        assert_eq!(online_discovered.len(), 1);
+        assert_eq!(online_discovered[0].status, "active");
+        assert_eq!(online_discovered[0].descriptor.status, "active");
+        assert!(online_discovered[0].is_authorized);
+        let online_overview = crate::services::sync_engine::get_sync_overview_status_impl(
+            Some(password.to_string()),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(online_overview.connected_count, 1);
+        assert_eq!(online_overview.failing_count, 0);
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn test_probe_contact_syncs_tracks_public_sync_reachability_in_discover_and_overview() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let base_dir = TempDirGuard(temp_test_dir("probe_public_sync_reachability"));
+        let password = "TestPassword123!";
+        let state = create_test_state(setup_test_app(
+            &base_dir.0.join("alice"),
+            "Alice",
+            ALICE_PHRASE,
+            password,
+        ));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let write_url = format!("http://127.0.0.1:{}/sync.php", port);
+        let read_url = format!("http://127.0.0.1:{}/d", port);
+        let server_drop_pub = crate::test_support::test_ed25519_pub_hex(0x43);
+        let access_pub = crate::test_support::test_ed25519_pub_hex(0x44);
+
+        let respond_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let respond_flag = std::sync::Arc::clone(&respond_ok);
+        let dp_srv = server_drop_pub.clone();
+        let ru_srv = read_url.clone();
+        let server_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                if !respond_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                    stream
+                        .shutdown()
+                        .await
+                        .expect("mock socket shutdown must succeed");
+                    continue;
+                }
+                let mut buf = [0u8; 4096];
+                let n = stream
+                    .read(&mut buf)
+                    .await
+                    .expect("mock request read must succeed");
+                assert!(n > 0, "expected non-empty HTTP request");
+                let body = serde_json::json!({
+                    "drop_pub": dp_srv,
+                    "read_url": ru_srv,
+                    "register_url": null,
+                    "channels": ["card", "wot", "backup", "post"]
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream
+                    .write_all(resp.as_bytes())
+                    .await
+                    .expect("mock HTTP write must succeed");
+            }
+        });
+
+        let mut policy = {
+            let mut s = state.service.lock().unwrap();
+            state
+                .get_or_load_security_policy(&mut s, Some(password))
+                .unwrap()
+        };
+        policy.public_syncs = vec![crate::settings::StoredPublicSync {
+            write_url: write_url.clone(),
+            read_url: read_url.clone(),
+            drop_pub: server_drop_pub.clone(),
+            register_url: None,
+            access_pubkey: access_pub,
+            enabled: true,
+            authorized_channels: vec!["card".to_string(), "post".to_string()],
+            status: "active".to_string(),
+            sunset_at: None,
+            revocation_reason: None,
+            replacement: None,
+        }];
+        {
+            let mut s = state.service.lock().unwrap();
+            let mut batch = crate::state::ProfileBatchCommit::new();
+            batch.security_policy(policy);
+            batch.commit(&state, &mut s, Some(password)).unwrap();
+        }
+
+        let auth = state
+            .authorize_session(crate::state::RequiredAccess::Unlocked, Some(password))
+            .unwrap();
+
+        // 1. Offline public sync + force probe marks public sync unreachable in discover and overview.
+        probe_contact_syncs_with_session(&auth.token, true, auth.pw(), &state)
+            .await
+            .unwrap();
+        let offline_discovered = discover_available_syncs_impl(Some(password.to_string()), &state)
+            .await
+            .unwrap();
+        assert_eq!(offline_discovered.len(), 1);
+        assert_eq!(offline_discovered[0].status, "unreachable");
+        assert_eq!(offline_discovered[0].descriptor.status, "unreachable");
+        assert!(!offline_discovered[0].is_authorized);
+        let offline_overview = crate::services::sync_engine::get_sync_overview_status_impl(
+            Some(password.to_string()),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(offline_overview.connected_count, 0);
+        assert_eq!(offline_overview.failing_count, 1);
+
+        // 2. Server recovers: non-force probe clears unreachable state back to active.
+        respond_ok.store(true, std::sync::atomic::Ordering::SeqCst);
+        probe_contact_syncs_with_session(&auth.token, false, auth.pw(), &state)
+            .await
+            .unwrap();
+        let online_discovered = discover_available_syncs_impl(Some(password.to_string()), &state)
+            .await
+            .unwrap();
+        assert_eq!(online_discovered.len(), 1);
+        assert_eq!(online_discovered[0].status, "active");
+        assert_eq!(online_discovered[0].descriptor.status, "active");
+        assert!(online_discovered[0].is_authorized);
+        let online_overview = crate::services::sync_engine::get_sync_overview_status_impl(
+            Some(password.to_string()),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(online_overview.connected_count, 1);
+        assert_eq!(online_overview.failing_count, 0);
+
+        server_task.abort();
     }
 }

@@ -1,5 +1,5 @@
 // src/components/auth/RestoreBackupView.tsx
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     ArrowRight,
@@ -28,6 +28,7 @@ import {
     FileUnlockCredentialsCard,
 } from './restore/RestoreCredentialsStep';
 import { useRestoreBackupFlow } from './restore/useRestoreBackupFlow';
+import { isAndroidPlatform } from '../../utils/platform';
 
 export interface RestoreBackupViewProps {
     onRestoreSuccess: (outcome: RestoreOutcomeDto) => void;
@@ -45,6 +46,7 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
     initialMethod,
 }) => {
     const { t } = useTranslation();
+    const isAndroid = isAndroidPlatform();
     const flow = useRestoreBackupFlow({
         onRestoreSuccess,
         onBack,
@@ -52,6 +54,13 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
         initialBackupPath,
         initialMethod,
     });
+    const feedbackRef = useRef<HTMLDivElement | null>(null);
+
+    useEffect(() => {
+        if (flow.feedback) {
+            feedbackRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+        }
+    }, [flow.feedback]);
 
     const renderInspectedBackupStep = (isSyncSource: boolean) => {
         if (!flow.inspection) return null;
@@ -137,9 +146,11 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
             </div>
 
             {flow.feedback && (
-                <AlertBanner variant={flow.feedback.type} onDismiss={() => flow.setFeedback(null)}>
-                    {flow.feedback.message}
-                </AlertBanner>
+                <div ref={feedbackRef}>
+                    <AlertBanner variant={flow.feedback.type} onDismiss={() => flow.setFeedback(null)}>
+                        {flow.feedback.message}
+                    </AlertBanner>
+                </div>
             )}
 
             {flow.method === 'choose' && (
@@ -212,10 +223,14 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                                     <FileArchive size={24} />
                                 </div>
                                 <h3 className="font-black text-base text-theme-secondary tracking-tight">
-                                    {t('backup.restoreCardFileTitle')}
+                                    {isAndroid
+                                        ? t('backup.restoreCardFileTitleAndroid')
+                                        : t('backup.restoreCardFileTitle')}
                                 </h3>
                                 <p className="text-xs text-theme-light leading-relaxed">
-                                    {t('backup.restoreCardFileDesc')}
+                                    {isAndroid
+                                        ? t('backup.restoreCardFileDescAndroid')
+                                        : t('backup.restoreCardFileDesc')}
                                 </p>
                             </div>
                             <div className="flex items-center gap-1.5 text-xs font-bold text-theme-primary pt-4">
@@ -238,6 +253,7 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                             folderName: res.folderName,
                             profileName: res.profileName,
                             activeVoucherQueriesCount: res.activeVoucherQueriesCount,
+                            restoredActiveVouchersCount: res.restoredActiveVouchersCount,
                             reconciledSpentCount: res.reconciledSpentCount,
                             restoredStandardsCount: res.restoredStandardsCount,
                             l2ReconciliationStatus: res.l2ReconciliationStatus,
@@ -261,6 +277,7 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                     {flow.wordsPhase === 'input' && (
                         <WordsAndSyncSourceForm
                             initialPayload={initialPayload}
+                            initialSeedValue={flow.seedState}
                             focusPrefixTrigger={flow.focusPrefixTrigger}
                             seedIsValid={flow.seedState.isValid}
                             syncInput={flow.syncInput}
@@ -327,7 +344,9 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                     <div className="flex items-center gap-2 pb-3 border-b border-theme-subtle/60">
                         <FileArchive className="text-theme-primary" size={20} />
                         <h3 className="font-black text-sm uppercase tracking-wider text-theme-secondary">
-                            {t('backup.restoreCardFileTitle')}
+                            {isAndroid
+                                ? t('backup.restoreCardFileTitleAndroid')
+                                : t('backup.restoreCardFileTitle')}
                         </h3>
                     </div>
 

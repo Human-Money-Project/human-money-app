@@ -77,7 +77,7 @@ export const AppRouter: React.FC<AppRouterProps> = ({ onFinishLaunchItem }) => {
                 initialMethod={appState.initialMethod}
                 onRestoreSuccess={(outcome) => {
                     notifyLogin(outcome?.profileName, outcome?.folderName || undefined);
-                    navigate({ view: "logged_in" });
+                    navigate({ view: "wallet" });
                 }}
                 onBack={async () => {
                     if (isAuthenticated) {
@@ -199,6 +199,12 @@ export const AppRouter: React.FC<AppRouterProps> = ({ onFinishLaunchItem }) => {
                 pendingCommit={appState.pendingCommit}
                 launchItem={appState.launchItem}
                 onFinishLaunchItem={onFinishLaunchItem}
+                onCommitted={(committed) =>
+                    navigate({
+                        view: "receive_success",
+                        payload: committed,
+                    })
+                }
                 onDone={() => navigate({ view: "logged_in" })}
             />;
         case "sign_request":

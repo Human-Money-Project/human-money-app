@@ -173,6 +173,7 @@ export function useSendTransfer({
     const [uuidToPrecisionMap, setUuidToPrecisionMap] = useState<Map<string, number>>(new Map());
     const [standardsDict, setStandardsDict] = useState<Record<string, VoucherStandardDefinition>>({});
     const [isReconcilingL2, setIsReconcilingL2] = useState(false);
+    const [clampedHint, setClampedHint] = useState<string | null>(null);
     const [hasPublishedCard, setHasPublishedCard] = useState(false);
     const [sendCardOverride, setSendCardOverride] = useState<boolean | null>(null);
     const [selectionMode, setSelectionMode] = useState<'auto' | 'manual'>(() =>
@@ -304,7 +305,31 @@ export function useSendTransfer({
         [voucherStandards],
     );
 
-    const parsedTargetAmount = parseStrictPositiveDecimal(state.targetAmountStr)?.value ?? NaN;
+    const selectedPrecision = useMemo(() => {
+        if (selectedStandardUuid) {
+            return uuidToPrecisionMap.get(selectedStandardUuid) ?? 4;
+        }
+        const fallback = activeAssetClasses.find((c) => !c.isTestVoucher) || activeAssetClasses[0];
+        return fallback ? (uuidToPrecisionMap.get(fallback.standardUuid) ?? 4) : 4;
+    }, [selectedStandardUuid, activeAssetClasses, uuidToPrecisionMap]);
+
+    const parsedTargetAmount =
+        parseStrictPositiveDecimal(state.targetAmountStr, selectedPrecision)?.value ?? NaN;
+    const precisionHint = useMemo(() => {
+        const trimmed = state.targetAmountStr.trim();
+        if (!trimmed) return null;
+        if (
+            parseStrictPositiveDecimal(trimmed) &&
+            !parseStrictPositiveDecimal(trimmed, selectedPrecision)
+        ) {
+            return t('transfer.tooManyDecimalsHint', {
+                precision: selectedPrecision,
+                defaultValue: 'Maximal {{precision}} Nachkommastelle(n) für diese Währung möglich.',
+            });
+        }
+        return null;
+    }, [state.targetAmountStr, selectedPrecision, t]);
+
     const isPreviewPending =
         isResolvingCard ||
         (selectionMode === 'auto' &&
@@ -520,7 +545,18 @@ export function useSendTransfer({
                 logger.error(`Gravitational auto-select failed: ${stringifyError(e)}`);
                 clearSelection();
                 setConfirmedSnapshot(null);
-                dispatch({ type: 'SET_FEEDBACK', msg: translateError(e, t) });
+                const translated = translateError(e, t);
+                const hasOffenderInClass = filteredVouchers.some((v) => v.trust?.blockedByOffender);
+                dispatch({
+                    type: 'SET_FEEDBACK',
+                    msg: hasOffenderInClass
+                        ? t('transfer.offenderSkippedAutoSelectHint', {
+                              error: translated,
+                              defaultValue:
+                                  '{{error}} Gutscheine von gemeldeten Ausstellern werden bei der automatischen Auswahl übersprungen. Gültige aktive Zweige können über „Bestimmte Gutscheine auswählen“ manuell gesendet werden.',
+                          })
+                        : translated,
+                });
             });
         };
         if (skipNextDebounceRef.current) {
@@ -612,6 +648,16 @@ export function useSendTransfer({
             previewPrecision,
         );
         const effectiveValStr = clampTargetAmountToBalance(valStr, maxAvail);
+        if (maxAvail && effectiveValStr !== valStr) {
+            setClampedHint(
+                t('transfer.amountClampedHint', {
+                    max: maxAvail.exact,
+                    defaultValue: 'Betrag auf das verfügbare Guthaben ({{max}}) begrenzt.',
+                }),
+            );
+        } else {
+            setClampedHint(null);
+        }
 
         dispatch({ type: 'SET_TARGET_AMOUNT', amount: effectiveValStr });
         const parsedPreview = parseStrictPositiveDecimal(effectiveValStr, previewPrecision);
@@ -1016,7 +1062,14 @@ export function useSendTransfer({
         try {
             await protectAction(async (password) => {
                 const res = await backupService.reconcileRestoredWalletL2(password || undefined);
-                if (isMountedRef.current && res.l2ReconciliationStatus === 'reconciled') {
+                const refreshedConfig =
+                    typeof settingsService.getConfig === 'function'
+                        ? await settingsService.getConfig().catch(() => null)
+                        : null;
+                if (!isMountedRef.current) return;
+                if (refreshedConfig) {
+                    setAppConfig(refreshedConfig);
+                } else if (!res.pendingRestoreL2Reconciliation) {
                     setAppConfig((prev) =>
                         prev
                             ? {
@@ -1026,15 +1079,22 @@ export function useSendTransfer({
                                       pendingRestoreL2Reconciliation: false,
                                       walletSyncAlert:
                                           prev.lifecycle.walletSyncAlert?.kind ===
-                                              'stale_local_backup' ||
-                                          prev.lifecycle.walletSyncAlert?.kind ===
-                                              'fork_detected'
+                                          'stale_local_backup'
                                               ? null
                                               : prev.lifecycle.walletSyncAlert,
                                   },
                               }
                             : prev,
                     );
+                }
+                if (res.pendingRestoreL2Reconciliation) {
+                    dispatch({
+                        type: 'SET_FEEDBACK',
+                        msg: t(
+                            'transfer.pendingL2ReconciliationStillBlocked',
+                            'Der Online-Sicherheitsabgleich konnte die Sperre noch nicht aufheben, da ungesicherte Offline-Gutscheine oder ein Konflikt vorliegen. Bitte stelle zuerst die aktuellste Sicherung wieder her.',
+                        ),
+                    });
                 }
             });
         } catch (err) {
@@ -1059,6 +1119,12 @@ export function useSendTransfer({
         isResolvingCard, isPreviewPending, confirmedSnapshot, closeConfirm,
         recipientGeo, ephemeralWotList, courtesyRedeemMeta,
         maxAvailableAmount: maxAvailableForSelectedClass?.exact,
+        hasOffenderVouchersInClass: filteredVouchers.some((v) => Boolean(v.trust?.blockedByOffender)),
+        hasSelectedOffenderVoucher: Array.from(selectedMap.keys()).some((id) =>
+            Boolean(availableVouchers.find((v) => v.localInstanceId === id)?.trust?.blockedByOffender),
+        ),
+        profileName,
+        amountHint: precisionHint || clampedHint,
         setRecipient, clearRecipient,
         applyPaymentRequest, handleApplyRawCode, handleTargetAmountChange,
         handleVoucherToggle: (v: VoucherSummary) => {
@@ -1067,6 +1133,7 @@ export function useSendTransfer({
             setSelectionMode('manual');
             setConfirmedSnapshot(null);
             setRoundUpAnchor(null);
+            dispatch({ type: 'SET_FEEDBACK', msg: '' });
             toggleVoucher(v.localInstanceId, v.currentAmount);
         },
         handleAmountChange: (id: string, amt: string) => {
@@ -1075,6 +1142,7 @@ export function useSendTransfer({
             setSelectionMode('manual');
             setConfirmedSnapshot(null);
             setRoundUpAnchor(null);
+            dispatch({ type: 'SET_FEEDBACK', msg: '' });
             setVoucherAmount(id, amt);
         },
         handleStandardSelect: (id: string | null, isTest: boolean | null) => {

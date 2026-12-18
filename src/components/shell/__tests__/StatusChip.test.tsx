@@ -5,6 +5,7 @@ import { backupService } from '../../../services/backupService';
 import { marketService } from '../../../services/marketService';
 import { integrityService } from '../../../services/integrityService';
 import { postService } from '../../../services/postService';
+import { settingsService } from '../../../services/settingsService';
 import { APP_EVENTS, emitAppEvent } from '../../../utils/appEvents';
 import { notifySyncStatusUpdated } from '../../../utils/syncEvents';
 
@@ -612,5 +613,272 @@ describe('StatusChip Component', () => {
         } finally {
             window.removeEventListener('humoco:transient-sync-toast', onToast);
         }
+    });
+
+    it('P1: probes contact syncs before manual sync when failingCount > 0 so status recovers immediately', async () => {
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue(healthyBackup);
+        vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValue({
+            connectedCount: 1,
+            pendingCount: 0,
+            failingCount: 1,
+            friendSyncs: 1,
+            publicSyncs: 0,
+            hasOwnSync: true,
+            lastSyncAt: Math.floor(Date.now() / 1000),
+        });
+        vi.mocked(marketService.probeContactSyncs).mockResolvedValueOnce([]);
+        vi.mocked(marketService.syncMarketChannels).mockResolvedValue({
+            status: 'completed',
+            uploadedTo: 0,
+            polledSyncs: 1,
+            decryptedSlots: 0,
+            importedCards: 0,
+            newAds: 0,
+            importedWotLists: 0,
+            errors: [],
+        });
+
+        render(<StatusChip />);
+        await waitFor(() => {
+            expect(screen.getByTestId('status-chip-button')).toBeInTheDocument();
+        });
+        fireEvent.click(screen.getByTestId('status-chip-button'));
+        fireEvent.click(screen.getByTestId('status-chip-sync-now-btn'));
+
+        await waitFor(() => {
+            expect(marketService.probeContactSyncs).toHaveBeenCalledWith(true);
+            expect(marketService.syncMarketChannels).toHaveBeenCalled();
+        });
+    });
+
+    it('reports critical status instead of healthy when lifecycle.walletSyncAlert is fork_detected', async () => {
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue(healthyBackup);
+        vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValue({
+            connectedCount: 1,
+            pendingCount: 0,
+            failingCount: 0,
+            friendSyncs: 1,
+            publicSyncs: 0,
+            hasOwnSync: true,
+            lastSyncAt: Math.floor(Date.now() / 1000),
+        });
+        const configSpy = vi.spyOn(settingsService, 'getConfig').mockResolvedValue({
+            uiPreferences: {
+                uiMode: 'simple',
+                lastUsedDirectory: null,
+                balanceViewMode: 'spendable',
+                marketShowUnknown: true,
+                maxStoredCards: 2000,
+                marketSendCardOnPayment: false,
+                marketSyncEnabled: true,
+                shareMinLevel: 1,
+                marketPollWifiOnly: false,
+                wotShareViaSync: true,
+                postAcceptFromContacts: true,
+                mediaAutoLoadMaxHops: 2,
+            },
+            securityPolicy: {
+                sessionTimeoutSeconds: 900,
+                privacyDefault: 'ask',
+                devModeUnlocked: false,
+                autoBackupEnabled: true,
+                syncBackupEnabled: true,
+                backupSyncFolder: null,
+                backupProtectionMode: null,
+                marketSelectedSyncs: [],
+                publicSyncs: [],
+            },
+            lifecycle: {
+                pendingRestoreL2Reconciliation: false,
+                backupDirty: false,
+                walletSyncAlert: {
+                    kind: 'fork_detected',
+                    mirrorWriteUrl: 'http://127.0.0.1:18081/sync.php',
+                    remoteEpoch: 1,
+                    remoteTxNonce: 7,
+                    localEpoch: 0,
+                    localTxNonce: 157,
+                    detectedAt: '2026-11-29T16:00:00Z',
+                    hasSignedAckProof: false,
+                },
+            },
+        });
+
+        try {
+            render(<StatusChip />);
+            await waitFor(() => {
+                expect(screen.getByTestId('status-chip-button')).toHaveTextContent('Handlung nötig');
+            });
+            expect(screen.getByTestId('status-chip-button')).not.toHaveTextContent('Alles in Ordnung');
+
+            fireEvent.click(screen.getByTestId('status-chip-button'));
+            expect(screen.getByTestId('status-chip-row-sync')).toHaveTextContent('Profilstand abgewichen');
+            fireEvent.click(screen.getByRole('button', { name: 'Sicherung öffnen' }));
+            expect(mockNavigateToSettingsSection).toHaveBeenCalledWith('backup');
+        } finally {
+            configSpy.mockRestore();
+        }
+    });
+
+    it('opens the setup checklist modal from the footer link and closes the popover', async () => {
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue(healthyBackup);
+        vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValue({
+            connectedCount: 1,
+            pendingCount: 0,
+            friendSyncs: 1,
+            publicSyncs: 0,
+            hasOwnSync: true,
+            lastSyncAt: Math.floor(Date.now() / 1000),
+        });
+
+        const checklistListener = vi.fn();
+        window.addEventListener('humoco:open-setup-checklist', checklistListener);
+        try {
+            render(<StatusChip />);
+
+            await waitFor(() => {
+                expect(screen.getByTestId('status-chip-button')).toBeInTheDocument();
+            });
+
+            fireEvent.click(screen.getByTestId('status-chip-button'));
+            const checklistBtn = screen.getByTestId('status-chip-checklist-btn');
+            expect(checklistBtn).toBeInTheDocument();
+
+            fireEvent.click(checklistBtn);
+            expect(checklistListener).toHaveBeenCalledTimes(1);
+            expect(screen.queryByTestId('status-chip-popover')).not.toBeInTheDocument();
+        } finally {
+            window.removeEventListener('humoco:open-setup-checklist', checklistListener);
+        }
+    });
+
+    it('hides sync timestamp and shows neutral grey dots and honest offline protection text when connectedCount is 0', async () => {
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue(healthyBackup);
+        vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValue({
+            connectedCount: 0,
+            pendingCount: 0,
+            failingCount: 0,
+            friendSyncs: 0,
+            publicSyncs: 0,
+            hasOwnSync: false,
+            lastSyncAt: Math.floor(Date.now() / 1000) - 600,
+        });
+
+        render(<StatusChip />);
+
+        await waitFor(() => {
+            expect(screen.getByTestId('status-chip-button')).toHaveTextContent('Alles in Ordnung');
+        });
+
+        fireEvent.click(screen.getByTestId('status-chip-button'));
+
+        const syncRow = screen.getByTestId('status-chip-row-sync');
+        const protRow = screen.getByTestId('status-chip-row-protection');
+
+        expect(screen.queryByText(/Zuletzt aktualisiert:/i)).not.toBeInTheDocument();
+        expect(syncRow.querySelector('.bg-slate-400')).toBeInTheDocument();
+        expect(syncRow.querySelector('.bg-emerald-500')).not.toBeInTheDocument();
+
+        expect(protRow.querySelector('.bg-slate-400')).toBeInTheDocument();
+        expect(protRow.querySelector('.bg-emerald-500')).not.toBeInTheDocument();
+        expect(protRow).toHaveTextContent(
+            'Offline-Schutz aktiv (Fälschungsschutz) – ohne Sync-Dienst keine Online-Konfliktprüfung.',
+        );
+    });
+
+    it('renders green dot and online+offline protection text when connectedCount > 0 and no conflicts exist', async () => {
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue(healthyBackup);
+        vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValue({
+            connectedCount: 1,
+            pendingCount: 0,
+            failingCount: 0,
+            friendSyncs: 1,
+            publicSyncs: 0,
+            hasOwnSync: false,
+            lastSyncAt: Math.floor(Date.now() / 1000),
+        });
+
+        render(<StatusChip />);
+
+        await waitFor(() => {
+            expect(screen.getByTestId('status-chip-button')).toHaveTextContent('Alles in Ordnung');
+        });
+
+        fireEvent.click(screen.getByTestId('status-chip-button'));
+        const protRow = screen.getByTestId('status-chip-row-protection');
+
+        expect(protRow.querySelector('.bg-emerald-500')).toBeInTheDocument();
+        expect(protRow.querySelector('.bg-slate-400')).not.toBeInTheDocument();
+        expect(protRow).toHaveTextContent(
+            'Gutscheinschutz aktiv – Fälschungsschutz & Konfliktprüfung bereit.',
+        );
+    });
+
+    it('renders red dot and "Handlung nötig" when conflicts exist even in offline mode (connectedCount: 0)', async () => {
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue(healthyBackup);
+        vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValue({
+            connectedCount: 0,
+            pendingCount: 0,
+            failingCount: 0,
+            friendSyncs: 0,
+            publicSyncs: 0,
+            hasOwnSync: false,
+            lastSyncAt: null,
+        });
+        vi.mocked(integrityService.getDoubleSpendConflicts).mockResolvedValue([
+            {
+                proofId: 'proof-offline-1',
+                offenderId: 'did:key:offender',
+                forkPointPrevHash: 'hash-1',
+                reportTimestamp: '2026-11-30T10:00:00Z',
+                localOverride: false,
+                endorsementCount: 0,
+                conflictRole: 'victim',
+                isTestVoucher: false,
+            },
+        ]);
+
+        render(<StatusChip />);
+
+        await waitFor(() => {
+            expect(screen.getByTestId('status-chip-button')).toHaveTextContent('Handlung nötig');
+        });
+
+        fireEvent.click(screen.getByTestId('status-chip-button'));
+        const protRow = screen.getByTestId('status-chip-row-protection');
+
+        expect(protRow.querySelector('.bg-rose-500')).toBeInTheDocument();
+        expect(protRow.querySelector('.bg-slate-400')).not.toBeInTheDocument();
+        expect(protRow).toHaveTextContent('1 Gutschein-Konflikt(e) erkannt – bitte prüfen.');
+    });
+
+    it('shows failing summary, last updated timestamp, pull button, and "Öffnen" when connectedCount is 0 and failingCount > 0', async () => {
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue(healthyBackup);
+        vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValue({
+            connectedCount: 0,
+            pendingCount: 0,
+            pendingAuthCount: 0,
+            failingCount: 1,
+            friendSyncs: 0,
+            publicSyncs: 0,
+            hasOwnSync: false,
+            lastSyncAt: Math.floor(Date.now() / 1000) - 300,
+        });
+
+        render(<StatusChip />);
+
+        await waitFor(() => {
+            expect(screen.getByTestId('status-chip-button')).toHaveTextContent('1 Empfehlung');
+        });
+
+        fireEvent.click(screen.getByTestId('status-chip-button'));
+        const syncRow = screen.getByTestId('status-chip-row-sync');
+
+        expect(syncRow).toHaveTextContent('Mindestens ein Sync-Dienst ist derzeit nicht erreichbar.');
+        expect(syncRow).not.toHaveTextContent('Optional: Sync-Dienst');
+        expect(syncRow).toHaveTextContent(/Zuletzt aktualisiert:/i);
+        expect(within(syncRow).getByTestId('status-chip-sync-now-btn')).toBeInTheDocument();
+        expect(within(syncRow).getByRole('button', { name: 'Öffnen' })).toBeInTheDocument();
+        expect(within(syncRow).queryByRole('button', { name: 'Einrichten' })).not.toBeInTheDocument();
     });
 });

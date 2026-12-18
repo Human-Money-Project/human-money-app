@@ -2,6 +2,15 @@ import React, { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { registerBackHandler } from '../../utils/mobileBackHandler';
+
+export type ModalLayer = 'modal' | 'help' | 'auth';
+
+const layerZIndexMap: Record<ModalLayer, string> = {
+    modal: 'z-[100]',
+    help: 'z-[110]',
+    auth: 'z-[120]',
+};
 
 export interface ModalShellProps {
     isOpen: boolean;
@@ -15,6 +24,7 @@ export interface ModalShellProps {
     closeOnBackdrop?: boolean;
     hideCloseButton?: boolean;
     className?: string;
+    layer?: ModalLayer;
     zIndexClass?: string;
 }
 
@@ -38,7 +48,8 @@ export function ModalShell({
     closeOnBackdrop = true,
     hideCloseButton = false,
     className = '',
-    zIndexClass = 'z-[100]',
+    layer = 'modal',
+    zIndexClass,
 }: ModalShellProps) {
     const { t } = useTranslation();
     useEffect(() => {
@@ -51,12 +62,20 @@ export function ModalShell({
         };
 
         window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
+        const unregisterBack = registerBackHandler(() => {
+            onClose();
+            return true;
+        });
+        return () => {
+            window.removeEventListener('keydown', handleKeyDown);
+            unregisterBack();
+        };
     }, [isOpen, closeOnEscape, onClose]);
 
     if (!isOpen) return null;
 
     const maxWidthClass = maxWidthMap[maxWidth] ?? maxWidthMap.md;
+    const resolvedZIndexClass = zIndexClass ?? (layerZIndexMap[layer] ?? layerZIndexMap.modal);
 
     const handleBackdropClick = (e: React.MouseEvent<HTMLDivElement>) => {
         if (closeOnBackdrop && onClose && e.target === e.currentTarget) {
@@ -66,20 +85,20 @@ export function ModalShell({
 
     const modalContent = (
         <div
-            className={`fixed inset-0 ${zIndexClass} flex items-center justify-center bg-black/50 backdrop-blur-sm p-4`}
+            className={`fixed inset-0 ${resolvedZIndexClass} flex items-center justify-center bg-black/50 backdrop-blur-sm p-4`}
             onClick={handleBackdropClick}
         >
             <div
                 role="dialog"
                 aria-modal="true"
-                className={`relative w-full ${maxWidthClass} max-h-[90vh] flex flex-col rounded-3xl bg-bg-card border border-theme-subtle shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 ${className}`}
+                className={`relative w-full ${maxWidthClass} max-h-[90dvh] flex flex-col rounded-3xl bg-bg-card border border-theme-subtle shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 ${className}`}
             >
                 {onClose && !hideCloseButton && (
                     <button
                         type="button"
                         onClick={onClose}
                         aria-label={t('common.closeDialog', 'Dialog schließen')}
-                        className="absolute top-5 right-5 p-1.5 rounded-full text-theme-light hover:text-theme-primary hover:bg-theme-subtle/30 transition-colors z-10 cursor-pointer"
+                        className="absolute top-4 right-4 p-2 rounded-full text-theme-light hover:text-theme-primary hover:bg-theme-subtle/30 transition-colors z-10 cursor-pointer"
                     >
                         <X size={20} />
                     </button>

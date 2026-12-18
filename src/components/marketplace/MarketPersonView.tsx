@@ -28,6 +28,7 @@ import {
     Heart,
     MessageSquare,
     Clock,
+    EyeOff,
 } from 'lucide-react';
 import {
     FrontendMarketPerson,
@@ -64,6 +65,7 @@ export interface MarketPersonViewProps {
     initialInquiryAd?: Ad | null;
     mediaAutoLoadMaxHops?: number;
     wifiOnly?: boolean;
+    onMutePerson?: (did: string, displayName: string) => void;
 }
 
 export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
@@ -72,6 +74,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
     initialInquiryAd,
     mediaAutoLoadMaxHops = 2,
     wifiOnly = false,
+    onMutePerson,
 }) => {
     const { t } = useTranslation();
     const { navigate } = useNavigation();
@@ -379,6 +382,21 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                             <span>{t('marketplace.forwardCardBtn', 'Weiterempfehlen')}</span>
                         </Button>
                     )}
+
+                    {/* Mute / Hide Person Action */}
+                    {onMutePerson && (
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => onMutePerson(currentPerson.did, displayName)}
+                            data-testid="market-person-mute-btn"
+                            title={t('marketplace.mutePersonBtn', 'Person ausblenden')}
+                            className="gap-2 shadow-sm text-theme-light hover:text-rose-700 hover:border-rose-300"
+                        >
+                            <EyeOff size={15} />
+                            <span>{t('marketplace.mutePersonBtn', 'Person ausblenden')}</span>
+                        </Button>
+                    )}
                 </div>
             </div>
 
@@ -623,7 +641,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                 <div className="flex items-center justify-between">
                     <h3 className="text-xs font-black uppercase tracking-wider text-theme-secondary flex items-center gap-2">
                         <Briefcase size={14} className="text-theme-primary" />
-                        <span>{t('marketplace.sectionSkills', 'Fähigkeiten & Angebote')}</span>
+                        <span>{t('marketplace.personSkillsHeading', 'Fähigkeiten & Angebote')}</span>
                         <span className="text-theme-light font-normal">({(currentPerson.skills || []).length})</span>
                     </h3>
                 </div>
@@ -723,6 +741,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                                     ad={ad}
                                     ownerDid={paymentRecipientId}
                                     ownerName={displayName}
+                                    ownerPictureUrl={currentPerson.profile.pictureUrl}
                                     trust={currentPerson.trust}
                                     daysLeft={daysLeft}
                                     authorHops={authorHops}

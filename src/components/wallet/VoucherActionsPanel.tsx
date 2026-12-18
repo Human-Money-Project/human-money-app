@@ -22,6 +22,7 @@ import { Advanced } from '../ui/Advanced';
 import { SignatureRequestBanner } from '../voucher/SignatureRequestBanner';
 import type { VoucherDetails, VoucherL2StatusDto } from '../../types';
 import { canRevealInDir } from '../../utils/fileIo';
+import { formatAmount, getDecimalFractionLength, parseDecimalToScaledBigInt } from '../../utils/format';
 
 export interface VoucherStatusInfo {
     id: string;
@@ -157,6 +158,29 @@ export function VoucherActionsPanel({
     const { t } = useTranslation();
     const voucher = details.voucher;
     const StatusIcon = statusInfo.icon;
+    const statusKey =
+        typeof details.status === 'string'
+            ? details.status.toLowerCase()
+            : Object.keys(details.status || {})[0]?.toLowerCase() || '';
+    const isArchived = statusKey === 'archived';
+    const heroAmount =
+        details.currentAmount && details.currentAmount.trim() !== ''
+            ? details.currentAmount
+            : isArchived
+              ? '0.00'
+              : voucher.nominalValue.amount;
+    const nominalAmount = voucher.nominalValue.amount;
+    const heroDecimals = getDecimalFractionLength(heroAmount);
+    const nominalDecimals = getDecimalFractionLength(nominalAmount);
+    const formattedHeroAmount = formatAmount(heroAmount, heroDecimals);
+    const formattedNominalAmount = formatAmount(nominalAmount, nominalDecimals);
+    const compareScale = Math.max(heroDecimals, nominalDecimals);
+    const scaledHero = parseDecimalToScaledBigInt(heroAmount, compareScale);
+    const scaledNominal = parseDecimalToScaledBigInt(nominalAmount, compareScale);
+    const showNominalDenominator =
+        scaledHero !== null && scaledNominal !== null
+            ? scaledHero !== scaledNominal
+            : heroAmount.trim() !== nominalAmount.trim();
 
     return (
         <>
@@ -210,24 +234,23 @@ export function VoucherActionsPanel({
                 variant={isQuarantined ? 'danger' : details.isTestVoucher ? 'warning' : 'glass'}
                 className="border-none shadow-premium overflow-hidden"
             >
-                <div className="p-8 flex flex-col md:flex-row items-center justify-between gap-8">
-                    <div className="flex items-center gap-6">
+                <div className="p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
+                    <div className="flex items-center gap-4 sm:gap-6 min-w-0 flex-1">
                         <div
-                            className={`p-5 rounded-3xl shadow-xl transition-transform hover:scale-105 ${statusInfo.bgColor} ${statusInfo.color}`}
+                            className={`p-5 rounded-3xl shadow-xl transition-transform hover:scale-105 shrink-0 ${statusInfo.bgColor} ${statusInfo.color}`}
                         >
                             <StatusIcon size={40} />
                         </div>
-                        <div>
-                            <div className="flex items-baseline gap-2">
-                                <h1 className="text-5xl font-black text-theme-primary tracking-tighter">
-                                    {details.currentAmount ?? voucher.nominalValue.amount}
+                        <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-baseline gap-2">
+                                <h1 className="text-4xl sm:text-5xl font-black text-theme-primary tracking-tighter">
+                                    {formattedHeroAmount}
                                 </h1>
-                                {details.currentAmount &&
-                                    details.currentAmount !== voucher.nominalValue.amount && (
-                                        <span className="text-sm font-bold text-theme-light">
-                                            / {voucher.nominalValue.amount}
-                                        </span>
-                                    )}
+                                {showNominalDenominator && (
+                                    <span className="text-sm font-bold text-theme-light">
+                                        / {formattedNominalAmount}
+                                    </span>
+                                )}
                                 <span className="text-xl font-bold text-theme-light uppercase tracking-widest">
                                     {details.displayCurrency}
                                 </span>
@@ -243,7 +266,15 @@ export function VoucherActionsPanel({
                                         {t('voucher.testVoucher')}
                                     </span>
                                 )}
-                                <TrustBadge trust={details.trust} size="md" />
+                                <TrustBadge
+                                    trust={details.trust}
+                                    size="md"
+                                    voucherStatus={
+                                        typeof details.status === 'string'
+                                            ? details.status
+                                            : Object.keys(details.status)[0]
+                                    }
+                                />
                                 {(details.reducedGuarantorProtection ||
                                     l2Status?.reducedGuarantorProtection) && (
                                     <span
@@ -285,10 +316,10 @@ export function VoucherActionsPanel({
                         </div>
                     </div>
 
-                    <div className="flex flex-col gap-3 w-full md:w-auto">
+                    <div className="flex flex-col gap-3 w-full md:w-auto md:max-w-[240px] min-w-0 shrink-0">
                         {l2Error && (
                             <Advanced>
-                                <p className="text-[10px] font-bold text-rose-500 max-w-[200px] truncate">
+                                <p className="text-[10px] font-bold text-rose-500 break-words">
                                     {l2Error}
                                 </p>
                             </Advanced>
@@ -297,18 +328,19 @@ export function VoucherActionsPanel({
                             <Button
                                 variant="secondary"
                                 size="sm"
-                                className="bg-white/20 text-white hover:bg-white/30 border-white/30 backdrop-blur-md"
+                                data-testid="view-conflict-proof-btn"
+                                className="bg-rose-600 text-white hover:bg-rose-700 border-rose-700/20 shadow-sm"
                                 onClick={() => proofId && onViewProof(proofId)}
                                 disabled={!proofId}
                             >
                                 <ShieldAlert size={16} className="mr-2" /> {t('voucher.viewProof')}
                             </Button>
                         )}
-                        <div className="bg-white/20 backdrop-blur-md px-4 py-2 rounded-2xl border border-white/30">
+                        <div className="bg-white/20 backdrop-blur-md px-4 py-2 rounded-2xl border border-white/30 min-w-0 max-w-full">
                             <p className="text-[9px] font-black text-theme-light uppercase tracking-[0.2em] mb-1">
                                 {t('voucher.standardLabel')}
                             </p>
-                            <p className="text-xs font-bold text-theme-secondary truncate max-w-[200px]">
+                            <p className="text-xs font-bold text-theme-secondary break-words">
                                 {details.displayStandardName}
                             </p>
                         </div>

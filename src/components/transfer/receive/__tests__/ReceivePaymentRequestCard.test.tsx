@@ -108,7 +108,7 @@ allowed_t_types = ["init", "transfer"]
             id: 'did:key:zMe',
             firstName: 'Max',
             lastName: 'Local',
-            geo: ['u0vf', 'u33d'],
+            geo: ['51.11:10.93:5', '52.52:13.4:20'],
         };
 
         render(
@@ -126,7 +126,7 @@ allowed_t_types = ["init", "transfer"]
 
         await waitFor(() => {
             const calls = vi.mocked(profileService.encodeTextQrSvg).mock.calls;
-            expect(calls[calls.length - 1]?.[0]).toContain('geo=u0vf%2Cu33d');
+            expect(calls[calls.length - 1]?.[0]).toContain('geo=51.11%3A10.93%3A5%2C52.52%3A13.4%3A20');
         });
 
         fireEvent.click(geoCheckbox);
@@ -143,7 +143,7 @@ allowed_t_types = ["init", "transfer"]
             id: 'did:key:zMe',
             firstName: 'Max',
             lastName: 'Local',
-            geo: ['u33d'],
+            geo: ['52.52:13.4:5'],
         };
 
         render(
@@ -183,5 +183,28 @@ allowed_t_types = ["init", "transfer"]
                 }),
             );
         });
+    });
+
+    it('truncates payment note to 100 chars and shows fallback notice when encodeTextQrSvg rejects', async () => {
+        vi.mocked(profileService.encodeTextQrSvg).mockRejectedValue(
+            new Error('QR payload exceeds 550 bytes'),
+        );
+
+        render(
+            <ReceivePaymentRequestCard
+                ownUserId="did:key:zMe"
+                ownProfile={null}
+                voucherStandards={standards}
+                onCopyError={vi.fn()}
+            />,
+        );
+
+        const noteInput = screen.getByTestId('payment-request-note-input') as HTMLInputElement;
+        expect(noteInput).toHaveAttribute('maxLength', '100');
+
+        fireEvent.change(noteInput, { target: { value: 'A'.repeat(140) } });
+        expect(noteInput.value).toHaveLength(100);
+
+        expect(await screen.findByTestId('payment-request-qr-fallback-notice')).toBeInTheDocument();
     });
 });

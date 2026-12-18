@@ -465,6 +465,8 @@ impl From<human_money_core::models::voucher::VoucherSignature> for FrontendVouch
 #[serde(rename_all = "camelCase")]
 pub struct FrontendSignatureImpact {
     pub is_allowed_role: bool,
+    pub max_signatures_reached: bool,
+    pub already_signed: bool,
     pub fatal_conflicts: Vec<String>,
     pub resolved_rules: Vec<String>,
     pub gentle_hints: Vec<String>,
@@ -476,6 +478,8 @@ impl From<human_money_core::services::voucher_validation::SignatureImpact>
     fn from(i: human_money_core::services::voucher_validation::SignatureImpact) -> Self {
         Self {
             is_allowed_role: i.is_allowed_role,
+            max_signatures_reached: i.max_signatures_reached,
+            already_signed: i.already_signed,
             fatal_conflicts: i.fatal_conflicts,
             resolved_rules: i.resolved_rules,
             gentle_hints: i.gentle_hints,
@@ -849,7 +853,7 @@ mod tests {
             last_name: None,
             address: None,
             gender: None,
-            geo: vec!["u0t8".into()],
+            geo: vec!["51.11:10.93:5".into()],
             picture_url: Some("https://example.org/avatar.png".into()),
             ..Default::default()
         };
@@ -857,7 +861,7 @@ mod tests {
         let roundtripped = human_money_core::models::profile::PublicProfile::from(fe_creator);
         assert_eq!(roundtripped.address, None);
         assert_eq!(roundtripped.gender, None);
-        assert_eq!(roundtripped.geo, vec!["u0t8".to_string()]);
+        assert_eq!(roundtripped.geo, vec!["51.11:10.93:5".to_string()]);
         assert_eq!(roundtripped.last_name, None);
         assert_eq!(
             roundtripped.picture_url.as_deref(),
@@ -964,7 +968,7 @@ mod tests {
                 has_collateral: false,
                 creator_first_name: "Alice".into(),
                 creator_last_name: "Smith".into(),
-                creator_geo: vec!["u0t8".into()],
+                creator_geo: vec!["51.11:10.93:5".into()],
                 is_test_voucher: false,
                 display_currency: "FT".into(),
                 display_standard_name: "FreeTaler".into(),
@@ -1066,11 +1070,15 @@ mod tests {
 
         let impact = FrontendSignatureImpact::from(SignatureImpact {
             is_allowed_role: true,
+            max_signatures_reached: false,
+            already_signed: true,
             fatal_conflicts: vec!["f1".into()],
             resolved_rules: vec!["r1".into()],
             gentle_hints: vec!["g1".into()],
         });
         assert!(impact.is_allowed_role);
+        assert!(!impact.max_signatures_reached);
+        assert!(impact.already_signed);
         assert_eq!(impact.fatal_conflicts, vec!["f1"]);
         assert_eq!(impact.resolved_rules, vec!["r1"]);
         assert_eq!(impact.gentle_hints, vec!["g1"]);

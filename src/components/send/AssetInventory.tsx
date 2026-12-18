@@ -22,6 +22,7 @@ interface AssetInventoryProps {
   onStandardSelect: (id: string | null, isTest: boolean | null) => void;
   targetAmountStr: string;
   onTargetAmountChange: (val: string) => void;
+  amountHint?: string | null;
   maxAvailableAmount?: string;
   selection: Map<string, string>;
   onVoucherToggle: (v: VoucherSummary) => void;
@@ -30,6 +31,8 @@ interface AssetInventoryProps {
   standardIdToUuidMap: Map<string, string>;
   currentPlan?: TransferPlan | null;
   recipientSelected?: boolean;
+  hasOffenderVouchersInClass?: boolean;
+  hasSelectedOffenderVoucher?: boolean;
   roundUpAnchor?: { baseTarget: string; options: RoundUpOption[] } | null;
   activeRoundUpSummary?: { baseAmount: string; delta: string; amount: string } | null;
   onSelectRoundUp?: (amount: string | null) => void;
@@ -45,6 +48,7 @@ export function AssetInventory({
   onStandardSelect,
   targetAmountStr,
   onTargetAmountChange,
+  amountHint = null,
   maxAvailableAmount,
   selection,
   onVoucherToggle,
@@ -53,6 +57,8 @@ export function AssetInventory({
   standardIdToUuidMap,
   currentPlan,
   recipientSelected = false,
+  hasOffenderVouchersInClass = false,
+  hasSelectedOffenderVoucher = false,
   roundUpAnchor = null,
   activeRoundUpSummary = null,
   onSelectRoundUp,
@@ -175,12 +181,23 @@ export function AssetInventory({
                 </select>
               ) : null}
             </div>
+            {amountHint && (
+              <p
+                data-testid="amount-validation-hint"
+                className="text-xs font-medium text-amber-700 flex items-center gap-1.5"
+              >
+                <AlertCircle size={13} className="shrink-0" />
+                <span>{amountHint}</span>
+              </p>
+            )}
 
             {selection.size > 0 && (
               <div className="px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-theme-subtle/70 text-xs space-y-1">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-bold text-theme-secondary">
-                    {t('transfer.vouchersSelected', { count: selection.size })}
+                    {selection.size === 1
+                      ? t('transfer.vouchersSelectedSingle', { count: 1 })
+                      : t('transfer.vouchersSelected', { count: selection.size })}
                   </span>
                   {recipientSelected && typeof minTrustPercent === 'number' && (
                     minTrustPercent > 0 ? (
@@ -294,6 +311,33 @@ export function AssetInventory({
               </div>
 
               <div className="space-y-3 max-h-[360px] overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-theme-subtle">
+                {hasSelectedOffenderVoucher ? (
+                  <div
+                    data-testid="offender-voucher-selected-warning"
+                    className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2"
+                  >
+                    <AlertCircle size={15} className="text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      {t(
+                        'transfer.offenderSelectedManualWarning',
+                        'Hinweis: Du hast manuell einen gültigen aktiven Gutschein eines gemeldeten Ausstellers gewählt. Die Weitergabe ist technisch möglich; beachte bitte die Risikowarnung.',
+                      )}
+                    </span>
+                  </div>
+                ) : hasOffenderVouchersInClass ? (
+                  <div
+                    data-testid="offender-voucher-available-hint"
+                    className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-theme-secondary flex items-start gap-2"
+                  >
+                    <AlertCircle size={15} className="text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      {t(
+                        'transfer.offenderExcludedAutoHint',
+                        'Gutscheine von gemeldeten Ausstellern werden von der automatischen Auswahl übersprungen. Gültige aktive Zweige kannst du hier manuell auswählen.',
+                      )}
+                    </span>
+                  </div>
+                ) : null}
                 {filteredVouchers.length > 0 ? filteredVouchers.map(v => {
                   const selectedAmount = selection.get(v.localInstanceId);
                   const isSelected = selectedAmount !== undefined;

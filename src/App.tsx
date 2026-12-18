@@ -15,10 +15,13 @@ import { NavigationProvider, useNavigation } from './context/NavigationContext';
 // Components
 import { Sidebar } from './components/shell/Sidebar';
 import { Header } from './components/shell/Header';
+import { INTERNAL_VIEWS, resolveHeaderTitleKey } from './components/shell/shellRoutes';
 import { AppRouter } from "./components/shell/AppRouter";
+import { ShellTitleContext } from "./components/ui/PageHeader";
 import { GlobalFileDropZone } from "./components/shell/GlobalFileDropZone";
 import { GuardianReleaseModal } from "./components/auth/GuardianReleaseModal";
 import { GlobalProfileEditorModal } from "./components/profile/GlobalProfileEditorModal";
+import { SetupChecklistModal } from "./components/wallet/SetupChecklistModal";
 import { EventToastStack } from "./components/shell/EventToastStack";
 import { parseCardUri } from "./utils/humocoUri";
 import { classifyExtension, classifyHumocoFile, extractHumocoDeepLink, formatCardImportStatusFeedback } from "./utils/humocoFileClassifier";
@@ -206,6 +209,10 @@ function AppContent() {
         } else if (lowerUri.startsWith('humoco://contact?')) {
             navigate({ view: 'address_book', initialContactPayload: normalizedUri });
         } else if (lowerUri.startsWith('humoco://recovery-reply?') || lowerUri === 'humoco://recovery-reply') {
+            if (isAuthReadyRef.current) {
+                setDeepLinkFeedback(t('backup.recoveryOnlyLoggedOut'));
+                return 'ack';
+            }
             try {
                 const session = await recoveryService.getActiveRecoverySession();
                 if (session?.sessionMode === 'reset_local_password') {
@@ -217,6 +224,10 @@ function AppContent() {
                 navigate({ view: 'restore_backup', initialMethod: 'social', initialPayload: normalizedUri });
             }
         } else if (lowerUri.startsWith('humoco://kit?') || lowerUri === 'humoco://kit') {
+            if (isAuthReadyRef.current) {
+                setDeepLinkFeedback(t('backup.recoveryOnlyLoggedOut'));
+                return 'ack';
+            }
             if (appStateViewRef.current === 'needs_recovery') {
                 navigate({ view: 'needs_recovery', initialPayload: normalizedUri });
             } else {
@@ -500,6 +511,14 @@ function AppContent() {
         }
     }, [isLoggedIn, appState.view, navigate]);
 
+    const mainRef = useRef<HTMLElement | null>(null);
+
+    useEffect(() => {
+        if (mainRef.current) {
+            mainRef.current.scrollTop = 0;
+        }
+    }, [appState.view]);
+
     useEffect(() => {
         const handleHelpCenterNav = (e: Event) => {
             const customEvent = e as CustomEvent<{ topic?: HelpTopicId }>;
@@ -514,14 +533,21 @@ function AppContent() {
     }, [navigate, appState]);
 
     return (
-        <div className="flex h-screen w-full bg-bg-app font-sans text-theme-secondary overflow-hidden">
+        <div className="flex h-dvh w-full bg-bg-app font-sans text-theme-secondary overflow-hidden pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]">
                 <GlobalFileDropZone>
                     <div className="flex flex-1 min-h-0 w-full overflow-hidden">
                         <Sidebar />
 
+                        <ShellTitleContext.Provider
+                            value={
+                                isLoggedIn && INTERNAL_VIEWS.includes(appState.view)
+                                    ? t(resolveHeaderTitleKey(appState))
+                                    : null
+                            }
+                        >
                         <div className="flex flex-1 flex-col min-w-0 h-full overflow-hidden">
                             <Header />
-                            <main className="w-full flex-1 min-h-0 overflow-y-auto px-3 sm:px-5 lg:px-8 pb-6">
+                            <main ref={mainRef} className="w-full flex-1 min-h-0 overflow-y-auto px-3 sm:px-5 lg:px-8 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))]">
                                 {!isLoggedIn && (hasDeferredLink || hasDeferredFile || pendingDroppedFile || launchQueue.length > 0) && (
                                     <div className="max-w-xl mx-auto mt-3 mb-2" data-testid="pending-deeplink-banner">
                                         <AlertBanner
@@ -561,6 +587,7 @@ function AppContent() {
                                 <AppRouter onFinishLaunchItem={(item) => void finishLaunchItem(item)} />
                             </main>
                         </div>
+                        </ShellTitleContext.Provider>
                     </div>
                 </GlobalFileDropZone>
 
@@ -577,7 +604,7 @@ function AppContent() {
                 {/* Fallback for general recovery required (no seal) */}
                 {isRecoveryRequired && !isForkLocked && appState.view !== 'help_center' && (
                     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
-                         <div className="max-w-md w-full bg-white dark:bg-gray-800 rounded-2xl p-8 text-center shadow-xl">
+                         <div className="max-w-md w-full bg-white rounded-2xl p-8 text-center shadow-xl">
                             <h2 className="text-xl font-bold mb-4">{t('profile.recoveryRequiredTitle')}</h2>
                             <p className="text-theme-light mb-6">{t('profile.recoveryRequiredDescription')}</p>
                             <Button 
@@ -603,6 +630,7 @@ function AppContent() {
                     initialOwnerDid={releaseInitialOwnerDid}
                 />
                 <GlobalProfileEditorModal />
+                <SetupChecklistModal />
                 <EventToastStack />
             </div>
     );

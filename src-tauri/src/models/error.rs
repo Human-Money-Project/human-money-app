@@ -245,6 +245,25 @@ impl From<human_money_core::app_service::AppFacadeError> for FrontendError {
                 details.insert("uuid".to_string(), uuid.clone());
                 "error.standards.immutableConflict".to_string()
             }
+            human_money_core::app_service::AppFacadeError::App(
+                human_money_core::error::AppError::StandardAlreadyInstalled { uuid, revision },
+            ) => {
+                details.insert("uuid".to_string(), uuid.clone());
+                details.insert("revision".to_string(), revision.to_string());
+                "error.standards.alreadyInstalled".to_string()
+            }
+            human_money_core::app_service::AppFacadeError::Standard(_)
+            | human_money_core::app_service::AppFacadeError::App(
+                human_money_core::error::AppError::InvalidPayloadTypeVoucherStandardDefinition
+                | human_money_core::error::AppError::InvalidUtf8InStandardFile { .. }
+                | human_money_core::error::AppError::InvalidStandardUuid { .. },
+            ) => "error.standards.validationFailed".to_string(),
+            human_money_core::app_service::AppFacadeError::PasswordRequired => {
+                "error.auth.passwordRequired".to_string()
+            }
+            human_money_core::app_service::AppFacadeError::SymmetricEncryption(
+                human_money_core::services::crypto::SymmetricEncryptionError::DecryptionFailed,
+            ) => "error.auth.invalidPassword".to_string(),
             human_money_core::app_service::AppFacadeError::VoucherNotActive(status) => {
                 if matches!(
                     status,
@@ -257,6 +276,29 @@ impl From<human_money_core::app_service::AppFacadeError> for FrontendError {
             }
             human_money_core::app_service::AppFacadeError::InvalidPayloadType => {
                 "error.validation.unsupportedPayloadType".to_string()
+            }
+            human_money_core::app_service::AppFacadeError::NotAnIntendedRecipient => {
+                "error.container.notIntendedRecipient".to_string()
+            }
+            human_money_core::app_service::AppFacadeError::Storage(
+                human_money_core::StorageError::AuthenticationFailed,
+            ) => "error.auth.invalidPassword".to_string(),
+            human_money_core::app_service::AppFacadeError::Json(msg) => {
+                if msg.starts_with("Failed to parse ") || msg.starts_with("Failed to serialize ") {
+                    "error.internal.unknown".to_string()
+                } else {
+                    "error.file.invalidFormat".to_string()
+                }
+            }
+            human_money_core::app_service::AppFacadeError::Crypto(msg) => {
+                if let Some((c, d)) = classify_crypto_or_auth_message(msg) {
+                    details = d;
+                    c
+                } else {
+                    let (c, d) = classify_error(&message);
+                    details = d;
+                    c
+                }
             }
             human_money_core::app_service::AppFacadeError::UnsupportedFutureFormat {
                 component,
@@ -356,6 +398,17 @@ fn classify_error(msg: &str) -> (String, HashMap<String, String>) {
     }
 
     // --- Wallet State Errors ---
+    if msg.contains("Wallet lock failed") || msg.contains("already in use by another process") {
+        return ("error.storage.walletInUse".into(), details);
+    }
+    if msg.contains("Backup blob hash mismatch")
+        || msg.contains("Backup blob set does not match manifest")
+        || msg.contains("Invalid backup container")
+        || msg.contains("Invalid encrypted backup manifest")
+        || msg.contains("Invalid manifest hex encoding")
+    {
+        return ("error.storage.backupCorrupted".into(), details);
+    }
     if msg.contains("Wallet is locked") || msg.contains("AppService is locked") {
         return ("error.wallet.locked".into(), details);
     }
@@ -389,6 +442,15 @@ fn classify_error(msg: &str) -> (String, HashMap<String, String>) {
     if msg.contains("Invalid payload type in secure container") {
         return ("error.validation.unsupportedPayloadType".into(), details);
     }
+    if msg.contains("not in the list of recipients for this container") {
+        return ("error.container.notIntendedRecipient".into(), details);
+    }
+    if msg.starts_with("JSON Processing Error:") {
+        return ("error.file.invalidFormat".into(), details);
+    }
+    if let Some(hit) = classify_crypto_or_auth_message(msg) {
+        return hit;
+    }
     if msg.starts_with("Transaction Rejected:") {
         return ("error.transfer.bundleTooOld".into(), details);
     }
@@ -418,6 +480,41 @@ fn classify_error(msg: &str) -> (String, HashMap<String, String>) {
 
     // --- Fallback: Unknown error ---
     ("error.internal.unknown".into(), details)
+}
+
+fn classify_crypto_or_auth_message(msg: &str) -> Option<(String, HashMap<String, String>)> {
+    let mut details = HashMap::new();
+    let lower = msg.to_ascii_lowercase();
+    if let Some((_, rest)) = msg.split_once("Ungültiges Wort Nummer ") {
+        let pos: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !pos.is_empty() {
+            details.insert("position".to_string(), pos);
+            return Some(("error.auth.invalidMnemonicWord".into(), details));
+        }
+    }
+    if let Some((_, rest)) = lower.split_once("unknown word (word ") {
+        let pos: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(idx) = pos.parse::<usize>() {
+            details.insert("position".to_string(), (idx + 1).to_string());
+            return Some(("error.auth.invalidMnemonicWord".into(), details));
+        }
+    }
+    if lower.contains("unknown word") {
+        return Some(("error.auth.invalidMnemonicUnknownWord".into(), details));
+    }
+    if lower.contains("checksum mismatch") || lower.contains("invalid checksum") {
+        return Some(("error.auth.invalidMnemonicChecksum".into(), details));
+    }
+    if lower.contains("invalid word count") || lower.contains("exceeds maximum allowed length") {
+        return Some(("error.auth.invalidMnemonicWordCount".into(), details));
+    }
+    if msg.contains("Authentication failed")
+        || msg.contains("Login failed (check password)")
+        || msg.contains("Secondary login failed")
+    {
+        return Some(("error.auth.invalidPassword".into(), details));
+    }
+    None
 }
 
 /// Lightweight parser using `split_once()` — no regex crate needed.
@@ -1027,5 +1124,118 @@ mod tests {
             mapped_conflict.details.get("uuid").map(String::as_str),
             Some("MINUTO-V1-2025-09")
         );
+    }
+
+    #[test]
+    fn test_error_mapping_auth_json_recipient_and_mnemonic_codes() {
+        let not_rec = FrontendError::from(AppFacadeError::NotAnIntendedRecipient);
+        assert_eq!(not_rec.code, "error.container.notIntendedRecipient");
+
+        let auth_err = FrontendError::from(AppFacadeError::Storage(
+            human_money_core::StorageError::AuthenticationFailed,
+        ));
+        assert_eq!(auth_err.code, "error.auth.invalidPassword");
+
+        let login_wrap = FrontendError::from(AppFacadeError::Crypto(
+            "Login failed (check password): Storage Error: Authentication failed".into(),
+        ));
+        assert_eq!(login_wrap.code, "error.auth.invalidPassword");
+
+        let json_err =
+            FrontendError::from("JSON Processing Error: key must be a string".to_string());
+        assert_eq!(json_err.code, "error.file.invalidFormat");
+
+        let internal_json_err = FrontendError::from(AppFacadeError::Json(
+            "Failed to parse known_lock_heads JSON: EOF while parsing".into(),
+        ));
+        assert_eq!(internal_json_err.code, "error.internal.unknown");
+
+        let word_err =
+            FrontendError::from(AppFacadeError::Crypto("Ungültiges Wort Nummer 1".into()));
+        assert_eq!(word_err.code, "error.auth.invalidMnemonicWord");
+        assert_eq!(
+            word_err.details.get("position").map(String::as_str),
+            Some("1")
+        );
+
+        let bip39_word_err = FrontendError::from(AppFacadeError::Crypto(
+            "Invalid English mnemonic: mnemonic contains an unknown word (word 0)".into(),
+        ));
+        assert_eq!(bip39_word_err.code, "error.auth.invalidMnemonicWord");
+        assert_eq!(
+            bip39_word_err.details.get("position").map(String::as_str),
+            Some("1")
+        );
+
+        let de_cs_err =
+            FrontendError::from(AppFacadeError::Crypto("Mnemonic checksum mismatch".into()));
+        assert_eq!(de_cs_err.code, "error.auth.invalidMnemonicChecksum");
+
+        let en_cs_err = FrontendError::from(AppFacadeError::Crypto(
+            "Invalid English mnemonic: the mnemonic has an invalid checksum".into(),
+        ));
+        assert_eq!(en_cs_err.code, "error.auth.invalidMnemonicChecksum");
+
+        let count_err = FrontendError::from(AppFacadeError::Crypto(
+            "Invalid English mnemonic: mnemonic has an invalid word count: 11".into(),
+        ));
+        assert_eq!(count_err.code, "error.auth.invalidMnemonicWordCount");
+
+        let already_err = FrontendError::from(AppFacadeError::App(
+            human_money_core::error::AppError::StandardAlreadyInstalled {
+                uuid: "u1".into(),
+                revision: 2,
+            },
+        ));
+        assert_eq!(already_err.code, "error.standards.alreadyInstalled");
+        assert_eq!(
+            already_err.details.get("uuid").map(String::as_str),
+            Some("u1")
+        );
+        assert_eq!(
+            already_err.details.get("revision").map(String::as_str),
+            Some("2")
+        );
+
+        let pw_req = FrontendError::from(AppFacadeError::PasswordRequired);
+        assert_eq!(pw_req.code, "error.auth.passwordRequired");
+
+        let decrypt_err = FrontendError::from(AppFacadeError::SymmetricEncryption(
+            human_money_core::services::crypto::SymmetricEncryptionError::DecryptionFailed,
+        ));
+        assert_eq!(decrypt_err.code, "error.auth.invalidPassword");
+
+        let std_def_err = FrontendError::from(AppFacadeError::Standard(
+            human_money_core::error::StandardDefinitionError::InvalidSignature,
+        ));
+        assert_eq!(std_def_err.code, "error.standards.validationFailed");
+    }
+
+    #[test]
+    fn test_classify_error_wallet_in_use_and_backup_corrupted() {
+        let in_use_a = FrontendError::from("Wallet lock failed: held by pid 123".to_string());
+        assert_eq!(in_use_a.code, "error.storage.walletInUse");
+
+        let in_use_b =
+            FrontendError::from("Directory already in use by another process".to_string());
+        assert_eq!(in_use_b.code, "error.storage.walletInUse");
+
+        let corrupted_a = FrontendError::from("Backup blob hash mismatch for id 42".to_string());
+        assert_eq!(corrupted_a.code, "error.storage.backupCorrupted");
+
+        let corrupted_b =
+            FrontendError::from("Invalid encrypted backup manifest: trailing bytes".to_string());
+        assert_eq!(corrupted_b.code, "error.storage.backupCorrupted");
+
+        // Non-backup StorageError::IntegrityViolation must NOT masquerade as backup corruption.
+        let non_backup_integrity = FrontendError::from(
+            "Archived or stored data failed integrity verification: voucher archive tampered"
+                .to_string(),
+        );
+        assert_ne!(non_backup_integrity.code, "error.storage.backupCorrupted");
+
+        // Ordering guard: "Wallet is locked" must still resolve to error.wallet.locked, not walletInUse.
+        let locked = FrontendError::from("Wallet is locked".to_string());
+        assert_eq!(locked.code, "error.wallet.locked");
     }
 }

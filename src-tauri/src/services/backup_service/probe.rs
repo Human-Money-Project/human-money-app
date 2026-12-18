@@ -17,12 +17,14 @@ struct SyncCandidateTask {
     fallback_target: Option<ResolvedSyncTargetDto>,
 }
 
-struct PastedSyncInput {
-    write_url: Option<String>,
-    read_url: Option<String>,
-    drop_pub: Option<String>,
-    slot_id: Option<String>,
-    register_url: Option<String>,
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PastedSyncInput {
+    pub(crate) write_url: Option<String>,
+    pub(crate) read_url: Option<String>,
+    pub(crate) drop_pub: Option<String>,
+    pub(crate) slot_id: Option<String>,
+    pub(crate) register_url: Option<String>,
 }
 
 struct CollectedProbeCandidates {
@@ -58,42 +60,29 @@ impl CollectedProbeCandidates {
 
 fn parse_pasted_sync_input(trimmed: &str) -> PastedSyncInput {
     if trimmed.starts_with('{') {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-            return PastedSyncInput {
-                write_url: val
-                    .get("writeUrl")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string()),
-                read_url: val
-                    .get("readUrl")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string()),
-                drop_pub: val
-                    .get("dropPub")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string()),
-                slot_id: val
-                    .get("slotId")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string()),
-                register_url: val
-                    .get("registerUrl")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string()),
+        if let Ok(mut parsed) = serde_json::from_str::<PastedSyncInput>(trimmed) {
+            let clean = |v: Option<String>| {
+                v.and_then(|s| {
+                    let t = s.trim();
+                    (!t.is_empty()).then(|| t.to_string())
+                })
             };
+            parsed.write_url = clean(parsed.write_url);
+            parsed.read_url = clean(parsed.read_url);
+            parsed.drop_pub = clean(parsed.drop_pub);
+            parsed.slot_id = clean(parsed.slot_id);
+            parsed.register_url = clean(parsed.register_url);
+            return parsed;
         }
     }
     PastedSyncInput {
-        write_url: None,
-        read_url: None,
-        drop_pub: None,
-        slot_id: None,
-        register_url: None,
+        write_url: Some(trimmed.to_string()),
+        ..Default::default()
     }
 }
 
 async fn collect_sync_probe_candidates(
-    non_empty_inputs: Vec<String>,
+    non_empty_inputs: Vec<PastedSyncInput>,
     my_ed_sk: &ed25519_dalek::SigningKey,
     master_seed: &[u8; 32],
     normalized_prefix: Option<&str>,
@@ -106,10 +95,19 @@ async fn collect_sync_probe_candidates(
         errors: Vec::new(),
     };
 
-    for trimmed in non_empty_inputs {
-        let pasted = parse_pasted_sync_input(&trimmed);
-        let raw_url = pasted.write_url.unwrap_or_else(|| trimmed.clone());
-        let canonical_write_url = match humoco_market::canonicalize_write_url(&raw_url) {
+    for pasted in non_empty_inputs {
+        let Some(raw_url) = pasted
+            .write_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            collected
+                .errors
+                .push("Sync-Dienst-Adresse fehlt".to_string());
+            continue;
+        };
+        let canonical_write_url = match humoco_market::canonicalize_write_url(raw_url) {
             Ok(u) => u,
             Err(e) => {
                 collected.errors.push(e.to_string());
@@ -408,6 +406,28 @@ async fn stage_and_select_best_backup_candidate(
     Ok(Some(winner))
 }
 
+pub(crate) fn parse_sync_inputs(sync_inputs: Vec<String>) -> Vec<PastedSyncInput> {
+    sync_inputs
+        .into_iter()
+        .flat_map(|raw| {
+            let trimmed = raw.trim().to_string();
+            if trimmed.is_empty() {
+                Vec::new()
+            } else if trimmed.starts_with('{') {
+                vec![trimmed]
+            } else {
+                trimmed
+                    .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            }
+        })
+        .map(|s| parse_pasted_sync_input(&s))
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn probe_sync_backup_impl(
     sync_inputs: Vec<String>,
@@ -419,6 +439,44 @@ pub(crate) async fn probe_sync_backup_impl(
     tmp_restore_dir: &Path,
     state: &AppState,
 ) -> Result<SyncBackupProbeResultDto, FrontendError> {
+    let parsed_inputs = parse_sync_inputs(sync_inputs);
+    probe_sync_backup_from_inputs(
+        parsed_inputs,
+        mnemonic,
+        passphrase,
+        user_prefix,
+        language,
+        wallet_data_dir,
+        tmp_restore_dir,
+        state,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn probe_sync_backup_from_inputs(
+    parsed_inputs: Vec<PastedSyncInput>,
+    mnemonic: String,
+    passphrase: Option<String>,
+    user_prefix: Option<String>,
+    language: Option<MnemonicLanguage>,
+    wallet_data_dir: &Path,
+    tmp_restore_dir: &Path,
+    state: &AppState,
+) -> Result<SyncBackupProbeResultDto, FrontendError> {
+    if parsed_inputs.is_empty() {
+        return Err(FrontendError::from(
+            "Sync-Dienst-Adresse darf nicht leer sein".to_string(),
+        ));
+    }
+    if parsed_inputs.len() > MAX_PROBE_SYNC_INPUTS {
+        return Err(FrontendError::from(format!(
+            "Too many sync inputs ({} > maximum {})",
+            parsed_inputs.len(),
+            MAX_PROBE_SYNC_INPUTS
+        )));
+    }
+
     let start_generation = state.current_session_generation();
     let cleaned_prefix = user_prefix
         .as_deref()
@@ -451,26 +509,8 @@ pub(crate) async fn probe_sync_backup_impl(
         )
     };
 
-    let non_empty_inputs: Vec<String> = sync_inputs
-        .into_iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if non_empty_inputs.is_empty() {
-        return Err(FrontendError::from(
-            "Sync-Dienst-Adresse darf nicht leer sein".to_string(),
-        ));
-    }
-    if non_empty_inputs.len() > MAX_PROBE_SYNC_INPUTS {
-        return Err(FrontendError::from(format!(
-            "Too many sync inputs ({} > maximum {})",
-            non_empty_inputs.len(),
-            MAX_PROBE_SYNC_INPUTS
-        )));
-    }
-
     let collected = collect_sync_probe_candidates(
-        non_empty_inputs,
+        parsed_inputs,
         &my_ed_sk,
         &master_seed,
         normalized_prefix.as_deref(),

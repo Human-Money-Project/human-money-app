@@ -670,4 +670,166 @@ describe('ReceiveSuccessView payment evidence', () => {
 
     expect(screen.getByTestId('goods-release-card')).toHaveTextContent(/WARE NICHT HERAUSGEBEN|DO NOT HAND OVER GOODS/i);
   });
+
+  it('shows replay warning in top hero instead of green completion when isReplay is true without quarantine, and localizes English OfflineOnly merchantWarning', () => {
+    const { rerender } = render(
+      <UiModeProvider initialMode="simple">
+        <ReceiveSuccessView
+          payload={{
+            ...payload,
+            isReplay: true,
+          }}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    const h1 = screen.getByRole('heading', { level: 1 });
+    expect(h1).toHaveTextContent(/Already Processed|Bereits verbucht/i);
+    expect(h1).not.toHaveTextContent(/Transfer Complete|Übertragung abgeschlossen/i);
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <ReceiveSuccessView
+          payload={{
+            ...payload,
+            newlyCommitted: false,
+            checkoutVerdict: {
+              outcome: 'OfflineOnly',
+              canReleaseGoodsAutomatically: false,
+              requiresMerchantApproval: true,
+              isGoodsReleaseAuthorized: false,
+              merchantWarning: 'Offline-only voucher (N = 0). Goods release requires explicit personal trust approval.',
+            },
+          }}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    expect(screen.queryByText(/Offline-only voucher \(N = 0\)/)).not.toBeInTheDocument();
+    expect(screen.getByTestId('goods-release-card')).toHaveTextContent(/No server connection\.|Keine Server-Verbindung vorhanden/i);
+  });
+
+  it('never shows yellow witness reassurance together with red quarantined/victim warning when both witness summary and quarantine verdict exist', () => {
+    const { rerender } = render(
+      <UiModeProvider initialMode="simple">
+        <ReceiveSuccessView
+          payload={{
+            ...payload,
+            conflictSummaries: [
+              {
+                proofId: 'proof-mix-1',
+                offenderId: 'did:key:zOffender',
+                forkPointPrevHash: '00'.repeat(32),
+                reportTimestamp: '2026-01-01T00:00:00Z',
+                conflictRole: 'witness',
+                localOverride: false,
+                endorsementCount: 1,
+                isTestVoucher: false,
+              },
+            ],
+            checkoutVerdict: {
+              outcome: 'Quarantined:Double spend',
+              canReleaseGoodsAutomatically: false,
+              requiresMerchantApproval: false,
+              isGoodsReleaseAuthorized: false,
+            },
+          }}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    expect(screen.getByTestId('goods-release-card')).toHaveTextContent(
+      /WARE NICHT HERAUSGEBEN|DO NOT HAND OVER GOODS/i,
+    );
+    expect(
+      screen.queryByText(/Security Insight: Fraud Detected Elsewhere|Sicherheits-Information: Betrug an anderer Stelle erkannt/i),
+    ).not.toBeInTheDocument();
+
+    // Positive baseline: pure unquarantined witness still shows reassurance without red goods block
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <ReceiveSuccessView
+          payload={{
+            ...payload,
+            conflictSummaries: [
+              {
+                proofId: 'proof-wit-only',
+                offenderId: 'did:key:zOffender',
+                forkPointPrevHash: '00'.repeat(32),
+                reportTimestamp: '2026-01-01T00:00:00Z',
+                conflictRole: 'witness',
+                localOverride: false,
+                endorsementCount: 1,
+                isTestVoucher: false,
+              },
+            ],
+          }}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    expect(
+      screen.getByText(/Security Insight: Fraud Detected Elsewhere|Sicherheits-Information: Betrug an anderer Stelle erkannt/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/WARE NICHT HERAUSGEBEN|DO NOT HAND OVER GOODS/i)).not.toBeInTheDocument();
+  });
+
+  it('resets parent main scrollTop to 0 when transitioning from scrolled preview to quarantine warning and omits walletUpdated footer', () => {
+    const quarantinedPayload: ReceiveSuccessPayload = {
+      ...payload,
+      newlyCommitted: true,
+      conflictSummaries: [
+        {
+          proofId: 'proof-scroll-1',
+          offenderId: 'did:key:zOffender',
+          forkPointPrevHash: '00'.repeat(32),
+          reportTimestamp: '2026-01-01T00:00:00Z',
+          conflictRole: 'victim',
+          localOverride: false,
+          endorsementCount: 0,
+          isTestVoucher: false,
+        },
+      ],
+      checkoutVerdict: {
+        outcome: 'Quarantined:Double spend',
+        canReleaseGoodsAutomatically: false,
+        requiresMerchantApproval: false,
+        isGoodsReleaseAuthorized: false,
+      },
+    };
+
+    const { rerender } = render(
+      <main data-testid="scroll-container">
+        <UiModeProvider initialMode="simple">
+          <ReceiveSuccessView
+            payload={{ ...payload, newlyCommitted: false }}
+            onApproveOnTrust={vi.fn()}
+            onDone={vi.fn()}
+          />
+        </UiModeProvider>
+      </main>,
+    );
+
+    const mainEl = screen.getByTestId('scroll-container');
+    mainEl.scrollTop = 480;
+
+    // Opening an in-page confirmation modal with unchanged payload preserves current scrollTop
+    fireEvent.click(screen.getByRole('button', { name: /Ohne Annahme verlassen|Leave without/i }));
+    expect(mainEl.scrollTop).toBe(480);
+
+    rerender(
+      <main data-testid="scroll-container">
+        <UiModeProvider initialMode="simple">
+          <ReceiveSuccessView payload={quarantinedPayload} onDone={vi.fn()} />
+        </UiModeProvider>
+      </main>,
+    );
+
+    expect(mainEl.scrollTop).toBe(0);
+    expect(screen.queryByText(/Profil aktualisiert|Wallet updated/i)).not.toBeInTheDocument();
+  });
 });

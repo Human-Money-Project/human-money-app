@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Tag, HandHeart, Search, Calendar, Upload, Trash2 } from 'lucide-react';
-import { Ad, AdKind, FrontendAdInput, FrontendMyAd } from '../../types';
+import { AD_CATEGORIES, AD_CATEGORY_LABEL_KEYS, Ad, AdCategory, AdKind, FrontendAdInput, FrontendMyAd } from '../../types';
 import { ModalShell } from '../ui/ModalShell';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
@@ -20,16 +20,17 @@ import {
     toEventDateInputValue,
     toEventTimeInputValue,
 } from '../../utils/adEventFormat';
+import { isFreePricingLabel } from '../../utils/adPricing';
 
 type PriceMode = 'none' | 'free' | 'negotiable' | 'minuto' | 'freetaler' | 'freetext';
 
 const parsePricingPreset = (raw?: string | null): { mode: PriceMode; amount: string; customText: string } => {
     const trimmed = (raw || '').trim();
     if (!trimmed) return { mode: 'none', amount: '', customText: '' };
-    const lower = trimmed.toLowerCase();
-    if (lower === 'kostenlos' || lower === 'free' || lower === 'gratis' || lower === 'gratuit') {
+    if (isFreePricingLabel(trimmed)) {
         return { mode: 'free', amount: '', customText: '' };
     }
+    const lower = trimmed.toLowerCase();
     if (
         lower === 'vb' ||
         lower === 'verhandlungsbasis' ||
@@ -86,6 +87,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
     const isLimitReached = !isEditMode && activeAdsCount !== undefined && activeAdsCount >= maxAds;
 
     const [kind, setKind] = useState<AdKind>('offer');
+    const [category, setCategory] = useState<AdCategory>('other');
     const [title, setTitle] = useState('');
     const [text, setText] = useState('');
     const [pricing, setPricing] = useState('');
@@ -103,9 +105,16 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
     const [imagePreviewUri, setImagePreviewUri] = useState<string | null>(null);
     const [imageWebpDataUri, setImageWebpDataUri] = useState<string | null | undefined>(undefined);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const errorBannerRef = useRef<HTMLDivElement | null>(null);
     const sessionSeqRef = useRef(0);
     const imageOpSeqRef = useRef(0);
     const prevSessionKeyRef = useRef<string | null>(null);
+
+    useEffect(() => {
+        if (error) {
+            errorBannerRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+        }
+    }, [error]);
 
     const sessionKey = isOpen ? (targetAd ? `edit:${targetAd.id}` : 'create') : null;
 
@@ -128,6 +137,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
         if (isOpen && targetAd) {
             const parsed = parsePricingPreset(targetAd.pricing);
             setKind(targetAd.kind);
+            setCategory(targetAd.category ?? 'other');
             setTitle(targetAd.title);
             setText(targetAd.text || '');
             setPricing(targetAd.pricing || '');
@@ -159,6 +169,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
             }
         } else {
             setKind('offer');
+            setCategory('other');
             setTitle('');
             setText('');
             setPricing('');
@@ -274,6 +285,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
             await onSave({
                 id: targetAd?.id,
                 kind,
+                category,
                 title: trimmedTitle,
                 text: text.trim() || undefined,
                 pricing: pricing.trim() || undefined,
@@ -332,7 +344,11 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                 )}
 
                 {error && (
-                    <div className="text-xs p-3 rounded-xl bg-rose-50 text-rose-800 border border-rose-200">
+                    <div
+                        ref={errorBannerRef}
+                        role="alert"
+                        className="text-xs p-3 rounded-xl bg-rose-50 text-rose-800 border border-rose-200 font-medium"
+                    >
                         {error}
                     </div>
                 )}
@@ -346,7 +362,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                         <button
                             type="button"
                             onClick={() => setKind('offer')}
-                            className={`p-3 rounded-2xl border text-left transition-all flex items-start gap-2.5 ${
+                            className={`p-3 rounded-2xl border text-left transition-all flex items-start gap-2.5 min-w-0 ${
                                 kind === 'offer'
                                     ? 'bg-emerald-50/70 border-emerald-400 text-emerald-950 ring-2 ring-emerald-500/20'
                                     : 'bg-white border-theme-subtle text-theme-secondary hover:border-theme-primary/30'
@@ -356,9 +372,9 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                             <div className={`p-2 rounded-xl shrink-0 ${kind === 'offer' ? 'bg-emerald-200/60 text-emerald-800' : 'bg-bg-app text-theme-light'}`}>
                                 <HandHeart size={17} />
                             </div>
-                            <div className="min-w-0">
+                            <div className="min-w-0 flex-1">
                                 <div className="text-xs font-bold">{t('marketplace.adKindOffer', 'Angebot')}</div>
-                                <div className="text-[10px] text-theme-light mt-0.5 leading-snug">
+                                <div className="text-[10px] text-theme-light mt-0.5 leading-snug break-words">
                                     {t('marketplace.adKindOfferDesc', 'Etwas anbieten, helfen oder teilen')}
                                 </div>
                             </div>
@@ -367,7 +383,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                         <button
                             type="button"
                             onClick={() => setKind('request')}
-                            className={`p-3 rounded-2xl border text-left transition-all flex items-start gap-2.5 ${
+                            className={`p-3 rounded-2xl border text-left transition-all flex items-start gap-2.5 min-w-0 ${
                                 kind === 'request'
                                     ? 'bg-sky-50/70 border-sky-400 text-sky-950 ring-2 ring-sky-500/20'
                                     : 'bg-white border-theme-subtle text-theme-secondary hover:border-theme-primary/30'
@@ -377,9 +393,9 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                             <div className={`p-2 rounded-xl shrink-0 ${kind === 'request' ? 'bg-sky-200/60 text-sky-800' : 'bg-bg-app text-theme-light'}`}>
                                 <Search size={17} />
                             </div>
-                            <div className="min-w-0">
+                            <div className="min-w-0 flex-1">
                                 <div className="text-xs font-bold">{t('marketplace.adKindRequest', 'Gesuch')}</div>
-                                <div className="text-[10px] text-theme-light mt-0.5 leading-snug">
+                                <div className="text-[10px] text-theme-light mt-0.5 leading-snug break-words">
                                     {t('marketplace.adKindRequestDesc', 'Hilfe, Werkzeug oder Rat suchen')}
                                 </div>
                             </div>
@@ -388,7 +404,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                         <button
                             type="button"
                             onClick={() => setKind('event')}
-                            className={`p-3 rounded-2xl border text-left transition-all flex items-start gap-2.5 ${
+                            className={`p-3 rounded-2xl border text-left transition-all flex items-start gap-2.5 min-w-0 ${
                                 kind === 'event'
                                     ? 'bg-violet-50/70 border-violet-400 text-violet-950 ring-2 ring-violet-500/20'
                                     : 'bg-white border-theme-subtle text-theme-secondary hover:border-theme-primary/30'
@@ -398,14 +414,37 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                             <div className={`p-2 rounded-xl shrink-0 ${kind === 'event' ? 'bg-violet-200/60 text-violet-800' : 'bg-bg-app text-theme-light'}`}>
                                 <Calendar size={17} />
                             </div>
-                            <div className="min-w-0">
+                            <div className="min-w-0 flex-1">
                                 <div className="text-xs font-bold">{t('marketplace.adKindEvent', 'Termin')}</div>
-                                <div className="text-[10px] text-theme-light mt-0.5 leading-snug">
+                                <div className="text-[10px] text-theme-light mt-0.5 leading-snug break-words">
                                     {t('marketplace.adKindEventDesc', 'Treffen, Markt oder Veranstaltung')}
                                 </div>
                             </div>
                         </button>
                     </div>
+                </div>
+
+                {/* 1a. Category selection */}
+                <div className="space-y-1.5">
+                    <label
+                        htmlFor="ad-category-select"
+                        className="text-[11px] font-black text-theme-light uppercase tracking-wider block"
+                    >
+                        {t('marketplace.adCategoryLabel', 'Kategorie')}
+                    </label>
+                    <select
+                        id="ad-category-select"
+                        value={category}
+                        onChange={(e) => setCategory(e.target.value as AdCategory)}
+                        data-testid="ad-category-select"
+                        className="w-full px-3 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer"
+                    >
+                        {AD_CATEGORIES.map((cat) => (
+                            <option key={cat} value={cat}>
+                                {t(AD_CATEGORY_LABEL_KEYS[cat])}
+                            </option>
+                        ))}
+                    </select>
                 </div>
 
                 {/* 1b. Event date & optional time */}
@@ -871,12 +910,13 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                 )}
 
                 {/* Footer buttons */}
-                <div className="flex items-center justify-end gap-2 pt-3 border-t border-theme-subtle/50">
-                    <Button variant="secondary" type="button" onClick={onClose} disabled={isSaving}>
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-theme-subtle/50">
+                    <Button variant="secondary" size="sm" type="button" onClick={onClose} disabled={isSaving}>
                         {t('common.cancel', 'Abbrechen')}
                     </Button>
                     <Button
                         variant="primary"
+                        size="sm"
                         type="submit"
                         data-testid="ad-submit-button"
                         disabled={isSaving || isCompressingImage || !title.trim() || (publishNow && isLimitReached)}

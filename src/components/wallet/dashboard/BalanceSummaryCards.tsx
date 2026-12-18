@@ -144,7 +144,7 @@ export function BalanceSummaryCards({
                 </div>
 
                 {isLoading ? (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                         {[1, 2].map((i) => (
                             <div
                                 key={i}
@@ -155,7 +155,7 @@ export function BalanceSummaryCards({
                 ) : balances.length === 0 ? (
                     <Card
                         variant="none"
-                        className="border-2 border-dashed border-theme-subtle bg-white/30 dark:bg-gray-800/20 p-8 rounded-3xl flex flex-col items-center justify-center text-center space-y-4"
+                        className="border-2 border-dashed border-theme-subtle bg-white/30 p-8 rounded-3xl flex flex-col items-center justify-center text-center space-y-4"
                         data-testid="dashboard-empty-balances"
                     >
                         <div className="max-w-md mx-auto space-y-2">
@@ -200,7 +200,7 @@ export function BalanceSummaryCards({
                         </div>
                     </Card>
                 ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                         {balances.map((balance, idx) => {
                             const count = voucherCountsByStandard[balance.standardUuid] || 0;
                             return (
@@ -235,7 +235,9 @@ export function BalanceSummaryCards({
                                         </div>
                                         <div className="flex items-center gap-2">
                                             <div className="px-2 py-1 bg-white/20 backdrop-blur-md rounded-lg border border-white/20 text-[10px] font-bold text-white">
-                                                {t('dashboard.vouchersCount', { count })}
+                                                {count === 1
+                                                    ? t('dashboard.vouchersCountSingle', { count: 1 })
+                                                    : t('dashboard.vouchersCount', { count })}
                                             </div>
                                             <Advanced>
                                                 <button

@@ -68,7 +68,7 @@ amount_decimal_places = 4`,
           phone: '123456789',
           url: 'https://example.com',
           coordinates: '51.16, 10.45',
-          geo: ['u0vf'],
+          geo: ['51.11:10.93:5'],
           serviceOffer: 'Test services',
           needs: 'Test needs',
           address: {
@@ -950,7 +950,7 @@ amount_decimal_places = 4`,
       <CreateVoucher onVoucherCreated={mockOnVoucherCreated} onCancel={mockOnCancel} />
     );
 
-    expect(await screen.findByTestId('creator-geo-empty-hint')).toBeInTheDocument();
+    expect(await screen.findByTestId('geo-empty-recommendation')).toBeInTheDocument();
 
     await userEvent.selectOptions(await screen.findByLabelText(/Voucher Type/i), 'freetaler_v1');
     await userEvent.type(screen.getByLabelText(/Amount \(e\.g\., 60\)/i), '10');
@@ -1079,14 +1079,147 @@ amount_decimal_places = 4`,
       expect(submitButton).not.toBeDisabled();
     });
 
-    // Trigger geocode error in simple mode and verify visible feedback
+    // Trigger online place search error in simple mode and verify visible feedback
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('Offline geocode error'));
     try {
-      const geocodeBtn = await screen.findByTestId('creator-simple-geocode-btn');
-      await userEvent.click(geocodeBtn);
-      expect(await screen.findByTestId('creator-geo-feedback')).toHaveTextContent('Offline geocode error');
+      const searchInput = await screen.findByTestId('geo-place-search-input');
+      await userEvent.type(searchInput, 'Gebesee');
+      const onlineBtn = await screen.findByTestId('geo-online-search-btn');
+      await userEvent.click(onlineBtn);
+      expect(await screen.findByTestId('profile-geo-error')).toHaveTextContent('Offline geocode error');
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it('displays blocking sync alert and disables creation when walletSyncAlert is fork_detected', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'get_app_config') {
+        return Promise.resolve({
+          uiPreferences: { uiMode: 'simple' },
+          lifecycle: {
+            pendingRestoreL2Reconciliation: false,
+            backupDirty: false,
+            walletSyncAlert: {
+              kind: 'fork_detected',
+              mirrorWriteUrl: 'https://sync.example/sync.php',
+              localEpoch: 2,
+              localTxNonce: 4,
+              remoteEpoch: 3,
+              remoteTxNonce: 5,
+              detectedAt: '2026-11-28T00:00:00Z',
+              hasSignedAckProof: false,
+            },
+          },
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    const { container } = render(
+      <CreateVoucher onVoucherCreated={mockOnVoucherCreated} onCancel={mockOnCancel} />
+    );
+
+    expect(
+      await screen.findByText(/Abweichender Synchronisationsstand erkannt|Conflicting sync state detected/i)
+    ).toBeInTheDocument();
+    const submitButton = container.querySelector('form button[type="submit"]') as HTMLButtonElement;
+    expect(submitButton).toBeDisabled();
+  });
+
+  it('skips contact-card nobody fields on auto-fill, shows WYSIWYS preview in confirm modal, and omits empty address', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'get_user_profile') {
+        return Promise.resolve({
+          id: 'did:key:alice',
+          firstName: 'Alice',
+          lastName: 'Muster',
+          email: 'secret@example.org',
+          phone: '+49 170 55555',
+          serviceOffer: 'Bio-Honig',
+          geo: ['47.99:7.84:10'],
+          address: {
+            street: 'Privatweg',
+            houseNumber: '9',
+            zipCode: '79098',
+            city: 'Freiburg',
+            country: 'DE',
+          },
+        });
+      }
+      if (cmd === 'get_my_market_profile') {
+        return Promise.resolve({
+          skills: [],
+          ads: [],
+          visibility: {
+            name: 'everyone',
+            organization: 'nobody',
+            community: 'nobody',
+            city: 'everyone',
+            street: 'nobody',
+            email: 'nobody',
+            phone: 'nobody',
+            url: 'nobody',
+            picture: 'nobody',
+            gender: 'nobody',
+            coordinates: 'nobody',
+          },
+          maxHops: 2,
+          validityYears: 2,
+          allowInquiries: false,
+          published: true,
+          qrIsPartial: false,
+        });
+      }
+      if (cmd === 'create_new_voucher') {
+        return Promise.resolve({ localInstanceId: 'v-clean', status: 'Active' });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(<CreateVoucher onVoucherCreated={mockOnVoucherCreated} onCancel={mockOnCancel} />);
+
+    // Auto-fill shows visible city & offer, NEVER private 'nobody' street/email/phone
+    const summary = await screen.findByTestId('creator-profile-summary');
+    expect(summary).toHaveTextContent('Alice Muster, Freiburg');
+    expect(summary).toHaveTextContent('79098 Freiburg');
+    expect(summary).toHaveTextContent('Bio-Honig');
+    expect(summary).not.toHaveTextContent('Privatweg');
+    expect(summary).not.toHaveTextContent('secret@example.org');
+
+    // Clicking "Clear optional" removes city/zip/offer while keeping name
+    await userEvent.click(screen.getByTestId('creator-clear-optional-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('creator-summary-extra-fields')).not.toBeInTheDocument();
+    });
+
+    await userEvent.type(screen.getByLabelText(/Amount \(e\.g\., 60\)/i), '10');
+    await userEvent.click(screen.getByRole('button', { name: /Create Voucher/i }));
+
+    // Confirmation modal shows exact WYSIWYS disclosed fields
+    const confirmDisclosed = await screen.findByTestId('create-confirm-disclosed-fields');
+    expect(confirmDisclosed).toHaveTextContent('Alice Muster');
+    expect(confirmDisclosed).not.toHaveTextContent('Freiburg');
+    expect(confirmDisclosed).not.toHaveTextContent('Privatweg');
+
+    const dialog = screen.getByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: /Create Voucher/i }));
+
+    await waitFor(() => {
+      const createCall = (invoke as Mock).mock.calls.find(
+        ([cmd]) => cmd === 'create_new_voucher',
+      );
+      expect(createCall?.[0]).toBe('create_new_voucher');
+      const sentData = (createCall![1] as { data: { creator: Record<string, unknown> } }).data;
+      expect(sentData.creator.firstName).toBe('Alice');
+      expect(sentData.creator.lastName).toBe('Muster');
+      expect(sentData.creator.address).toBeUndefined();
+      expect(sentData.creator.email).toBeUndefined();
+      expect(sentData.creator.phone).toBeUndefined();
+      expect(sentData.creator.serviceOffer).toBeUndefined();
+      expect(sentData.creator.geo).toEqual([]);
+    });
   });
 });

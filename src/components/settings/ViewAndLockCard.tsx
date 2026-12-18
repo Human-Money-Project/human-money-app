@@ -92,7 +92,7 @@ export const SessionTimeoutControl: React.FC<SessionTimeoutControlProps> = ({
                     </p>
                 </div>
                 <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
-                    <div className="w-full sm:w-28 shrink-0">
+                    <div className="flex-1 min-w-0 sm:flex-none sm:w-28">
                         <Input
                             id={inputId}
                             type="number"
@@ -115,6 +115,7 @@ export const SessionTimeoutControl: React.FC<SessionTimeoutControlProps> = ({
                         data-testid="save-timeout-button"
                         onClick={() => void handleSave()}
                         disabled={!isDirty || isSaving || disabled}
+                        className="shrink-0"
                     >
                         {t('common.save')}
                     </Button>
@@ -140,7 +141,7 @@ export const SessionTimeoutControl: React.FC<SessionTimeoutControlProps> = ({
                             className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer disabled:opacity-50 ${
                                 active
                                     ? 'bg-theme-primary text-white border-theme-primary'
-                                    : 'bg-white dark:bg-slate-900 border-theme-subtle text-theme-secondary hover:border-theme-primary/40'
+                                    : 'bg-white border-theme-subtle text-theme-secondary hover:border-theme-primary/40'
                             }`}
                         >
                             {t('settings.timeoutPresetMinutesChip', {
@@ -164,7 +165,7 @@ export const SessionTimeoutControl: React.FC<SessionTimeoutControlProps> = ({
                         className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer disabled:opacity-50 ${
                             sessionTimeoutSeconds === 0 && !isDirty
                                 ? 'bg-theme-primary text-white border-theme-primary'
-                                : 'bg-white dark:bg-slate-900 border-theme-subtle text-theme-secondary hover:border-theme-primary/40'
+                                : 'bg-white border-theme-subtle text-theme-secondary hover:border-theme-primary/40'
                         }`}
                     >
                         {t('settings.timeoutAlwaysAskChip', 'Jedes Mal fragen (0)')}
@@ -173,7 +174,7 @@ export const SessionTimeoutControl: React.FC<SessionTimeoutControlProps> = ({
                 {savedFeedback && (
                     <span
                         data-testid="save-timeout-feedback"
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 ml-1"
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 ml-1"
                     >
                         <CheckCircle2 size={12} />
                         {t('common.saved', 'Gespeichert')}
@@ -184,7 +185,7 @@ export const SessionTimeoutControl: React.FC<SessionTimeoutControlProps> = ({
             {showZeroPinWarning && (
                 <div
                     data-testid="timeout-zero-no-pin-warning"
-                    className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2"
+                    className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2"
                 >
                     <AlertTriangle size={14} className="text-amber-600 shrink-0 mt-0.5" />
                     <span>

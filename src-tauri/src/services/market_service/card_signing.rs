@@ -12,42 +12,57 @@ pub struct ShareArtifacts {
     pub qr_is_partial: bool,
 }
 
+pub(crate) fn build_envelope_share_uri_and_qr(
+    envelope: &humoco_market::CardEnvelope,
+) -> Result<(String, String, Option<String>), FrontendError> {
+    let envelope_json = serde_json::to_string(envelope)
+        .map_err(|e| FrontendError::from(format!("Failed to serialize CardEnvelope: {}", e)))?;
+    let share_uri = format!(
+        "humoco://card?env={}",
+        human_money_core::crypto::encode_base64(envelope_json.as_bytes())
+    );
+    let qr_svg = if share_uri.len() <= humoco_market::MAX_SCREEN_QR_BYTES {
+        humoco_market::encode_qr_svg(share_uri.as_bytes()).ok()
+    } else {
+        None
+    };
+    Ok((envelope_json, share_uri, qr_svg))
+}
+
 pub fn build_share_artifacts(
     card: &humoco_market::SdCard,
 ) -> Result<ShareArtifacts, FrontendError> {
     let raw_file_wire = humoco_market::render_wire(card, 1, humoco_market::WireFilter::Full)
         .ok_or_else(|| FrontendError::from("Failed to render full wire".to_string()))?;
 
-    let qr_wire = humoco_market::render_wire(card, 1, humoco_market::WireFilter::FitBytes(2100))
-        .ok_or_else(|| FrontendError::from("Failed to render fit wire for QR".to_string()))?;
-
-    let qr_is_partial = qr_wire.len() < raw_file_wire.len();
-
-    let file_env = humoco_market::own_envelope(raw_file_wire);
+    let file_env = humoco_market::own_envelope(raw_file_wire.clone());
     let file_wire = serde_json::to_string_pretty(&file_env).map_err(|e| {
         FrontendError::from(format!("Failed to serialize file CardEnvelope: {}", e))
     })?;
 
-    let qr_env = humoco_market::own_envelope(qr_wire);
-    let qr_env_json = serde_json::to_string(&qr_env)
-        .map_err(|e| FrontendError::from(format!("Failed to serialize CardEnvelope: {}", e)))?;
+    if let Some(qr_wire) = humoco_market::render_wire(
+        card,
+        1,
+        humoco_market::WireFilter::FitBytes(humoco_market::MAX_SCREEN_QR_BYTES),
+    ) {
+        let qr_env = humoco_market::own_envelope(qr_wire.clone());
+        let (_, qr_share_uri, qr_svg) = build_envelope_share_uri_and_qr(&qr_env)?;
+        if qr_svg.is_some() {
+            return Ok(ShareArtifacts {
+                file_wire,
+                share_uri: qr_share_uri,
+                qr_svg,
+                qr_is_partial: qr_wire.len() < raw_file_wire.len(),
+            });
+        }
+    }
 
-    let share_uri = format!(
-        "humoco://card?env={}",
-        human_money_core::crypto::encode_base64(qr_env_json.as_bytes())
-    );
-
-    let qr_svg = if share_uri.len() <= humoco_market::MAX_QR_SHARE_BYTES {
-        humoco_market::encode_qr_svg(share_uri.as_bytes()).ok()
-    } else {
-        None
-    };
-
+    let (_, full_share_uri, _) = build_envelope_share_uri_and_qr(&file_env)?;
     Ok(ShareArtifacts {
         file_wire,
-        share_uri,
-        qr_svg,
-        qr_is_partial,
+        share_uri: full_share_uri,
+        qr_svg: None,
+        qr_is_partial: false,
     })
 }
 
@@ -176,17 +191,30 @@ pub(crate) fn prepare_own_card_max_hops_for_write(
     Ok(stored)
 }
 
-#[allow(dead_code)]
-pub(crate) fn set_own_card_max_hops_inner(
-    state: &AppState,
-    service: &mut AppService,
+pub fn set_card_max_hops_impl(
     max_hops: u8,
-    password: Option<&str>,
+    password: Option<String>,
+    state: &AppState,
 ) -> Result<u8, FrontendError> {
-    let stored = prepare_own_card_max_hops_for_write(state, service, max_hops, false, password)?;
-    let max_hops_out = stored.max_hops;
-    save_own_market_profile_state(state, service, &stored, password)?;
-    Ok(max_hops_out)
+    if !(1..=3).contains(&max_hops) {
+        return Err(FrontendError::from(
+            "maxHops must be between 1 and 3".to_string(),
+        ));
+    }
+
+    let wake_market = {
+        let (mut service, resolved_pw) = state.authorize_and_lock_secret(
+            crate::state::RequiredAccess::DailyPay,
+            password.as_deref(),
+        )?;
+        let pw = resolved_pw.as_deref().map(String::as_str);
+        let stored = prepare_own_card_max_hops_for_write(state, &mut service, max_hops, false, pw)?;
+        let wake_market = stored.published;
+        save_own_market_profile_state(state, &mut service, &stored, pw)?;
+        wake_market
+    };
+    super::profile::wake_market_and_backup(state, wake_market);
+    Ok(max_hops)
 }
 
 pub fn sync_own_card_drops_on_settings_change(
@@ -485,4 +513,39 @@ pub(crate) fn rebuild_and_sign_own_card_with_drops_and_profile_and_coords(
 
     stored.last_card = Some(signed_card);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_envelope(raw_wire: String) -> humoco_market::CardEnvelope {
+        humoco_market::own_envelope(raw_wire)
+    }
+
+    #[test]
+    fn build_envelope_share_uri_and_qr_respects_550b_limit_without_error() {
+        let small_env = sample_envelope("x".repeat(50));
+        let (_json_small, uri_small, qr_small) =
+            build_envelope_share_uri_and_qr(&small_env).unwrap();
+        assert!(uri_small.len() <= humoco_market::MAX_SCREEN_QR_BYTES);
+        assert!(
+            qr_small
+                .as_deref()
+                .is_some_and(|svg| svg.contains("<svg") && svg.contains("</svg>")),
+            "Envelope URI within {} B limit must produce a valid QR SVG",
+            humoco_market::MAX_SCREEN_QR_BYTES
+        );
+
+        let large_env = sample_envelope("y".repeat(600));
+        let (_json_large, uri_large, qr_large) =
+            build_envelope_share_uri_and_qr(&large_env).unwrap();
+        assert!(uri_large.len() > humoco_market::MAX_SCREEN_QR_BYTES);
+        assert!(
+            qr_large.is_none(),
+            "Envelope URI exceeding {} B ({} B) must omit QR cleanly instead of erroring or emitting dense unscan-friendly SVG",
+            humoco_market::MAX_SCREEN_QR_BYTES,
+            uri_large.len()
+        );
+    }
 }

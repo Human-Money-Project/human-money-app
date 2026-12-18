@@ -353,6 +353,7 @@ fn create_test_offer_ad(
         FrontendAdInput {
             id: None,
             kind: humoco_market::AdKind::Offer,
+            category: Default::default(),
             title: title.to_string(),
             text: text.map(str::to_string),
             pricing: pricing.map(str::to_string),
@@ -904,7 +905,7 @@ async fn test_async_co_signing_voucher_for_signing_to_detached_signature() {
                 &req_bundle.voucher,
                 "guarantor",
                 None,
-                false,
+                None,
                 config,
                 Some(password),
             )
@@ -1622,6 +1623,7 @@ fn test_merge_and_save_post_state_preserves_concurrent_outbox() {
                     ciphertext: vec![1, 2, 3, 4],
                 },
                 created_at: 1_760_000_000,
+                deposited_server_count: 0,
             });
         save_post_state(&alice_state, &concurrent_state, Some(password)).unwrap();
     }
@@ -3118,6 +3120,7 @@ async fn s10_f2_tombstones_survive_partial_own_flush_and_per_tag_attribution() {
             message_class: crate::state::OutboxMessageClass::Control,
             entry,
             created_at: ts,
+            deposited_server_count: 0,
         });
         assert_eq!(
             ps.outbox_entries.last().unwrap().msg_id,
@@ -3200,6 +3203,7 @@ async fn s10_f3_canonical_ad_title_and_skill_rate_limit_bucket() {
         FrontendAdInput {
             id: None,
             kind: humoco_market::AdKind::Offer,
+            category: Default::default(),
             title: "Genuine Honey".to_string(),
             text: None,
             pricing: None,
@@ -4224,6 +4228,7 @@ async fn wave2_post_cooldown_skips_inbox_poll_without_blocking_outbox() {
             created_at: crate::sync_client::current_unix_timestamp(),
             message_class: crate::state::OutboxMessageClass::ValueTransfer,
             entry: out_box,
+            deposited_server_count: 0,
         });
         super::save_post_state(&bob_state, &ps, Some(password)).unwrap();
     }
@@ -4446,6 +4451,7 @@ async fn wave5_outbox_shared_own_and_reserve3_preserves_own_mirror_and_order() {
             created_at: crate::sync_client::current_unix_timestamp(),
             message_class: crate::state::OutboxMessageClass::ValueTransfer,
             entry: out_box,
+            deposited_server_count: 0,
         });
         super::save_post_state(&alice_state, &ps, Some(password)).unwrap();
     }
@@ -4591,6 +4597,7 @@ async fn wave5_outbox_shared_own_sync_does_not_credit_unrelated_recipient() {
                 created_at: now_ts,
                 message_class: crate::state::OutboxMessageClass::ValueTransfer,
                 entry,
+                deposited_server_count: 0,
             });
         }
         super::save_post_state(&alice_state, &ps, Some(password)).unwrap();
@@ -5168,4 +5175,397 @@ async fn wave5_inbox_retry_later_does_not_commit_index_or_slot_etags() {
         "RetryLater must not commit slot ETag"
     );
     assert!(pc_after.last_senders_fingerprint.is_none());
+}
+
+#[test]
+fn get_post_inbox_summary_excludes_undeposited_offline_outbox_entries() {
+    let dir_guard = crate::services::fs_helpers::TempDirGuard(crate::test_support::temp_test_dir(
+        "post_inbox_summary_deposited_filter",
+    ));
+    let password = "TestPassword123!";
+    let svc = crate::test_support::setup_test_app(
+        &dir_guard.0.join("wallet"),
+        "Alice",
+        crate::test_support::ALICE_PHRASE,
+        password,
+    );
+    let bob_svc = crate::test_support::setup_test_app(
+        &dir_guard.0.join("bob"),
+        "Bob",
+        crate::test_support::BOB_PHRASE,
+        password,
+    );
+    let bob_did = bob_svc
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+
+    let state = crate::test_support::create_test_state(svc);
+    let mut ps = super::StoredPostState::default();
+    ps.outbox_entries.push(crate::state::PostOutboxEntry {
+        msg_id: "offline-only-1".to_string(),
+        recipient_did: bob_did.clone(),
+        tag16_hex: "01010101010101010101010101010101".to_string(),
+        bundle_id: Some("bundle-offline".to_string()),
+        message_class: crate::state::OutboxMessageClass::ValueTransfer,
+        entry: humoco_market::PostBoxEntry {
+            msg_nonce: [1u8; 24],
+            tag16: [1u8; 16],
+            ciphertext: vec![1, 2, 3],
+        },
+        created_at: 1_760_000_000,
+        deposited_server_count: 0,
+    });
+    ps.outbox_entries.push(crate::state::PostOutboxEntry {
+        msg_id: "deposited-1".to_string(),
+        recipient_did: bob_did,
+        tag16_hex: "02020202020202020202020202020202".to_string(),
+        bundle_id: Some("bundle-deposited".to_string()),
+        message_class: crate::state::OutboxMessageClass::ValueTransfer,
+        entry: humoco_market::PostBoxEntry {
+            msg_nonce: [2u8; 24],
+            tag16: [2u8; 16],
+            ciphertext: vec![4, 5, 6],
+        },
+        created_at: 1_760_000_001,
+        deposited_server_count: 1,
+    });
+    super::save_post_state(&state, &ps, Some(password)).unwrap();
+
+    let summary = super::get_post_inbox_summary_impl(Some(password.to_string()), &state).unwrap();
+    assert_eq!(
+        summary.unacknowledged_payments,
+        vec!["bundle-deposited".to_string()],
+        "Only outbox entries uploaded to at least one sync server may appear as waiting in sync service"
+    );
+}
+
+#[tokio::test]
+async fn flush_post_slots_reprobes_and_retries_after_http_413_and_reports_payload_too_large() {
+    let dir_guard = TempDirGuard(temp_test_dir("post_outbox_413_reprobe"));
+    let password = "TestPassword123!";
+    let alice_state = create_test_state(setup_test_app(
+        &dir_guard.0.join("alice"),
+        "Alice",
+        ALICE_PHRASE,
+        password,
+    ));
+    let bob_svc = setup_test_app(&dir_guard.0.join("bob"), "Bob", BOB_PHRASE, password);
+    let (bob_did, bob_pk) = bob_svc
+        .with_wallet_and_identity(|w, id| (w.get_user_id().to_string(), id.public_key))
+        .unwrap();
+
+    let server = MockSyncServer::start("d-alice".to_string(), ADMIN_A.to_string()).await;
+    let (_write_url, _saved) = setup_test_sync(&server, DROP_PUB_A, password, &alice_state).await;
+
+    let signing_ctx = load_post_signing_context(&alice_state, Some(password)).unwrap();
+    let mut post_state = load_post_state(&alice_state, Some(password)).unwrap();
+    let session = alice_state.begin_session_op().unwrap();
+
+    // Prime the channel_max_bytes cache with default 524_288 from MockSyncServer HEAD.
+    enqueue_post_envelope(
+        &mut post_state,
+        &signing_ctx.identity.user_id,
+        &signing_ctx.sync_ctx.my_ed_sk,
+        &bob_did,
+        &bob_pk,
+        "msg-prime".to_string(),
+        None,
+        crate::state::OutboxMessageClass::Control,
+        &signing_ctx.own_reply_syncs,
+        vec![0u8; 64],
+        1_700_000_001,
+    )
+    .unwrap();
+    let prime_res = flush_post_slots_impl(
+        &alice_state,
+        &session,
+        &mut post_state,
+        None,
+        &[],
+        Some(password),
+    )
+    .await;
+    assert_eq!(
+        prime_res.deposited_to, 1,
+        "prime errors: {:?}",
+        prime_res.errors
+    );
+    post_state.outbox_entries.clear();
+
+    // Server lowers its post channel cap to 25_000 B while client cache still thinks 524_288 B.
+    server
+        .channel_max_bytes
+        .lock()
+        .unwrap()
+        .insert("post".to_string(), 25_000);
+    let heads_before_413 = *server.head_count.lock().unwrap();
+
+    for (msg_id, fill, ts) in [
+        ("msg-16k-tier-a", vec![1u8; 5_000], 1_700_000_010u64),
+        ("msg-16k-tier-b", vec![2u8; 5_000], 1_700_000_020u64),
+    ] {
+        enqueue_post_envelope(
+            &mut post_state,
+            &signing_ctx.identity.user_id,
+            &signing_ctx.sync_ctx.my_ed_sk,
+            &bob_did,
+            &bob_pk,
+            msg_id.to_string(),
+            None,
+            crate::state::OutboxMessageClass::Control,
+            &signing_ctx.own_reply_syncs,
+            fill,
+            ts,
+        )
+        .unwrap();
+    }
+    let tag_a = post_state.outbox_entries[0].entry.tag16;
+    let tag_b = post_state.outbox_entries[1].entry.tag16;
+
+    let outcome = flush_post_slots_impl(
+        &alice_state,
+        &session,
+        &mut post_state,
+        None,
+        &[],
+        Some(password),
+    )
+    .await;
+    assert_eq!(
+        outcome.deposited_to, 1,
+        "413 recovery errors: {:?}",
+        outcome.errors
+    );
+    assert!(outcome.errors.is_empty());
+    assert!(outcome.uploaded_counts_by_tag.contains_key(&tag_a));
+    assert!(outcome.deferred_tags.contains(&tag_b));
+    assert!(
+        *server.head_count.lock().unwrap() > heads_before_413,
+        "Expected cache invalidation to trigger a HEAD re-probe after HTTP 413"
+    );
+    {
+        let slots = server.slots.lock().unwrap();
+        let stored_blob = slots.values().next().expect("repacked slot uploaded");
+        assert!(stored_blob.len() <= 25_000);
+    }
+
+    // Single entry exceeding the probed 25_000 B cap must report error.sync.payloadTooLarge cleanly.
+    post_state.outbox_entries.clear();
+    enqueue_post_envelope(
+        &mut post_state,
+        &signing_ctx.identity.user_id,
+        &signing_ctx.sync_ctx.my_ed_sk,
+        &bob_did,
+        &bob_pk,
+        "msg-30k-oversized".to_string(),
+        None,
+        crate::state::OutboxMessageClass::Control,
+        &signing_ctx.own_reply_syncs,
+        vec![9u8; 30_000],
+        1_700_000_030,
+    )
+    .unwrap();
+    let heads_before_oversized = *server.head_count.lock().unwrap();
+    let oversized_res = flush_post_slots_impl(
+        &alice_state,
+        &session,
+        &mut post_state,
+        None,
+        &[],
+        Some(password),
+    )
+    .await;
+    assert_eq!(oversized_res.deposited_to, 0);
+    assert_eq!(
+        oversized_res.errors,
+        vec!["error.sync.payloadTooLarge".to_string()],
+        "Single oversized outbox entry must map to error.sync.payloadTooLarge"
+    );
+    assert_eq!(
+        *server.head_count.lock().unwrap(),
+        heads_before_oversized,
+        "Cached channel limit should avoid redundant HEAD probe before detecting oversized entry"
+    );
+}
+
+#[tokio::test]
+async fn flush_post_slots_suppresses_payload_too_large_error_when_another_target_succeeds() {
+    let dir_guard = TempDirGuard(temp_test_dir("post_outbox_413_multi_drop"));
+    let password = "TestPassword123!";
+    let alice_state = create_test_state(setup_test_app(
+        &dir_guard.0.join("alice"),
+        "Alice",
+        ALICE_PHRASE,
+        password,
+    ));
+    let bob_svc = setup_test_app(&dir_guard.0.join("bob"), "Bob", BOB_PHRASE, password);
+    let (bob_did, bob_pk) = bob_svc
+        .with_wallet_and_identity(|w, id| (w.get_user_id().to_string(), id.public_key))
+        .unwrap();
+
+    let small_server = MockSyncServer::start("d-small".to_string(), ADMIN_A.to_string()).await;
+    small_server
+        .channel_max_bytes
+        .lock()
+        .unwrap()
+        .insert("post".to_string(), 25_000);
+    let large_server = MockSyncServer::start("d-large".to_string(), ADMIN_B.to_string()).await;
+
+    let (_small_url, _) = setup_test_sync(&small_server, DROP_PUB_A, password, &alice_state).await;
+    let (_large_url, _) = setup_test_sync(&large_server, DROP_PUB_B, password, &alice_state).await;
+
+    let signing_ctx = load_post_signing_context(&alice_state, Some(password)).unwrap();
+    let mut post_state = load_post_state(&alice_state, Some(password)).unwrap();
+    let session = alice_state.begin_session_op().unwrap();
+
+    enqueue_post_envelope(
+        &mut post_state,
+        &signing_ctx.identity.user_id,
+        &signing_ctx.sync_ctx.my_ed_sk,
+        &bob_did,
+        &bob_pk,
+        "msg-30k-delivered-elsewhere".to_string(),
+        None,
+        crate::state::OutboxMessageClass::Control,
+        &signing_ctx.own_reply_syncs,
+        vec![9u8; 30_000],
+        1_700_000_050,
+    )
+    .unwrap();
+    let tag = post_state.outbox_entries[0].entry.tag16;
+
+    let outcome = flush_post_slots_impl(
+        &alice_state,
+        &session,
+        &mut post_state,
+        None,
+        &[],
+        Some(password),
+    )
+    .await;
+    assert_eq!(outcome.deposited_to, 1);
+    assert_eq!(outcome.uploaded_counts_by_tag.get(&tag), Some(&1));
+    assert!(
+        outcome.errors.is_empty(),
+        "Expected payloadTooLarge error to be suppressed when another target deposited the entry, got {:?}",
+        outcome.errors
+    );
+    assert!(small_server.slots.lock().unwrap().is_empty());
+    assert_eq!(large_server.slots.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn enqueue_post_envelope_oversized_maps_to_post_payload_too_large_code() {
+    let sk = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+    let pk = sk.verifying_key();
+    let did = human_money_core::services::crypto::create_user_id(&pk, None).unwrap();
+    let mut post_state = StoredPostState::default();
+
+    let err = enqueue_post_envelope(
+        &mut post_state,
+        &did,
+        &sk,
+        &did,
+        &pk,
+        "oversized-post".to_string(),
+        Some("bundle-1".to_string()),
+        crate::state::OutboxMessageClass::ValueTransfer,
+        &[],
+        vec![7u8; humoco_market::POST_BOX_MAX_TIER_BYTES + 1],
+        1_700_000_000,
+    )
+    .expect_err("Envelope above POST_BOX_MAX_TIER_BYTES must fail");
+
+    assert_eq!(err.code, "error.post.payloadTooLarge");
+    assert_eq!(
+        crate::services::post_service::format_post_deposit_error(err),
+        "error.post.payloadTooLarge"
+    );
+}
+
+#[tokio::test]
+async fn sync_post_channels_no_sync_targets_keeps_poll_cache_last_poll_at_none() {
+    let dir_guard = crate::services::fs_helpers::TempDirGuard(crate::test_support::temp_test_dir(
+        "post_no_sync_poll_cache_none",
+    ));
+    let password = "TestPassword123!";
+    let bob_state = crate::test_support::create_test_state(crate::test_support::setup_test_app(
+        &dir_guard.0.join("bob"),
+        "Bob",
+        crate::test_support::BOB_PHRASE,
+        password,
+    ));
+
+    let res = sync_post_channels_impl(None, None, None, Some(password.to_string()), &bob_state)
+        .await
+        .expect("sync_post_channels_impl with no syncs should succeed cleanly");
+    assert_eq!(res.polled_syncs, 0);
+    assert_eq!(res.uploaded_to, 0);
+
+    let mut s = bob_state.service.lock().unwrap();
+    let poll_cache = super::load_post_poll_cache_with_service(&mut s, Some(password)).unwrap();
+    assert_eq!(poll_cache.last_poll_at, None);
+
+    let notices: crate::models::StoredAppNotices = crate::state::load_store_or_default(
+        &mut s,
+        crate::state::STORE_APP_NOTICES,
+        Some(password),
+    )
+    .unwrap();
+    assert_eq!(notices.last_sync_at, None);
+}
+
+#[tokio::test]
+async fn sync_post_channels_unreachable_target_does_not_advance_last_poll_or_notices_last_sync_at()
+{
+    let dir_guard = crate::services::fs_helpers::TempDirGuard(crate::test_support::temp_test_dir(
+        "post_unreachable_target_no_ts",
+    ));
+    let password = "TestPassword123!";
+    let bob_state = crate::test_support::create_test_state(crate::test_support::setup_test_app(
+        &dir_guard.0.join("bob"),
+        "Bob",
+        crate::test_support::BOB_PHRASE,
+        password,
+    ));
+
+    let closed_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_port = closed_listener.local_addr().unwrap().port();
+    drop(closed_listener);
+
+    {
+        let mut s = bob_state.service.lock().unwrap();
+        bob_state
+            .mutate_security_policy(&mut s, Some(password), |policy| {
+                policy.public_syncs.push(crate::settings::StoredPublicSync {
+                    write_url: format!("http://127.0.0.1:{closed_port}/sync.php"),
+                    read_url: format!("http://127.0.0.1:{closed_port}/data"),
+                    drop_pub: DROP_PUB_B.to_string(),
+                    access_pubkey: ADMIN_B.to_string(),
+                    enabled: true,
+                    authorized_channels: vec!["post".to_string()],
+                    ..Default::default()
+                });
+            })
+            .unwrap();
+    }
+
+    let res = sync_post_channels_impl(None, None, None, Some(password.to_string()), &bob_state)
+        .await
+        .expect("sync_post_channels_impl should degrade cleanly on unreachable server");
+    assert!(res.polled_syncs > 0);
+    assert_eq!(res.uploaded_to, 0);
+    assert!(!res.errors.is_empty());
+
+    let mut s = bob_state.service.lock().unwrap();
+    let poll_cache = super::load_post_poll_cache_with_service(&mut s, Some(password)).unwrap();
+    assert_eq!(poll_cache.last_poll_at, None);
+
+    let notices: crate::models::StoredAppNotices = crate::state::load_store_or_default(
+        &mut s,
+        crate::state::STORE_APP_NOTICES,
+        Some(password),
+    )
+    .unwrap();
+    assert_eq!(notices.last_sync_at, None);
 }

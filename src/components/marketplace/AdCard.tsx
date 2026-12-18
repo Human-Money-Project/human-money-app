@@ -1,14 +1,16 @@
 // src/components/marketplace/AdCard.tsx
 import React, { useState, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { MessageSquare, ArrowRight, Clock, Calendar, Tag, ChevronDown, ChevronUp, User, Globe, ImageOff, Image as ImageIcon, Edit3 } from 'lucide-react';
-import { Ad, FrontendEntrySource, FrontendTrustTier } from '../../types';
+import { MessageSquare, ArrowRight, Clock, Calendar, Tag, ChevronDown, ChevronUp, Globe, ImageOff, Image as ImageIcon, Edit3, MapPin, EyeOff } from 'lucide-react';
+import { UserAvatar } from '../ui/UserAvatar';
+import { AD_CATEGORY_LABEL_KEYS, Ad, FrontendEntrySource, FrontendTrustTier } from '../../types';
 import { Button } from '../ui/Button';
 import { Advanced } from '../ui/Advanced';
 import { TrustBadge } from '../ui/TrustBadge';
 import { truncateUserId } from '../../utils/userIdHelper';
 import { isMeteredOrCellularConnection } from '../../utils/networkStatus';
 import { formatEventDateTime, getAdKindBadgeClass } from '../../utils/adEventFormat';
+import { formatAdPricing } from '../../utils/adPricing';
 import { marketService } from '../../services/marketService';
 import type { ResolvedCreatorBalance } from '../../hooks/useCreatorBalances';
 import { CreatorBalanceBadge } from '../common/CreatorBalanceBadge';
@@ -43,6 +45,7 @@ export interface AdCardProps {
     ad: Ad;
     ownerDid: string;
     ownerName: string;
+    ownerPictureUrl?: string | null;
     trust?: FrontendTrustTier;
     daysLeft?: number;
     allowInquiries?: boolean;
@@ -50,17 +53,21 @@ export interface AdCardProps {
     mediaAutoLoadMaxHops?: number;
     wifiOnly?: boolean;
     authorHops?: number;
+    ownerCity?: string | null;
+    distanceKm?: number | null;
     creatorBalance?: ResolvedCreatorBalance | null;
     onEditOwnAd?: (ad: Ad) => void;
     onInquire?: (ad: Ad, ownerDid: string, ownerName: string) => void;
     onPay?: (ownerDid: string) => void;
     onOwnerClick?: (ownerDid: string, isOwn?: boolean) => void;
+    onMutePerson?: (ownerDid: string, ownerName: string) => void;
 }
 
 export const AdCard: React.FC<AdCardProps> = ({
     ad,
     ownerDid,
     ownerName,
+    ownerPictureUrl,
     trust,
     daysLeft,
     allowInquiries,
@@ -68,11 +75,14 @@ export const AdCard: React.FC<AdCardProps> = ({
     mediaAutoLoadMaxHops = 2,
     wifiOnly = false,
     authorHops,
+    ownerCity,
+    distanceKm,
     creatorBalance,
     onEditOwnAd,
     onInquire,
     onPay,
     onOwnerClick,
+    onMutePerson,
 }) => {
     const { t, i18n } = useTranslation();
     const [isExpanded, setIsExpanded] = useState(false);
@@ -170,6 +180,18 @@ export const AdCard: React.FC<AdCardProps> = ({
             ? trimmedName
             : t('marketplace.unknownPerson', 'Unbekannte Person');
 
+    const trimmedCity = !ad.isRemote ? ownerCity?.trim() || '' : '';
+    const formattedDistance =
+        !ad.isRemote && distanceKm != null && Number.isFinite(distanceKm)
+            ? distanceKm < 1
+                ? '< 1 km'
+                : `~${Math.round(distanceKm)} km`
+            : '';
+    const locationLabel =
+        trimmedCity && formattedDistance
+            ? `${trimmedCity} · ${formattedDistance}`
+            : trimmedCity || formattedDistance;
+
     const trustDto = useMemo(() => {
         if (!trust) return null;
         return {
@@ -198,6 +220,14 @@ export const AdCard: React.FC<AdCardProps> = ({
                         >
                             {kindLabel}
                         </span>
+                        {ad.category && ad.category !== 'other' && (
+                            <span
+                                className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-bg-app text-theme-secondary border border-theme-subtle"
+                                data-testid="ad-category-badge"
+                            >
+                                {t(AD_CATEGORY_LABEL_KEYS[ad.category])}
+                            </span>
+                        )}
                         {isOwn && (
                             <span
                                 className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200"
@@ -206,7 +236,7 @@ export const AdCard: React.FC<AdCardProps> = ({
                                 {t('marketplace.myAdBadge', 'Mein Inserat')}
                             </span>
                         )}
-                        {ad.isRemote && (
+                        {ad.isRemote ? (
                             <span
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200"
                                 data-testid="ad-remote-badge"
@@ -214,7 +244,15 @@ export const AdCard: React.FC<AdCardProps> = ({
                                 <Globe size={11} />
                                 <span>{t('marketplace.remoteBadge', 'Ortsunabhängig')}</span>
                             </span>
-                        )}
+                        ) : locationLabel ? (
+                            <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-bg-app text-theme-light border border-theme-subtle"
+                                data-testid="ad-location-badge"
+                            >
+                                <MapPin size={11} className="shrink-0" />
+                                <span>{locationLabel}</span>
+                            </span>
+                        ) : null}
                     </div>
 
                     {isEvent && ad.eventAt ? (
@@ -324,7 +362,7 @@ export const AdCard: React.FC<AdCardProps> = ({
                         {ad.pricing && (
                             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-theme-primary/5 text-theme-primary text-xs font-semibold border border-theme-primary/10">
                                 <Tag size={12} />
-                                <span>{ad.pricing}</span>
+                                <span>{formatAdPricing(ad.pricing, t)}</span>
                             </div>
                         )}
                         {!isOwn && <CreatorBalanceBadge balance={creatorBalance} />}
@@ -340,9 +378,12 @@ export const AdCard: React.FC<AdCardProps> = ({
                     className="flex items-center gap-2 group text-left min-w-0"
                     title={isOwn ? t('marketplace.myOfferBtn', 'Mein Angebot') : t('marketplace.viewPersonCard', 'Visitenkarte ansehen')}
                 >
-                    <div className="w-7 h-7 rounded-full bg-theme-subtle/50 text-theme-primary flex items-center justify-center shrink-0">
-                        <User size={14} />
-                    </div>
+                    <UserAvatar
+                        size={28}
+                        pictureUrl={ownerPictureUrl}
+                        name={displayName}
+                        rounded="full"
+                    />
                     <div className="min-w-0">
                         <span className="text-xs font-bold text-theme-secondary group-hover:text-theme-primary truncate block transition-colors">
                             {displayName}
@@ -372,6 +413,18 @@ export const AdCard: React.FC<AdCardProps> = ({
                         )
                     ) : (
                         <>
+                            {onMutePerson && (
+                                <button
+                                    type="button"
+                                    onClick={() => onMutePerson(ownerDid, displayName)}
+                                    title={t('marketplace.mutePersonBtn', 'Person ausblenden')}
+                                    aria-label={t('marketplace.mutePersonBtn', 'Person ausblenden')}
+                                    data-testid="ad-mute-person-btn"
+                                    className="p-1.5 rounded-lg text-theme-light hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
+                                >
+                                    <EyeOff size={14} />
+                                </button>
+                            )}
                             {(ad.allowInquiries ?? allowInquiries ?? true) && onInquire && (
                                 <Button
                                     size="xs"

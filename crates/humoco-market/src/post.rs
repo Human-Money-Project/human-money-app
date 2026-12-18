@@ -36,7 +36,14 @@ pub struct PackedPostSlot {
     pub oversized_tags: Vec<[u8; 16]>,
 }
 pub const POST_TTL_SECS: u64 = 21 * 86_400; // 21 days (§2)
-pub const POST_BOX_TIERS: [usize; 4] = [4_096, 16_384, 65_536, 262_144]; // 4 KB / 16 KB / 64 KB / 256 KB (§6.1)
+/// Largest padded post box ciphertext that fits with 1-slot + 1-entry overhead inside `DROP_POST_MAX_BYTES`.
+pub const POST_BOX_MAX_TIER_BYTES: usize =
+    DROP_POST_MAX_BYTES - POST_SLOT_HEADER_BYTES - POST_ENTRY_HEADER_BYTES; // 524_234
+pub const POST_BOX_TIERS: [usize; 5] = [4_096, 16_384, 65_536, 262_144, POST_BOX_MAX_TIER_BYTES]; // 4 KB / 16 KB / 64 KB / 256 KB / max single-slot 512 KB (§6.1)
+const _: () = assert!(
+    POST_SLOT_HEADER_BYTES + POST_ENTRY_HEADER_BYTES + POST_BOX_TIERS[POST_BOX_TIERS.len() - 1]
+        <= DROP_POST_MAX_BYTES
+);
 
 pub const PAYLOAD_POST_RECEIPT_V1: &str = "post_delivery_receipt_v1";
 pub const PAYLOAD_MESSAGE_THREAD_START_V1: &str = "message_thread_start_v1";
@@ -178,7 +185,7 @@ impl PostEnvelope {
 pub struct PostBoxEntry {
     pub msg_nonce: [u8; 24],
     pub tag16: [u8; 16],
-    /// XChaCha20-Poly1305 ciphertext whose length is EXACTLY one of POST_BOX_TIERS (4096, 16384, 65536, 262144).
+    /// XChaCha20-Poly1305 ciphertext whose length is EXACTLY one of POST_BOX_TIERS (4096, 16384, 65536, 262144, 524234).
     pub ciphertext: Vec<u8>,
 }
 
@@ -1084,19 +1091,26 @@ mod payment_request_tests {
             amount: Some("25.00".to_string()),
             note: Some("Coffee".to_string()),
             is_test: Some(false),
-            geo: vec!["u0t8".to_string(), "u33dc".to_string()],
+            geo: vec!["51.11:10.93:5".to_string(), "52.52:13.4:20".to_string()],
             own_wot_list_sd_jwt: Some("eyJ.eyJ.sig~disc".to_string()),
         };
         validate_payment_request_post_payload(&valid)
             .expect("valid payment request payload must pass");
 
-        let mut weighted_geo = valid.clone();
-        weighted_geo.geo = vec!["u0t8:2".to_string()];
-        let err_geo = validate_payment_request_post_payload(&weighted_geo).unwrap_err();
+        let mut legacy_geohash = valid.clone();
+        legacy_geohash.geo = vec!["u0t8".to_string()];
+        let err_geo = validate_payment_request_post_payload(&legacy_geohash).unwrap_err();
         assert!(matches!(err_geo, MarketError::Validation(_)));
 
+        let mut bad_radius = valid.clone();
+        bad_radius.geo = vec!["51.11:10.93:501".to_string()];
+        assert!(matches!(
+            validate_payment_request_post_payload(&bad_radius).unwrap_err(),
+            MarketError::Validation(_)
+        ));
+
         let mut dup_geo = valid.clone();
-        dup_geo.geo = vec!["u0t8".to_string(), "u0t8".to_string()];
+        dup_geo.geo = vec!["51.11:10.93:5".to_string(), "51.11:10.93:5".to_string()];
         assert!(matches!(
             validate_payment_request_post_payload(&dup_geo).unwrap_err(),
             MarketError::Validation(_)

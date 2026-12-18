@@ -17,6 +17,7 @@ export type SettingsSection =
     | 'profile'
     | 'standards'
     | 'security'
+    | 'access'
     | 'connection'
     | 'advanced';
 
@@ -121,6 +122,7 @@ export interface UiPreferences {
     wotShareViaSync: boolean;
     postAcceptFromContacts: boolean;
     mediaAutoLoadMaxHops: number;
+    mutedMarketDids?: string[];
 }
 
 export interface SecurityPolicy {
@@ -182,6 +184,7 @@ export interface UiPreferencesPatch {
     wotShareViaSync?: boolean;
     postAcceptFromContacts?: boolean;
     mediaAutoLoadMaxHops?: number;
+    mutedMarketDids?: string[];
 }
 
 export interface SecurityPolicyPatch {
@@ -197,11 +200,11 @@ export interface SecurityPolicyPatch {
 export type ReachPresetId = 'near' | 'medium' | 'far';
 
 export interface ReachPresetDto {
-    preset: ReachPresetId | 'custom';
     ownListMaxHops: number;
     cardMaxHops: number;
     shareMinLevel: number;
     mediaAutoLoadMaxHops: number;
+    wotShareViaSync: boolean;
 }
 
 export interface StorageUsageDto {

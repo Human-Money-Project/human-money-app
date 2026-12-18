@@ -557,7 +557,7 @@ fn resolve_manifest_candidate(
 pub(crate) fn create_detached_signature_response_bundle_impl(
     voucher: crate::models::FrontendVoucher,
     role: String,
-    include_details: bool,
+    signer_details: Option<crate::models::FrontendUserProfile>,
     config: ContainerConfig,
     password: Option<String>,
     anchor_manifest_json: Option<String>,
@@ -646,12 +646,14 @@ pub(crate) fn create_detached_signature_response_bundle_impl(
         }
     }
 
+    let core_signer_details =
+        signer_details.map(human_money_core::models::profile::PublicProfile::from);
     service
         .create_detached_signature_response_bundle(
             &core_voucher,
             &role,
             statement.as_deref(),
-            include_details,
+            core_signer_details,
             config,
             pw,
         )
@@ -664,7 +666,7 @@ pub fn create_detached_signature_response_bundle(
     app: tauri::AppHandle,
     voucher: crate::models::FrontendVoucher,
     role: String,
-    include_details: bool,
+    signer_details: Option<crate::models::FrontendUserProfile>,
     config: ContainerConfig,
     password: Option<String>,
     anchor_manifest_json: Option<String>,
@@ -675,7 +677,7 @@ pub fn create_detached_signature_response_bundle(
     create_detached_signature_response_bundle_impl(
         voucher,
         role,
-        include_details,
+        signer_details,
         config,
         password,
         anchor_manifest_json,
@@ -1409,7 +1411,7 @@ mod tests {
         let reject_err = create_detached_signature_response_bundle_impl(
             details.voucher.clone(),
             "guarantor".to_string(),
-            false,
+            None,
             ContainerConfig::TargetDid(creator_id, PrivacyMode::TrialDecryption),
             Some(pw.to_string()),
             None,
@@ -1544,7 +1546,7 @@ mod tests {
         let sign_restore_err = create_detached_signature_response_bundle_impl(
             minuto_voucher,
             "guarantor".into(),
-            false,
+            None,
             ContainerConfig::TargetDid(creator_id, PrivacyMode::TrialDecryption),
             Some(pw.into()),
             None,
@@ -1622,7 +1624,7 @@ mod tests {
         let daily_sign_err = create_detached_signature_response_bundle_impl(
             minuto_voucher.clone(),
             "guarantor".into(),
-            false,
+            None,
             ContainerConfig::TargetDid(creator_id.clone(), PrivacyMode::TrialDecryption),
             Some("123456".into()),
             None,
@@ -1637,7 +1639,7 @@ mod tests {
         let ok_sig = create_detached_signature_response_bundle_impl(
             minuto_voucher,
             "guarantor".into(),
-            false,
+            None,
             ContainerConfig::TargetDid(creator_id, PrivacyMode::TrialDecryption),
             Some(pw.into()),
             None,
@@ -1874,7 +1876,7 @@ mod tests {
         let blocked_err = create_detached_signature_response_bundle_impl(
             fe_voucher.clone(),
             "guarantor".into(),
-            false,
+            None,
             ContainerConfig::TargetDid(creator_id.clone(), PrivacyMode::TrialDecryption),
             Some(pw.into()),
             Some(rev1_json.clone()),
@@ -1907,7 +1909,7 @@ mod tests {
         let invalid_json_err = create_detached_signature_response_bundle_impl(
             fe_voucher.clone(),
             "guarantor".into(),
-            false,
+            None,
             ContainerConfig::TargetDid(creator_id.clone(), PrivacyMode::TrialDecryption),
             Some(pw.into()),
             Some("{not-valid-manifest-json".into()),
@@ -1929,7 +1931,7 @@ mod tests {
         let sig_bytes = create_detached_signature_response_bundle_impl(
             fe_voucher,
             "guarantor".into(),
-            false,
+            None,
             ContainerConfig::TargetDid(creator_id, PrivacyMode::TrialDecryption),
             Some(pw.into()),
             Some(rev1_json),
@@ -2181,7 +2183,7 @@ mod tests {
         let sig_bytes = create_detached_signature_response_bundle_impl(
             opened_target.voucher,
             "guarantor".to_string(),
-            false,
+            None,
             ContainerConfig::TargetDid(creator_id, PrivacyMode::TrialDecryption),
             Some(pw.to_string()),
             opened_target.anchor_manifest_json,
@@ -2567,7 +2569,7 @@ mod tests {
         let state = crate::test_support::create_test_state(svc);
         let ft_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
 
-        // 1. Roundtrip: FreeTaler [0, 3] with required_signatures = {"guarantor": 3} -> Incomplete
+        // 1. Roundtrip: FreeTaler [0, 12] with required_signatures = {"guarantor": 3} -> Incomplete
         let mut data = make_freetaler_voucher_data(&profile, "25.00", true, true);
         data.required_signatures = std::collections::BTreeMap::from([("guarantor".into(), 3)]);
         let created = create_new_voucher_impl(ft_toml.clone(), data, Some(pw.into()), &state)
@@ -2579,7 +2581,7 @@ mod tests {
         );
         assert_eq!(created.status, "incomplete");
 
-        // 2. Anchor check baseline vs voucher-level guarantor requirement on anchored FreeTaler [0, 3]
+        // 2. Anchor check baseline vs voucher-level guarantor requirement on anchored FreeTaler [0, 12]
         let mut anchored = created.voucher.clone();
         anchored.layer2_anchor = Some(hex::encode([0x11u8; 32]));
         let with_req = evaluate_guarantor_anchor_check_impl(
@@ -2623,12 +2625,22 @@ mod tests {
         assert!(!without_req.required);
         assert!(without_req.passed);
 
-        // 3. Out-of-bounds required_signatures on Tauri creation fails closed before persisting
+        // 3. Max boundary (12) succeeds and out-of-bounds (13) fails closed before persisting
+        let mut max_data = make_freetaler_voucher_data(&profile, "25.00", true, true);
+        max_data.required_signatures = std::collections::BTreeMap::from([("guarantor".into(), 12)]);
+        let max_created = create_new_voucher_impl(ft_toml.clone(), max_data, Some(pw.into()), &state)
+            .await
+            .expect("required_signatures at FreeTaler max=12 must succeed");
+        assert_eq!(
+            max_created.voucher.required_signatures,
+            std::collections::BTreeMap::from([("guarantor".into(), 12)])
+        );
+
         let mut oob_data = make_freetaler_voucher_data(&profile, "25.00", true, true);
-        oob_data.required_signatures = std::collections::BTreeMap::from([("guarantor".into(), 4)]);
+        oob_data.required_signatures = std::collections::BTreeMap::from([("guarantor".into(), 13)]);
         let oob_err = create_new_voucher_impl(ft_toml, oob_data, Some(pw.into()), &state)
             .await
-            .expect_err("required_signatures exceeding FreeTaler max=3 must fail");
+            .expect_err("required_signatures exceeding FreeTaler max=12 must fail");
         assert!(
             oob_err
                 .message
@@ -2692,7 +2704,7 @@ mod tests {
         let bidi_err = create_detached_signature_response_bundle_impl(
             fe_voucher.clone(),
             "witness".into(),
-            false,
+            None,
             ContainerConfig::TargetDid(creator_id.clone(), PrivacyMode::TrialDecryption),
             Some(pw.into()),
             None,
@@ -2713,7 +2725,7 @@ mod tests {
         let sig_bytes = create_detached_signature_response_bundle_impl(
             fe_voucher,
             "witness".into(),
-            false,
+            None,
             ContainerConfig::TargetDid(creator_id, PrivacyMode::TrialDecryption),
             Some(pw.into()),
             None,

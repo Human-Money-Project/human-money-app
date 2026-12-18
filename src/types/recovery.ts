@@ -31,7 +31,7 @@ export interface ExportedMnemonicKitDto {
     hasBip39Passphrase: boolean;
     userPrefix?: string;
     kitUri: string;
-    qrSvg: string;
+    qrSvg: string | null;
     syncUrls: string[];
     guardianNames: string[];
 }
@@ -131,7 +131,7 @@ export interface GuardianRecoveryRequestInspectionDto {
 
 export interface ApproveGuardianRecoveryResultDto {
     replyUri: string;
-    replyQrSvg: string;
+    replyQrSvg: string | null;
     sasCode: string;
     ownerDisplayName: string;
 }
@@ -154,10 +154,36 @@ export interface RecoveryCompletionResultDto {
     backupEpoch: number | null;
     backupTxNonce: number | null;
     activeVoucherQueriesCount: number;
+    restoredActiveVouchersCount?: number;
     reconciledSpentCount: number;
     restoredStandardsCount: number;
-    l2ReconciliationStatus: 'no_servers' | 'offline' | 'partial' | 'reconciled' | string;
+    l2ReconciliationStatus:
+        | 'no_servers'
+        | 'no_anchored_vouchers'
+        | 'offline'
+        | 'partial'
+        | 'reconciled'
+        | string;
     pendingRestoreL2Reconciliation: boolean;
     localCollision: LocalProfileCollisionDto | null;
     resolvedSyncTargets: ResolvedSyncTargetDto[];
+}
+
+export interface ExportedRecoveryPackageDto {
+    packageBytes: number[];
+    suggestedFilename: string;
+    guardianDid: string;
+    guardianDisplayName: string;
+}
+
+export interface ImportedRecoveryPackageDto {
+    kind: 'guardian_assign' | 'guardian_ack' | string;
+    ownerDid?: string | null;
+    ownerName?: string | null;
+    ackPackageBytes?: number[] | null;
+    suggestedAckFilename?: string | null;
+    guardianDid?: string | null;
+    confirmedCount?: number | null;
+    requiredThreshold?: number | null;
+    totalGuardians?: number | null;
 }

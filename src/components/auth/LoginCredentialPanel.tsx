@@ -7,6 +7,7 @@ import {
     KeyRound,
     Lock,
     LogIn,
+    Pencil,
     PlusCircle,
     RefreshCw,
     ShieldAlert,
@@ -34,11 +35,11 @@ export const LoginOnboardingCards: React.FC<LoginOnboardingCardsProps> = ({
     const { t } = useTranslation();
 
     return (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 pt-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-5 pt-1 sm:pt-2">
             <button
                 type="button"
                 onClick={onSwitchToCreate}
-                className="p-6 bg-slate-50 border border-slate-200 hover:border-theme-primary/40 hover:bg-theme-primary/5 rounded-[28px] text-center group transition-all flex flex-col items-center justify-center gap-3 cursor-pointer shadow-sm hover:shadow-md"
+                className="p-4 sm:p-6 bg-slate-50 border border-slate-200 hover:border-theme-primary/40 hover:bg-theme-primary/5 rounded-[28px] text-center group transition-all flex flex-col items-center justify-center gap-3 cursor-pointer shadow-sm hover:shadow-md"
             >
                 <div className="w-12 h-12 rounded-full bg-theme-primary/10 text-theme-primary flex items-center justify-center group-hover:scale-110 transition-transform">
                     <PlusCircle size={26} className="text-theme-primary" />
@@ -55,7 +56,7 @@ export const LoginOnboardingCards: React.FC<LoginOnboardingCardsProps> = ({
             <button
                 type="button"
                 onClick={onSwitchToRestoreBackup}
-                className="p-6 bg-slate-50 border border-slate-200 hover:border-theme-primary/40 hover:bg-theme-primary/5 rounded-[28px] text-center group transition-all flex flex-col items-center justify-center gap-3 cursor-pointer shadow-sm hover:shadow-md"
+                className="p-4 sm:p-6 bg-slate-50 border border-slate-200 hover:border-theme-primary/40 hover:bg-theme-primary/5 rounded-[28px] text-center group transition-all flex flex-col items-center justify-center gap-3 cursor-pointer shadow-sm hover:shadow-md"
             >
                 <div className="w-12 h-12 rounded-full bg-theme-primary/10 text-theme-primary flex items-center justify-center group-hover:scale-110 transition-transform">
                     <RefreshCw size={24} className="text-theme-primary" />
@@ -77,6 +78,7 @@ export interface LoginCredentialPanelProps {
     profiles: ProfileInfo[];
     selectedProfile: string;
     onSelectProfile: (folderName: string) => void;
+    onRequestRename: () => void;
     onRequestDelete: () => void;
     authMethod: 'pin' | 'password';
     onSwitchAuthMethod: (method: 'pin' | 'password') => void;
@@ -107,6 +109,7 @@ export const LoginCredentialPanel: React.FC<LoginCredentialPanelProps> = ({
     profiles,
     selectedProfile,
     onSelectProfile,
+    onRequestRename,
     onRequestDelete,
     authMethod,
     onSwitchAuthMethod,
@@ -197,7 +200,7 @@ export const LoginCredentialPanel: React.FC<LoginCredentialPanelProps> = ({
                         placeholder={t('settings.pinInputPlaceholder')}
                         ref={pinInputRef}
                         data-testid="login-pin-input"
-                        className="py-5 px-6 text-lg font-bold tracking-widest"
+                        className="py-3.5 sm:py-5 px-4 sm:px-6 text-base sm:text-lg font-bold tracking-widest placeholder:tracking-normal"
                     />
                     <div className="flex items-center justify-between text-[11px] text-theme-light pt-0.5">
                         <span>
@@ -241,7 +244,7 @@ export const LoginCredentialPanel: React.FC<LoginCredentialPanelProps> = ({
                         onChange={(e) => onPasswordChange(e.target.value)}
                         placeholder={t('auth.enterAccessPassword')}
                         ref={passwordInputRef}
-                        className="py-5 px-6 text-lg font-bold tracking-widest"
+                        className="py-3.5 sm:py-5 px-4 sm:px-6 text-base sm:text-lg font-bold tracking-normal sm:tracking-widest placeholder:tracking-normal"
                     />
                 </div>
             )}
@@ -257,7 +260,7 @@ export const LoginCredentialPanel: React.FC<LoginCredentialPanelProps> = ({
                             <HelpIcon topic="handover" size={14} className="text-amber-600 animate-pulse" />
                         </div>
                         {!password.trim() && (
-                            <p className="text-xs font-medium text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl px-3.5 py-2.5">
+                            <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5">
                                 {t('profile.handoverEnterPasswordHint', 'Bitte gib oben dein Profil-Passwort ein, um die Geräte-Übernahme zu bestätigen.')}
                             </p>
                         )}
@@ -278,7 +281,34 @@ export const LoginCredentialPanel: React.FC<LoginCredentialPanelProps> = ({
                             {t('profile.cancelProtocol')}
                         </button>
                     </div>
-                ) : (
+                ) : null}
+
+                {feedbackMsg && (
+                    <div
+                        role={feedbackType === 'error' ? 'alert' : 'status'}
+                        className={`p-4 rounded-2xl border flex items-center gap-3 animate-in slide-in-from-top-2 ${
+                            feedbackType === 'error'
+                                ? 'bg-rose-50 border-rose-200 text-rose-800'
+                                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        }`}
+                    >
+                        {feedbackType === 'error' ? (
+                            <ShieldAlert size={20} className="text-rose-500 shrink-0" />
+                        ) : (
+                            <CheckCircle2 size={20} className="text-emerald-500 shrink-0" />
+                        )}
+                        <div className="min-w-0">
+                            <h4 className="text-[10px] font-black uppercase tracking-widest mb-0.5">
+                                {feedbackType === 'error'
+                                    ? t('auth.loginErrorTitle', 'Anmeldung fehlgeschlagen')
+                                    : t('profile.protocolAlert')}
+                            </h4>
+                            <p className="text-sm font-bold leading-snug break-words">{feedbackMsg}</p>
+                        </div>
+                    </div>
+                )}
+
+                {!showHandoverUI && (
                     <Button
                         type="submit"
                         disabled={
@@ -318,7 +348,17 @@ export const LoginCredentialPanel: React.FC<LoginCredentialPanelProps> = ({
                 </button>
 
                 {selectedProfile && (
-                    <div className="flex justify-center pt-1">
+                    <div className="flex items-center justify-center gap-5 pt-1">
+                        <button
+                            type="button"
+                            onClick={onRequestRename}
+                            title={t('profile.renameProfile')}
+                            data-testid="rename-profile-btn"
+                            className="inline-flex items-center gap-1.5 text-xs font-medium text-theme-light hover:text-theme-primary transition-colors cursor-pointer py-1"
+                        >
+                            <Pencil size={13} />
+                            <span>{t('profile.renameProfile')}</span>
+                        </button>
                         <button
                             type="button"
                             onClick={onRequestDelete}
@@ -331,30 +371,6 @@ export const LoginCredentialPanel: React.FC<LoginCredentialPanelProps> = ({
                     </div>
                 )}
             </div>
-
-            {feedbackMsg && (
-                <div
-                    className={`p-5 rounded-[32px] border flex items-center gap-4 animate-in slide-in-from-bottom-4 ${
-                        feedbackType === 'error'
-                            ? 'bg-rose-50 border-rose-100 text-rose-800'
-                            : 'bg-emerald-50 border-emerald-100 text-emerald-800'
-                    }`}
-                >
-                    {feedbackType === 'error' ? (
-                        <ShieldAlert size={20} className="text-rose-500 shrink-0" />
-                    ) : (
-                        <CheckCircle2 size={20} className="text-emerald-500 shrink-0" />
-                    )}
-                    <div>
-                        <h4 className="text-[10px] font-black uppercase tracking-widest mb-1">
-                            {feedbackType === 'error'
-                                ? t('profile.verificationSystem')
-                                : t('profile.protocolAlert')}
-                        </h4>
-                        <p className="text-sm font-bold leading-tight">{feedbackMsg}</p>
-                    </div>
-                </div>
-            )}
         </form>
     );
 };

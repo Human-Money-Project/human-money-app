@@ -75,6 +75,8 @@ export function SettingsView({ onBack }: SettingsViewProps) {
     );
     const [devClickCount, setDevClickCount] = useState(0);
     const [hasQuickPin, setHasQuickPin] = useState(false);
+    const [reachRefreshKey, setReachRefreshKey] = useState(0);
+    const reachRefreshToken = `${reachRefreshKey}:${String(config?.uiPreferences.wotShareViaSync ?? '')}`;
 
     const updateConfigState = useCallback(
         (updater: AppConfigDto | ((prev: AppConfigDto | null) => AppConfigDto | null)) => {
@@ -168,7 +170,7 @@ export function SettingsView({ onBack }: SettingsViewProps) {
                 if (sec === 'profile') {
                     setActiveTab('profile');
                     setInitialOpenSection(undefined);
-                } else if (sec === 'security' || sec === 'backup') {
+                } else if (sec === 'security' || sec === 'backup' || sec === 'access') {
                     setActiveTab('security');
                     setInitialOpenSection(undefined);
                 } else if (sec === 'connection' || sec === 'sync' || sec === 'reach') {
@@ -366,16 +368,27 @@ export function SettingsView({ onBack }: SettingsViewProps) {
                             <div className="flex items-center gap-2">
                                 <Radio size={18} className="text-theme-primary" />
                                 <span className="font-black text-xs uppercase tracking-widest">
-                                    {t('settings.reachTitle')}
+                                    {t('help.visibilityReach.title')}
                                 </span>
                                 <HelpIcon topic="visibilityReach" size={14} />
                             </div>
                         }
                     >
-                        <p className="text-xs text-theme-light leading-relaxed mb-4">
-                            {t('settings.reachSubtitle')}
-                        </p>
-                        <ReachPresetSelector protectAction={protectAction} showHeader={false} />
+                        <ReachPresetSelector
+                            scope="marketplace"
+                            protectAction={protectAction}
+                            showExpertExtras={false}
+                            refreshTrigger={reachRefreshToken}
+                            onChanged={() => setReachRefreshKey((k) => k + 1)}
+                        />
+                        <div className="border-t border-theme-subtle/50 pt-4 mt-4">
+                            <ReachPresetSelector
+                                scope="wot"
+                                protectAction={protectAction}
+                                refreshTrigger={reachRefreshToken}
+                                onChanged={() => setReachRefreshKey((k) => k + 1)}
+                            />
+                        </div>
                     </Card>
                 </div>
             </div>

@@ -5,6 +5,7 @@ import { SegmentedTabs, SegmentedTabItem } from '../SegmentedTabs';
 import { ModalShell } from '../ModalShell';
 import { HelpIcon } from '../HelpIcon';
 import { PageLoadingState, PageEmptyState, PageErrorState } from '../PageState';
+import { Button } from '../Button';
 
 describe('AlertBanner', () => {
   it('renders all style variants with correct color classes and omits dismiss button without onDismiss', () => {
@@ -130,7 +131,7 @@ describe('SegmentedTabs', () => {
     );
 
     const tablist = screen.getByRole('tablist');
-    expect(tablist.className).toContain('flex flex-wrap sm:flex-nowrap w-full');
+    expect(tablist.className).toContain('flex flex-wrap w-full');
 
     rerender(
       <SegmentedTabs
@@ -140,7 +141,7 @@ describe('SegmentedTabs', () => {
         fullWidth={false}
       />
     );
-    expect(tablist.className).toContain('inline-flex flex-wrap justify-center max-w-full');
+    expect(tablist.className).toContain('inline-flex flex-nowrap overflow-x-auto');
   });
 });
 
@@ -301,15 +302,26 @@ describe('ModalShell', () => {
     expect(document.body.contains(dialog)).toBe(true);
   });
 
-  it('supports custom zIndexClass with default z-[100]', () => {
+  it('supports semantic layer prop so auth > help > modal stack cleanly above each other', () => {
     const { rerender } = render(
-      <ModalShell isOpen={true} title="Default Z-Index">
-        <div>Content</div>
-      </ModalShell>
+      <>
+        <ModalShell isOpen={true} title="Base Modal">
+          <div>Base</div>
+        </ModalShell>
+        <ModalShell isOpen={true} layer="help" title="Help Layer Modal">
+          <div>Help</div>
+        </ModalShell>
+        <ModalShell isOpen={true} layer="auth" title="Auth Layer Modal">
+          <div>Auth</div>
+        </ModalShell>
+      </>
     );
 
-    let backdrop = screen.getByRole('dialog').parentElement as HTMLDivElement;
-    expect(backdrop.className).toContain('z-[100]');
+    const dialogs = screen.getAllByRole('dialog');
+    expect(dialogs).toHaveLength(3);
+    expect((dialogs[0].parentElement as HTMLDivElement).className).toContain('z-[100]');
+    expect((dialogs[1].parentElement as HTMLDivElement).className).toContain('z-[110]');
+    expect((dialogs[2].parentElement as HTMLDivElement).className).toContain('z-[120]');
 
     rerender(
       <ModalShell isOpen={true} zIndexClass="z-[150]" title="Custom Z-Index">
@@ -317,7 +329,7 @@ describe('ModalShell', () => {
       </ModalShell>
     );
 
-    backdrop = screen.getByRole('dialog').parentElement as HTMLDivElement;
+    const backdrop = screen.getByRole('dialog').parentElement as HTMLDivElement;
     expect(backdrop.className).toContain('z-[150]');
   });
 });
@@ -486,6 +498,29 @@ describe('HelpIcon and HelpModal', () => {
 
     expect(modalShellBackdrop.className).toContain('z-[100]');
     expect(helpModalBackdrop.className).toContain('z-[110]');
+  });
+});
+
+describe('Button padding overrides', () => {
+  it('omits conflicting default px-/py- tokens when explicit overrides are supplied while keeping defaults otherwise', () => {
+    const { rerender } = render(<Button size="md">Default</Button>);
+    let btn = screen.getByRole('button', { name: 'Default' });
+    expect(btn.className).toContain('px-6');
+    expect(btn.className).toContain('py-2.5');
+
+    rerender(<Button size="md" className="px-2 py-4">Custom</Button>);
+    btn = screen.getByRole('button', { name: 'Custom' });
+    expect(btn.className).not.toContain('px-6');
+    expect(btn.className).not.toContain('py-2.5');
+    expect(btn.className).toContain('px-2');
+    expect(btn.className).toContain('py-4');
+
+    // Partial override: overriding only px keeps default py
+    rerender(<Button size="md" className="px-2.5">Partial</Button>);
+    btn = screen.getByRole('button', { name: 'Partial' });
+    expect(btn.className).not.toContain('px-6');
+    expect(btn.className).toContain('py-2.5');
+    expect(btn.className).toContain('px-2.5');
   });
 });
 

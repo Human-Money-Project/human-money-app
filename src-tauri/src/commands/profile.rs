@@ -4,9 +4,10 @@ use crate::AppState;
 
 #[tauri::command]
 pub fn get_my_quick_contact(
+    app: tauri::AppHandle,
     state: tauri::State<AppState>,
 ) -> Result<FrontendQuickContact, FrontendError> {
-    get_my_quick_contact_impl(&state)
+    get_my_quick_contact_impl(&state, Some(&app))
 }
 
 fn compact_sync_url_for_contact_uri(raw: &str) -> String {
@@ -26,9 +27,44 @@ fn compact_sync_url_for_contact_uri(raw: &str) -> String {
         .to_string()
 }
 
-pub fn get_my_quick_contact_impl(state: &AppState) -> Result<FrontendQuickContact, FrontendError> {
+fn resolve_profile_name_fallback(
+    service: &human_money_core::app_service::AppService,
+    app: Option<&tauri::AppHandle>,
+) -> Option<String> {
+    use tauri::Manager;
+    let profiles = service.list_profiles().unwrap_or_default();
+    let candidate = if let Some(app_handle) = app {
+        app_handle
+            .path()
+            .app_data_dir()
+            .ok()
+            .and_then(|app_dir| {
+                let wallet_dir = app_dir.join("wallet_data");
+                crate::commands::auth::resolve_active_profile_folder(service, None, &wallet_dir)
+                    .ok()
+            })
+            .and_then(|folder| {
+                profiles
+                    .iter()
+                    .find(|p| p.folder_name == folder)
+                    .map(|p| p.profile_name.clone())
+            })
+    } else if profiles.len() == 1 {
+        Some(profiles[0].profile_name.clone())
+    } else {
+        None
+    };
+    candidate
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn get_my_quick_contact_impl(
+    state: &AppState,
+    app: Option<&tauri::AppHandle>,
+) -> Result<FrontendQuickContact, FrontendError> {
     let mut service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
-    let (raw_did, full_name) = service
+    let (raw_did, profile_display_name) = service
         .with_wallet(|w| {
             let did = w.get_user_id().to_string();
             let p = w.profile.to_public_profile();
@@ -56,6 +92,11 @@ pub fn get_my_quick_contact_impl(state: &AppState) -> Result<FrontendQuickContac
             (did, parts.join(" "))
         })
         .map_err(FrontendError::from)?;
+    let full_name = if profile_display_name.is_empty() {
+        resolve_profile_name_fallback(&service, app).unwrap_or_default()
+    } else {
+        profile_display_name
+    };
 
     let can_did = crate::state::canonicalize_did(&raw_did)
         .map_err(|e| FrontendError::from(format!("Invalid own user ID: {}", e)))?;
@@ -95,12 +136,13 @@ pub fn get_my_quick_contact_impl(state: &AppState) -> Result<FrontendQuickContac
         .filter(|u| !u.is_empty())
         .collect();
 
-    const MAX_CONTACT_QR_URI_BYTES: usize = 600;
-    let build_uri = |urls: &[String]| -> String {
+    const MAX_CONTACT_QR_URI_BYTES: usize = humoco_market::MAX_SCREEN_QR_BYTES;
+    let mut qr_name: String = full_name.trim().chars().take(40).collect();
+    let build_uri = |urls: &[String], name_val: &str| -> String {
         let mut serializer = url::form_urlencoded::Serializer::new(String::new());
         serializer.append_pair("did", &own_did);
-        if !full_name.is_empty() {
-            serializer.append_pair("name", &full_name);
+        if !name_val.is_empty() {
+            serializer.append_pair("name", name_val);
         }
         for u in urls {
             serializer.append_pair("sync", u);
@@ -108,10 +150,14 @@ pub fn get_my_quick_contact_impl(state: &AppState) -> Result<FrontendQuickContac
         format!("humoco://contact?{}", serializer.finish())
     };
 
-    let mut uri = build_uri(&sync_urls);
+    let mut uri = build_uri(&sync_urls, &qr_name);
     while sync_urls.len() > 1 && uri.len() > MAX_CONTACT_QR_URI_BYTES {
         sync_urls.pop();
-        uri = build_uri(&sync_urls);
+        uri = build_uri(&sync_urls, &qr_name);
+    }
+    if uri.len() > MAX_CONTACT_QR_URI_BYTES && !qr_name.is_empty() {
+        qr_name.clear();
+        uri = build_uri(&sync_urls, &qr_name);
     }
 
     let qr_svg = humoco_market::encode_qr_svg(uri.as_bytes()).ok();
@@ -135,10 +181,10 @@ pub fn encode_text_qr_svg(text: String) -> Result<String, FrontendError> {
             "QR payload must not be empty".to_string(),
         ));
     }
-    if trimmed.len() > humoco_market::MAX_QR_SHARE_BYTES {
+    if trimmed.len() > humoco_market::MAX_SCREEN_QR_BYTES {
         return Err(FrontendError::from(format!(
             "QR payload exceeds maximum QR capacity of {} bytes",
-            humoco_market::MAX_QR_SHARE_BYTES
+            humoco_market::MAX_SCREEN_QR_BYTES
         )));
     }
     humoco_market::encode_qr_svg(trimmed.as_bytes()).map_err(FrontendError::from)
@@ -204,7 +250,7 @@ mod tests {
             ..Default::default()
         }));
 
-        let quick = get_my_quick_contact_impl(&state).expect("get_my_quick_contact should succeed");
+        let quick = get_my_quick_contact_impl(&state, None).expect("get_my_quick_contact should succeed");
 
         assert!(
             quick.did.starts_with("pc:") && quick.did.contains("@did:key:"),
@@ -237,14 +283,14 @@ mod tests {
             .expect("valid URI should encode as QR SVG");
         assert!(valid.contains("<svg"));
 
-        let max_valid = encode_text_qr_svg("a".repeat(humoco_market::MAX_QR_SHARE_BYTES))
-            .expect("exact MAX_QR_SHARE_BYTES boundary must succeed");
+        let max_valid = encode_text_qr_svg("a".repeat(humoco_market::MAX_SCREEN_QR_BYTES))
+            .expect("exact MAX_SCREEN_QR_BYTES boundary must succeed");
         assert!(max_valid.contains("<svg"));
 
         let empty_err = encode_text_qr_svg("   ".to_string()).unwrap_err();
         assert!(empty_err.message.contains("empty"));
 
-        let oversized = "x".repeat(humoco_market::MAX_QR_SHARE_BYTES + 1);
+        let oversized = "x".repeat(humoco_market::MAX_SCREEN_QR_BYTES + 1);
         let size_err = encode_text_qr_svg(oversized).unwrap_err();
         assert!(size_err.message.contains("capacity"));
     }
@@ -272,7 +318,7 @@ mod tests {
 
         let state = crate::test_support::create_test_state(service);
         let quick =
-            get_my_quick_contact_impl(&state).expect("subaccount quick contact should succeed");
+            get_my_quick_contact_impl(&state, None).expect("subaccount quick contact should succeed");
         assert!(
             quick.did.starts_with("laden:"),
             "Expected subaccount prefix in quick.did, got {}",
@@ -305,7 +351,7 @@ mod tests {
         root_service.unlock_session(password, 3600).unwrap();
         let root_state = crate::test_support::create_test_state(root_service);
         let root_quick =
-            get_my_quick_contact_impl(&root_state).expect("root quick contact should succeed");
+            get_my_quick_contact_impl(&root_state, None).expect("root quick contact should succeed");
         assert!(
             root_quick.did.starts_with("did:key:"),
             "Root profile must export bare did:key, got {}",
@@ -378,7 +424,7 @@ mod tests {
             state.save_security_policy(&mut svc, pol, Some(pw)).unwrap();
         }
 
-        let quick = get_my_quick_contact_impl(&state).unwrap();
+        let quick = get_my_quick_contact_impl(&state, None).unwrap();
         assert_eq!(
             quick.sync_urls,
             vec![
@@ -473,7 +519,7 @@ mod tests {
             ..Default::default()
         }));
 
-        let quick = get_my_quick_contact_impl(&state).unwrap();
+        let quick = get_my_quick_contact_impl(&state, None).unwrap();
         assert_eq!(quick.name, "Bakery Co");
         assert_eq!(
             quick.sync_urls,
@@ -515,10 +561,41 @@ mod tests {
             ],
             ..Default::default()
         }));
-        let trimmed = get_my_quick_contact_impl(&state).unwrap();
+        let trimmed = get_my_quick_contact_impl(&state, None).unwrap();
         assert!(!trimmed.sync_urls.is_empty());
         assert!(trimmed.sync_urls.len() < 3);
         assert!(trimmed.uri.len() <= 600);
         assert!(trimmed.sync_urls[0].starts_with("aaaaaaaaaa"));
+    }
+
+    #[test]
+    fn test_get_my_quick_contact_falls_back_to_profile_name_when_public_profile_empty() {
+        let root_dir = TempDirGuard(
+            std::env::temp_dir().join(format!("humoco_quick_name_fb_{}", uuid::Uuid::new_v4())),
+        );
+        let password = "test-password-123";
+        let mut root_service = human_money_core::app_service::AppService::new(&root_dir.0).unwrap();
+        root_service
+            .create_profile(
+                "Alice Fallback",
+                crate::test_support::ALICE_PHRASE,
+                None,
+                None,
+                password,
+                human_money_core::MnemonicLanguage::English,
+                "inst-fb-1".to_string(),
+                true,
+            )
+            .unwrap();
+        root_service.unlock_session(password, 3600).unwrap();
+
+        let state = crate::test_support::create_test_state(root_service);
+        let quick = get_my_quick_contact_impl(&state, None).unwrap();
+        assert_eq!(quick.name, "Alice Fallback");
+        assert!(
+            quick.uri.contains("name=Alice+Fallback"),
+            "Expected fallback profile_name in URI, got {}",
+            quick.uri
+        );
     }
 }

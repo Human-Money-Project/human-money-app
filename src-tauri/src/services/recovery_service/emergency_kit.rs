@@ -4,7 +4,7 @@ use std::path::Path;
 
 use humoco_market::{
     build_emergency_kit_uri, canonicalize_owner_account_id, code_to_mnemonic_language,
-    encode_qr_svg, mnemonic_language_to_code, parse_emergency_kit_uri, RecoveryKdfParams,
+    encode_qr_svg_print, mnemonic_language_to_code, parse_emergency_kit_uri, RecoveryKdfParams,
     MAX_RECOVERY_SYNC_DESCRIPTORS,
 };
 
@@ -21,7 +21,8 @@ use crate::state::AppState;
 pub fn inspect_emergency_kit_uri_impl(
     uri: String,
 ) -> Result<InspectedEmergencyKitDto, FrontendError> {
-    let kit = parse_emergency_kit_uri(&uri).map_err(FrontendError::from)?;
+    let kit = parse_emergency_kit_uri(&uri)
+        .map_err(|e| map_recovery_market_error(e, "error.recovery.invalidEmergencyKitUri"))?;
     let entropy_bytes = zeroize::Zeroizing::new(
         hex::decode(&kit.entropy_hex).map_err(|e| FrontendError::from(e.to_string()))?,
     );
@@ -42,7 +43,8 @@ pub fn inspect_emergency_kit_uri_impl(
         .sync_descriptors
         .iter()
         .filter(|d| !d.write_url.trim().is_empty())
-        .filter_map(|d| serde_json::to_string(d).ok())
+        .map(|d| crate::models::FrontendSyncDescriptor::from(d.clone()))
+        .filter_map(|d| serde_json::to_string(&d).ok())
         .collect();
 
     Ok(InspectedEmergencyKitDto {
@@ -115,7 +117,7 @@ pub fn export_profile_mnemonic_impl(
     };
 
     let kit_uri = build_emergency_kit_uri(&kit).map_err(FrontendError::from)?;
-    let qr_svg = encode_qr_svg(kit_uri.as_bytes()).map_err(FrontendError::from)?;
+    let qr_svg = encode_qr_svg_print(kit_uri.as_bytes()).ok();
     let sync_urls = active_descriptors
         .into_iter()
         .map(|d| d.write_url)

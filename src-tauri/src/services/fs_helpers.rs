@@ -10,8 +10,114 @@ use std::path::{Component, Path, PathBuf};
 use tauri::Manager;
 
 const PROFILE_METADATA_FILE: &str = "profile_metadata.json";
+const PROFILE_METADATA_LOCK_FILE: &str = "profile_metadata.lock";
 const ACTIVE_RECOVERY_SESSION_MAX_AGE_SECS: u64 = 7 * 86_400;
 const MAX_CUSTOM_STANDARD_TOML_BYTES: usize = 1024 * 1024;
+
+static PROFILE_METADATA_PROCESS_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) fn create_dir_all_restricted(path: &Path) -> Result<(), std::io::Error> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(path)
+    }
+}
+
+pub(crate) fn open_regular_lock_file(lock_path: &Path, label: &str) -> Result<fs::File, String> {
+    match fs::symlink_metadata(lock_path) {
+        Ok(meta) if !meta.file_type().is_file() => {
+            return Err(format!(
+                "Refusing non-regular {} file at {}",
+                label,
+                lock_path.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Failed to inspect {}: {}", label, e)),
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(lock_path)
+        .map_err(|e| format!("Failed to open {}: {}", label, e))
+}
+
+pub(crate) fn handle_advisory_lock_result(
+    is_android: bool,
+    res: Result<(), std::io::Error>,
+) -> Result<(), std::io::Error> {
+    match res {
+        Ok(()) => Ok(()),
+        Err(err) if is_android && err.kind() == std::io::ErrorKind::Unsupported => {
+            warn!(
+                "OS flock unavailable on Android ({}); relying on in-process mutex isolation",
+                err
+            );
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+pub(crate) fn handle_try_advisory_lock_result(
+    is_android: bool,
+    res: Result<(), std::fs::TryLockError>,
+) -> Result<bool, std::fs::TryLockError> {
+    match res {
+        Ok(()) => Ok(true),
+        Err(std::fs::TryLockError::Error(ref err))
+            if is_android && err.kind() == std::io::ErrorKind::Unsupported =>
+        {
+            warn!(
+                "OS flock unavailable on Android ({}); relying on in-process isolation",
+                err
+            );
+            Ok(false)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+pub(crate) fn acquire_advisory_file_lock(lock_file: &fs::File) -> Result<(), std::io::Error> {
+    handle_advisory_lock_result(cfg!(target_os = "android"), lock_file.lock())
+}
+
+pub(crate) fn try_acquire_advisory_file_lock(
+    lock_file: &fs::File,
+) -> Result<bool, std::fs::TryLockError> {
+    handle_try_advisory_lock_result(cfg!(target_os = "android"), lock_file.try_lock())
+}
+
+fn with_profile_metadata_lock<T>(
+    wallet_data_dir: &Path,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let _proc_guard = PROFILE_METADATA_PROCESS_MUTEX
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    create_dir_all_restricted(wallet_data_dir)
+        .map_err(|e| format!("Failed to create metadata directory: {}", e))?;
+    let lock_path = wallet_data_dir.join(PROFILE_METADATA_LOCK_FILE);
+    let lock_file = open_regular_lock_file(&lock_path, "profile metadata lock")?;
+    acquire_advisory_file_lock(&lock_file)
+        .map_err(|e| format!("Failed to acquire profile metadata lock: {}", e))?;
+    let res = f();
+    drop(lock_file);
+    res
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub(crate) struct ProfileMetadata {
@@ -43,7 +149,7 @@ pub(crate) fn save_profile_metadata_in_dir(
     wallet_data_dir: &Path,
     metadata: &HashMap<String, ProfileMetadata>,
 ) -> Result<(), String> {
-    fs::create_dir_all(wallet_data_dir)
+    create_dir_all_restricted(wallet_data_dir)
         .map_err(|e| format!("Failed to create metadata directory: {}", e))?;
     let metadata_path = wallet_data_dir.join(PROFILE_METADATA_FILE);
     let content = serde_json::to_string_pretty(metadata)
@@ -78,16 +184,18 @@ pub(crate) fn record_profile_metadata_in_dir(
     folder_name: &str,
     user_id: Option<String>,
 ) -> Result<(), String> {
-    let mut metadata = load_profile_metadata_in_dir(wallet_data_dir)?;
-    let existing_uid = metadata.get(folder_name).and_then(|m| m.user_id.clone());
-    metadata.insert(
-        folder_name.to_string(),
-        ProfileMetadata {
-            last_used: Utc::now().to_rfc3339(),
-            user_id: user_id.or(existing_uid),
-        },
-    );
-    save_profile_metadata_in_dir(wallet_data_dir, &metadata)
+    with_profile_metadata_lock(wallet_data_dir, || {
+        let mut metadata = load_profile_metadata_in_dir(wallet_data_dir)?;
+        let existing_uid = metadata.get(folder_name).and_then(|m| m.user_id.clone());
+        metadata.insert(
+            folder_name.to_string(),
+            ProfileMetadata {
+                last_used: Utc::now().to_rfc3339(),
+                user_id: user_id.or(existing_uid),
+            },
+        );
+        save_profile_metadata_in_dir(wallet_data_dir, &metadata)
+    })
 }
 
 pub(crate) fn record_profile_metadata(
@@ -103,17 +211,28 @@ pub(crate) fn remove_profile_metadata_entry_in_dir(
     wallet_data_dir: &Path,
     folder_name: &str,
 ) -> Result<(), String> {
-    let mut metadata = load_profile_metadata_in_dir(wallet_data_dir)?;
-    if metadata.remove(folder_name).is_some() {
-        save_profile_metadata_in_dir(wallet_data_dir, &metadata)?;
-    }
-    Ok(())
+    with_profile_metadata_lock(wallet_data_dir, || {
+        let mut metadata = load_profile_metadata_in_dir(wallet_data_dir)?;
+        if metadata.remove(folder_name).is_some() {
+            save_profile_metadata_in_dir(wallet_data_dir, &metadata)?;
+        }
+        Ok(())
+    })
 }
 
 /// Resolves the OS machine ID (on Desktop) or a persisted fallback UUID in `app_config_dir`.
 pub(crate) fn resolve_or_create_local_instance_id(
     app: &tauri::AppHandle,
 ) -> Result<String, String> {
+    #[cfg(feature = "e2e-pilot")]
+    if let Ok(override_id) = std::env::var("HUMOCO_E2E_INSTANCE_ID") {
+        let trimmed = override_id.trim();
+        if !trimmed.is_empty() {
+            info!("Device binding: Using HUMOCO_E2E_INSTANCE_ID override.");
+            return Ok(trimmed.to_string());
+        }
+    }
+
     #[cfg(any(
         target_os = "windows",
         target_os = "macos",
@@ -155,7 +274,7 @@ pub(crate) fn resolve_or_create_fallback_instance_id_in_dir(
         }
     }
 
-    fs::create_dir_all(app_config_dir).map_err(|e| e.to_string())?;
+    create_dir_all_restricted(app_config_dir).map_err(|e| e.to_string())?;
     let new_id = uuid::Uuid::new_v4().to_string();
 
     let mut opts = OpenOptions::new();
@@ -259,8 +378,11 @@ pub(crate) fn read_regular_file_bounded(
 
 /// Atomically writes `bytes` to `path` via a unique `0600` temporary file in the same parent directory.
 pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), FrontendError> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|e| FrontendError::from(e.to_string()))?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    create_dir_all_restricted(parent).map_err(|e| FrontendError::from(e.to_string()))?;
     let tmp_name = format!(
         ".tmp_{}_{}",
         path.file_name().unwrap_or_default().to_string_lossy(),
@@ -287,6 +409,12 @@ pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), Fronten
     if let Err(e) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(FrontendError::from(e.to_string()));
+    }
+    #[cfg(unix)]
+    {
+        let dir = fs::File::open(parent).map_err(|e| FrontendError::from(e.to_string()))?;
+        dir.sync_all()
+            .map_err(|e| FrontendError::from(e.to_string()))?;
     }
     Ok(())
 }
@@ -383,7 +511,7 @@ pub(crate) fn restore_custom_standards_to_dir(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(FrontendError::from(e.to_string())),
         }
-        fs::create_dir_all(&target_dir).map_err(|e| FrontendError::from(e.to_string()))?;
+        create_dir_all_restricted(&target_dir).map_err(|e| FrontendError::from(e.to_string()))?;
         write_file_atomic(&target_file, toml_content.as_bytes())?;
         count += 1;
     }
@@ -927,5 +1055,105 @@ mod tests {
             assert!(fs::symlink_metadata(tmp_dir.join("pwreset_sym")).is_ok());
             assert_eq!(std::fs::read(outside.join("keep.txt")).unwrap(), b"outside");
         }
+    }
+
+    #[test]
+    fn test_create_dir_all_restricted_and_profile_metadata_lock_serializes() {
+        let dir_guard = TempDirGuard(crate::test_support::temp_test_dir("fs_restricted_lock"));
+        let nested = dir_guard.0.join("nested").join("restricted");
+        create_dir_all_restricted(&nested).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let parent_mode = std::fs::metadata(dir_guard.0.join("nested"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            let leaf_mode = std::fs::metadata(&nested).unwrap().permissions().mode() & 0o777;
+            assert_eq!(parent_mode, 0o700);
+            assert_eq!(leaf_mode, 0o700);
+        }
+
+        // Verify with_profile_metadata_lock serializes concurrent increments across threads.
+        let counter_path = nested.join("counter.txt");
+        write_file_atomic(&counter_path, b"0").unwrap();
+
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    with_profile_metadata_lock(&nested, || {
+                        let current: usize = std::fs::read_to_string(&counter_path)
+                            .unwrap()
+                            .trim()
+                            .parse()
+                            .unwrap();
+                        std::thread::yield_now();
+                        write_file_atomic(&counter_path, (current + 1).to_string().as_bytes())
+                            .map_err(|e| e.message)
+                    })
+                    .unwrap();
+                });
+            }
+        });
+
+        let final_val: usize = std::fs::read_to_string(&counter_path)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(final_val, 8);
+        assert!(nested.join("profile_metadata.lock").exists());
+    }
+
+    #[test]
+    fn test_handle_advisory_lock_result_and_try_lock_only_ignore_android_unsupported() {
+        use std::fs::TryLockError;
+        use std::io::{Error, ErrorKind};
+
+        // Blocking lock classification
+        assert!(handle_advisory_lock_result(true, Ok(())).is_ok());
+        assert!(
+            handle_advisory_lock_result(true, Err(Error::from(ErrorKind::Unsupported))).is_ok()
+        );
+        assert_eq!(
+            handle_advisory_lock_result(true, Err(Error::from(ErrorKind::PermissionDenied)))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            handle_advisory_lock_result(false, Err(Error::from(ErrorKind::Unsupported)))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Unsupported
+        );
+
+        // Non-blocking try_lock classification
+        assert!(handle_try_advisory_lock_result(true, Ok(())).unwrap());
+        assert!(!handle_try_advisory_lock_result(
+            true,
+            Err(TryLockError::Error(Error::from(ErrorKind::Unsupported))),
+        )
+        .unwrap());
+        assert!(matches!(
+            handle_try_advisory_lock_result(true, Err(TryLockError::WouldBlock)),
+            Err(TryLockError::WouldBlock)
+        ));
+        assert!(matches!(
+            handle_try_advisory_lock_result(
+                true,
+                Err(TryLockError::Error(Error::from(ErrorKind::PermissionDenied))),
+            ),
+            Err(TryLockError::Error(ref e)) if e.kind() == ErrorKind::PermissionDenied
+        ));
+        assert!(matches!(
+            handle_try_advisory_lock_result(
+                false,
+                Err(TryLockError::Error(Error::from(ErrorKind::Unsupported))),
+            ),
+            Err(TryLockError::Error(ref e)) if e.kind() == ErrorKind::Unsupported
+        ));
     }
 }

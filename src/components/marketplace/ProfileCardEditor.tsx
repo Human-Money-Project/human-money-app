@@ -59,17 +59,12 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
         isSaving,
         error,
         coordPrecision,
-        geoMode,
-        wideGeoPrecision,
         isLocating,
         geoError,
         applyPreset,
         cycleVisibility,
         handlePrecisionChange,
-        handleGeoModeChange,
-        handleWideGeoPrecisionChange,
-        handleAddGeoFromCityOrInput,
-        handleRemoveGeo,
+        handleGeoChange,
         handleCoordinatesChange,
         handleFetchGps,
         handleGeocodeAddress,
@@ -106,7 +101,7 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
                 </div>
             }
             footer={
-                <div className="flex items-center justify-end gap-3">
+                <div className="flex flex-wrap items-center justify-end gap-3">
                     <Button variant="secondary" type="button" onClick={onClose} disabled={isSaving}>
                         {t('common.cancel', 'Abbrechen')}
                     </Button>
@@ -178,18 +173,13 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
                             profile={profile}
                             visibility={visibility}
                             coordPrecision={coordPrecision}
-                            geoMode={geoMode}
-                            wideGeoPrecision={wideGeoPrecision}
                             isLocating={isLocating}
                             geoError={geoError}
                             allowInquiries={allowInquiries}
                             onProfileChange={setProfile}
                             onCycleVisibility={cycleVisibility}
                             onPrecisionChange={handlePrecisionChange}
-                            onGeoModeChange={handleGeoModeChange}
-                            onWideGeoPrecisionChange={handleWideGeoPrecisionChange}
-                            onAddGeoFromCityOrInput={handleAddGeoFromCityOrInput}
-                            onRemoveGeo={handleRemoveGeo}
+                            onGeoChange={handleGeoChange}
                             onCoordinatesChange={handleCoordinatesChange}
                             onFetchGps={handleFetchGps}
                             onGeocodeAddress={handleGeocodeAddress}

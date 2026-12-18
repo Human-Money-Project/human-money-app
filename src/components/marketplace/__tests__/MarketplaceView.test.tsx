@@ -1,9 +1,9 @@
-import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within, act } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi, Mock } from 'vitest';
 import { MarketplaceView } from '../MarketplaceView';
 import { UiModeProvider } from '../../../context/UiModeContext';
 import { APP_EVENTS, emitAppEvent } from '../../../utils/appEvents';
-import { notifyMyProfileUpdated } from '../../../utils/syncEvents';
+import { notifyMyProfileUpdated, notifySyncStatusUpdated } from '../../../utils/syncEvents';
 import { invoke } from '@tauri-apps/api/core';
 import {
   AppConfigDto,
@@ -318,9 +318,9 @@ describe('MarketplaceView Component', () => {
     expect(screen.getByRole('heading', { level: 1, name: /Marktplatz|Marketplace/i })).toBeInTheDocument();
 
     // Check segmented tabs
-    expect(screen.getByRole('button', { name: /Pinnwand|Board/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Menschen|People/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Meins|Mine/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Pinnwand|Board/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Menschen|People/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Meins|Mine/i })).toBeInTheDocument();
 
     // Board items rendered
     expect(screen.getByText('Bio Honey 500g')).toBeInTheDocument();
@@ -370,7 +370,7 @@ describe('MarketplaceView Component', () => {
       expect(screen.getByText('Bio Honey 500g')).toBeInTheDocument();
     });
 
-    const peopleTabBtn = screen.getByRole('button', { name: /Menschen|People/i });
+    const peopleTabBtn = screen.getByRole('tab', { name: /Menschen|People/i });
     fireEvent.click(peopleTabBtn);
 
     await waitFor(() => {
@@ -388,7 +388,7 @@ describe('MarketplaceView Component', () => {
       expect(screen.getByText('Bio Honey 500g')).toBeInTheDocument();
     });
 
-    const mineTabBtn = screen.getByRole('button', { name: /Meins|Mine/i });
+    const mineTabBtn = screen.getByRole('tab', { name: /Meins|Mine/i });
     fireEvent.click(mineTabBtn);
 
     await waitFor(() => {
@@ -601,11 +601,11 @@ describe('MarketplaceView Component', () => {
       }
       if (cmd === 'get_reach_preset') {
         return Promise.resolve({
-          preset: 'medium',
           ownListMaxHops: 2,
           cardMaxHops: 2,
           shareMinLevel: 1,
           mediaAutoLoadMaxHops: 2,
+          wotShareViaSync: true,
         });
       }
       return Promise.resolve({});
@@ -675,15 +675,15 @@ describe('MarketplaceView Component', () => {
       }
       if (cmd === 'get_reach_preset') {
         return Promise.resolve({
-          preset: 'medium',
           ownListMaxHops: 2,
           cardMaxHops: 2,
           shareMinLevel: 1,
           mediaAutoLoadMaxHops: 2,
+          wotShareViaSync: true,
         });
       }
       if (cmd === 'patch_ui_preferences') return Promise.resolve({});
-      if (cmd === 'save_my_market_profile') return Promise.resolve({ ...mockMyProfile, maxHops: 3 });
+      if (cmd === 'set_card_max_hops') return Promise.resolve(3);
       return Promise.resolve({});
     });
 
@@ -712,18 +712,20 @@ describe('MarketplaceView Component', () => {
 
     expect(screen.getByTestId('marketplace-options-outbound-section')).toBeInTheDocument();
     expect(screen.getByTestId('marketplace-options-inbound-section')).toBeInTheDocument();
-    expect(screen.getByText(/settings\.marketShowUnknown|Unbekannte Ersteller anzeigen|Show unknown creators/i)).toBeInTheDocument();
+    expect(screen.getByText(/Unbekannte Personen im Marktplatz anzeigen|Show unknown people in marketplace/i)).toBeInTheDocument();
 
-    // Test updating own profile maxHops in options panel
+    // Test updating own profile maxHops in options panel (must invoke set_card_max_hops, not set_wot_max_hops)
     const outboundSection = screen.getByTestId('marketplace-options-outbound-section');
-    const reachSelect = within(outboundSection).getByTestId('reach-select');
-    fireEvent.change(reachSelect, { target: { value: '3' } });
+    const farBtn = within(outboundSection).getByTestId('preset-option-far');
+    fireEvent.click(farBtn);
 
     await waitFor(() => {
-      expect(invoke).toHaveBeenCalledWith('save_my_market_profile', expect.objectContaining({
-        request: expect.objectContaining({ maxHops: 3 }),
-      }));
+      expect(invoke).toHaveBeenCalledWith('set_card_max_hops', {
+        maxHops: 3,
+        password: undefined,
+      });
     });
+    expect(invoke).not.toHaveBeenCalledWith('set_wot_max_hops', expect.anything());
 
     // Toggle close
     fireEvent.click(toggleBtn);
@@ -793,7 +795,7 @@ describe('MarketplaceView Component', () => {
       expect(invoke).toHaveBeenCalledWith('get_market_view', {});
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /Menschen|People/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /Menschen|People/i }));
 
     await waitFor(() => {
       expect(screen.getByText('Alice Shop')).toBeInTheDocument();
@@ -1176,13 +1178,16 @@ describe('MarketplaceView Component', () => {
   it('MarketplaceOptionsPanel forwards protectAction to ReachPresetSelector on preset selection', async () => {
     const baseImpl = (invoke as Mock).getMockImplementation()!;
     (invoke as Mock).mockImplementation((cmd: string, args?: unknown) => {
-      if (cmd === 'apply_reach_preset') {
+      if (cmd === 'set_card_max_hops') {
+        return Promise.resolve(1);
+      }
+      if (cmd === 'get_reach_preset') {
         return Promise.resolve({
-          preset: 'near',
-          ownListMaxHops: 1,
-          cardMaxHops: 1,
-          shareMinLevel: 2,
-          mediaAutoLoadMaxHops: 1,
+          ownListMaxHops: 2,
+          cardMaxHops: 2,
+          shareMinLevel: 1,
+          mediaAutoLoadMaxHops: 2,
+          wotShareViaSync: true,
         });
       }
       return baseImpl(cmd, args);
@@ -1201,10 +1206,292 @@ describe('MarketplaceView Component', () => {
     fireEvent.click(nearBtn);
 
     await waitFor(() => {
-      expect(invoke).toHaveBeenCalledWith('apply_reach_preset', {
-        preset: 'near',
+      expect(invoke).toHaveBeenCalledWith('set_card_max_hops', {
+        maxHops: 1,
         password: 'mkt-pw',
       });
     });
+    expect(invoke).not.toHaveBeenCalledWith('set_wot_max_hops', expect.anything());
+  });
+
+  it('surfaces marketShowUnknown in simple mode and supports muting and unmuting a person', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation()!;
+    let currentMutedDids: string[] = [];
+
+    (invoke as Mock).mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === 'get_app_config') {
+        return Promise.resolve({
+          uiPreferences: {
+            uiMode: 'simple',
+            balanceViewMode: 'spendable',
+            marketShowUnknown: true,
+            maxStoredCards: 2000,
+            marketSendCardOnPayment: false,
+            marketSyncEnabled: true,
+            shareMinLevel: 1,
+            marketPollWifiOnly: false,
+            wotShareViaSync: true,
+            postAcceptFromContacts: true,
+            mediaAutoLoadMaxHops: 2,
+            mutedMarketDids: currentMutedDids,
+          },
+          securityPolicy: {
+            sessionTimeoutSeconds: 900,
+            privacyDefault: 'ask',
+            devModeUnlocked: false,
+            autoBackupEnabled: false,
+            syncBackupEnabled: false,
+            marketSelectedSyncs: [],
+            publicSyncs: [],
+          },
+          lifecycle: {
+            pendingRestoreL2Reconciliation: false,
+            backupDirty: false,
+          },
+        } as AppConfigDto);
+      }
+      if (cmd === 'patch_ui_preferences') {
+        const patchArgs = args as { patch?: { mutedMarketDids?: string[] } };
+        if (patchArgs?.patch?.mutedMarketDids !== undefined) {
+          currentMutedDids = patchArgs.patch.mutedMarketDids;
+        }
+        return Promise.resolve({
+          uiMode: 'simple',
+          balanceViewMode: 'spendable',
+          marketShowUnknown: true,
+          maxStoredCards: 2000,
+          marketSendCardOnPayment: false,
+          marketSyncEnabled: true,
+          shareMinLevel: 1,
+          marketPollWifiOnly: false,
+          wotShareViaSync: true,
+          postAcceptFromContacts: true,
+          mediaAutoLoadMaxHops: 2,
+          mutedMarketDids: currentMutedDids,
+        });
+      }
+      if (cmd === 'get_market_view') {
+        const filteredBoard = mockBoardItems.filter(
+          (item) => !currentMutedDids.includes(item.ownerDid),
+        );
+        const filteredPeople = mockPeople.filter(
+          (p) => !currentMutedDids.includes(p.did),
+        );
+        const mutedPeople = currentMutedDids.map((did) => ({
+          did,
+          displayName: did === 'did:key:z6MkuBob' ? 'Bob Carpentry' : '',
+        }));
+        return Promise.resolve({
+          board: filteredBoard,
+          people: filteredPeople,
+          mutedPeople,
+          storedCardCount: 2,
+          now: nowSecs,
+        } as FrontendMarketSnapshot);
+      }
+      return baseImpl(cmd, args);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <MarketplaceView />
+      </UiModeProvider>
+    );
+
+    const bobAdCard = await screen.findByTestId('ad-card-ad-bob-1');
+    fireEvent.click(within(bobAdCard).getByTestId('ad-mute-person-btn'));
+
+    // Confirmation modal appears before muting
+    expect(screen.getByText(/Person ausblenden\?|Hide person\?/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Ausblenden$|^Hide$/i }));
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('patch_ui_preferences', {
+        patch: { mutedMarketDids: ['did:key:z6MkuBob'] },
+        password: undefined,
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('ad-card-ad-bob-1')).not.toBeInTheDocument();
+    });
+
+    // Open options in Simple Mode: marketShowUnknown AND muted people list are both accessible
+    fireEvent.click(screen.getByTestId('toggle-marketplace-options-button'));
+    expect(await screen.findByLabelText(/Unbekannte Personen im Marktplatz anzeigen|Show unknown people in marketplace/i)).toBeInTheDocument();
+    const mutedRow = await screen.findByTestId('muted-person-row-did:key:z6MkuBob');
+    expect(mutedRow).toHaveTextContent('Bob Carpentry');
+
+    fireEvent.click(screen.getByTestId('unmute-person-btn-did:key:z6MkuBob'));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('patch_ui_preferences', {
+        patch: { mutedMarketDids: [] },
+        password: undefined,
+      });
+    });
+    expect(await screen.findByTestId('ad-card-ad-bob-1')).toBeInTheDocument();
+  });
+
+  it('shows narrow-WoT mismatch hint without sync link when cardMaxHops=3, ownListMaxHops=1, wotShareViaSync=true', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation()!;
+    (invoke as Mock).mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === 'get_reach_preset') {
+        return Promise.resolve({
+          ownListMaxHops: 1,
+          cardMaxHops: 3,
+          shareMinLevel: 1,
+          mediaAutoLoadMaxHops: 2,
+          wotShareViaSync: true,
+        });
+      }
+      return baseImpl(cmd, args);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <MarketplaceView />
+      </UiModeProvider>
+    );
+
+    fireEvent.click(await screen.findByTestId('toggle-marketplace-options-button'));
+    const hint = await screen.findByTestId('reach-marketplace-wot-hint');
+    expect(hint).toHaveTextContent(/nur im engen Kreis geteilt|shared only with direct contacts/i);
+    expect(screen.queryByTestId('reach-open-sync-settings-link')).not.toBeInTheDocument();
+  });
+
+  it('shows WoT-sync-disabled mismatch hint with sync settings link when cardMaxHops=3, ownListMaxHops=2, wotShareViaSync=false', async () => {
+    mockNavigateToSettingsSection.mockClear();
+    const baseImpl = (invoke as Mock).getMockImplementation()!;
+    (invoke as Mock).mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === 'get_reach_preset') {
+        return Promise.resolve({
+          ownListMaxHops: 2,
+          cardMaxHops: 3,
+          shareMinLevel: 1,
+          mediaAutoLoadMaxHops: 2,
+          wotShareViaSync: false,
+        });
+      }
+      return baseImpl(cmd, args);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <MarketplaceView />
+      </UiModeProvider>
+    );
+
+    fireEvent.click(await screen.findByTestId('toggle-marketplace-options-button'));
+    const hint = await screen.findByTestId('reach-marketplace-wot-hint');
+    expect(hint).toHaveTextContent(/Sync-Einstellungen deaktiviert|turned off in your sync settings/i);
+
+    const linkBtn = screen.getByTestId('reach-open-sync-settings-link');
+    fireEvent.click(linkBtn);
+    expect(mockNavigateToSettingsSection).toHaveBeenCalledWith('sync');
+  });
+
+  it('hides mismatch hint when cardMaxHops=3 and ownListMaxHops=2 with wotShareViaSync=true', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation()!;
+    (invoke as Mock).mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === 'get_reach_preset') {
+        return Promise.resolve({
+          ownListMaxHops: 2,
+          cardMaxHops: 3,
+          shareMinLevel: 1,
+          mediaAutoLoadMaxHops: 2,
+          wotShareViaSync: true,
+        });
+      }
+      return baseImpl(cmd, args);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <MarketplaceView />
+      </UiModeProvider>
+    );
+
+    fireEvent.click(await screen.findByTestId('toggle-marketplace-options-button'));
+    expect(await screen.findByTestId('reach-far-privacy-hint')).toBeInTheDocument();
+    expect(screen.queryByTestId('reach-marketplace-wot-hint')).not.toBeInTheDocument();
+  });
+
+  it('hides mismatch hint when lowering cardMaxHops from 3 to 2 while ownListMaxHops stays 1', async () => {
+    let cardHops = 3;
+    const baseImpl = (invoke as Mock).getMockImplementation()!;
+    (invoke as Mock).mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === 'get_reach_preset') {
+        return Promise.resolve({
+          ownListMaxHops: 1,
+          cardMaxHops: cardHops,
+          shareMinLevel: 1,
+          mediaAutoLoadMaxHops: 2,
+          wotShareViaSync: true,
+        });
+      }
+      if (cmd === 'set_card_max_hops') {
+        cardHops = 2;
+        return Promise.resolve(2);
+      }
+      return baseImpl(cmd, args);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <MarketplaceView />
+      </UiModeProvider>
+    );
+
+    fireEvent.click(await screen.findByTestId('toggle-marketplace-options-button'));
+    // Positive baseline proving hydration completed before transition
+    expect(await screen.findByTestId('reach-marketplace-wot-hint')).toBeInTheDocument();
+    expect(screen.getByTestId('reach-far-privacy-hint')).toBeInTheDocument();
+
+    const mktSelector = screen.getByTestId('reach-selector-marketplace');
+    fireEvent.click(within(mktSelector).getByTestId('preset-option-medium'));
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('set_card_max_hops', {
+        maxHops: 2,
+        password: undefined,
+      });
+      expect(screen.queryByTestId('reach-far-privacy-hint')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('reach-marketplace-wot-hint')).not.toBeInTheDocument();
+    });
+  });
+
+  it('clears initial loading state when SYNC_STATUS_UPDATED_EVENT supersedes the initial fetch in flight', async () => {
+    let resolveFirst!: (val: FrontendMarketSnapshot) => void;
+    let calls = 0;
+    const baseImpl = (invoke as Mock).getMockImplementation()!;
+    (invoke as Mock).mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === 'get_market_view') {
+        calls += 1;
+        if (calls === 1) {
+          return new Promise<FrontendMarketSnapshot>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return Promise.resolve(mockSnapshot);
+      }
+      return baseImpl(cmd, args);
+    });
+
+    render(<MarketplaceView />);
+    expect(screen.getByText(/Laden|Loading/i)).toBeInTheDocument();
+
+    act(() => {
+      notifySyncStatusUpdated();
+    });
+
+    await waitFor(() => {
+      expect(calls).toBeGreaterThanOrEqual(2);
+    });
+
+    await act(async () => {
+      resolveFirst(mockSnapshot);
+    });
+
+    expect(await screen.findByText('Bio Honey 500g')).toBeInTheDocument();
+    expect(screen.queryByText(/^Laden\.\.\.$|^Loading\.\.\.$/i)).not.toBeInTheDocument();
   });
 });

@@ -372,7 +372,7 @@ async fn test_export_profile_mnemonic_kit() {
 
     assert_eq!(kit.phrase.split_whitespace().count(), 12);
     assert!(kit.kit_uri.starts_with("humoco://kit?"));
-    assert!(kit.qr_svg.starts_with("<svg"));
+    assert!(kit.qr_svg.as_deref().is_some_and(|s| s.starts_with("<svg")));
 
     let parsed = parse_emergency_kit_uri(&kit.kit_uri).expect("URI must parse successfully");
     assert_eq!(parsed.language_code, 1);
@@ -708,6 +708,8 @@ async fn test_local_password_reset_mode() {
     .unwrap();
 
     assert_eq!(outcome.outcome, "password_reset");
+    assert_eq!(outcome.profile_name, "Alice");
+    assert_ne!(outcome.profile_name, folder_name);
     assert!(!session_file.exists());
 
     let mut s = alice_state.service.lock().unwrap();
@@ -781,6 +783,196 @@ async fn test_inspect_emergency_kit_uri_12_and_24_words() {
         vec!["https://sync.example.org/sync.php".to_string()]
     );
     assert_eq!(inspected_24.sync_descriptors_json.len(), 1);
+}
+
+#[test]
+fn test_inspect_emergency_kit_multi_sync_parses_canonical_descriptors_in_probe() {
+    let kit_uri = humoco_market::build_emergency_kit_uri(&humoco_market::EmergencyKitData {
+        version: 1,
+        entropy_hex: hex::encode([0x42u8; 16]),
+        language_code: 1,
+        user_prefix: None,
+        has_bip39_passphrase: false,
+        sync_descriptors: vec![
+            DropDescriptor {
+                write_url: "http://127.0.0.1:18081/sync.php".to_string(),
+                read_url: "http://127.0.0.1:18081/data".to_string(),
+                slot_id: None,
+                drop_pub: "11".repeat(32),
+            },
+            DropDescriptor {
+                write_url: "http://127.0.0.1:18082/sync.php".to_string(),
+                read_url: "http://127.0.0.1:18082/data".to_string(),
+                slot_id: None,
+                drop_pub: "22".repeat(32),
+            },
+        ],
+    })
+    .unwrap();
+
+    let inspected = inspect_emergency_kit_uri_impl(kit_uri).unwrap();
+    assert_eq!(inspected.sync_descriptors_json.len(), 2);
+    for (idx, json_str) in inspected.sync_descriptors_json.iter().enumerate() {
+        let parsed: crate::models::FrontendSyncDescriptor = serde_json::from_str(json_str)
+            .expect("must serialize as canonical FrontendSyncDescriptor");
+        assert!(json_str.contains("\"writeUrl\""));
+        assert!(!json_str.contains("\"write_url\""));
+        assert_eq!(parsed.write_url, inspected.sync_urls[idx]);
+    }
+
+    let json_parsed =
+        crate::services::backup_service::parse_sync_inputs(inspected.sync_descriptors_json.clone());
+    assert_eq!(json_parsed.len(), 2);
+    assert_eq!(
+        json_parsed[0].write_url.as_deref(),
+        Some("http://127.0.0.1:18081/sync.php")
+    );
+    assert_eq!(
+        json_parsed[1].write_url.as_deref(),
+        Some("http://127.0.0.1:18082/sync.php")
+    );
+
+    let comma_parsed = crate::services::backup_service::parse_sync_inputs(vec![
+        "http://127.0.0.1:18081/sync.php, http://127.0.0.1:18082/sync.php".to_string(),
+    ]);
+    assert_eq!(comma_parsed.len(), 2);
+    assert_eq!(
+        comma_parsed[0].write_url.as_deref(),
+        Some("http://127.0.0.1:18081/sync.php")
+    );
+    assert_eq!(
+        comma_parsed[1].write_url.as_deref(),
+        Some("http://127.0.0.1:18082/sync.php")
+    );
+}
+
+#[tokio::test]
+async fn test_reset_local_password_preserves_fork_lock_and_rejects_silent_unlock() {
+    let base_dir = TempDirGuard::new("reset_pw_fork_lock");
+    let old_pass = "OldPassword123!";
+    let new_pass = "NewPassword456!";
+
+    let (alice_state, alice_did) = create_wallet_state(&base_dir, "Alice", ALICE_PHRASE, old_pass);
+    let (bob_state, bob_did) = create_wallet_state(&base_dir, "Bob", BOB_PHRASE, old_pass);
+    let (carol_state, carol_did) =
+        create_wallet_state(&base_dir, "Carol", CHARLIE_PHRASE, old_pass);
+    let (_dave_state, dave_did) = create_wallet_state(&base_dir, "Dave", READER1_PHRASE, old_pass);
+
+    save_trusted_contacts(
+        &alice_state,
+        old_pass,
+        &[
+            (&bob_did, "Bob", 2),
+            (&carol_did, "Carol", 2),
+            (&dave_did, "Dave", 2),
+        ],
+    );
+    let reset_answers = [
+        "Berge".to_string(),
+        "Hund".to_string(),
+        "Berlin".to_string(),
+    ];
+    setup_social_recovery_guardians_with_params(
+        old_pass.to_string(),
+        vec![bob_did.clone(), carol_did.clone(), dave_did],
+        2,
+        [1, 2, 3],
+        reset_answers.clone(),
+        RecoveryKdfParams::new_fast_test(),
+        &alice_state,
+        None,
+    )
+    .await
+    .unwrap();
+    let owner_state = load_owner_state_unwrap(&alice_state, old_pass);
+    deliver_sealed_entry_to_guardian(&owner_state, &bob_state, &bob_did, old_pass);
+    deliver_sealed_entry_to_guardian(&owner_state, &carol_state, &carol_did, old_pass);
+
+    let folder_name = alice_state.service.lock().unwrap().list_profiles().unwrap()[0]
+        .folder_name
+        .clone();
+    let alice_wallet_dir = base_dir.join("Alice");
+    {
+        let mut s = alice_state.service.lock().unwrap();
+        s.persist_seal_lock_reason(
+            human_money_core::models::seal::SealLockReason::ForkDetected,
+            Some(old_pass),
+        )
+        .unwrap();
+        s.logout();
+    }
+    let seal_before =
+        human_money_core::storage::FileStorage::new(alice_wallet_dir.join(&folder_name))
+            .load_seal(&human_money_core::storage::AuthMethod::Password(old_pass))
+            .unwrap()
+            .expect("Seal before password reset must exist");
+
+    let session_file = base_dir.join("active_recovery_session.json");
+    let session_dto = start_social_recovery_session_impl(
+        None,
+        Some("reset_local_password".to_string()),
+        Some("dummy".to_string()),
+        &session_file,
+    )
+    .unwrap();
+    let b_rep = approve_guardian_recovery_request_impl(
+        session_dto.request_uri.clone(),
+        alice_did.clone(),
+        Some(old_pass),
+        &bob_state,
+    )
+    .unwrap();
+    let c_rep = approve_guardian_recovery_request_impl(
+        session_dto.request_uri,
+        alice_did.clone(),
+        Some(old_pass),
+        &carol_state,
+    )
+    .unwrap();
+    import_guardian_recovery_reply_impl(b_rep.reply_uri, &session_file).unwrap();
+    import_guardian_recovery_reply_impl(c_rep.reply_uri, &session_file).unwrap();
+
+    let err = complete_social_recovery_impl(
+        alice_did,
+        1,
+        reset_answers,
+        None,
+        "reset_local_password".to_string(),
+        new_pass.to_string(),
+        None,
+        Some(folder_name.clone()),
+        "device-reset-fork".to_string(),
+        None,
+        None,
+        &session_file,
+        &alice_state,
+        &base_dir,
+        &alice_wallet_dir,
+        None,
+    )
+    .await
+    .expect_err("Fork-locked wallet must NOT silently unlock on password reset");
+    assert_eq!(err.code, "error.security.walletLockedDueToFork");
+    assert!(!session_file.exists());
+    assert!(
+        !alice_state.service.lock().unwrap().is_wallet_unlocked(),
+        "Failed unlock on fork-locked wallet must not leave an unlocked session"
+    );
+
+    let disk_seal =
+        human_money_core::storage::FileStorage::new(alice_wallet_dir.join(&folder_name))
+            .load_seal(&human_money_core::storage::AuthMethod::Password(new_pass))
+            .unwrap()
+            .expect("Persisted seal must be readable with the new password");
+    assert_eq!(
+        disk_seal.lock_reason,
+        Some(human_money_core::models::seal::SealLockReason::ForkDetected),
+        "Password reset must preserve ForkDetected lock on disk"
+    );
+    assert_eq!(
+        disk_seal.seal.payload.epoch, seal_before.seal.payload.epoch,
+        "Password reset must preserve seal epoch on a fork-locked wallet"
+    );
 }
 
 #[tokio::test]
@@ -934,16 +1126,15 @@ async fn test_probe_sync_backup_unreachable_and_empty_guard() {
     .await;
     assert_frontend_err(empty_res, None, "Sync-Dienst-Adresse darf nicht leer sein");
 
-    // 2. Unreachable descriptor returns status = "unreachable" cleanly (never silent seed-only)
-    let unreachable_desc = serde_json::to_string(&DropDescriptor {
-        write_url: "http://127.0.0.1:9".to_string(),
-        read_url: "http://127.0.0.1:9".to_string(),
-        slot_id: Some("deadslot".to_string()),
-        drop_pub: "deadkey".to_string(),
-    })
-    .unwrap();
-    let unreach_res = probe_sync_backup_impl(
-        vec![unreachable_desc],
+    // 2. Unreachable typed PastedSyncInput returns status = "unreachable" with transport error (never URL parse failure)
+    let unreach_res = crate::services::backup_service::probe_sync_backup_from_inputs(
+        vec![crate::services::backup_service::PastedSyncInput {
+            write_url: Some("http://127.0.0.1:9/sync.php".to_string()),
+            read_url: Some("http://127.0.0.1:9/d-0123456789abcdef".to_string()),
+            drop_pub: Some("deadkey".to_string()),
+            slot_id: Some("deadslot".to_string()),
+            register_url: None,
+        }],
         ALICE_PHRASE.to_string(),
         None,
         None,
@@ -959,9 +1150,154 @@ async fn test_probe_sync_backup_unreachable_and_empty_guard() {
         .error
         .expect("unreachable probe must include error details");
     assert!(
-        unreach_err.contains("http://127.0.0.1:9"),
+        unreach_err.contains("http://127.0.0.1:9/sync.php"),
         "expected error details referencing target URL, got: {unreach_err}"
     );
+    assert!(
+        !unreach_err.to_lowercase().contains("invalid url")
+            && !unreach_err.to_lowercase().contains("scheme"),
+        "unreachable probe must fail on network transport, not URL parsing: {unreach_err}"
+    );
+}
+
+#[tokio::test]
+async fn test_complete_social_recovery_restores_sync_backup_from_drop_descriptor() {
+    let base_dir = TempDirGuard::new("social_rec_sync_restore_test");
+    let pass = "TestPassword123!";
+
+    let (alice_state, alice_did) = create_wallet_state(&base_dir, "Privat", ALICE_PHRASE, pass);
+    let (bob_state, bob_did) = create_wallet_state(&base_dir, "Bob", BOB_PHRASE, pass);
+    let (carol_state, carol_did) = create_wallet_state(&base_dir, "Carol", CHARLIE_PHRASE, pass);
+    let (_dave_state, dave_did) = create_wallet_state(&base_dir, "Dave", READER1_PHRASE, pass);
+
+    save_trusted_contacts(
+        &alice_state,
+        pass,
+        &[
+            (&bob_did, "Bob", 2),
+            (&carol_did, "Carol", 2),
+            (&dave_did, "Dave", 2),
+        ],
+    );
+    save_trusted_contacts(&bob_state, pass, &[(&alice_did, "Alice", 2)]);
+    save_trusted_contacts(&carol_state, pass, &[(&alice_did, "Alice", 2)]);
+
+    let (_admin_sk, admin_vk, _) = humoco_market::derive_drop_admin_keypair(&[0x44u8; 32], 0);
+    let drop_pub = hex::encode(admin_vk.to_bytes());
+    let server =
+        crate::test_support::MockSyncServer::start("alice_socrec".to_string(), drop_pub.clone())
+            .await;
+
+    let stealth_pk = {
+        let s = alice_state.service.lock().unwrap();
+        let my_ed_sk = s
+            .with_wallet_and_identity(|_w, id| id.signing_key.clone())
+            .unwrap();
+        humoco_market::derive_member_stealth_pubkey(&my_ed_sk, &drop_pub).unwrap()
+    };
+    server.members.lock().unwrap().push(stealth_pk);
+
+    let write_url = format!("{}/sync.php", server.base_url);
+    let read_url = format!("{}/alice_socrec", server.base_url);
+    {
+        let mut s = alice_state.service.lock().unwrap();
+        alice_state
+            .mutate_security_policy(&mut s, Some(pass), |policy| {
+                policy.sync_backup_enabled = true;
+                policy.market_selected_syncs = vec![crate::models::FrontendSyncDescriptor {
+                    write_url: write_url.clone(),
+                    read_url: read_url.clone(),
+                    drop_pub: drop_pub.clone(),
+                    status: "active".to_string(),
+                    ..Default::default()
+                }];
+            })
+            .unwrap();
+    }
+
+    let sync_up = crate::services::backup_service::sync_backup_with_standards_impl(
+        Some(pass.to_string()),
+        None,
+        std::collections::HashMap::new(),
+        &alice_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(sync_up.uploaded_to, 1);
+
+    setup_social_recovery_guardians_with_params(
+        pass.to_string(),
+        vec![bob_did.clone(), carol_did.clone(), dave_did],
+        2,
+        [1, 2, 3],
+        default_answers(),
+        RecoveryKdfParams::new_fast_test(),
+        &alice_state,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let owner = load_owner_state_unwrap(&alice_state, pass);
+    assert!(
+        !owner.guardians[0]
+            .sealed_entry
+            .backup_sync_descriptors
+            .is_empty(),
+        "guardian entry must carry Alice's sync DropDescriptor"
+    );
+    deliver_sealed_entry_to_guardian(&owner, &bob_state, &bob_did, pass);
+    deliver_sealed_entry_to_guardian(&owner, &carol_state, &carol_did, pass);
+
+    let new_dev = base_dir.join("new_dev_sync");
+    let new_w = new_dev.join("wallet_data");
+    fs::create_dir_all(&new_w).unwrap();
+    let new_state = create_test_state(AppService::new(&new_w).unwrap());
+    let session_file = new_dev.join("active_recovery_session.json");
+
+    let sess = start_social_recovery_session_impl(None, None, None, &session_file).unwrap();
+    let bob_rep = approve_guardian_recovery_request_impl(
+        sess.request_uri.clone(),
+        alice_did.clone(),
+        Some(pass),
+        &bob_state,
+    )
+    .unwrap();
+    let carol_rep = approve_guardian_recovery_request_impl(
+        sess.request_uri,
+        alice_did.clone(),
+        Some(pass),
+        &carol_state,
+    )
+    .unwrap();
+
+    import_guardian_recovery_reply_impl(bob_rep.reply_uri, &session_file).unwrap();
+    import_guardian_recovery_reply_impl(carol_rep.reply_uri, &session_file).unwrap();
+
+    let res = complete_social_recovery_impl(
+        alice_did.clone(),
+        1,
+        default_answers(),
+        None,
+        "restore_new_device".to_string(),
+        "FreshPass!123".to_string(),
+        Some("Alice".to_string()),
+        None,
+        "inst-sync-ok".to_string(),
+        Some(false),
+        None,
+        &session_file,
+        &new_state,
+        &new_dev,
+        &new_w,
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(res.outcome, "restored_from_sync");
+    assert_eq!(res.resolved_sync_targets.len(), 1);
+    assert_eq!(res.resolved_sync_targets[0].write_url, write_url);
 }
 
 #[tokio::test]
@@ -1651,7 +1987,7 @@ async fn s07_f19_inconsistent_same_epoch_reply_rejected_and_tampered_share_not_w
     );
     assert_frontend_err(
         tamper_res,
-        Some("error.market.validation"),
+        Some("error.recovery.invalidShareData"),
         "Share commitment mismatch for index 2",
     );
 }
@@ -1743,4 +2079,453 @@ async fn s09_x1_enqueue_guardian_locator_updates_aborts_when_session_superseded(
         post_state.outbox_entries.is_empty(),
         "S09-X1: superseded locator update must not enqueue into the new session's outbox"
     );
+}
+
+#[tokio::test]
+async fn p2_offline_hmcrec_package_roundtrip_and_full_seed_recovery() {
+    let dir = TempDirGuard::new("p2_offline_hmcrec_roundtrip");
+    let base_dir = &*dir;
+    let pass = "StrongPassword123!";
+
+    let (alice_state, alice_did) = create_wallet_state(base_dir, "Alice", ALICE_PHRASE, pass);
+    let (bob_state, bob_did) = create_wallet_state(base_dir, "Bob", BOB_PHRASE, pass);
+    let (carol_state, carol_did) = create_wallet_state(base_dir, "Carol", CHARLIE_PHRASE, pass);
+    let (dave_state, dave_did) = create_wallet_state(base_dir, "Dave", READER1_PHRASE, pass);
+
+    for st in [&alice_state, &bob_state, &carol_state, &dave_state] {
+        st.service
+            .lock()
+            .unwrap()
+            .unlock_session(pass, 300)
+            .unwrap();
+    }
+
+    save_trusted_contacts(
+        &alice_state,
+        pass,
+        &[
+            (&bob_did, "Bob", 2),
+            (&carol_did, "Carol", 2),
+            (&dave_did, "Dave", 2),
+        ],
+    );
+    save_trusted_contacts(&bob_state, pass, &[(&alice_did, "Alice", 2)]);
+    save_trusted_contacts(&carol_state, pass, &[(&alice_did, "Alice", 2)]);
+
+    setup_social_recovery_guardians_with_params(
+        pass.to_string(),
+        vec![bob_did.clone(), carol_did.clone(), dave_did],
+        2,
+        [1, 2, 3],
+        default_answers(),
+        RecoveryKdfParams::new_fast_test(),
+        &alice_state,
+        None,
+    )
+    .await
+    .unwrap();
+
+    // 1. Alice exports offline .hmcrec ASSIGN packages for Bob and Carol
+    let bob_exp =
+        export_guardian_share_package_impl(bob_did.clone(), Some(pass), &alice_state).unwrap();
+    let carol_exp =
+        export_guardian_share_package_impl(carol_did.clone(), Some(pass), &alice_state).unwrap();
+    assert!(bob_exp.suggested_filename.ends_with(".hmcrec"));
+    assert!(carol_exp.suggested_filename.ends_with(".hmcrec"));
+
+    // 2. Bob & Carol import offline packages and receive sealed .hmcrec ACK packages
+    let bob_imp = import_recovery_package_impl(bob_exp.package_bytes, Some(pass), &bob_state)
+        .await
+        .unwrap();
+    assert_eq!(bob_imp.kind, "guardian_assign");
+    let bob_ack_bytes = bob_imp.ack_package_bytes.expect("Bob ACK bytes");
+
+    let carol_imp = import_recovery_package_impl(carol_exp.package_bytes, Some(pass), &carol_state)
+        .await
+        .unwrap();
+    assert_eq!(carol_imp.kind, "guardian_assign");
+    let carol_ack_bytes = carol_imp.ack_package_bytes.expect("Carol ACK bytes");
+
+    // 3. Alice imports both offline ACKs -> confirmed_guardians_count reaches 2
+    let ack1 = import_recovery_package_impl(bob_ack_bytes, Some(pass), &alice_state)
+        .await
+        .unwrap();
+    assert_eq!(ack1.kind, "guardian_ack");
+    assert_eq!(ack1.confirmed_count, Some(1));
+
+    let ack2 = import_recovery_package_impl(carol_ack_bytes, Some(pass), &alice_state)
+        .await
+        .unwrap();
+    assert_eq!(ack2.kind, "guardian_ack");
+    assert_eq!(ack2.confirmed_count, Some(2));
+
+    let status = get_recovery_protection_status_impl(Some(pass), &alice_state).unwrap();
+    assert_eq!(status.confirmed_guardians_count, 2);
+
+    // 4. Fresh device collects release links from Bob & Carol and completes full recovery offline
+    let session_file = base_dir.join("active_recovery_session.json");
+    let sess = start_social_recovery_session_impl(
+        Some("Alice".into()),
+        Some("restore_new_device".into()),
+        None,
+        &session_file,
+    )
+    .unwrap();
+    let bob_rel = approve_guardian_recovery_request_impl(
+        sess.request_uri.clone(),
+        alice_did.clone(),
+        Some(pass),
+        &bob_state,
+    )
+    .unwrap();
+    let carol_rel = approve_guardian_recovery_request_impl(
+        sess.request_uri,
+        alice_did.clone(),
+        Some(pass),
+        &carol_state,
+    )
+    .unwrap();
+
+    import_guardian_recovery_reply_impl(bob_rel.reply_uri, &session_file).unwrap();
+    let after_2 = import_guardian_recovery_reply_impl(carol_rel.reply_uri, &session_file).unwrap();
+    assert!(after_2.has_enough_shares);
+
+    let new_dev = base_dir.join("new_dev");
+    let new_w = new_dev.join("wallet_data");
+    fs::create_dir_all(&new_w).unwrap();
+    let new_state = create_test_state(AppService::new(&new_w).unwrap());
+    let completed = complete_social_recovery_impl(
+        alice_did.clone(),
+        1,
+        default_answers(),
+        None,
+        "restore_new_device".to_string(),
+        "NewPass123!".to_string(),
+        Some("Alice Restored".into()),
+        None,
+        "inst-offline-p2".to_string(),
+        Some(true),
+        None,
+        &session_file,
+        &new_state,
+        &new_dev,
+        &new_w,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(completed.outcome, "restored_seed_only");
+    let restored_did = new_state
+        .service
+        .lock()
+        .unwrap()
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    assert_eq!(restored_did, alice_did);
+}
+
+#[tokio::test]
+async fn p2_offline_hmcrec_rejects_tampered_wrong_recipient_and_untrusted_sender() {
+    let dir = TempDirGuard::new("p2_offline_hmcrec_neg");
+    let base_dir = &*dir;
+    let pass = "StrongPassword123!";
+
+    let (alice_state, alice_did) = create_wallet_state(base_dir, "Alice", ALICE_PHRASE, pass);
+    let (bob_state, bob_did) = create_wallet_state(base_dir, "Bob", BOB_PHRASE, pass);
+    let (carol_state, carol_did) = create_wallet_state(base_dir, "Carol", CHARLIE_PHRASE, pass);
+    let (dave_state, dave_did) = create_wallet_state(base_dir, "Dave", READER1_PHRASE, pass);
+
+    for st in [&alice_state, &bob_state, &carol_state, &dave_state] {
+        st.service
+            .lock()
+            .unwrap()
+            .unlock_session(pass, 300)
+            .unwrap();
+    }
+
+    save_trusted_contacts(
+        &alice_state,
+        pass,
+        &[
+            (&bob_did, "Bob", 2),
+            (&carol_did, "Carol", 2),
+            (&dave_did, "Dave", 2),
+        ],
+    );
+    // Bob only has Trust level 0 for Alice!
+    save_trusted_contacts(&bob_state, pass, &[(&alice_did, "Alice", 0)]);
+    save_trusted_contacts(&carol_state, pass, &[(&alice_did, "Alice", 2)]);
+
+    setup_social_recovery_guardians_with_params(
+        pass.to_string(),
+        vec![bob_did.clone(), carol_did, dave_did],
+        2,
+        [1, 2, 3],
+        default_answers(),
+        RecoveryKdfParams::new_fast_test(),
+        &alice_state,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let bob_exp = export_guardian_share_package_impl(bob_did, Some(pass), &alice_state).unwrap();
+
+    // 1. Tampered container bytes rejected
+    let mut tampered = bob_exp.package_bytes.clone();
+    let mid = tampered.len() / 2;
+    tampered[mid] ^= 0xff;
+    let err_tamper = import_recovery_package_impl(tampered, Some(pass), &bob_state)
+        .await
+        .unwrap_err();
+    assert!(
+        err_tamper.message.contains("Invalid .hmcrec")
+            || err_tamper.message.contains("signature")
+            || err_tamper.message.contains("integrity")
+            || err_tamper.message.contains("decrypt")
+            || err_tamper.message.contains("Deserialize")
+            || err_tamper.message.contains("JSON"),
+        "unexpected tamper err: {}",
+        err_tamper.message
+    );
+
+    // 2. Wrong recipient (Carol opening Bob's package) must fail with decryption/recipient error
+    let err_wrong_rcpt =
+        import_recovery_package_impl(bob_exp.package_bytes.clone(), Some(pass), &carol_state)
+            .await
+            .unwrap_err();
+    let wrong_rcpt_lower = err_wrong_rcpt.message.to_lowercase();
+    assert!(
+        wrong_rcpt_lower.contains("decrypt")
+            || wrong_rcpt_lower.contains("cipher")
+            || wrong_rcpt_lower.contains("recipient")
+            || wrong_rcpt_lower.contains("key")
+            || wrong_rcpt_lower.contains("open"),
+        "unexpected wrong-recipient err: {}",
+        err_wrong_rcpt.message
+    );
+
+    // 3. Trust level 0 rejected with explicit trust error and empty GuardianVault
+    let err_untrusted = import_recovery_package_impl(bob_exp.package_bytes, Some(pass), &bob_state)
+        .await
+        .unwrap_err();
+    assert!(
+        err_untrusted.message.contains("trust < 1"),
+        "expected untrusted sender error, got: {}",
+        err_untrusted.message
+    );
+    let bob_vault = {
+        let mut s = bob_state.service.lock().unwrap();
+        load_guardian_vault(&mut s, Some(pass)).unwrap()
+    };
+    assert!(
+        bob_vault.wards.is_empty(),
+        "rejected assign must not mutate GuardianVault"
+    );
+}
+
+#[test]
+fn test_import_guardian_reply_rejects_sas_code_with_recovery_error_code() {
+    let base_dir = TempDirGuard::new("recovery_sas_error_code");
+    let session_file = base_dir.join("active_recovery_session.json");
+    let sess = start_social_recovery_session_impl(None, None, None, &session_file).unwrap();
+    assert!(sess.request_uri.starts_with("humoco://recovery-req?"));
+
+    let res = import_guardian_recovery_reply_impl("232-769".to_string(), &session_file);
+    let err = res
+        .as_ref()
+        .expect_err("6-digit SAS code must not be accepted as a recovery reply URI");
+    assert_eq!(
+        err.code, "error.recovery.invalidReplyUri",
+        "Expected contextual recovery error code instead of error.market.validation, got: {:?}",
+        err
+    );
+}
+
+#[tokio::test]
+async fn test_export_mnemonic_kit_and_guardian_reply_omit_oversized_qr_without_error() {
+    let base_dir = TempDirGuard::new("recovery_oversized_qr_fallback");
+    let pass = "TestPassword123!";
+    let (alice_state, alice_did) = create_wallet_state(&base_dir, "Alice", ALICE_PHRASE, pass);
+    let (bob_state, bob_did) = create_wallet_state(&base_dir, "Bob", BOB_PHRASE, pass);
+    let (_carol_state, carol_did) =
+        create_wallet_state(&base_dir, "Carol", CHARLIE_PHRASE, pass);
+    let (_dave_state, dave_did) = create_wallet_state(&base_dir, "Dave", READER1_PHRASE, pass);
+
+    // 1. Positive baseline: small emergency kit fits print QR limit -> qr_svg is Some
+    let small_kit = export_profile_mnemonic_impl(pass.to_string(), &alice_state)
+        .unwrap()
+        .expect("mnemonic kit must exist");
+    assert!(small_kit.kit_uri.len() <= humoco_market::MAX_PRINT_QR_BYTES);
+    assert!(small_kit
+        .qr_svg
+        .as_deref()
+        .is_some_and(|svg| svg.contains("<svg")));
+
+    // 2. Configure 8 sync descriptors with realistic multi-segment URLs so kit_uri > 850 B
+    // and guardian reply URI > 550 B.
+    {
+        let mut s = alice_state.service.lock().unwrap();
+        let mut pol = alice_state.load_security_policy(&mut s, Some(pass)).unwrap();
+        pol.public_syncs = (0..8)
+            .map(|i| crate::settings::StoredPublicSync {
+                write_url: format!(
+                    "https://sync-provider-{i:02}.community-node-example.org/humoco/v1/drop/sync.php"
+                ),
+                read_url: format!(
+                    "https://sync-provider-{i:02}.community-node-example.org/humoco/v1/drop/data"
+                ),
+                drop_pub: crate::test_support::test_ed25519_pub_hex(0x20 + i as u8),
+                access_pubkey: crate::test_support::test_ed25519_pub_hex(0x40 + i as u8),
+                enabled: true,
+                status: "active".to_string(),
+                ..Default::default()
+            })
+            .collect();
+        alice_state
+            .save_security_policy(&mut s, pol, Some(pass))
+            .unwrap();
+    }
+
+    let large_kit = export_profile_mnemonic_impl(pass.to_string(), &alice_state)
+        .unwrap()
+        .expect("oversized mnemonic kit must still return DTO without error");
+    assert!(
+        large_kit.kit_uri.len() > humoco_market::MAX_PRINT_QR_BYTES,
+        "Expected 8 long sync descriptors to push kit_uri over {} B, got {} B",
+        humoco_market::MAX_PRINT_QR_BYTES,
+        large_kit.kit_uri.len()
+    );
+    assert!(
+        large_kit.qr_svg.is_none(),
+        "Oversized emergency kit must omit print QR instead of returning dense unscannable SVG"
+    );
+    let parsed_large_kit = inspect_emergency_kit_uri_impl(large_kit.kit_uri).unwrap();
+    assert_eq!(parsed_large_kit.sync_descriptors_json.len(), 8);
+
+    // 3. Guardian approval reply with 8 sync descriptors exceeds 550 B screen QR limit ->
+    // reply_qr_svg is None while reply_uri remains valid and importable.
+    save_trusted_contacts(
+        &alice_state,
+        pass,
+        &[
+            (&bob_did, "Bob", 2),
+            (&carol_did, "Carol", 2),
+            (&dave_did, "Dave", 2),
+        ],
+    );
+    save_trusted_contacts(&bob_state, pass, &[(&alice_did, "Alice", 2)]);
+
+    setup_social_recovery_guardians_with_params(
+        pass.to_string(),
+        vec![bob_did.clone(), carol_did, dave_did],
+        2,
+        [1, 2, 3],
+        default_answers(),
+        RecoveryKdfParams::new_fast_test(),
+        &alice_state,
+        None,
+    )
+    .await
+    .unwrap();
+    let owner_state = load_owner_state_unwrap(&alice_state, pass);
+    deliver_sealed_entry_to_guardian(&owner_state, &bob_state, &bob_did, pass);
+
+    let sess_file = base_dir.join("active_recovery_session.json");
+    let sess = start_social_recovery_session_impl(None, None, None, &sess_file).unwrap();
+    let bob_reply =
+        approve_guardian_recovery_request_impl(sess.request_uri, alice_did, Some(pass), &bob_state)
+            .unwrap();
+    assert!(
+        bob_reply.reply_uri.len() > humoco_market::MAX_SCREEN_QR_BYTES,
+        "Expected 8 sync descriptors in guardian reply to exceed {} B, got {} B",
+        humoco_market::MAX_SCREEN_QR_BYTES,
+        bob_reply.reply_uri.len()
+    );
+    assert!(
+        bob_reply.reply_qr_svg.is_none(),
+        "Oversized guardian reply must omit screen QR cleanly"
+    );
+
+    let prog = import_guardian_recovery_reply_impl(bob_reply.reply_uri, &sess_file).unwrap();
+    assert_eq!(prog.collected_count, 1);
+}
+
+#[tokio::test]
+async fn validate_guardians_rejects_known_offender_with_structured_i18n_code() {
+    use human_money_core::models::conflict::{ConflictRole, ProofOfDoubleSpend, ProofStoreEntry};
+
+    let base_dir = TempDirGuard::new("guardian_known_offender_err");
+    let pass = "TestPassword123!";
+    let (alice_state, alice_did) = create_wallet_state(&base_dir, "alice", ALICE_PHRASE, pass);
+    let (_bob_state, bob_did) = create_wallet_state(&base_dir, "bob", BOB_PHRASE, pass);
+    let (_carol_state, carol_did) = create_wallet_state(&base_dir, "carol", CHARLIE_PHRASE, pass);
+    let (_dave_state, dave_did) = create_wallet_state(&base_dir, "dave", READER1_PHRASE, pass);
+
+    save_trusted_contacts(
+        &alice_state,
+        pass,
+        &[
+            (&bob_did, "Bob", 2),
+            (&carol_did, "Carol", 2),
+            (&dave_did, "Dave", 2),
+        ],
+    );
+
+    // Positive control: before Bob is flagged as KnownOffender, validation passes
+    {
+        let mut s = alice_state.service.lock().unwrap();
+        let contacts = alice_state.load_contacts(&mut s, Some(pass)).unwrap();
+        super::setup::validate_guardian_candidates(
+            &s,
+            &[bob_did.clone(), carol_did.clone(), dave_did.clone()],
+            &alice_did,
+            &contacts,
+        )
+        .expect("clean trusted contacts must pass validation");
+
+        // Seed KnownOffender conflict proof for Bob
+        let service_mut = s.get_unlocked_mut_for_test();
+        service_mut.0.proof_store.proofs.insert(
+            "proof-offender-bob".to_string(),
+            ProofStoreEntry {
+                proof: ProofOfDoubleSpend {
+                    proof_id: "proof-offender-bob".to_string(),
+                    offender_id: bob_did.clone(),
+                    suspected_identity: None,
+                    fork_point_prev_hash: "00".repeat(32),
+                    conflicting_transactions: Vec::new(),
+                    fingerprints: Vec::new(),
+                    victim_witnesses: Vec::new(),
+                    deletable_at: "2099-01-01T00:00:00Z".to_string(),
+                    reporter_id: alice_did.clone(),
+                    report_timestamp: "2026-01-01T00:00:00Z".to_string(),
+                    reporter_signature: "sig".to_string(),
+                    affected_voucher_name: None,
+                    voucher_standard_uuid: None,
+                    resolutions: None,
+                    non_redeemable_test_voucher: false,
+                },
+                local_override: false,
+                local_note: None,
+                conflict_role: ConflictRole::default(),
+            },
+        );
+    }
+
+    let err = setup_social_recovery_guardians_with_params(
+        pass.to_string(),
+        vec![bob_did, carol_did, dave_did],
+        2,
+        [1, 2, 3],
+        default_answers(),
+        RecoveryKdfParams::new_fast_test(),
+        &alice_state,
+        None,
+    )
+    .await
+    .expect_err("KnownOffender guardian must be rejected");
+
+    assert_eq!(err.code, "error.recovery.guardianKnownOffender");
+    assert_eq!(err.details.get("name").map(String::as_str), Some("Bob"));
 }

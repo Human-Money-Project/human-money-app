@@ -22,29 +22,6 @@ pub fn preset_values(preset: &str) -> Result<(u8, u8, u8, u8), FrontendError> {
     }
 }
 
-pub fn detect_reach_preset(
-    own_list_max_hops: u8,
-    share_min_level: u8,
-    card_max_hops: u8,
-    media_auto_load_max_hops: u8,
-) -> String {
-    for preset in ["near", "medium", "far"] {
-        if let Ok(expected) = preset_values(preset) {
-            if expected
-                == (
-                    own_list_max_hops,
-                    share_min_level,
-                    card_max_hops,
-                    media_auto_load_max_hops,
-                )
-            {
-                return preset.to_string();
-            }
-        }
-    }
-    "custom".to_string()
-}
-
 pub fn get_reach_preset_impl(
     password: Option<String>,
     state: &AppState,
@@ -58,6 +35,7 @@ pub fn get_reach_preset_impl(
         .map_err(FrontendError::from)?;
     let media_auto_load_max_hops = prefs.media_auto_load_max_hops.min(3);
     let share_min_level = prefs.share_min_level.min(3);
+    let wot_share_via_sync = prefs.wot_share_via_sync;
 
     let reg = state
         .get_or_load_wot_register(&mut service, pw)
@@ -65,19 +43,12 @@ pub fn get_reach_preset_impl(
     let card_max_hops = get_own_card_max_hops_inner(state, &mut service, pw)?;
     let own_list_max_hops = reg.policy.own_list_max_hops.clamp(1, 3);
 
-    let preset = detect_reach_preset(
-        own_list_max_hops,
-        share_min_level,
-        card_max_hops,
-        media_auto_load_max_hops,
-    );
-
     Ok(ReachPresetDto {
-        preset,
         own_list_max_hops,
         card_max_hops,
         share_min_level,
         media_auto_load_max_hops,
+        wot_share_via_sync,
     })
 }
 
@@ -105,6 +76,7 @@ pub fn apply_reach_preset_impl(
     let prev_share_min = prefs.share_min_level;
     prefs.share_min_level = share_min_level.min(3);
     prefs.media_auto_load_max_hops = media_auto_load_max_hops.min(3);
+    let wot_share_via_sync = prefs.wot_share_via_sync;
     let bump_for_eviction = prefs.share_min_level > prev_share_min;
 
     let stored = prepare_own_card_max_hops_for_write(
@@ -127,11 +99,11 @@ pub fn apply_reach_preset_impl(
     crate::services::wot_service::apply_desired_hops_to_cached_contacts(state, &reg);
 
     Ok(ReachPresetDto {
-        preset,
         own_list_max_hops,
         card_max_hops,
         share_min_level,
         media_auto_load_max_hops,
+        wot_share_via_sync,
     })
 }
 
@@ -142,7 +114,7 @@ pub fn get_app_config_impl(state: &AppState) -> Result<AppConfigDto, FrontendErr
 }
 
 pub fn patch_ui_preferences_impl(
-    patch: UiPreferencesPatch,
+    mut patch: UiPreferencesPatch,
     password: Option<String>,
     state: &AppState,
 ) -> Result<UiPreferences, FrontendError> {
@@ -151,6 +123,27 @@ pub fn patch_ui_preferences_impl(
     let (mut service, resolved_pw) =
         state.authorize_and_lock_secret(RequiredAccess::DailyPay, password.as_deref())?;
     let pw = resolved_pw.as_deref().map(String::as_str);
+    if let Some(ref dids) = patch.muted_market_dids {
+        let own_did = service
+            .with_wallet(|w| w.get_user_id().to_string())
+            .map_err(FrontendError::from)?;
+        let canonical_own =
+            crate::state::canonicalize_did(&own_did).map_err(FrontendError::from)?;
+        let mut seen = std::collections::HashSet::new();
+        let mut canonical_list = Vec::with_capacity(dids.len());
+        for raw in dids {
+            let can = crate::state::canonicalize_did(raw).map_err(FrontendError::from)?;
+            if can == canonical_own {
+                return Err(FrontendError::from(
+                    "Cannot mute your own identity".to_string(),
+                ));
+            }
+            if seen.insert(can.clone()) {
+                canonical_list.push(can);
+            }
+        }
+        patch.muted_market_dids = Some(canonical_list);
+    }
     let mut wake = crate::state::SyncWakeRequest::default();
     let updated = state
         .mutate_ui_preferences(&mut service, pw, |prefs| {
@@ -158,12 +151,15 @@ pub fn patch_ui_preferences_impl(
             let was_market = prefs.market_sync_enabled;
             let was_wot_sync = prefs.wot_share_via_sync;
             let was_post_contacts = prefs.post_accept_from_contacts;
+            let prev_muted = prefs.muted_market_dids.clone();
             patch.apply_to(prefs);
             let wifi_unlocked = was_wifi_only && !prefs.market_poll_wifi_only;
+            let muted_changed = prefs.muted_market_dids != prev_muted;
             wake = crate::state::SyncWakeRequest {
                 seal: wifi_unlocked,
                 sync_backup: wifi_unlocked,
                 market: wifi_unlocked
+                    || muted_changed
                     || (!was_market && prefs.market_sync_enabled)
                     || (!was_wot_sync && prefs.wot_share_via_sync),
                 post: wifi_unlocked || (!was_post_contacts && prefs.post_accept_from_contacts),
@@ -432,22 +428,12 @@ mod tests {
     }
 
     #[test]
-    fn test_reach_preset_values_and_detection() {
+    fn test_reach_preset_values() {
         assert_eq!(preset_values("near").unwrap(), (1, 2, 1, 1));
         assert_eq!(preset_values("medium").unwrap(), (2, 1, 2, 2));
         assert_eq!(preset_values("far").unwrap(), (3, 1, 3, 2));
         let invalid_err = preset_values("ultra").unwrap_err();
         assert_eq!(invalid_err.message, "Invalid reach preset: ultra");
-
-        assert_eq!(detect_reach_preset(1, 2, 1, 1), "near");
-        assert_eq!(detect_reach_preset(2, 1, 2, 2), "medium");
-        assert_eq!(detect_reach_preset(3, 1, 3, 2), "far");
-
-        assert_eq!(detect_reach_preset(1, 1, 1, 1), "custom");
-        assert_eq!(detect_reach_preset(2, 1, 3, 2), "custom");
-        assert_eq!(detect_reach_preset(2, 2, 2, 2), "custom");
-        assert_eq!(detect_reach_preset(2, 1, 2, 0), "custom");
-        assert_eq!(detect_reach_preset(3, 1, 3, 3), "custom");
     }
 
     #[test]
@@ -604,7 +590,9 @@ mod tests {
         assert_eq!(invalid_err.message, "Invalid reach preset: ultra");
 
         let before_preset = get_reach_preset_impl(Some(pw.clone()), &state).unwrap();
-        assert_eq!(before_preset.preset, "medium");
+        assert_eq!(before_preset.own_list_max_hops, 2);
+        assert_eq!(before_preset.card_max_hops, 2);
+        assert!(!before_preset.wot_share_via_sync);
 
         let fault_guard = crate::test_support::WRITE_FAULT_TEST_LOCK
             .lock()
@@ -631,11 +619,11 @@ mod tests {
 
         let applied_near =
             apply_reach_preset_impl("near".to_string(), Some(pw.clone()), &state).unwrap();
-        assert_eq!(applied_near.preset, "near");
         assert_eq!(applied_near.own_list_max_hops, 1);
         assert_eq!(applied_near.card_max_hops, 1);
         assert_eq!(applied_near.share_min_level, 2);
         assert_eq!(applied_near.media_auto_load_max_hops, 1);
+        assert!(!applied_near.wot_share_via_sync);
         assert_eq!(
             get_reach_preset_impl(Some(pw.clone()), &state).unwrap(),
             applied_near
@@ -643,11 +631,11 @@ mod tests {
 
         let applied_far =
             apply_reach_preset_impl("far".to_string(), Some(pw.clone()), &state).unwrap();
-        assert_eq!(applied_far.preset, "far");
         assert_eq!(applied_far.own_list_max_hops, 3);
         assert_eq!(applied_far.card_max_hops, 3);
         assert_eq!(applied_far.share_min_level, 1);
         assert_eq!(applied_far.media_auto_load_max_hops, 2);
+        assert!(!applied_far.wot_share_via_sync);
         assert_eq!(
             get_reach_preset_impl(Some(pw), &state).unwrap(),
             applied_far
@@ -730,12 +718,163 @@ mod tests {
         }
 
         let via_grant = get_reach_preset_impl(Some(grant.clone()), &state).unwrap();
-        assert_eq!(via_grant.preset, "near");
         assert_eq!(via_grant.own_list_max_hops, 1);
+        assert_eq!(via_grant.card_max_hops, 1);
         assert_eq!(via_grant.share_min_level, 2);
+        assert!(!via_grant.wot_share_via_sync);
 
         let reuse_err = get_reach_preset_impl(Some(grant), &state).unwrap_err();
         assert_eq!(reuse_err.code, "error.auth.sessionTimeout");
+    }
+
+    #[test]
+    fn test_set_card_max_hops_rejects_out_of_range() {
+        let (dir_guard, state, _master_pw) = setup_dailypay_pin_fixture("set_card_hops_bounds");
+        assert!(dir_guard.0.exists());
+
+        let err_zero =
+            crate::services::market_service::set_card_max_hops_impl(0, None, &state).unwrap_err();
+        assert!(
+            err_zero.message.contains("between 1 and 3"),
+            "unexpected error for 0: {}",
+            err_zero.message
+        );
+        let err_four =
+            crate::services::market_service::set_card_max_hops_impl(4, None, &state).unwrap_err();
+        assert!(
+            err_four.message.contains("between 1 and 3"),
+            "unexpected error for 4: {}",
+            err_four.message
+        );
+    }
+
+    #[test]
+    fn test_set_card_max_hops_updates_card_only_and_resigns_published_card() {
+        let (dir_guard, state, _master_pw) = setup_dailypay_pin_fixture("set_card_hops_only");
+        assert!(dir_guard.0.exists());
+
+        let v_before = {
+            let mut svc = state.service.lock().unwrap();
+            let mut prof = crate::services::market_service::load_own_market_profile_state(
+                &state, &mut svc, None,
+            )
+            .unwrap();
+            prof.published = true;
+            prof.max_hops = 1;
+            let now = chrono::Utc::now().timestamp().max(0) as u64;
+            crate::services::market_service::rebuild_and_sign_own_card(&mut svc, &mut prof, now)
+                .unwrap();
+            let v0 = prof.last_card.as_ref().unwrap().payload.v;
+            let mut batch = crate::state::ProfileBatchCommit::new();
+            batch.own_market_profile(prof);
+            batch.commit(&state, &mut svc, None).unwrap();
+            v0
+        };
+
+        reset_wake(&state);
+        let updated_hops =
+            crate::services::market_service::set_card_max_hops_impl(3, None, &state).unwrap();
+        assert_eq!(updated_hops, 3);
+
+        let reach = get_reach_preset_impl(None, &state).unwrap();
+        assert_eq!(reach.card_max_hops, 3);
+        // Decoupling invariant: WoT hops and sync share min level must remain untouched
+        assert_eq!(reach.own_list_max_hops, 2);
+        assert_eq!(reach.share_min_level, 1);
+
+        let signed_card = {
+            let mut svc = state.service.lock().unwrap();
+            crate::services::market_service::load_own_market_profile_state(&state, &mut svc, None)
+                .unwrap()
+                .last_card
+                .expect("published card must remain signed")
+        };
+        assert_eq!(signed_card.payload.max_hops, 3);
+        assert!(
+            signed_card.payload.v > v_before,
+            "published card version must advance after max_hops change"
+        );
+        let wake = state.sync_control_snapshot().pending_wake;
+        assert!(
+            wake.market,
+            "published card reach update must wake market sync"
+        );
+        assert!(wake.sync_backup, "reach update must wake backup sync");
+    }
+
+    #[test]
+    fn test_get_reach_preset_reflects_wot_share_via_sync() {
+        let (dir_guard, state, pw) = setup_s11_settings_fixture("reach_wot_sync_flag");
+        assert!(dir_guard.0.exists());
+
+        // Fixture starts with wot_share_via_sync = false
+        assert!(
+            !get_reach_preset_impl(Some(pw.clone()), &state)
+                .unwrap()
+                .wot_share_via_sync
+        );
+
+        patch_ui_preferences_impl(
+            UiPreferencesPatch {
+                wot_share_via_sync: Some(true),
+                ..Default::default()
+            },
+            Some(pw.clone()),
+            &state,
+        )
+        .unwrap();
+
+        assert!(
+            get_reach_preset_impl(Some(pw.clone()), &state)
+                .unwrap()
+                .wot_share_via_sync
+        );
+
+        patch_ui_preferences_impl(
+            UiPreferencesPatch {
+                wot_share_via_sync: Some(false),
+                ..Default::default()
+            },
+            Some(pw.clone()),
+            &state,
+        )
+        .unwrap();
+
+        assert!(
+            !get_reach_preset_impl(Some(pw), &state)
+                .unwrap()
+                .wot_share_via_sync
+        );
+    }
+
+    #[test]
+    fn test_reach_sync_wake_symmetry_unpublished_card_and_wot_max_hops() {
+        let (dir_guard, state, _master_pw) = setup_dailypay_pin_fixture("reach_wake_symmetry");
+        assert!(dir_guard.0.exists());
+
+        // Unpublished card reach update wakes backup sync, not market sync
+        reset_wake(&state);
+        assert_eq!(
+            crate::services::market_service::set_card_max_hops_impl(3, None, &state).unwrap(),
+            3
+        );
+        let card_wake = state.sync_control_snapshot().pending_wake;
+        assert!(
+            !card_wake.market,
+            "unpublished card reach update must not wake market sync"
+        );
+        assert!(card_wake.sync_backup);
+
+        // WoT max hops update wakes both market (WoT channel) and backup sync
+        reset_wake(&state);
+        let summary = crate::services::wot_service::set_wot_max_hops_impl(1, None, &state).unwrap();
+        assert_eq!(summary.own_list_max_hops, 1);
+        let wot_wake = state.sync_control_snapshot().pending_wake;
+        assert!(
+            wot_wake.market,
+            "WoT max_hops update must wake market sync lane for WoT channel re-upload"
+        );
+        assert!(wot_wake.sync_backup);
     }
 
     #[test]
@@ -1169,5 +1308,66 @@ mod tests {
         );
         drop(post_guard);
         assert_eq!((&mut handle).await.unwrap().unwrap(), 5);
+    }
+
+    #[test]
+    fn patch_ui_preferences_muted_dids_rejects_self_mute_and_canonicalizes_peers() {
+        let dir = crate::test_support::temp_test_dir("muted_dids_self_guard");
+        let pw = "TestPassword123!";
+        let service = crate::test_support::setup_test_app(
+            dir.as_path(),
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let state = crate::test_support::create_test_state(service);
+
+        let own_did = state
+            .service
+            .lock()
+            .unwrap()
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let own_canonical = crate::state::canonicalize_did(&own_did).unwrap();
+        let own_vk = human_money_core::crypto::get_pubkey_from_user_id(&own_canonical).unwrap();
+        let own_sub = human_money_core::crypto::create_user_id(&own_vk, Some("sub1")).unwrap();
+
+        // Self-mute must fail with exact error (both canonical and subaccount-prefixed)
+        for self_variant in [own_canonical.clone(), own_sub] {
+            let err = patch_ui_preferences_impl(
+                UiPreferencesPatch {
+                    muted_market_dids: Some(vec![self_variant]),
+                    ..Default::default()
+                },
+                Some(pw.to_string()),
+                &state,
+            )
+            .unwrap_err();
+            assert_eq!(err.message, "Cannot mute your own identity");
+        }
+
+        // Positive baseline: valid peer DIDs (including subaccount prefix + duplicate) canonicalize and dedup
+        let peer_sk_1 = ed25519_dalek::SigningKey::from_bytes(&[0x31; 32]);
+        let peer_sk_2 = ed25519_dalek::SigningKey::from_bytes(&[0x32; 32]);
+        let peer1_can =
+            human_money_core::crypto::create_user_id(&peer_sk_1.verifying_key(), None).unwrap();
+        let peer1_sub =
+            human_money_core::crypto::create_user_id(&peer_sk_1.verifying_key(), Some("shop"))
+                .unwrap();
+        let peer2_can =
+            human_money_core::crypto::create_user_id(&peer_sk_2.verifying_key(), None).unwrap();
+
+        reset_wake(&state);
+        let updated = patch_ui_preferences_impl(
+            UiPreferencesPatch {
+                muted_market_dids: Some(vec![peer1_sub, peer1_can.clone(), peer2_can.clone()]),
+                ..Default::default()
+            },
+            Some(pw.to_string()),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(updated.muted_market_dids, vec![peer1_can, peer2_can]);
+        assert!(state.sync_control_snapshot().pending_wake.market);
     }
 }

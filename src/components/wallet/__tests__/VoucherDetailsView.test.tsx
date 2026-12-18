@@ -1,4 +1,4 @@
-import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within, act } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { VoucherDetailsView } from '../VoucherDetailsView';
 import { UiModeProvider } from '../../../context/UiModeContext';
@@ -8,6 +8,7 @@ import { profileService } from '../../../services/profileService';
 import { standardsService } from '../../../services/standardsService';
 import { contactService } from '../../../services/contactService';
 import { marketService } from '../../../services/marketService';
+import { APP_EVENTS, emitAppEvent } from '../../../utils/appEvents';
 import type { VoucherDetails, VoucherL2StatusDto } from '../../../types';
 
 const { mockNavigate, mockGoBack } = vi.hoisted(() => ({
@@ -638,6 +639,7 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
         });
         expect(screen.queryByTestId('voucher-creator-market-banner')).not.toBeInTheDocument();
         expect(screen.queryByTestId('voucher-expired-courtesy-banner')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('creator-manage-contact-btn')).not.toBeInTheDocument();
         expect(
             screen.queryByRole('button', { name: /Redeem at Issuer|Beim Aussteller einlösen/i }),
         ).not.toBeInTheDocument();
@@ -837,5 +839,112 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
         expect(
             await screen.findByText(/Guarantor claim sent successfully to 1 recipient inbox/i),
         ).toBeInTheDocument();
+    });
+
+    it('renders quarantined View Proof button with readable high-contrast rose-600 background', async () => {
+        vi.mocked(voucherService.getDetails).mockResolvedValue({
+            ...mockAnchoredDetails,
+            status: 'quarantined',
+        });
+        vi.mocked(voucherService.getProofId).mockResolvedValue('proof-conflict-1');
+
+        render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+
+        const viewProofBtn = await screen.findByTestId('view-conflict-proof-btn');
+        expect(viewProofBtn.className).toContain('bg-rose-600');
+        expect(viewProofBtn.className).toContain('text-white');
+        expect(viewProofBtn.className).not.toContain('bg-white/20');
+    });
+
+    it('omits redundant equal nominal denominator but keeps it for partial amounts', async () => {
+        vi.mocked(voucherService.getDetails).mockResolvedValueOnce({
+            ...mockAnchoredDetails,
+            status: 'active',
+            currentAmount: '15.00',
+            voucher: {
+                ...mockAnchoredDetails.voucher,
+                nominalValue: { amount: '15', unit: 'Taler', abbreviation: 'Taler' },
+            },
+        });
+
+        const firstRender = render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+
+        await waitFor(() => {
+            expect(screen.getByText(/^Active$/i)).toBeInTheDocument();
+        });
+        expect(screen.queryByText('/ 15')).not.toBeInTheDocument();
+        firstRender.unmount();
+
+        vi.mocked(voucherService.getDetails).mockResolvedValueOnce({
+            ...mockAnchoredDetails,
+            status: 'active',
+            currentAmount: '5.00',
+            voucher: {
+                ...mockAnchoredDetails.voucher,
+                nominalValue: { amount: '15', unit: 'Taler', abbreviation: 'Taler' },
+            },
+        });
+
+        render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+
+        await waitFor(() => {
+            expect(screen.getByText(/\/ 15([.,]00)?/)).toBeInTheDocument();
+        });
+    });
+
+    it('refreshes voucher status live when POST_INBOX_UPDATED and CONFLICTS_UPDATED fire', async () => {
+        vi.mocked(voucherService.getDetails)
+            .mockResolvedValueOnce({
+                ...mockAnchoredDetails,
+                status: 'incomplete',
+            })
+            .mockResolvedValueOnce({
+                ...mockAnchoredDetails,
+                status: 'active',
+            })
+            .mockResolvedValueOnce({
+                ...mockAnchoredDetails,
+                status: 'quarantined',
+            });
+
+        render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+
+        await waitFor(() => {
+            expect(screen.getByText(/Incomplete/i)).toBeInTheDocument();
+        });
+
+        act(() => {
+            emitAppEvent(APP_EVENTS.POST_INBOX_UPDATED);
+        });
+
+        await waitFor(() => {
+            expect(voucherService.getDetails).toHaveBeenCalledTimes(2);
+            expect(screen.getByText(/^Active$/i)).toBeInTheDocument();
+        });
+
+        act(() => {
+            emitAppEvent(APP_EVENTS.CONFLICTS_UPDATED);
+        });
+
+        await waitFor(() => {
+            expect(voucherService.getDetails).toHaveBeenCalledTimes(3);
+            expect(screen.getByTestId('view-conflict-proof-btn')).toBeInTheDocument();
+        });
     });
 });

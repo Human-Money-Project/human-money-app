@@ -21,14 +21,20 @@ impl AppState {
         service: &mut AppService,
         password: Option<&str>,
     ) -> Result<Vec<FrontendContact>, AppFacadeError> {
-        info!("Fetching all contacts from address book from disk...");
-        let address_book: FrontendAddressBook =
-            load_store_or_default(service, STORE_ADDRESS_BOOK, password).map_err(|e| {
-                error!("Failed to load address book: {:?}", e);
-                e
-            })?;
-
-        self.set_cached_contacts_for_service(service, Some(address_book.clone()));
+        let address_book = if let Some(cached) =
+            self.read_cache_slot_for_service(service, |c| &c.contacts)
+        {
+            cached
+        } else {
+            info!("Fetching all contacts from address book from disk...");
+            let loaded: FrontendAddressBook =
+                load_store_or_default(service, STORE_ADDRESS_BOOK, password).map_err(|e| {
+                    error!("Failed to load address book: {:?}", e);
+                    e
+                })?;
+            self.set_cached_contacts_for_service(service, Some(loaded.clone()));
+            loaded
+        };
 
         let wot_opt = self.cache_wot();
         let mut contacts: Vec<FrontendContact> = address_book.contacts.into_values().collect();
@@ -581,8 +587,11 @@ impl AppState {
                                 password,
                             ) {
                                 if apply_card_coordinates_to_contact(&mut book, &did, Some(c)) {
-                                    let _ =
-                                        save_store(service, STORE_ADDRESS_BOOK, &book, password);
+                                    if save_store(service, STORE_ADDRESS_BOOK, &book, password)
+                                        .is_ok()
+                                    {
+                                        self.set_cached_contacts_for_service(service, Some(book));
+                                    }
                                     changed = true;
                                 }
                             }
@@ -682,10 +691,39 @@ impl AppState {
             self.set_cached_contacts_for_service(service, Some(address_book));
         }
 
-        if let (true, Some(policy)) = (policy_updated, policy_opt) {
-            let _ = self.save_security_policy(service, policy, password);
+        if let (true, Some(policy)) = (policy_updated, &policy_opt) {
+            let _ = self.save_security_policy(service, policy.clone(), password);
         }
-        updated
+
+        let mut public_updates: Vec<(String, bool)> = Vec::new();
+        if let Some(ref policy) = policy_opt {
+            for (url, success) in results {
+                let norm_target = crate::services::common::normalize_sync_url(url);
+                if norm_target.is_empty() {
+                    continue;
+                }
+                for pd in &policy.public_syncs {
+                    let nw = crate::services::common::normalize_sync_url(&pd.write_url);
+                    let nr = crate::services::common::normalize_sync_url(&pd.read_url);
+                    if nw == norm_target || nr == norm_target {
+                        let key =
+                            crate::services::sync_engine::card_sync::canonical_own_sync_probe_key(
+                                &pd.write_url,
+                            );
+                        if !key.is_empty() {
+                            public_updates.push((key, !*success));
+                        }
+                    }
+                }
+            }
+        }
+        let public_health_changed = if !public_updates.is_empty() {
+            self.update_public_sync_reachability(service, &public_updates, policy_opt.as_ref())
+        } else {
+            false
+        };
+
+        updated || policy_updated || public_health_changed
     }
 
     pub fn prune_orphaned_market_selected_syncs(
@@ -932,20 +970,22 @@ pub(crate) fn resolve_display_name(
 }
 
 /// Applies disclosed business card profile fields to an existing address-book contact.
-/// Always updates `picture_url` when present on the card, and populates missing names
-/// without overwriting custom names already set by the user.
+/// Always syncs `picture_url` with the card (clearing it when removed from the card), and
+/// populates missing names without overwriting custom names already set by the user.
 pub fn apply_card_profile_to_contact(
     contact: &mut FrontendContact,
     card_profile: &human_money_core::models::profile::PublicProfile,
 ) -> bool {
     let mut changed = false;
 
-    if let Some(ref pic) = card_profile.picture_url {
-        let trimmed = pic.trim();
-        if !trimmed.is_empty() && contact.profile.picture_url.as_deref() != Some(trimmed) {
-            contact.profile.picture_url = Some(trimmed.to_string());
-            changed = true;
-        }
+    let incoming_pic = card_profile
+        .picture_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if contact.profile.picture_url.as_deref() != incoming_pic {
+        contact.profile.picture_url = incoming_pic.map(|s| s.to_string());
+        changed = true;
     }
 
     let has_existing_name = contact

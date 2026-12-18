@@ -386,7 +386,12 @@ pub async fn create_transfer_bundle_impl(
         .await
         {
             Ok(dep) => (Some(dep), None),
-            Err(err) => (None, Some(err.message)),
+            Err(err) => (
+                None,
+                Some(crate::services::post_service::format_post_deposit_error(
+                    err,
+                )),
+            ),
         }
     } else {
         (None, None)
@@ -1088,8 +1093,8 @@ pub fn prepare_transfer_plan_impl(
     let sanitized_geo: Option<Vec<String>> = recipient_geo.map(|list| {
         let mut out = Vec::new();
         for raw in list {
-            let g = raw.trim().to_ascii_lowercase();
-            if human_money_core::services::geo::is_valid_geohash(&g)
+            let g = raw.trim().to_string();
+            if human_money_core::services::geo::is_valid_geo_entry(&g)
                 && !out.contains(&g)
                 && out.len() < human_money_core::services::geo::MAX_GEO_ENTRIES
             {

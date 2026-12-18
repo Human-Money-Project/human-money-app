@@ -1,4 +1,4 @@
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, beforeEach, vi, Mock } from 'vitest';
 import { SettingsView } from '../SettingsView';
@@ -80,8 +80,13 @@ vi.mock('../../../services/settingsService', () => ({
     setLockServerTrust: vi.fn(),
     refreshLockServers: vi.fn(),
     prewarmL2Checkout: vi.fn().mockResolvedValue(undefined),
-    getReachPreset: vi.fn().mockResolvedValue('medium'),
-    applyReachPreset: vi.fn().mockResolvedValue({}),
+    getReachPreset: vi.fn().mockResolvedValue({
+      ownListMaxHops: 2,
+      cardMaxHops: 2,
+      shareMinLevel: 1,
+      mediaAutoLoadMaxHops: 2,
+      wotShareViaSync: true,
+    }),
     getStorageUsageSummary: vi.fn().mockResolvedValue({
       sealedBytes: 2048,
       sealedFileCount: 10,
@@ -123,6 +128,7 @@ vi.mock('../../../services/marketService', () => ({
     probeContactSyncs: vi.fn().mockResolvedValue([]),
     prepareSyncSetup: vi.fn(),
     getRustSyncConfig: vi.fn().mockResolvedValue(''),
+    setCardMaxHops: vi.fn().mockResolvedValue(2),
   },
 }));
 
@@ -425,7 +431,7 @@ describe('SettingsView Component', () => {
         { sessionTimeoutSeconds: 0 },
         'test-password'
       );
-      expect(mockLockSession).toHaveBeenCalled();
+      expect(mockLockSession).toHaveBeenCalledWith();
     });
   });
 
@@ -770,6 +776,115 @@ describe('SettingsView Component', () => {
       expect(await screen.findByTestId('timeout-chip-0')).toBeInTheDocument();
     } finally {
       spy.mockRestore();
+    }
+  });
+
+  it('renders independent marketplace and WoT reach selectors in Settings and clears mismatch hint live when WoT rises to Medium', async () => {
+    let dto = {
+      ownListMaxHops: 1,
+      cardMaxHops: 3,
+      shareMinLevel: 1,
+      mediaAutoLoadMaxHops: 2,
+      wotShareViaSync: true,
+    };
+    const getReachSpy = vi
+      .spyOn(settingsService, 'getReachPreset')
+      .mockImplementation(async () => ({ ...dto }));
+    const { wotService } = await import('../../../services/wotService');
+    const setWotSpy = vi
+      .spyOn(wotService, 'setMaxHops')
+      .mockImplementation(async (hops: number) => {
+        dto = { ...dto, ownListMaxHops: hops };
+        return {
+          ratedContactsCount: 0,
+          verifiedHumansCount: 0,
+          closeConfidantsCount: 0,
+          importedPeerListsCount: 0,
+          ownListVersion: 2,
+          ownListMaxHops: hops,
+        };
+      });
+
+    try {
+      renderSettingsView('simple');
+
+      const mktSelector = await screen.findByTestId('reach-selector-marketplace');
+      const wotSelector = await screen.findByTestId('reach-selector-wot');
+
+      expect(within(mktSelector).getByTestId('reach-marketplace-wot-hint')).toBeInTheDocument();
+      expect(within(wotSelector).getByTestId('reach-wot-marketplace-hint')).toBeInTheDocument();
+
+      fireEvent.click(within(wotSelector).getByTestId('preset-option-medium'));
+
+      await waitFor(() => {
+        expect(setWotSpy).toHaveBeenCalledWith(2, 'test-password');
+        expect(within(mktSelector).queryByTestId('reach-marketplace-wot-hint')).not.toBeInTheDocument();
+        expect(within(wotSelector).queryByTestId('reach-wot-marketplace-hint')).not.toBeInTheDocument();
+      });
+    } finally {
+      getReachSpy.mockRestore();
+      setWotSpy.mockRestore();
+    }
+  });
+
+  it('live-refreshes marketplace mismatch hint in Settings when wotShareViaSync is toggled off via Auto-Sync', async () => {
+    let wotSyncEnabled = true;
+    const getReachSpy = vi
+      .spyOn(settingsService, 'getReachPreset')
+      .mockImplementation(async () => ({
+        ownListMaxHops: 2,
+        cardMaxHops: 3,
+        shareMinLevel: 1,
+        mediaAutoLoadMaxHops: 2,
+        wotShareViaSync: wotSyncEnabled,
+      }));
+    const patchUiSpy = vi
+      .spyOn(settingsService, 'patchUiPreferences')
+      .mockImplementation(async (patch) => {
+        if (typeof patch.wotShareViaSync === 'boolean') {
+          wotSyncEnabled = patch.wotShareViaSync;
+        }
+        return {
+          ...currentConfig.uiPreferences,
+          ...patch,
+        };
+      });
+
+    try {
+      const user = userEvent.setup();
+      renderSettingsView('simple');
+
+      const mktSelector = await screen.findByTestId('reach-selector-marketplace');
+      expect(await within(mktSelector).findByTestId('reach-far-privacy-hint')).toBeInTheDocument();
+      expect(within(mktSelector).queryByTestId('reach-marketplace-wot-hint')).not.toBeInTheDocument();
+
+      await user.click(screen.getByTestId('auto-sync-master-toggle'));
+
+      const hint = await within(mktSelector).findByTestId('reach-marketplace-wot-hint');
+      expect(hint).toHaveTextContent(/Sync-Einstellungen deaktiviert|turned off in your sync settings/i);
+    } finally {
+      getReachSpy.mockRestore();
+      patchUiSpy.mockRestore();
+    }
+  });
+
+  it('displays inline error banner in ReachSyncExpertControls when patchUiPreferences rejects', async () => {
+    const patchUiSpy = vi
+      .spyOn(settingsService, 'patchUiPreferences')
+      .mockRejectedValueOnce(new Error('Sync preference write failed'));
+
+    try {
+      const user = userEvent.setup();
+      renderSettingsView('expert');
+
+      await user.click(await screen.findByText('Sync & Visibility'));
+      const shareMinSelect = await screen.findByTestId('reach-share-min-level-select');
+      fireEvent.change(shareMinSelect, { target: { value: '2' } });
+
+      const errBanner = await screen.findByTestId('reach-sync-expert-error');
+      expect(errBanner).toHaveTextContent(/Sync preference write failed/i);
+    } finally {
+      patchUiSpy.mockRestore();
     }
   });
 });

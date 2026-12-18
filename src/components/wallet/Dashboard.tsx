@@ -4,6 +4,7 @@ import { useContactResolver } from '../../hooks/useContactResolver';
 import { IntegrityReportModal } from './IntegrityReportModal';
 import { RecoveryRehearsalModal } from '../auth/RecoveryRehearsalModal';
 import { FirstStepsChecklist } from './FirstStepsChecklist';
+import { deriveHasBackup } from '../../utils/setupChecklist';
 import { PageLayout } from '../ui/PageLayout';
 import { useDashboardData } from './dashboard/useDashboardData';
 import { DashboardActionsGrid } from './dashboard/DashboardActionsGrid';
@@ -20,7 +21,7 @@ export function Dashboard() {
 
     return (
         <PageLayout>
-            <div className="max-w-5xl mx-auto space-y-6 pb-24 md:pb-8">
+            <div className="max-w-5xl mx-auto space-y-6 pb-8">
                 <DashboardActionsGrid
                     balances={data.balances}
                     feedbackMsg={data.feedbackMsg}
@@ -60,19 +61,16 @@ export function Dashboard() {
                 />
 
                 <FirstStepsChecklist
-                    hasBackup={Boolean(
-                        data.appConfig?.lifecycle.lastBackupAt ||
-                            data.appConfig?.securityPolicy.backupSyncFolder ||
-                            data.protectionStatus?.hasVoucherBackup,
-                    )}
-                    hasContact={data.contactsCount > 0}
-                    hasVoucher={
-                        data.activeVouchersCount > 0 ||
-                        data.incompleteCount > 0 ||
-                        data.balances.length > 0
-                    }
-                    hasSync={data.syncConnectedCount > 0}
+                    isLoading={data.isLoading}
+                    profile={data.userProfile}
+                    hasBackup={deriveHasBackup(data.appConfig, data.protectionStatus)}
                     hasIdentityRecovery={Boolean(data.protectionStatus?.hasIdentityRecovery)}
+                    hasQuickPin={data.hasQuickPin}
+                    contactsCount={data.contactsCount}
+                    hasContact={data.contactsCount > 0}
+                    hasRatedContact={data.hasRatedContact}
+                    hasVoucher={data.hasVoucher}
+                    hasSync={data.syncConnectedCount > 0}
                     userId={data.userId}
                     profileScope={data.profileScope}
                 />

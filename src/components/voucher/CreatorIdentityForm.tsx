@@ -1,26 +1,39 @@
 // src/components/voucher/CreatorIdentityForm.tsx
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { UserCircle, Mail, Phone, Globe, Briefcase, Heart, ChevronDown, ChevronUp, Info, Edit3, MapPin, Plus, X } from "lucide-react";
+import {
+    UserCircle,
+    Mail,
+    Phone,
+    Globe,
+    Briefcase,
+    Heart,
+    ChevronDown,
+    ChevronUp,
+    Info,
+    Edit3,
+    Building2,
+    Eraser,
+} from "lucide-react";
 import { Card } from "../ui/Card";
 import { Input } from "../ui/Input";
 import { Button } from "../ui/Button";
+import { Disclosure } from "../ui/Disclosure";
+import { HelpIcon } from "../ui/HelpIcon";
 import { ExpertTabsLayout } from "../ui/ExpertTabsLayout";
 import { CreatorData } from "../../types";
+import { GeoRegionEditor } from "../geo/GeoRegionEditor";
 import {
-    coordsStringToGeohash,
-    geocodeAddress,
-    getCurrentLocation,
-    isValidGeohash,
-    MAX_GEO_ENTRIES,
-    normalizeGeoList,
-} from "../../utils/geoUtils";
+    listExtendedFieldLabels,
+    summarizeDisclosedFields,
+} from "../../utils/profileDisclosure";
 
 interface CreatorIdentityFormProps {
     identity: CreatorData;
     onIdentityChange: (identity: CreatorData) => void;
     onLoadProfile: () => void;
+    onClearOptionalFields?: () => void;
     errors: Record<string, boolean>;
     firstNameRef: React.RefObject<HTMLInputElement | null>;
     lastNameRef: React.RefObject<HTMLInputElement | null>;
@@ -32,97 +45,17 @@ export function CreatorIdentityForm({
     identity,
     onIdentityChange,
     onLoadProfile,
+    onClearOptionalFields,
     errors,
     firstNameRef,
     lastNameRef,
     requiresGender = false,
-    genderRef
+    genderRef,
 }: CreatorIdentityFormProps) {
     const { t } = useTranslation();
-    const [isLocating, setIsLocating] = useState(false);
-    const [isGeocoding, setIsGeocoding] = useState(false);
-    const [geoFeedback, setGeoFeedback] = useState("");
-    const [geoFeedbackError, setGeoFeedbackError] = useState(false);
     const [isNeedsExpanded, setIsNeedsExpanded] = useState(false);
     const [isEditingSimple, setIsEditingSimple] = useState(false);
-    const [manualGeoInput, setManualGeoInput] = useState("");
-    const geoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const isMountedRef = useRef(true);
 
-    useEffect(() => {
-        isMountedRef.current = true;
-        return () => {
-            isMountedRef.current = false;
-            if (geoTimerRef.current) {
-                clearTimeout(geoTimerRef.current);
-                geoTimerRef.current = null;
-            }
-        };
-    }, []);
-
-    const scheduleClearGeoFeedback = (delayMs: number) => {
-        if (geoTimerRef.current) {
-            clearTimeout(geoTimerRef.current);
-        }
-        geoTimerRef.current = setTimeout(() => {
-            if (!isMountedRef.current) return;
-            setGeoFeedback("");
-            geoTimerRef.current = null;
-        }, delayMs);
-    };
-
-    const applyDerivedGeo = (coords: string, successKey: string) => {
-        const hash = coordsStringToGeohash(coords, 4);
-        if (!hash) {
-            setGeoFeedback(t('voucher.creator.invalidGeoHash', 'Keine gültige Region ermittelt'));
-            setGeoFeedbackError(true);
-            return;
-        }
-        const nextGeo = normalizeGeoList([hash, ...(identity.geo || [])]);
-        onIdentityChange({ ...identity, geo: nextGeo });
-        setGeoFeedback(t(successKey));
-    };
-
-    const handleUseGPS = async () => {
-        setIsLocating(true);
-        setGeoFeedback(t('profile.locating'));
-        setGeoFeedbackError(false);
-        try {
-            const coords = await getCurrentLocation();
-            if (!isMountedRef.current) return;
-            applyDerivedGeo(coords, 'profile.locationDetected');
-            scheduleClearGeoFeedback(3000);
-        } catch (e) {
-            if (!isMountedRef.current) return;
-            const msg = e instanceof Error ? e.message : t('profile.gpsFailed');
-            setGeoFeedback(msg);
-            setGeoFeedbackError(true);
-            scheduleClearGeoFeedback(5000);
-        } finally {
-            if (isMountedRef.current) setIsLocating(false);
-        }
-    };
-
-    const handleGeocodeAddress = async () => {
-        if (!identity.address) return;
-        setIsGeocoding(true);
-        setGeoFeedback(t('profile.geocodingAddress'));
-        setGeoFeedbackError(false);
-        try {
-            const coords = await geocodeAddress(identity.address);
-            if (!isMountedRef.current) return;
-            applyDerivedGeo(coords, 'profile.coordinatesResolved');
-            scheduleClearGeoFeedback(3000);
-        } catch (e) {
-            if (!isMountedRef.current) return;
-            const msg = e instanceof Error ? e.message : t('profile.lookupFailed');
-            setGeoFeedback(msg);
-            setGeoFeedbackError(true);
-            scheduleClearGeoFeedback(5000);
-        } finally {
-            if (isMountedRef.current) setIsGeocoding(false);
-        }
-    };
     const handleChange = (field: string, value: string) => {
         onIdentityChange({ ...identity, [field]: value });
     };
@@ -130,12 +63,13 @@ export function CreatorIdentityForm({
     const handleAddressChange = (field: string, value: string) => {
         onIdentityChange({
             ...identity,
-            address: { ...identity.address, [field]: value }
+            address: { ...identity.address, [field]: value },
         });
     };
 
     const hasCompleteName = Boolean(identity.firstName.trim() && identity.lastName.trim());
-    const showInlineEditor = isEditingSimple || !hasCompleteName || Boolean(errors.firstName || errors.lastName);
+    const showInlineEditor =
+        isEditingSimple || !hasCompleteName || Boolean(errors.firstName || errors.lastName);
     const displaySummary = [
         `${identity.firstName.trim()} ${identity.lastName.trim()}`.trim(),
         identity.address?.city?.trim(),
@@ -143,87 +77,462 @@ export function CreatorIdentityForm({
         .filter(Boolean)
         .join(", ");
 
+    const extendedLabels = listExtendedFieldLabels(identity, t);
+    const disclosedItems = summarizeDisclosedFields(
+        identity,
+        { includeGender: requiresGender },
+        t,
+    );
+    const extraDisclosedItems = disclosedItems.filter((item) => item.key !== "name");
+    const hasAnyOptionalField =
+        extraDisclosedItems.length > 0 || (identity.geo?.length ?? 0) > 0;
+    const missingZipAndCity =
+        !identity.address?.zipCode?.trim() && !identity.address?.city?.trim();
+
+    const renderActionButtons = (compact = false) => (
+        <div className="flex flex-wrap items-center gap-2">
+            <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={onLoadProfile}
+                data-testid="creator-load-profile-btn"
+                className={
+                    compact
+                        ? "rounded-xl px-2.5 h-8 text-[9px] uppercase tracking-widest"
+                        : "rounded-xl px-3 h-8 text-[9px] uppercase tracking-widest"
+                }
+            >
+                {t("voucher.creator.syncFromProfile")}
+            </Button>
+            {onClearOptionalFields && hasAnyOptionalField && (
+                <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={onClearOptionalFields}
+                    data-testid="creator-clear-optional-btn"
+                    className="rounded-xl px-2.5 h-8 text-[9px] uppercase tracking-widest gap-1"
+                >
+                    <Eraser size={12} />
+                    <span>{t("voucher.creator.clearOptional", "Optionale Felder leeren")}</span>
+                </Button>
+            )}
+        </div>
+    );
+
     const renderGenderField = () => {
         if (!requiresGender) return null;
         return (
             <div className="space-y-2">
-                <label htmlFor="creator-gender" className="text-[10px] font-black text-theme-light uppercase tracking-widest">
-                    {t('profile.gender')}
+                <label
+                    htmlFor="creator-gender"
+                    className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                >
+                    {t("profile.gender")}
                 </label>
                 <select
                     id="creator-gender"
                     data-testid="creator-gender-select"
                     ref={genderRef}
                     value={identity.gender}
-                    onChange={(e) => handleChange('gender', e.target.value)}
-                    className={`w-full bg-white border rounded-xl px-4 py-3 text-xs font-bold text-theme-secondary focus:ring-2 focus:ring-theme-primary/10 outline-none shadow-inner-soft appearance-none ${errors.gender ? 'border-rose-500' : 'border-theme-subtle'}`}
+                    onChange={(e) => handleChange("gender", e.target.value)}
+                    className={`w-full bg-white border rounded-xl px-4 py-3 text-xs font-bold text-theme-secondary focus:ring-2 focus:ring-theme-primary/10 outline-none shadow-inner-soft appearance-none ${errors.gender ? "border-rose-500" : "border-theme-subtle"}`}
                 >
-                    <option value="1">{t('gender.male')}</option>
-                    <option value="2">{t('gender.female')}</option>
-                    <option value="0">{t('gender.notKnown')}</option>
-                    <option value="9">{t('gender.notApplicable')}</option>
+                    <option value="1">{t("gender.male")}</option>
+                    <option value="2">{t("gender.female")}</option>
+                    <option value="0">{t("gender.notKnown")}</option>
+                    <option value="9">{t("gender.notApplicable")}</option>
                 </select>
                 <p className="text-[11px] text-theme-light">
-                    {t('voucher.creator.genderRequiredHint', 'Für diesen Gutscheintyp wegen der Bürgen-Regeln erforderlich.')}
+                    {t(
+                        "voucher.creator.genderRequiredHint",
+                        "Für diesen Gutscheintyp wegen der Bürgen-Regeln erforderlich.",
+                    )}
                 </p>
             </div>
         );
     };
 
     const simpleContent = (
-        <Card header={
-            <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                    <UserCircle size={18} className="text-theme-primary" />
-                    <span className="font-black text-xs uppercase tracking-widest text-theme-primary">{t('voucher.creator.yourDetails')}</span>
+        <Card
+            header={
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                        <UserCircle size={18} className="text-theme-primary" />
+                        <span className="font-black text-xs uppercase tracking-widest text-theme-primary">
+                            {t("voucher.creator.yourDetails")}
+                        </span>
+                        <HelpIcon topic="voucherDisclosure" size={14} />
+                    </div>
+                    {showInlineEditor && renderActionButtons(true)}
                 </div>
-                {showInlineEditor && (
-                    <Button type="button" variant="secondary" size="sm" onClick={onLoadProfile} className="rounded-xl px-3 h-8 text-[9px] uppercase tracking-widest">
-                        {t('voucher.creator.syncFromProfile')}
-                    </Button>
-                )}
-            </div>
-        }>
+            }
+        >
             <div className="space-y-4">
                 {!showInlineEditor ? (
                     <div
-                        className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl bg-bg-app/60 border border-theme-subtle"
+                        className="space-y-3 p-3.5 rounded-2xl bg-bg-app/60 border border-theme-subtle"
                         data-testid="creator-profile-summary"
                     >
-                        <span className="text-sm font-medium text-theme-secondary">
-                            {t('voucher.creator.profileAdoptedLine', {
-                                summary: displaySummary,
-                                defaultValue: 'Deine Angaben ({{summary}}) werden übernommen',
-                            })}
-                        </span>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => setIsEditingSimple(true)}
-                            data-testid="creator-profile-edit-btn"
-                            className="gap-1.5"
-                        >
-                            <Edit3 size={14} />
-                            <span>{t('common.edit', 'Bearbeiten')}</span>
-                        </Button>
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                            <span className="text-sm font-medium text-theme-secondary">
+                                {t("voucher.creator.profileAdoptedLine", {
+                                    summary: displaySummary,
+                                    defaultValue: "Deine Angaben ({{summary}}) werden übernommen",
+                                })}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-2">
+                                {onClearOptionalFields && hasAnyOptionalField && (
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={onClearOptionalFields}
+                                        data-testid="creator-clear-optional-btn"
+                                        className="gap-1.5 text-xs"
+                                    >
+                                        <Eraser size={13} />
+                                        <span>
+                                            {t(
+                                                "voucher.creator.clearOptionalShort",
+                                                "Optionale leeren",
+                                            )}
+                                        </span>
+                                    </Button>
+                                )}
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => setIsEditingSimple(true)}
+                                    data-testid="creator-profile-edit-btn"
+                                    className="gap-1.5"
+                                >
+                                    <Edit3 size={14} />
+                                    <span>{t("common.edit", "Bearbeiten")}</span>
+                                </Button>
+                            </div>
+                        </div>
+
+                        {extraDisclosedItems.length > 0 && (
+                            <div
+                                data-testid="creator-summary-extra-fields"
+                                className="flex flex-wrap gap-1.5 pt-2 border-t border-theme-subtle/60"
+                            >
+                                {extraDisclosedItems.map((item) => (
+                                    <span
+                                        key={item.key}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-theme-subtle text-[11px] text-theme-secondary"
+                                    >
+                                        <span className="font-bold text-theme-light">
+                                            {item.label}:
+                                        </span>
+                                        <span className="font-medium truncate max-w-[220px]">
+                                            {item.value}
+                                        </span>
+                                    </span>
+                                ))}
+                            </div>
+                        )}
                     </div>
                 ) : (
                     <div className="space-y-4" data-testid="creator-simple-editor">
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <div className="space-y-2">
-                                <label htmlFor="creator-first-name" className="text-[10px] font-black text-theme-light uppercase tracking-widest">{t('voucher.creator.firstNameRequired')}</label>
-                                <Input id="creator-first-name" ref={firstNameRef} value={identity.firstName} onChange={(e) => handleChange('firstName', e.target.value)} className={errors.firstName ? 'border-rose-500' : ''} />
+                                <label
+                                    htmlFor="creator-first-name"
+                                    className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                                >
+                                    {t("voucher.creator.firstNameRequired")}
+                                </label>
+                                <Input
+                                    id="creator-first-name"
+                                    ref={firstNameRef}
+                                    value={identity.firstName}
+                                    onChange={(e) => handleChange("firstName", e.target.value)}
+                                    className={errors.firstName ? "border-rose-500" : ""}
+                                />
                             </div>
                             <div className="space-y-2">
-                                <label htmlFor="creator-last-name" className="text-[10px] font-black text-theme-light uppercase tracking-widest">{t('voucher.creator.lastNameRequired')}</label>
-                                <Input id="creator-last-name" ref={lastNameRef} value={identity.lastName} onChange={(e) => handleChange('lastName', e.target.value)} className={errors.lastName ? 'border-rose-500' : ''} />
-                            </div>
-                            <div className="space-y-2">
-                                <label htmlFor="creator-city" className="text-[10px] font-black text-theme-light uppercase tracking-widest">{t('profile.city')}</label>
-                                <Input id="creator-city" value={identity.address.city || ""} onChange={(e) => handleAddressChange('city', e.target.value)} />
+                                <label
+                                    htmlFor="creator-last-name"
+                                    className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                                >
+                                    {t("voucher.creator.lastNameRequired")}
+                                </label>
+                                <Input
+                                    id="creator-last-name"
+                                    ref={lastNameRef}
+                                    value={identity.lastName}
+                                    onChange={(e) => handleChange("lastName", e.target.value)}
+                                    className={errors.lastName ? "border-rose-500" : ""}
+                                />
                             </div>
                         </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <div className="space-y-2">
+                                <label
+                                    htmlFor="creator-zip"
+                                    className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                                >
+                                    {t("voucher.creator.zipRecommended", "PLZ (empfohlen)")}
+                                </label>
+                                <Input
+                                    id="creator-zip"
+                                    value={identity.address.zipCode || ""}
+                                    onChange={(e) => handleAddressChange("zipCode", e.target.value)}
+                                />
+                            </div>
+                            <div className="md:col-span-2 space-y-2">
+                                <label
+                                    htmlFor="creator-city"
+                                    className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                                >
+                                    {t("voucher.creator.cityRecommended", "Ort (empfohlen)")}
+                                </label>
+                                <Input
+                                    id="creator-city"
+                                    value={identity.address.city || ""}
+                                    onChange={(e) => handleAddressChange("city", e.target.value)}
+                                />
+                            </div>
+                        </div>
+
+                        {missingZipAndCity && (
+                            <p className="text-[11px] text-theme-light flex items-center gap-1.5">
+                                <Info size={13} className="shrink-0 text-theme-primary" />
+                                <span>
+                                    {t(
+                                        "voucher.creator.locationAcceptHint",
+                                        "Mit PLZ und Ort erkennen Empfänger sofort, wo dein Gutschein gilt.",
+                                    )}
+                                </span>
+                            </p>
+                        )}
+
+                        <div className="space-y-2">
+                            <label
+                                htmlFor="creator-service-offer"
+                                className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1.5"
+                            >
+                                <Briefcase size={10} />
+                                {t(
+                                    "voucher.creator.shortOfferLabel",
+                                    "Kurz-Angebot / Leistung (empfohlen)",
+                                )}
+                            </label>
+                            <Input
+                                id="creator-service-offer"
+                                value={identity.serviceOffer || ""}
+                                onChange={(e) => handleChange("serviceOffer", e.target.value)}
+                                placeholder={t("voucher.creator.serviceOfferPlaceholder")}
+                            />
+                        </div>
+
+                        <Disclosure
+                            title={
+                                <span className="text-xs font-bold text-theme-secondary">
+                                    {t(
+                                        "voucher.creator.moreDetailsTitle",
+                                        "Weitere Angaben auf dem Gutschein (Firma, Anschrift & Kontakt)",
+                                    )}
+                                </span>
+                            }
+                            subtitle={
+                                extendedLabels.length > 0
+                                    ? t("voucher.creator.moreDetailsActiveSubtitle", {
+                                          fields: extendedLabels.join(", "),
+                                          defaultValue: "Enthalten: {{fields}}",
+                                      })
+                                    : t(
+                                          "voucher.creator.moreDetailsSubtitle",
+                                          "Optional – besonders sinnvoll für Selbstständige & Läden",
+                                      )
+                            }
+                            badge={
+                                extendedLabels.length > 0 ? (
+                                    <span className="px-2 py-0.5 rounded-full bg-theme-primary/10 text-theme-primary text-[10px] font-black">
+                                        {extendedLabels.length}
+                                    </span>
+                                ) : undefined
+                            }
+                            icon={<Building2 size={14} className="text-theme-primary" />}
+                            defaultOpen={extendedLabels.length > 0}
+                            toggleTestId="creator-extended-toggle"
+                            contentTestId="creator-extended-content"
+                            className="border border-theme-subtle rounded-2xl overflow-hidden bg-white/50"
+                            buttonClassName="w-full flex items-center justify-between gap-3 p-3.5 bg-slate-50/70 hover:bg-slate-100/70 transition-colors text-left cursor-pointer"
+                            contentClassName="p-4 border-t border-theme-subtle bg-white space-y-4"
+                        >
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div className="space-y-2">
+                                    <label
+                                        htmlFor="creator-org-simple"
+                                        className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                                    >
+                                        {t("profile.organizationCompany")}
+                                    </label>
+                                    <Input
+                                        id="creator-org-simple"
+                                        value={identity.organization || ""}
+                                        onChange={(e) =>
+                                            handleChange("organization", e.target.value)
+                                        }
+                                        placeholder={t("common.optional")}
+                                    />
+                                </div>
+                                <div className="space-y-2">
+                                    <label
+                                        htmlFor="creator-community-simple"
+                                        className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                                    >
+                                        {t("profile.community")}
+                                    </label>
+                                    <Input
+                                        id="creator-community-simple"
+                                        value={identity.community || ""}
+                                        onChange={(e) => handleChange("community", e.target.value)}
+                                        placeholder={t("common.optional")}
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                                <div className="sm:col-span-2 space-y-2">
+                                    <label
+                                        htmlFor="creator-street-simple"
+                                        className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                                    >
+                                        {t("profile.street")}
+                                    </label>
+                                    <Input
+                                        id="creator-street-simple"
+                                        value={identity.address.street || ""}
+                                        onChange={(e) =>
+                                            handleAddressChange("street", e.target.value)
+                                        }
+                                    />
+                                </div>
+                                <div className="space-y-2">
+                                    <label
+                                        htmlFor="creator-house-simple"
+                                        className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                                    >
+                                        {t("profile.houseNumber")}
+                                    </label>
+                                    <Input
+                                        id="creator-house-simple"
+                                        value={identity.address.houseNumber || ""}
+                                        onChange={(e) =>
+                                            handleAddressChange("houseNumber", e.target.value)
+                                        }
+                                    />
+                                </div>
+                                <div className="space-y-2">
+                                    <label
+                                        htmlFor="creator-country-simple"
+                                        className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                                    >
+                                        {t("profile.country")}
+                                    </label>
+                                    <Input
+                                        id="creator-country-simple"
+                                        value={identity.address.country || ""}
+                                        onChange={(e) =>
+                                            handleAddressChange("country", e.target.value)
+                                        }
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                <div className="space-y-2">
+                                    <label
+                                        htmlFor="creator-email-simple"
+                                        className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1"
+                                    >
+                                        <Mail size={10} /> {t("profile.publicEmail")}
+                                    </label>
+                                    <Input
+                                        id="creator-email-simple"
+                                        type="email"
+                                        value={identity.email || ""}
+                                        onChange={(e) => handleChange("email", e.target.value)}
+                                    />
+                                </div>
+                                <div className="space-y-2">
+                                    <label
+                                        htmlFor="creator-phone-simple"
+                                        className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1"
+                                    >
+                                        <Phone size={10} /> {t("profile.publicPhone")}
+                                    </label>
+                                    <Input
+                                        id="creator-phone-simple"
+                                        type="tel"
+                                        value={identity.phone || ""}
+                                        onChange={(e) => handleChange("phone", e.target.value)}
+                                    />
+                                </div>
+                                <div className="space-y-2">
+                                    <label
+                                        htmlFor="creator-url-simple"
+                                        className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1"
+                                    >
+                                        <Globe size={10} /> {t("profile.website")}
+                                    </label>
+                                    <Input
+                                        id="creator-url-simple"
+                                        value={identity.url || ""}
+                                        onChange={(e) => handleChange("url", e.target.value)}
+                                        placeholder={t("profile.websitePlaceholder")}
+                                    />
+                                </div>
+                            </div>
+
+                            {(identity.needs?.trim() || identity.pictureUrl?.trim()) && (
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-theme-subtle/40">
+                                    {identity.needs?.trim() && (
+                                        <div className="space-y-2">
+                                            <label
+                                                htmlFor="creator-needs-simple"
+                                                className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1"
+                                            >
+                                                <Heart size={10} />{" "}
+                                                {t("voucher.creator.needsShort", "Bedarf")}
+                                            </label>
+                                            <Input
+                                                id="creator-needs-simple"
+                                                value={identity.needs || ""}
+                                                onChange={(e) =>
+                                                    handleChange("needs", e.target.value)
+                                                }
+                                            />
+                                        </div>
+                                    )}
+                                    {identity.pictureUrl?.trim() && (
+                                        <div className="space-y-2">
+                                            <label
+                                                htmlFor="creator-picture-simple"
+                                                className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1"
+                                            >
+                                                <UserCircle size={10} /> {t("profile.pictureUrl")}
+                                            </label>
+                                            <Input
+                                                id="creator-picture-simple"
+                                                value={identity.pictureUrl || ""}
+                                                onChange={(e) =>
+                                                    handleChange("pictureUrl", e.target.value)
+                                                }
+                                            />
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </Disclosure>
+
                         {hasCompleteName && (
                             <div className="flex justify-end">
                                 <Button
@@ -233,7 +542,7 @@ export function CreatorIdentityForm({
                                     onClick={() => setIsEditingSimple(false)}
                                     data-testid="creator-profile-done-btn"
                                 >
-                                    {t('common.done', 'Fertig')}
+                                    {t("common.done", "Fertig")}
                                 </Button>
                             </div>
                         )}
@@ -242,254 +551,216 @@ export function CreatorIdentityForm({
 
                 {renderGenderField()}
 
-                {identity.geo.length > 0 ? (
-                    <div
-                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-900"
-                        data-testid="creator-geo-confirmed"
-                    >
-                        <span className="flex items-center gap-1.5 font-medium">
-                            <MapPin size={14} className="text-emerald-600" />
-                            {t('voucher.creator.geoConfirmed', {
-                                regions: identity.geo.join(', '),
-                                defaultValue: 'Einlöse-Region hinterlegt: {{regions}}',
-                            })}
-                        </span>
-                    </div>
-                ) : (
-                    <div
-                        className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-950"
-                        data-testid="creator-geo-empty-hint"
-                    >
-                        <span>
-                            {t(
-                                'voucher.creator.geoEmptyNotice',
-                                'Ohne regionale Zuordnung ist dieser Gutschein für andere später schwerer zu finden (optional).',
-                            )}
-                        </span>
-                        <div className="flex items-center gap-2">
-                            <Button
-                                type="button"
-                                size="xs"
-                                variant="outline"
-                                disabled={isLocating || isGeocoding}
-                                onClick={handleUseGPS}
-                                data-testid="creator-simple-gps-btn"
-                            >
-                                📍 {t('profile.gpsButton')}
-                            </Button>
-                            {identity.address.city?.trim() && (
-                                <Button
-                                    type="button"
-                                    size="xs"
-                                    variant="outline"
-                                    disabled={isLocating || isGeocoding}
-                                    onClick={handleGeocodeAddress}
-                                    data-testid="creator-simple-geocode-btn"
-                                >
-                                    🔍 {t('profile.autoAddressButton')}
-                                </Button>
-                            )}
-                        </div>
-                    </div>
-                )}
-                {geoFeedback && (
-                    <p
-                        data-testid="creator-geo-feedback"
-                        className={`text-xs font-semibold px-1 ${geoFeedbackError ? 'text-rose-600' : 'text-emerald-700'}`}
-                    >
-                        {geoFeedback}
-                    </p>
-                )}
+                <GeoRegionEditor
+                    geo={identity.geo || []}
+                    onChange={(nextGeo) => onIdentityChange({ ...identity, geo: nextGeo })}
+                    addressForShortcut={identity.address}
+                    compact
+                />
             </div>
         </Card>
     );
 
     const expertContent = (
-        <Card header={
-            <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                    <UserCircle size={18} className="text-theme-primary" />
-                    <span className="font-black text-xs uppercase tracking-widest text-theme-primary">{t('voucher.creator.yourDetails')}</span>
+        <Card
+            header={
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                        <UserCircle size={18} className="text-theme-primary" />
+                        <span className="font-black text-xs uppercase tracking-widest text-theme-primary">
+                            {t("voucher.creator.yourDetails")}
+                        </span>
+                        <HelpIcon topic="voucherDisclosure" size={14} />
+                    </div>
+                    {renderActionButtons(false)}
                 </div>
-                <Button type="button" variant="secondary" size="sm" onClick={onLoadProfile} className="rounded-xl px-3 h-8 text-[9px] uppercase tracking-widest">
-                    {t('voucher.creator.syncFromProfile')}
-                </Button>
-            </div>
-        }>
+            }
+        >
             <div className="space-y-8">
                 {/* Personal Details Section */}
                 <div className="space-y-4">
-                    <h4 className="text-[10px] font-black text-theme-primary uppercase tracking-widest">{t('voucher.creator.personalDetails')}</h4>
+                    <h4 className="text-[10px] font-black text-theme-primary uppercase tracking-widest">
+                        {t("voucher.creator.personalDetails")}
+                    </h4>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div className="space-y-2">
-                            <label htmlFor="creator-first-name" className="text-[10px] font-black text-theme-light uppercase tracking-widest">{t('voucher.creator.firstNameRequired')}</label>
-                            <Input id="creator-first-name" ref={firstNameRef} value={identity.firstName} onChange={(e) => handleChange('firstName', e.target.value)} className={errors.firstName ? 'border-rose-500' : ''} />
+                            <label
+                                htmlFor="creator-first-name"
+                                className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                            >
+                                {t("voucher.creator.firstNameRequired")}
+                            </label>
+                            <Input
+                                id="creator-first-name"
+                                ref={firstNameRef}
+                                value={identity.firstName}
+                                onChange={(e) => handleChange("firstName", e.target.value)}
+                                className={errors.firstName ? "border-rose-500" : ""}
+                            />
                         </div>
                         <div className="space-y-2">
-                            <label htmlFor="creator-last-name" className="text-[10px] font-black text-theme-light uppercase tracking-widest">{t('voucher.creator.lastNameRequired')}</label>
-                            <Input id="creator-last-name" ref={lastNameRef} value={identity.lastName} onChange={(e) => handleChange('lastName', e.target.value)} className={errors.lastName ? 'border-rose-500' : ''} />
+                            <label
+                                htmlFor="creator-last-name"
+                                className="text-[10px] font-black text-theme-light uppercase tracking-widest"
+                            >
+                                {t("voucher.creator.lastNameRequired")}
+                            </label>
+                            <Input
+                                id="creator-last-name"
+                                ref={lastNameRef}
+                                value={identity.lastName}
+                                onChange={(e) => handleChange("lastName", e.target.value)}
+                                className={errors.lastName ? "border-rose-500" : ""}
+                            />
                         </div>
                     </div>
-                    <div className={`grid grid-cols-1 gap-4 ${requiresGender ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
+                    <div
+                        className={`grid grid-cols-1 gap-4 ${requiresGender ? "md:grid-cols-3" : "md:grid-cols-2"}`}
+                    >
                         {renderGenderField()}
                         <div className="space-y-2">
-                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest">{t('profile.community')}</label>
-                            <Input value={identity.community || ""} onChange={(e) => handleChange('community', e.target.value)} placeholder={t('common.optional')} />
+                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest">
+                                {t("profile.community")}
+                            </label>
+                            <Input
+                                value={identity.community || ""}
+                                onChange={(e) => handleChange("community", e.target.value)}
+                                placeholder={t("common.optional")}
+                            />
                         </div>
                         <div className="space-y-2">
-                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest">{t('profile.organizationCompany')}</label>
-                            <Input value={identity.organization || ""} onChange={(e) => handleChange('organization', e.target.value)} placeholder={t('common.optional')} />
+                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest">
+                                {t("profile.organizationCompany")}
+                            </label>
+                            <Input
+                                value={identity.organization || ""}
+                                onChange={(e) => handleChange("organization", e.target.value)}
+                                placeholder={t("common.optional")}
+                            />
                         </div>
                     </div>
                 </div>
 
                 {/* Address & Location Section */}
                 <div className="border-t border-theme-subtle/40 pt-6 space-y-4">
-                    <h4 className="text-[10px] font-black text-theme-primary uppercase tracking-widest">{t('voucher.creator.addressSection')}</h4>
+                    <h4 className="text-[10px] font-black text-theme-primary uppercase tracking-widest">
+                        {t("voucher.creator.addressSection")}
+                    </h4>
                     <div className="grid grid-cols-4 gap-4">
                         <div className="col-span-3 space-y-2">
-                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest">{t('profile.street')}</label>
-                            <Input value={identity.address.street || ""} onChange={(e) => handleAddressChange('street', e.target.value)} />
+                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest">
+                                {t("profile.street")}
+                            </label>
+                            <Input
+                                value={identity.address.street || ""}
+                                onChange={(e) => handleAddressChange("street", e.target.value)}
+                            />
                         </div>
                         <div className="space-y-2">
-                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest">{t('profile.houseNumber')}</label>
-                            <Input value={identity.address.houseNumber || ""} onChange={(e) => handleAddressChange('houseNumber', e.target.value)} />
+                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest">
+                                {t("profile.houseNumber")}
+                            </label>
+                            <Input
+                                value={identity.address.houseNumber || ""}
+                                onChange={(e) =>
+                                    handleAddressChange("houseNumber", e.target.value)
+                                }
+                            />
                         </div>
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                         <div className="space-y-2">
-                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest">{t('profile.zipCode')}</label>
-                            <Input value={identity.address.zipCode || ""} onChange={(e) => handleAddressChange('zipCode', e.target.value)} />
-                        </div>
-                        <div className="col-span-1 md:col-span-2 space-y-2">
-                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest">{t('profile.city')}</label>
-                            <Input value={identity.address.city || ""} onChange={(e) => handleAddressChange('city', e.target.value)} />
-                        </div>
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                        <div className="space-y-2">
-                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest">{t('profile.country')}</label>
-                            <Input value={identity.address.country || ""} onChange={(e) => handleAddressChange('country', e.target.value)} />
+                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest">
+                                {t("profile.zipCode")}
+                            </label>
+                            <Input
+                                value={identity.address.zipCode || ""}
+                                onChange={(e) => handleAddressChange("zipCode", e.target.value)}
+                            />
                         </div>
                         <div className="col-span-1 md:col-span-2 space-y-2">
                             <label className="text-[10px] font-black text-theme-light uppercase tracking-widest">
-                                {t('voucher.geoLabel', 'Einlöse-Region (Geohash)')}
+                                {t("profile.city")}
                             </label>
-                            {identity.geo.length > 0 && (
-                                <div className="flex flex-wrap gap-1.5" data-testid="creator-geo-chips">
-                                    {identity.geo.map((hash) => (
-                                        <span
-                                            key={hash}
-                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-theme-primary/10 text-theme-primary text-xs font-mono font-bold"
-                                        >
-                                            <span>{hash}</span>
-                                            <button
-                                                type="button"
-                                                onClick={() =>
-                                                    onIdentityChange({
-                                                        ...identity,
-                                                        geo: identity.geo.filter((g) => g !== hash),
-                                                    })
-                                                }
-                                                className="hover:text-rose-600 cursor-pointer"
-                                                aria-label={t('profile.geo.removeRegion', 'Region entfernen')}
-                                            >
-                                                <X size={12} />
-                                            </button>
-                                        </span>
-                                    ))}
-                                </div>
-                            )}
-                            <div className="flex items-center gap-2">
-                                <Input
-                                    value={manualGeoInput}
-                                    onChange={(e) => setManualGeoInput(e.target.value)}
-                                    placeholder={t('voucher.creator.geoPlaceholder', 'z. B. u33d (max. 3)')}
-                                    maxLength={5}
-                                    className="font-mono"
-                                    data-testid="creator-geo-input"
-                                />
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    disabled={!isValidGeohash(manualGeoInput) || identity.geo.length >= MAX_GEO_ENTRIES}
-                                    onClick={() => {
-                                        const next = normalizeGeoList([...identity.geo, manualGeoInput]);
-                                        onIdentityChange({ ...identity, geo: next });
-                                        setManualGeoInput("");
-                                    }}
-                                    data-testid="creator-add-geo-btn"
-                                >
-                                    <Plus size={14} />
-                                </Button>
-                            </div>
-                            <div className="flex items-center justify-between flex-wrap gap-2 min-h-[26px]">
-                                <div className="flex-1 min-w-[120px]">
-                                    {identity.geo.length === 0 && (
-                                        <p className="text-[10px] text-amber-700 font-medium">
-                                            {t(
-                                                'voucher.creator.geoEmptyNotice',
-                                                'Ohne regionale Zuordnung ist dieser Gutschein für andere später schwerer zu finden (optional).',
-                                            )}
-                                        </p>
-                                    )}
-                                    {geoFeedback && (
-                                        <p className={`text-[10px] font-bold ${geoFeedbackError ? 'text-rose-500 animate-pulse' : 'text-emerald-500'}`}>
-                                            {geoFeedback}
-                                        </p>
-                                    )}
-                                </div>
-                                <div className="flex gap-2">
-                                    <button
-                                        type="button"
-                                        onClick={handleUseGPS}
-                                        disabled={isLocating || isGeocoding}
-                                        className="text-[9px] font-black uppercase tracking-widest text-theme-primary hover:bg-theme-primary/10 transition-all flex items-center gap-1.5 bg-theme-primary/5 px-2.5 py-1 rounded-full border border-theme-primary/20 disabled:opacity-50 cursor-pointer"
-                                        title={t('profile.gpsTooltip')}
-                                    >
-                                        {isLocating ? <span className="w-2.5 h-2.5 border border-theme-primary border-t-transparent rounded-full animate-spin inline-block"></span> : "📍"}
-                                        <span>{t('profile.gpsButton')}</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={handleGeocodeAddress}
-                                        disabled={isLocating || isGeocoding || !identity.address.city}
-                                        className="text-[9px] font-black uppercase tracking-widest text-theme-primary hover:bg-theme-primary/10 transition-all flex items-center gap-1.5 bg-theme-primary/5 px-2.5 py-1 rounded-full border border-theme-primary/20 disabled:opacity-50 cursor-pointer"
-                                        title={t('profile.autoAddressTooltip')}
-                                    >
-                                        {isGeocoding ? <span className="w-2.5 h-2.5 border border-theme-primary border-t-transparent rounded-full animate-spin inline-block"></span> : "🔍"}
-                                        <span>{t('profile.autoAddressButton')}</span>
-                                    </button>
-                                </div>
-                            </div>
+                            <Input
+                                value={identity.address.city || ""}
+                                onChange={(e) => handleAddressChange("city", e.target.value)}
+                            />
                         </div>
                     </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <div className="space-y-2">
+                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest">
+                                {t("profile.country")}
+                            </label>
+                            <Input
+                                value={identity.address.country || ""}
+                                onChange={(e) => handleAddressChange("country", e.target.value)}
+                            />
+                        </div>
+                    </div>
+                    <GeoRegionEditor
+                        geo={identity.geo || []}
+                        onChange={(nextGeo) => onIdentityChange({ ...identity, geo: nextGeo })}
+                        addressForShortcut={identity.address}
+                        compact
+                    />
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-4 border-t border-theme-subtle/40">
                     <div className="space-y-6">
                         <div className="space-y-2">
-                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1.5"><Mail size={10}/> {t('profile.publicEmail')}</label>
-                            <Input type="email" value={identity.email || ""} onChange={(e) => handleChange('email', e.target.value)} />
+                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1.5">
+                                <Mail size={10} /> {t("profile.publicEmail")}
+                            </label>
+                            <Input
+                                type="email"
+                                value={identity.email || ""}
+                                onChange={(e) => handleChange("email", e.target.value)}
+                            />
                         </div>
                         <div className="space-y-2">
-                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1.5"><Phone size={10}/> {t('profile.publicPhone')}</label>
-                            <Input type="tel" value={identity.phone || ""} onChange={(e) => handleChange('phone', e.target.value)} />
+                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1.5">
+                                <Phone size={10} /> {t("profile.publicPhone")}
+                            </label>
+                            <Input
+                                type="tel"
+                                value={identity.phone || ""}
+                                onChange={(e) => handleChange("phone", e.target.value)}
+                            />
                         </div>
                         <div className="space-y-2">
-                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1.5"><Globe size={10}/> {t('profile.website')}</label>
-                            <Input value={identity.url || ""} onChange={(e) => handleChange('url', e.target.value)} placeholder={t('profile.websitePlaceholder')} />
+                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1.5">
+                                <Globe size={10} /> {t("profile.website")}
+                            </label>
+                            <Input
+                                value={identity.url || ""}
+                                onChange={(e) => handleChange("url", e.target.value)}
+                                placeholder={t("profile.websitePlaceholder")}
+                            />
                         </div>
                         <div className="space-y-2">
-                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1.5"><UserCircle size={10}/> {t('profile.pictureUrl')}</label>
-                            <Input value={identity.pictureUrl || ""} onChange={(e) => handleChange('pictureUrl', e.target.value)} placeholder={t('profile.pictureUrlPlaceholder')} />
+                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1.5">
+                                <UserCircle size={10} /> {t("profile.pictureUrl")}
+                            </label>
+                            <Input
+                                value={identity.pictureUrl || ""}
+                                onChange={(e) => handleChange("pictureUrl", e.target.value)}
+                                placeholder={t("profile.pictureUrlPlaceholder")}
+                            />
                         </div>
                     </div>
                     <div className="space-y-6">
                         <div className="space-y-2">
-                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1.5"><Briefcase size={10}/> {t('profile.serviceOffer')}</label>
-                            <textarea value={identity.serviceOffer || ""} onChange={(e) => handleChange('serviceOffer', e.target.value)} className="w-full bg-white border border-theme-subtle rounded-2xl px-4 py-3 text-xs font-medium text-theme-secondary focus:ring-2 focus:ring-theme-primary/10 outline-none shadow-inner-soft transition-all min-h-[140px]" placeholder={t('voucher.creator.serviceOfferPlaceholder')} />
+                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1.5">
+                                <Briefcase size={10} /> {t("profile.serviceOffer")}
+                            </label>
+                            <textarea
+                                value={identity.serviceOffer || ""}
+                                onChange={(e) => handleChange("serviceOffer", e.target.value)}
+                                className="w-full bg-white border border-theme-subtle rounded-2xl px-4 py-3 text-xs font-medium text-theme-secondary focus:ring-2 focus:ring-theme-primary/10 outline-none shadow-inner-soft transition-all min-h-[140px]"
+                                placeholder={t("voucher.creator.serviceOfferPlaceholder")}
+                            />
                         </div>
                         <div className="border border-theme-subtle rounded-2xl p-4 bg-bg-app/40 space-y-3">
                             <button
@@ -499,17 +770,26 @@ export function CreatorIdentityForm({
                             >
                                 <span className="flex items-center gap-1.5">
                                     <Heart size={14} className="text-theme-primary" />
-                                    <span>{t('voucher.creator.needsLabel', 'Was ich im Gegenzug gebrauchen kann (optional)')}</span>
+                                    <span>
+                                        {t(
+                                            "voucher.creator.needsLabel",
+                                            "Was ich im Gegenzug gebrauchen kann (optional)",
+                                        )}
+                                    </span>
                                 </span>
-                                {isNeedsExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                                {isNeedsExpanded ? (
+                                    <ChevronUp size={16} />
+                                ) : (
+                                    <ChevronDown size={16} />
+                                )}
                             </button>
                             {isNeedsExpanded && (
                                 <div className="pt-2 animate-in fade-in duration-200">
                                     <textarea
                                         value={identity.needs || ""}
-                                        onChange={(e) => handleChange('needs', e.target.value)}
+                                        onChange={(e) => handleChange("needs", e.target.value)}
                                         className="w-full bg-white border border-theme-subtle rounded-2xl px-4 py-3 text-xs font-medium text-theme-secondary focus:ring-2 focus:ring-theme-primary/10 outline-none shadow-inner-soft transition-all min-h-[100px]"
-                                        placeholder={t('voucher.creator.needsPlaceholder')}
+                                        placeholder={t("voucher.creator.needsPlaceholder")}
                                     />
                                 </div>
                             )}
@@ -520,7 +800,12 @@ export function CreatorIdentityForm({
                 {/* Bottom hint for profile unification */}
                 <div className="mt-6 pt-4 border-t border-theme-subtle/50 flex items-center gap-2 text-xs text-theme-light">
                     <Info size={15} className="shrink-0 text-theme-primary" />
-                    <span>{t('voucher.creator.voucherOnlyHint', 'Änderungen hier gelten nur für diesen Gutschein. Dein Profil bearbeitest du im Marktplatz.')}</span>
+                    <span>
+                        {t(
+                            "voucher.creator.voucherOnlyHint",
+                            "Änderungen hier gelten nur für diesen Gutschein. Dein Profil bearbeitest du im Marktplatz.",
+                        )}
+                    </span>
                 </div>
             </div>
         </Card>

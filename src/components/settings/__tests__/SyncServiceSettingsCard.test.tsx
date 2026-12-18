@@ -550,10 +550,14 @@ describe('SyncServiceSettingsCard Component', () => {
         );
 
         await waitFor(() => {
-            // Check that the title does not contradict offline/pending status
-            expect(screen.getByText('Sync service of Alice')).toBeInTheDocument();
-            expect(screen.getByText('Sync service of Bob')).toBeInTheDocument();
-            expect(screen.getByText('Sync service of Carol')).toBeInTheDocument();
+            // Host/port shown as primary title with honest "Via <Contact>" provenance badge
+            expect(screen.getByText('friend1.org')).toBeInTheDocument();
+            expect(screen.getByText('friend2.org')).toBeInTheDocument();
+            expect(screen.getByText('friend3.org')).toBeInTheDocument();
+            expect(screen.getByText('Via Alice')).toBeInTheDocument();
+            expect(screen.getByText('Via Bob')).toBeInTheDocument();
+            expect(screen.getByText('Via Carol')).toBeInTheDocument();
+            expect(screen.queryByText(/Sync service of/i)).not.toBeInTheDocument();
 
             // Check badges
             expect(screen.getByText('Reachable, not authorized')).toBeInTheDocument();
@@ -1132,7 +1136,7 @@ describe('SyncServiceSettingsCard Component', () => {
             expect(screen.getByText('#2 Active')).toBeInTheDocument();
         });
         expect(screen.queryByText(/Ausgewählter Sync-Dienst/)).not.toBeInTheDocument();
-        expect(screen.queryByText(/Sync service of https:\/\/peer/i)).not.toBeInTheDocument();
+        expect(screen.queryByText(/Via https:\/\/peer/i)).not.toBeInTheDocument();
         const peerRow = screen.getByTestId('unified-sync-row-1');
         expect(within(peerRow).getAllByText('https://Peer.Example.org/CasePath/sync.php')[0]).toBeInTheDocument();
         expect(screen.getByText(/Unknown person/)).toBeInTheDocument();
@@ -1398,5 +1402,219 @@ describe('SyncServiceSettingsCard Component', () => {
         });
         expect(screen.getAllByRole('button', { name: /Unlock on website/i })).toHaveLength(1);
         expect(screen.getAllByRole('button', { name: /Check activation/i })).toHaveLength(1);
+    });
+
+    it('P0: copies writeUrl as friend link, renders probe 404 as role=alert, and hides key/remote-delete for private pending_auth', async () => {
+        const adminStatus: FrontendSyncAdminStatus = {
+            descriptor: {
+                writeUrl: 'https://alice.example/sync.php',
+                readUrl: 'https://alice.example/d-0123456789abcdef',
+                dropPub: 'c'.repeat(64),
+                status: 'active',
+                failCount: 0,
+            },
+            adminPubkey: 'd'.repeat(64),
+            dataDir: 'd-0123456789abcdef',
+            maxMembers: 50,
+            maxTotalStorageMb: 500,
+            maxUserStorageMb: 20,
+            usedBytes: 1024,
+            maxBytes: 500 * 1024 * 1024,
+            softWarning: false,
+            cardPolicy: { directMin: 2, hop2Enabled: true, bridgeMin: 2, hop2Min: 2 },
+            allow: [],
+            totalMemberCount: 1,
+            revocation: null,
+        };
+        vi.mocked(marketService.getSyncAdminStatus).mockResolvedValue(adminStatus);
+        vi.mocked(marketService.probePublicSync).mockRejectedValueOnce(new Error('HTTP 404 Not Found'));
+
+        const cfg = createDefaultConfig();
+        cfg.securityPolicy.publicSyncs = [
+            {
+                readUrl: 'https://priv.example/d-1111222233334444',
+                writeUrl: 'https://priv.example/sync.php',
+                dropPub: 'e'.repeat(64),
+                registerUrl: null,
+                accessPubkey: '',
+                enabled: false,
+                authorizedChannels: [],
+                status: 'pending_auth',
+            },
+        ];
+        vi.mocked(settingsService.getConfig).mockResolvedValue(cfg);
+
+        render(
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard config={cfg} onConfigUpdated={vi.fn()} />
+            </UiModeProvider>
+        );
+
+        await waitFor(() => {
+            expect(screen.getByText('https://priv.example/sync.php')).toBeInTheDocument();
+        });
+        expect(screen.getByText(/ask the operator to add you as a trusted contact/i)).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Copy key/i })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Unlock on website/i })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /Check activation/i })).toBeInTheDocument();
+
+        // Deleting a private pending_auth sync must not offer remote deletion checkbox (no accessPubkey)
+        fireEvent.click(screen.getByRole('button', { name: /Delete/i }));
+        expect(screen.queryByLabelText(/Also delete all my stored data/i)).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: /Cancel/i }));
+
+        // Probing a 404 endpoint must display a role="alert" error
+        const urlInput = screen.getByPlaceholderText(/https:\/\//i);
+        fireEvent.change(urlInput, { target: { value: 'https://bad.example/sync.php' } });
+        fireEvent.click(screen.getByRole('button', { name: /Verbinden & Prüfen|Connect & Probe/i }));
+        const alertEl = await screen.findByRole('alert');
+        expect(alertEl).toHaveTextContent(/404/i);
+
+        // Host tab: Copy friend link copies writeUrl (NOT readUrl)
+        fireEvent.click(screen.getByRole('tab', { name: /Host Own Service/i }));
+        fireEvent.click(screen.getByRole('button', { name: /Copy Link for Friends/i }));
+        await waitFor(() => {
+            expect(copyToClipboard).toHaveBeenCalledWith('https://alice.example/sync.php');
+        });
+    });
+
+    it('uses website-activation copy for pending public sync with registerUrl and clears stale probeResult once activated', async () => {
+        const cfg = createDefaultConfig();
+        const pendingUrl = 'http://127.0.0.1:18082/sync.php';
+        const registerUrl = 'http://127.0.0.1:18082/register';
+
+        vi.mocked(settingsService.getConfig).mockResolvedValue(cfg);
+        vi.mocked(marketService.probePublicSync)
+            .mockResolvedValueOnce({
+                writeUrl: pendingUrl,
+                readUrl: 'http://127.0.0.1:18082/d',
+                dropPub: 'a'.repeat(64),
+                registerUrl,
+                accessPubkey: 'b'.repeat(64),
+                authorizedChannels: [],
+            })
+            .mockResolvedValueOnce({
+                writeUrl: pendingUrl,
+                readUrl: 'http://127.0.0.1:18082/d',
+                dropPub: 'a'.repeat(64),
+                registerUrl,
+                accessPubkey: 'b'.repeat(64),
+                authorizedChannels: ['card', 'post'],
+            });
+        vi.mocked(marketService.savePublicSync)
+            .mockImplementationOnce(async () => {
+                cfg.securityPolicy.publicSyncs = [
+                    {
+                        writeUrl: pendingUrl,
+                        readUrl: 'http://127.0.0.1:18082/d',
+                        dropPub: 'a'.repeat(64),
+                        registerUrl,
+                        accessPubkey: 'b'.repeat(64),
+                        enabled: false,
+                        authorizedChannels: [],
+                        status: 'pending_auth',
+                    },
+                ];
+                return {
+                    writeUrl: pendingUrl,
+                    readUrl: 'http://127.0.0.1:18082/d',
+                    dropPub: 'a'.repeat(64),
+                    registerUrl,
+                    accessPubkey: 'b'.repeat(64),
+                    authorizedChannels: [],
+                };
+            })
+            .mockImplementationOnce(async () => {
+                cfg.securityPolicy.publicSyncs = [
+                    {
+                        writeUrl: pendingUrl,
+                        readUrl: 'http://127.0.0.1:18082/d',
+                        dropPub: 'a'.repeat(64),
+                        registerUrl,
+                        accessPubkey: 'b'.repeat(64),
+                        enabled: true,
+                        authorizedChannels: ['card', 'post'],
+                        status: 'active',
+                    },
+                ];
+                return {
+                    writeUrl: pendingUrl,
+                    readUrl: 'http://127.0.0.1:18082/d',
+                    dropPub: 'a'.repeat(64),
+                    registerUrl,
+                    accessPubkey: 'b'.repeat(64),
+                    authorizedChannels: ['card', 'post'],
+                };
+            });
+
+        render(
+            <UiModeProvider initialMode="simple">
+                <SyncServiceSettingsCard config={cfg} onConfigUpdated={vi.fn()} />
+            </UiModeProvider>
+        );
+
+        const urlInput = screen.getByPlaceholderText(/https:\/\//i);
+        fireEvent.change(urlInput, { target: { value: pendingUrl } });
+        fireEvent.click(screen.getByRole('button', { name: /Connect & Probe/i }));
+
+        const pendingAlert = await screen.findByText(/Click "Unlock on website"/i);
+        expect(pendingAlert).toBeInTheDocument();
+
+        const checkBtn = await screen.findByRole('button', { name: /Check activation/i });
+        fireEvent.click(checkBtn);
+        await waitFor(() => {
+            expect(screen.queryByText(/Click "Unlock on website"/i)).not.toBeInTheDocument();
+        });
+    });
+
+    it('renders host:port titleLabel, reports unreachable status on Jetzt pruefen, and broadcasts SYNC_STATUS_UPDATED_EVENT', async () => {
+        const cfg = createDefaultConfig();
+        vi.mocked(settingsService.getConfig).mockResolvedValue(cfg);
+        vi.mocked(marketService.discoverAvailableSyncs).mockResolvedValue([]);
+
+        render(
+            <UiModeProvider initialMode="simple">
+                <SyncServiceSettingsCard config={cfg} onConfigUpdated={vi.fn()} />
+            </UiModeProvider>
+        );
+
+        const probeBtn = await screen.findByTestId('probe-contact-syncs-btn');
+        await waitFor(() => expect(probeBtn).not.toBeDisabled());
+
+        vi.mocked(marketService.discoverAvailableSyncs).mockResolvedValue([
+            {
+                descriptor: {
+                    writeUrl: 'http://127.0.0.1:18081/sync.php',
+                    readUrl: 'http://127.0.0.1:18081/d',
+                    dropPub: 'c'.repeat(64),
+                    status: 'unreachable',
+                    failCount: 1,
+                },
+                kind: 'contact',
+                sourceLabel: 'Alice',
+                status: 'unreachable',
+                isAuthorized: false,
+                isPaused: false,
+                isSelected: false,
+                activeRank: null,
+                additionalSourceCount: 0,
+            },
+        ]);
+
+        let statusEvents = 0;
+        const onStatusEvent = () => {
+            statusEvents += 1;
+        };
+        window.addEventListener('humoco:sync-status-updated', onStatusEvent);
+        try {
+            fireEvent.click(probeBtn);
+            await waitFor(() => {
+                expect(screen.getByTestId('unified-sync-title-0')).toHaveTextContent('127.0.0.1:18081');
+                expect(screen.getByText(/At least one sync service is currently unreachable/i)).toBeInTheDocument();
+                expect(statusEvents).toBeGreaterThanOrEqual(1);
+            });
+        } finally {
+            window.removeEventListener('humoco:sync-status-updated', onStatusEvent);
+        }
     });
 });

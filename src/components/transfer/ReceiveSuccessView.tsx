@@ -48,10 +48,11 @@ interface ReceiveSuccessViewProps {
     launchItem?: string;
     onFinishLaunchItem?: (launchItem: string) => void;
     onApproveOnTrust?: () => Promise<ReceiveSuccessPayload | void>;
+    onCommitted?: (committed: ReceiveSuccessPayload) => void;
     onDone: () => void;
 }
 
-export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinishLaunchItem, onApproveOnTrust, onDone }: ReceiveSuccessViewProps) {
+export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinishLaunchItem, onApproveOnTrust, onCommitted, onDone }: ReceiveSuccessViewProps) {
     const { t } = useTranslation();
     const session = useOptionalSession();
     const { resolveIdentity } = useContactResolver();
@@ -64,12 +65,21 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
     const [confirmText, setConfirmText] = useState('');
     const [showLeavePendingConfirm, setShowLeavePendingConfirm] = useState(false);
 
+    const rootRef = useRef<HTMLDivElement | null>(null);
+
     useEffect(() => {
         setActivePayload(payload);
         setApprovalError(null);
         setToleranceModal(null);
         setConfirmText('');
     }, [payload]);
+
+    useEffect(() => {
+        const mainEl = rootRef.current?.closest('main');
+        if (mainEl) {
+            mainEl.scrollTop = 0;
+        }
+    }, [activePayload]);
 
     useEffect(() => {
         let active = true;
@@ -128,6 +138,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
     const finishCommittedPayload = (committed: ReceiveSuccessPayload) => {
         setActivePayload(committed);
         setManualApprovalGranted(true);
+        onCommitted?.(committed);
         if (launchItem) {
             onFinishLaunchItem?.(launchItem);
         }
@@ -214,17 +225,24 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
         }
     };
 
-    const isVictim = activePayload.conflictSummaries 
-        ? activePayload.conflictSummaries.some(c => c.conflictRole === 'victim' && !c.localOverride) 
-        : (activePayload.verifiableConflicts && Object.keys(activePayload.verifiableConflicts).length > 0);
-    
-    const isWitnessOnly = activePayload.conflictSummaries 
-        ? (activePayload.conflictSummaries.some(c => c.conflictRole === 'witness' && !c.localOverride) && !isVictim) 
-        : false;
+    const hasVictimSummary = Boolean(
+        activePayload.conflictSummaries?.some((c) => c.conflictRole === 'victim' && !c.localOverride),
+    );
+    const hasVerifiableConflicts = Boolean(
+        activePayload.verifiableConflicts && Object.keys(activePayload.verifiableConflicts).length > 0,
+    );
+    const isVictim = hasVictimSummary || hasVerifiableConflicts;
 
     const checkoutVerdict = activePayload.checkoutVerdict;
     const outcome = checkoutVerdict?.outcome;
     const isQuarantined = isVictim || Boolean(outcome && outcome.startsWith('Quarantined'));
+    const isWitnessOnly =
+        !isQuarantined &&
+        Boolean(
+            activePayload.conflictSummaries?.some(
+                (c) => c.conflictRole === 'witness' && !c.localOverride,
+            ),
+        );
     const isReplay = !isQuarantined && activePayload.isReplay === true;
     const isPendingCommit =
         !isQuarantined && !isReplay && activePayload.newlyCommitted === false && !manualApprovalGranted;
@@ -244,31 +262,46 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
     const isMultiVoucherYellow = outcome === 'Yellow:MultiVoucherManualApproval';
     const receiveKind = activePayload.receiveKind;
 
+    const localizeMerchantWarning = (warning: string | undefined, fallback: string): string => {
+        if (!warning) return fallback;
+        if (warning.startsWith('Offline-only voucher')) return fallback;
+        if (warning.startsWith('Double-spend or security policy failure')) return fallback;
+        if (warning.startsWith('Voucher has no anchored L2 lock')) return fallback;
+        if (warning.startsWith('No reachable L2 lock servers')) return fallback;
+        if (warning.startsWith('Insufficient trusted server receipts')) return t('transfer.l2.yellowHint');
+        if (warning.startsWith('Multi-voucher bundle requires manual inspection')) return t('transfer.checkout.multiVoucherWarning');
+        return warning;
+    };
+
     const heroTitle = isQuarantined
         ? t('transfer.receiveSuccess.securityWarning')
-        : isPendingCommit
-          ? t('transfer.checkout.pendingTrustTitle', 'Prüfung & Bestätigung erforderlich')
-          : receiveKind === 'claim'
-            ? t('transfer.receiveSuccess.claimComplete', 'Bürgschafts-Anspruch erhalten')
-            : receiveKind === 'redeem'
-              ? t('transfer.receiveSuccess.redeemComplete', 'Gutschein eingelöst')
-              : t('transfer.receiveSuccess.transferComplete');
+        : isReplay
+          ? t('transfer.checkout.replayTitle', 'Bereits verbucht (Doppelte Anfrage erkannt)')
+          : isPendingCommit
+            ? t('transfer.checkout.pendingTrustTitle', 'Prüfung & Bestätigung erforderlich')
+            : receiveKind === 'claim'
+              ? t('transfer.receiveSuccess.claimComplete', 'Bürgschafts-Anspruch erhalten')
+              : receiveKind === 'redeem'
+                ? t('transfer.receiveSuccess.redeemComplete', 'Gutschein eingelöst')
+                : t('transfer.receiveSuccess.transferComplete');
 
     const heroDesc = isQuarantined
         ? t('transfer.receiveSuccess.securityIssueAffects')
-        : isPendingCommit
-          ? t('transfer.checkout.pendingTrustDesc', 'Keine vollständige Online-Bestätigung — bitte prüfe unten und bestätige auf Vertrauensbasis.')
-          : isWitnessOnly
-            ? t('transfer.receiveSuccess.witnessOnlyDesc')
-            : receiveKind === 'claim'
-              ? t('transfer.receiveSuccess.claimDesc', 'Der eingereichte Bürgschafts-Anspruch wurde geprüft und in deiner Gutscheinliste erfasst.')
-              : receiveKind === 'redeem'
-                ? t('transfer.receiveSuccess.redeemDesc', 'Die Einlösung wurde geprüft und im Guthaben berücksichtigt.')
-                : t('transfer.receiveSuccess.normalSuccessDesc');
+        : isReplay
+          ? t('transfer.checkout.replayDesc', 'Diese Zahlung wurde bereits verbucht. Ware nicht erneut aushändigen!')
+          : isPendingCommit
+            ? t('transfer.checkout.pendingTrustDesc', 'Keine vollständige Online-Bestätigung — bitte prüfe unten und bestätige auf Vertrauensbasis.')
+            : isWitnessOnly
+              ? t('transfer.receiveSuccess.witnessOnlyDesc')
+              : receiveKind === 'claim'
+                ? t('transfer.receiveSuccess.claimDesc', 'Der eingereichte Bürgschafts-Anspruch wurde geprüft und in deiner Gutscheinliste erfasst.')
+                : receiveKind === 'redeem'
+                  ? t('transfer.receiveSuccess.redeemDesc', 'Die Einlösung wurde geprüft und im Guthaben berücksichtigt.')
+                  : t('transfer.receiveSuccess.normalSuccessDesc');
 
     // Unverified bundle import or raw response DTOs must never confirm payment or release goods automatically.
     const l2Quorum: L2QuorumInfo = isQuarantined
-        ? { status: 'conflict', details: checkoutVerdict?.merchantWarning || t('transfer.receiveSuccess.conflictDesc') }
+        ? { status: 'conflict', details: localizeMerchantWarning(checkoutVerdict?.merchantWarning, t('transfer.receiveSuccess.conflictDesc')) }
         : isLiveConfirmed
             ? {
                   status: 'final',
@@ -279,22 +312,22 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
             : isProvisional
                 ? { status: 'provisional', details: t('transfer.l2.provisionalHint') }
                 : isYellow
-                    ? { status: 'yellow', details: checkoutVerdict?.merchantWarning || t('transfer.l2.yellowHint') }
+                    ? { status: 'yellow', details: localizeMerchantWarning(checkoutVerdict?.merchantWarning, t('transfer.l2.yellowHint')) }
                     : isOfflineOnly
-                        ? { status: 'offline_only', details: checkoutVerdict?.merchantWarning || t('transfer.l2.offlineOnlyHint') }
+                        ? { status: 'offline_only', details: localizeMerchantWarning(checkoutVerdict?.merchantWarning, t('transfer.l2.offlineOnlyHint')) }
                         : { status: 'unverified' };
 
     return (
-        <div className="flex flex-col items-center justify-center min-h-[80vh] py-12 px-4 animate-in fade-in zoom-in-95 duration-500">
+        <div ref={rootRef} className="flex flex-col items-center justify-center min-h-[80vh] py-12 px-4 animate-in fade-in zoom-in-95 duration-500">
             <div className="w-full max-w-xl space-y-8">
                 {/* Status Hero */}
                 <div className="text-center space-y-4">
                     <div className="relative inline-block">
-                        <div className={`p-6 rounded-[32px] ${isQuarantined ? 'bg-rose-500 text-white' : (isWitnessOnly || isPendingCommit) ? 'bg-amber-500 text-white' : 'bg-emerald-500 text-white'} shadow-premium-lg animate-bounce-subtle`}>
-                            {isQuarantined ? <ShieldAlert size={64} /> : (isWitnessOnly || isPendingCommit) ? <AlertTriangle size={64} /> : <CheckCircle2 size={64} />}
+                        <div className={`p-6 rounded-[32px] ${isQuarantined ? 'bg-rose-500 text-white' : (isReplay || isWitnessOnly || isPendingCommit) ? 'bg-amber-500 text-white' : 'bg-emerald-500 text-white'} shadow-premium-lg animate-bounce-subtle`}>
+                            {isQuarantined ? <ShieldAlert size={64} /> : (isReplay || isWitnessOnly || isPendingCommit) ? <AlertTriangle size={64} /> : <CheckCircle2 size={64} />}
                         </div>
                         <div className="absolute -bottom-2 -right-2 bg-white p-1.5 rounded-full shadow-md">
-                            <div className={`${isQuarantined ? 'bg-rose-500' : (isWitnessOnly || isPendingCommit) ? 'bg-amber-500' : 'bg-emerald-500'} w-4 h-4 rounded-full border-2 border-white`}></div>
+                            <div className={`${isQuarantined ? 'bg-rose-500' : (isReplay || isWitnessOnly || isPendingCommit) ? 'bg-amber-500' : 'bg-emerald-500'} w-4 h-4 rounded-full border-2 border-white`}></div>
                         </div>
                     </div>
                     <div className="space-y-1">
@@ -553,7 +586,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                             <ShieldAlert className="text-rose-600 shrink-0" size={28} />
                             <div>
                                 <h3 className="text-sm font-black text-rose-950 uppercase tracking-wider">{t('transfer.checkout.goodsBlocked', 'WARE NICHT HERAUSGEBEN!')}</h3>
-                                <p className="text-xs text-rose-800 font-medium leading-relaxed break-words">{checkoutVerdict?.merchantWarning || t('transfer.checkout.goodsBlockedDesc', 'Doppelausgabe erkannt! Dieser Gutschein wurde bereits anderweitig ausgegeben.')}</p>
+                                <p className="text-xs text-rose-800 font-medium leading-relaxed break-words">{localizeMerchantWarning(checkoutVerdict?.merchantWarning, t('transfer.checkout.goodsBlockedDesc', 'Doppelausgabe erkannt! Dieser Gutschein wurde bereits anderweitig ausgegeben.'))}</p>
                             </div>
                         </div>
                     ) : isReplay ? (
@@ -593,7 +626,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                                     <p className="text-xs text-amber-900 font-medium mt-1 leading-relaxed break-words">
                                         {isMultiVoucherYellow
                                             ? t('transfer.checkout.multiVoucherWarning', 'Dieses Bündel enthält mehrere Gutscheine. Bitte prüfe vor Warenherausgabe jeden Schein kurz manuell auf Vertrauen.')
-                                            : (checkoutVerdict?.merchantWarning || t('transfer.l2.yellowHint', 'Server-Netzwerk eingeschränkt erreichbar.'))}
+                                            : localizeMerchantWarning(checkoutVerdict?.merchantWarning, t('transfer.l2.yellowHint', 'Server-Netzwerk eingeschränkt erreichbar.'))}
                                     </p>
                                 </div>
                             </div>
@@ -637,7 +670,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                                         </Advanced>
                                     </div>
                                     <p className="text-xs text-slate-700 font-medium mt-1 leading-relaxed break-words">
-                                        {checkoutVerdict?.merchantWarning || t('transfer.checkout.acceptOnTrustDesc', 'Keine Server-Verbindung vorhanden. Zahlung basiert auf Vertrauen (z. B. Stammkunden oder Kleinstbeträge).')}
+                                        {localizeMerchantWarning(checkoutVerdict?.merchantWarning, t('transfer.checkout.acceptOnTrustDesc', 'Keine Server-Verbindung vorhanden. Zahlung basiert auf Vertrauen (z. B. Stammkunden oder Kleinstbeträge).'))}
                                     </p>
                                 </div>
                             </div>
@@ -790,12 +823,12 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                                 'Diese Zahlung wurde noch nicht in deine Gutscheine übernommen.',
                             )}
                         </p>
-                    ) : (
+                    ) : !isQuarantined ? (
                         <p className="text-[10px] font-black uppercase tracking-widest text-theme-light flex items-center gap-2">
                             <ShieldCheck size={12} />
                             {t('transfer.receiveSuccess.walletUpdated')}
                         </p>
-                    )}
+                    ) : null}
                 </div>
             </div>
 

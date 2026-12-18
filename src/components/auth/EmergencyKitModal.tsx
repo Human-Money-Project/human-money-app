@@ -10,6 +10,7 @@ import { recoveryService } from '../../services/recoveryService';
 import { ExportedMnemonicKitDto } from '../../types';
 import { stringifyError, translateError } from '../../utils/errorHelper';
 import { saveBytesToFile } from '../../utils/fileIo';
+import { isAndroidPlatform } from '../../utils/platform';
 import { logger } from '../../utils/log';
 import {
     FileText,
@@ -45,6 +46,7 @@ export const EmergencyKitModal: React.FC<EmergencyKitModalProps> = ({
     onSuccess,
 }) => {
     const { t, i18n } = useTranslation();
+    const isAndroid = isAndroidPlatform();
     const [step, setStep] = useState<ModalStep>('unlock');
     const [password, setPassword] = useState<string>('');
     const [kitData, setKitData] = useState<ExportedMnemonicKitDto | null>(null);
@@ -287,7 +289,7 @@ ${qrHtml}
                 {!isNotRetained && step === 'unlock' && (
                     <form onSubmit={handleUnlock} className="space-y-4 animate-in fade-in duration-300">
                         <p className="text-xs text-theme-light">
-                            {t('backup.emergencyKitDesc')}
+                            {isAndroid ? t('backup.emergencyKitDescAndroid') : t('backup.emergencyKitDesc')}
                         </p>
 
                         <div className="space-y-1.5">
@@ -328,16 +330,18 @@ ${qrHtml}
                     <div className="space-y-6 animate-in fade-in duration-300">
                         {/* Top action row */}
                         <div className="flex flex-wrap gap-2 justify-end">
-                            <Button
-                                type="button"
-                                variant="secondary"
-                                size="sm"
-                                onClick={handlePrint}
-                                className="flex items-center gap-2 text-xs"
-                            >
-                                <Printer size={15} />
-                                {t('backup.emergencyKitPrintButton')}
-                            </Button>
+                            {!isAndroid && (
+                                <Button
+                                    type="button"
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={handlePrint}
+                                    className="flex items-center gap-2 text-xs"
+                                >
+                                    <Printer size={15} />
+                                    {t('backup.emergencyKitPrintButton')}
+                                </Button>
+                            )}
                             <Button
                                 type="button"
                                 variant="secondary"
@@ -354,7 +358,7 @@ ${qrHtml}
                         {/* Main sheet preview */}
                         <div
                             id="emergency-sheet-printable"
-                            className="p-5 bg-white text-slate-900 rounded-2xl border border-slate-200 shadow-sm space-y-5"
+                            className="p-4 sm:p-5 bg-white text-slate-900 rounded-2xl border border-slate-200 shadow-sm space-y-5"
                         >
                             {/* Red warning alert */}
                             <div className="p-3.5 bg-rose-600 text-white rounded-xl font-black text-xs text-center tracking-wide uppercase shadow-sm">
@@ -371,15 +375,22 @@ ${qrHtml}
                                         {t('backup.emergencyKitScanQr')}
                                     </p>
                                 </div>
-                                {kitData.qrSvg && (
+                                {kitData.qrSvg ? (
                                     <QrCodeDisplay
                                         svg={kitData.qrSvg}
                                         value={kitData.kitUri}
-                                        size={176}
-                                        includeMargin={false}
+                                        size={200}
+                                        includeMargin={true}
                                         ariaLabel={t('backup.emergencyKitQrHeading')}
                                         className="shrink-0"
                                     />
+                                ) : (
+                                    <p
+                                        data-testid="emergency-kit-qr-omitted"
+                                        className="text-xs text-slate-600 max-w-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2"
+                                    >
+                                        {t('backup.emergencyKitQrOmitted', 'QR code omitted because multiple sync URLs exceed scannable print density — all sync addresses and your recovery words are printed below.')}
+                                    </p>
                                 )}
                             </div>
 

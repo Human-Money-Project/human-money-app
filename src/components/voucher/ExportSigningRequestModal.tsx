@@ -13,7 +13,39 @@ import { AppConfigDto, Contact } from "../../types";
 import { saveBytesToFile } from "../../utils/fileIo";
 import { normalizeUserIdInput, parseHumocoInput } from "../../utils/humocoUri";
 import { findContactByDid } from "../../utils/userIdHelper";
+import { hasContactPostSync, hasLocalPostSync } from "../../utils/syncCapability";
 import { RefreshCw, UploadCloud, CheckCircle2 } from "lucide-react";
+
+/**
+ * Builds a collision-safe `.ask` default filename, adding a sanitized target contact
+ * or DID suffix so Android SAF does not create broken `.ask (1)` duplicates across guarantors.
+ */
+export function buildSigningRequestFilename(
+    voucherId: string,
+    targetDid?: string | null,
+    contactName?: string | null,
+): string {
+    const shortVoucher = voucherId.slice(0, 8);
+    if (!targetDid) {
+        return `signature-request-${shortVoucher}.ask`;
+    }
+    const asciiSource = (contactName ?? '')
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 24)
+        .replace(/-+$/g, '');
+    const didFallback = targetDid.replace(/[^a-zA-Z0-9]/g, '').slice(-6).toLowerCase();
+    const suffix =
+        asciiSource && didFallback
+            ? `${asciiSource}-${didFallback}`
+            : asciiSource || didFallback;
+    return suffix
+        ? `signature-request-${shortVoucher}-${suffix}.ask`
+        : `signature-request-${shortVoucher}.ask`;
+}
 
 interface ExportSigningRequestModalProps {
     isOpen: boolean;
@@ -51,6 +83,7 @@ export function ExportSigningRequestModal({
     const [postSuccessMsg, setPostSuccessMsg] = useState("");
     const [exportError, setExportError] = useState("");
     const [availableContacts, setAvailableContacts] = useState<Contact[]>(contacts || []);
+    const [hasOwnSync, setHasOwnSync] = useState(false);
     const isMountedRef = useRef(true);
     const cardResolveGenRef = useRef(0);
 
@@ -66,6 +99,16 @@ export function ExportSigningRequestModal({
         if (!isOpen) {
             cardResolveGenRef.current += 1;
             setIsResolvingCard(false);
+            return;
+        }
+        if (typeof marketService?.getSyncOverviewStatus === 'function') {
+            Promise.resolve(marketService.getSyncOverviewStatus())
+                .then((overview) => {
+                    if (isMountedRef.current) {
+                        setHasOwnSync(Boolean(overview?.hasOwnSync));
+                    }
+                })
+                .catch(() => {});
         }
     }, [isOpen]);
 
@@ -94,6 +137,7 @@ export function ExportSigningRequestModal({
         setExportError("");
         try {
             let requestConfig: SigningRequestConfig;
+            let resolvedTargetDid: string | null = null;
             if (encryptToDid) {
                 const normalizedDid = await resolveTargetRecipientId(recipientId);
                 if (!normalizedDid) {
@@ -101,6 +145,7 @@ export function ExportSigningRequestModal({
                     setIsExporting(false);
                     return;
                 }
+                resolvedTargetDid = normalizedDid;
                 requestConfig = { type: "TargetDid", value: [normalizedDid, "TrialDecryption"] };
             } else if (protectWithPassword) {
                 if (!exportPassword) {
@@ -128,8 +173,19 @@ export function ExportSigningRequestModal({
             });
             if (!bundleBytes) return;
 
+            const matchedContact = resolvedTargetDid
+                ? findContactByDid(availableContacts, resolvedTargetDid)
+                : undefined;
+            const contactLabel = matchedContact
+                ? [matchedContact.profile?.firstName, matchedContact.profile?.lastName]
+                      .filter((s) => typeof s === 'string' && s.trim().length > 0)
+                      .join(' ') ||
+                  matchedContact.profile?.organization?.trim() ||
+                  null
+                : null;
+
             const saved = await saveBytesToFile(bundleBytes, {
-                defaultFilename: `signature-request-${voucherId.slice(0, 8)}.ask`,
+                defaultFilename: buildSigningRequestFilename(voucherId, resolvedTargetDid, contactLabel),
                 filters: [
                     { name: t('voucher.export.fileFilter'), extensions: ['ask'] },
                     { name: t('voucher.export.allFiles'), extensions: ['*'] }
@@ -325,18 +381,44 @@ export function ExportSigningRequestModal({
                                 />
                             </div>
 
-                            <div className="pt-2">
-                                <Button
-                                    type="button"
-                                    variant={recipientId.trim() ? 'primary' : 'outline'}
-                                    disabled={!recipientId.trim() || isResolvingCard || isSendingViaPost || isExporting}
-                                    onClick={handleSendSigningRequestViaPost}
-                                    data-testid="send-signing-request-post-button"
-                                    className="w-full gap-2 text-xs font-bold py-3 rounded-xl shadow-sm"
-                                >
-                                    {isSendingViaPost ? <RefreshCw size={14} className="animate-spin" /> : <UploadCloud size={14} />}
-                                    {isSendingViaPost ? t('voucher.signRequest.sendingViaPost') : t('voucher.signRequest.sendViaPostButton')}
-                                </Button>
+                            <div className="pt-2 space-y-1.5">
+                                {(() => {
+                                    const matchedContact = recipientId.trim()
+                                        ? findContactByDid(availableContacts, recipientId)
+                                        : undefined;
+                                    const hasKnownSyncCapability =
+                                        config === null
+                                            ? true
+                                            : matchedContact
+                                              ? hasContactPostSync(matchedContact)
+                                              : hasLocalPostSync(config, hasOwnSync);
+                                    const isPostDisabled =
+                                        !recipientId.trim() ||
+                                        isResolvingCard ||
+                                        isSendingViaPost ||
+                                        isExporting ||
+                                        !hasKnownSyncCapability;
+                                    return (
+                                        <>
+                                            <Button
+                                                type="button"
+                                                variant={recipientId.trim() && hasKnownSyncCapability ? 'primary' : 'outline'}
+                                                disabled={isPostDisabled}
+                                                onClick={handleSendSigningRequestViaPost}
+                                                data-testid="send-signing-request-post-button"
+                                                className="w-full gap-2 text-xs font-bold py-3 rounded-xl shadow-sm"
+                                            >
+                                                {isSendingViaPost ? <RefreshCw size={14} className="animate-spin" /> : <UploadCloud size={14} />}
+                                                {isSendingViaPost ? t('voucher.signRequest.sendingViaPost') : t('voucher.signRequest.sendViaPostButton')}
+                                            </Button>
+                                            {recipientId.trim() && !hasKnownSyncCapability && (
+                                                <p className="text-[11px] text-theme-light leading-snug px-1">
+                                                    {t('voucher.signRequest.sentViaPostZeroSyncs')}
+                                                </p>
+                                            )}
+                                        </>
+                                    );
+                                })()}
                             </div>
                         </div>
                     ) : (

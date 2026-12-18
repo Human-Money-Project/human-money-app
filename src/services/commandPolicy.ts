@@ -12,6 +12,7 @@ export const COMMAND_ACCESS_POLICY = {
     // Public / Pre-login / Auth Lifecycle
     list_profiles: "public",
     create_profile: "public",
+    rename_profile: "public",
     login: "public",
     login_with_pin: "public",
     recover_wallet_and_set_new_password: "public",
@@ -118,7 +119,6 @@ export const COMMAND_ACCESS_POLICY = {
     create_transfer_bundle: "dailyPay",
     receive_bundle: "dailyPay",
     patch_ui_preferences: "dailyPay",
-    apply_reach_preset: "dailyPay",
     clear_local_cache: "dailyPay",
     process_and_attach_signature: "dailyPay",
     remove_voucher_signature: "dailyPay",
@@ -141,6 +141,7 @@ export const COMMAND_ACCESS_POLICY = {
     remove_wot_provider: "dailyPay",
     refresh_wot_provider_url: "dailyPay",
     set_card_published: "dailyPay",
+    set_card_max_hops: "dailyPay",
     upsert_ad: "dailyPay",
     set_ad_published: "dailyPay",
     renew_ad: "dailyPay",
@@ -191,6 +192,8 @@ export const COMMAND_ACCESS_POLICY = {
     setup_social_recovery_guardians: "full",
     revoke_social_recovery: "full",
     approve_guardian_recovery_request: "full",
+    export_guardian_share_package: "full",
+    import_recovery_package: "full",
 } as const satisfies Record<string, CommandAccessTier>;
 
 export type RegisteredTauriCommand = keyof typeof COMMAND_ACCESS_POLICY;

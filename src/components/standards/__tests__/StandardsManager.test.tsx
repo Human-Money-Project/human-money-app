@@ -311,9 +311,9 @@ description = "Ein Minuto-Gutschein für eine Minute Arbeit."
         // Key rules grid
         expect(inModal.getByText('Minuto Initiative')).toBeInTheDocument();
         expect(inModal.getByText('Maximum 1000 units per voucher')).toBeInTheDocument();
-        expect(inModal.getByText('1Y – 3Y')).toBeInTheDocument();
+        expect(inModal.getByText('1 Year – 3 Years')).toBeInTheDocument();
         expect(inModal.getByText('Yes')).toBeInTheDocument();
-        expect(inModal.getByText('stealth')).toBeInTheDocument();
+        expect(inModal.getByText('Stealth')).toBeInTheDocument();
 
         // Signatures required and roles
         expect(inModal.getByText('1–2')).toBeInTheDocument();
@@ -505,5 +505,108 @@ description = "Ein Minuto-Gutschein für eine Minute Arbeit."
             ).toBeInTheDocument();
         });
         expect(screen.getByText('Minuto Standard')).toBeInTheDocument();
+    });
+
+    it('surfaces non-password inspection errors directly instead of opening password prompt', async () => {
+        const fakeBytes = new Uint8Array([1, 2, 3, 4]);
+        vi.mocked(open).mockResolvedValueOnce('/tmp/dup.standard');
+        vi.mocked(readFile).mockResolvedValueOnce(fakeBytes);
+        vi.mocked(standardsService.inspectStandardFile).mockRejectedValueOnce({
+            code: 'error.standards.alreadyInstalled',
+            message: 'Standard already installed',
+        });
+
+        render(<StandardsManager />);
+        await waitFor(() => {
+            expect(screen.getByText('Minuto Standard')).toBeInTheDocument();
+        });
+
+        fireEvent.click(screen.getByRole('button', { name: /Import Standard/i }));
+
+        await waitFor(() => {
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+            expect(screen.getByText(/already installed/i)).toBeInTheDocument();
+        });
+    });
+
+    it('opens password prompt only when inspectStandardFile requires password', async () => {
+        const fakeBytes = new Uint8Array([5, 6, 7, 8]);
+        vi.mocked(open).mockResolvedValueOnce('/tmp/enc.standard');
+        vi.mocked(readFile).mockResolvedValueOnce(fakeBytes);
+        vi.mocked(standardsService.inspectStandardFile).mockRejectedValueOnce({
+            code: 'error.auth.passwordRequired',
+            message: 'Password required',
+        });
+
+        render(<StandardsManager />);
+        await waitFor(() => {
+            expect(screen.getByText('Minuto Standard')).toBeInTheDocument();
+        });
+
+        fireEvent.click(screen.getByRole('button', { name: /Import Standard/i }));
+
+        const modal = await screen.findByRole('dialog');
+        expect(within(modal).getByText(/Standard Preview & Import/i)).toBeInTheDocument();
+    });
+
+    it('omits parenthetical abbreviation in StandardDetailsModal when abbreviation equals standard name', async () => {
+        vi.mocked(standardsService.parseStandard).mockResolvedValueOnce({
+            ...mockParsedDefinition,
+            immutable: {
+                ...mockParsedDefinition.immutable,
+                identity: {
+                    ...mockParsedDefinition.immutable.identity,
+                    name: 'Minuto',
+                },
+                blueprint: {
+                    ...mockParsedDefinition.immutable.blueprint,
+                    abbreviation: 'minuto',
+                },
+            },
+        });
+
+        render(<StandardsManager />);
+        await waitFor(() => {
+            expect(screen.getByText('Minuto Standard')).toBeInTheDocument();
+        });
+
+        fireEvent.click(screen.getByText('Details'));
+        const modal = screen.getByRole('dialog');
+        const heading = within(modal).getByRole('heading', { name: /Minuto/i });
+        expect(heading.textContent).toBe('Minuto');
+    });
+
+    it('renders ImportStandardModal preview without duplicate abbreviation or mobile-clipping truncation', async () => {
+        const fakeBytes = new Uint8Array([9, 10, 11, 12]);
+        vi.mocked(open).mockResolvedValueOnce('/tmp/minuto.standard');
+        vi.mocked(readFile).mockResolvedValueOnce(fakeBytes);
+        vi.mocked(standardsService.inspectStandardFile).mockResolvedValueOnce({
+            ...mockParsedDefinition,
+            immutable: {
+                ...mockParsedDefinition.immutable,
+                identity: {
+                    ...mockParsedDefinition.immutable.identity,
+                    name: 'Minuto',
+                },
+                blueprint: {
+                    ...mockParsedDefinition.immutable.blueprint,
+                    abbreviation: '',
+                },
+            },
+        });
+
+        render(<StandardsManager />);
+        await waitFor(() => {
+            expect(screen.getByText('Minuto Standard')).toBeInTheDocument();
+        });
+
+        fireEvent.click(screen.getByRole('button', { name: /Import Standard/i }));
+
+        const modal = await screen.findByRole('dialog');
+        const heading = within(modal).getByRole('heading', { name: /Minuto/i });
+        expect(heading.textContent).toBe('Minuto');
+        const uuidLine = within(modal).getByText(/UUID:/i);
+        expect(uuidLine).toHaveClass('break-all');
+        expect(uuidLine).not.toHaveClass('truncate');
     });
 });

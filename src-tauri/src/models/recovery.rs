@@ -58,7 +58,7 @@ pub struct ExportedMnemonicKitDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_prefix: Option<String>,
     pub kit_uri: String,
-    pub qr_svg: String,
+    pub qr_svg: Option<String>,
     pub sync_urls: Vec<String>,
     pub guardian_names: Vec<String>,
 }
@@ -206,7 +206,7 @@ pub struct GuardianRecoveryRequestInspectionDto {
 #[serde(rename_all = "camelCase")]
 pub struct ApproveGuardianRecoveryResultDto {
     pub reply_uri: String,
-    pub reply_qr_svg: String,
+    pub reply_qr_svg: Option<String>,
     pub sas_code: String,
     pub owner_display_name: String,
 }
@@ -234,10 +234,35 @@ pub struct RecoveryCompletionResultDto {
     pub backup_epoch: Option<u64>,
     pub backup_tx_nonce: Option<u64>,
     pub active_voucher_queries_count: usize,
+    #[serde(default)]
+    pub restored_active_vouchers_count: usize,
     pub reconciled_spent_count: usize,
     pub restored_standards_count: usize,
     pub l2_reconciliation_status: String,
     pub pending_restore_l2_reconciliation: bool,
     pub local_collision: Option<crate::models::LocalProfileCollisionDto>,
     pub resolved_sync_targets: Vec<crate::models::ResolvedSyncTargetDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedRecoveryPackageDto {
+    pub package_bytes: Vec<u8>,
+    pub suggested_filename: String,
+    pub guardian_did: String,
+    pub guardian_display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedRecoveryPackageDto {
+    pub kind: String, // "guardian_assign" | "guardian_ack"
+    pub owner_did: Option<String>,
+    pub owner_name: Option<String>,
+    pub ack_package_bytes: Option<Vec<u8>>,
+    pub suggested_ack_filename: Option<String>,
+    pub guardian_did: Option<String>,
+    pub confirmed_count: Option<usize>,
+    pub required_threshold: Option<u8>,
+    pub total_guardians: Option<u8>,
 }

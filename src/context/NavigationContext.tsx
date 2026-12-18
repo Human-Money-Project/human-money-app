@@ -7,6 +7,7 @@ import { authService } from "../services/authService";
 import { logger } from "../utils/log";
 import { useSession } from './SessionContext';
 import { tourBridge } from '../utils/tourBridge';
+import { registerBackHandler } from '../utils/mobileBackHandler';
 
 export interface PendingDroppedFile {
     name: string;
@@ -38,6 +39,14 @@ export function useOptionalNavigation() {
     return useContext(NavigationContext);
 }
 
+const PRE_AUTH_VIEWS: ReadonlySet<AppState['view']> = new Set([
+    'loading',
+    'needs_login',
+    'needs_profile',
+    'needs_recovery',
+    'restore_backup',
+]);
+
 export function NavigationProvider({ children }: { children: ReactNode }) {
     const [appState, setAppState] = useState<AppState>({ view: "loading" });
     const [isSidebarOpen, setSidebarOpen] = useState(false);
@@ -54,10 +63,17 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
     const historyRef = useRef<AppState[]>([]);
     const appStateRef = useRef<AppState>(appState);
     appStateRef.current = appState;
+    const isSidebarOpenRef = useRef(isSidebarOpen);
+    isSidebarOpenRef.current = isSidebarOpen;
 
     const navigate = useCallback((newState: AppState) => {
         const current = appStateRef.current;
-        if (newState.view === 'logged_in' || newState.view === 'needs_login' || newState.view === 'loading') {
+        if (
+            newState.view === 'logged_in' ||
+            newState.view === 'needs_login' ||
+            newState.view === 'loading' ||
+            (PRE_AUTH_VIEWS.has(current.view) && !PRE_AUTH_VIEWS.has(newState.view))
+        ) {
             historyRef.current = [];
         } else if (current.view !== 'loading' && current.view !== newState.view) {
             historyRef.current.push(current);
@@ -137,6 +153,25 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
         getVersion().then(setAppVersion);
         checkProfile();
     }, [checkProfile]);
+
+    useEffect(() => {
+        return registerBackHandler(() => {
+            if (isSidebarOpenRef.current) {
+                setSidebarOpen(false);
+                return true;
+            }
+            const current = appStateRef.current;
+            const hasExplicitBack =
+                ('previousView' in current && Boolean(current.previousView)) ||
+                historyRef.current.length > 0 ||
+                (current.view !== 'logged_in' && !PRE_AUTH_VIEWS.has(current.view));
+            if (hasExplicitBack) {
+                goBack();
+                return true;
+            }
+            return false;
+        });
+    }, [goBack]);
 
     useEffect(() => {
         const initial = tourBridge.getState();

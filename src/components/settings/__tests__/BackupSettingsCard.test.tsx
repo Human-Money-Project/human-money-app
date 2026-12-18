@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-require-imports, no-undef, @typescript-eslint/no-explicit-any */
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { BackupSettingsCard } from '../BackupSettingsCard';
@@ -10,19 +9,20 @@ import { writeFile } from '@tauri-apps/plugin-fs';
 import { updateLastUsedDirectory } from '../../../utils/settingsUtils';
 import { AppConfigDto, UiMode } from '../../../types';
 
-vi.mock('react-i18next', () => {
-    const fs = require('fs');
-    const path = require('path');
-    const enPath = path.resolve(process.cwd(), 'src/locales/en.json');
-    let enTranslations = {};
+vi.mock('react-i18next', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const proc = await import('node:process');
+    const enPath = path.resolve(proc.cwd(), 'src/locales/en.json');
+    let enTranslations: Record<string, string> = {};
     try {
-        enTranslations = JSON.parse(fs.readFileSync(enPath, 'utf-8'));
+        enTranslations = JSON.parse(fs.readFileSync(enPath, 'utf-8')) as Record<string, string>;
     } catch (err) {
         console.error(err);
     }
 
-    const stableT = (key: string, options?: any) => {
-        let val = (enTranslations as Record<string, string>)[key] || key;
+    const stableT = (key: string, options?: Record<string, unknown>) => {
+        let val = enTranslations[key] || key;
         if (options && typeof options === 'object') {
             for (const [k, v] of Object.entries(options)) {
                 val = val.replace(new RegExp(`\\{\\{\\s*${k}\\s*\\}\\}`, 'g'), String(v));
@@ -448,7 +448,7 @@ describe('BackupSettingsCard', () => {
         fireEvent.click(screen.getByRole('button', { name: /Export Backup File/i }));
 
         await waitFor(() => {
-            expect(screen.getByText(/No space left on device/i)).toBeInTheDocument();
+            expect(screen.getByText('Failed to save file.')).toBeInTheDocument();
         });
         expect(backupService.markBackupExported).not.toHaveBeenCalled();
         expect(onConfigUpdated).not.toHaveBeenCalled();
@@ -860,5 +860,90 @@ describe('BackupSettingsCard', () => {
             expect(backupService.exportBackupFile).toHaveBeenCalledTimes(1);
         });
         expect(backupService.syncBackup).not.toHaveBeenCalled();
+    });
+
+    it('refreshes config and maps FORK_DETECTED and STALE_LOCAL_BACKUP errors to localized messages', async () => {
+        const onConfigUpdated = vi.fn();
+        const cfg = createDefaultConfig();
+        const freshCfgFork = {
+            ...createDefaultConfig(),
+            lifecycle: {
+                ...createDefaultConfig().lifecycle,
+                pendingRestoreL2Reconciliation: true,
+            },
+        };
+
+        vi.mocked(settingsService.getConfig).mockResolvedValueOnce(freshCfgFork);
+        vi.mocked(backupService.syncBackup).mockResolvedValueOnce({
+            uploadedTo: 0,
+            paddedBytes: 0,
+            authorizedTargets: 1,
+            errors: ['https://sync1.example/sync.php: FORK_DETECTED: diverging device history'],
+            timestamp: '2026-11-30T10:00:00Z',
+        });
+
+        const { unmount } = renderCard(cfg, onConfigUpdated, 'simple', true);
+        await waitFor(() => expect(screen.getByText(/Active & ready/i)).toBeInTheDocument());
+
+        fireEvent.click(screen.getByTestId('backup-now-button'));
+        await waitFor(() => {
+            expect(settingsService.getConfig).toHaveBeenCalledTimes(1);
+            expect(onConfigUpdated).toHaveBeenCalledWith(freshCfgFork);
+            expect(screen.getByText(/diverging device history \(fork\)/i)).toBeInTheDocument();
+        });
+        expect(screen.queryByText(/FORK_DETECTED:/i)).not.toBeInTheDocument();
+        unmount();
+
+        vi.clearAllMocks();
+        mockProtectAction.mockImplementation(async (cb: (pw: string | null) => Promise<unknown>) =>
+            cb('mock-wallet-pw')
+        );
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue({
+            status: 'ok',
+            lastBackupAt: null,
+            backupDirty: false,
+            syncFolder: null,
+            changedBlobs: 0,
+            syncBackupEnabled: true,
+            lastSyncBackupAt: null,
+            hasAuthorizedSyncBackupTarget: true,
+        });
+        vi.mocked(settingsService.getConfig).mockResolvedValueOnce(cfg);
+        vi.mocked(backupService.syncBackup).mockResolvedValueOnce({
+            uploadedTo: 0,
+            paddedBytes: 0,
+            authorizedTargets: 1,
+            errors: ['https://sync1.example/sync.php: STALE_LOCAL_BACKUP: epoch behind server'],
+            timestamp: '2026-11-30T10:05:00Z',
+        });
+
+        renderCard(cfg, onConfigUpdated, 'simple', true);
+        await waitFor(() => expect(screen.getByText(/Active & ready/i)).toBeInTheDocument());
+
+        fireEvent.click(screen.getByTestId('backup-now-button'));
+        await waitFor(() => {
+            expect(screen.getByText(/newer state already exists on the sync service/i)).toBeInTheDocument();
+        });
+        expect(screen.queryByText(/STALE_LOCAL_BACKUP:/i)).not.toBeInTheDocument();
+    });
+
+    it('hides local backup folder panel on Android while keeping single-file export available', async () => {
+        const originalUaDescriptor = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
+        Object.defineProperty(navigator, 'userAgent', {
+            configurable: true,
+            get: () => 'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 Mobile Safari/537.36',
+        });
+
+        try {
+            renderCard(createDefaultConfig());
+            await waitFor(() => expect(screen.getByText(/Export Single File/i)).toBeInTheDocument());
+
+            expect(screen.queryByText(/Local Backup Folder/i)).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: /Choose Folder/i })).not.toBeInTheDocument();
+        } finally {
+            if (originalUaDescriptor) {
+                Object.defineProperty(navigator, 'userAgent', originalUaDescriptor);
+            }
+        }
     });
 });

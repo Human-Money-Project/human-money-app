@@ -80,11 +80,17 @@ export function VoucherBasicsForm({
         (name, unit) => t("voucher.basics.standardFallbackSummary", { name, unit })
     );
     const validityUnitLabel =
-        validityUnit === "Y"
-            ? t("voucher.basics.years")
-            : validityUnit === "M"
-              ? t("voucher.basics.months")
-              : t("voucher.basics.days");
+        validityValue === 1
+            ? validityUnit === "Y"
+                ? t("voucher.basics.year", "Jahr")
+                : validityUnit === "M"
+                  ? t("voucher.basics.month", "Monat")
+                  : t("voucher.basics.day", "Tag")
+            : validityUnit === "Y"
+              ? t("voucher.basics.years")
+              : validityUnit === "M"
+                ? t("voucher.basics.months")
+                : t("voucher.basics.days");
 
     const validitySection = (
         <Disclosure
@@ -97,9 +103,9 @@ export function VoucherBasicsForm({
             icon={<Clock size={14} className="text-theme-primary" />}
             toggleTestId="voucher-validity-toggle"
             contentTestId="voucher-validity-content"
-            className="border border-theme-subtle rounded-2xl overflow-hidden bg-white/50 dark:bg-slate-900/50"
-            buttonClassName="w-full flex items-center justify-between gap-3 p-3.5 bg-slate-50/70 dark:bg-slate-800/40 hover:bg-slate-100/70 transition-colors text-left cursor-pointer"
-            contentClassName="p-3.5 border-t border-theme-subtle bg-white dark:bg-slate-900"
+            className="border border-theme-subtle rounded-2xl overflow-hidden bg-white/50"
+            buttonClassName="w-full flex items-center justify-between gap-3 p-3.5 bg-slate-50/70 hover:bg-slate-100/70 transition-colors text-left cursor-pointer"
+            contentClassName="p-3.5 border-t border-theme-subtle bg-white"
         >
             <div className="flex gap-2">
                 <Input 
@@ -113,9 +119,9 @@ export function VoucherBasicsForm({
                     onChange={(e) => onValidityUnitChange(e.target.value as "Y" | "M" | "D")}
                     className="w-1/2 bg-white border border-theme-subtle rounded-xl px-4 py-3 text-sm font-bold text-theme-secondary focus:ring-2 focus:ring-theme-primary/10 outline-none shadow-inner-soft appearance-none transition-all"
                 >
-                    <option value="Y">{t('voucher.basics.years')}</option>
-                    <option value="M">{t('voucher.basics.months')}</option>
-                    <option value="D">{t('voucher.basics.days')}</option>
+                    <option value="Y">{validityValue === 1 ? t('voucher.basics.year', 'Jahr') : t('voucher.basics.years')}</option>
+                    <option value="M">{validityValue === 1 ? t('voucher.basics.month', 'Monat') : t('voucher.basics.months')}</option>
+                    <option value="D">{validityValue === 1 ? t('voucher.basics.day', 'Tag') : t('voucher.basics.days')}</option>
                 </select>
             </div>
         </Disclosure>
@@ -382,42 +388,21 @@ export function VoucherBasicsForm({
                                 </div>
                             );
 
-                            if (minGuarantors > 0) {
-                                return (
-                                    <div
-                                        data-testid="required-signatures-card"
-                                        className="p-3.5 bg-amber-500/[0.08] border border-amber-500/20 rounded-2xl flex items-start gap-3 text-amber-900 animate-in fade-in duration-300"
-                                    >
-                                        <FileSignature size={18} className="text-amber-600 shrink-0 mt-0.5" />
-                                        <div className="flex-1 text-xs leading-relaxed space-y-2">
-                                            <p className="font-bold text-amber-950">
-                                                {t('voucher.basics.guarantorRequiredTitle')}
-                                            </p>
-                                            {stepperContent}
-                                        </div>
-                                    </div>
-                                );
-                            }
-
                             return (
-                                <Advanced>
-                                    <Disclosure
-                                        title={
-                                            <span className="text-xs font-bold text-theme-secondary">
-                                                {t('voucher.basics.optionalSignaturesTitle', 'Require additional signatures')}
-                                            </span>
-                                        }
-                                        subtitle={`${totalSelected} / ${maxGuarantors}`}
-                                        icon={<FileSignature size={14} className="text-theme-primary" />}
-                                        toggleTestId="required-signatures-advanced-toggle"
-                                        contentTestId="required-signatures-advanced-content"
-                                        className="border border-theme-subtle rounded-2xl overflow-hidden bg-white/50 dark:bg-slate-900/50"
-                                        buttonClassName="w-full flex items-center justify-between gap-3 p-3.5 bg-slate-50/70 dark:bg-slate-800/40 hover:bg-slate-100/70 transition-colors text-left cursor-pointer"
-                                        contentClassName="p-3.5 border-t border-theme-subtle bg-white dark:bg-slate-900"
-                                    >
+                                <div
+                                    data-testid="required-signatures-card"
+                                    className="p-3.5 bg-amber-500/[0.08] border border-amber-500/20 rounded-2xl flex items-start gap-3 text-amber-900 animate-in fade-in duration-300"
+                                >
+                                    <FileSignature size={18} className="text-amber-600 shrink-0 mt-0.5" />
+                                    <div className="flex-1 text-xs leading-relaxed space-y-2">
+                                        <p className="font-bold text-amber-950">
+                                            {minGuarantors > 0
+                                                ? t('voucher.basics.guarantorRequiredTitle')
+                                                : t('voucher.basics.optionalSignaturesTitle', 'Require additional signatures')}
+                                        </p>
                                         {stepperContent}
-                                    </Disclosure>
-                                </Advanced>
+                                    </div>
+                                </div>
                             );
                         })()}
                     </div>

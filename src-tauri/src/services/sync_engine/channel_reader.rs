@@ -36,36 +36,58 @@ pub(crate) fn save_channel_max_bytes_updates(
     password: Option<&str>,
     updates: &[(String, String, usize)],
 ) {
-    if updates.is_empty() {
+    let mut updated = std::collections::BTreeMap::new();
+    for (write_url, channel, mb) in updates {
+        if *mb > 0 {
+            updated.insert(channel_max_bytes_key(write_url, channel), *mb);
+        }
+    }
+    if updated.is_empty() {
+        return;
+    }
+    persist_channel_max_bytes_diff(
+        state,
+        session,
+        password,
+        &std::collections::BTreeMap::new(),
+        &updated,
+    );
+}
+
+pub(crate) fn persist_channel_max_bytes_diff(
+    state: &AppState,
+    session: &SessionToken,
+    password: Option<&str>,
+    baseline: &std::collections::BTreeMap<String, usize>,
+    updated: &std::collections::BTreeMap<String, usize>,
+) {
+    if updated == baseline {
         return;
     }
     let _ = state.with_session(session, |service| {
-        let mut sync_state: StoredSyncState =
+        let mut latest_sync: StoredSyncState =
             match load_store_or_default(service, STORE_MARKET_SYNC, password) {
                 Ok(s) => s,
                 Err(e) => {
                     log::warn!(
-                        "Failed to load {} before updating channel max bytes: {}",
+                        "Failed to load {} before persisting channel max bytes diff: {}",
                         STORE_MARKET_SYNC.key,
                         e
                     );
                     return Ok(());
                 }
             };
-        let mut changed = false;
-        for (write_url, channel, mb) in updates {
-            if *mb > 0 {
-                let key = channel_max_bytes_key(write_url, channel);
-                if sync_state.channel_max_bytes_by_write_url.get(&key) != Some(mb) {
-                    sync_state.channel_max_bytes_by_write_url.insert(key, *mb);
-                    changed = true;
-                }
-            }
-        }
-        if changed {
-            if let Err(e) = state.save_sync_state(service, &sync_state, password) {
+        let mut merged = updated.clone();
+        crate::state::merge_btree_map_3way(
+            baseline,
+            &mut merged,
+            &latest_sync.channel_max_bytes_by_write_url,
+        );
+        if merged != latest_sync.channel_max_bytes_by_write_url {
+            latest_sync.channel_max_bytes_by_write_url = merged;
+            if let Err(e) = state.save_sync_state(service, &latest_sync, password) {
                 log::warn!(
-                    "Failed to save {} after channel max bytes update: {}",
+                    "Failed to save {} after persisting channel max bytes diff: {}",
                     STORE_MARKET_SYNC.key,
                     e
                 );
@@ -108,7 +130,7 @@ pub(crate) async fn ensure_cached_channel_max_bytes(
         return cached;
     }
     let signer = DropChannelSigner {
-        is_public: false,
+        is_public: drop_desc.slot_id.is_some(),
         master_seed: &id_ctx.master_seed,
         my_ed_sk: &id_ctx.my_ed_sk,
         drop_desc,
@@ -740,7 +762,10 @@ pub(crate) async fn poll_sync_channels(
         return outcome;
     };
 
-    sync_state.last_poll_at = Some(now_secs);
+    if direct_slot_fetches.is_empty() && candidate_read_urls.is_empty() {
+        return outcome;
+    }
+
     let my_x25519_sk = human_money_core::crypto::ed25519_sk_to_x25519_sk(&id_ctx.my_ed_sk);
 
     let mut decode_ctx = SlotDecodeContext {
@@ -853,12 +878,21 @@ pub(crate) async fn poll_sync_channels(
             .await
             {
                 Ok(SlotFetchResult::Modified { bytes: blob, etag }) => {
+                    decode_ctx
+                        .outcome
+                        .sync_health_updates
+                        .push((read_url.clone(), true));
                     if let Some(et) = etag {
                         decode_ctx.sync_state.slot_etags.insert(delta_etag_key, et);
                     }
                     process_card_slot_blob(&mut decode_ctx, &blob, &read_url, &slot_id, true);
                 }
-                Ok(SlotFetchResult::NotModified) => {}
+                Ok(SlotFetchResult::NotModified) => {
+                    decode_ctx
+                        .outcome
+                        .sync_health_updates
+                        .push((read_url.clone(), true));
+                }
                 Ok(SlotFetchResult::NotFound) => {
                     decode_ctx.sync_state.slot_etags.remove(&delta_etag_key);
                 }
@@ -1121,6 +1155,10 @@ pub(crate) async fn poll_sync_channels(
         }
     }
 
+    if outcome.sync_health_updates.iter().any(|(_, ok)| *ok) {
+        sync_state.last_poll_at = Some(now_secs);
+    }
+
     outcome
 }
 
@@ -1281,21 +1319,40 @@ pub async fn probe_public_sync_impl(
     )?;
 
     let (access_pubkey, authorized_channels) = if let Some(id_ctx) = id_ctx_opt {
-        let (_r_sk, _r_vk, access_pubkey) =
-            humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &canonical_url)
-                .map_err(|e| FrontendError::from(e.to_string()))?;
+        let mut stealth_channels = Vec::new();
+        if let Ok(stealth_pk) =
+            humoco_market::derive_member_stealth_pubkey(&id_ctx.my_ed_sk, &clean_drop_pub)
+        {
+            stealth_channels = probe_public_sync_capabilities(
+                &probe_client,
+                &canonical_url,
+                &stealth_pk,
+                id_ctx.my_prefix.as_deref(),
+                state,
+                &auth.token,
+                pw,
+            )
+            .await;
+        }
+        if !stealth_channels.is_empty() {
+            (String::new(), stealth_channels)
+        } else {
+            let (_r_sk, _r_vk, access_pubkey) =
+                humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &canonical_url)
+                    .map_err(|e| FrontendError::from(e.to_string()))?;
 
-        let authorized_channels = probe_public_sync_capabilities(
-            &probe_client,
-            &canonical_url,
-            &access_pubkey,
-            id_ctx.my_prefix.as_deref(),
-            state,
-            &auth.token,
-            pw,
-        )
-        .await;
-        (access_pubkey, authorized_channels)
+            let authorized_channels = probe_public_sync_capabilities(
+                &probe_client,
+                &canonical_url,
+                &access_pubkey,
+                id_ctx.my_prefix.as_deref(),
+                state,
+                &auth.token,
+                pw,
+            )
+            .await;
+            (access_pubkey, authorized_channels)
+        }
     } else {
         (String::new(), Vec::new())
     };
@@ -1328,13 +1385,14 @@ pub async fn save_public_sync_impl(
 
     let auth = state.authorize_session(crate::state::RequiredAccess::Full, password.as_deref())?;
     let pw = auth.pw();
-    let id_ctx = state.with_session_required(
+    let (id_ctx, existing_public_has_key) = state.with_session_required(
         &auth.token,
         "Active wallet changed before public sync could be prepared",
         |service| {
             let policy = state
                 .get_or_load_security_policy(service, pw)
                 .map_err(FrontendError::from)?;
+            let mut has_pub_key = false;
             if let Some(existing) = policy
                 .public_syncs
                 .iter()
@@ -1347,14 +1405,24 @@ pub async fn save_public_sync_impl(
                         canonical_url, pinned, clean_drop_pub
                     )));
                 }
+                has_pub_key = !existing.access_pubkey.trim().is_empty();
             }
-            SyncIdentityContext::from_service(service, pw)
+            if let Some(existing) = policy
+                .market_selected_syncs
+                .iter()
+                .find(|d| normalize_sync_url(&d.write_url) == canonical_url)
+            {
+                let pinned = existing.drop_pub.trim();
+                if !pinned.is_empty() && !drop_pub_matches(pinned, &clean_drop_pub) {
+                    return Err(FrontendError::from(format!(
+                        "Public sync key pin mismatch for {}: existing {}, got {}",
+                        canonical_url, pinned, clean_drop_pub
+                    )));
+                }
+            }
+            Ok((SyncIdentityContext::from_service(service, pw)?, has_pub_key))
         },
     )?;
-
-    let (_r_sk, _r_vk, access_pubkey) =
-        humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &canonical_url)
-            .map_err(|e| FrontendError::from(e.to_string()))?;
 
     let probe_client = sync_client::create_sync_probe_client();
     let info_opt = sync_client::fetch_sync_info(&probe_client, &canonical_url)
@@ -1381,16 +1449,80 @@ pub async fn save_public_sync_impl(
         .filter(|u| !u.is_empty() && sync_client::validate_sync_url(u).is_ok())
         .or_else(|| info_opt.as_ref().and_then(|i| i.register_url.clone()));
 
-    let authorized_channels = probe_public_sync_capabilities(
-        &probe_client,
-        &canonical_url,
-        &access_pubkey,
-        id_ctx.my_prefix.as_deref(),
-        state,
-        &auth.token,
-        pw,
-    )
-    .await;
+    let mut used_stealth = false;
+    let mut authorized_channels = Vec::new();
+    let mut resolved_r_pub: Option<String> = None;
+
+    if existing_public_has_key {
+        let (_r_sk, _r_vk, r_pub) =
+            humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &canonical_url)
+                .map_err(|e| FrontendError::from(e.to_string()))?;
+        let r_channels = probe_public_sync_capabilities(
+            &probe_client,
+            &canonical_url,
+            &r_pub,
+            id_ctx.my_prefix.as_deref(),
+            state,
+            &auth.token,
+            pw,
+        )
+        .await;
+        resolved_r_pub = Some(r_pub);
+        authorized_channels = r_channels;
+    }
+
+    if authorized_channels.is_empty() {
+        if let Ok(stealth_pk) =
+            humoco_market::derive_member_stealth_pubkey(&id_ctx.my_ed_sk, &clean_drop_pub)
+        {
+            let stealth_channels = probe_public_sync_capabilities(
+                &probe_client,
+                &canonical_url,
+                &stealth_pk,
+                id_ctx.my_prefix.as_deref(),
+                state,
+                &auth.token,
+                pw,
+            )
+            .await;
+            if !stealth_channels.is_empty() {
+                used_stealth = true;
+                authorized_channels = stealth_channels;
+            }
+        }
+    }
+
+    let access_pubkey = if used_stealth {
+        String::new()
+    } else {
+        let r_pub = match resolved_r_pub {
+            Some(existing_r) => existing_r,
+            None => {
+                let (_r_sk, _r_vk, derived_r) = humoco_market::derive_public_drop_keypair(
+                    &id_ctx.master_seed,
+                    &canonical_url,
+                )
+                .map_err(|e| FrontendError::from(e.to_string()))?;
+                authorized_channels = probe_public_sync_capabilities(
+                    &probe_client,
+                    &canonical_url,
+                    &derived_r,
+                    id_ctx.my_prefix.as_deref(),
+                    state,
+                    &auth.token,
+                    pw,
+                )
+                .await;
+                derived_r
+            }
+        };
+        if authorized_channels.is_empty() && clean_register_url.is_none() && !existing_public_has_key {
+            // Private sync without public registration page: keep access_pubkey empty so UI hides R_hex64 copy button
+            String::new()
+        } else {
+            r_pub
+        }
+    };
 
     let final_enabled = {
         // Serialize SecurityPolicy + OwnMarketProfile RMW under market_op_lock, and drop it before
@@ -1401,42 +1533,15 @@ pub async fn save_public_sync_impl(
             "Active wallet changed before public sync could be saved",
             |service| {
                 let now_secs = sync_client::current_unix_timestamp();
-                let mut stored = StoredPublicSync {
-                    write_url: canonical_url.clone(),
-                    read_url: norm_read_url.clone(),
-                    drop_pub: clean_drop_pub.clone(),
-                    register_url: clean_register_url.clone(),
-                    access_pubkey: access_pubkey.clone(),
-                    enabled,
-                    authorized_channels: authorized_channels.clone(),
-                    status: if !authorized_channels.is_empty() {
-                        "active".to_string()
-                    } else {
-                        "pending_auth".to_string()
-                    },
-                    ..Default::default()
-                };
-
-                if let Some(ref info) = info_opt {
-                    if let Some(ref notice) = info.revocation {
-                        if sync_client::verify_revocation_notice(notice, &clean_drop_pub).is_ok() {
-                            apply_revocation_notice(&mut stored, notice, now_secs);
-                        }
-                    }
-                }
-                if is_endpoint_revoked(&stored.status) {
-                    stored.enabled = false;
-                }
-
                 let mut policy = state
                     .get_or_load_security_policy(service, pw)
                     .map_err(FrontendError::from)?;
-                if let Some(pos) = policy
-                    .public_syncs
+
+                if let Some(existing) = policy
+                    .market_selected_syncs
                     .iter()
-                    .position(|d| normalize_sync_url(&d.write_url) == canonical_url)
+                    .find(|d| normalize_sync_url(&d.write_url) == canonical_url)
                 {
-                    let existing = &mut policy.public_syncs[pos];
                     let pinned = existing.drop_pub.trim();
                     if !pinned.is_empty() && !drop_pub_matches(pinned, &clean_drop_pub) {
                         return Err(FrontendError::from(format!(
@@ -1444,35 +1549,177 @@ pub async fn save_public_sync_impl(
                             canonical_url, pinned, clean_drop_pub
                         )));
                     }
-                    if crate::state::is_revocation_effective(existing, now_secs) {
-                        stored.status = "revoked".to_string();
-                        stored.enabled = false;
-                        stored.sunset_at = existing.sunset_at;
-                        stored.revocation_reason = existing.revocation_reason.clone();
-                        stored.replacement = existing.replacement.clone();
-                    } else if existing.status.eq_ignore_ascii_case("deprecating")
-                        && info_opt.is_none()
-                    {
-                        stored.status = existing.status.clone();
-                        stored.sunset_at = existing.sunset_at;
-                        stored.revocation_reason = existing.revocation_reason.clone();
-                        stored.replacement = existing.replacement.clone();
-                    }
-                    policy.public_syncs[pos] = stored;
-                } else {
-                    policy.public_syncs.push(stored);
                 }
 
-                let stored_enabled = policy
+                let existing_public_pos = policy
                     .public_syncs
                     .iter()
-                    .find(|d| normalize_sync_url(&d.write_url) == canonical_url)
-                    .is_some_and(|d| d.enabled);
+                    .position(|d| normalize_sync_url(&d.write_url) == canonical_url);
+                if let Some(pos) = existing_public_pos {
+                    let pinned = policy.public_syncs[pos].drop_pub.trim();
+                    if !pinned.is_empty() && !drop_pub_matches(pinned, &clean_drop_pub) {
+                        return Err(FrontendError::from(format!(
+                            "Public sync key pin mismatch for {}: existing {}, got {}",
+                            canonical_url, pinned, clean_drop_pub
+                        )));
+                    }
+                }
+
+                let verified_revocation = info_opt.as_ref().and_then(|info| {
+                    info.revocation.as_ref().filter(|notice| {
+                        sync_client::verify_revocation_notice(notice, &clean_drop_pub).is_ok()
+                    })
+                });
+                let is_existing_public_revoked = existing_public_pos
+                    .is_some_and(|pos| crate::state::is_revocation_effective(&mut policy.public_syncs[pos], now_secs));
+                let is_newly_revoked = verified_revocation.is_some_and(|notice| {
+                    notice.effective_at <= now_secs
+                });
+
+                let existing_selected_pos = policy
+                    .market_selected_syncs
+                    .iter()
+                    .position(|d| normalize_sync_url(&d.write_url) == canonical_url);
+                let replace_stealth_slot = if existing_selected_pos.is_some()
+                    || policy.market_selected_syncs.len() < humoco_market::MAX_CARD_DROPS
+                {
+                    None
+                } else {
+                    policy
+                        .market_selected_syncs
+                        .iter()
+                        .position(|s| is_endpoint_revoked(&s.status))
+                        .or_else(|| {
+                            policy.market_selected_syncs.iter().position(|s| {
+                                let norm_s = normalize_sync_url(&s.write_url);
+                                policy
+                                    .disabled_sync_urls
+                                    .iter()
+                                    .any(|u| normalize_sync_url(u) == norm_s)
+                            })
+                        })
+                        .or_else(|| {
+                            enabled.then_some(policy.market_selected_syncs.len().saturating_sub(1))
+                        })
+                };
+                let can_promote_stealth = existing_selected_pos.is_some()
+                    || policy.market_selected_syncs.len() < humoco_market::MAX_CARD_DROPS
+                    || replace_stealth_slot.is_some();
+
+                let stored_enabled = if used_stealth
+                    && !is_existing_public_revoked
+                    && !is_newly_revoked
+                    && can_promote_stealth
+                {
+                    // Promote/save as stealth sync in market_selected_syncs and purge any stale public_syncs entry
+                    let mut desc = FrontendSyncDescriptor {
+                        write_url: canonical_url.clone(),
+                        read_url: norm_read_url.clone(),
+                        slot_id: None,
+                        drop_pub: clean_drop_pub.clone(),
+                        last_seen_at: Some(now_secs),
+                        last_error_at: None,
+                        fail_count: 0,
+                        status: "active".to_string(),
+                        last_probed_at: Some(now_secs),
+                        ..Default::default()
+                    };
+                    if let Some(notice) = verified_revocation {
+                        apply_revocation_notice(&mut desc, notice, now_secs);
+                    }
+                    if let Some(pos) = existing_selected_pos {
+                        if crate::state::is_revocation_effective(
+                            &mut policy.market_selected_syncs[pos],
+                            now_secs,
+                        ) {
+                            let existing_sel = &policy.market_selected_syncs[pos];
+                            desc.status = "revoked".to_string();
+                            desc.sunset_at = existing_sel.sunset_at;
+                            desc.revocation_reason = existing_sel.revocation_reason.clone();
+                            desc.replacement = existing_sel.replacement.clone();
+                        }
+                    }
+                    let stealth_enabled =
+                        enabled && !is_newly_revoked && !is_endpoint_revoked(&desc.status);
+                    if let Some(pos) = existing_selected_pos {
+                        policy.market_selected_syncs[pos] = desc;
+                    } else if let Some(slot_idx) = replace_stealth_slot {
+                        policy.market_selected_syncs[slot_idx] = desc;
+                    } else {
+                        policy.market_selected_syncs.push(desc);
+                    }
+                    policy
+                        .public_syncs
+                        .retain(|d| normalize_sync_url(&d.write_url) != canonical_url);
+                    if stealth_enabled {
+                        policy
+                            .disabled_sync_urls
+                            .retain(|u| normalize_sync_url(u) != canonical_url);
+                    } else if !policy
+                        .disabled_sync_urls
+                        .iter()
+                        .any(|u| normalize_sync_url(u) == canonical_url)
+                    {
+                        policy.disabled_sync_urls.insert(canonical_url.clone());
+                    }
+                    stealth_enabled
+                } else {
+                    let mut stored = StoredPublicSync {
+                        write_url: canonical_url.clone(),
+                        read_url: norm_read_url.clone(),
+                        drop_pub: clean_drop_pub.clone(),
+                        register_url: clean_register_url.clone(),
+                        access_pubkey: access_pubkey.clone(),
+                        enabled,
+                        authorized_channels: authorized_channels.clone(),
+                        status: if !authorized_channels.is_empty() {
+                            "active".to_string()
+                        } else {
+                            "pending_auth".to_string()
+                        },
+                        ..Default::default()
+                    };
+
+                    if let Some(notice) = verified_revocation {
+                        apply_revocation_notice(&mut stored, notice, now_secs);
+                    }
+                    if is_endpoint_revoked(&stored.status) {
+                        stored.enabled = false;
+                    }
+
+                    if let Some(pos) = existing_public_pos {
+                        let existing = &mut policy.public_syncs[pos];
+                        if crate::state::is_revocation_effective(existing, now_secs) {
+                            stored.status = "revoked".to_string();
+                            stored.enabled = false;
+                            stored.sunset_at = existing.sunset_at;
+                            stored.revocation_reason = existing.revocation_reason.clone();
+                            stored.replacement = existing.replacement.clone();
+                        } else if existing.status.eq_ignore_ascii_case("deprecating")
+                            && info_opt.is_none()
+                        {
+                            stored.status = existing.status.clone();
+                            stored.sunset_at = existing.sunset_at;
+                            stored.revocation_reason = existing.revocation_reason.clone();
+                            stored.replacement = existing.replacement.clone();
+                        }
+                        policy.public_syncs[pos] = stored;
+                    } else {
+                        policy.public_syncs.push(stored);
+                    }
+
+                    policy
+                        .public_syncs
+                        .iter()
+                        .find(|d| normalize_sync_url(&d.write_url) == canonical_url)
+                        .is_some_and(|d| d.enabled)
+                };
 
                 let updated_profile = super::admin::build_resigned_own_card_profile_for_policy(
                     state, service, &policy, pw,
                 );
 
+                let policy_for_reachability = policy.clone();
                 let mut batch = ProfileBatchCommit::new();
                 batch.security_policy(policy);
                 if let Some(prof) = updated_profile {
@@ -1481,6 +1728,16 @@ pub async fn save_public_sync_impl(
                 batch
                     .commit(state, service, pw)
                     .map_err(FrontendError::from)?;
+                let reachability_updates = if info_opt.is_some() {
+                    vec![(canonical_url.clone(), false)]
+                } else {
+                    Vec::new()
+                };
+                state.update_public_sync_reachability(
+                    service,
+                    &reachability_updates,
+                    Some(&policy_for_reachability),
+                );
                 Ok(stored_enabled)
             },
         )?
@@ -1529,12 +1786,23 @@ pub async fn remove_public_sync_impl(
     let canonical_url = humoco_market::canonicalize_write_url(&write_url)
         .map_err(|e| FrontendError::from(e.to_string()))?;
 
-    if delete_remote_slots {
-        let id_ctx = state.with_session_required(
-            &auth.token,
-            "Active wallet changed before public sync deletion could be prepared",
-            |service| SyncIdentityContext::from_service(service, pw),
-        )?;
+    let (id_ctx, has_remote_public_key) = state.with_session_required(
+        &auth.token,
+        "Active wallet changed before public sync deletion could be prepared",
+        |service| {
+            let policy = state
+                .get_or_load_security_policy(service, pw)
+                .map_err(FrontendError::from)?;
+            let has_key = policy
+                .public_syncs
+                .iter()
+                .find(|d| normalize_sync_url(&d.write_url) == canonical_url)
+                .is_some_and(|d| !d.access_pubkey.trim().is_empty());
+            Ok((SyncIdentityContext::from_service(service, pw)?, has_key))
+        },
+    )?;
+
+    if delete_remote_slots && has_remote_public_key {
         let (r_sk, _, _) =
             humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &canonical_url)
                 .map_err(|e| FrontendError::from(e.to_string()))?;
@@ -1614,6 +1882,7 @@ pub async fn remove_public_sync_impl(
                         poll_cache
                     });
 
+                let policy_for_reachability = policy.clone();
                 let mut batch = ProfileBatchCommit::new();
                 batch.security_policy(policy);
                 if let Some(prof) = updated_profile {
@@ -1631,6 +1900,11 @@ pub async fn remove_public_sync_impl(
                 batch
                     .commit(state, service, pw)
                     .map_err(FrontendError::from)?;
+                state.update_public_sync_reachability(
+                    service,
+                    &[(canonical_url.clone(), false)],
+                    Some(&policy_for_reachability),
+                );
 
                 if let Some(mut backup_state) = load_store_opt(service, STORE_BACKUP_SYNC_STATE, pw)
                     .map_err(FrontendError::from)?
@@ -2958,5 +3232,80 @@ mod tests {
                 .get(&channel_max_bytes_key(pinned_write, "card")),
             Some(&65_536)
         );
+    }
+
+    #[test]
+    fn persist_channel_max_bytes_diff_merges_3way_and_preserves_state_on_load_error() {
+        let dir_guard = TempDirGuard(crate::test_support::temp_test_dir("persist_max_bytes_3way"));
+        let pw = "StrongPassword123!";
+        let svc = crate::test_support::setup_test_app(
+            &dir_guard.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let state = crate::test_support::create_test_state(svc);
+        let auth = state
+            .authorize_session(crate::state::RequiredAccess::Unlocked, Some(pw))
+            .unwrap();
+
+        let post_key = channel_max_bytes_key("https://sync.example.org/sync.php", "post");
+        let evicted_post_key = channel_max_bytes_key("https://old.example.org/sync.php", "post");
+        let concurrent_card_key = channel_max_bytes_key("https://sync.example.org/sync.php", "card");
+
+        // Snapshot baseline as seen at start of outbox flush.
+        let mut baseline = std::collections::BTreeMap::new();
+        baseline.insert(evicted_post_key.clone(), 524_288);
+        baseline.insert(concurrent_card_key.clone(), 131_072);
+
+        // Concurrent card_sync updated :card to 65_536 and updated unrelated fields in STORE_MARKET_SYNC.
+        {
+            let mut s = state.lock_service().unwrap();
+            let mut concurrent_sync = StoredSyncState {
+                channel_max_bytes_by_write_url: baseline.clone(),
+                last_upload_at: Some(1_760_000_123),
+                ..Default::default()
+            };
+            concurrent_sync
+                .channel_max_bytes_by_write_url
+                .insert(concurrent_card_key.clone(), 65_536);
+            concurrent_sync
+                .etags_by_read_url
+                .insert("https://sync.example.org/d/card".to_string(), "\"etag-1\"".to_string());
+            state.save_sync_state(&mut s, &concurrent_sync, Some(pw)).unwrap();
+        }
+
+        // Outbox evicted stale old :post limit and added new :post limit.
+        let mut working = baseline.clone();
+        working.remove(&evicted_post_key);
+        working.insert(post_key.clone(), 262_144);
+
+        persist_channel_max_bytes_diff(&state, &auth.token, Some(pw), &baseline, &working);
+
+        // 1. Wrong password during load_store_or_default must NOT wipe STORE_MARKET_SYNC with default.
+        let mut working_next = working.clone();
+        working_next.insert(post_key.clone(), 32_768);
+        persist_channel_max_bytes_diff(&state, &auth.token, Some("WrongPass!"), &working, &working_next);
+
+        let mut s = state.lock_service().unwrap();
+        let after: StoredSyncState =
+            crate::state::load_store_opt(&mut s, crate::state::STORE_MARKET_SYNC, Some(pw))
+                .unwrap()
+                .expect("STORE_MARKET_SYNC must still exist after wrong-password abort");
+        assert_eq!(after.last_upload_at, Some(1_760_000_123));
+        assert_eq!(
+            after.etags_by_read_url.get("https://sync.example.org/d/card").map(String::as_str),
+            Some("\"etag-1\"")
+        );
+        assert_eq!(
+            after.channel_max_bytes_by_write_url.get(&concurrent_card_key),
+            Some(&65_536),
+            "Concurrent :card limit update must survive 3-way merge"
+        );
+        assert_eq!(
+            after.channel_max_bytes_by_write_url.get(&post_key),
+            Some(&262_144)
+        );
+        assert!(!after.channel_max_bytes_by_write_url.contains_key(&evicted_post_key));
     }
 }

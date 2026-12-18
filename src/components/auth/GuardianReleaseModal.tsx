@@ -14,6 +14,7 @@ import { postService } from '../../services/postService';
 import { GuardianRecoveryRequestInspectionDto, ApproveGuardianRecoveryResultDto } from '../../types';
 import { copyToClipboard } from '../../utils/clipboard';
 import { translateError } from '../../utils/errorHelper';
+import { openFileAsBytes, saveBytesToFile } from '../../utils/fileIo';
 import {
     CheckCircle2,
     Copy,
@@ -23,6 +24,7 @@ import {
     Clock,
     RefreshCw,
     QrCode,
+    Upload,
 } from 'lucide-react';
 
 interface GuardianReleaseModalProps {
@@ -49,6 +51,8 @@ export const GuardianReleaseModal: React.FC<GuardianReleaseModalProps> = ({
 
     const [isInspecting, setIsInspecting] = useState<boolean>(false);
     const [isSyncingInbox, setIsSyncingInbox] = useState<boolean>(false);
+    const [isImportingPackage, setIsImportingPackage] = useState<boolean>(false);
+    const [packageImportedHint, setPackageImportedHint] = useState<string>('');
     const [isApproving, setIsApproving] = useState<boolean>(false);
     const [errorMsg, setErrorMsg] = useState<string>('');
     const [copied, setCopied] = useState<boolean>(false);
@@ -122,6 +126,8 @@ export const GuardianReleaseModal: React.FC<GuardianReleaseModalProps> = ({
             setApprovalResult(null);
             setIsInspecting(false);
             setIsSyncingInbox(false);
+            setIsImportingPackage(false);
+            setPackageImportedHint('');
             setIsApproving(false);
             setErrorMsg('');
             setCopied(false);
@@ -213,6 +219,71 @@ export const GuardianReleaseModal: React.FC<GuardianReleaseModalProps> = ({
         }
     };
 
+    const handleImportWardPackage = async () => {
+        setIsImportingPackage(true);
+        setErrorMsg('');
+        setPackageImportedHint('');
+        try {
+            const file = await openFileAsBytes({
+                filters: [
+                    {
+                        name: t('transfer.importFile.recoveryFilter', {
+                            defaultValue: 'Wiederherstellungs-Paket (.hmcrec)',
+                        }),
+                        extensions: ['hmcrec'],
+                    },
+                ],
+                protectAction: session?.protectAction,
+            });
+            if (!file) return;
+            if (!session?.protectAction) {
+                setErrorMsg(t('auth.unlockFullAccess'));
+                return;
+            }
+            const imported = await session.protectAction(
+                async (pwd) => {
+                    return await recoveryService.importRecoveryPackage(
+                        file.bytes,
+                        pwd || undefined,
+                    );
+                },
+                { requireFullAccess: true },
+            );
+            if (!imported) return;
+            if (imported.ackPackageBytes && imported.ackPackageBytes.length > 0) {
+                await saveBytesToFile(imported.ackPackageBytes, {
+                    defaultFilename: imported.suggestedAckFilename || 'recovery_ack.hmcrec',
+                    filters: [
+                        {
+                            name: t('transfer.importFile.recoveryFilter', {
+                                defaultValue: 'Wiederherstellungs-Paket (.hmcrec)',
+                            }),
+                            extensions: ['hmcrec'],
+                        },
+                    ],
+                    protectAction: session?.protectAction,
+                });
+            }
+            setPackageImportedHint(
+                imported.kind === 'guardian_ack'
+                    ? t('backup.recoveryAckImportedDesc', {
+                          confirmed: imported.confirmedCount ?? 0,
+                          threshold: imported.requiredThreshold ?? 0,
+                      })
+                    : t('backup.recoveryShareImportedDesc', {
+                          name: imported.ownerName || imported.ownerDid || '',
+                      }),
+            );
+            if (requestUri.trim()) {
+                await inspectUri(requestUri, true);
+            }
+        } catch (err) {
+            setErrorMsg(translateError(err, t));
+        } finally {
+            setIsImportingPackage(false);
+        }
+    };
+
     if (!isOpen) return null;
 
     return (
@@ -237,7 +308,7 @@ export const GuardianReleaseModal: React.FC<GuardianReleaseModalProps> = ({
                         <div className="p-4 bg-emerald-500/10 border border-emerald-500/20 rounded-2xl flex items-center gap-3">
                             <CheckCircle2 size={24} className="text-emerald-500 shrink-0" />
                             <div>
-                                <h4 className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                                <h4 className="text-xs font-bold text-emerald-800">
                                     {t('backup.releaseSuccessTitle')}
                                 </h4>
                                 <p className="text-xs text-theme-secondary mt-0.5 font-medium">
@@ -264,17 +335,15 @@ export const GuardianReleaseModal: React.FC<GuardianReleaseModalProps> = ({
                             </div>
                         )}
 
-                        {approvalResult.replyQrSvg && (
-                            <div className="flex justify-center">
-                                <QrCodeDisplay
-                                    svg={approvalResult.replyQrSvg}
-                                    value={approvalResult.replyUri}
-                                    size={192}
-                                    ariaLabel={t('backup.releaseSuccessTitle')}
-                                    qrTestId="guardian-reply-qr"
-                                />
-                            </div>
-                        )}
+                        <div className="flex justify-center">
+                            <QrCodeDisplay
+                                svg={approvalResult.replyQrSvg}
+                                value={approvalResult.replyUri}
+                                size={256}
+                                ariaLabel={t('backup.releaseSuccessTitle')}
+                                qrTestId="guardian-reply-qr"
+                            />
+                        </div>
 
                         <div className="space-y-2">
                             <Input
@@ -412,23 +481,36 @@ export const GuardianReleaseModal: React.FC<GuardianReleaseModalProps> = ({
                                         variant="warning"
                                         data-testid="guardian-no-wards-banner"
                                         action={
-                                            <Button
-                                                type="button"
-                                                variant="secondary"
-                                                size="xs"
-                                                data-testid="sync-inbox-for-ward-btn"
-                                                disabled={isSyncingInbox || isInspecting}
-                                                onClick={() => void handleSyncInboxForWards()}
-                                            >
-                                                <RefreshCw
-                                                    size={12}
-                                                    className={`mr-1 ${isSyncingInbox ? 'animate-spin' : ''}`}
-                                                />
-                                                {t('backup.syncInboxNowButton')}
-                                            </Button>
+                                            <div className="flex flex-wrap gap-2">
+                                                <Button
+                                                    type="button"
+                                                    variant="secondary"
+                                                    size="xs"
+                                                    data-testid="sync-inbox-for-ward-btn"
+                                                    disabled={isSyncingInbox || isInspecting || isImportingPackage}
+                                                    onClick={() => void handleSyncInboxForWards()}
+                                                >
+                                                    <RefreshCw
+                                                        size={12}
+                                                        className={`mr-1 ${isSyncingInbox ? 'animate-spin' : ''}`}
+                                                    />
+                                                    {t('backup.syncInboxNowButton')}
+                                                </Button>
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="xs"
+                                                    data-testid="import-recovery-package-in-release-btn"
+                                                    disabled={isSyncingInbox || isInspecting || isImportingPackage}
+                                                    onClick={() => void handleImportWardPackage()}
+                                                >
+                                                    <Upload size={12} className="mr-1" />
+                                                    {t('backup.importRecoveryShareFileButton')}
+                                                </Button>
+                                            </div>
                                         }
                                     >
-                                        {t('backup.noWardsInVaultHint')}
+                                        {packageImportedHint || t('backup.noWardsInVaultHint')}
                                     </AlertBanner>
                                 )}
 

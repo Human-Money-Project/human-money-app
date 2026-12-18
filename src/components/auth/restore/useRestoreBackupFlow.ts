@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { open } from '@tauri-apps/plugin-dialog';
 import { readFile } from '@tauri-apps/plugin-fs';
+import { pickFileOrDirectoryPath } from '../../../utils/fileIo';
 import { SeedPhraseValue } from '../SeedPhraseInput';
 import { backupService } from '../../../services/backupService';
 import { recoveryService } from '../../../services/recoveryService';
@@ -407,15 +407,12 @@ export function useRestoreBackupFlow({
     const handleSelectSource = async (directory: boolean) => {
         setFeedback(null);
         try {
-            const selected = await open({
-                multiple: false,
+            const path = await pickFileOrDirectoryPath({
                 directory,
                 ...(directory
                     ? {}
                     : { filters: [{ name: 'Human Money Backup', extensions: ['hmcbackup'] }] }),
             });
-            if (!selected) return;
-            const path = typeof selected === 'string' ? selected : selected[0];
             if (path) {
                 if (!directory && path.trim().toLowerCase().startsWith('content://')) {
                     const bytes = await readFile(path);
@@ -569,10 +566,20 @@ export function useRestoreBackupFlow({
                     l2ReconciliationStatus: res.l2ReconciliationStatus,
                 });
             }
+            const statusSettled =
+                res.l2ReconciliationStatus === 'reconciled' ||
+                res.l2ReconciliationStatus === 'no_anchored_vouchers';
+            const isSettled = !res.pendingRestoreL2Reconciliation && statusSettled;
             setFeedback(
-                res.l2ReconciliationStatus === 'reconciled'
+                isSettled
                     ? { type: 'success', message: t('profile.backupRestoreReconcileSuccess') }
-                    : { type: 'error', message: t('profile.backupRestoreReconcileOffline') }
+                    : {
+                          type: 'error',
+                          message:
+                              res.pendingRestoreL2Reconciliation && statusSettled
+                                  ? t('transfer.pendingL2ReconciliationStillBlocked')
+                                  : t('profile.backupRestoreReconcileOffline'),
+                      }
             );
         } catch (err) {
             if (!mountedRef.current || seq !== opSeqRef.current) return;

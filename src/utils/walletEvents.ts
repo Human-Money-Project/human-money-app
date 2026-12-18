@@ -116,7 +116,10 @@ export function resolveEventCounterpartyLabel(
 export function formatWalletEventAmount(event: WalletEvent): string {
     const { amount, displayCurrency } = event.bffData;
     if (!displayCurrency) return '';
-    return `${amount} ${displayCurrency}`;
+    const trimmed = String(amount ?? '').trim();
+    if (!trimmed) return displayCurrency;
+    const decimals = Math.min(18, getDecimalFractionLength(trimmed));
+    return `${formatAmount(trimmed, decimals)} ${displayCurrency}`;
 }
 
 /**
@@ -358,6 +361,23 @@ export function formatSignedNetBalance(amountStr?: string): string {
     const decimals = Math.min(18, Math.max(2, getDecimalFractionLength(trimmed, true)));
     const formatted = formatAmount(Math.abs(num), decimals);
     return num > 0 ? `+${formatted}` : `-${formatted}`;
+}
+
+export const VOUCHER_EXPIRING_SOON_DAYS = 180;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Returns true if the voucher has a valid expiry strictly in the future and
+ * within `VOUCHER_EXPIRING_SOON_DAYS` (180 days) from `referenceTimeMs`.
+ */
+export function isVoucherExpiringSoon(
+    validUntil: string | undefined,
+    referenceTimeMs: number = Date.now(),
+): boolean {
+    if (!validUntil) return false;
+    const expiryMs = new Date(validUntil).getTime();
+    if (Number.isNaN(expiryMs)) return false;
+    return expiryMs > referenceTimeMs && expiryMs <= referenceTimeMs + VOUCHER_EXPIRING_SOON_DAYS * DAY_MS;
 }
 
 export function formatRelativeExpiry(

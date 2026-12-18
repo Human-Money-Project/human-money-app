@@ -4,7 +4,15 @@ import { readFile, writeFile } from '@tauri-apps/plugin-fs';
 
 vi.unmock('../settingsUtils');
 
-import { canRevealInDir, openFileAsBytes, pickDirectoryPath, saveBytesToFile } from '../fileIo';
+import {
+    canRevealInDir,
+    mapFileIoError,
+    openFileAsBytes,
+    pickDirectoryPath,
+    pickFileOrDirectoryPath,
+    saveBytesToFile,
+} from '../fileIo';
+import { copyToClipboard, readFromClipboard } from '../clipboard';
 import { getDirectoryFromPath, isContentUri, updateLastUsedDirectory } from '../settingsUtils';
 import { authService } from '../../services/authService';
 import { settingsService } from '../../services/settingsService';
@@ -184,5 +192,194 @@ describe('fileIo & settingsUtils Android content:// safety', () => {
             defaultPath: undefined,
         });
         expect(dir).toBe('/tmp/chosen');
+    });
+
+    it('routes E2E dialog overrides by kind without invoking native dialogs while still reading/writing files', async () => {
+        window.__HUMOCO_E2E_DIALOG_QUEUE__ = [
+            { kind: 'save', path: '/tmp/humoco-sim/exchange/out.transfer' },
+            { kind: 'open', path: '/tmp/humoco-sim/exchange/in.transfer' },
+            { kind: 'open', path: null },
+        ];
+        try {
+            vi.mocked(writeFile).mockResolvedValueOnce(undefined);
+            vi.mocked(readFile).mockResolvedValueOnce(new Uint8Array([9, 8, 7]));
+
+            // Open skips ahead past the queued 'save' entry and consumes only the matching 'open' entry
+            const opened = await openFileAsBytes();
+            expect(open).not.toHaveBeenCalled();
+            expect(readFile).toHaveBeenCalledWith('/tmp/humoco-sim/exchange/in.transfer');
+            expect(opened).toEqual({
+                path: '/tmp/humoco-sim/exchange/in.transfer',
+                bytes: [9, 8, 7],
+            });
+
+            // Queued 'save' entry is still intact and consumed by saveBytesToFile
+            const saved = await saveBytesToFile([1, 2, 3], { defaultFilename: 'out.transfer' });
+            expect(save).not.toHaveBeenCalled();
+            expect(writeFile).toHaveBeenCalledWith(
+                '/tmp/humoco-sim/exchange/out.transfer',
+                new Uint8Array([1, 2, 3]),
+            );
+            expect(saved).toEqual({ path: '/tmp/humoco-sim/exchange/out.transfer', downloaded: false });
+
+            // Explicit null override simulates user cancelling the open picker
+            const cancelled = await pickFileOrDirectoryPath({ directory: false });
+            expect(open).not.toHaveBeenCalled();
+            expect(cancelled).toBeNull();
+            expect(window.__HUMOCO_E2E_DIALOG_QUEUE__).toEqual([]);
+        } finally {
+            delete window.__HUMOCO_E2E_DIALOG_QUEUE__;
+        }
+    });
+
+    it('isolates virtual E2E clipboard reads and writes from system clipboard plugins', async () => {
+        window.__HUMOCO_E2E_CLIPBOARD__ = { enabled: true, text: '' };
+        try {
+            expect(await copyToClipboard('humoco://quick-contact?id=alice')).toBe(true);
+            expect(await readFromClipboard()).toEqual({
+                text: 'humoco://quick-contact?id=alice',
+                error: false,
+            });
+        } finally {
+            delete window.__HUMOCO_E2E_CLIPBOARD__;
+        }
+    });
+
+    it('replaces unconsumed same-kind override entries cleanly when queue entries share kind', async () => {
+        window.__HUMOCO_E2E_DIALOG_QUEUE__ = [
+            { kind: 'save', path: '/tmp/humoco-sim/exchange/new.ask' },
+            { kind: 'open', path: '/tmp/humoco-sim/exchange/latest.transfer' },
+        ];
+        try {
+            vi.mocked(readFile).mockResolvedValueOnce(new Uint8Array([4, 5]));
+            vi.mocked(writeFile).mockResolvedValueOnce(undefined);
+
+            const opened = await openFileAsBytes();
+            expect(opened?.path).toBe('/tmp/humoco-sim/exchange/latest.transfer');
+            expect(window.__HUMOCO_E2E_DIALOG_QUEUE__).toEqual([
+                { kind: 'save', path: '/tmp/humoco-sim/exchange/new.ask' },
+            ]);
+
+            const saved = await saveBytesToFile([7], { defaultFilename: 'fallback.ask' });
+            expect(saved?.path).toBe('/tmp/humoco-sim/exchange/new.ask');
+            expect(window.__HUMOCO_E2E_DIALOG_QUEUE__).toEqual([]);
+        } finally {
+            delete window.__HUMOCO_E2E_DIALOG_QUEUE__;
+        }
+    });
+
+    it('maps raw OS / Tauri fs errors to localized error.file.* BackendError codes on read and write', async () => {
+        expect(
+            mapFileIoError(new Error('failed to open file at path: /missing (os error 2)'), 'read'),
+        ).toEqual({
+            code: 'error.file.notFound',
+            message: 'failed to open file at path: /missing (os error 2)',
+        });
+        expect(
+            mapFileIoError('Permission denied (EACCES)', 'write'),
+        ).toEqual({
+            code: 'error.file.permissionDenied',
+            message: 'Permission denied (EACCES)',
+        });
+        expect(
+            mapFileIoError(
+                new Error('The system cannot find the path specified. (os error 3)'),
+                'read',
+            ),
+        ).toEqual({
+            code: 'error.file.notFound',
+            message: 'The system cannot find the path specified. (os error 3)',
+        });
+        expect(
+            mapFileIoError(new Error('Access is denied. (os error 5)'), 'write'),
+        ).toEqual({
+            code: 'error.file.permissionDenied',
+            message: 'Access is denied. (os error 5)',
+        });
+
+        vi.mocked(open).mockResolvedValueOnce('/tmp/missing.hmcrec');
+        vi.mocked(readFile).mockRejectedValueOnce(new Error('No such file or directory (os error 2)'));
+        await expect(openFileAsBytes()).rejects.toMatchObject({
+            code: 'error.file.notFound',
+            message: 'No such file or directory (os error 2)',
+        });
+
+        vi.mocked(save).mockResolvedValueOnce('/tmp/readonly/out.hmc');
+        vi.mocked(writeFile).mockRejectedValueOnce(new Error('Read-only file system'));
+        await expect(saveBytesToFile([1, 2], { defaultFilename: 'out.hmc' })).rejects.toMatchObject({
+            code: 'error.file.permissionDenied',
+            message: 'Read-only file system',
+        });
+
+        vi.mocked(save).mockResolvedValueOnce('/tmp/disk-full.hmc');
+        vi.mocked(writeFile).mockRejectedValueOnce(new Error('No space left on device'));
+        await expect(saveBytesToFile([1, 2], { defaultFilename: 'disk-full.hmc' })).rejects.toMatchObject({
+            code: 'error.file.writeFailed',
+            message: 'No space left on device',
+        });
+
+        // Positive control: readable file returns bytes without throwing
+        vi.mocked(open).mockResolvedValueOnce('/tmp/valid.hmcrec');
+        vi.mocked(readFile).mockResolvedValueOnce(new Uint8Array([9, 8, 7]));
+        await expect(openFileAsBytes()).resolves.toEqual({
+            path: '/tmp/valid.hmcrec',
+            bytes: [9, 8, 7],
+        });
+    });
+
+    it('omits file extension filters on Android SAF open dialogs while preserving them on desktop', async () => {
+        const filters = [{ name: 'HuMoCo Visitenkarte (.hmcard)', extensions: ['hmcard', 'json'] }];
+        const originalUserAgentDescriptor = Object.getOwnPropertyDescriptor(
+            window.navigator,
+            'userAgent',
+        );
+        const setUserAgent = (ua: string) => {
+            Object.defineProperty(window.navigator, 'userAgent', {
+                value: ua,
+                configurable: true,
+            });
+        };
+
+        try {
+            // Positive baseline (desktop Linux): filters are preserved cleanly
+            setUserAgent('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36');
+            vi.mocked(open).mockResolvedValueOnce('/home/alice/bob.hmcard');
+            vi.mocked(readFile).mockResolvedValueOnce(new Uint8Array([1, 2]));
+            await openFileAsBytes({ filters });
+            expect(vi.mocked(open).mock.calls[0]?.[0]).toEqual({
+                multiple: false,
+                filters,
+            });
+
+            vi.mocked(open).mockResolvedValueOnce('/home/alice/bob.hmcard');
+            await pickFileOrDirectoryPath({ filters });
+            expect(vi.mocked(open).mock.calls[1]?.[0]).toEqual({
+                multiple: false,
+                filters,
+            });
+
+            // Android SAF: known extensions like .json cause PickActivity to grey out .hmcard; filters must be omitted
+            setUserAgent(
+                'Mozilla/5.0 (Linux; Android 10; BKL-L09) AppleWebKit/537.36 Mobile Safari/537.36',
+            );
+            vi.mocked(open).mockResolvedValueOnce('content://com.android.externalstorage/document/bob.hmcard');
+            vi.mocked(readFile).mockResolvedValueOnce(new Uint8Array([3, 4]));
+            await openFileAsBytes({ filters });
+            const androidOpenBytesArgs = vi.mocked(open).mock.calls[2]?.[0];
+            expect(androidOpenBytesArgs).toEqual({ multiple: false });
+            expect('filters' in (androidOpenBytesArgs ?? {})).toBe(false);
+
+            vi.mocked(open).mockResolvedValueOnce('content://com.android.externalstorage/document/alice.wot');
+            await pickFileOrDirectoryPath({ filters });
+            const androidPickArgs = vi.mocked(open).mock.calls[3]?.[0];
+            expect(androidPickArgs).toEqual({ multiple: false });
+            expect('filters' in (androidPickArgs ?? {})).toBe(false);
+        } finally {
+            if (originalUserAgentDescriptor) {
+                Object.defineProperty(window.navigator, 'userAgent', originalUserAgentDescriptor);
+            } else {
+                Reflect.deleteProperty(window.navigator, 'userAgent');
+            }
+        }
     });
 });

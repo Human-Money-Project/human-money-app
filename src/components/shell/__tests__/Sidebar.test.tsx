@@ -332,4 +332,24 @@ describe('Sidebar Component', () => {
         fireEvent.click(screen.getByRole('button', { name: /Nachrichten|Messages/i }));
         expect(mockNavigate).toHaveBeenCalledWith({ view: 'messages' });
     });
+
+    it('renders profile avatar directly inside sidebar profile button at 44px without an uncentered wrapper', () => {
+        render(<Sidebar openClaimsCount={0} />);
+
+        const profileBtn = screen.getByTestId('sidebar-profile-button');
+        const avatarContainer = profileBtn.firstElementChild as HTMLElement | null;
+        expect(avatarContainer).not.toBeNull();
+        expect(avatarContainer).toHaveAttribute('aria-hidden', 'true');
+        expect(avatarContainer).toHaveStyle({ width: '44px', height: '44px' });
+        expect(avatarContainer?.className).toContain('inline-flex');
+        expect(avatarContainer?.className).toContain('ring-2');
+    });
+
+    it('invokes lockSession with showLockScreen=true and closes drawer on manual lock click', () => {
+        render(<Sidebar openClaimsCount={0} />);
+
+        fireEvent.click(screen.getByTestId('sidebar-lock-session-btn'));
+        expect(mockSetSidebarOpen).toHaveBeenCalledWith(false);
+        expect(mockLockSession).toHaveBeenCalledWith({ showLockScreen: true });
+    });
 });

@@ -1,6 +1,8 @@
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { RestoreBackupView } from '../RestoreBackupView';
+import { PostRestoreSummary } from '../restore/PostRestoreSummary';
+import { resolveDefaultCollisionChoice } from '../restore/restoreBackupHelpers';
 import { backupService } from '../../../services/backupService';
 import { recoveryService } from '../../../services/recoveryService';
 import { profileService } from '../../../services/profileService';
@@ -311,6 +313,83 @@ describe('RestoreBackupView', () => {
                 screen.getByText(/Online security reconciliation completed successfully/i)
             ).toBeInTheDocument();
         });
+    });
+
+    it('shows still-blocked error instead of success when pendingRestoreL2Reconciliation stays true after reconcile', async () => {
+        vi.mocked(backupService.probeSyncBackup).mockResolvedValue({
+            status: 'found',
+            stagedPath: '/tmp/staged.hmcbackup',
+            matchedKeyKind: 'stealth',
+            sourceUrl: 'https://drop.example.org/sync.php',
+            inspection: {
+                profileName: 'Bob',
+                userId: 'did:key:z6MkBob',
+                epoch: 1,
+                txNonce: 4,
+                sealTimestamp: '2026-10-29T12:00:00Z',
+                blobCount: 10,
+                customStandardCount: 1,
+                protectionMode: 'mnemonic_only',
+                localCollision: null,
+            },
+            userId: 'did:key:z6MkBob',
+            localCollision: null,
+            resolvedSyncTargets: [],
+            error: null,
+        });
+        vi.mocked(backupService.restoreBackup).mockResolvedValue({
+            folderName: 'profile_bob',
+            profileName: 'Bob',
+            activeVoucherQueriesCount: 2,
+            reconciledSpentCount: 0,
+            restoredStandardsCount: 1,
+            l2ReconciliationStatus: 'offline',
+        });
+        vi.mocked(backupService.reconcileRestoredWalletL2).mockResolvedValue({
+            activeVoucherQueriesCount: 2,
+            reconciledSpentCount: 0,
+            l2ReconciliationStatus: 'reconciled',
+            pendingRestoreL2Reconciliation: true,
+        });
+
+        render(
+            <RestoreBackupView
+                onRestoreSuccess={onRestoreSuccess}
+                onBack={onBack}
+                initialMethod="words_or_sheet"
+            />
+        );
+
+        fireEvent.change(screen.getByTestId('restore-words-word-0'), {
+            target: { value: VALID_12 },
+        });
+        fireEvent.change(screen.getByTestId('restore-sync-input'), {
+            target: { value: 'https://drop.example.org/sync.php' },
+        });
+
+        await waitFor(() => expect(screen.getByTestId('words-continue-btn')).not.toBeDisabled());
+        fireEvent.click(screen.getByTestId('words-continue-btn'));
+        await waitFor(() => expect(screen.getByText('Bob')).toBeInTheDocument());
+
+        fireEvent.change(screen.getByTestId('new-device-password-input'), {
+            target: { value: 'DevicePass456!' },
+        });
+        fireEvent.change(screen.getByTestId('confirm-device-password-input'), {
+            target: { value: 'DevicePass456!' },
+        });
+        fireEvent.click(screen.getByTestId('restore-submit-btn'));
+
+        await waitFor(() => expect(screen.getByTestId('restore-reconcile-l2-btn')).toBeInTheDocument());
+        fireEvent.click(screen.getByTestId('restore-reconcile-l2-btn'));
+
+        await waitFor(() => {
+            expect(
+                screen.getByText(/reconciliation is still incomplete|noch nicht abgeschlossen/i)
+            ).toBeInTheDocument();
+        });
+        expect(
+            screen.queryByText(/Online security reconciliation completed successfully/i)
+        ).not.toBeInTheDocument();
     });
 
     it('blocks silently creating an empty profile on unreachable sync and offers retry or explicit bypass', async () => {
@@ -819,5 +898,240 @@ describe('RestoreBackupView', () => {
                 })
             );
         });
+    });
+
+    it('renders restoredActiveVouchersCount and offline local notice instead of 0 Active when no_anchored_vouchers', () => {
+        render(
+            <PostRestoreSummary
+                outcome={{
+                    folderName: 'eve-device2',
+                    profileName: 'Eve',
+                    activeVoucherQueriesCount: 0,
+                    restoredActiveVouchersCount: 1,
+                    reconciledSpentCount: 0,
+                    restoredStandardsCount: 0,
+                    l2ReconciliationStatus: 'no_anchored_vouchers',
+                }}
+                isReconcilingL2={false}
+                onReconcileL2={vi.fn()}
+                onOpenWallet={vi.fn()}
+            />
+        );
+
+        expect(screen.getByText('1')).toBeInTheDocument();
+        expect(screen.getByText(/purely locally|rein lokal/i)).toBeInTheDocument();
+        expect(screen.queryByTestId('restore-reconcile-l2-btn')).not.toBeInTheDocument();
+    });
+
+    it('preserves entered seed words when returning via Edit Address from unreachable sync state', async () => {
+        vi.mocked(backupService.probeSyncBackup).mockResolvedValueOnce({
+            status: 'unreachable',
+            stagedPath: null,
+            matchedKeyKind: null,
+            sourceUrl: 'https://sync.example.invalid/sync.php',
+            inspection: null,
+            userId: 'did:key:z6MkAlice',
+            localCollision: null,
+            resolvedSyncTargets: [],
+            error: 'Connection refused',
+        });
+
+        render(<RestoreBackupView onRestoreSuccess={onRestoreSuccess} onBack={onBack} />);
+
+        fireEvent.click(screen.getByTestId('choose-words-or-sheet-btn'));
+        const word0 = await screen.findByTestId('restore-words-word-0');
+        fireEvent.change(word0, {
+            target: { value: VALID_12 },
+        });
+        fireEvent.change(screen.getByTestId('restore-sync-input'), {
+            target: { value: 'https://sync.example.invalid/sync.php' },
+        });
+
+        await waitFor(() => {
+            expect(screen.getByTestId('words-continue-btn')).toBeEnabled();
+        });
+        fireEvent.click(screen.getByTestId('words-continue-btn'));
+
+        const editBtn = await screen.findByRole('button', {
+            name: /Edit address|Adresse bearbeiten/i,
+        });
+        fireEvent.click(editBtn);
+
+        const restoredWord0 = (await screen.findByTestId('restore-words-word-0')) as HTMLInputElement;
+        const restoredWord12 = screen.getByTestId('restore-words-word-11') as HTMLInputElement;
+        expect(restoredWord0.value).toBe('abandon');
+        expect(restoredWord12.value).toBe('about');
+        await waitFor(() => {
+            expect(screen.getByTestId('words-continue-btn')).toBeEnabled();
+        });
+    });
+
+    it('uses unknown-local copy and recommends reset_pw when unlocked collision has null epoch/nonce', async () => {
+        const baseInspection = {
+            profileName: 'Alice',
+            userId: 'did:key:z6MkAlice',
+            epoch: 2,
+            txNonce: 5,
+            sealTimestamp: '2026-10-30T10:00:00Z',
+            blobCount: 12,
+            customStandardCount: 0,
+            protectionMode: 'custom_password' as const,
+            localCollision: null,
+        };
+        const unlockedUnknownCollision = {
+            folderName: 'alice_local',
+            profileName: 'Alice',
+            userId: 'did:key:z6MkAlice',
+            localEpoch: null,
+            localTxNonce: null,
+            isLockedOrConflicted: false,
+        };
+
+        expect(resolveDefaultCollisionChoice(unlockedUnknownCollision, baseInspection)).toBe(
+            'reset_pw'
+        );
+        expect(
+            resolveDefaultCollisionChoice(
+                { ...unlockedUnknownCollision, isLockedOrConflicted: true },
+                baseInspection
+            )
+        ).toBe('replace');
+
+        vi.mocked(open).mockResolvedValue('/tmp/alice.hmcbackup');
+        vi.mocked(backupService.probeBackup).mockResolvedValue({
+            sourceKind: 'file',
+            protectionMode: 'custom_password',
+            supportsPasswordRestore: true,
+            supportsMnemonicRestore: true,
+            blobCount: 12,
+            customStandardCount: 0,
+        });
+        vi.mocked(backupService.inspectBackup).mockResolvedValue({
+            ...baseInspection,
+            localCollision: unlockedUnknownCollision,
+        });
+
+        render(<RestoreBackupView onRestoreSuccess={onRestoreSuccess} onBack={onBack} />);
+
+        fireEvent.click(screen.getByTestId('choose-file-or-folder-btn'));
+        fireEvent.click(screen.getByTestId('select-backup-file-btn'));
+        await waitFor(() => expect(screen.getByTestId('backup-password-input')).toBeInTheDocument());
+        fireEvent.change(screen.getByTestId('backup-password-input'), {
+            target: { value: 'backupSecret123' },
+        });
+        fireEvent.click(screen.getByTestId('inspect-file-backup-btn'));
+
+        const card = await screen.findByTestId('local-collision-card');
+        expect(card).toHaveTextContent(/password-protected|passwortgeschützt/i);
+        expect(card).not.toHaveTextContent(/epoch 0,\s*tx nonce 0|Epoche 0,\s*Tx-Nonce 0/i);
+        expect(screen.getByTestId('collision-choice-reset-pw')).toHaveTextContent(
+            /Recommended|Empfohlen/i
+        );
+    });
+
+    it('scrolls feedback banner into view when backup inspection fails with corruption error', async () => {
+        const origScroll = HTMLElement.prototype.scrollIntoView;
+        const scrollSpy = vi.fn();
+        HTMLElement.prototype.scrollIntoView = scrollSpy;
+        try {
+            vi.mocked(open).mockResolvedValue('/tmp/corrupt.hmcbackup');
+            vi.mocked(backupService.probeBackup).mockResolvedValue({
+                sourceKind: 'file',
+                protectionMode: 'custom_password',
+                supportsPasswordRestore: true,
+                supportsMnemonicRestore: true,
+                blobCount: 1,
+                customStandardCount: 0,
+            });
+            vi.mocked(backupService.inspectBackup).mockRejectedValue({
+                code: 'error.storage.backupCorrupted',
+                message: 'Backup blob hash mismatch',
+            });
+
+            render(<RestoreBackupView onRestoreSuccess={onRestoreSuccess} onBack={onBack} />);
+
+            fireEvent.click(screen.getByTestId('choose-file-or-folder-btn'));
+            fireEvent.click(screen.getByTestId('select-backup-file-btn'));
+            await waitFor(() =>
+                expect(screen.getByTestId('backup-password-input')).toBeInTheDocument()
+            );
+            fireEvent.change(screen.getByTestId('backup-password-input'), {
+                target: { value: 'backupSecret123' },
+            });
+            fireEvent.click(screen.getByTestId('inspect-file-backup-btn'));
+
+            await waitFor(() => {
+                expect(screen.getByText(/corrupted|beschädigt/i)).toBeInTheDocument();
+                expect(scrollSpy).toHaveBeenCalled();
+            });
+        } finally {
+            HTMLElement.prototype.scrollIntoView = origScroll;
+        }
+    });
+
+    it('hides desktop backup folder option on Android while keeping it visible on Desktop', () => {
+        const uaSpy = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(
+            'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 Mobile Safari/537.36'
+        );
+        try {
+            const { unmount } = render(
+                <RestoreBackupView onRestoreSuccess={onRestoreSuccess} onBack={onBack} />
+            );
+            expect(screen.getByTestId('choose-file-or-folder-btn')).toHaveTextContent(
+                /Backup File \(\.hmcbackup\)/i
+            );
+            fireEvent.click(screen.getByTestId('choose-file-or-folder-btn'));
+            expect(screen.getByTestId('select-backup-file-btn')).toBeInTheDocument();
+            expect(screen.queryByTestId('select-backup-folder-btn')).toBeNull();
+            expect(screen.queryByTestId('backup-file-dropzone')).toBeNull();
+            unmount();
+
+            uaSpy.mockReturnValue('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36');
+            render(<RestoreBackupView onRestoreSuccess={onRestoreSuccess} onBack={onBack} />);
+            fireEvent.click(screen.getByTestId('choose-file-or-folder-btn'));
+            expect(screen.getByTestId('select-backup-file-btn')).toBeInTheDocument();
+            expect(screen.getByTestId('select-backup-folder-btn')).toBeInTheDocument();
+            expect(screen.getByTestId('backup-file-dropzone')).toBeInTheDocument();
+        } finally {
+            uaSpy.mockRestore();
+        }
+    });
+
+    it('masks internal Android tmp_restore staged path while preserving normal file paths', async () => {
+        vi.mocked(backupService.probeBackup).mockResolvedValue({
+            sourceKind: 'file',
+            protectionMode: 'custom_password',
+            supportsPasswordRestore: true,
+            supportsMnemonicRestore: true,
+            blobCount: 1,
+            customStandardCount: 0,
+        });
+
+        vi.mocked(open).mockResolvedValueOnce(
+            '/data/user/0/human.money.app/tmp_restore/dropped_95abc276-9125-41e6-b861-161441ba221e.hmcbackup'
+        );
+
+        const { unmount } = render(
+            <RestoreBackupView onRestoreSuccess={onRestoreSuccess} onBack={onBack} />
+        );
+        fireEvent.click(screen.getByTestId('choose-file-or-folder-btn'));
+        fireEvent.click(screen.getByTestId('select-backup-file-btn'));
+
+        await waitFor(() => expect(screen.getByTestId('backup-password-input')).toBeInTheDocument());
+        expect(screen.queryByText(/\/data\/user\/0\/human\.money\.app\/tmp_restore/i)).toBeNull();
+        expect(screen.getByTestId('selected-backup-source-label')).toHaveTextContent(
+            /Selected backup file \(\.hmcbackup\)/i
+        );
+        unmount();
+
+        // Positive control: normal desktop path stays visible
+        vi.mocked(open).mockResolvedValueOnce('/home/user/Backups/my-backup.hmcbackup');
+        render(<RestoreBackupView onRestoreSuccess={onRestoreSuccess} onBack={onBack} />);
+        fireEvent.click(screen.getByTestId('choose-file-or-folder-btn'));
+        fireEvent.click(screen.getByTestId('select-backup-file-btn'));
+        await waitFor(() => expect(screen.getByTestId('backup-password-input')).toBeInTheDocument());
+        expect(screen.getByTestId('selected-backup-source-label')).toHaveTextContent(
+            '/home/user/Backups/my-backup.hmcbackup'
+        );
     });
 });

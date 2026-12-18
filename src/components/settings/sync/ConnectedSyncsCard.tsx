@@ -23,6 +23,7 @@ import {
     StoredPublicSync,
 } from '../../../types';
 import { normalizeSyncUrlInput } from '../../../utils/humocoUri';
+import { formatSyncHostLabel } from '../../../utils/syncUrl';
 import { copyToClipboard } from '../../../utils/clipboard';
 import { translateError } from '../../../utils/errorHelper';
 import { Button } from '../../ui/Button';
@@ -197,12 +198,6 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                         <Input
                             value={inputUrl}
                             onChange={(e) => onInputUrlChange(e.target.value)}
-                            onBlur={() => {
-                                if (inputUrl.trim()) {
-                                    const norm = normalizeSyncUrlInput(inputUrl);
-                                    if (norm && norm !== inputUrl) onInputUrlChange(norm);
-                                }
-                            }}
                             placeholder={t('settings.syncAddPlaceholder')}
                             className="text-xs flex-1 font-mono"
                             onKeyDown={(e) => {
@@ -254,6 +249,8 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
 
                 {probeResult && (
                     <div
+                        role={probeResult.status === 'error' ? 'alert' : 'status'}
+                        data-testid="sync-probe-result"
                         className={`p-2.5 rounded-xl border text-xs flex items-start gap-2 ${
                             probeResult.status === 'success'
                                 ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
@@ -327,12 +324,6 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                             const isCopied = matchingPublic ? copiedPublicKeyUrl === matchingPublic.writeUrl : false;
                             const registerUrl = matchingPublic?.registerUrl ?? drop.registerUrl;
                             const hasRegisterUrl = isSafeExternalSyncUrl(registerUrl);
-                            const kindLabel = isOwn
-                                ? t('settings.syncBadgeKindOwn')
-                                : isPublic
-                                ? t('settings.syncBadgeKindPublic')
-                                : t('settings.syncBadgeKindContact');
-                            const canPauseToggle = status !== 'revoked' && status !== 'pending_auth';
                             const localizedSourceLabel = (() => {
                                 const raw = drop.sourceLabel?.trim();
                                 if (!raw) return displayUrl;
@@ -348,30 +339,45 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                 return raw;
                             })();
                             const isRawUrlLabel = drop.sourceLabel?.trim() === 'Ausgewählter Sync-Dienst';
-                            const titleLabel =
-                                isOwn || isPublic || isRawUrlLabel
-                                    ? localizedSourceLabel
-                                    : t('settings.syncServiceOf', { name: localizedSourceLabel });
+                            const isContactDiscovered = !isOwn && !isPublic && !isRawUrlLabel;
+                            const additionalCount = drop.additionalSourceCount ?? 0;
+                            const kindLabel = isOwn
+                                ? t('settings.syncBadgeKindOwn')
+                                : isPublic
+                                ? t('settings.syncBadgeKindPublic')
+                                : isContactDiscovered
+                                ? (additionalCount > 0
+                                    ? t('settings.syncViaContactMultiple', {
+                                        name: localizedSourceLabel,
+                                        count: additionalCount,
+                                    })
+                                    : t('settings.syncViaContact', { name: localizedSourceLabel }))
+                                : t('settings.syncBadgeKindContact');
+                            const canPauseToggle = status !== 'revoked' && status !== 'pending_auth';
+                            const titleLabel = formatSyncHostLabel(displayUrl) || localizedSourceLabel;
 
                             return (
                                 <div
                                     key={drop.descriptor.writeUrl || drop.descriptor.readUrl || idx}
                                     data-testid={`unified-sync-row-${idx}`}
-                                    className={`p-3 bg-white dark:bg-slate-900 rounded-xl border border-theme-subtle space-y-2 text-xs ${
+                                    className={`p-3 bg-white rounded-xl border border-theme-subtle space-y-2 text-xs ${
                                         drop.isPaused ? 'opacity-75' : ''
                                     }`}
                                 >
                                     <div className="flex items-start justify-between gap-2">
                                         <div className="min-w-0 flex-1">
                                             <div className="flex items-center flex-wrap gap-1.5 min-w-0">
-                                                <span className="font-bold text-theme-primary truncate">
+                                                <span
+                                                    data-testid={`unified-sync-title-${idx}`}
+                                                    className="font-bold text-theme-primary truncate"
+                                                >
                                                     {titleLabel}
                                                 </span>
-                                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 text-[10px] font-semibold">
+                                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
                                                     {kindLabel}
                                                 </span>
                                                 {typeof drop.trustLevel === 'number' && drop.trustLevel > 0 && (
-                                                    <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 text-[10px] font-semibold">
+                                                    <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-semibold">
                                                         {t('settings.syncBadgeTrustLevel', { level: drop.trustLevel })}
                                                     </span>
                                                 )}
@@ -392,9 +398,14 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                                     })}
                                                 </span>
                                             )}
-                                            {matchingPublic && (matchingPublic.authorizedChannels || []).length === 0 && (
+                                            {matchingPublic && status === 'pending_auth' && (matchingPublic.authorizedChannels || []).length === 0 && (
                                                 <span className="text-[10px] text-theme-light block mt-0.5">
-                                                    {t('settings.syncPublicPendingKey')}
+                                                    {!matchingPublic.accessPubkey && !hasRegisterUrl
+                                                        ? t(
+                                                              'settings.syncPrivatePendingHint',
+                                                              'Privater Dienst: Bitte den Betreiber, dich als Kontakt hinzuzufügen (Stufe ≥ 2), und klicke dann auf „Freischaltung prüfen“.',
+                                                          )
+                                                        : t('settings.syncPublicPendingKey')}
                                                 </span>
                                             )}
                                         </div>
@@ -453,7 +464,7 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                                     type="button"
                                                     onClick={() => {
                                                         onClearDeletePublicDropError?.();
-                                                        setDeletePublicRemoteData(true);
+                                                        setDeletePublicRemoteData(Boolean(matchingPublic.accessPubkey));
                                                         setPendingPublicDelete(matchingPublic);
                                                     }}
                                                     className="text-theme-placeholder hover:text-rose-600 p-1 rounded transition-colors"
@@ -523,19 +534,21 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                 {pendingPublicDelete.writeUrl}
                             </p>
                         )}
-                        <label className={`flex items-start gap-2 text-xs text-theme-primary pt-1 ${isDeletingPublicDrop ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
-                            <input
-                                type="checkbox"
-                                checked={deletePublicRemoteData}
-                                disabled={isDeletingPublicDrop}
-                                onChange={(e) => {
-                                    onClearDeletePublicDropError?.();
-                                    setDeletePublicRemoteData(e.target.checked);
-                                }}
-                                className="mt-0.5 rounded border-theme-subtle text-theme-primary focus:ring-theme-primary disabled:opacity-50"
-                            />
-                            <span>{t('settings.syncPublicDeleteRemoteLabel')}</span>
-                        </label>
+                        {pendingPublicDelete?.accessPubkey && (
+                            <label className={`flex items-start gap-2 text-xs text-theme-primary pt-1 ${isDeletingPublicDrop ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
+                                <input
+                                    type="checkbox"
+                                    checked={deletePublicRemoteData}
+                                    disabled={isDeletingPublicDrop}
+                                    onChange={(e) => {
+                                        onClearDeletePublicDropError?.();
+                                        setDeletePublicRemoteData(e.target.checked);
+                                    }}
+                                    className="mt-0.5 rounded border-theme-subtle text-theme-primary focus:ring-theme-primary disabled:opacity-50"
+                                />
+                                <span>{t('settings.syncPublicDeleteRemoteLabel')}</span>
+                            </label>
+                        )}
                         {deletePublicDropError && (
                             <div
                                 data-testid="public-sync-delete-error"

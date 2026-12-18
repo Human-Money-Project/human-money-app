@@ -3,6 +3,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi, Mock } from 'vitest';
 import { SendView } from '../SendView';
 import { sendReducer, initialSendState } from '../sendTransferHelpers';
+import { evaluateWalletSyncAlert } from '../../../utils/walletSyncAlert';
 import { invalidateContactResolverCache } from '../../../hooks/useContactResolver';
 import { invoke } from '@tauri-apps/api/core';
 import { VoucherSummary, VoucherStandardInfo, Contact, AppConfigDto } from '../../../types';
@@ -544,7 +545,7 @@ amount_decimal_places = 4`,
     fireEvent.change(amountInput, { target: { value: '25' } });
     await waitFor(() => {
       expect(amountInput).toHaveValue(25);
-      expect(screen.getByText(/1 Vouchers Selected/i)).toBeInTheDocument();
+      expect(screen.getByText(/1 Voucher Selected/i)).toBeInTheDocument();
     });
   });
 
@@ -603,7 +604,7 @@ amount_decimal_places = 4`,
     fireEvent.change(amountInput, { target: { value: '120' } });
 
     await waitFor(() => {
-      expect(screen.getByText(/1 Vouchers Selected/i)).toBeInTheDocument();
+      expect(screen.getByText(/1 Voucher Selected/i)).toBeInTheDocument();
       // Only the 1 real voucher (50.00) is selected, not 2 (150.00)
       expect(screen.queryByText(/2 Vouchers Selected/i)).not.toBeInTheDocument();
       expect(screen.queryByText(/150[.,]00/)).not.toBeInTheDocument();
@@ -650,7 +651,7 @@ amount_decimal_places = 4`,
     const amountInput = document.getElementById('target-amount') as HTMLInputElement;
     fireEvent.change(amountInput, { target: { value: '25' } });
 
-    await screen.findByText(/1 Vouchers Selected/i, undefined, { timeout: 2000 });
+    await screen.findByText(/1 Voucher Selected/i, undefined, { timeout: 2000 });
 
     const submitBtn = screen.getByRole('button', { name: /Send Vouchers/i });
     expect(submitBtn).not.toBeDisabled();
@@ -719,7 +720,7 @@ amount_decimal_places = 4`,
 
     const amountInput = document.getElementById('target-amount') as HTMLInputElement;
     fireEvent.change(amountInput, { target: { value: '25' } });
-    await screen.findByText(/1 Vouchers Selected/i, undefined, { timeout: 2000 });
+    await screen.findByText(/1 Voucher Selected/i, undefined, { timeout: 2000 });
 
     fireEvent.click(screen.getByRole('button', { name: /Send Vouchers/i }));
     const confirmBtn = await screen.findByRole('button', { name: /Execute/i });
@@ -776,7 +777,7 @@ amount_decimal_places = 4`,
 
     const amountInput = document.getElementById('target-amount') as HTMLInputElement;
     fireEvent.change(amountInput, { target: { value: '25' } });
-    await screen.findByText(/1 Vouchers Selected/i, undefined, { timeout: 2000 });
+    await screen.findByText(/1 Voucher Selected/i, undefined, { timeout: 2000 });
 
     fireEvent.click(screen.getByRole('button', { name: /Send Vouchers/i }));
     const confirmBtn = await screen.findByRole('button', { name: /Execute/i });
@@ -860,6 +861,10 @@ amount_decimal_places = 4`,
   });
 
   it('clears auto-selected vouchers immediately when target amount is cleared', async () => {
+    const formattedZero = Number(0).toLocaleString(undefined, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
     render(<UiModeProvider initialMode="expert"><SendView /></UiModeProvider>);
     await waitFor(() => expect(screen.getByPlaceholderText('0.00')).toBeInTheDocument());
 
@@ -867,14 +872,14 @@ amount_decimal_places = 4`,
     fireEvent.change(targetAmountInput, { target: { value: '25' } });
 
     await waitFor(() => {
-      expect(screen.getByText(/1 Vouchers Selected/i)).toBeInTheDocument();
-      expect(screen.queryByText('0.00')).not.toBeInTheDocument();
+      expect(screen.getByText(/1 Voucher Selected/i)).toBeInTheDocument();
+      expect(screen.queryByText(formattedZero)).not.toBeInTheDocument();
     });
 
     fireEvent.change(targetAmountInput, { target: { value: '' } });
 
-    expect(screen.queryByText(/1 Vouchers Selected/i)).not.toBeInTheDocument();
-    expect(screen.getByText('0.00')).toBeInTheDocument();
+    expect(screen.queryByText(/1 Voucher Selected/i)).not.toBeInTheDocument();
+    expect(screen.getByText(formattedZero)).toBeInTheDocument();
   });
 
   it('allows humoco://pay URI to override initialVoucherId selection cleanly', async () => {
@@ -1191,7 +1196,7 @@ amount_decimal_places = 4`,
       { timeout: 2500 },
     );
 
-    expect(screen.queryByText(/1 Vouchers Selected/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/1 Voucher Selected/i)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Send Vouchers/i })).toBeDisabled();
   });
 
@@ -1205,7 +1210,7 @@ amount_decimal_places = 4`,
 
     expect(amountInput).toHaveValue(100);
     await waitFor(() => {
-      expect(screen.getByText(/1 Vouchers Selected/i)).toBeInTheDocument();
+      expect(screen.getByText(/1 Voucher Selected/i)).toBeInTheDocument();
     });
   });
 
@@ -1301,7 +1306,7 @@ amount_decimal_places = 4`,
   it('forwards &geo= from payment request URI into prepare_transfer_plan', async () => {
     render(
       <UiModeProvider initialMode="simple">
-        <SendView initialPaymentUri="humoco://pay?to=did:key:z6MkuRecipient99999999999999999999&amount=10&unit=Taler&std=FreeTaler&geo=u0t8%2Cu33d" />
+        <SendView initialPaymentUri="humoco://pay?to=did:key:z6MkuRecipient99999999999999999999&amount=10&unit=Taler&std=FreeTaler&geo=51.11%3A10.93%3A5%2C52.52%3A13.4%3A20" />
       </UiModeProvider>,
     );
 
@@ -1312,7 +1317,7 @@ amount_decimal_places = 4`,
           expect.objectContaining({
             targetAmount: '10',
             recipientId: 'did:key:z6MkuRecipient99999999999999999999',
-            recipientGeo: ['u0t8', 'u33d'],
+            recipientGeo: ['51.11:10.93:5', '52.52:13.4:20'],
           }),
         );
       },
@@ -1835,6 +1840,10 @@ amount_decimal_places = 4`,
       ).toBeInTheDocument();
       const sendBtn = screen.getByRole('button', { name: /Send Vouchers|Gutscheine senden/i });
       expect(sendBtn).toBeDisabled();
+      const reconcileBtn = screen.queryByRole('button', {
+        name: /Reconcile online now|Jetzt online abgleichen|profile\.backupRestoreReconcileL2Btn/i,
+      });
+      expect(Boolean(reconcileBtn)).toBe(alertKind === 'stale_local_backup');
     },
   );
 
@@ -1875,6 +1884,189 @@ amount_decimal_places = 4`,
 
     const err = await screen.findByTestId('recipient-selection-error');
     expect(err).toHaveTextContent(/select a contact from the suggestions|wähle einen Kontakt aus den Vorschlägen/i);
+  });
+
+  it('SST-V4 Option B: unlocks manual selection & submit after auto-select skips KnownOffender-creator voucher', async () => {
+    const cleanVoucher: VoucherSummary = {
+      ...mockVouchers[0],
+      localInstanceId: 'clean-20',
+      currentAmount: '20.00',
+    };
+    const offenderSurvivorVoucher: VoucherSummary = {
+      ...mockVouchers[0],
+      localInstanceId: 'offender-active-50',
+      creatorId: 'did:key:zEveOffender',
+      currentAmount: '50.00',
+      trust: {
+        score: 0,
+        trustPercent: 0,
+        isOwnVoucher: false,
+        blockedByOffender: true,
+        additionalPathsCount: 0,
+        viaGuarantor: false,
+        bestPathNames: [],
+      },
+    };
+
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'get_voucher_summaries') {
+        return Promise.resolve([cleanVoucher, offenderSurvivorVoucher]);
+      }
+      if (cmd === 'prepare_transfer_plan') {
+        return Promise.reject(new Error('Insufficient funds. Needed: 50, Available: 20.00'));
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <SendView initialRecipientId="did:key:z456" />
+      </UiModeProvider>,
+    );
+
+    const amountInput = await screen.findByLabelText(/Target Amount|Zielbetrag/i);
+    fireEvent.change(amountInput, { target: { value: '50' } });
+
+    expect(
+      await screen.findByText(/automatically skipped|automatisch.*übersprungen/i),
+    ).toBeInTheDocument();
+
+    // Auto-select failure with 0 selected vouchers keeps Send disabled until user selects manually
+    expect(screen.getByRole('button', { name: /Send Vouchers|Gutscheine senden/i })).toBeDisabled();
+
+    fireEvent.click(screen.getByTestId('manual-voucher-selection-toggle'));
+    const cardAmountEl = await screen.findByText(/50[.,]00/);
+    const cardBtn = cardAmountEl.closest('[role="button"]') as HTMLElement;
+    expect(cardBtn).not.toBeNull();
+    fireEvent.keyDown(cardBtn, { key: 'Enter' });
+
+    expect(await screen.findByTestId('offender-voucher-selected-warning')).toBeInTheDocument();
+    expect(screen.queryByText(/automatically skipped|automatisch.*übersprungen/i)).not.toBeInTheDocument();
+    const sendBtn = screen.getByRole('button', { name: /Send Vouchers|Gutscheine senden/i });
+    expect(sendBtn).toBeEnabled();
+
+    fireEvent.click(sendBtn);
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('evaluateWalletSyncAlert prioritizes fork_detected over pendingRestoreL2Reconciliation for needsL2Reconcile', () => {
+    const tMock = ((k: string) => k) as unknown as Parameters<typeof evaluateWalletSyncAlert>[1];
+    const forkSummary = evaluateWalletSyncAlert(
+      {
+        ...mockConfig.lifecycle,
+        pendingRestoreL2Reconciliation: true,
+        walletSyncAlert: {
+          kind: 'fork_detected',
+          mirrorWriteUrl: 'https://sync.example/sync.php',
+          localEpoch: 2,
+          localTxNonce: 4,
+          remoteEpoch: 3,
+          remoteTxNonce: 5,
+          detectedAt: '2026-11-30T00:00:00Z',
+          hasSignedAckProof: false,
+        },
+      },
+      tMock,
+    );
+    expect(forkSummary.isForkDetected).toBe(true);
+    expect(forkSummary.isSpendBlocked).toBe(true);
+    expect(forkSummary.needsL2Reconcile).toBe(false);
+
+    const pendingOnlySummary = evaluateWalletSyncAlert(
+      {
+        ...mockConfig.lifecycle,
+        pendingRestoreL2Reconciliation: true,
+        walletSyncAlert: null,
+      },
+      tMock,
+    );
+    expect(pendingOnlySummary.isForkDetected).toBe(false);
+    expect(pendingOnlySummary.isSpendBlocked).toBe(true);
+    expect(pendingOnlySummary.needsL2Reconcile).toBe(true);
+  });
+
+  it('handleReconcileL2 keeps block and shows error feedback while pendingRestoreL2Reconciliation stays true', async () => {
+    let serverStillPending = true;
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'get_app_config') {
+        return Promise.resolve({
+          ...mockConfig,
+          uiPreferences: { ...mockConfig.uiPreferences, uiMode: 'simple' },
+          lifecycle: {
+            ...mockConfig.lifecycle,
+            pendingRestoreL2Reconciliation: serverStillPending,
+            walletSyncAlert: null,
+          },
+        });
+      }
+      if (cmd === 'reconcile_restored_wallet_l2') {
+        return Promise.resolve({
+          activeVoucherQueriesCount: 0,
+          reconciledSpentCount: 0,
+          l2ReconciliationStatus: 'reconciled',
+          pendingRestoreL2Reconciliation: serverStillPending,
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <SendView initialRecipientId="did:key:z456" />
+      </UiModeProvider>,
+    );
+
+    const reconcileBtn = await screen.findByRole('button', {
+      name: /Reconcile online now|Jetzt online abgleichen|profile\.backupRestoreReconcileL2Btn/i,
+    });
+    const sendBtn = screen.getByRole('button', { name: /Send Vouchers|Gutscheine senden/i });
+    expect(sendBtn).toBeDisabled();
+
+    // First attempt: backend keeps pendingRestoreL2Reconciliation = true
+    fireEvent.click(reconcileBtn);
+    expect(
+      await screen.findByText(/Online-Sicherheitsabgleich ist noch nicht abgeschlossen|reconciliation is still incomplete/i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Send Vouchers|Gutscheine senden/i })).toBeDisabled();
+
+    // Positive control: backend clears pendingRestoreL2Reconciliation -> lock lifts
+    serverStillPending = false;
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /Reconcile online now|Jetzt online abgleichen|profile\.backupRestoreReconcileL2Btn/i,
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('button', {
+          name: /Reconcile online now|Jetzt online abgleichen|profile\.backupRestoreReconcileL2Btn/i,
+        }),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it('formats initial 0.00 summary amount via formatAmount so German locale displays 0,00', async () => {
+    const originalToLocaleString = Number.prototype.toLocaleString;
+    const spy = vi.spyOn(Number.prototype, 'toLocaleString').mockImplementation(function (
+      this: number,
+      _locales?: Intl.LocalesArgument,
+      options?: Intl.NumberFormatOptions,
+    ) {
+      return new Intl.NumberFormat('de-DE', options).format(this);
+    });
+    try {
+      render(
+        <UiModeProvider initialMode="simple">
+          <SendView />
+        </UiModeProvider>,
+      );
+      expect(await screen.findByText('0,00')).toBeInTheDocument();
+    } finally {
+      spy.mockRestore();
+      expect(Number.prototype.toLocaleString).toBe(originalToLocaleString);
+    }
   });
 });
 
