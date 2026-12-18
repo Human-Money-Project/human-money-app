@@ -112,7 +112,7 @@ describe('Login Component', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText(/\[\+\] CREATE NEW WALLET/i)).toBeInTheDocument();
+      expect(screen.getByText(/\[\+\] CREATE NEW (PROFILE|WALLET)/i)).toBeInTheDocument();
       expect(screen.getByText(/\[→\] RESTORE FROM BACKUP/i)).toBeInTheDocument();
       expect(screen.getByText(/Forgot password\?/i)).toBeInTheDocument();
     });
@@ -177,7 +177,7 @@ describe('Login Component', () => {
     fireEvent.click(trashButton);
 
     // Modal is open, find the password input and the submit button
-    const passwordInput = await screen.findByLabelText(/Wallet Password/i);
+    const passwordInput = await screen.findByLabelText(/(Profile|Wallet) Password/i);
     const verifyButton = screen.getByRole('button', { name: /Verify/i });
 
     // Enter incorrect password and click verify
@@ -187,6 +187,86 @@ describe('Login Component', () => {
     // Verify error is shown inside the modal
     await waitFor(() => {
       expect(screen.getByText(/Authentication Error: Invalid password/i)).toBeInTheDocument();
+    });
+  });
+
+  it('shows calm handover UI when login fails with supersededByHandover', async () => {
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'list_profiles') {
+        return Promise.resolve(mockProfiles);
+      }
+      if (cmd === 'get_local_instance_id') {
+        return Promise.resolve('test-instance-id');
+      }
+      if (cmd === 'login') {
+        return Promise.reject({
+          code: 'error.security.supersededByHandover',
+          message: 'Wallet superseded by handover',
+          details: { targetEpoch: '3' },
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(
+      <Login
+        onLoginSuccess={mockOnLoginSuccess}
+        onSwitchToCreate={mockOnSwitchToCreate}
+        onSwitchToRecreate={mockOnSwitchToRecreate}
+        onSwitchToReset={mockOnSwitchToReset}
+      />
+    );
+
+    const passwordInput = await screen.findByLabelText(/Password/i);
+    const loginButton = screen.getByRole('button', { name: /Login/i });
+
+    fireEvent.change(passwordInput, { target: { value: 'password123' } });
+    await waitFor(() => expect(loginButton).not.toBeDisabled());
+    fireEvent.click(loginButton);
+
+    await waitFor(() => {
+      expect(screen.getByText(/(Profile|Wallet) Active on Another Device/i)).toBeInTheDocument();
+      expect(screen.getByText(/Epoch 3/i)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Switch Profile/i })).toBeInTheDocument();
+    });
+  });
+
+  it('shows clone security alert UI when login fails with concurrentCloneDetected', async () => {
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'list_profiles') {
+        return Promise.resolve(mockProfiles);
+      }
+      if (cmd === 'get_local_instance_id') {
+        return Promise.resolve('test-instance-id');
+      }
+      if (cmd === 'login') {
+        return Promise.reject({
+          code: 'error.security.concurrentCloneDetected',
+          message: 'Concurrent clone detected',
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(
+      <Login
+        onLoginSuccess={mockOnLoginSuccess}
+        onSwitchToCreate={mockOnSwitchToCreate}
+        onSwitchToRecreate={mockOnSwitchToRecreate}
+        onSwitchToReset={mockOnSwitchToReset}
+      />
+    );
+
+    const passwordInput = await screen.findByLabelText(/Password/i);
+    const loginButton = screen.getByRole('button', { name: /Login/i });
+
+    fireEvent.change(passwordInput, { target: { value: 'password123' } });
+    await waitFor(() => expect(loginButton).not.toBeDisabled());
+    fireEvent.click(loginButton);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Security Alert: Concurrent Clone Detected/i)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Recover (Profile|Wallet) with (Seed Phrase|Recovery Words)/i })).toBeInTheDocument();
     });
   });
 });

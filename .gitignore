@@ -29,8 +29,11 @@ dist-ssr
 # Local Cargo config
 /src-tauri/.cargo/
 .cargo/
+target/
+**/target/
 
 # i18n temporary files
 i18n-task.json
 i18n-result.json
 /temp/
+test-results/

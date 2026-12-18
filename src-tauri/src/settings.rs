@@ -2,6 +2,10 @@
 use serde::{Deserialize, Serialize};
 
 pub const SETTINGS_KEY: &str = "app_settings";
+pub const MAX_POLLED_SYNCS: usize = 10;
+pub const SYNC_HEARTBEAT_SECS: u64 = 7 * 86_400;
+pub const SYNC_CARD_MAX_BYTES: usize = 65_536;
+pub const SYNC_WOT_MAX_BYTES: usize = 131_072;
 
 fn default_active_network() -> String {
     "mainnet".to_string()
@@ -84,6 +88,59 @@ pub struct AppSettings {
     pub auto_backup_enabled: bool,
     #[serde(default)]
     pub backup_dirty: bool,
+    #[serde(default = "default_market_show_unknown")]
+    pub market_show_unknown: bool,
+    #[serde(default = "default_max_stored_cards")]
+    pub max_stored_cards: usize,
+    #[serde(default)]
+    pub market_send_card_on_payment: bool,
+    #[serde(default = "default_true")]
+    pub market_sync_enabled: bool,
+    #[serde(default = "default_share_min_level")]
+    pub share_min_level: u8,
+    #[serde(default)]
+    pub market_poll_wifi_only: bool,
+    #[serde(default)]
+    pub market_selected_syncs: Vec<crate::models::FrontendSyncDescriptor>,
+    #[serde(default)]
+    pub public_syncs: Vec<StoredPublicSync>,
+    #[serde(default = "default_true")]
+    pub wot_share_via_sync: bool,
+    #[serde(default = "default_true")]
+    pub sync_backup_enabled: bool,
+    #[serde(default)]
+    pub last_sync_backup_at: Option<String>,
+    #[serde(default)]
+    pub pending_restore_l2_reconciliation: bool,
+    #[serde(default = "default_true")]
+    pub post_accept_from_contacts: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredPublicSync {
+    pub write_url: String,
+    pub read_url: String,
+    pub drop_pub: String,
+    #[serde(default)]
+    pub register_url: Option<String>,
+    pub access_pubkey: String, // R_hex64
+    #[serde(default = "default_is_active")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub authorized_channels: Vec<String>,
+}
+
+fn default_share_min_level() -> u8 {
+    1
+}
+
+fn default_max_stored_cards() -> usize {
+    2000
+}
+
+fn default_market_show_unknown() -> bool {
+    true
 }
 
 fn default_auto_backup_enabled() -> bool {
@@ -96,6 +153,10 @@ fn default_balance_view_mode() -> String {
 
 fn default_privacy_default() -> String {
     "ask".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AppSettings {
@@ -119,6 +180,44 @@ impl Default for AppSettings {
             balance_view_mode: default_balance_view_mode(),
             auto_backup_enabled: true,
             backup_dirty: false,
+            market_show_unknown: true,
+            max_stored_cards: default_max_stored_cards(),
+            market_send_card_on_payment: false,
+            market_sync_enabled: true,
+            share_min_level: default_share_min_level(),
+            market_poll_wifi_only: false,
+            market_selected_syncs: Vec::new(),
+            public_syncs: Vec::new(),
+            wot_share_via_sync: true,
+            sync_backup_enabled: true,
+            last_sync_backup_at: None,
+            pending_restore_l2_reconciliation: false,
+            post_accept_from_contacts: true,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_app_settings_default_max_stored_cards() {
+        let settings = AppSettings::default();
+        assert_eq!(settings.max_stored_cards, 2000);
+    }
+
+    #[test]
+    fn test_app_settings_deserialize_default() {
+        let json = r#"{}"#;
+        let settings: AppSettings = serde_json::from_str(json).unwrap();
+        assert_eq!(settings.max_stored_cards, 2000);
+    }
+
+    #[test]
+    fn test_app_settings_deserialize_custom_max_stored_cards() {
+        let json = r#"{"maxStoredCards": 500}"#;
+        let settings: AppSettings = serde_json::from_str(json).unwrap();
+        assert_eq!(settings.max_stored_cards, 500);
     }
 }

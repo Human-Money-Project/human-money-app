@@ -9,6 +9,7 @@ import { BackButton } from './ui/BackButton';
 import { AlertBanner } from './ui/AlertBanner';
 import { Input } from './ui/Input';
 import { Textarea } from './ui/Textarea';
+import { HelpIcon } from './ui/HelpIcon';
 import { backupService } from '../services/backupService';
 import { authService } from '../services/authService';
 import { BackupProbeDto, BackupInspectionDto, RestoreOutcomeDto, MnemonicLanguage } from '../types';
@@ -28,7 +29,10 @@ import {
     FileText,
     History,
     Layers,
-    Hash
+    Hash,
+    Server,
+    Search,
+    AlertTriangle
 } from 'lucide-react';
 
 export interface RestoreBackupViewProps {
@@ -37,7 +41,7 @@ export interface RestoreBackupViewProps {
     onBack: () => void;
 }
 
-type WizardStep = 'select_source' | 'unlock_and_inspect' | 'completed';
+type WizardStep = 'select_source' | 'sync_source' | 'unlock_and_inspect' | 'completed';
 
 export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
     onRestoreSuccess,
@@ -49,6 +53,12 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
     const [step, setStep] = useState<WizardStep>('select_source');
     const [sourcePath, setSourcePath] = useState<string>('');
     const [probe, setProbe] = useState<BackupProbeDto | null>(null);
+
+    // Drop restore state
+    const [syncInput, setSyncInput] = useState('');
+    const [isFetchingSync, setIsFetchingSync] = useState(false);
+    const [matchedSyncKeyKind, setMatchedSyncKeyKind] = useState<string | null>(null);
+    const [isReconcilingL2, setIsReconcilingL2] = useState(false);
 
     // Credential state
     const [credentialMode, setCredentialMode] = useState<'password' | 'mnemonic'>('password');
@@ -81,7 +91,7 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
             const selected = await open({
                 multiple: false,
                 directory: false,
-                filters: [{ name: 'HuMoCo Backup', extensions: ['hmcbackup'] }],
+                filters: [{ name: 'Human Money Backup', extensions: ['hmcbackup'] }],
             });
 
             if (!selected) return;
@@ -207,6 +217,81 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
         }
     };
 
+    const handleFetchAndInspectBackup = async () => {
+        setFeedback(null);
+        const mnemonic = getFullMnemonic();
+        const words = mnemonic.split(' ').filter(Boolean);
+        if (words.length !== 12 && words.length !== 24) {
+            setFeedback({ type: 'error', message: t('auth.enterValidSeed') });
+            return;
+        }
+        if (!syncInput.trim()) {
+            setFeedback({ type: 'error', message: t('profile.backupRestoreSyncAddressRequired', 'Bitte gib eine Sync-Dienst-Adresse oder einen Deskriptor ein.') });
+            return;
+        }
+
+        setIsFetchingSync(true);
+        try {
+            const result = await backupService.fetchAndInspectBackup({
+                syncInput: syncInput.trim(),
+                mnemonic,
+                passphrase: passphrase || null,
+                userPrefix: userPrefix || null,
+                language: selectedLanguage,
+            });
+
+            setSourcePath(result.stagedPath);
+            setInspection(result.inspection);
+            setMatchedSyncKeyKind(result.matchedKeyKind);
+            setCredentialMode('mnemonic');
+            setProbe({
+                sourceKind: 'file',
+                protectionMode: result.inspection.protectionMode,
+                supportsPasswordRestore: false,
+                supportsMnemonicRestore: true,
+                blobCount: result.inspection.blobCount,
+                customStandardCount: result.inspection.customStandardCount,
+            });
+            setStep('unlock_and_inspect');
+        } catch (err) {
+            logger.error(`Fetch sync backup failed: ${stringifyError(err)}`);
+            setFeedback({ type: 'error', message: translateError(err, t) });
+        } finally {
+            setIsFetchingSync(false);
+        }
+    };
+
+    const handleReconcileL2 = async () => {
+        setIsReconcilingL2(true);
+        setFeedback(null);
+        try {
+            const res = await backupService.reconcileRestoredWalletL2(newPassword || undefined);
+            if (restoreOutcome) {
+                setRestoreOutcome({
+                    ...restoreOutcome,
+                    reconciledSpentCount: res.reconciledSpentCount,
+                    l2ReconciliationStatus: res.l2ReconciliationStatus,
+                });
+            }
+            if (res.l2ReconciliationStatus === 'reconciled') {
+                setFeedback({
+                    type: 'success',
+                    message: t('profile.backupRestoreReconcileSuccess', 'Online-Abgleich erfolgreich! Alle Gutscheine und Siegel wurden geprüft.'),
+                });
+            } else {
+                setFeedback({
+                    type: 'error',
+                    message: t('profile.backupRestoreReconcileOffline', 'Netzwerk nicht erreichbar. Bitte prüfe deine Internetverbindung.'),
+                });
+            }
+        } catch (err) {
+            logger.error(`Reconcile L2 failed: ${stringifyError(err)}`);
+            setFeedback({ type: 'error', message: translateError(err, t) });
+        } finally {
+            setIsReconcilingL2(false);
+        }
+    };
+
     // Step 3: Set Local Password & Restore
     const handleRestoreSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -256,7 +341,7 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                     data-testid="restore-back-btn"
                     onClick={(e) => {
                         if (e.target === e.currentTarget) {
-                            if (step === 'unlock_and_inspect') {
+                            if (step === 'unlock_and_inspect' || step === 'sync_source') {
                                 setStep('select_source');
                             } else {
                                 onBack();
@@ -265,13 +350,13 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                     }}
                 >
                     <BackButton
-                        onClick={step === 'unlock_and_inspect' ? () => setStep('select_source') : onBack}
+                        onClick={step === 'unlock_and_inspect' || step === 'sync_source' ? () => setStep('select_source') : onBack}
                         label={t('common.back')}
                     />
                 </div>
                 <div className="text-right">
                     <span className="text-[10px] font-black uppercase tracking-widest text-theme-primary">
-                        HuMoCo Backup L1
+                        Human Money Backup
                     </span>
                 </div>
             </div>
@@ -320,7 +405,7 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                         </h2>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
                         {/* File Option */}
                         <button
                             type="button"
@@ -362,10 +447,214 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                                 </p>
                             </div>
                             <div className="flex items-center gap-1 text-[11px] font-bold text-theme-primary">
-                                <span>Select directory</span>
+                                <span>{t('backup.selectDirectory', 'Verzeichnis auswählen')}</span>
                                 <ArrowRight size={14} />
                             </div>
                         </button>
+
+                        {/* Sync Service Option */}
+                        <button
+                            type="button"
+                            data-testid="restore-select-sync-btn"
+                            onClick={() => {
+                                setFeedback(null);
+                                setCredentialMode('mnemonic');
+                                setStep('sync_source');
+                            }}
+                            className="p-6 bg-white border-2 border-theme-subtle hover:border-theme-primary/50 hover:bg-theme-primary/5 rounded-3xl text-left transition-all flex flex-col justify-between gap-4 cursor-pointer group shadow-sm hover:shadow-md"
+                        >
+                            <div className="w-12 h-12 rounded-2xl bg-theme-primary/10 text-theme-primary flex items-center justify-center group-hover:scale-105 transition-transform">
+                                <Server size={24} />
+                            </div>
+                            <div className="space-y-1">
+                                <h3 className="text-sm font-black text-theme-secondary group-hover:text-theme-primary">
+                                    {t('profile.backupRestoreSelectSync', 'Von Sync-Dienst wiederherstellen')}
+                                </h3>
+                                <p className="text-xs text-theme-light font-medium leading-relaxed">
+                                    {t('profile.backupRestoreSelectSyncDesc', 'Freundes-, eigenen oder öffentlichen Sync-Dienst mit Mnemonic abrufen')}
+                                </p>
+                            </div>
+                            <div className="flex items-center gap-1 text-[11px] font-bold text-theme-primary">
+                                <span>{t('profile.backupRestoreSelectSyncAction', 'Sync-Dienst abrufen')}</span>
+                                <ArrowRight size={14} />
+                            </div>
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {/* STEP 1b: Sync Source (Von Sync-Dienst wiederherstellen) */}
+            {step === 'sync_source' && (
+                <div className="space-y-6">
+                    <div className="p-4 bg-theme-primary/5 border border-theme-primary/20 rounded-2xl flex items-center justify-between gap-4">
+                        <div className="flex items-center gap-3 min-w-0">
+                            <Server size={20} className="text-theme-primary shrink-0" />
+                            <div className="min-w-0">
+                                <p className="text-[10px] font-black uppercase tracking-wider text-theme-primary">
+                                    {t('profile.backupRestoreSyncHeader', 'Von Sync-Dienst wiederherstellen')}
+                                </p>
+                                <p className="text-xs text-theme-secondary font-medium">
+                                    {t('profile.backupRestoreSyncSubtitle', 'Gib deine Mnemonic-Wörter und die Adresse des Sync-Dienstes ein.')}
+                                </p>
+                            </div>
+                        </div>
+                        <Button
+                            variant="secondary"
+                            size="xs"
+                            onClick={() => setStep('select_source')}
+                        >
+                            {t('common.change', 'Ändern')}
+                        </Button>
+                    </div>
+
+                    {/* Mnemonic Inputs */}
+                    <div className="space-y-4 bg-white p-6 rounded-3xl border border-theme-subtle shadow-sm">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-theme-subtle pb-3">
+                            <div className="flex items-center gap-2">
+                                <KeyRound size={16} className="text-theme-primary" />
+                                <h3 className="text-xs font-black uppercase tracking-wider text-theme-secondary">
+                                    {t('profile.backupRestoreMnemonicTitle', 'Wiederherstellungs-Wörter (Mnemonic)')}
+                                </h3>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <select
+                                    value={selectedLanguage}
+                                    onChange={(e) => setSelectedLanguage(e.target.value as MnemonicLanguage)}
+                                    className="text-xs bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 font-medium text-theme-secondary"
+                                >
+                                    <option value="english">English</option>
+                                    <option value="german">Deutsch</option>
+                                    <option value="spanish">Español</option>
+                                    <option value="french">Français</option>
+                                    <option value="italian">Italiano</option>
+                                </select>
+                                <div className="flex bg-slate-100 p-0.5 rounded-lg text-[11px] font-bold">
+                                    <button
+                                        type="button"
+                                        onClick={() => handleWordCountChange(12)}
+                                        className={`px-2 py-0.5 rounded ${wordCount === 12 ? 'bg-white shadow-xs text-theme-primary' : 'text-theme-light'}`}
+                                    >
+                                        12
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleWordCountChange(24)}
+                                        className={`px-2 py-0.5 rounded ${wordCount === 24 ? 'bg-white shadow-xs text-theme-primary' : 'text-theme-light'}`}
+                                    >
+                                        24
+                                    </button>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setInputMode(inputMode === 'words' ? 'phrase' : 'words')}
+                                    className="text-xs font-semibold text-theme-primary hover:underline ml-1"
+                                >
+                                    {inputMode === 'words' ? t('auth.enterFullPhrase') : t('auth.useSingleFields')}
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* Words grid OR Textarea */}
+                        {inputMode === 'words' ? (
+                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 pt-1">
+                                {mnemonicWords.map((word, idx) => (
+                                    <div key={idx} className="relative flex items-center">
+                                        <span className="absolute left-2.5 text-[10px] font-mono text-slate-400 select-none">
+                                            {idx + 1}.
+                                        </span>
+                                        <input
+                                            id={`restore-sync-word-${idx}`}
+                                            data-testid={`restore-sync-word-${idx}`}
+                                            type="text"
+                                            value={word}
+                                            onChange={(e) => handleWordChange(idx, e.target.value)}
+                                            className="w-full pl-7 pr-2 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 focus:bg-white focus:border-theme-primary rounded-xl outline-hidden transition-all"
+                                            autoCapitalize="none"
+                                            autoCorrect="off"
+                                        />
+                                    </div>
+                                ))}
+                            </div>
+                        ) : (
+                            <Textarea
+                                data-testid="restore-sync-phrase-textarea"
+                                value={rawPhrase}
+                                onChange={(e) => setRawPhrase(e.target.value)}
+                                placeholder={t('profile.pasteSeedPhrasePlaceholder')}
+                                rows={4}
+                                className="font-mono text-xs"
+                            />
+                        )}
+
+                        {/* Optional Passphrase & User/Device Prefix */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                            <div>
+                                <label className="text-[11px] font-bold text-theme-secondary mb-1 flex items-center gap-1.5">
+                                    <span>{t('profile.optionalPassphraseLabel', 'Optionale Passphrase (13./25. Wort)')}</span>
+                                    <HelpIcon topic="passphrase" size={12} />
+                                </label>
+                                <Input
+                                    data-testid="restore-sync-passphrase-input"
+                                    type="password"
+                                    value={passphrase}
+                                    onChange={(e) => setPassphrase(e.target.value)}
+                                    placeholder={t('auth.passphrasePlaceholder', 'Zusätzliches Wort eingeben, falls bei der Erstellung verwendet')}
+                                    className="text-xs"
+                                    autoComplete="off"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-[11px] font-bold text-theme-secondary mb-1">
+                                    {t('profile.backupRestoreUserPrefixLabel', 'Account / Device Prefix (Optional)')}
+                                </label>
+                                <Input
+                                    data-testid="restore-sync-user-prefix-input"
+                                    type="text"
+                                    value={userPrefix}
+                                    onChange={(e) => setUserPrefix(e.target.value)}
+                                    placeholder={t('profile.backupRestoreUserPrefixPlaceholder', 'Standard (leer lassen)')}
+                                    className="text-xs font-mono"
+                                />
+                            </div>
+                        </div>
+
+                        {/* Sync Address Input */}
+                        <div className="space-y-1.5 pt-3 border-t border-theme-subtle">
+                            <label className="text-xs font-bold text-theme-secondary flex items-center justify-between">
+                                <span>{t('profile.backupRestoreSyncAddressLabel', 'Sync-Dienst-Adresse oder Deskriptor')}</span>
+                            </label>
+                            <Input
+                                data-testid="restore-sync-input"
+                                type="text"
+                                placeholder={t('profile.backupRestoreSyncAddressPlaceholder', 'z. B. sync.verein.de, https://freund.de/sync.php oder JSON-Deskriptor')}
+                                value={syncInput}
+                                onChange={(e) => setSyncInput(e.target.value)}
+                                disabled={isFetchingSync}
+                            />
+                            <p className="text-[11px] text-theme-light">
+                                {t('profile.backupRestoreSyncAddressHint', 'Webspace-Adresse eines eigenen, Freundes- oder öffentlichen Sync-Dienstes.')}
+                            </p>
+                        </div>
+
+                        <Button
+                            data-testid="restore-sync-fetch-btn"
+                            variant="primary"
+                            onClick={handleFetchAndInspectBackup}
+                            disabled={isFetchingSync}
+                            className="w-full mt-2"
+                        >
+                            {isFetchingSync ? (
+                                <>
+                                    <RefreshCw size={14} className="animate-spin mr-2" />
+                                    {t('profile.backupRestoreFetchingSync', 'Sync-Dienst wird durchsucht...')}
+                                </>
+                            ) : (
+                                <>
+                                    <Search size={14} className="mr-2" />
+                                    {t('profile.backupRestoreFetchSyncBtn', 'Sicherung suchen & laden')}
+                                </>
+                            )}
+                        </Button>
                     </div>
                 </div>
             )}
@@ -376,10 +665,22 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                     {/* Source Selected Banner */}
                     <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between gap-4">
                         <div className="flex items-center gap-3 min-w-0">
-                            <Folder size={18} className="text-theme-primary shrink-0" />
+                            {matchedSyncKeyKind ? (
+                                <Server size={18} className="text-theme-primary shrink-0" />
+                            ) : (
+                                <Folder size={18} className="text-theme-primary shrink-0" />
+                            )}
                             <div className="min-w-0">
-                                <p className="text-[10px] font-black uppercase tracking-wider text-theme-light">
-                                    {probe?.sourceKind === 'folder' ? 'Backup Folder' : 'Backup Archive'}
+                                <p className="text-[10px] font-black uppercase tracking-wider text-theme-light flex items-center gap-2">
+                                    <span>{matchedSyncKeyKind ? 'Sync-Dienst-Sicherung' : (probe?.sourceKind === 'folder' ? 'Backup Folder' : 'Backup Archive')}</span>
+                                    {matchedSyncKeyKind && (
+                                        <span className="px-2 py-0.5 rounded-full bg-theme-primary/10 text-theme-primary font-bold">
+                                            {matchedSyncKeyKind === 'stealth' && 'Stealth-Schlüssel'}
+                                            {matchedSyncKeyKind === 'public' && 'Öffentlicher Sync-Dienst'}
+                                            {matchedSyncKeyKind === 'grace' && 'Grace-Schlüssel'}
+                                            {matchedSyncKeyKind === 'own' && 'Eigener Sync-Dienst'}
+                                        </span>
+                                    )}
                                 </p>
                                 <p className="text-xs font-mono text-theme-secondary truncate max-w-md">
                                     {sourcePath}
@@ -522,26 +823,30 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
 
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
                                     <div>
-                                        <label className="block text-[11px] font-bold text-theme-secondary mb-1">
-                                            {t('profile.optionalPassphraseLabel')}
+                                        <label className="text-[11px] font-bold text-theme-secondary mb-1 flex items-center gap-1.5">
+                                            <span>{t('profile.optionalPassphraseLabel', 'Optionale Passphrase (13./25. Wort)')}</span>
+                                            <HelpIcon topic="passphrase" size={12} />
                                         </label>
                                         <Input
+                                            data-testid="restore-unlock-passphrase-input"
                                             type="password"
                                             value={passphrase}
                                             onChange={(e) => setPassphrase(e.target.value)}
-                                            placeholder="Optional BIP-39 passphrase"
+                                            placeholder={t('auth.passphrasePlaceholder', 'Zusätzliches Wort eingeben, falls bei der Erstellung verwendet')}
                                             className="text-xs"
+                                            autoComplete="off"
                                         />
                                     </div>
                                     <div>
                                         <label className="block text-[11px] font-bold text-theme-secondary mb-1">
-                                            User / Device Prefix (Optional)
+                                            {t('profile.backupRestoreUserPrefixLabel', 'Account / Device Prefix (Optional)')}
                                         </label>
                                         <Input
+                                            data-testid="restore-unlock-user-prefix-input"
                                             type="text"
                                             value={userPrefix}
                                             onChange={(e) => setUserPrefix(e.target.value)}
-                                            placeholder="Leave blank to use manifest"
+                                            placeholder={t('profile.backupRestoreUserPrefixPlaceholder', 'Standard (leer lassen)')}
                                             className="text-xs font-mono"
                                         />
                                     </div>
@@ -606,7 +911,7 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                                                 <p className="text-xs font-black text-theme-secondary">
                                                     {inspection.blobCount}
                                                 </p>
-                                                <p className="text-[10px] text-theme-light">Data Blobs</p>
+                                                <p className="text-[10px] text-theme-light">{t('backup.dataBlobs', 'Datenblöcke')}</p>
                                             </div>
                                         </div>
                                         <div className="p-3 bg-white rounded-xl border border-emerald-100 flex items-center gap-2.5">
@@ -615,7 +920,7 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                                                 <p className="text-xs font-black text-theme-secondary">
                                                     {inspection.epoch}
                                                 </p>
-                                                <p className="text-[10px] text-theme-light">Epoch</p>
+                                                <p className="text-[10px] text-theme-light">{t('backup.epoch', 'Epoche')}</p>
                                             </div>
                                         </div>
                                         <div className="p-3 bg-white rounded-xl border border-emerald-100 flex items-center gap-2.5">
@@ -624,7 +929,7 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                                                 <p className="text-xs font-black text-theme-secondary">
                                                     {inspection.txNonce}
                                                 </p>
-                                                <p className="text-[10px] text-theme-light">Tx Nonce</p>
+                                                <p className="text-[10px] text-theme-light">{t('backup.txNonce', 'Tx-Nonce')}</p>
                                             </div>
                                         </div>
                                         <div className="p-3 bg-white rounded-xl border border-emerald-100 flex items-center gap-2.5">
@@ -633,7 +938,7 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                                                 <p className="text-xs font-black text-theme-secondary">
                                                     {inspection.customStandardCount}
                                                 </p>
-                                                <p className="text-[10px] text-theme-light">Standards</p>
+                                                <p className="text-[10px] text-theme-light">{t('backup.standards', 'Standards')}</p>
                                             </div>
                                         </div>
                                     </div>
@@ -728,19 +1033,19 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                             <p className="text-lg font-black text-theme-primary">
                                 {restoreOutcome.activeVoucherQueriesCount}
                             </p>
-                            <p className="text-[10px] uppercase font-bold text-theme-light">Active</p>
+                            <p className="text-[10px] uppercase font-bold text-theme-light">{t('backup.active', 'Aktiv')}</p>
                         </div>
                         <div>
                             <p className="text-lg font-black text-slate-700">
                                 {restoreOutcome.reconciledSpentCount}
                             </p>
-                            <p className="text-[10px] uppercase font-bold text-theme-light">Spent</p>
+                            <p className="text-[10px] uppercase font-bold text-theme-light">{t('backup.spent', 'Ausgegeben')}</p>
                         </div>
                         <div>
                             <p className="text-lg font-black text-slate-700">
                                 {restoreOutcome.restoredStandardsCount}
                             </p>
-                            <p className="text-[10px] uppercase font-bold text-theme-light">Standards</p>
+                            <p className="text-[10px] uppercase font-bold text-theme-light">{t('backup.standards', 'Standards')}</p>
                         </div>
                     </div>
 
@@ -753,6 +1058,39 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                                   spent: restoreOutcome.reconciledSpentCount,
                               })}
                     </div>
+
+                    {/* Mandatory SST-V4 L2 Warning Banner */}
+                    {restoreOutcome.l2ReconciliationStatus !== 'reconciled' && restoreOutcome.activeVoucherQueriesCount > 0 && (
+                        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs text-left space-y-2 max-w-md mx-auto">
+                            <div className="flex items-center gap-2 font-bold text-amber-800">
+                                <AlertTriangle size={16} className="shrink-0" />
+                                <span>{t('profile.backupRestoreL2WarningTitle', 'Online-Sicherheitsabgleich erforderlich')}</span>
+                            </div>
+                            <p className="leading-relaxed">
+                                {t('profile.backupRestoreL2WarningDesc', 'Vor dem ersten Ausgeben von Gutscheinen ist ein einmaliger Online-Sicherheitsabgleich mit dem Layer-2-Netzwerk erforderlich, um Offline-Ausgaben vor dem Geräteverlust zu prüfen.')}
+                            </p>
+                            <Button
+                                data-testid="restore-reconcile-l2-btn"
+                                variant="secondary"
+                                size="sm"
+                                disabled={isReconcilingL2}
+                                onClick={handleReconcileL2}
+                                className="w-full mt-1"
+                            >
+                                {isReconcilingL2 ? (
+                                    <>
+                                        <RefreshCw size={14} className="animate-spin mr-2" />
+                                        {t('profile.backupRestoreReconcilingL2', 'Gleiche mit Layer 2 ab...')}
+                                    </>
+                                ) : (
+                                    <>
+                                        <RefreshCw size={14} className="mr-2" />
+                                        {t('profile.backupRestoreReconcileL2Btn', 'Jetzt online abgleichen')}
+                                    </>
+                                )}
+                            </Button>
+                        </div>
+                    )}
 
                     <Button
                         variant="primary"

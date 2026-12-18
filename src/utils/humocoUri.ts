@@ -4,16 +4,19 @@
  * Supports:
  * - Contact cards: humoco://contact?did=...&name=...
  * - Payment requests: humoco://pay?to=...&amount=...&unit=...&std=...&note=...
+ * - Market contact cards: humoco://card?env=...
  */
 
 export interface ContactCardParams {
   did: string;
   name?: string;
+  syncUrls?: string[];
 }
 
 export interface ParsedContactCard {
   did: string;
   name?: string;
+  syncUrls?: string[];
 }
 
 export interface PaymentRequestParams {
@@ -40,11 +43,17 @@ export interface ParsedPaymentRequest {
 
 const CONTACT_URI_REGEX = /humoco:\/\/contact\?([^\s<>"'`]+)/i;
 const PAY_URI_REGEX = /humoco:\/\/pay\?([^\s<>"'`]+)/i;
+const CARD_URI_REGEX = /humoco:\/\/card\?([^\s<>"'`]+)/i;
+
+export interface ParsedCardUri {
+  envBase64: string;
+  envelopeJson?: string;
+}
 
 /**
- * Builds a friendly, human-readable contact card text block containing a humoco://contact URI.
+ * Builds a canonical humoco://contact URI with optional name and up to 2 sync URLs.
  */
-export function buildContactCardText({ did, name }: ContactCardParams): string {
+export function buildContactUri({ did, name, syncUrls }: ContactCardParams): string {
   const cleanDid = did.trim();
   const cleanName = name?.trim();
 
@@ -53,25 +62,39 @@ export function buildContactCardText({ did, name }: ContactCardParams): string {
   if (cleanName) {
     params.set('name', cleanName);
   }
-
-  const uri = `humoco://contact?${params.toString().replace(/\+/g, '%20')}`;
-
-  const lines: string[] = ['Human Money Kontaktkarte:'];
-  if (cleanName) {
-    lines.push(`Name: ${cleanName}`);
+  if (syncUrls && syncUrls.length > 0) {
+    const valid = syncUrls
+      .map(s => s.trim())
+      .filter(s => s.startsWith('https://') || s.startsWith('http://'))
+      .slice(0, 2);
+    for (const url of valid) {
+      params.append('sync', url);
+    }
   }
-  lines.push(`DID: ${cleanDid}`);
-  lines.push('');
-  lines.push(uri);
 
-  return lines.join('\n');
+  return `humoco://contact?${params.toString().replace(/\+/g, '%20')}`;
 }
 
 /**
- * Parses a contact card from raw text.
+ * Builds a compact, friendly contact card text block (2 lines) containing a humoco://contact URI.
+ * Redundant plaintext DID line is removed.
+ */
+export function buildContactCardText(params: ContactCardParams): string {
+  const cleanName = params.name?.trim();
+  const uri = buildContactUri(params);
+
+  const header = cleanName
+    ? `Human Money Kontakt: ${cleanName}`
+    : 'Human Money Kontakt:';
+
+  return `${header}\n${uri}`;
+}
+
+/**
+ * Parses a contact card from raw text or humoco://contact URI.
  * 
  * Handles:
- * 1. Embedded humoco://contact?did=...&name=... inside multiline emails/chat messages
+ * 1. Embedded humoco://contact?did=...&name=...&sync=... inside multiline emails/chat messages
  * 2. Standalone DID string (did:key:... or prefix:tag@did:key:...)
  */
 export function parseContactCard(input: string): ParsedContactCard | null {
@@ -83,9 +106,18 @@ export function parseContactCard(input: string): ParsedContactCard | null {
       const searchParams = new URLSearchParams(match[1]);
       const did = searchParams.get('did')?.trim();
       const name = searchParams.get('name')?.trim() || undefined;
+      const rawSync = searchParams.getAll('sync');
+      const syncUrls = rawSync
+        .map(s => s.trim())
+        .filter(s => s.startsWith('https://') || s.startsWith('http://'))
+        .slice(0, 2);
 
       if (did && (did.startsWith('did:') || did.includes('@did:'))) {
-        return { did, name };
+        return {
+          did,
+          name,
+          syncUrls: syncUrls.length > 0 ? syncUrls : undefined,
+        };
       }
     } catch {
       // Fall through if URL parsing fails
@@ -174,13 +206,13 @@ export function parsePaymentRequest(input: string): ParsedPaymentRequest | null 
     }
 
     const name = searchParams.get('name')?.trim() || undefined;
-    const standardUuid = searchParams.get('std')?.trim() || searchParams.get('standardUuid')?.trim() || undefined;
-    const standardName = searchParams.get('stdName')?.trim() || searchParams.get('standardName')?.trim() || undefined;
+    const standardUuid = searchParams.get('std')?.trim() || undefined;
+    const standardName = searchParams.get('stdName')?.trim() || undefined;
     const unit = searchParams.get('unit')?.trim() || undefined;
     const amount = searchParams.get('amount')?.trim() || undefined;
-    const note = searchParams.get('note')?.trim() || searchParams.get('notes')?.trim() || undefined;
+    const note = searchParams.get('note')?.trim() || undefined;
 
-    const testParam = searchParams.get('test') ?? searchParams.get('isTest');
+    const testParam = searchParams.get('test');
     const isTest = testParam !== null ? (testParam === 'true' || testParam === '1') : undefined;
 
     return {
@@ -197,3 +229,51 @@ export function parsePaymentRequest(input: string): ParsedPaymentRequest | null 
     return null;
   }
 }
+
+/**
+ * Builds a humoco://card URI from a base64-encoded CardEnvelope JSON.
+ */
+export function buildCardUri(envBase64: string): string {
+  return `humoco://card?env=${envBase64.trim()}`;
+}
+
+/**
+ * Parses a humoco://card URI from arbitrary text.
+ * 
+ * Extracts humoco://card?env=... and decodes the CardEnvelope JSON if possible.
+ */
+export function parseCardUri(input: string): ParsedCardUri | null {
+  if (!input || typeof input !== 'string') return null;
+
+  const match = input.match(CARD_URI_REGEX);
+  if (!match || !match[1]) return null;
+
+  try {
+    const searchParams = new URLSearchParams(match[1]);
+    const env = searchParams.get('env')?.trim();
+    if (!env) return null;
+
+    let envelopeJson: string | undefined;
+    try {
+      const b64 = env.replace(/-/g, '+').replace(/_/g, '/');
+      const binStr = typeof window !== 'undefined' ? window.atob(b64) : '';
+      if (binStr) {
+        const bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) {
+          bytes[i] = binStr.charCodeAt(i);
+        }
+        envelopeJson = new TextDecoder().decode(bytes);
+      }
+    } catch {
+      // Decode fallback
+    }
+
+    return {
+      envBase64: env,
+      envelopeJson,
+    };
+  } catch {
+    return null;
+  }
+}
+

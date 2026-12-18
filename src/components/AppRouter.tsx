@@ -24,7 +24,8 @@ import { useSession } from '../context/SessionContext';
 import { useNavigation } from '../context/NavigationContext';
 import { SupportView } from './SupportView';
 import { BugReportView } from './BugReportView';
-import { ConceptView } from './ConceptView';
+import { HelpCenterView } from './HelpCenterView';
+import { MarketplaceView } from './marketplace/MarketplaceView';
 
 export const AppRouter: React.FC = () => {
     const { notifyLogin } = useSession();
@@ -82,8 +83,8 @@ export const AppRouter: React.FC = () => {
             return <SupportView onBack={goBack} />;
         case "bug_report":
             return <BugReportView onBack={goBack} />;
-        case "concept":
-            return <ConceptView />;
+        case "help_center":
+            return <HelpCenterView initialTopic={appState.topic} onBack={goBack} />;
         case "needs_recovery":
             return <WalletRecovery 
                 onRecoverySuccess={() => {
@@ -103,6 +104,7 @@ export const AppRouter: React.FC = () => {
             return <AddressBook 
                 onBack={goBack} 
                 initialSearchQuery={appState.initialSearchQuery}
+                initialOpenAddModal={appState.initialOpenAddModal}
             />;
         case "send_vouchers":
             return <SendView
@@ -134,6 +136,9 @@ export const AppRouter: React.FC = () => {
                 recipientId={appState.recipientId}
                 summary={appState.summary}
                 l2Dispatch={appState.l2Dispatch}
+                bundleId={appState.bundleId}
+                initialDepositedTo={appState.depositedTo}
+                depositError={appState.depositError}
                 onDone={() => navigate({ view: "logged_in" })}
             />;
         case "receive_success":
@@ -141,6 +146,8 @@ export const AppRouter: React.FC = () => {
         case "sign_request":
             return <SignRequestView
                 voucherData={appState.voucherData}
+                requestMsgId={appState.requestMsgId}
+                senderDid={appState.senderDid}
                 onBack={goBack}
             />;
         case "conflict_details":
@@ -155,6 +162,15 @@ export const AppRouter: React.FC = () => {
             />;
         case "wallet":
             return <WalletView />;
+        case "marketplace":
+            return (
+                <MarketplaceView
+                    onBack={goBack}
+                    initialSelectedDid={appState.selectedDid}
+                    initialTab={appState.initialTab}
+                    initialOpenEditor={appState.initialOpenEditor}
+                />
+            );
         default:
             return (
                 <div className="flex h-full w-full items-center justify-center">

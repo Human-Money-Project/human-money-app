@@ -9,7 +9,92 @@ use crate::settings::{AppSettings, SETTINGS_KEY};
 pub const TRANSACTION_HISTORY_KEY: &str = "transaction_history";
 pub const CONTACTS_DATA_NAME: &str = "address_book";
 pub const WOT_DATA_NAME: &str = "wot_register";
+pub const MARKET_CARD_STORE_KEY: &str = "market_card_store";
+pub const MARKET_OWN_PROFILE_KEY: &str = "market_own_profile";
+pub const MARKET_SYNC_ADMIN_KEY: &str = "market_sync_admin";
+pub const MARKET_SYNC_KEY: &str = "market_sync_state";
+pub const MARKET_POST_STATE_KEY: &str = "market_post_state";
 pub const BUNDLE_RETENTION_DAYS: i64 = 90;
+
+pub fn own_media_storage_key(image_token: &str) -> String {
+    format!("market_own_media_{}", image_token)
+}
+
+pub fn cached_media_storage_key(blob_id: &str) -> String {
+    format!("market_media_cache_{}", blob_id)
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct PostOutboxEntry {
+    pub msg_id: String,
+    pub recipient_did: String,
+    pub tag16_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
+    pub entry: humoco_market::PostBoxEntry,
+    pub created_at: u64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoredPostState {
+    #[serde(default)]
+    pub outbox_entries: Vec<PostOutboxEntry>,
+    #[serde(default)]
+    pub slot_etags_by_write_url: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub processed_msg_ids: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    pub pending_sign_requests: Vec<crate::models::FrontendPendingSignRequest>,
+    #[serde(default)]
+    pub pending_wot_handshakes: Vec<crate::models::FrontendPendingWotHandshake>,
+    #[serde(default)]
+    pub pending_wot_packages_by_msg_id: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub seller_inquiries: Vec<crate::models::FrontendMarketInquiryItem>,
+    #[serde(default)]
+    pub buyer_inquiries: Vec<crate::models::FrontendMarketInquiryItem>,
+    #[serde(default)]
+    pub inquiry_rate_tracker: humoco_market::InquiryRateTracker,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct StoredSyncAdmin {
+    pub descriptor: humoco_market::DropDescriptor,
+    #[serde(default)]
+    pub sync_index: u32,
+    pub data_dir: String,
+    pub max_members: usize,
+    #[serde(default = "default_max_total_storage_mb")]
+    pub max_total_storage_mb: usize,
+    #[serde(default)]
+    pub register_url: Option<String>,
+    pub policies: std::collections::BTreeMap<String, humoco_market::MemberPolicy>,
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
+    pub blocked_pubkeys: Vec<String>,
+    pub last_members_hash: std::collections::BTreeMap<String, String>,
+}
+
+fn default_max_total_storage_mb() -> usize {
+    256
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoredSyncState {
+    pub last_upload_at: Option<u64>,
+    pub last_readers_hash: Option<String>,
+    pub last_uploaded_card_v: Option<u64>,
+    #[serde(default)]
+    pub etags_by_read_url: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub last_modified_by_read_url: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub slot_mtimes: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
+    pub sync_sources_by_did: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub uploaded_media_blobs: std::collections::HashSet<String>,
+}
 
 pub struct AppState {
     pub service: Mutex<AppService>,
@@ -19,9 +104,23 @@ pub struct AppState {
     pub settings: Mutex<Option<AppSettings>>,
     pub(crate) regional_views: Mutex<Option<crate::checkout::RegionalViewCache>>,
     pub wot: Mutex<Option<humoco_wot::TrustRegister>>,
+    pub media_negative_cache: Mutex<std::collections::HashMap<String, u64>>,
 }
 
 impl AppState {
+    pub fn new(service: AppService) -> Self {
+        Self {
+            service: Mutex::new(service),
+            history: Mutex::new(None),
+            events: Mutex::new(None),
+            contacts: Mutex::new(None),
+            settings: Mutex::new(None),
+            regional_views: Mutex::new(None),
+            wot: Mutex::new(None),
+            media_negative_cache: Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
     // 1. Central helper method to access the locked service
     pub fn service(&self) -> MutexGuard<'_, AppService> {
         self.service.lock().unwrap()
@@ -97,6 +196,7 @@ impl AppState {
                 let mut contacts: Vec<FrontendContact> = address_book.contacts.into_values().collect();
                 for c in contacts.iter_mut() {
                     enrich_contact_with_wot(c, wot_guard.as_ref());
+                    c.syncs.truncate(2);
                 }
                 contacts.sort_by(|a, b| {
                     let name_a = a.profile.first_name.as_deref().unwrap_or("");
@@ -150,12 +250,55 @@ impl AppState {
             .cloned()
             .collect();
 
+        let is_existing = address_book.contacts.contains_key(&contact.did) || !keys_to_remove.is_empty();
+
+        let mut old_contact_syncs: Vec<crate::models::FrontendSyncDescriptor> = address_book
+            .contacts
+            .get(&contact.did)
+            .map(|c| c.syncs.clone())
+            .unwrap_or_default();
+
+        if let Some(old) = address_book.contacts.get(&contact.did) {
+            if contact.added_at.is_empty() {
+                contact.added_at = old.added_at.clone();
+            }
+        }
+
         for k in keys_to_remove {
             if let Some(old) = address_book.contacts.remove(&k) {
+                if old_contact_syncs.is_empty() {
+                    old_contact_syncs = old.syncs;
+                }
                 if contact.added_at.is_empty() {
                     contact.added_at = old.added_at;
                 }
             }
+        }
+
+        // Authoritative sync endpoints:
+        // For existing contacts, contact.syncs passed from caller/UI is authoritative.
+        // We do NOT revive old sync endpoints.
+        // For new contacts, if contact.syncs is empty, populate from CardStore if a card exists.
+        if is_existing {
+            contact.syncs = merge_contact_syncs(&[], &contact.syncs);
+            contact.syncs.truncate(2);
+        } else {
+            let card_syncs: Vec<crate::models::FrontendSyncDescriptor> = service
+                .load_encrypted_data(MARKET_CARD_STORE_KEY, password)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<humoco_market::CardStore>(&bytes).ok())
+                .and_then(|store| {
+                    store.cards.values()
+                        .find(|sc| canonicalize_did(&sc.card.payload.did).ok().as_deref() == Some(&can_did))
+                        .map(|sc| sc.card.payload.drops.iter().cloned().map(Into::into).collect())
+                })
+                .unwrap_or_default();
+
+            let mut all_syncs = Vec::new();
+            all_syncs.extend(contact.syncs);
+            all_syncs.extend(card_syncs);
+            contact.syncs = merge_contact_syncs(&[], &all_syncs);
+            contact.syncs.truncate(2);
         }
 
         // Synchronize TrustRegister if wallet is unlocked
@@ -188,6 +331,20 @@ impl AppState {
             }
         }
 
+        let removed_endpoints: Vec<crate::models::FrontendSyncDescriptor> = old_contact_syncs
+            .into_iter()
+            .filter(|old_ep| {
+                let old_r = old_ep.read_url.trim().trim_end_matches('/').to_lowercase();
+                let old_w = old_ep.write_url.trim().trim_end_matches('/').to_lowercase();
+                !contact.syncs.iter().any(|new_ep| {
+                    let new_r = new_ep.read_url.trim().trim_end_matches('/').to_lowercase();
+                    let new_w = new_ep.write_url.trim().trim_end_matches('/').to_lowercase();
+                    (!old_r.is_empty() && (new_r == old_r || new_w == old_r))
+                        || (!old_w.is_empty() && (new_r == old_w || new_w == old_w))
+                })
+            })
+            .collect();
+
         address_book.contacts.insert(contact.did.clone(), contact);
 
         let data = serde_json::to_vec(&address_book)
@@ -196,7 +353,8 @@ impl AppState {
         service.save_encrypted_data(CONTACTS_DATA_NAME, &data, password)
             .map_err(|e| AppFacadeError::Generic(format!("Failed to save address book: {}", e)))?;
 
-        *self.contacts.lock().unwrap() = Some(address_book);
+        *self.contacts.lock().unwrap() = Some(address_book.clone());
+        self.prune_orphaned_market_selected_syncs(service, &address_book, &removed_endpoints, password);
         Ok(())
     }
 
@@ -217,9 +375,11 @@ impl AppState {
             .cloned()
             .collect();
 
+        let mut removed_endpoints = Vec::new();
         let mut changed = false;
         for k in keys_to_remove {
-            if address_book.contacts.remove(&k).is_some() {
+            if let Some(removed_contact) = address_book.contacts.remove(&k) {
+                removed_endpoints.extend(removed_contact.syncs);
                 changed = true;
             }
         }
@@ -231,7 +391,8 @@ impl AppState {
             service.save_encrypted_data(CONTACTS_DATA_NAME, &data, password)
                 .map_err(|e| AppFacadeError::Generic(format!("Failed to save address book: {}", e)))?;
 
-            *self.contacts.lock().unwrap() = Some(address_book);
+            *self.contacts.lock().unwrap() = Some(address_book.clone());
+            self.prune_orphaned_market_selected_syncs(service, &address_book, &removed_endpoints, password);
         }
 
         if service.with_wallet(|_| ()).is_ok() {
@@ -652,6 +813,317 @@ impl AppState {
 
         Some(stats.imported + stats.updated + stats.merged)
     }
+
+    pub fn try_import_piggybacked_contact_card(
+        &self,
+        service: &mut AppService,
+        contact_card_json: Option<&str>,
+        password: Option<&str>,
+    ) {
+        let json = match contact_card_json {
+            Some(j) if !j.trim().is_empty() => j.trim(),
+            _ => return,
+        };
+
+        let env: humoco_market::CardEnvelope = match serde_json::from_str(json) {
+            Ok(e) => e,
+            Err(e) => {
+                log::warn!("Malformed piggybacked CardEnvelope: {}", e);
+                return;
+            }
+        };
+
+        let settings = self
+            .get_cached_settings()
+            .or_else(|_| self.load_settings(service, password))
+            .unwrap_or_default();
+        let max_stored_cards = settings.max_stored_cards.clamp(100, 10_000);
+        let now = Utc::now().timestamp().max(0) as u64;
+
+        let mut store = match service.load_encrypted_data(MARKET_CARD_STORE_KEY, password) {
+            Ok(data) => serde_json::from_slice::<humoco_market::CardStore>(&data).unwrap_or_default(),
+            Err(_) => humoco_market::CardStore::default(),
+        };
+
+        let outcome = service.with_wallet(|wallet| {
+            let is_offender = |did: &str| -> bool {
+                use human_money_core::models::conflict::TrustStatus;
+                matches!(wallet.check_reputation(did), TrustStatus::KnownOffender(_))
+            };
+            let own_coords = wallet
+                .profile
+                .coordinates
+                .as_deref()
+                .and_then(humoco_market::parse_coordinates_pair);
+            humoco_market::accept_envelope(
+                &mut store,
+                &env,
+                now,
+                max_stored_cards,
+                own_coords,
+                &is_offender,
+            )
+        });
+
+        match outcome {
+            Ok(humoco_market::AcceptOutcome::Accepted { did, replaced }) => {
+                log::info!("Accepted piggybacked contact card for did: {}, replaced: {}", did, replaced);
+                if let Ok(bytes) = serde_json::to_vec(&store) {
+                    if let Err(e) = service.save_encrypted_data(MARKET_CARD_STORE_KEY, &bytes, password) {
+                        log::warn!("Failed to save CardStore after accepting piggybacked card: {}", e);
+                    }
+                }
+                if let Some(stored) = store.cards.values().find(|sc| sc.card.payload.did == did) {
+                    let card_syncs: Vec<crate::models::FrontendSyncDescriptor> =
+                        stored.card.payload.drops.iter().cloned().map(Into::into).collect();
+                    self.update_contact_syncs_from_card(service, &did, &card_syncs, password);
+                }
+            }
+            Ok(other) => {
+                log::debug!("Piggybacked contact card outcome: {:?}", other);
+            }
+            Err(e) => {
+                log::warn!("Error verifying reputation for piggybacked contact card: {}", e);
+            }
+        }
+    }
+
+    pub fn update_contact_syncs_from_card(
+        &self,
+        service: &mut AppService,
+        card_did: &str,
+        card_syncs: &[crate::models::FrontendSyncDescriptor],
+        password: Option<&str>,
+    ) {
+        if card_syncs.is_empty() {
+            return;
+        }
+        let can_card_did = match canonicalize_did(card_did) {
+            Ok(d) => d,
+            Err(_) => return,
+        };
+
+        let mut address_book = match service.load_encrypted_data(CONTACTS_DATA_NAME, password) {
+            Ok(data) => serde_json::from_slice::<crate::models::FrontendAddressBook>(&data).unwrap_or_default(),
+            Err(_) => return,
+        };
+
+        let mut updated = false;
+        for (k, contact) in address_book.contacts.iter_mut() {
+            let is_match = k == card_did || canonicalize_did(k).ok().as_deref() == Some(&can_card_did);
+            if is_match {
+                let merged = merge_contact_syncs(&contact.syncs, card_syncs);
+                if contact.syncs != merged {
+                    contact.syncs = merged;
+                    updated = true;
+                }
+            }
+        }
+
+        if updated {
+            if let Ok(bytes) = serde_json::to_vec(&address_book) {
+                let _ = service.save_encrypted_data(CONTACTS_DATA_NAME, &bytes, password);
+            }
+            *self.contacts.lock().unwrap() = Some(address_book);
+        }
+    }
+
+    pub fn record_contact_sync_health_batch(
+        &self,
+        service: &mut AppService,
+        results: &[(String, bool)],
+        now_secs: u64,
+        password: Option<&str>,
+    ) -> bool {
+        if results.is_empty() {
+            return false;
+        }
+
+        let mut address_book = match service.load_encrypted_data(CONTACTS_DATA_NAME, password) {
+            Ok(data) => serde_json::from_slice::<crate::models::FrontendAddressBook>(&data).unwrap_or_default(),
+            Err(_) => return false,
+        };
+
+        let settings_res = self.load_settings(service, password);
+        let settings_opt = settings_res.ok();
+
+        let mut updated = false;
+        for (url, success) in results {
+            let norm_target = url.trim().trim_end_matches('/').to_lowercase();
+            if norm_target.is_empty() {
+                continue;
+            }
+            for contact in address_book.contacts.values_mut() {
+                for sync_ep in &mut contact.syncs {
+                    let norm_read = sync_ep.read_url.trim().trim_end_matches('/').to_lowercase();
+                    let norm_write = sync_ep.write_url.trim().trim_end_matches('/').to_lowercase();
+                    if norm_read == norm_target || norm_write == norm_target {
+                        if *success {
+                            sync_ep.last_seen_at = Some(now_secs);
+                            sync_ep.fail_count = 0;
+                            if sync_ep.status == "active" {
+                                // remains active
+                            } else if sync_ep.status == "unreachable" {
+                                let is_selected = settings_opt.as_ref().map(|s| {
+                                    s.market_selected_syncs.iter().any(|sel| {
+                                        let sr = sel.read_url.trim().trim_end_matches('/').to_lowercase();
+                                        let sw = sel.write_url.trim().trim_end_matches('/').to_lowercase();
+                                        (!sr.is_empty() && (sr == norm_read || sr == norm_write))
+                                            || (!sw.is_empty() && (sw == norm_read || sw == norm_write))
+                                    })
+                                }).unwrap_or(false);
+                                if is_selected {
+                                    sync_ep.status = "active".to_string();
+                                } else {
+                                    sync_ep.status = "unverified".to_string();
+                                }
+                            } else if sync_ep.status.is_empty() {
+                                sync_ep.status = "unverified".to_string();
+                            }
+                            // pending_auth and unverified remain unchanged on list_index read success!
+                        } else {
+                            sync_ep.last_error_at = Some(now_secs);
+                            sync_ep.fail_count = sync_ep.fail_count.saturating_add(1);
+                            sync_ep.status = "unreachable".to_string();
+                        }
+                        updated = true;
+                    }
+                }
+            }
+        }
+
+        if updated {
+            if let Ok(bytes) = serde_json::to_vec(&address_book) {
+                let _ = service.save_encrypted_data(CONTACTS_DATA_NAME, &bytes, password);
+            }
+            *self.contacts.lock().unwrap() = Some(address_book);
+        }
+
+        if let Some(mut settings) = settings_opt {
+            let mut settings_updated = false;
+            for (url, success) in results {
+                let norm_target = url.trim().trim_end_matches('/').to_lowercase();
+                if norm_target.is_empty() {
+                    continue;
+                }
+                for sel in &mut settings.market_selected_syncs {
+                    let norm_read = sel.read_url.trim().trim_end_matches('/').to_lowercase();
+                    let norm_write = sel.write_url.trim().trim_end_matches('/').to_lowercase();
+                    if norm_read == norm_target || norm_write == norm_target {
+                        if *success {
+                            sel.last_seen_at = Some(now_secs);
+                            sel.fail_count = 0;
+                            sel.status = "active".to_string();
+                        } else {
+                            sel.last_error_at = Some(now_secs);
+                            sel.fail_count = sel.fail_count.saturating_add(1);
+                            sel.status = "unreachable".to_string();
+                        }
+                        settings_updated = true;
+                    }
+                }
+            }
+            if settings_updated {
+                let _ = self.save_settings(service, settings, password);
+            }
+        }
+        updated
+    }
+
+    pub fn prune_orphaned_market_selected_syncs(
+        &self,
+        service: &mut AppService,
+        address_book: &FrontendAddressBook,
+        removed_endpoints: &[crate::models::FrontendSyncDescriptor],
+        password: Option<&str>,
+    ) {
+        if removed_endpoints.is_empty() {
+            return;
+        }
+
+        let mut settings = match self.load_settings(service, password) {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+
+        if settings.market_selected_syncs.is_empty() {
+            return;
+        }
+
+        let admin_opt: Option<StoredSyncAdmin> = service
+            .load_encrypted_data(MARKET_SYNC_ADMIN_KEY, password)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+
+        let initial_count = settings.market_selected_syncs.len();
+        settings.market_selected_syncs.retain(|sel| {
+            let sr = sel.read_url.trim().trim_end_matches('/').to_lowercase();
+            let sw = sel.write_url.trim().trim_end_matches('/').to_lowercase();
+            if sr.is_empty() && sw.is_empty() {
+                return false;
+            }
+
+            let was_removed = removed_endpoints.iter().any(|rem| {
+                let rr = rem.read_url.trim().trim_end_matches('/').to_lowercase();
+                let rw = rem.write_url.trim().trim_end_matches('/').to_lowercase();
+                (!rr.is_empty() && (rr == sr || rr == sw)) || (!rw.is_empty() && (rw == sr || rw == sw))
+            });
+
+            if !was_removed {
+                return true;
+            }
+
+            // 1. Matches StoredSyncAdmin?
+            let matches_admin = admin_opt.as_ref().map(|a| {
+                let ar = a.descriptor.read_url.trim().trim_end_matches('/').to_lowercase();
+                let aw = a.descriptor.write_url.trim().trim_end_matches('/').to_lowercase();
+                (!ar.is_empty() && (ar == sr || ar == sw)) || (!aw.is_empty() && (aw == sr || aw == sw))
+            }).unwrap_or(false);
+
+            if matches_admin {
+                return true;
+            }
+
+            // 2. Matches any remaining contact's syncs?
+            let matches_contact = address_book.contacts.values().any(|c| {
+                c.syncs.iter().any(|ep| {
+                    let er = ep.read_url.trim().trim_end_matches('/').to_lowercase();
+                    let ew = ep.write_url.trim().trim_end_matches('/').to_lowercase();
+                    (!er.is_empty() && (er == sr || er == sw)) || (!ew.is_empty() && (ew == sr || ew == sw))
+                })
+            });
+
+            if matches_contact {
+                return true;
+            }
+
+            // 3. Matches any settings.public_syncs?
+            let matches_public = settings.public_syncs.iter().any(|ps| {
+                let pr = ps.read_url.trim().trim_end_matches('/').to_lowercase();
+                let pw = ps.write_url.trim().trim_end_matches('/').to_lowercase();
+                (!pr.is_empty() && (pr == sr || pr == sw)) || (!pw.is_empty() && (pw == sr || pw == sw))
+            });
+
+            matches_public
+        });
+
+        if settings.market_selected_syncs.len() != initial_count {
+            let updated_syncs = settings.market_selected_syncs.clone();
+            let _ = self.save_settings(service, settings, password);
+            crate::commands::market::sync_own_card_drops_on_settings_change(service, &updated_syncs, password);
+        }
+    }
+
+    pub fn update_contact_sync_health(
+        &self,
+        service: &mut AppService,
+        endpoint_url: &str,
+        success: bool,
+        now_secs: u64,
+        password: Option<&str>,
+    ) -> bool {
+        self.record_contact_sync_health_batch(service, &[(endpoint_url.to_string(), success)], now_secs, password)
+    }
 }
 
 pub fn canonicalize_did(input: &str) -> Result<String, humoco_wot::WotError> {
@@ -732,5 +1204,452 @@ fn truncate_did(did: &str) -> String {
         format!("{}…{}", &did[..8], &did[did.len() - 4..])
     } else {
         did.to_string()
+    }
+}
+
+pub fn sync_endpoint_key(d: &crate::models::FrontendSyncDescriptor) -> String {
+    let w = d.write_url.trim().trim_end_matches('/');
+    if !w.is_empty() {
+        w.to_string()
+    } else {
+        d.read_url.trim().trim_end_matches('/').to_string()
+    }
+}
+
+pub fn merge_contact_syncs(
+    existing: &[crate::models::FrontendSyncDescriptor],
+    card_syncs: &[crate::models::FrontendSyncDescriptor],
+) -> Vec<crate::models::FrontendSyncDescriptor> {
+    let mut result: Vec<crate::models::FrontendSyncDescriptor> = Vec::with_capacity(2);
+
+    let merge_entry = |res: &mut Vec<crate::models::FrontendSyncDescriptor>, d: &crate::models::FrontendSyncDescriptor| {
+        let w = d.write_url.trim().trim_end_matches('/');
+        let r = d.read_url.trim().trim_end_matches('/');
+        if w.is_empty() && r.is_empty() {
+            return;
+        }
+
+        if let Some(target) = res.iter_mut().find(|existing_entry| {
+            let ew = existing_entry.write_url.trim().trim_end_matches('/');
+            let er = existing_entry.read_url.trim().trim_end_matches('/');
+            (!w.is_empty() && !ew.is_empty() && w == ew)
+                || (!r.is_empty() && !er.is_empty() && r == er)
+        }) {
+            if target.read_url.is_empty() && !d.read_url.is_empty() {
+                target.read_url = d.read_url.clone();
+            }
+            if target.drop_pub.is_empty() && !d.drop_pub.is_empty() {
+                target.drop_pub = d.drop_pub.clone();
+            }
+            if target.write_url.is_empty() && !d.write_url.is_empty() {
+                target.write_url = d.write_url.clone();
+            }
+            if target.slot_id.is_none() && d.slot_id.is_some() {
+                target.slot_id = d.slot_id.clone();
+            }
+            if target.status == "unverified" && d.status != "unverified" {
+                target.status = d.status.clone();
+                target.last_probed_at = d.last_probed_at;
+                target.last_seen_at = d.last_seen_at;
+                target.last_error_at = d.last_error_at;
+                target.fail_count = d.fail_count;
+            }
+        } else if res.len() < 2 {
+            res.push(d.clone());
+        }
+    };
+
+    // Newest card sync endpoints take precedence, preserving priority order
+    for d in card_syncs {
+        merge_entry(&mut result, d);
+    }
+    for d in existing {
+        merge_entry(&mut result, d);
+    }
+
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+    use crate::models::{FrontendContact, FrontendUserProfile, FrontendSyncDescriptor};
+
+    #[test]
+    fn test_save_contact_authoritative_syncs_deletion() {
+        let temp_dir = std::env::temp_dir().join(format!("humoco_state_test_{}", uuid::Uuid::new_v4()));
+        let password = "test-password-123";
+        let alice_service = crate::commands::sync::tests::setup_test_app(
+            &temp_dir.join("alice"),
+            "Test Alice",
+            crate::commands::sync::tests::ALICE_PHRASE,
+            password,
+        );
+        let bob_service = crate::commands::sync::tests::setup_test_app(
+            &temp_dir.join("bob"),
+            "Test Bob",
+            crate::commands::sync::tests::BOB_PHRASE,
+            password,
+        );
+        let bob_did = bob_service.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+
+        let state = crate::commands::sync::tests::create_test_state(alice_service);
+        let mut service = state.service.lock().unwrap();
+
+        let sync1 = FrontendSyncDescriptor {
+            read_url: "https://sync1.example.org/sync.php".to_string(),
+            write_url: "https://sync1.example.org/sync.php".to_string(),
+            drop_pub: "pubkey1".to_string(),
+            slot_id: None,
+            last_seen_at: None,
+            last_error_at: None,
+            fail_count: 0,
+            status: "unverified".to_string(),
+            last_probed_at: None,
+        };
+        let sync2 = FrontendSyncDescriptor {
+            read_url: "https://sync2.example.org/sync.php".to_string(),
+            write_url: "https://sync2.example.org/sync.php".to_string(),
+            drop_pub: "pubkey2".to_string(),
+            slot_id: None,
+            last_seen_at: None,
+            last_error_at: None,
+            fail_count: 0,
+            status: "unverified".to_string(),
+            last_probed_at: None,
+        };
+
+        // 1. Initial contact with 2 sync endpoints
+        let initial_contact = FrontendContact {
+            did: bob_did.clone(),
+            profile: FrontendUserProfile {
+                id: Some(bob_did.clone()),
+                first_name: Some("Bob".to_string()),
+                ..Default::default()
+            },
+            tags: vec![],
+            added_at: Utc::now().to_rfc3339(),
+            notes: None,
+            trust_level: Some(2),
+            desired_hops: Some(2),
+            has_peer_list: false,
+            peer_list_updated_at: None,
+            syncs: vec![sync1.clone(), sync2.clone()],
+        };
+
+        state.save_contact(&mut service, initial_contact, Some(password)).unwrap();
+
+        let loaded = state.load_contacts(&mut service, Some(password)).unwrap();
+        let bob = loaded.iter().find(|c| c.did == bob_did).unwrap();
+        assert_eq!(bob.syncs.len(), 2);
+
+        // 2. Update contact with sync2 removed (only sync1 remains)
+        let updated_one_sync = FrontendContact {
+            did: bob_did.clone(),
+            profile: FrontendUserProfile {
+                id: Some(bob_did.clone()),
+                first_name: Some("Bob".to_string()),
+                ..Default::default()
+            },
+            tags: vec![],
+            added_at: String::new(),
+            notes: None,
+            trust_level: Some(2),
+            desired_hops: Some(2),
+            has_peer_list: false,
+            peer_list_updated_at: None,
+            syncs: vec![sync1.clone()], // sync2 removed!
+        };
+
+        state.save_contact(&mut service, updated_one_sync, Some(password)).unwrap();
+
+        // 3. Verify sync2 is deleted and NOT resurrected from old syncs
+        let loaded2 = state.load_contacts(&mut service, Some(password)).unwrap();
+        let bob2 = loaded2.iter().find(|c| c.did == bob_did).unwrap();
+        assert_eq!(bob2.syncs.len(), 1, "Deleted sync2 must not be resurrected");
+        assert_eq!(bob2.syncs[0].read_url, "https://sync1.example.org/sync.php");
+
+        // 4. Update contact with empty syncs (all syncs deleted)
+        let updated_zero_syncs = FrontendContact {
+            did: bob_did.clone(),
+            profile: FrontendUserProfile {
+                id: Some(bob_did.clone()),
+                first_name: Some("Bob".to_string()),
+                ..Default::default()
+            },
+            tags: vec![],
+            added_at: String::new(),
+            notes: None,
+            trust_level: Some(2),
+            desired_hops: Some(2),
+            has_peer_list: false,
+            peer_list_updated_at: None,
+            syncs: vec![], // All removed!
+        };
+
+        state.save_contact(&mut service, updated_zero_syncs, Some(password)).unwrap();
+
+        // 5. Verify all syncs deleted
+        let loaded3 = state.load_contacts(&mut service, Some(password)).unwrap();
+        let bob3 = loaded3.iter().find(|c| c.did == bob_did).unwrap();
+        assert_eq!(bob3.syncs.len(), 0, "All syncs must be removed authoritatively");
+    }
+
+    #[test]
+    fn test_record_contact_sync_health_batch() {
+        let temp_dir = std::env::temp_dir().join(format!("humoco_health_test_{}", uuid::Uuid::new_v4()));
+        let password = "test-password-123";
+        let alice_service = crate::commands::sync::tests::setup_test_app(
+            &temp_dir.join("alice"),
+            "Test Alice",
+            crate::commands::sync::tests::ALICE_PHRASE,
+            password,
+        );
+        let bob_service = crate::commands::sync::tests::setup_test_app(
+            &temp_dir.join("bob"),
+            "Test Bob",
+            crate::commands::sync::tests::BOB_PHRASE,
+            password,
+        );
+        let bob_did = bob_service.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+
+        let state = crate::commands::sync::tests::create_test_state(alice_service);
+        let mut service = state.service.lock().unwrap();
+
+        let sync_desc = FrontendSyncDescriptor {
+            read_url: "https://sync-endpoint.org/sync.php".to_string(),
+            write_url: "https://sync-endpoint.org/sync.php".to_string(),
+            drop_pub: "pub123".to_string(),
+            slot_id: None,
+            last_seen_at: None,
+            last_error_at: None,
+            fail_count: 0,
+            status: "unverified".to_string(),
+            last_probed_at: None,
+        };
+
+        let contact = FrontendContact {
+            did: bob_did.clone(),
+            profile: FrontendUserProfile {
+                id: Some(bob_did.clone()),
+                first_name: Some("Bob".to_string()),
+                ..Default::default()
+            },
+            tags: vec![],
+            added_at: Utc::now().to_rfc3339(),
+            notes: None,
+            trust_level: Some(2),
+            desired_hops: Some(2),
+            has_peer_list: false,
+            peer_list_updated_at: None,
+            syncs: vec![sync_desc],
+        };
+        state.save_contact(&mut service, contact, Some(password)).unwrap();
+
+        // 1. Success update preserves "unverified" (does NOT overwrite with "active")
+        let updated = state.update_contact_sync_health(&mut service, "https://sync-endpoint.org/sync.php", true, 1000, Some(password));
+        assert!(updated);
+        let contacts = state.load_contacts(&mut service, Some(password)).unwrap();
+        let bob = contacts.iter().find(|c| c.did == bob_did).unwrap();
+        assert_eq!(bob.syncs[0].last_seen_at, Some(1000));
+        assert_eq!(bob.syncs[0].fail_count, 0);
+        assert_eq!(bob.syncs[0].status, "unverified", "unverified status must not be overwritten with active on static read success");
+
+        // 1b. Test that "pending_auth" is also preserved on read success
+        let mut bob_pending = bob.clone();
+        bob_pending.syncs[0].status = "pending_auth".to_string();
+        state.save_contact(&mut service, bob_pending, Some(password)).unwrap();
+        let updated_pending = state.update_contact_sync_health(&mut service, "https://sync-endpoint.org/sync.php", true, 1050, Some(password));
+        assert!(updated_pending);
+        let contacts = state.load_contacts(&mut service, Some(password)).unwrap();
+        let bob = contacts.iter().find(|c| c.did == bob_did).unwrap();
+        assert_eq!(bob.syncs[0].status, "pending_auth", "pending_auth status must not be overwritten with active on static read success");
+
+        // 2. Failure update (sets status to unreachable and increments fail_count)
+        let updated2 = state.update_contact_sync_health(&mut service, "https://sync-endpoint.org/sync.php", false, 1100, Some(password));
+        assert!(updated2);
+        let contacts = state.load_contacts(&mut service, Some(password)).unwrap();
+        let bob = contacts.iter().find(|c| c.did == bob_did).unwrap();
+        assert_eq!(bob.syncs[0].last_error_at, Some(1100));
+        assert_eq!(bob.syncs[0].fail_count, 1);
+        assert_eq!(bob.syncs[0].status, "unreachable");
+
+        // 3. Second failure
+        let updated3 = state.update_contact_sync_health(&mut service, "https://sync-endpoint.org/sync.php", false, 1200, Some(password));
+        assert!(updated3);
+        let contacts = state.load_contacts(&mut service, Some(password)).unwrap();
+        let bob = contacts.iter().find(|c| c.did == bob_did).unwrap();
+        assert_eq!(bob.syncs[0].last_error_at, Some(1200));
+        assert_eq!(bob.syncs[0].fail_count, 2);
+        assert_eq!(bob.syncs[0].status, "unreachable");
+
+        // 4. Recovery success resets fail_count; since not in market_selected_syncs, transitions to "unverified"
+        let updated4 = state.update_contact_sync_health(&mut service, "https://sync-endpoint.org/sync.php", true, 1300, Some(password));
+        assert!(updated4);
+        let contacts = state.load_contacts(&mut service, Some(password)).unwrap();
+        let bob = contacts.iter().find(|c| c.did == bob_did).unwrap();
+        assert_eq!(bob.syncs[0].last_seen_at, Some(1300));
+        assert_eq!(bob.syncs[0].fail_count, 0);
+        assert_eq!(bob.syncs[0].status, "unverified", "unreachable contact sync transitions to unverified on read success when not in market_selected_syncs");
+
+        // 5. If sync is in market_selected_syncs, unreachable transitions to "active" on recovery
+        let mut settings = state.load_settings(&mut service, Some(password)).unwrap();
+        settings.market_selected_syncs = vec![FrontendSyncDescriptor {
+            read_url: "https://sync-endpoint.org/sync.php".to_string(),
+            write_url: "https://sync-endpoint.org/sync.php".to_string(),
+            drop_pub: "pub123".to_string(),
+            slot_id: None,
+            last_seen_at: None,
+            last_error_at: None,
+            fail_count: 0,
+            status: "active".to_string(),
+            last_probed_at: None,
+        }];
+        state.save_settings(&mut service, settings, Some(password)).unwrap();
+
+        // Mark contact as unreachable again
+        let _ = state.update_contact_sync_health(&mut service, "https://sync-endpoint.org/sync.php", false, 1400, Some(password));
+        let contacts = state.load_contacts(&mut service, Some(password)).unwrap();
+        assert_eq!(contacts.iter().find(|c| c.did == bob_did).unwrap().syncs[0].status, "unreachable");
+
+        // Now recover: should transition to "active" because it's in market_selected_syncs
+        let _ = state.update_contact_sync_health(&mut service, "https://sync-endpoint.org/sync.php", true, 1500, Some(password));
+        let contacts = state.load_contacts(&mut service, Some(password)).unwrap();
+        assert_eq!(contacts.iter().find(|c| c.did == bob_did).unwrap().syncs[0].status, "active");
+    }
+
+    #[test]
+    fn test_prune_orphaned_market_selected_syncs() {
+        let temp_dir = std::env::temp_dir().join(format!("humoco_prune_test_{}", uuid::Uuid::new_v4()));
+        let password = "test-password-123";
+        let alice_service = crate::commands::sync::tests::setup_test_app(
+            &temp_dir.join("alice"),
+            "Test Alice",
+            crate::commands::sync::tests::ALICE_PHRASE,
+            password,
+        );
+        let bob_service = crate::commands::sync::tests::setup_test_app(
+            &temp_dir.join("bob"),
+            "Test Bob",
+            crate::commands::sync::tests::BOB_PHRASE,
+            password,
+        );
+        let bob_did = bob_service.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+
+        let state = crate::commands::sync::tests::create_test_state(alice_service);
+        let mut service = state.service.lock().unwrap();
+
+        let bob_sync = FrontendSyncDescriptor {
+            read_url: "https://bob-sync.org/sync.php".to_string(),
+            write_url: "https://bob-sync.org/sync.php".to_string(),
+            drop_pub: "pub_bob".to_string(),
+            slot_id: None,
+            last_seen_at: None,
+            last_error_at: None,
+            fail_count: 0,
+            status: "active".to_string(),
+            last_probed_at: None,
+        };
+
+        let contact = FrontendContact {
+            did: bob_did.clone(),
+            profile: FrontendUserProfile {
+                id: Some(bob_did.clone()),
+                first_name: Some("Bob".to_string()),
+                ..Default::default()
+            },
+            tags: vec![],
+            added_at: Utc::now().to_rfc3339(),
+            notes: None,
+            trust_level: Some(2),
+            desired_hops: Some(2),
+            has_peer_list: false,
+            peer_list_updated_at: None,
+            syncs: vec![bob_sync.clone()],
+        };
+        state.save_contact(&mut service, contact.clone(), Some(password)).unwrap();
+
+        // Put Bob's sync into settings.market_selected_syncs
+        let mut settings = state.load_settings(&mut service, Some(password)).unwrap();
+        settings.market_selected_syncs = vec![bob_sync];
+        state.save_settings(&mut service, settings, Some(password)).unwrap();
+
+        // 1. Updating contact to remove sync should prune it from settings.market_selected_syncs
+        let mut updated_contact = contact.clone();
+        updated_contact.syncs = vec![];
+        state.save_contact(&mut service, updated_contact, Some(password)).unwrap();
+
+        let s_after = state.load_settings(&mut service, Some(password)).unwrap();
+        assert_eq!(s_after.market_selected_syncs.len(), 0, "Orphaned contact sync must be pruned from market_selected_syncs on save_contact");
+
+        // 2. Add contact back with sync, add to market_selected_syncs, then delete_contact
+        state.save_contact(&mut service, contact, Some(password)).unwrap();
+        let mut settings2 = state.load_settings(&mut service, Some(password)).unwrap();
+        settings2.market_selected_syncs = vec![FrontendSyncDescriptor {
+            read_url: "https://bob-sync.org/sync.php".to_string(),
+            write_url: "https://bob-sync.org/sync.php".to_string(),
+            drop_pub: "pub_bob".to_string(),
+            slot_id: None,
+            last_seen_at: None,
+            last_error_at: None,
+            fail_count: 0,
+            status: "active".to_string(),
+            last_probed_at: None,
+        }];
+        state.save_settings(&mut service, settings2, Some(password)).unwrap();
+
+        state.delete_contact(&mut service, &bob_did, Some(password)).unwrap();
+        let s_after_del = state.load_settings(&mut service, Some(password)).unwrap();
+        assert_eq!(s_after_del.market_selected_syncs.len(), 0, "Orphaned contact sync must be pruned from market_selected_syncs on delete_contact");
+    }
+
+    #[test]
+    fn test_merge_contact_syncs_unprobed_distinct_write_urls() {
+        let ep1 = FrontendSyncDescriptor {
+            write_url: "https://sync-a.example.com/sync.php".to_string(),
+            read_url: String::new(),
+            slot_id: None,
+            drop_pub: String::new(),
+            last_seen_at: None,
+            last_error_at: None,
+            fail_count: 0,
+            status: "unverified".to_string(),
+            last_probed_at: None,
+        };
+        let ep2 = FrontendSyncDescriptor {
+            write_url: "https://sync-b.example.com/sync.php".to_string(),
+            read_url: String::new(),
+            slot_id: None,
+            drop_pub: String::new(),
+            last_seen_at: None,
+            last_error_at: None,
+            fail_count: 0,
+            status: "unverified".to_string(),
+            last_probed_at: None,
+        };
+
+        // Merge two unprobed syncs with distinct write URLs: neither should be dropped
+        let merged = super::merge_contact_syncs(std::slice::from_ref(&ep1), std::slice::from_ref(&ep2));
+        assert_eq!(merged.len(), 2, "Both distinct unprobed syncs must be kept");
+        assert_eq!(merged[0].write_url, "https://sync-b.example.com/sync.php");
+        assert_eq!(merged[1].write_url, "https://sync-a.example.com/sync.php");
+
+        // Merge populated card sync into an existing unprobed sync with same write_url
+        let populated_card = FrontendSyncDescriptor {
+            write_url: "https://sync-a.example.com/sync.php/".to_string(),
+            read_url: "https://sync-a.example.com/read".to_string(),
+            slot_id: Some("slot123".to_string()),
+            drop_pub: "pubkey_a".to_string(),
+            last_seen_at: None,
+            last_error_at: None,
+            fail_count: 0,
+            status: "unverified".to_string(),
+            last_probed_at: None,
+        };
+        let merged2 = super::merge_contact_syncs(&[ep1], &[populated_card]);
+        assert_eq!(merged2.len(), 1, "Matching write_url should be merged into single entry");
+        assert_eq!(merged2[0].read_url, "https://sync-a.example.com/read");
+        assert_eq!(merged2[0].drop_pub, "pubkey_a");
+        assert_eq!(merged2[0].slot_id, Some("slot123".to_string()));
     }
 }

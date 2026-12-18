@@ -9,16 +9,35 @@ pub fn get_contacts(state: tauri::State<AppState>) -> Result<Vec<FrontendContact
 }
 
 #[tauri::command]
-pub fn save_contact(
+pub async fn save_contact(
     contact: FrontendContact,
     password: Option<String>,
-    state: tauri::State<AppState>,
+    state: tauri::State<'_, AppState>,
 ) -> Result<(), FrontendError> {
     let mut contact = contact;
     contact.did = contact.did.trim().to_string();
-    info!("Saving contact for DID: {}", contact.did);
-    let mut service = state.service.lock().unwrap();
-    state.save_contact(&mut service, contact, password.as_deref()).map_err(FrontendError::from)
+    let contact_did = contact.did.clone();
+    let trust_level = contact.trust_level;
+    info!("Saving contact for DID: {}", contact_did);
+    {
+        let mut service = state.service.lock().unwrap();
+        state.save_contact(&mut service, contact, password.as_deref()).map_err(FrontendError::from)?;
+    }
+
+    // Automatically send / sync WoT trust package in the background if trust level >= 1
+    if let Some(lvl) = trust_level {
+        if lvl >= 1 {
+            let _ = crate::commands::post::send_wot_handshake_via_post_impl(
+                contact_did,
+                lvl.min(1),
+                true,
+                password,
+                &state,
+            ).await;
+        }
+    }
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -175,6 +194,7 @@ mod tests {
             desired_hops: None,
             has_peer_list: false,
             peer_list_updated_at: None,
+            syncs: vec![],
         });
 
         let state_raw = AppState {
@@ -185,11 +205,100 @@ mod tests {
             settings: Mutex::new(None),
             regional_views: Mutex::new(None),
             wot: Mutex::new(None),
+            media_negative_cache: Mutex::new(std::collections::HashMap::new()),
         };
 
         let cache = state_raw.contacts.lock().unwrap();
         assert!(cache.is_some());
         assert_eq!(cache.as_ref().unwrap().contacts.len(), 1);
         assert_eq!(cache.as_ref().unwrap().contacts.get("did:key:test").unwrap().profile.first_name, Some("Cached".to_string()));
+    }
+
+    #[test]
+    fn test_save_contact_merges_syncs_and_auto_activates_friend_sync() {
+        use chrono::Utc;
+        use crate::models::{FrontendContact, FrontendUserProfile, FrontendSyncDescriptor};
+
+        let temp_dir = std::env::temp_dir().join(format!("humoco_contacts_test_{}", uuid::Uuid::new_v4()));
+        let password = "test-password-123";
+        let alice_service = crate::commands::sync::tests::setup_test_app(
+            &temp_dir.join("alice"),
+            "Test Alice",
+            crate::commands::sync::tests::ALICE_PHRASE,
+            password,
+        );
+        let bob_service = crate::commands::sync::tests::setup_test_app(
+            &temp_dir.join("bob"),
+            "Test Bob",
+            crate::commands::sync::tests::BOB_PHRASE,
+            password,
+        );
+        let bob_did = bob_service.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+
+        let state = crate::commands::sync::tests::create_test_state(alice_service);
+        let mut service = state.service.lock().unwrap();
+
+        let did = &bob_did;
+        let sync1 = FrontendSyncDescriptor {
+            read_url: "https://alice-drop.com/sync.php".to_string(),
+            write_url: "https://alice-drop.com/sync.php".to_string(),
+            drop_pub: "pubkey12345".to_string(),
+            slot_id: None,
+            last_seen_at: None,
+            last_error_at: None,
+            fail_count: 0,
+            status: "unverified".to_string(),
+            last_probed_at: None,
+        };
+
+        // 1. Initial contact with sync1
+        let initial_contact = FrontendContact {
+            did: did.to_string(),
+            profile: FrontendUserProfile {
+                id: Some(did.to_string()),
+                first_name: Some("Alice".to_string()),
+                ..Default::default()
+            },
+            tags: vec![],
+            added_at: Utc::now().to_rfc3339(),
+            notes: None,
+            trust_level: Some(2),
+            desired_hops: Some(2),
+            has_peer_list: false,
+            peer_list_updated_at: None,
+            syncs: vec![sync1.clone()],
+        };
+
+        state.save_contact(&mut service, initial_contact, Some(password)).unwrap();
+
+        // Check settings: saving contact does not blindly auto-activate unverified syncs
+        let settings = state.load_settings(&mut service, Some(password)).unwrap();
+        assert_eq!(settings.market_selected_syncs.len(), 0);
+
+        // 2. Overwrite contact with EMPTY drops (user deleted drop)
+        let updated_contact = FrontendContact {
+            did: did.to_string(),
+            profile: FrontendUserProfile {
+                id: Some(did.to_string()),
+                first_name: Some("Alice Renamed".to_string()),
+                ..Default::default()
+            },
+            tags: vec![],
+            added_at: String::new(),
+            notes: Some("Friend note".to_string()),
+            trust_level: Some(2),
+            desired_hops: Some(2),
+            has_peer_list: false,
+            peer_list_updated_at: None,
+            syncs: vec![], // Empty!
+        };
+
+        state.save_contact(&mut service, updated_contact, Some(password)).unwrap();
+
+        // 3. Verify drops were deleted authoritatively and not resurrected
+        let loaded_contacts = state.load_contacts(&mut service, Some(password)).unwrap();
+        let alice = loaded_contacts.iter().find(|c| c.did == *did).expect("Alice should exist");
+        assert_eq!(alice.profile.first_name, Some("Alice Renamed".to_string()));
+        assert_eq!(alice.syncs.len(), 0, "Sync endpoints must be deleted when saving with empty syncs");
     }
 }

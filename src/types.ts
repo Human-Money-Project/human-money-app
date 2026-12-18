@@ -5,6 +5,7 @@ export * from './types/voucher';
 export * from './types/transaction';
 export * from './types/api';
 export * from './types/wot';
+export * from './types/market';
 
 /** Structured error DTO from the Tauri backend */
 export interface BackendError {
@@ -51,4 +52,28 @@ export interface RestoreOutcomeDto {
   restoredStandardsCount: number;
   l2ReconciliationStatus: 'no_servers' | 'offline' | 'reconciled' | string;
 }
+
+export interface FrontendBackupSyncResult {
+  uploadedTo: number;
+  authorizedTargets: number;
+  paddedBytes: number;
+  timestamp?: string | null;
+  errors: string[];
+  retryAfterSecs?: number | null;
+}
+
+export interface FrontendBackupFetchDto {
+  stagedPath: string;
+  matchedKeyKind: 'stealth' | 'public' | 'grace' | 'own' | string;
+  sourceUrl: string;
+  inspection: BackupInspectionDto;
+}
+
+export interface FrontendRestoreReconcileResultDto {
+  activeVoucherQueriesCount: number;
+  reconciledSpentCount: number;
+  l2ReconciliationStatus: 'no_servers' | 'offline' | 'reconciled' | string;
+  pendingRestoreL2Reconciliation: boolean;
+}
+
 

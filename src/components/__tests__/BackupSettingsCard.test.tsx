@@ -46,6 +46,16 @@ vi.mock('../../services/backupService', () => ({
     backupService: {
         exportBackupFile: vi.fn(),
         syncBackupFolder: vi.fn(),
+        getBackupStatus: vi.fn().mockResolvedValue({
+            status: 'ok',
+            lastBackupAt: null,
+            backupDirty: false,
+            syncFolder: null,
+            changedBlobs: 0,
+            syncBackupEnabled: true,
+            lastSyncBackupAt: null,
+            hasAuthorizedSyncBackupTarget: true,
+        }),
     },
 }));
 
@@ -81,6 +91,7 @@ describe('BackupSettingsCard', () => {
         backupSyncFolder: null,
         autoBackupEnabled: true,
         backupDirty: false,
+        marketSyncEnabled: true,
     };
 
     beforeEach(() => {
@@ -89,7 +100,7 @@ describe('BackupSettingsCard', () => {
 
     it('renders card title, subtitle, and protection mode', () => {
         render(<BackupSettingsCard settings={defaultSettings} />);
-        expect(screen.getByText('Encrypted Wallet Backups')).toBeInTheDocument();
+        expect(screen.getByText(/Encrypted (Profile|Wallet) Backups/i)).toBeInTheDocument();
         expect(screen.getByText('Protection Mode')).toBeInTheDocument();
         expect(screen.getByText(/Local Backup Folder/i)).toBeInTheDocument();
         expect(screen.getByText(/Export Single File/i)).toBeInTheDocument();
@@ -117,11 +128,12 @@ describe('BackupSettingsCard', () => {
         const onSettingsUpdated = vi.fn();
         render(<BackupSettingsCard settings={defaultSettings} onSettingsUpdated={onSettingsUpdated} />);
 
-        const checkbox = screen.getByRole('checkbox');
-        expect(checkbox).toBeChecked();
+        const checkboxes = screen.getAllByRole('checkbox');
+        const folderAutoBackupCheckbox = checkboxes[0];
+        expect(folderAutoBackupCheckbox).toBeChecked();
 
-        fireEvent.click(checkbox);
-        expect(checkbox).not.toBeChecked();
+        fireEvent.click(folderAutoBackupCheckbox);
+        expect(folderAutoBackupCheckbox).not.toBeChecked();
 
         await waitFor(() => {
             expect(settingsService.saveSettings).toHaveBeenCalledWith(
@@ -129,6 +141,27 @@ describe('BackupSettingsCard', () => {
             );
             expect(onSettingsUpdated).toHaveBeenCalledWith(
                 expect.objectContaining({ autoBackupEnabled: false })
+            );
+        });
+    });
+
+    it('toggles sync-backup checkbox and saves updated settings', async () => {
+        const onSettingsUpdated = vi.fn();
+        render(<BackupSettingsCard settings={defaultSettings} onSettingsUpdated={onSettingsUpdated} />);
+
+        const checkboxes = screen.getAllByRole('checkbox');
+        const syncAutoBackupCheckbox = checkboxes[1];
+        expect(syncAutoBackupCheckbox).toBeChecked();
+
+        fireEvent.click(syncAutoBackupCheckbox);
+        expect(syncAutoBackupCheckbox).not.toBeChecked();
+
+        await waitFor(() => {
+            expect(settingsService.saveSettings).toHaveBeenCalledWith(
+                expect.objectContaining({ syncBackupEnabled: false })
+            );
+            expect(onSettingsUpdated).toHaveBeenCalledWith(
+                expect.objectContaining({ syncBackupEnabled: false })
             );
         });
     });
@@ -252,5 +285,37 @@ describe('BackupSettingsCard', () => {
             expect(screen.getByText('No sync folder configured.')).toBeInTheDocument();
             expect(screen.getByRole('button', { name: /Choose Folder/i })).toBeInTheDocument();
         });
+    });
+
+    it('dispatches BACKUP_UPDATED_EVENT when folder backup is synced manually', async () => {
+        const eventSpy = vi.fn();
+        window.addEventListener('humoco:backup-updated', eventSpy);
+
+        vi.mocked(open).mockResolvedValue('/media/usb/backups');
+        vi.mocked(backupService.syncBackupFolder).mockResolvedValue({
+            totalBlobs: 10,
+            changedBlobs: 2,
+            deletedBlobs: 0,
+            uploadBytes: 512,
+            timestamp: new Date().toISOString(),
+            destinationPath: '/media/usb/backups',
+            customStandardCount: 0,
+        });
+
+        const settingsWithFolder: AppSettings = {
+            ...defaultSettings,
+            backupSyncFolder: '/media/usb/backups',
+        };
+        render(<BackupSettingsCard settings={settingsWithFolder} onSettingsUpdated={vi.fn()} />);
+
+        const syncNowBtn = screen.getByRole('button', { name: /Sync Folder Now/i });
+        fireEvent.click(syncNowBtn);
+
+        await waitFor(() => {
+            expect(backupService.syncBackupFolder).toHaveBeenCalled();
+            expect(eventSpy).toHaveBeenCalled();
+        });
+
+        window.removeEventListener('humoco:backup-updated', eventSpy);
     });
 });

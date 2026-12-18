@@ -3,9 +3,13 @@ import { useTranslation } from 'react-i18next';
 import { voucherService } from "../services/voucherService";
 import { transferService, CreateBundleResult } from "../services/transferService";
 import { settingsService } from "../services/settingsService";
+import { backupService } from "../services/backupService";
 import { profileService } from "../services/profileService";
 import { standardsService } from "../services/standardsService";
 import { contactService } from "../services/contactService";
+import { postService } from "../services/postService";
+import { marketService } from "../services/marketService";
+import { runPostSyncPass } from "../utils/postSync";
 import { logger } from "../utils/log";
 import { translateError, stringifyError } from "../utils/errorHelper";
 import { 
@@ -38,8 +42,9 @@ import {
     BookOpen,
     UserCheck,
     Search,
-    X,
-    Clipboard
+    Clipboard,
+    AlertTriangle,
+    RefreshCw
 } from "lucide-react";
 import Avatar from "boring-avatars";
 
@@ -168,6 +173,9 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
     const [standardIdToUuidMap, setStandardIdToUuidMap] = useState<Map<string, string>>(new Map());
     const [uuidToPrecisionMap, setUuidToPrecisionMap] = useState<Map<string, number>>(new Map());
     const [standardsDict, setStandardsDict] = useState<Record<string, VoucherStandardDefinition>>({});
+    const [isReconcilingL2, setIsReconcilingL2] = useState(false);
+    const [hasPublishedCard, setHasPublishedCard] = useState(false);
+    const [sendCardOverride, setSendCardOverride] = useState<boolean | null>(null);
 
     const { selectedMap, toggleVoucher, setVoucherAmount, selectAmount, selectionStats, currentPlan, autoSelectGravitational } = useVoucherSelection(availableVouchers);
     const detectedPrivacy = usePrivacyDetection(
@@ -177,6 +185,7 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
     );
 
     useEffect(() => {
+        let active = true;
         async function fetchData() {
             try {
                 const [summaries, userId, profile, standards, settings, fetchedContacts, activeClasses] = await Promise.all([
@@ -188,6 +197,14 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
                     contactService.getContacts(),
                     transferService.getActiveAssetClasses()
                 ]);
+
+                if (!active) return;
+
+                marketService.getMyMarketProfile().then(p => {
+                    if (active) setHasPublishedCard(!!p?.published);
+                }).catch(() => {
+                    if (active) setHasPublishedCard(false);
+                });
 
                 const activeVouchers = summaries.filter((v: VoucherSummary) => {
                     const statusName = typeof v.status === 'string' ? v.status : Object.keys(v.status)[0];
@@ -220,6 +237,7 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
                     defaultName = "";
                 }
 
+                if (!active) return;
                 dispatch({ type: 'SET_SENDER_NAME', name: defaultName });
 
                 const newIdMap = new Map<string, string>();
@@ -238,10 +256,7 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
                 await Promise.all(
                     standards.map(async (s) => {
                         try {
-                            const parseToml = (voucherService as unknown as { parseStandardToml?: (toml: string) => Promise<VoucherStandardDefinition> }).parseStandardToml
-                                ? (voucherService as unknown as { parseStandardToml: (toml: string) => Promise<VoucherStandardDefinition> }).parseStandardToml
-                                : standardsService.parseStandard;
-                            const def = await parseToml(s.content);
+                            const def = await standardsService.parseStandard(s.content);
                             if (def) {
                                 const uuidMatch = s.content.match(/uuid\s*=\s*["']([^"']+)["']/);
                                 const uuid = def.immutable?.identity?.uuid || (uuidMatch && uuidMatch[1]) || s.id;
@@ -253,6 +268,7 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
                     })
                 );
                 
+                if (!active) return;
                 setStandardsDict(parsedDict);
                 setStandardIdToUuidMap(newIdMap);
                 setUuidToPrecisionMap(newPrecisionMap);
@@ -276,11 +292,13 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
                     dispatch({ type: 'SET_STANDARD', id: stdId, isTest: firstClass.isTestVoucher });
                 }
             } catch (e) {
+                if (!active) return;
                 logger.error(`Failed to fetch data for SendView: ${stringifyError(e)}`);
                 dispatch({ type: 'SET_FEEDBACK', msg: `Error: ${translateError(e, t)}` });
             }
         }
         fetchData();
+        return () => { active = false; };
     }, [profileName, t, initialVoucherId, toggleVoucher]);
 
     useEffect(() => {
@@ -293,6 +311,7 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
     }, [detectedPrivacy, appSettings, state.privacyMode]);
 
     useEffect(() => {
+        let active = true;
         if (state.recipientId.length < 10) {
             setTrustStatus("clean");
             return;
@@ -300,12 +319,15 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
         const timer = setTimeout(async () => {
             try {
                 const status = await voucherService.checkReputation(state.recipientId);
-                setTrustStatus(status);
+                if (active) setTrustStatus(status);
             } catch (e) {
                 logger.error(`Reputation check failed: ${stringifyError(e)}`);
             }
         }, 500);
-        return () => clearTimeout(timer);
+        return () => {
+            active = false;
+            clearTimeout(timer);
+        };
     }, [state.recipientId]);
 
     const filteredVouchers = useMemo(() => {
@@ -321,6 +343,7 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
 
     // Gravitational auto-selection: bei gültigem Empfänger und Betrag optimale Auswahl automatisch vornehmen
     useEffect(() => {
+        let active = true;
         const amountStr = state.targetAmountStr.trim();
         const recipient = state.recipientId.trim();
         const amt = parseFloat(amountStr);
@@ -332,6 +355,7 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
         const precision = voucher ? (uuidToPrecisionMap.get(voucher.voucherStandardUuid) ?? 4) : 4;
         const timer = setTimeout(() => {
             autoSelectGravitational(amountStr, recipient, standardUuid, precision).catch((e) => {
+                if (!active) return;
                 logger.error(`Gravitational auto-select failed: ${stringifyError(e)}`);
                 // Fallback to legacy greedy selection on error
                 const val = parseFloat(amountStr);
@@ -340,7 +364,10 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
                 }
             });
         }, 400);
-        return () => clearTimeout(timer);
+        return () => {
+            active = false;
+            clearTimeout(timer);
+        };
     }, [state.targetAmountStr, state.recipientId, state.selectedStandardId, state.selectedIsTest, filteredVouchers, standardIdToUuidMap, uuidToPrecisionMap, autoSelectGravitational, selectAmount]);
 
     const handleTargetAmountChange = (valStr: string) => {
@@ -427,6 +454,10 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
 
     const handlePrepareTransfer = (e: FormEvent) => {
         e.preventDefault();
+        if (appSettings?.pendingRestoreL2Reconciliation) {
+            dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.pendingL2ReconciliationBlocked', 'Ausgaben sind vorübergehend gesperrt, bis der Online-Sicherheitsabgleich durchgeführt wurde.') });
+            return;
+        }
         if (!state.recipientId) { 
             dispatch({ type: 'SET_RECIPIENT_ERROR', value: true }); 
             document.getElementById('recipientId')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); 
@@ -469,11 +500,12 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
                     senderProfileName: senderName,
                     standardDefinitionsToml,
                     usePrivacyMode: state.privacyMode === 'stealth',
+                    sendCardOverride: sendCardOverride ?? undefined,
                     password
                 });
             }) as CreateBundleResult;
 
-            if (!bundleResult) { dispatch({ type: 'SET_PROCESSING', value: false }); return; }
+            if (!bundleResult) { return; }
 
             const summableAmounts: Record<string, string> = {};
             const countableItems: Record<string, number> = {};
@@ -500,8 +532,22 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
                 senderProfileName: senderName || undefined,
             };
 
+            let depositedTo = 0;
+            let depositError: string | undefined = undefined;
+
             await protectAction(async (password) => {
-                 await transferService.saveTransactionRecord(record, password || undefined);
+                await transferService.saveTransactionRecord(record, password || undefined);
+                try {
+                    const depositRes = await postService.depositTransferToPost(bundleResult.bundleId, password || undefined);
+                    depositedTo = depositRes.depositedTo;
+                    if (depositRes.errors && depositRes.errors.length > 0) {
+                        depositError = depositRes.errors.join('; ');
+                    }
+                    // Point G: Fast/prioritized sync after transaction send
+                    runPostSyncPass().catch(() => {});
+                } catch (err) {
+                    depositError = String(err);
+                }
             });
 
             const summaryString = Object.entries(selectionStats)
@@ -509,11 +555,21 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
                 .join(', ');
 
             dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.transferSuccess') });
-            navigationTimerRef.current = setTimeout(() => navigate({ view: 'transfer_success', bundleData: bundleResult.bundleData, recipientId: state.recipientId, summary: summaryString, l2Dispatch: bundleResult.l2Dispatch }), 1500);
+            navigationTimerRef.current = setTimeout(() => navigate({
+                view: 'transfer_success',
+                bundleData: bundleResult.bundleData,
+                recipientId: state.recipientId,
+                summary: summaryString,
+                l2Dispatch: bundleResult.l2Dispatch,
+                bundleId: bundleResult.bundleId,
+                depositedTo,
+                depositError,
+            }), 1500);
         } catch (e) {
             dispatch({ type: 'SET_FEEDBACK', msg: t('transfer.transferFailed', { error: translateError(e, t) }) });
-            dispatch({ type: 'SET_PROCESSING', value: false });
             dispatch({ type: 'TOGGLE_CONFIRM', value: false });
+        } finally {
+            dispatch({ type: 'SET_PROCESSING', value: false });
         }
     };
 
@@ -546,6 +602,43 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
                     <AlertBanner variant="error">
                         {state.feedbackMsg}
                     </AlertBanner>
+                )}
+
+                {appSettings?.pendingRestoreL2Reconciliation && (
+                    <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs space-y-2 mb-4">
+                        <div className="flex items-center gap-2 font-bold text-amber-800">
+                            <AlertTriangle size={16} className="shrink-0" />
+                            <span>{t('transfer.pendingL2ReconciliationTitle', 'Online-Sicherheitsabgleich erforderlich')}</span>
+                        </div>
+                        <p className="leading-relaxed">
+                            {t('transfer.pendingL2ReconciliationDesc', 'Nach einer Wiederherstellung aus der Sicherung ist vor dem Ausgeben von Gutscheinen ein einmaliger Online-Sicherheitsabgleich erforderlich, um SST-V4-Konflikte auszuschließen.')}
+                        </p>
+                        <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={isReconcilingL2}
+                            onClick={async () => {
+                                setIsReconcilingL2(true);
+                                try {
+                                    await protectAction(async (password) => {
+                                        const res = await backupService.reconcileRestoredWalletL2(password || undefined);
+                                        if (res.l2ReconciliationStatus === 'reconciled') {
+                                            setAppSettings((prev) => prev ? { ...prev, pendingRestoreL2Reconciliation: false } : prev);
+                                        }
+                                    });
+                                } catch (err) {
+                                    logger.error(`Reconcile failed: ${stringifyError(err)}`);
+                                    dispatch({ type: 'SET_FEEDBACK', msg: translateError(err, t) });
+                                } finally {
+                                    setIsReconcilingL2(false);
+                                }
+                            }}
+                            className="w-full mt-1"
+                        >
+                            <RefreshCw size={14} className={isReconcilingL2 ? "animate-spin mr-2" : "mr-2"} />
+                            {isReconcilingL2 ? t('profile.backupRestoreReconcilingL2', 'Gleiche mit Layer 2 ab...') : t('profile.backupRestoreReconcileL2Btn', 'Jetzt online abgleichen')}
+                        </Button>
+                    </div>
                 )}
 
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
@@ -656,6 +749,38 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
                             privacyRules={{ mode: detectedPrivacy, forced: detectedPrivacy !== 'flexible' }}
                             privacyError={state.privacyError}
                         />
+
+                        {/* Visitenkarte mitsenden */}
+                        {hasPublishedCard ? (
+                            <div className="flex items-start gap-3 p-4 bg-white border border-theme-subtle rounded-2xl">
+                                <input
+                                    type="checkbox"
+                                    id="sendCardToggle"
+                                    checked={sendCardOverride !== null ? sendCardOverride : (appSettings?.marketSendCardOnPayment ?? false)}
+                                    onChange={(e) => setSendCardOverride(e.target.checked)}
+                                    className="mt-0.5 rounded border-theme-subtle text-theme-primary focus:ring-theme-primary"
+                                />
+                                <div className="flex-1">
+                                    <label htmlFor="sendCardToggle" className="text-xs font-bold text-theme-secondary block cursor-pointer">
+                                        {t('transfer.sendCardTitle')}
+                                    </label>
+                                    <p className="text-[11px] text-theme-light mt-0.5">
+                                        {t('transfer.sendCardDesc')}
+                                    </p>
+                                </div>
+                            </div>
+                        ) : (
+                            <div className="p-3 bg-slate-50 border border-theme-subtle/60 rounded-2xl text-[11px] text-theme-light flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <span>{t('transfer.sendCardNoCardNotice')}</span>
+                                <button
+                                    type="button"
+                                    onClick={() => navigate({ view: 'marketplace', initialTab: 'mine', initialOpenEditor: true })}
+                                    className="text-xs text-theme-primary hover:underline shrink-0 self-start sm:self-auto p-0 h-auto font-medium"
+                                >
+                                    {t('transfer.openMarketplace')}
+                                </button>
+                            </div>
+                        )}
                     </div>
 
                     <div className="lg:col-span-5 space-y-8">
@@ -682,15 +807,15 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
                                 </div>
                                 <div className="grid grid-cols-3 gap-2 text-xs">
                                     <div className="bg-white rounded-xl p-2 border border-amber-100">
-                                        <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Ziel</p>
+                                        <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">{t('transfer.planTarget', 'Ziel')}</p>
                                         <p className="font-black text-slate-800">{formatAmount(currentPlan.target)} {filteredVouchers[0]?.displayCurrency ?? ''}</p>
                                     </div>
                                     <div className="bg-white rounded-xl p-2 border border-amber-100">
-                                        <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Ausgewählt</p>
+                                        <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">{t('transfer.planSelected', 'Ausgewählt')}</p>
                                         <p className="font-black text-slate-800">{formatAmount(currentPlan.totalSelected)} {filteredVouchers[0]?.displayCurrency ?? ''}</p>
                                     </div>
                                     <div className={`rounded-xl p-2 border ${currentPlan.needsSplit ? 'bg-white border-amber-200' : 'bg-slate-50 border-slate-100'}`}>
-                                        <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Wechselgeld</p>
+                                        <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">{t('transfer.planChange', 'Wechselgeld')}</p>
                                         <p className={`font-black ${currentPlan.needsSplit ? 'text-amber-700' : 'text-slate-400'}`}>
                                             {(() => {
                                                 const total = parseFloat(currentPlan.totalSelected);
@@ -807,19 +932,10 @@ export function SendView({ initialRecipientId, initialVoucherId, initialNote }: 
                 onClose={() => { setShowContactPicker(false); setContactSearchQuery(""); }}
                 maxWidth="md"
                 title={
-                    <div className="flex items-center justify-between pb-2 border-b border-theme-subtle">
+                    <div className="pb-2 border-b border-theme-subtle">
                         <h3 className="text-base font-black text-theme-secondary uppercase tracking-wider">
                             {t('contacts.selectContactTitle')}
                         </h3>
-                        <button
-                            type="button"
-                            onClick={() => { setShowContactPicker(false); setContactSearchQuery(""); }}
-                            title={t('common.close')}
-                            aria-label={t('common.close')}
-                            className="p-2 hover:bg-slate-100 rounded-xl text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
-                        >
-                            <X size={20} />
-                        </button>
                     </div>
                 }
             >

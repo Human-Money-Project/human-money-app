@@ -2,6 +2,8 @@
 
 import { ReceiveSuccessPayload, IntentDispatchObservation } from './transaction';
 import { VoucherDetails } from './voucher';
+import { FrontendSyncDescriptor, StoredPublicSync } from './market';
+import type { HelpTopicId } from '../help/helpTopics';
 
 export interface ReceiveBundleArgs {
     bundleData: number[];
@@ -35,9 +37,13 @@ export type AnchorSyncStatus =
     | 'Synchronized'
     | 'Offline'
     | 'NoServers'
+    | 'PendingLeapLock'
+    | 'Inconclusive'
+    | 'SameDeviceRollback'
+    | 'SupersededByHandover'
+    | 'ConcurrentCloneDetected'
     | 'RollbackDetected'
-    | 'ForkConflict'
-    | 'PendingLeapLock';
+    | 'ForkConflict';
 
 export interface RollbackReport {
     quarantinedVoucherIds?: string[];
@@ -80,15 +86,33 @@ export interface AppSettings {
     devModeUnlocked?: boolean;
     regionalMeshSources?: RegionalSourceDto[];
     enablePosMode?: boolean;
+    marketShowUnknown?: boolean;
+    maxStoredCards?: number;
+    marketSendCardOnPayment?: boolean;
+    marketSyncEnabled?: boolean;
+    shareMinLevel?: number;
+    marketPollWifiOnly?: boolean;
+    marketSelectedSyncs?: FrontendSyncDescriptor[];
+    publicSyncs?: StoredPublicSync[];
+    wotShareViaSync?: boolean;
+    syncBackupEnabled?: boolean;
+    lastSyncBackupAt?: string | null;
+    pendingRestoreL2Reconciliation?: boolean;
     balanceViewMode?: 'spendable' | 'net';
     autoBackupEnabled?: boolean;
+    backupFrequency?: 'after_mutation' | 'on_close' | 'daily' | 'manual';
     backupDirty?: boolean;
     backupSyncFolder?: string | null;
     backupProtectionMode?: string | null;
     lastBackupAt?: string | null;
+    postAcceptFromContacts?: boolean;
 }
 
 export type AutoBackupStatus =
+    | 'ok'
+    | 'pending'
+    | 'warning'
+    | 'disconnected'
     | 'notConfigured'
     | 'synced'
     | 'folderDisconnected'
@@ -102,6 +126,9 @@ export interface FrontendAutoBackupStatusDto {
     backupDirty: boolean;
     syncFolder?: string | null;
     changedBlobs?: number | null;
+    syncBackupEnabled: boolean;
+    lastSyncBackupAt?: string | null;
+    hasAuthorizedSyncBackupTarget: boolean;
 }
 
 export type IntegrityReport =
@@ -121,7 +148,7 @@ export type AppState =
     | { view: "recreate_profile" }
     | { view: "restore_backup"; previousView?: AppState }
     | { view: "needs_recovery" }
-    | { view: "settings" }
+    | { view: "settings"; initialSection?: 'sync' | 'backup' | 'network' | 'profile' | 'standards' | 'security' | 'connection' | 'advanced' }
     | { view: "support" }
     | { view: "bug_report" }
     | { view: "create_voucher"; previousView?: AppState }
@@ -130,11 +157,12 @@ export type AppState =
     | { view: "receive_bundle"; droppedFile?: { name: string; bytes: number[] } }
     | { view: "transaction_history" }
     | { view: "activities"; previousView?: AppState }
-    | { view: "transfer_success"; bundleData: number[]; recipientId: string; summary: string; l2Dispatch?: IntentDispatchObservation[] }
+    | { view: "transfer_success"; bundleData: number[]; recipientId: string; summary: string; l2Dispatch?: IntentDispatchObservation[]; bundleId?: string; depositedTo?: number; depositError?: string }
     | { view: "receive_success"; payload: ReceiveSuccessPayload }
-    | { view: "address_book"; initialSearchQuery?: string; previousView?: AppState }
-    | { view: "sign_request"; voucherData: VoucherDetails }
+    | { view: "address_book"; initialSearchQuery?: string; initialOpenAddModal?: boolean; previousView?: AppState }
+    | { view: "sign_request"; voucherData: VoucherDetails; requestMsgId?: string; senderDid?: string }
     | { view: "conflict_details"; proofId: string; previousView?: AppState }
     | { view: "conflict_list" }
     | { view: "wallet"; initialStatusFilter?: string; initialStandardFilter?: string; initialFilter?: 'all' | 'received' | 'own' | 'expiringSoon' }
-    | { view: "concept"; previousView?: AppState };
+    | { view: "marketplace"; selectedDid?: string; initialTab?: 'board' | 'people' | 'mine'; initialOpenEditor?: boolean }
+    | { view: "help_center"; topic?: HelpTopicId; previousView?: AppState };

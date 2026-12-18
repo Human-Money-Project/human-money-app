@@ -7,7 +7,18 @@ import {
     RestoreOutcomeDto,
     MnemonicLanguage,
     FrontendAutoBackupStatusDto,
+    FrontendBackupSyncResult,
+    FrontendBackupFetchDto,
+    FrontendRestoreReconcileResultDto,
 } from "../types";
+
+export interface FetchAndInspectBackupArgs {
+    syncInput: string;
+    mnemonic: string;
+    passphrase?: string | null;
+    userPrefix?: string | null;
+    language?: MnemonicLanguage | null;
+}
 
 export interface ExportBackupFileArgs {
     destinationPath: string;
@@ -102,5 +113,27 @@ export const backupService = {
 
     runAutoBackupSync: async (): Promise<FrontendAutoBackupStatusDto> => {
         return await invoke<FrontendAutoBackupStatusDto>("run_auto_backup_sync");
+    },
+
+    syncBackup: async (password?: string | null): Promise<FrontendBackupSyncResult> => {
+        return await invoke<FrontendBackupSyncResult>("sync_backup", {
+            password: password ?? null,
+        });
+    },
+
+    fetchAndInspectBackup: async (args: FetchAndInspectBackupArgs): Promise<FrontendBackupFetchDto> => {
+        return await invoke<FrontendBackupFetchDto>("fetch_and_inspect_backup", {
+            syncInput: args.syncInput,
+            mnemonic: args.mnemonic,
+            passphrase: args.passphrase ?? null,
+            userPrefix: args.userPrefix ?? null,
+            language: args.language ?? null,
+        });
+    },
+
+    reconcileRestoredWalletL2: async (password?: string | null): Promise<FrontendRestoreReconcileResultDto> => {
+        return await invoke<FrontendRestoreReconcileResultDto>("reconcile_restored_wallet_l2", {
+            password: password ?? null,
+        });
     },
 };

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { PublicProfile, TrustStatus } from "../types";
+import { PublicProfile, TrustStatus, FrontendQuickContact } from "../types";
+import { marketService } from "./marketService";
 
 export interface CreateProfileArgs {
     profileName: string;
@@ -26,11 +27,25 @@ export const profileService = {
     },
 
     saveProfile: async (profile: PublicProfile, password?: string) => {
-        return await invoke<void>("update_user_profile", { profile, password });
+        const current = await marketService.getMyMarketProfile(password);
+        await marketService.saveMyMarketProfile({
+            profile: {
+                ...current.profile,
+                ...profile,
+            },
+            visibility: current.visibility,
+            skills: current.skills,
+            maxHops: current.maxHops,
+            allowInquiries: current.allowInquiries,
+        }, password);
     },
 
     getUserId: async () => {
         return await invoke<string>("get_user_id");
+    },
+
+    getMyQuickContact: async (): Promise<FrontendQuickContact> => {
+        return await invoke<FrontendQuickContact>("get_my_quick_contact");
     },
 
     generateMnemonic: async (wordCount: number, language: string) => {

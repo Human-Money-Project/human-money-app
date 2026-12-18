@@ -1,13 +1,14 @@
 import React from 'react';
-import { BackButton } from './BackButton';
+import { PageHeader } from './PageHeader';
 
 export interface PageLayoutProps {
     title?: string | React.ReactNode;
-    description?: string;
+    description?: string | React.ReactNode;
     onBack?: () => void;
     actions?: React.ReactNode;
     customHeader?: React.ReactNode;
     maxWidth?: '3xl' | '4xl' | '5xl' | '6xl' | 'full';
+    optionsPanel?: React.ReactNode;
     children: React.ReactNode;
     className?: string;
     contentClassName?: string;
@@ -28,6 +29,7 @@ export function PageLayout({
     actions,
     customHeader,
     maxWidth,
+    optionsPanel,
     children,
     className = '',
     contentClassName = '',
@@ -38,40 +40,34 @@ export function PageLayout({
         <div className={`flex flex-col min-h-full ${className}`.trim()}>
             {customHeader ? (
                 customHeader
-            ) : (title || onBack || actions) ? (
-                <header className="flex-shrink-0 sticky top-0 z-20 px-4 sm:px-6 py-3.5 mb-5 glass-panel border-b-0 rounded-b-3xl">
-                    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
-                        <div className="flex items-center gap-3 min-w-[min(100%,14rem)] flex-[1_1_14rem]">
-                            {onBack && <BackButton onClick={onBack} />}
-                            {title && (
-                                <div className="flex flex-col min-w-0">
-                                    {typeof title === 'string' ? (
-                                        <h1 className="text-xl sm:text-2xl font-black text-theme-primary tracking-tight leading-tight [overflow-wrap:anywhere]">{title}</h1>
-                                    ) : (
-                                        title
-                                    )}
-                                    {description && (
-                                        <p className="text-[11px] sm:text-xs font-medium text-theme-light uppercase tracking-wider opacity-75 mt-0.5 leading-snug">{description}</p>
-                                    )}
-                                </div>
-                            )}
-                        </div>
-                        {actions && (
-                            <div className="flex flex-wrap items-center gap-2 sm:justify-end shrink-0 max-w-full ml-auto">
-                                {actions}
-                            </div>
-                        )}
-                    </div>
-                </header>
-            ) : null}
+            ) : (
+                <PageHeader
+                    title={title}
+                    description={description}
+                    onBack={onBack}
+                    actions={actions}
+                />
+            )}
 
             <div className={`flex-grow py-2 ${contentClassName}`.trim()}>
                 {maxWidthClass ? (
                     <div className={`${maxWidthClass} mx-auto w-full`}>
+                        {optionsPanel && (
+                            <div className="mb-5 animate-in fade-in slide-in-from-top-2 duration-200">
+                                {optionsPanel}
+                            </div>
+                        )}
                         {children}
                     </div>
                 ) : (
-                    children
+                    <>
+                        {optionsPanel && (
+                            <div className="mb-5 animate-in fade-in slide-in-from-top-2 duration-200">
+                                {optionsPanel}
+                            </div>
+                        )}
+                        {children}
+                    </>
                 )}
             </div>
         </div>

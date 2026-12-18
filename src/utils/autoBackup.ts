@@ -1,13 +1,21 @@
 // src/utils/autoBackup.ts
 import { backupService } from '../services/backupService';
+import { settingsService } from '../services/settingsService';
 import { logger } from './log';
 import { isBackendError, stringifyError } from './errorHelper';
-import { FrontendAutoBackupStatusDto } from '../types';
+import { FrontendAutoBackupStatusDto, FrontendBackupSyncResult } from '../types';
+import { notifySyncStatusUpdated } from './syncEvents';
+import { rateLimitManager } from './rateLimitManager';
 
 let backupInterval: number | null = null;
 let initialTimeout: number | null = null;
 let debounceTimer: number | null = null;
+let syncDebounceTimer: number | null = null;
 let isBackupRunning = false;
+let isSyncBackupRunning = false;
+let lastSyncBackupSuccessAt: number | null = null;
+
+export const SYNC_BACKUP_DEBOUNCE_MS = 30_000;
 
 /**
  * Event name dispatched when backup status updates.
@@ -34,7 +42,7 @@ export async function runAutoBackupPass(): Promise<FrontendAutoBackupStatusDto |
     try {
         const result = await backupService.runAutoBackupSync();
         dispatchBackupUpdated(result);
-        if (result.status === 'synced' && (result.changedBlobs ?? 0) > 0) {
+        if ((result.status === 'ok' || result.status === 'synced') && (result.changedBlobs ?? 0) > 0) {
             logger.info(`Auto-backup synced successfully: ${result.changedBlobs} blobs updated.`);
         }
         return result;
@@ -53,6 +61,60 @@ export async function runAutoBackupPass(): Promise<FrontendAutoBackupStatusDto |
 }
 
 /**
+ * Runs a single sync backup pass if not already running.
+ * Point G.3: Background sync runs at most 1x daily (24h) unless `force` is true (after mutations).
+ */
+export async function runSyncBackupPass(force: boolean = false): Promise<FrontendBackupSyncResult | null> {
+    if (isSyncBackupRunning) {
+        return null;
+    }
+    if (rateLimitManager.isCoolingDown()) {
+        logger.debug("Skipping sync backup pass due to active 429 rate limit cooldown.");
+        return null;
+    }
+    if (!force && lastSyncBackupSuccessAt !== null) {
+        const elapsed = Date.now() - lastSyncBackupSuccessAt;
+        if (elapsed < 86400_000) {
+            return null; // 24h background throttle
+        }
+    }
+
+    isSyncBackupRunning = true;
+    try {
+        const result = await backupService.syncBackup();
+        dispatchBackupUpdated();
+        notifySyncStatusUpdated();
+        if (result) {
+            const retrySecs = rateLimitManager.extractRetryAfter(result);
+            if (retrySecs) {
+                rateLimitManager.setCooldown(retrySecs);
+            }
+            if (result.uploadedTo > 0) {
+                lastSyncBackupSuccessAt = Date.now();
+                logger.info(`Sync backup synced: uploaded to ${result.uploadedTo} sync endpoint(s), ${result.paddedBytes} bytes.`);
+            }
+        }
+        return result;
+    } catch (e) {
+        const retrySecs = rateLimitManager.extractRetryAfter(e);
+        if (retrySecs) {
+            rateLimitManager.setCooldown(retrySecs);
+        }
+        const msg = stringifyError(e);
+        const code = isBackendError(e) ? e.code : '';
+        const isExpected = code === 'error.wallet.locked' || code === 'error.auth.sessionTimeout'
+            || msg.includes("Wallet is locked") || msg.includes("Session timed out")
+            || msg.includes("Wallet service unavailable");
+        if (!isExpected) {
+            logger?.warn?.(`Sync backup background run encountered an issue: ${msg}`);
+        }
+        return null;
+    } finally {
+        isSyncBackupRunning = false;
+    }
+}
+
+/**
  * Starts the periodic auto backup loop.
  * Runs shortly after login (3s) and then every 60s.
  */
@@ -65,6 +127,7 @@ export function startAutoBackupLoop() {
     initialTimeout = window.setTimeout(() => {
         initialTimeout = null;
         runAutoBackupPass();
+        runSyncBackupPass();
     }, 3000);
 
     // Run every 60 seconds (catches reconnected USB drives)
@@ -88,18 +151,63 @@ export function stopAutoBackupLoop() {
         window.clearTimeout(debounceTimer);
         debounceTimer = null;
     }
+    if (syncDebounceTimer) {
+        window.clearTimeout(syncDebounceTimer);
+        syncDebounceTimer = null;
+    }
+    lastSyncBackupSuccessAt = null;
 }
 
 /**
- * Triggers an immediate debounced auto-backup pass (2s debounce & in-flight guard).
+ * Triggers debounced backup passes:
+ * - 2s debounce for local USB/folder backup pass
+ * - 30s debounce for off-site sync backup pass (configurable parameter for tests)
  * Call this after successful mutations (creating vouchers, receiving, signing, contacts).
  */
-export function triggerAutoBackup(delayMs = 2000) {
-    if (debounceTimer) {
-        window.clearTimeout(debounceTimer);
-    }
-    debounceTimer = window.setTimeout(async () => {
-        debounceTimer = null;
-        await runAutoBackupPass();
-    }, delayMs);
+export function triggerAutoBackup(delayMs = 2000, syncDelayMs = SYNC_BACKUP_DEBOUNCE_MS) {
+    settingsService.getSettings().then((s) => {
+        const freq = s.backupFrequency || 'after_mutation';
+        if (freq === 'manual' || freq === 'on_close') {
+            return;
+        }
+        if (freq === 'daily' && s.lastBackupAt) {
+            const last = new Date(s.lastBackupAt).getTime();
+            if (Date.now() - last < 86400_000) {
+                return;
+            }
+        }
+
+        if (debounceTimer) {
+            window.clearTimeout(debounceTimer);
+        }
+        debounceTimer = window.setTimeout(async () => {
+            debounceTimer = null;
+            await runAutoBackupPass();
+        }, delayMs);
+
+        if (syncDebounceTimer) {
+            window.clearTimeout(syncDebounceTimer);
+        }
+        syncDebounceTimer = window.setTimeout(async () => {
+            syncDebounceTimer = null;
+            await runSyncBackupPass(true);
+        }, syncDelayMs);
+    }).catch(() => {
+        // Fallback default execution if settings fetch fails
+        if (debounceTimer) {
+            window.clearTimeout(debounceTimer);
+        }
+        debounceTimer = window.setTimeout(async () => {
+            debounceTimer = null;
+            await runAutoBackupPass();
+        }, delayMs);
+
+        if (syncDebounceTimer) {
+            window.clearTimeout(syncDebounceTimer);
+        }
+        syncDebounceTimer = window.setTimeout(async () => {
+            syncDebounceTimer = null;
+            await runSyncBackupPass(true);
+        }, syncDelayMs);
+    });
 }

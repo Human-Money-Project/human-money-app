@@ -5,22 +5,34 @@ import { PageLayout } from './ui/PageLayout';
 import { Button } from './ui/Button';
 import { contactService } from '../services/contactService';
 import { wotService } from '../services/wotService';
+import { postService, POST_INBOX_UPDATED_EVENT } from '../services/postService';
 import { settingsService } from '../services/settingsService';
+import { marketService, triggerDebouncedChannelMembersSync } from '../services/marketService';
+import { useRateLimitCooldown } from '../hooks/useRateLimitCooldown';
+import { notifySyncStatusUpdated, SYNC_STATUS_UPDATED_EVENT } from '../utils/syncEvents';
 import { save, open } from '@tauri-apps/plugin-dialog';
 import { writeFile, readFile } from '@tauri-apps/plugin-fs';
-import { copyToClipboard } from '../utils/clipboard';
-import { HelpIcon } from './ui/HelpIcon';
-import { Contact, WotSummaryDto, WotProviderDto } from '../types';
+import { InfoHint } from './ui/InfoHint';
+import { 
+    Contact, 
+    WotSummaryDto, 
+    WotProviderDto, 
+    FrontendPendingWotHandshake, 
+    FrontendSyncOverviewStatus,
+    FrontendMyMarketProfile,
+    PublicProfile 
+} from '../types';
 import { updateLastUsedDirectory } from '../utils/settingsUtils';
 import Avatar from 'boring-avatars';
 import ContactDialog from './ContactDialog';
+import { AddContactModal } from './AddContactModal';
+import { ShareCardModal } from './marketplace/ShareCardModal';
+import { TrustLevelRadioCards } from './TrustLevelRadioCards';
 import { logger } from '../utils/log';
 import { stringifyError, translateError } from '../utils/errorHelper';
 import { ConfirmationModal } from './ui/ConfirmationModal';
 import { useSession } from '../context/SessionContext';
-import { profileService } from '../services/profileService';
-import { voucherService } from '../services/voucherService';
-import { buildContactCardText } from '../utils/humocoUri';
+import { useOptionalNavigation } from '../context/NavigationContext';
 import { AlertBanner } from './ui/AlertBanner';
 import { ModalShell } from './ui/ModalShell';
 import { PageLoadingState, PageEmptyState } from './ui/PageState';
@@ -37,29 +49,49 @@ import {
     Users,
     X,
     Share2,
-    Copy,
-    Check,
     Upload,
-    RefreshCw
+    RefreshCw,
+    Server,
+    Handshake,
+    ChevronDown,
+    ChevronUp,
+    Check,
+    QrCode,
+    SlidersHorizontal,
 } from 'lucide-react';
+import { QuickContactModal } from './profile/QuickContactModal';
+import { WotNetworkOptionsPanel } from './wot/WotNetworkOptionsPanel';
 
 interface AddressBookProps {
-    onBack: () => void;
+    onBack?: () => void;
     initialSearchQuery?: string;
+    initialOpenAddModal?: boolean;
 }
 
-const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery }) => {
+const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery, initialOpenAddModal }) => {
     const { t } = useTranslation();
     const { protectAction } = useSession();
+    const navigation = useOptionalNavigation();
     const [contacts, setContacts] = useState<Contact[]>([]);
     const [wotSummary, setWotSummary] = useState<WotSummaryDto | null>(null);
     const [providers, setProviders] = useState<WotProviderDto[]>([]);
+    const [syncOverview, setSyncOverview] = useState<FrontendSyncOverviewStatus | null>(null);
     const [activeTab, setActiveTab] = useState<'contacts' | 'providers'>('contacts');
     const [isUpdatingHops, setIsUpdatingHops] = useState(false);
     const [searchQuery, setSearchQuery] = useState(initialSearchQuery || '');
     const [selectedTag, setSelectedTag] = useState<string | null>(null);
     const [isDialogOpen, setIsDialogOpen] = useState(false);
     const [editingContact, setEditingContact] = useState<Contact | null>(null);
+    const [initialAddDid, setInitialAddDid] = useState<string | undefined>(undefined);
+    const [initialAddProfile, setInitialAddProfile] = useState<Partial<PublicProfile> | undefined>(undefined);
+    const [initialAddSyncUrls, setInitialAddSyncUrls] = useState<string[] | undefined>(undefined);
+    const [isAddContactModalOpen, setIsAddContactModalOpen] = useState(initialOpenAddModal || false);
+    const [isQuickContactModalOpen, setIsQuickContactModalOpen] = useState(false);
+    const [isNetworkOptionsOpen, setIsNetworkOptionsOpen] = useState(false);
+    const [isShareCardModalOpen, setIsShareCardModalOpen] = useState(false);
+    const [ownProfileForShare, setOwnProfileForShare] = useState<FrontendMyMarketProfile | null>(null);
+    const [isPublishPromptOpen, setIsPublishPromptOpen] = useState(false);
+    const [isTrustListModalOpen, setIsTrustListModalOpen] = useState(false);
     const [isLoading, setIsLoading] = useState(true);
     const [deleteRequest, setDeleteRequest] = useState<string | null>(null);
     const [isExportModalOpen, setIsExportModalOpen] = useState(false);
@@ -68,17 +100,37 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
     const [isExporting, setIsExporting] = useState(false);
     const [refreshingProviderDid, setRefreshingProviderDid] = useState<string | null>(null);
     const [deleteProviderRequest, setDeleteProviderRequest] = useState<WotProviderDto | null>(null);
-    const [copiedContactCard, setCopiedContactCard] = useState(false);
     const [pendingWotImportBytes, setPendingWotImportBytes] = useState<number[] | null>(null);
     const [isWotPasswordModalOpen, setIsWotPasswordModalOpen] = useState(false);
     const [wotContainerPassword, setWotContainerPassword] = useState('');
     const [isImportingWot, setIsImportingWot] = useState(false);
-    const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+    const [isSyncingServices, setIsSyncingServices] = useState(false);
+    const [feedbackMsg, setFeedbackMsg] = useState<{
+        type: 'success' | 'error' | 'warning' | 'info';
+        message: string;
+        action?: { label: string; onClick: () => void };
+    } | null>(null);
+    const { cooldownSeconds, isCoolingDown, checkAndTriggerCooldown } = useRateLimitCooldown();
+
+    // Handshakes
+    const [pendingHandshakes, setPendingHandshakes] = useState<FrontendPendingWotHandshake[]>([]);
+    const [isHandshakesExpanded, setIsHandshakesExpanded] = useState(false);
+    const [handshakeAcceptedLevels, setHandshakeAcceptedLevels] = useState<{ [msgId: string]: number }>({});
+    const [handshakeReturnFlags, setHandshakeReturnFlags] = useState<{ [msgId: string]: boolean }>({});
+    const [isAcceptingHandshake, setIsAcceptingHandshake] = useState<string | null>(null);
+
+    const hasSyncService = (syncOverview?.connectedCount ?? 0) > 0;
+
+    const handleNavigateToSyncSettings = () => {
+        if (navigation?.navigateToSettingsSection) {
+            navigation.navigateToSettingsSection('sync');
+        }
+    };
 
     const loadContacts = useCallback(async () => {
         setIsLoading(true);
         try {
-            const [contactsResult, summaryResult, providersResult] = await Promise.all([
+            const [contactsResult, summaryResult, providersResult, postInbox, dropStatus] = await Promise.all([
                 contactService.getContacts(),
                 wotService.getSummary().catch(e => {
                     logger.warn("Failed to load WoT summary: " + stringifyError(e));
@@ -87,11 +139,17 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
                 wotService.getProviders().catch(e => {
                     logger.warn("Failed to load WoT providers: " + stringifyError(e));
                     return [];
-                })
+                }),
+                postService.getPostInboxSummary().catch(() => null),
+                marketService.getSyncOverviewStatus().catch(() => null)
             ]);
             setContacts(contactsResult);
             setWotSummary(summaryResult ?? null);
             setProviders(providersResult ?? []);
+            setSyncOverview(dropStatus ?? null);
+            if (postInbox) {
+                setPendingHandshakes(postInbox.pendingWotHandshakes || []);
+            }
         } catch (err) {
             logger.error("Failed to load contacts: " + stringifyError(err));
         } finally {
@@ -101,6 +159,21 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
 
     useEffect(() => {
         loadContacts();
+        postService.syncPostChannels().catch(() => {});
+        window.addEventListener(POST_INBOX_UPDATED_EVENT, loadContacts);
+        const onDropUpdated = (e: Event) => {
+            const custom = e as CustomEvent<FrontendSyncOverviewStatus | undefined>;
+            if (custom.detail) {
+                setSyncOverview(custom.detail);
+            } else {
+                marketService.getSyncOverviewStatus().then(setSyncOverview).catch(() => {});
+            }
+        };
+        window.addEventListener(SYNC_STATUS_UPDATED_EVENT, onDropUpdated);
+        return () => {
+            window.removeEventListener(POST_INBOX_UPDATED_EVENT, loadContacts);
+            window.removeEventListener(SYNC_STATUS_UPDATED_EVENT, onDropUpdated);
+        };
     }, [loadContacts]);
 
     useEffect(() => {
@@ -109,11 +182,18 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
         }
     }, [initialSearchQuery]);
 
+    useEffect(() => {
+        if (initialOpenAddModal) {
+            setIsAddContactModalOpen(true);
+        }
+    }, [initialOpenAddModal]);
+
     const handleSaveContact = async (contact: Contact) => {
         try {
             await protectAction(async (pwd) => {
                 await contactService.saveContact(contact, pwd || undefined);
             });
+            triggerDebouncedChannelMembersSync(1500);
             await loadContacts();
             logger.info("Contact saved successfully");
         } catch (err) {
@@ -129,6 +209,7 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
             await protectAction(async (pwd) => {
                 await contactService.deleteContact(deleteRequest, pwd || undefined);
             });
+            triggerDebouncedChannelMembersSync(1500);
             await loadContacts();
             logger.info("Contact deleted");
         } catch (err) {
@@ -155,6 +236,37 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
             setFeedbackMsg({ type: 'error', message: translateError(err, t) });
         } finally {
             setIsUpdatingHops(false);
+        }
+    };
+
+    const handleOpenShareCard = async () => {
+        try {
+            const myProfile = await marketService.getMyMarketProfile();
+            setOwnProfileForShare(myProfile);
+            if (!myProfile.published) {
+                setIsPublishPromptOpen(true);
+                return;
+            }
+            setIsShareCardModalOpen(true);
+        } catch (err) {
+            logger.error("Failed to load market profile for sharing: " + stringifyError(err));
+            setFeedbackMsg({ type: 'error', message: translateError(err, t) });
+        }
+    };
+
+    const handleConfirmPublishAndShare = async () => {
+        try {
+            const updated = await protectAction(async (pwd) => {
+                return await marketService.setCardPublished(true, false, pwd || undefined);
+            });
+            if (updated) {
+                setOwnProfileForShare(updated);
+                setIsPublishPromptOpen(false);
+                setIsShareCardModalOpen(true);
+            }
+        } catch (err) {
+            logger.error("Failed to publish business card: " + stringifyError(err));
+            setFeedbackMsg({ type: 'error', message: translateError(err, t) });
         }
     };
 
@@ -211,7 +323,7 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
             });
             if (bytes && bytes.length > 0) {
                 const settings = await settingsService.getSettings().catch(() => null);
-                const safeName = (contact.profile.firstName || 'contact').toLowerCase().replace(/\s+/g, '-');
+                const safeName = (contact.profile.firstName || t('contacts.defaultContactName', 'contact')).toLowerCase().replace(/\s+/g, '-');
                 const filePath = await save({
                     defaultPath: settings?.lastUsedDirectory
                         ? `${settings.lastUsedDirectory}/trust-${safeName}.wot`
@@ -233,33 +345,6 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
         }
     };
 
-    const handleCopyContactCard = async () => {
-        try {
-            const [did, profile] = await Promise.all([
-                voucherService.getUserId().catch(() => ''),
-                profileService.getProfile().catch(() => null)
-            ]);
-            if (!did) {
-                logger.warn("No user ID found for contact card");
-                setFeedbackMsg({ type: 'error', message: t('contacts.noOwnDidError') });
-                return;
-            }
-            const nameParts = [profile?.firstName, profile?.lastName].filter(Boolean);
-            const name = nameParts.length > 0 ? nameParts.join(' ') : profile?.organization;
-            const cardText = buildContactCardText({ did, name: name || undefined });
-            const success = await copyToClipboard(cardText);
-            if (!success) {
-                setFeedbackMsg({ type: 'error', message: t('contacts.copyContactCardFailed') });
-                return;
-            }
-            setCopiedContactCard(true);
-            setTimeout(() => setCopiedContactCard(false), 2500);
-        } catch (err) {
-            logger.error("Failed to copy contact card: " + stringifyError(err));
-            setFeedbackMsg({ type: 'error', message: translateError(err, t) });
-        }
-    };
-
     const executeImportWot = async (fileBytes: number[], password?: string) => {
         setIsImportingWot(true);
         try {
@@ -274,6 +359,7 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
             setPendingWotImportBytes(null);
             setWotContainerPassword('');
             if (result) {
+                triggerDebouncedChannelMembersSync(1500);
                 if (result.isProviderFilter) {
                     setFeedbackMsg({
                         type: 'success',
@@ -310,11 +396,34 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
         }
     };
 
+    const handleImportWot = async () => {
+        try {
+            const settings = await settingsService.getSettings().catch(() => null);
+            const selectedPath = await open({
+                multiple: false,
+                defaultPath: settings?.lastUsedDirectory,
+                filters: [{ name: t('transfer.importFile.wotFilter'), extensions: ['wot'] }]
+            });
+            if (typeof selectedPath === 'string') {
+                if (settings) {
+                    await updateLastUsedDirectory(selectedPath, settings, protectAction).catch(() => {});
+                }
+                const fileUint8Array = await readFile(selectedPath);
+                const fileBytes = Array.from(fileUint8Array);
+                await executeImportWot(fileBytes);
+            }
+        } catch (err) {
+            logger.error("Failed to read WoT file: " + stringifyError(err));
+            setFeedbackMsg({ type: 'error', message: translateError(err, t) });
+        }
+    };
+
     const handleSetProviderTrust = async (issuerDid: string, level: number) => {
         try {
             await protectAction(async (pwd) => {
                 await wotService.setProviderTrust(issuerDid, level, pwd || null);
             });
+            triggerDebouncedChannelMembersSync(1500);
             await loadContacts();
         } catch (err) {
             logger.error("Failed to set provider trust: " + stringifyError(err));
@@ -347,6 +456,7 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
             await protectAction(async (pwd) => {
                 await wotService.removeProvider(deleteProviderRequest.issuerDid, pwd || null);
             });
+            triggerDebouncedChannelMembersSync(1500);
             setFeedbackMsg({ type: 'success', message: t('contacts.providerRemovedSuccess') });
             await loadContacts();
         } catch (err) {
@@ -357,26 +467,109 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
         }
     };
 
-
-    const handleImportWot = async () => {
+    const handleSyncServices = async () => {
+        if (isCoolingDown) return;
+        setIsSyncingServices(true);
         try {
-            const settings = await settingsService.getSettings().catch(() => null);
-            const selectedPath = await open({
-                multiple: false,
-                defaultPath: settings?.lastUsedDirectory,
-                filters: [{ name: t('transfer.importFile.wotFilter'), extensions: ['wot'] }]
-            });
-            if (typeof selectedPath === 'string') {
-                if (settings) {
-                    await updateLastUsedDirectory(selectedPath, settings, protectAction).catch(() => {});
+            const [res, postRes] = await Promise.all([
+                marketService.syncMarketChannels({ forceUpload: true }),
+                postService.syncPostChannels().catch((err) => {
+                    checkAndTriggerCooldown(err);
+                    return null;
+                })
+            ]);
+            if (res) {
+                checkAndTriggerCooldown(res);
+            }
+            if (postRes) {
+                checkAndTriggerCooldown(postRes);
+            }
+            const updatedOverview = await marketService.getSyncOverviewStatus().catch(() => null);
+            if (updatedOverview) {
+                setSyncOverview(updatedOverview);
+                notifySyncStatusUpdated(updatedOverview);
+            } else {
+                notifySyncStatusUpdated();
+            }
+            await loadContacts();
+
+            const allErrors: string[] = [];
+            if (res?.errors && res.errors.length > 0) {
+                allErrors.push(...res.errors);
+            }
+            if (postRes?.errors && postRes.errors.length > 0) {
+                allErrors.push(...postRes.errors);
+            }
+
+            if (allErrors.length > 0) {
+                const has429 = allErrors.some(e => e.includes('429') || e.toLowerCase().includes('rate limit'));
+                const errorDetail = allErrors.join(', ');
+                const errorMsg = has429
+                    ? `${t('contacts.syncServicesErrors', 'Fehler beim Synchronisieren:')} Rate-Limit erreicht (HTTP 429). Bitte später erneut versuchen.`
+                    : `${t('contacts.syncServicesErrors', 'Fehler beim Synchronisieren:')} ${errorDetail}`;
+                setFeedbackMsg({ type: 'error', message: errorMsg });
+            } else {
+                const totalConnected = updatedOverview?.connectedCount ?? syncOverview?.connectedCount ?? 0;
+                const totalPolled = (res?.polledSyncs ?? 0) + (postRes?.polledSyncs ?? 0);
+                const totalUploaded = (res?.uploadedTo ?? 0) + (postRes?.uploadedTo ?? 0);
+                const hasActivity = totalConnected > 0 || totalPolled > 0 || totalUploaded > 0 || (res?.importedWotLists ?? 0) > 0 || (res?.importedCards ?? 0) > 0;
+
+                if (!hasActivity) {
+                    setFeedbackMsg({
+                        type: 'warning',
+                        message: t(
+                            'contacts.syncServicesNoneConfigured',
+                            'Kein Sync-Dienst eingerichtet. Richte zuerst einen Sync-Dienst ein, um Vertrauenslisten und Angebote abzugleichen.'
+                        ),
+                        action: {
+                            label: t('contacts.connectSyncServiceBtn', 'Sync-Dienst verbinden'),
+                            onClick: handleNavigateToSyncSettings,
+                        },
+                    });
+                } else {
+                    const msg = t('contacts.syncServicesSuccess', 'Sync-Dienste synchronisiert: {{wot}} Vertrauensliste(n), {{cards}} Angebot(e).', {
+                        wot: res?.importedWotLists ?? 0,
+                        cards: res?.importedCards ?? 0,
+                    });
+                    setFeedbackMsg({ type: 'success', message: msg });
                 }
-                const fileUint8Array = await readFile(selectedPath);
-                const fileBytes = Array.from(fileUint8Array);
-                await executeImportWot(fileBytes);
             }
         } catch (err) {
-            logger.error("Failed to read WoT file: " + stringifyError(err));
+            checkAndTriggerCooldown(err);
             setFeedbackMsg({ type: 'error', message: translateError(err, t) });
+        } finally {
+            setIsSyncingServices(false);
+        }
+    };
+
+    const handleAcceptHandshake = async (handshake: FrontendPendingWotHandshake) => {
+        const level = handshakeAcceptedLevels[handshake.msgId] ?? handshake.proposedLevel ?? 1;
+        const returnHandshake = handshakeReturnFlags[handshake.msgId] ?? handshake.replyRequested ?? true;
+        setIsAcceptingHandshake(handshake.msgId);
+        try {
+            const res = await protectAction(async (pwd) => {
+                return await postService.acceptWotHandshake(handshake.msgId, level, returnHandshake, pwd || undefined);
+            });
+            if (res) {
+                setFeedbackMsg({
+                    type: 'success',
+                    message: t('contacts.handshakeAcceptedSuccess', 'Vertrauensbestätigung akzeptiert')
+                });
+                await loadContacts();
+            }
+        } catch (e) {
+            setFeedbackMsg({ type: 'error', message: translateError(e, t) });
+        } finally {
+            setIsAcceptingHandshake(null);
+        }
+    };
+
+    const handleDismissHandshake = async (msgId: string) => {
+        try {
+            await postService.dismissPendingPostItem('wot_handshake', msgId);
+            setPendingHandshakes(prev => prev.filter(h => h.msgId !== msgId));
+        } catch (e) {
+            setFeedbackMsg({ type: 'error', message: translateError(e, t) });
         }
     };
 
@@ -394,137 +587,237 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
         return matchesSearch && matchesTag;
     });
 
+    const currentMaxHops = wotSummary?.ownListMaxHops ?? 3;
+
     return (
         <PageLayout 
             title={t('contacts.title')} 
+            onBack={onBack || navigation?.goBack}
             description={t('contacts.description')} 
-            onBack={onBack}
+            maxWidth="6xl"
+            optionsPanel={
+                isNetworkOptionsOpen ? (
+                    <WotNetworkOptionsPanel
+                        wotSummary={wotSummary}
+                        currentMaxHops={currentMaxHops}
+                        isUpdatingHops={isUpdatingHops}
+                        hasSyncService={hasSyncService}
+                        onSelectMaxHops={handleSetMaxHops}
+                        onOpenTrustListModal={() => setIsTrustListModalOpen(true)}
+                        onNavigateToSyncSettings={handleNavigateToSyncSettings}
+                        onClose={() => setIsNetworkOptionsOpen(false)}
+                    />
+                ) : null
+            }
             actions={
                 <>
                     <Button
+                        type="button"
                         variant="secondary"
                         size="sm"
-                        onClick={handleCopyContactCard}
-                        className="gap-2"
-                        title={copiedContactCard ? t('contacts.copiedContactCard') : t('contacts.copyContactCard')}
+                        onClick={handleSyncServices}
+                        disabled={isSyncingServices || isCoolingDown}
+                        className="gap-1.5"
+                        title={isCoolingDown
+                            ? t('contacts.syncRateLimitWait', { seconds: cooldownSeconds, defaultValue: `Bitte noch ${cooldownSeconds}s warten...` })
+                            : isSyncingServices
+                            ? t('settings.syncing', 'Synchronisiere...')
+                            : t('contacts.syncServicesButton', 'Über Sync-Dienste synchronisieren')}
+                        aria-label={isCoolingDown
+                            ? t('contacts.syncRateLimitWait', { seconds: cooldownSeconds, defaultValue: `Bitte noch ${cooldownSeconds}s warten...` })
+                            : isSyncingServices
+                            ? t('settings.syncing', 'Synchronisiere...')
+                            : t('contacts.syncServicesButton', 'Über Sync-Dienste synchronisieren')}
+                        data-testid="sync-services-button"
                     >
-                        {copiedContactCard ? <Check size={18} className="text-emerald-500" /> : <Copy size={18} />}
-                        <span className="hidden sm:inline">
-                            {copiedContactCard ? t('contacts.copiedContactCard') : t('contacts.copyContactCard')}
+                        <RefreshCw size={16} className={isSyncingServices ? 'animate-spin' : ''} />
+                        {isCoolingDown && (
+                            <span className="text-xs font-mono font-bold">
+                                {cooldownSeconds}s
+                                <span className="sr-only"> {t('contacts.syncRateLimitWait', { seconds: cooldownSeconds, defaultValue: `Bitte noch ${cooldownSeconds}s warten...` })}</span>
+                            </span>
+                        )}
+                    </Button>
+                    <Button
+                        type="button"
+                        variant={isNetworkOptionsOpen ? 'primary' : 'secondary'}
+                        size="sm"
+                        onClick={() => setIsNetworkOptionsOpen(prev => !prev)}
+                        className="gap-1.5"
+                        title={t('contacts.wotCustomizeOptions', 'Netzwerk-Optionen anpassen')}
+                        aria-label={t('contacts.wotCustomizeOptions', 'Netzwerk-Optionen anpassen')}
+                        data-testid="toggle-network-options-button"
+                    >
+                        <SlidersHorizontal size={16} />
+                        <span>{t('contacts.wotNetworkAndReachBtn', 'Netzwerk & Reichweite')}</span>
+                        {isNetworkOptionsOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                    </Button>
+                    <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setIsQuickContactModalOpen(true)}
+                        className="gap-2"
+                        title={t('contacts.quickContactBtn', 'Mein QR-Code')}
+                        data-testid="my-quick-contact-button"
+                    >
+                        <QrCode size={18} />
+                        <span>
+                            {t('contacts.quickContactBtn', 'Mein QR-Code')}
                         </span>
                     </Button>
                     <Button
                         size="sm"
                         onClick={() => {
-                            setEditingContact(null);
-                            setIsDialogOpen(true);
+                            setInitialAddDid(undefined);
+                            setInitialAddProfile(undefined);
+                            setInitialAddSyncUrls(undefined);
+                            setIsAddContactModalOpen(true);
                         }}
                         className="gap-2"
-                        title={t('contacts.newContact')}
+                        title={t('contacts.addContact')}
                     >
                         <UserPlus size={18} />
-                        <span>{t('contacts.newContact')}</span>
+                        <span>{t('contacts.addContact')}</span>
                     </Button>
                 </>
             }
         >
-            <div className="max-w-6xl mx-auto space-y-8">
+            <div className="space-y-8">
                 {feedbackMsg && (
                     <AlertBanner
                         variant={feedbackMsg.type}
                         onDismiss={() => setFeedbackMsg(null)}
+                        action={feedbackMsg.action ? (
+                            <Button
+                                type="button"
+                                size="xs"
+                                variant="secondary"
+                                onClick={feedbackMsg.action.onClick}
+                                className="shrink-0 bg-white/80 hover:bg-white text-theme-primary font-bold shadow-xs border-amber-300/60"
+                            >
+                                {feedbackMsg.action.label}
+                            </Button>
+                        ) : undefined}
                     >
                         {feedbackMsg.message}
                     </AlertBanner>
                 )}
 
-                {/* Trust Network Banner */}
-                <div className="bg-white/60 backdrop-blur-sm border border-theme-subtle rounded-3xl p-5 shadow-sm space-y-4">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <div className="space-y-1">
-                            <div className="flex items-center gap-2">
-                                <h4 className="text-sm font-black text-theme-secondary tracking-tight">
-                                    {t('contacts.wotBannerTitle')}
-                                </h4>
-                                <HelpIcon topic="wotNetwork" size={15} />
+                {/* Incoming Pending Handshakes */}
+                {pendingHandshakes.length > 0 && (
+                    <div className="p-4 sm:p-5 bg-sky-50/80 border border-sky-200 rounded-3xl space-y-4" data-testid="pending-handshakes-section">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="flex items-center gap-3">
+                                <div className="w-10 h-10 rounded-2xl bg-sky-100 border border-sky-200 text-sky-700 flex items-center justify-center shrink-0">
+                                    <Handshake size={20} />
+                                </div>
+                                <div>
+                                    <div className="flex items-center gap-2">
+                                        <h4 className="text-sm font-extrabold text-sky-950">
+                                            {t('contacts.incomingHandshakesTitle', 'Eingehende Vertrauensbestätigungen')}
+                                        </h4>
+                                        <span className="px-2 py-0.5 rounded-full text-xs font-black bg-sky-600 text-white">
+                                            {pendingHandshakes.length}
+                                        </span>
+                                    </div>
+                                    <p className="text-xs text-sky-900/80 mt-0.5">
+                                        {pendingHandshakes.length === 1
+                                            ? t('contacts.incomingHandshakesBanner', '1 Kontakt möchte dich als vertraut eintragen.')
+                                            : t('contacts.incomingHandshakesBannerPlural', '{{count}} Kontakte möchten dich als vertraut eintragen.', { count: pendingHandshakes.length })}
+                                    </p>
+                                </div>
                             </div>
-                            <p className="text-xs text-theme-light font-medium">
-                                {wotSummary && (wotSummary.ratedContactsCount > 0 || wotSummary.importedPeerListsCount > 0)
-                                    ? t('contacts.wotBannerStats', {
-                                          rated: wotSummary.ratedContactsCount,
-                                          lists: wotSummary.importedPeerListsCount
-                                      })
-                                    : t('contacts.wotBannerEmpty')}
-                            </p>
-                        </div>
-                        <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
                             <Button
                                 type="button"
+                                size="sm"
                                 variant="secondary"
-                                onClick={handleImportWot}
-                                disabled={isImportingWot}
-                                className="rounded-xl text-xs py-2 px-3 gap-1.5 whitespace-nowrap"
+                                onClick={() => setIsHandshakesExpanded(!isHandshakesExpanded)}
+                                className="self-start sm:self-auto bg-white border-sky-200 text-sky-900 font-bold"
+                                data-testid="toggle-handshakes-button"
                             >
-                                <Upload size={14} />
-                                {isImportingWot ? t('common.loading') : t('contacts.importWotButton')}
-                            </Button>
-                            <Button
-                                type="button"
-                                variant="secondary"
-                                onClick={() => {
-                                    setExportMode((wotSummary?.ratedContactsCount ?? 0) > 0 ? 'contacts' : 'password');
-                                    setExportPassword('');
-                                    setIsExportModalOpen(true);
-                                }}
-                                className="rounded-xl text-xs py-2 px-3 gap-1.5 whitespace-nowrap"
-                            >
-                                <Share2 size={14} />
-                                {t('contacts.exportWotButton')}
+                                <span>{isHandshakesExpanded ? t('contacts.hideHandshakesBtn', 'Ausblenden') : t('contacts.viewHandshakesBtn', 'Ansehen')}</span>
+                                {isHandshakesExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                             </Button>
                         </div>
-                    </div>
 
-                    {/* Global Reach Selector (1..4 Hops) */}
-                    <div className="pt-3 border-t border-theme-subtle/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div className="space-y-0.5">
-                            <div className="flex items-center gap-1.5">
-                                <span className="text-xs font-bold text-theme-secondary">
-                                    {t('contacts.wotReachLabel')}
-                                </span>
-                                <HelpIcon topic="wotReach" size={14} />
+                        {isHandshakesExpanded && (
+                            <div className="space-y-4 pt-2 border-t border-sky-200/60 animate-in fade-in duration-200">
+                                {pendingHandshakes.map((h) => {
+                                    const name = h.senderName || truncateUserId(h.senderDid);
+                                    const currentLevel = handshakeAcceptedLevels[h.msgId] ?? (h.proposedLevel <= 3 ? h.proposedLevel : 1);
+                                    const returnChecked = handshakeReturnFlags[h.msgId] ?? h.replyRequested ?? true;
+                                    const isAccepting = isAcceptingHandshake === h.msgId;
+
+                                    return (
+                                        <div
+                                            key={h.msgId}
+                                            className="p-5 bg-white rounded-2xl border border-sky-100 shadow-xs space-y-4"
+                                            data-testid={`handshake-item-${h.msgId}`}
+                                        >
+                                            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                                                <div className="space-y-1">
+                                                    <p className="font-extrabold text-sm text-theme-primary">
+                                                        {t('contacts.handshakeProposalPhrase', '{{name}} möchte euch gegenseitig als vertraut eintragen.', { name })}
+                                                    </p>
+                                                    <p className="text-[11px] font-mono text-theme-light truncate" title={h.senderDid}>
+                                                        {h.senderDid}
+                                                    </p>
+                                                </div>
+                                            </div>
+
+                                            <div className="space-y-2">
+                                                <label className="block text-xs font-bold text-theme-secondary">
+                                                    {t('contacts.acceptAsLevel', 'Wie möchtest du diesen Kontakt einstufen?')}
+                                                </label>
+                                                <TrustLevelRadioCards
+                                                    value={currentLevel}
+                                                    onChange={(lvl) => setHandshakeAcceptedLevels((prev) => ({ ...prev, [h.msgId]: lvl ?? 1 }))}
+                                                    allowUnrated={false}
+                                                    idPrefix={`handshake-${h.msgId}`}
+                                                />
+                                            </div>
+
+                                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
+                                                <label className="flex items-center gap-2 text-xs font-medium text-theme-secondary cursor-pointer">
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={returnChecked}
+                                                        onChange={(e) => setHandshakeReturnFlags((prev) => ({ ...prev, [h.msgId]: e.target.checked }))}
+                                                        className="rounded accent-sky-600"
+                                                    />
+                                                    <span>{t('contacts.sendReturnHandshakeLabel', 'Gegenseitige Vertrauensbestätigung zurücksenden')}</span>
+                                                </label>
+
+                                                <div className="flex items-center gap-2 self-end sm:self-auto">
+                                                    <Button
+                                                        size="xs"
+                                                        variant="outline"
+                                                        onClick={() => handleDismissHandshake(h.msgId)}
+                                                        data-testid="dismiss-handshake-button"
+                                                        className="text-theme-light hover:text-rose-600"
+                                                    >
+                                                        {t('common.dismiss', 'Verwerfen')}
+                                                    </Button>
+                                                    <Button
+                                                        size="xs"
+                                                        variant="primary"
+                                                        disabled={isAccepting}
+                                                        onClick={() => handleAcceptHandshake(h)}
+                                                        data-testid="accept-handshake-button"
+                                                        className="bg-sky-600 hover:bg-sky-700 text-white gap-1"
+                                                    >
+                                                        {isAccepting ? <RefreshCw size={12} className="animate-spin" /> : <Check size={12} />}
+                                                        <span>{t('common.confirm', 'Bestätigen')}</span>
+                                                    </Button>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
                             </div>
-                            <p className="text-[11px] text-theme-light">
-                                {t('contacts.wotReachSubtitle')}
-                            </p>
-                        </div>
-                        <div className="inline-flex p-1 bg-white/70 rounded-xl border border-theme-subtle/60 gap-1 self-start sm:self-auto">
-                            {[
-                                { hops: 1, labelKey: 'contacts.wotHops1' },
-                                { hops: 2, labelKey: 'contacts.wotHops2' },
-                                { hops: 3, labelKey: 'contacts.wotHops3' },
-                                { hops: 4, labelKey: 'contacts.wotHops4' }
-                            ].map(({ hops, labelKey }) => {
-                                const currentMaxHops = wotSummary?.ownListMaxHops ?? 3;
-                                const isSelected = currentMaxHops === hops;
-                                return (
-                                    <button
-                                        key={hops}
-                                        type="button"
-                                        disabled={isUpdatingHops}
-                                        onClick={() => handleSetMaxHops(hops)}
-                                        className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer disabled:opacity-50 ${
-                                            isSelected
-                                                ? 'bg-theme-secondary text-white shadow-sm'
-                                                : 'text-theme-light hover:text-theme-secondary hover:bg-white/60'
-                                        }`}
-                                    >
-                                        {t(labelKey)}
-                                    </button>
-                                );
-                            })}
-                        </div>
+                        )}
                     </div>
-                </div>
+                )}
 
                 {/* Progressive Disclosure Tab Bar */}
                 {providers.length > 0 && (
@@ -547,7 +840,6 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
                         />
                     </div>
                 )}
-
 
                 {activeTab === 'providers' && providers.length > 0 ? (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -608,7 +900,7 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
                                             )}
                                         </div>
 
-                                        {/* Trust level selector (0, 1, 2, 3) */}
+                                        {/* Trust level selector */}
                                         <div className="space-y-1.5 pt-3 border-t border-theme-subtle/40 mt-auto">
                                             <label className="block text-[10px] font-black uppercase tracking-widest text-theme-light">
                                                 {t('contacts.trustSectionLabel')}
@@ -699,20 +991,47 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
                         {/* Contact List */}
                         {isLoading ? (
                             <PageLoadingState message={t('contacts.loading')} />
-                        ) : filteredContacts.length === 0 ? (
+                        ) : contacts.length === 0 ? (
+                            /* Empty State 1: No contacts at all */
                             <PageEmptyState
                                 icon={<Users size={32} />}
-                                title={contacts.length === 0 ? t('contacts.emptyTitle') : t('contacts.noContactsFound')}
-                                description={t('contacts.emptyDescription')}
+                                title={t('contacts.emptyNoContactsTitle', 'Noch keine Kontakte')}
+                                description={t('contacts.emptyNoContactsDesc', 'Noch keine Kontakte. Füge die erste Person hinzu, der du vertraust.')}
+                                action={
+                                    <Button
+                                        onClick={() => {
+                                            setInitialAddDid(undefined);
+                                            setInitialAddProfile(undefined);
+                                            setIsAddContactModalOpen(true);
+                                        }}
+                                        className="gap-2"
+                                    >
+                                        <UserPlus size={18} />
+                                        <span>{t('contacts.addContact', 'Kontakt hinzufügen')}</span>
+                                    </Button>
+                                }
+                            />
+                        ) : filteredContacts.length === 0 ? (
+                            /* Empty State 2: Filter/search without match */
+                            <PageEmptyState
+                                icon={<Search size={32} />}
+                                title={t('contacts.emptyNoMatchesTitle', 'Keine Treffer')}
+                                description={
+                                    searchQuery
+                                        ? t('contacts.emptyNoMatchesDesc', { query: searchQuery, defaultValue: `Keine Treffer für „${searchQuery}“.` })
+                                        : t('contacts.emptyNoMatchesFilterDesc', 'Keine Kontakte für diesen Filter gefunden.')
+                                }
                                 action={
                                     <Button
                                         variant="secondary"
                                         onClick={() => {
-                                            setEditingContact(null);
-                                            setIsDialogOpen(true);
+                                            setSearchQuery('');
+                                            setSelectedTag(null);
                                         }}
+                                        className="gap-2"
                                     >
-                                        {t('contacts.addFirstContact')}
+                                        <X size={18} />
+                                        <span>{t('contacts.resetFilterBtn', 'Filter zurücksetzen')}</span>
                                     </Button>
                                 }
                             />
@@ -760,7 +1079,7 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
                                                         className="p-2 hover:bg-rose-50 rounded-xl text-theme-light hover:text-rose-500 transition-all cursor-pointer"
                                                         title={t('contacts.removeContact')}
                                                     >
-                                                        <Trash2 size={18} />
+                                                         <Trash2 size={18} />
                                                     </button>
                                                 </div>
                                             </div>
@@ -827,6 +1146,75 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
                                                             </span>
                                                         )
                                                     )}
+                                                    {contact.syncs && contact.syncs.length > 0 && (
+                                                        <div
+                                                            data-testid="contact-has-sync-badge"
+                                                            className="flex flex-wrap items-center gap-1.5"
+                                                        >
+                                                            <span
+                                                                className="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider bg-emerald-50 text-emerald-700 border border-emerald-200 shadow-sm flex items-center gap-1"
+                                                                title={t('contacts.hasSyncTooltip')}
+                                                            >
+                                                                <Server size={9} />
+                                                                {t('contacts.hasSync')}
+                                                            </span>
+                                                            {contact.syncs.map((syncEp, idx) => {
+                                                                const host = (() => {
+                                                                    try {
+                                                                        return new URL(syncEp.writeUrl || syncEp.readUrl).hostname;
+                                                                    } catch {
+                                                                        return syncEp.writeUrl || syncEp.readUrl;
+                                                                    }
+                                                                })();
+                                                                const isFailing = syncEp.status === 'unreachable' || (syncEp.failCount ?? 0) > 0;
+                                                                const isPendingAuth = syncEp.status === 'pending_auth';
+                                                                const isActive = syncEp.status === 'active';
+
+                                                                let badgeColor = 'bg-slate-50 text-slate-600 border-slate-200';
+                                                                let dotColor = 'bg-slate-400';
+                                                                let statusLabel = t('contacts.syncUnverified', 'Ungeprüft');
+                                                                let tooltip = `${host} (${statusLabel})`;
+
+                                                                if (isFailing) {
+                                                                    const isHardUnreachable = syncEp.status === 'unreachable' || (syncEp.failCount && syncEp.failCount >= 3);
+                                                                    badgeColor = isHardUnreachable
+                                                                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                                                        : 'bg-amber-50 text-amber-700 border-amber-200';
+                                                                    dotColor = isHardUnreachable ? 'bg-rose-500' : 'bg-amber-500';
+                                                                    statusLabel = isHardUnreachable ? t('contacts.syncUnreachable') : t('contacts.syncWarning');
+                                                                    tooltip = `${host} - ${statusLabel} (${t('contacts.syncFailCount')} ${syncEp.failCount ?? 0})`;
+                                                                } else if (isPendingAuth) {
+                                                                    badgeColor = 'bg-amber-50 text-amber-700 border-amber-200';
+                                                                    dotColor = 'bg-amber-500';
+                                                                    statusLabel = t('contacts.syncPendingAuth', 'Wartet auf Freigabe');
+                                                                    tooltip = `${host} - ${statusLabel}`;
+                                                                } else if (isActive) {
+                                                                    badgeColor = 'bg-emerald-50 text-emerald-700 border-emerald-200';
+                                                                    dotColor = 'bg-emerald-500';
+                                                                    statusLabel = t('contacts.syncAvailable', 'Abgleich bereit');
+                                                                    const dateStr = syncEp.lastSeenAt ? new Date(syncEp.lastSeenAt * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+                                                                    tooltip = `${host} - ${statusLabel}${dateStr ? ` (${t('contacts.syncLastSeen')} ${dateStr})` : ''}`;
+                                                                } else {
+                                                                    badgeColor = 'bg-slate-50 text-slate-600 border-slate-200';
+                                                                    dotColor = 'bg-slate-400';
+                                                                    statusLabel = t('contacts.syncUnverified', 'Ungeprüft');
+                                                                    tooltip = `${host} (${statusLabel})`;
+                                                                }
+
+                                                                return (
+                                                                    <span
+                                                                        key={`${syncEp.writeUrl || syncEp.readUrl}-${idx}`}
+                                                                        className={`px-1.5 py-0.5 rounded-md text-[9px] font-semibold border shadow-sm flex items-center gap-1 ${badgeColor}`}
+                                                                        title={tooltip}
+                                                                    >
+                                                                        <span className={`w-1.5 h-1.5 rounded-full ${dotColor}`} />
+                                                                        <span className="font-mono">{host}</span>
+                                                                        <span className="opacity-75 font-normal">({statusLabel})</span>
+                                                                    </span>
+                                                                );
+                                                            })}
+                                                        </div>
+                                                    )}
                                                 </div>
 
                                                 <div className="flex flex-wrap gap-1.5 mt-auto">
@@ -851,13 +1239,131 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
 
             </div>
 
-            <ContactDialog
-                isOpen={isDialogOpen}
-                onClose={() => setIsDialogOpen(false)}
-                onSave={handleSaveContact}
-                existingContact={editingContact}
+            {/* Add Contact Modal with 4 tiles */}
+            <AddContactModal
+                isOpen={isAddContactModalOpen}
+                onClose={() => setIsAddContactModalOpen(false)}
+                onOpenManualAdd={(initialDid, initialProfile, initialSyncUrls) => {
+                    setEditingContact(null);
+                    setInitialAddDid(initialDid);
+                    setInitialAddProfile(initialProfile);
+                    setInitialAddSyncUrls(initialSyncUrls);
+                    setIsDialogOpen(true);
+                }}
+                onContactAdded={loadContacts}
+                onSuccess={(msg) => setFeedbackMsg({ type: 'success', message: msg })}
+                onError={(msg) => setFeedbackMsg({ type: 'error', message: msg })}
             />
 
+            {/* Quick Contact Modal ("Mein QR-Code") */}
+            <QuickContactModal
+                isOpen={isQuickContactModalOpen}
+                onClose={() => setIsQuickContactModalOpen(false)}
+                onOpenFullShare={handleOpenShareCard}
+            />
+
+            {/* Share Own Business Card Modal */}
+            {ownProfileForShare && (
+                <ShareCardModal
+                    isOpen={isShareCardModalOpen}
+                    onClose={() => setIsShareCardModalOpen(false)}
+                    title={t('contacts.shareMyBusinessCard', 'Meine Visitenkarte teilen')}
+                    subtitle={t('marketplace.shareOwnCardSubtitle', 'Sichere Datei oder QR-Code zum Austausch')}
+                    fileWire={ownProfileForShare.fileWire}
+                    shareUri={ownProfileForShare.shareUri}
+                    qrSvg={ownProfileForShare.qrSvg}
+                    did={ownProfileForShare.profile.id}
+                    qrIsPartial={ownProfileForShare.qrIsPartial}
+                />
+            )}
+
+            {/* Prompt to publish card before sharing */}
+            <ConfirmationModal
+                isOpen={isPublishPromptOpen}
+                onCancel={() => setIsPublishPromptOpen(false)}
+                onConfirm={handleConfirmPublishAndShare}
+                title={t('contacts.publishCardBeforeShareTitle', 'Visitenkarte veröffentlichen?')}
+                description={t('contacts.publishCardBeforeShareDesc', 'Deine Visitenkarte ist aktuell nicht veröffentlicht. Möchtest du sie jetzt veröffentlichen, um sie als Datei oder QR-Code zu teilen?')}
+                confirmText={t('contacts.publishAndShareBtn', 'Veröffentlichen & Teilen')}
+                cancelText={t('common.cancel', 'Abbrechen')}
+            />
+
+            {/* Trust List Menu Modal ("⋯") */}
+            <ModalShell
+                isOpen={isTrustListModalOpen}
+                onClose={() => setIsTrustListModalOpen(false)}
+                maxWidth="md"
+                title={t('contacts.trustListMenuBtn', 'Vertrauensliste')}
+                description={t('contacts.trustListMenuDesc', 'Vertrauenslisten offline teilen oder einlesen')}
+            >
+                <div className="space-y-4 py-2">
+                    <InfoHint topic="wotSharing" variant="banner" />
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setIsTrustListModalOpen(false);
+                                handleImportWot();
+                            }}
+                            className="p-4 rounded-2xl border border-theme-subtle bg-white hover:border-theme-primary/40 hover:bg-theme-primary/5 text-left transition-all flex flex-col gap-2 shadow-xs cursor-pointer focus:outline-none focus:ring-2 focus:ring-theme-primary/20"
+                        >
+                            <div className="w-10 h-10 rounded-xl bg-theme-primary/5 text-theme-primary flex items-center justify-center shrink-0">
+                                <Upload size={20} />
+                            </div>
+                            <div>
+                                <h4 className="font-extrabold text-sm text-theme-primary">
+                                    {t('contacts.importWotButton', 'Vertrauensliste einlesen')}
+                                </h4>
+                                <p className="text-xs text-theme-light mt-0.5 leading-relaxed">
+                                    {t('contacts.trustListImportDesc', 'Eine empfangene Vertrauensliste importieren')}
+                                </p>
+                            </div>
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setIsTrustListModalOpen(false);
+                                setExportMode((wotSummary?.ratedContactsCount ?? 0) > 0 ? 'contacts' : 'password');
+                                setExportPassword('');
+                                setIsExportModalOpen(true);
+                            }}
+                            className="p-4 rounded-2xl border border-theme-subtle bg-white hover:border-theme-primary/40 hover:bg-theme-primary/5 text-left transition-all flex flex-col gap-2 shadow-xs cursor-pointer focus:outline-none focus:ring-2 focus:ring-theme-primary/20"
+                        >
+                            <div className="w-10 h-10 rounded-xl bg-theme-primary/5 text-theme-primary flex items-center justify-center shrink-0">
+                                <Share2 size={20} />
+                            </div>
+                            <div>
+                                <h4 className="font-extrabold text-sm text-theme-primary">
+                                    {t('contacts.exportWotButton', 'Vertrauensliste teilen')}
+                                </h4>
+                                <p className="text-xs text-theme-light mt-0.5 leading-relaxed">
+                                    {t('contacts.trustListExportDesc', 'Deine Vertrauenseinstufungen als Datei exportieren')}
+                                </p>
+                            </div>
+                        </button>
+                    </div>
+                </div>
+            </ModalShell>
+
+            {/* Manual Add / Edit Contact Dialog */}
+            <ContactDialog
+                isOpen={isDialogOpen}
+                onClose={() => {
+                    setIsDialogOpen(false);
+                    setInitialAddDid(undefined);
+                    setInitialAddProfile(undefined);
+                    setInitialAddSyncUrls(undefined);
+                }}
+                onSave={handleSaveContact}
+                existingContact={editingContact}
+                initialDid={initialAddDid}
+                initialProfile={initialAddProfile}
+                initialSyncUrls={initialAddSyncUrls}
+            />
+
+            {/* Confirmation: Delete Contact */}
             <ConfirmationModal
                 isOpen={!!deleteRequest}
                 title={t('contacts.deleteTitle')}
@@ -868,6 +1374,7 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
                 onCancel={() => setDeleteRequest(null)}
             />
 
+            {/* Confirmation: Delete Provider */}
             <ConfirmationModal
                 isOpen={!!deleteProviderRequest}
                 title={t('contacts.deleteProviderTitle')}
@@ -878,6 +1385,7 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
                 onCancel={() => setDeleteProviderRequest(null)}
             />
 
+            {/* Export Trust List Package Modal */}
             <ModalShell
                 isOpen={isExportModalOpen}
                 onClose={() => {
@@ -969,7 +1477,7 @@ const AddressBook: React.FC<AddressBookProps> = ({ onBack, initialSearchQuery })
                 </div>
             </ModalShell>
 
-
+            {/* Password Modal for Encrypted Trust Package */}
             <ModalShell
                 isOpen={isWotPasswordModalOpen}
                 onClose={() => {

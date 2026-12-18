@@ -68,9 +68,44 @@ pub struct FrontendRestoreOutcomeDto {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FrontendAutoBackupStatusDto {
-    pub status: String, // "notConfigured" | "synced" | "folderDisconnected" | "outdated" | "manualOnly" | "locked"
+    pub status: String, // "ok" | "pending" | "warning" | "disconnected" | "notConfigured"
     pub last_backup_at: Option<String>,
     pub backup_dirty: bool,
     pub sync_folder: Option<String>,
     pub changed_blobs: Option<usize>,
+    pub sync_backup_enabled: bool,
+    pub last_sync_backup_at: Option<String>,
+    pub has_authorized_sync_backup_target: bool,
+}
+
+/// Result of an event-driven or manual sync backup run.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendBackupSyncResult {
+    pub uploaded_to: usize,
+    pub authorized_targets: usize,
+    pub padded_bytes: usize,
+    pub timestamp: Option<String>,
+    pub errors: Vec<String>,
+    pub retry_after_secs: Option<u64>,
+}
+
+/// Metadata and staged path of a backup fetched from a sync service during recovery wizard.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendBackupFetchDto {
+    pub staged_path: String,
+    pub matched_key_kind: String, // "stealth" | "public" | "grace" | "own"
+    pub source_url: String,
+    pub inspection: FrontendBackupInspectionDto,
+}
+
+/// Outcome of reconciling a restored wallet against online L2 gateways.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendRestoreReconcileResultDto {
+    pub active_voucher_queries_count: usize,
+    pub reconciled_spent_count: usize,
+    pub l2_reconciliation_status: String, // "no_servers" | "offline" | "reconciled"
+    pub pending_restore_l2_reconciliation: bool,
 }

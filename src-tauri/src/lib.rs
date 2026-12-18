@@ -5,6 +5,8 @@
 pub mod commands;
 pub mod models;
 pub mod settings;
+pub mod sync_client;
+pub mod sync_zip;
 mod gateway_resolver;
 pub(crate) mod intent_reconciliation;
 pub mod state;
@@ -15,7 +17,6 @@ use chrono::Local;
 use std::fs;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
-use std::sync::Mutex;
 
 use log::info;
 use tauri::{AppHandle, Manager};
@@ -24,7 +25,7 @@ use tauri_plugin_log::{
 };
 use human_money_core::app_service::AppService;
 
-use crate::commands::{vouchers::*, transfers::*, settings_cmd::*, auth::*, queries::*, utils::*, contacts::*, integrity::*, standards::*, backup::*, wot::*};
+use crate::commands::{vouchers::*, transfers::*, settings_cmd::*, auth::*, queries::*, utils::*, contacts::*, integrity::*, standards::*, backup::*, wot::*, market::*, sync::*, post::*, profile::*};
 
 const LOG_TARGET_NAME: &str = "human_money_app.log";
 
@@ -75,32 +76,14 @@ pub fn run() {
                 .app_data_dir()
                 .expect("Failed to find app data directory");
 
-            // Proactively clean up legacy instance_id files to prevent core security panics on upgrade
-            let legacy_id_in_data = data_dir.join("instance_id");
-            if legacy_id_in_data.exists() {
-                let _ = fs::remove_file(&legacy_id_in_data);
-            }
-
             let wallet_path = data_dir.join("wallet_data");
             if !wallet_path.exists() {
                 fs::create_dir_all(&wallet_path).expect("Failed to create wallet data directory");
             }
-            let legacy_id_in_wallet = wallet_path.join("instance_id");
-            if legacy_id_in_wallet.exists() {
-                let _ = fs::remove_file(&legacy_id_in_wallet);
-            }
             info!("Using wallet data path: {}", wallet_path.display());
 
             let service = AppService::new(&wallet_path).expect("Failed to create AppService");
-            app.manage(AppState {
-                service: Mutex::new(service),
-                history: Mutex::new(None),
-                events: Mutex::new(None),
-                contacts: Mutex::new(None),
-                settings: Mutex::new(None),
-                regional_views: Mutex::new(None),
-                wot: Mutex::new(None),
-            });
+            app.manage(AppState::new(service));
             spawn_regional_view_renewal_worker(app.handle().clone());
             crate::intent_reconciliation::spawn_intent_reconciliation_worker(app.handle().clone());
 
@@ -146,7 +129,6 @@ pub fn run() {
             get_transaction_history, prepare_transfer_plan, rank_vouchers_for_recipient,
             checkout_received_bundle, submit_l2_send_intent, configure_regional_mesh_authority, verify_live_checkout_and_release, evaluate_checkout_release, verify_checkout_response_with_authority,
             get_app_settings, save_app_settings,
-            update_user_profile,
             log_to_backend,
             // Multi-signature commands
             create_signing_request_bundle, open_voucher_signing_request, create_detached_signature_response_bundle,
@@ -158,7 +140,7 @@ pub fn run() {
             get_event_history,
             parse_standard_toml, export_voucher_standard, inspect_voucher_standard_file, import_voucher_standard, delete_voucher_standard,
             // Address Book
-            get_contacts, save_contact, delete_contact,
+            get_contacts, save_contact, delete_contact, get_my_quick_contact,
             // WalletSeal / Sync
             get_seal_sync_status, get_seal_for_upload, acknowledge_seal_sync,
             check_anchor_sync, reconcile_rollback, flush_pending_anchor_sync,
@@ -169,10 +151,53 @@ pub fn run() {
             check_wallet_integrity, repair_wallet_integrity, export_double_spend_proof, import_double_spend_proof,
             // Wallet Backups
             probe_wallet_backup, export_wallet_backup_file, sync_wallet_backup_folder, inspect_wallet_backup, restore_wallet_backup,
-            get_backup_status, run_auto_backup_sync,
+            get_backup_status, run_auto_backup_sync, sync_backup, fetch_and_inspect_backup, reconcile_restored_wallet_l2,
             // Web of Trust (WoT)
             get_wot_summary, set_wot_max_hops, export_wot_package, import_wot_package, evaluate_voucher_trust_preview,
-            get_wot_providers, set_wot_provider_trust, remove_wot_provider, refresh_wot_provider_url
+            get_wot_providers, set_wot_provider_trust, remove_wot_provider, refresh_wot_provider_url,
+            // Marketplace
+            get_my_market_profile,
+            save_my_market_profile,
+            set_card_published,
+            upsert_ad,
+            renew_ad,
+            delete_ad,
+            get_ad_image,
+            get_market_view,
+            export_forward_card,
+            import_contact_card,
+            delete_foreign_contact_card,
+            recommend_market_card,
+            // Sync Services
+            prepare_sync_setup,
+            save_sync_setup_zip,
+            finalize_sync_setup,
+            test_sync_connection,
+            get_sync_admin_status,
+            update_sync_admin_config,
+            block_sync_slot,
+            delete_sync_admin,
+            discover_available_syncs,
+            probe_contact_syncs,
+            set_selected_upload_syncs,
+            sync_market_channels,
+            sync_channel_members,
+            delete_own_sync_slots,
+            preview_contact_trust_change,
+            probe_public_sync,
+            save_public_sync,
+            remove_public_sync,
+            get_sync_overview_status,
+            deposit_transfer_to_post,
+            send_signing_request_via_post,
+            reply_detached_signature_via_post,
+            send_wot_handshake_via_post,
+            accept_wot_handshake,
+            send_market_inquiry_via_post,
+            reply_market_inquiry_via_post,
+            dismiss_pending_post_item,
+            get_post_inbox_summary,
+            sync_post_channels,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

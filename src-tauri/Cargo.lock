@@ -2333,21 +2333,27 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "human_money_app"
-version = "0.4.0"
+version = "0.5.5"
 dependencies = [
+ "base64 0.22.1",
  "bip39",
  "blake3",
  "bs58",
  "chrono",
+ "crc32fast",
  "ed25519-dalek",
  "fs_extra",
+ "hex",
  "human_money_core",
+ "humoco-market",
  "humoco-wot",
  "log",
  "machine-uid",
+ "rand 0.8.6",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "sysinfo",
  "tauri",
  "tauri-build",
@@ -2357,7 +2363,9 @@ dependencies = [
  "tauri-plugin-log",
  "tauri-plugin-opener",
  "tokio",
+ "url",
  "uuid",
+ "x25519-dalek",
 ]
 
 [[package]]
@@ -2397,6 +2405,7 @@ dependencies = [
  "serde_json_canonicalizer",
  "sha2",
  "sha3",
+ "subtle",
  "sysinfo",
  "thiserror 1.0.69",
  "tokio",
@@ -2404,6 +2413,31 @@ dependencies = [
  "uuid",
  "x25519-dalek",
  "zeroize",
+]
+
+[[package]]
+name = "humoco-market"
+version = "0.2.1"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "bs58",
+ "chacha20poly1305",
+ "chrono",
+ "ed25519-dalek",
+ "hex",
+ "hkdf",
+ "hmac",
+ "human_money_core",
+ "rand 0.8.6",
+ "rand_core 0.6.4",
+ "serde",
+ "serde_json",
+ "serde_json_canonicalizer",
+ "sha2",
+ "subtle",
+ "thiserror 1.0.69",
+ "x25519-dalek",
 ]
 
 [[package]]
@@ -2418,7 +2452,7 @@ dependencies = [
 
 [[package]]
 name = "humoco-wot"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "bs58",

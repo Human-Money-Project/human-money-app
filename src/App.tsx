@@ -14,12 +14,53 @@ import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { AppRouter } from "./components/AppRouter";
 import { GlobalFileDropZone } from "./components/GlobalFileDropZone";
+import { parseCardUri } from "./utils/humocoUri";
+import { marketService } from "./services/marketService";
+import type { HelpTopicId } from "./help/helpTopics";
 
 function AppContent() {
     const { t } = useTranslation();
     const { appState, navigate } = useNavigation();
-    const { isForkLocked, isRecoveryRequired, clearLocks, isSessionActive, isAuthenticated } = useSession();
+    const { isForkLocked, isRecoveryRequired, clearLocks, isSessionActive, isAuthenticated, protectAction } = useSession();
     const isLoggedIn = isAuthenticated ?? isSessionActive;
+
+    useEffect(() => {
+        if (!isLoggedIn) return;
+
+        const handleUriImport = async (uri: string) => {
+            const parsed = parseCardUri(uri);
+            if (parsed) {
+                try {
+                    const res = await protectAction(async (pwd) => {
+                        return await marketService.importContactCard(uri, pwd || undefined);
+                    });
+                    if (res) {
+                        navigate({ view: 'marketplace', selectedDid: res.did ?? undefined });
+                    }
+                } catch (err) {
+                    logger.error("Failed to import card from URI: " + String(err));
+                }
+            }
+        };
+
+        if (typeof window !== 'undefined') {
+            const currentUrl = window.location.href;
+            if (currentUrl.includes('humoco://card') || currentUrl.includes('?env=')) {
+                handleUriImport(currentUrl);
+            }
+
+            const onDeepLink = (e: Event) => {
+                const customEv = e as CustomEvent<string>;
+                if (customEv.detail && (customEv.detail.includes('humoco://card') || customEv.detail.includes('?env='))) {
+                    handleUriImport(customEv.detail);
+                }
+            };
+            window.addEventListener('humoco:deeplink', onDeepLink);
+            return () => {
+                window.removeEventListener('humoco:deeplink', onDeepLink);
+            };
+        }
+    }, [isLoggedIn, navigate, protectAction]);
 
     useEffect(() => {
         if (isForkLocked || isRecoveryRequired) {
@@ -28,12 +69,21 @@ function AppContent() {
     }, [isForkLocked, isRecoveryRequired]);
 
     useEffect(() => {
-        const PUBLIC_VIEWS = ['loading', 'needs_profile', 'needs_login', 'recreate_profile', 'restore_backup', 'needs_recovery', 'concept'];
+        const PUBLIC_VIEWS = ['loading', 'needs_profile', 'needs_login', 'recreate_profile', 'restore_backup', 'needs_recovery', 'help_center'];
         if (!isLoggedIn && !PUBLIC_VIEWS.includes(appState.view)) {
             logger.warn(`Session is inactive but view is "${appState.view}". Redirecting to "needs_login".`);
             navigate({ view: 'needs_login' });
         }
     }, [isLoggedIn, appState.view, navigate]);
+
+    useEffect(() => {
+        const handleHelpCenterNav = (e: Event) => {
+            const customEvent = e as CustomEvent<{ topic?: HelpTopicId }>;
+            navigate({ view: 'help_center', topic: customEvent.detail?.topic, previousView: appState });
+        };
+        window.addEventListener('humoco:navigate-help-center', handleHelpCenterNav);
+        return () => window.removeEventListener('humoco:navigate-help-center', handleHelpCenterNav);
+    }, [navigate, appState]);
 
     return (
         <div className="flex h-screen w-full bg-bg-app font-sans text-theme-secondary overflow-hidden">

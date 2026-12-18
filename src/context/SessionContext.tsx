@@ -8,10 +8,19 @@ import { AuthModal } from '../components/ui/AuthModal';
 
 import { startSealSyncLoop, stopSealSyncLoop } from '../utils/sealSync';
 import { startAutoBackupLoop, stopAutoBackupLoop } from '../utils/autoBackup';
+import { startPostSyncLoop, stopPostSyncLoop } from '../utils/postSync';
 import { useWindowTitleSync } from '../hooks/useWindowTitleSync';
 import { useIntegrityCheck } from '../hooks/useIntegrityCheck';
 import { useSessionHeartbeat } from '../hooks/useSessionHeartbeat';
 import { isBackendError, stringifyError } from '../utils/errorHelper';
+import { tourBridge } from '../utils/tourBridge';
+
+export type SecurityLockdownKind = 'handover' | 'clone' | 'fork' | null;
+
+export interface SecurityLockdownDetails {
+    targetEpoch?: number;
+    isSeedRecovery?: boolean;
+}
 
 export interface SessionContextType {
     protectAction: <T>(action: (password: string | null) => Promise<T>) => Promise<T | void>;
@@ -22,6 +31,9 @@ export interface SessionContextType {
     notifyLogin: (name?: string) => void;
     notifyLogout: () => void;
     isForkLocked: boolean;
+    lockdownKind: SecurityLockdownKind;
+    lockdownDetails: SecurityLockdownDetails | null;
+    triggerSecurityLockdown: (kind: SecurityLockdownKind, details?: SecurityLockdownDetails) => void;
     isRecoveryRequired: boolean;
     integrityReport: import('../types').IntegrityReport | null;
     checkIntegrity: () => Promise<void>;
@@ -37,13 +49,29 @@ export function useSession() {
     return context;
 }
 
+export function useOptionalSession() {
+    return useContext(SessionContext);
+}
+
 export function SessionProvider({ children }: { children: ReactNode }) {
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [isSessionActive, setIsSessionActive] = useState(false);
     const [isAuthenticated, setIsAuthenticated] = useState(false);
     const [profileName, setProfileName] = useState<string>("");
     const [isForkLocked, setIsForkLocked] = useState(false);
+    const [lockdownKind, setLockdownKind] = useState<SecurityLockdownKind>(null);
+    const [lockdownDetails, setLockdownDetails] = useState<SecurityLockdownDetails | null>(null);
     const [isRecoveryRequired, setIsRecoveryRequired] = useState(false);
+
+    const triggerSecurityLockdown = useCallback((kind: SecurityLockdownKind, details?: SecurityLockdownDetails) => {
+        setLockdownKind(kind);
+        setLockdownDetails(details || null);
+        if (kind !== null) {
+            setIsForkLocked(true);
+        } else {
+            setIsForkLocked(false);
+        }
+    }, []);
 
     // Refs für Throttling und Status
     const lastHeartbeatRef = useRef(0);
@@ -87,6 +115,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         activateSession();
         startSealSyncLoop();
         startAutoBackupLoop();
+        startPostSyncLoop();
         checkIntegrity();
 
         authService.isSessionActive()
@@ -111,6 +140,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setProfileName("");
         stopSealSyncLoop();
         stopAutoBackupLoop();
+        stopPostSyncLoop();
     }, []);
 
     const protectAction = useCallback(async <T,>(action: (password: string | null) => Promise<T>): Promise<T | void> => {
@@ -128,10 +158,20 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                     isSessionActiveRef.current = false;
                     throw new Error("SESSION_EXPIRED_RETRY");
                 }
-                if (errCode === 'error.security.walletLockedDueToFork'
+                if (errCode === 'error.security.supersededByHandover'
+                    || errMsg.includes("SupersededByHandover") || errMsg.includes("transferred to another device")) {
+                    logger.warn("Wallet superseded by handover on another device.");
+                    const targetEpoch = isBackendError(error) && error.details?.targetEpoch ? parseInt(error.details.targetEpoch, 10) : undefined;
+                    const isSeedRecovery = isBackendError(error) && error.details?.isSeedRecovery === 'true';
+                    triggerSecurityLockdown('handover', { targetEpoch, isSeedRecovery });
+                } else if (errCode === 'error.security.concurrentCloneDetected'
+                    || errMsg.includes("Concurrent clone detected") || errMsg.includes("WalletConcurrentCloneDetected")) {
+                    logger.error("CRITICAL: Concurrent clone detected.");
+                    triggerSecurityLockdown('clone');
+                } else if (errCode === 'error.security.walletLockedDueToFork'
                     || errMsg.includes("WalletLockedDueToFork") || errMsg.includes("SealForkDetected") || errMsg.includes("Security Lockdown")) {
                     logger.error("CRITICAL: Wallet is locked due to a fork.");
-                    setIsForkLocked(true);
+                    triggerSecurityLockdown('fork');
                 }
                 if (errCode === 'error.security.sealRecoveryRequired'
                     || errMsg.includes("RequiresSealRecovery") || errMsg.includes("No local security seal found")) {
@@ -191,7 +231,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             logger.error(`Error in protectAction: ${stringifyError(e)}`);
             throw e;
         }
-    }, []);
+    }, [triggerSecurityLockdown]);
 
     const handleModalConfirm = async (password: string) => {
         if (!pendingAction) return;
@@ -246,10 +286,34 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const clearLocks = useCallback(() => {
         setIsForkLocked(false);
         setIsRecoveryRequired(false);
+        setLockdownKind(null);
+        setLockdownDetails(null);
+    }, []);
+
+    useEffect(() => {
+        return tourBridge.subscribe((partial) => {
+            if (partial.isAuthenticated !== undefined) {
+                setIsAuthenticated(partial.isAuthenticated);
+            }
+            if (partial.isSessionActive !== undefined) {
+                setIsSessionActive(partial.isSessionActive);
+                isSessionActiveRef.current = partial.isSessionActive;
+            }
+            if (partial.isForkLocked !== undefined) {
+                setIsForkLocked(partial.isForkLocked);
+                setLockdownKind(partial.isForkLocked ? 'fork' : null);
+            }
+            if (partial.isRecoveryRequired !== undefined) {
+                setIsRecoveryRequired(partial.isRecoveryRequired);
+            }
+            if (partial.profileName !== undefined) {
+                setProfileName(partial.profileName);
+            }
+        });
     }, []);
 
     return (
-        <SessionContext.Provider value={{ protectAction, isSessionActive, isAuthenticated, profileName, setProfileName, notifyLogin, notifyLogout, isForkLocked, isRecoveryRequired, integrityReport, checkIntegrity, clearLocks, lockSession }}>
+        <SessionContext.Provider value={{ protectAction, isSessionActive, isAuthenticated, profileName, setProfileName, notifyLogin, notifyLogout, isForkLocked, lockdownKind, lockdownDetails, triggerSecurityLockdown, isRecoveryRequired, integrityReport, checkIntegrity, clearLocks, lockSession }}>
             {children}
             <AuthModal
                 isOpen={isModalOpen}

@@ -8,10 +8,12 @@ import { logger } from "../utils/log";
 import { useSession } from './SessionContext';
 import { error } from "@tauri-apps/plugin-log";
 import { stringifyError } from '../utils/errorHelper';
+import { tourBridge } from '../utils/tourBridge';
 
 export interface NavigationContextType {
     appState: AppState;
     navigate: (newState: AppState) => void;
+    navigateToSettingsSection: (section: 'sync' | 'backup' | 'network' | 'profile' | 'standards' | 'security' | 'connection' | 'advanced') => void;
     goBack: () => void;
     isSidebarOpen: boolean;
     setSidebarOpen: (open: boolean) => void;
@@ -61,6 +63,10 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
         setAppState(newState);
     }, []);
 
+    const navigateToSettingsSection = useCallback((section: 'sync' | 'backup' | 'network' | 'profile' | 'standards' | 'security' | 'connection' | 'advanced') => {
+        navigate({ view: 'settings', initialSection: section });
+    }, [navigate]);
+
     const goBack = useCallback(() => {
         const current = appStateRef.current;
         let nextState: AppState;
@@ -88,6 +94,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
                 const displayName = profile.firstName || profile.id;
                 logger.info(`Auto-login successful for profile: ${displayName}`);
                 notifyLoginRef.current(displayName);
+                if (tourBridge.getState().appState) return;
                 historyRef.current = [];
                 setAppState({ view: "logged_in" });
                 return;
@@ -96,10 +103,12 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
             }
 
             await authService.listProfiles();
+            if (tourBridge.getState().appState) return;
             historyRef.current = [];
             setAppState({ view: "needs_login" });
         } catch (e) {
             error(`Failed to check if profile exists: ${stringifyError(e)}`);
+            if (tourBridge.getState().appState) return;
             historyRef.current = [];
             setAppState({ view: "needs_login" });
         }
@@ -110,10 +119,27 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
         checkProfile();
     }, [checkProfile]);
 
+    useEffect(() => {
+        const initial = tourBridge.getState();
+        if (initial.appState) {
+            historyRef.current = [];
+            appStateRef.current = initial.appState;
+            setAppState(initial.appState);
+        }
+        return tourBridge.subscribe((partial) => {
+            if (partial.appState) {
+                historyRef.current = [];
+                appStateRef.current = partial.appState;
+                setAppState(partial.appState);
+            }
+        });
+    }, []);
+
     return (
         <NavigationContext.Provider value={{ 
             appState, 
             navigate, 
+            navigateToSettingsSection,
             goBack, 
             isSidebarOpen, 
             setSidebarOpen, 

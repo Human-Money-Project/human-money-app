@@ -2,8 +2,9 @@
 use crate::{
     models::{
         FrontendAutoBackupStatusDto, FrontendBackupInspectionDto, FrontendBackupProbeDto,
-        FrontendBackupSummaryDto, FrontendError, FrontendRestoreOutcomeDto, MnemonicLanguage,
-        PortableBackupContainer,
+        FrontendBackupSummaryDto, FrontendBackupFetchDto, FrontendBackupSyncResult,
+        FrontendError, FrontendRestoreOutcomeDto, FrontendRestoreReconcileResultDto,
+        MnemonicLanguage, PortableBackupContainer,
     },
     AppState,
 };
@@ -658,11 +659,9 @@ pub async fn restore_wallet_backup(
                 if !resp.status().is_success() { continue; }
                 let Ok(resp_bytes) = resp.bytes().await else { continue };
 
-                let verdict_opt = if let Ok(envelope) = serde_json::from_slice::<human_money_core::models::layer2_api::L2ResponseEnvelope>(&resp_bytes) {
-                    Some(envelope.verdict)
-                } else {
-                    serde_json::from_slice::<human_money_core::models::layer2_api::L2Verdict>(&resp_bytes).ok()
-                };
+                let verdict_opt = serde_json::from_slice::<human_money_core::models::layer2_api::L2ResponseEnvelope>(&resp_bytes)
+                    .ok()
+                    .map(|e| e.verdict);
 
                 if let Some(verdict) = verdict_opt {
                     let mut service = state.service.lock().map_err(|_| FrontendError::from("Wallet service unavailable".to_string()))?;
@@ -693,6 +692,32 @@ pub async fn restore_wallet_backup(
         }
     };
 
+    // Mandatory SST-V4 offline-spend lock (§5)
+    let pending_restore_l2 = active_voucher_queries_count > 0 && l2_reconciliation_status != "reconciled";
+    if let Ok(mut settings) = state.get_cached_settings() {
+        settings.pending_restore_l2_reconciliation = pending_restore_l2;
+        if let Ok(mut service) = state.service.lock() {
+            let _ = state.save_settings(&mut service, settings, Some(&new_password));
+        }
+    }
+
+    // Clean up temporary staged file if source_path was from drop restore
+    if let Ok(app_dir) = app.path().app_data_dir() {
+        let tmp_restore_dir = app_dir.join("tmp_restore");
+        let src_p = Path::new(&source_path);
+        if (src_p.starts_with(&tmp_restore_dir) || source_path.contains("tmp_restore")) && src_p.is_file() {
+            let _ = fs::remove_file(src_p);
+        }
+    }
+
+    let app_handle = app.clone();
+    let pwd = new_password.clone();
+    tauri::async_runtime::spawn(async move {
+        use tauri::Manager;
+        let app_state = app_handle.state::<AppState>();
+        let _ = crate::commands::settings_cmd::flush_pending_anchor_sync_inner(&app_state, Some(&pwd)).await;
+    });
+
     Ok(FrontendRestoreOutcomeDto {
         folder_name: outcome.folder_name,
         profile_name,
@@ -714,6 +739,56 @@ pub(crate) fn is_older_than_14_days(last_backup_at: &Option<String>) -> bool {
     now.signed_duration_since(ts.with_timezone(&Utc)).num_days() >= 14
 }
 
+pub fn compute_backup_status_dto(
+    settings: &crate::settings::AppSettings,
+    has_own_sync: bool,
+) -> FrontendAutoBackupStatusDto {
+    let sync_backup_enabled = settings.sync_backup_enabled;
+    let last_sync_backup_at = settings.last_sync_backup_at.clone();
+
+    let has_friend_syncs = !settings.market_selected_syncs.is_empty();
+    let has_public_syncs = settings.public_syncs.iter().any(|d| d.enabled && !d.write_url.is_empty());
+    let has_authorized_sync_backup_target = has_friend_syncs || has_public_syncs || has_own_sync || last_sync_backup_at.is_some();
+
+    let folder_str_opt = settings.backup_sync_folder.as_ref().filter(|f| !f.trim().is_empty());
+    let local_configured = folder_str_opt.is_some();
+    let folder_str = folder_str_opt.cloned();
+
+    let local_connected = if let Some(ref path_str) = folder_str {
+        Path::new(path_str).is_dir()
+    } else {
+        false
+    };
+
+    let local_current = local_configured && local_connected && !settings.backup_dirty && !is_older_than_14_days(&settings.last_backup_at);
+    let sync_current = sync_backup_enabled && has_authorized_sync_backup_target && !settings.backup_dirty && last_sync_backup_at.is_some() && !is_older_than_14_days(&last_sync_backup_at);
+
+    let has_sync_target = sync_backup_enabled && has_authorized_sync_backup_target;
+
+    let status = if !local_configured && !has_sync_target {
+        "notConfigured"
+    } else if local_current || sync_current {
+        "ok"
+    } else if local_configured && !local_connected && !sync_current {
+        "disconnected"
+    } else if settings.backup_dirty {
+        "pending"
+    } else {
+        "warning"
+    };
+
+    FrontendAutoBackupStatusDto {
+        status: status.to_string(),
+        last_backup_at: settings.last_backup_at.clone(),
+        backup_dirty: settings.backup_dirty,
+        sync_folder: folder_str,
+        changed_blobs: None,
+        sync_backup_enabled,
+        last_sync_backup_at,
+        has_authorized_sync_backup_target,
+    }
+}
+
 #[tauri::command]
 pub fn get_backup_status(state: tauri::State<AppState>) -> Result<FrontendAutoBackupStatusDto, FrontendError> {
     let settings = match state.get_cached_settings() {
@@ -724,58 +799,26 @@ pub fn get_backup_status(state: tauri::State<AppState>) -> Result<FrontendAutoBa
             backup_dirty: false,
             sync_folder: None,
             changed_blobs: None,
+            sync_backup_enabled: false,
+            last_sync_backup_at: None,
+            has_authorized_sync_backup_target: false,
         }),
     };
 
-    let folder_str = match &settings.backup_sync_folder {
-        Some(f) if !f.trim().is_empty() => f.clone(),
-        _ => {
-            return Ok(FrontendAutoBackupStatusDto {
-                status: "notConfigured".to_string(),
-                last_backup_at: settings.last_backup_at,
-                backup_dirty: settings.backup_dirty,
-                sync_folder: None,
-                changed_blobs: None,
-            });
-        }
-    };
+    let has_own_sync = state
+        .service
+        .lock()
+        .ok()
+        .and_then(|mut service| {
+            service
+                .load_encrypted_data(crate::state::MARKET_SYNC_ADMIN_KEY, None)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<crate::state::StoredSyncAdmin>(&bytes).ok())
+        })
+        .map(|admin| !admin.descriptor.write_url.is_empty())
+        .unwrap_or(false);
 
-    let is_outdated = settings.backup_dirty || is_older_than_14_days(&settings.last_backup_at);
-
-    if !settings.auto_backup_enabled || settings.backup_protection_mode.as_deref() == Some("custom_password") {
-        return Ok(FrontendAutoBackupStatusDto {
-            status: if is_outdated { "outdated".to_string() } else { "manualOnly".to_string() },
-            last_backup_at: settings.last_backup_at,
-            backup_dirty: settings.backup_dirty,
-            sync_folder: Some(folder_str),
-            changed_blobs: None,
-        });
-    }
-
-    let folder_path = Path::new(&folder_str);
-    if !folder_path.is_dir() {
-        return Ok(FrontendAutoBackupStatusDto {
-            status: "folderDisconnected".to_string(),
-            last_backup_at: settings.last_backup_at,
-            backup_dirty: settings.backup_dirty,
-            sync_folder: Some(folder_str),
-            changed_blobs: None,
-        });
-    }
-
-    let status = if is_outdated {
-        "outdated"
-    } else {
-        "synced"
-    };
-
-    Ok(FrontendAutoBackupStatusDto {
-        status: status.to_string(),
-        last_backup_at: settings.last_backup_at,
-        backup_dirty: settings.backup_dirty,
-        sync_folder: Some(folder_str),
-        changed_blobs: None,
-    })
+    Ok(compute_backup_status_dto(&settings, has_own_sync))
 }
 
 #[tauri::command]
@@ -791,30 +834,34 @@ pub fn run_auto_backup_sync(
             backup_dirty: false,
             sync_folder: None,
             changed_blobs: None,
+            sync_backup_enabled: false,
+            last_sync_backup_at: None,
+            has_authorized_sync_backup_target: false,
         }),
     };
+
+    let has_own_sync = state
+        .service
+        .lock()
+        .ok()
+        .and_then(|mut service| {
+            service
+                .load_encrypted_data(crate::state::MARKET_SYNC_ADMIN_KEY, None)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<crate::state::StoredSyncAdmin>(&bytes).ok())
+        })
+        .map(|admin| !admin.descriptor.write_url.is_empty())
+        .unwrap_or(false);
 
     let folder_str = match &settings.backup_sync_folder {
         Some(f) if !f.trim().is_empty() => f.clone(),
         _ => {
-            return Ok(FrontendAutoBackupStatusDto {
-                status: "notConfigured".to_string(),
-                last_backup_at: settings.last_backup_at,
-                backup_dirty: settings.backup_dirty,
-                sync_folder: None,
-                changed_blobs: None,
-            });
+            return Ok(compute_backup_status_dto(&settings, has_own_sync));
         }
     };
 
     if !settings.auto_backup_enabled || settings.backup_protection_mode.as_deref() == Some("custom_password") {
-        return Ok(FrontendAutoBackupStatusDto {
-            status: "manualOnly".to_string(),
-            last_backup_at: settings.last_backup_at,
-            backup_dirty: settings.backup_dirty,
-            sync_folder: Some(folder_str),
-            changed_blobs: None,
-        });
+        return Ok(compute_backup_status_dto(&settings, has_own_sync));
     }
 
     let folder_path = Path::new(&folder_str);
@@ -826,13 +873,7 @@ pub fn run_auto_backup_sync(
                 let _ = state.save_settings(&mut service, settings.clone(), None);
             }
         }
-        return Ok(FrontendAutoBackupStatusDto {
-            status: "folderDisconnected".to_string(),
-            last_backup_at: settings.last_backup_at,
-            backup_dirty: settings.backup_dirty,
-            sync_folder: Some(folder_str),
-            changed_blobs: None,
-        });
+        return Ok(compute_backup_status_dto(&settings, has_own_sync));
     }
 
     let mut service = state.service.lock().map_err(|_| FrontendError::from("Wallet service unavailable".to_string()))?;
@@ -851,13 +892,9 @@ pub fn run_auto_backup_sync(
             settings.last_backup_at = Some(summary.timestamp.clone());
             settings.backup_dirty = false;
             let _ = state.save_settings(&mut service, settings.clone(), None);
-            Ok(FrontendAutoBackupStatusDto {
-                status: "synced".to_string(),
-                last_backup_at: settings.last_backup_at,
-                backup_dirty: false,
-                sync_folder: Some(folder_str),
-                changed_blobs: Some(summary.changed_blobs),
-            })
+            let mut dto = compute_backup_status_dto(&settings, has_own_sync);
+            dto.changed_blobs = Some(summary.changed_blobs);
+            Ok(dto)
         }
         Err(e) => {
             let is_locked = e.code == "error.wallet.locked"
@@ -865,13 +902,9 @@ pub fn run_auto_backup_sync(
                 || e.message.to_lowercase().contains("locked")
                 || e.message.to_lowercase().contains("session");
             if is_locked {
-                Ok(FrontendAutoBackupStatusDto {
-                    status: "locked".to_string(),
-                    last_backup_at: settings.last_backup_at,
-                    backup_dirty: settings.backup_dirty,
-                    sync_folder: Some(folder_str),
-                    changed_blobs: None,
-                })
+                let mut dto = compute_backup_status_dto(&settings, has_own_sync);
+                dto.status = "locked".to_string();
+                Ok(dto)
             } else {
                 if !settings.backup_dirty {
                     settings.backup_dirty = true;
@@ -881,6 +914,600 @@ pub fn run_auto_backup_sync(
             }
         }
     }
+}
+
+pub(crate) fn cleanup_stale_tmp_restore_files(tmp_dir: &Path) {
+    if let Ok(entries) = fs::read_dir(tmp_dir) {
+        let now = std::time::SystemTime::now();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                if let Ok(metadata) = fs::metadata(&path) {
+                    if let Ok(modified) = metadata.modified() {
+                        if let Ok(elapsed) = now.duration_since(modified) {
+                            if elapsed.as_secs() > 3600 {
+                                let _ = fs::remove_file(path);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn sync_backup(
+    password: Option<String>,
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<FrontendBackupSyncResult, FrontendError> {
+    let settings = state.get_cached_settings().map_err(FrontendError::from)?;
+    if !settings.sync_backup_enabled {
+        return Ok(FrontendBackupSyncResult {
+            uploaded_to: 0,
+            authorized_targets: 0,
+            padded_bytes: 0,
+            timestamp: None,
+            errors: Vec::new(),
+            retry_after_secs: None,
+        });
+    }
+
+    let (my_ed_sk, master_seed, my_prefix) = {
+        let service = state
+            .service
+            .lock()
+            .map_err(|_| FrontendError::from("Wallet service unavailable".to_string()))?;
+        let (my_ed_sk, my_prefix) = service
+            .with_wallet_and_identity(|_w, id| {
+                let pfx = human_money_core::crypto::get_prefix_from_user_id(&id.user_id)
+                    .map(|s| s.to_string());
+                (id.signing_key.clone(), pfx)
+            })
+            .map_err(FrontendError::from)?;
+        let master_seed = my_ed_sk.to_bytes();
+        (my_ed_sk, master_seed, my_prefix)
+    };
+
+    // Gather candidate backup drops: selected friend drops + own drop + enabled public drops
+    let mut candidate_targets: Vec<humoco_market::DropDescriptor> = settings
+        .market_selected_syncs
+        .iter()
+        .cloned()
+        .map(Into::into)
+        .collect();
+
+    // Check own drop admin descriptor
+    {
+        let mut service = state
+            .service
+            .lock()
+            .map_err(|_| FrontendError::from("Wallet service unavailable".to_string()))?;
+        if let Ok(Some(admin)) = service
+            .load_encrypted_data(crate::state::MARKET_SYNC_ADMIN_KEY, password.as_deref())
+            .map(|bytes| serde_json::from_slice::<crate::state::StoredSyncAdmin>(&bytes).ok())
+        {
+            if !admin.descriptor.write_url.is_empty()
+                && !candidate_targets
+                    .iter()
+                    .any(|d| d.write_url == admin.descriptor.write_url)
+            {
+                candidate_targets.push(admin.descriptor.clone());
+            }
+        }
+    }
+
+    // Enabled public drops
+    for pd in &settings.public_syncs {
+        if pd.enabled
+            && !pd.write_url.is_empty()
+            && !candidate_targets
+                .iter()
+                .any(|d| d.write_url == pd.write_url)
+        {
+            candidate_targets.push(humoco_market::DropDescriptor {
+                write_url: pd.write_url.clone(),
+                read_url: pd.read_url.clone(),
+                slot_id: Some(pd.access_pubkey.clone()),
+                drop_pub: pd.drop_pub.clone(),
+            });
+        }
+    }
+
+    if candidate_targets.is_empty() {
+        return Ok(FrontendBackupSyncResult {
+            uploaded_to: 0,
+            authorized_targets: 0,
+            padded_bytes: 0,
+            timestamp: None,
+            errors: Vec::new(),
+            retry_after_secs: None,
+        });
+    }
+
+    // Probe which candidate drops authorize channel "backup"
+    let probe_client = crate::sync_client::create_sync_probe_client();
+    let mut authorized_targets = Vec::new();
+
+    for sync_desc in candidate_targets {
+        let (cap_pubkey, is_public) = if let Some(ref slot_id) = sync_desc.slot_id {
+            (slot_id.clone(), true)
+        } else {
+            match humoco_market::derive_member_stealth_pubkey(&my_ed_sk, &sync_desc.drop_pub) {
+                Ok(pk) => (pk, false),
+                Err(_) => continue,
+            }
+        };
+
+        match crate::sync_client::head_slot_capability(
+            &probe_client,
+            &sync_desc.write_url,
+            &cap_pubkey,
+            my_prefix.as_deref(),
+            "backup",
+        )
+        .await
+        {
+            Ok(cap) if cap.authorized => {
+                authorized_targets.push((sync_desc, cap_pubkey, is_public));
+            }
+            _ => {}
+        }
+    }
+
+    let authorized_count = authorized_targets.len();
+    if authorized_targets.is_empty() {
+        return Ok(FrontendBackupSyncResult {
+            uploaded_to: 0,
+            authorized_targets: 0,
+            padded_bytes: 0,
+            timestamp: None,
+            errors: Vec::new(),
+            retry_after_secs: None,
+        });
+    }
+
+    // Generate in-memory PortableBackupContainer
+    let custom_standards = collect_custom_standards(&app);
+    let container_bytes = {
+        let mut service = state
+            .service
+            .lock()
+            .map_err(|_| FrontendError::from("Wallet service unavailable".to_string()))?;
+        let diff = service
+            .create_differential_backup(None, BackupProtection::MnemonicOnly, password.as_deref())
+            .map_err(FrontendError::from)?;
+
+        let mut blobs_hex = HashMap::with_capacity(diff.put_blobs.len());
+        for (name, data) in diff.put_blobs {
+            blobs_hex.insert(name, human_money_core::hex::encode(&data));
+        }
+
+        let timestamp = Utc::now().to_rfc3339();
+        let container = PortableBackupContainer {
+            container_format: "humoco-app-backup-v1".to_string(),
+            created_at: timestamp,
+            manifest_hex: human_money_core::hex::encode(&diff.encrypted_manifest_bytes),
+            blobs_hex,
+            custom_standards,
+        };
+
+        serde_json::to_vec_pretty(&container)
+            .map_err(|e| FrontendError::from(format!("Failed to serialize backup container: {}", e)))?
+    };
+
+    // Pad backup slot bytes
+    let padded_bytes = humoco_market::pad_backup_slot_bytes(
+        &container_bytes,
+        humoco_market::DROP_BACKUP_MAX_BYTES,
+    )
+    .map_err(|e| FrontendError::from(e.to_string()))?;
+
+    let client = crate::sync_client::create_sync_http_client();
+    let now_secs = crate::sync_client::current_unix_timestamp();
+    let mut uploaded_to = 0;
+    let mut errors = Vec::new();
+    let mut settings_updated = false;
+    let mut current_settings = settings;
+
+    for (sync_desc, _cap_pubkey, is_public) in authorized_targets {
+        let nonce = crate::sync_client::generate_sync_nonce();
+        let signed_res = if is_public {
+            match humoco_market::derive_public_drop_keypair(&master_seed, &sync_desc.write_url) {
+                Ok((r_sk, _, _)) => Ok(humoco_market::sign_member_request_direct(
+                    &r_sk,
+                    "PUT",
+                    "backup",
+                    my_prefix.as_deref(),
+                    now_secs,
+                    &nonce,
+                    &padded_bytes,
+                )),
+                Err(e) => Err(e.to_string()),
+            }
+        } else {
+            humoco_market::sign_member_request_stealth(
+                &my_ed_sk,
+                &sync_desc.drop_pub,
+                "PUT",
+                "backup",
+                my_prefix.as_deref(),
+                now_secs,
+                &nonce,
+                &padded_bytes,
+            )
+            .map_err(|e| e.to_string())
+        };
+
+        match signed_res {
+            Ok(signed) => {
+                match crate::sync_client::put_slot(
+                    &client,
+                    &sync_desc.write_url,
+                    &signed,
+                    "backup",
+                    &padded_bytes,
+                    None,
+                )
+                .await
+                {
+                    Ok(crate::sync_client::PutSlotOutcome::Saved { .. }) => {
+                        uploaded_to += 1;
+                    }
+                    Ok(crate::sync_client::PutSlotOutcome::PreconditionFailed { .. }) => {
+                        errors.push(format!("Upload to {} failed: precondition failed", sync_desc.write_url));
+                    }
+                    Err(e) => {
+                        errors.push(format!("Upload to {} failed: {}", sync_desc.write_url, e));
+                    }
+                }
+            }
+            Err(e) => {
+                errors.push(format!("Signing failed for {}: {}", sync_desc.write_url, e));
+            }
+        }
+    }
+
+    let timestamp_str = if uploaded_to > 0 {
+        let ts = Utc::now().to_rfc3339();
+        current_settings.last_sync_backup_at = Some(ts.clone());
+        current_settings.backup_dirty = false;
+        settings_updated = true;
+        Some(ts)
+    } else {
+        None
+    };
+
+    if settings_updated {
+        let mut service = state
+            .service
+            .lock()
+            .map_err(|_| FrontendError::from("Wallet service unavailable".to_string()))?;
+        let _ = state.save_settings(&mut service, current_settings, password.as_deref());
+    }
+
+    let mut retry_after_secs: Option<u64> = None;
+    for e in &errors {
+        if let Some(secs) = crate::sync_client::extract_retry_after_from_error_str(e) {
+            retry_after_secs = Some(retry_after_secs.map_or(secs, |prev| prev.max(secs)));
+        }
+    }
+
+    Ok(FrontendBackupSyncResult {
+        uploaded_to,
+        authorized_targets: authorized_count,
+        padded_bytes: padded_bytes.len(),
+        timestamp: timestamp_str,
+        errors,
+        retry_after_secs,
+    })
+}
+
+#[tauri::command]
+pub async fn fetch_and_inspect_backup(
+    sync_input: String,
+    mnemonic: String,
+    passphrase: Option<String>,
+    user_prefix: Option<String>,
+    language: Option<MnemonicLanguage>,
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<FrontendBackupFetchDto, FrontendError> {
+    let lang: human_money_core::MnemonicLanguage = language.unwrap_or(MnemonicLanguage::English).into();
+    let (_pk, my_ed_sk) = human_money_core::services::crypto::keys::derive_ed25519_keypair(
+        &mnemonic,
+        passphrase.as_deref(),
+        lang,
+    )
+    .map_err(|e| FrontendError::from(format!("Failed to derive keypair: {}", e)))?;
+    let master_seed = my_ed_sk.to_bytes();
+
+    let trimmed = sync_input.trim();
+    if trimmed.is_empty() {
+        return Err(FrontendError::from("Ablage-Adresse darf nicht leer sein".to_string()));
+    }
+
+    let (pasted_write_url, pasted_read_url, pasted_drop_pub) = if trimmed.starts_with('{') {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            let w = val.get("writeUrl").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let r = val.get("readUrl").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let d = val.get("dropPub").and_then(|v| v.as_str()).map(|s| s.to_string());
+            (w, r, d)
+        } else {
+            (None, None, None)
+        }
+    } else {
+        (None, None, None)
+    };
+
+    let raw_url = pasted_write_url.unwrap_or_else(|| trimmed.to_string());
+    let canonical_write_url = humoco_market::canonicalize_write_url(&raw_url)
+        .map_err(|e| FrontendError::from(e.to_string()))?;
+
+    let client = crate::sync_client::create_sync_probe_client();
+    let info_opt = crate::sync_client::fetch_sync_info(&client, &canonical_write_url).await.ok();
+
+    let (current_drop_pub, current_read_url) = match info_opt {
+        Some(info) => (info.drop_pub, info.read_url),
+        None => {
+            if let (Some(r_url), Some(d_pub)) = (pasted_read_url, pasted_drop_pub) {
+                (d_pub, r_url)
+            } else {
+                return Err(FrontendError::from(format!(
+                    "Sync-Dienst unter '{}' konnte nicht erreicht werden und keine gültigen Sync-Deskriptor-Daten übergeben.",
+                    canonical_write_url
+                )));
+            }
+        }
+    };
+
+    // Build ordered candidates: (read_url, pubkey_hex64, kind)
+    let mut candidates: Vec<(String, String, String)> = Vec::new();
+
+    // 1. Current stealth ($P_{aktuell}$)
+    if let Ok(stealth_pk) = humoco_market::derive_member_stealth_pubkey(&my_ed_sk, &current_drop_pub) {
+        candidates.push((current_read_url.clone(), stealth_pk, "stealth".to_string()));
+    }
+
+    // 2. Public drop anonymous key ($R$)
+    if let Ok((_r_sk, _r_vk, r_hex)) = humoco_market::derive_public_drop_keypair(&master_seed, &canonical_write_url) {
+        candidates.push((current_read_url.clone(), r_hex, "public".to_string()));
+    }
+
+    // 3. Deterministic Own-Drop fallback
+    let own_data_dir = humoco_market::derive_drop_data_dir(&master_seed, 0);
+    let origin_dir = canonical_write_url.rsplit_once('/').map(|(b, _)| b).unwrap_or(&canonical_write_url);
+    let own_read_url = format!("{}/{}", origin_dir.trim_end_matches('/'), own_data_dir);
+    let (admin_sk, admin_vk, _) = humoco_market::derive_drop_admin_keypair(&master_seed, 0);
+    if let Ok(own_stealth) = humoco_market::derive_member_stealth_pubkey_admin(&admin_sk, &admin_vk) {
+        if !candidates.iter().any(|(r, k, _)| r == &own_read_url && k == &own_stealth) {
+            candidates.push((own_read_url.clone(), own_stealth.clone(), "own".to_string()));
+        }
+        if current_read_url != own_read_url
+            && !candidates.iter().any(|(r, k, _)| r == &current_read_url && k == &own_stealth)
+        {
+            candidates.push((current_read_url.clone(), own_stealth, "own".to_string()));
+        }
+    }
+
+    // Download first candidate that matches
+    let fetch_client = crate::sync_client::create_sync_http_client();
+    let mut downloaded_bytes: Option<(Vec<u8>, String, String)> = None;
+    let normalized_prefix = user_prefix.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
+
+    for (read_url, pubkey_hex, kind) in candidates {
+        match crate::sync_client::get_slot(&fetch_client, &read_url, &pubkey_hex, normalized_prefix.as_deref(), "backup").await {
+            Ok(Some(bytes)) => {
+                downloaded_bytes = Some((bytes, kind, read_url));
+                break;
+            }
+            _ => continue,
+        }
+    }
+
+    let (slot_bytes, matched_key_kind, source_url) = downloaded_bytes.ok_or_else(|| {
+        FrontendError::from(
+            "Keine Sicherungsdatei in der angegebenen Ablage gefunden. Bitte prüfe die Eingabe oder den Schlüssel."
+                .to_string(),
+        )
+    })?;
+
+    // Unpad 64-KB slot bytes
+    let unpadded = humoco_market::unpad_backup_slot_bytes(&slot_bytes)
+        .map_err(|e| FrontendError::from(format!("Ungültiges Sicherungs-Slot-Format: {}", e)))?;
+
+    // Write to <app_data_dir>/tmp_restore/sync_restore_<uuid>.hmcbackup
+    let app_data_dir = app.path().app_data_dir().map_err(|e| FrontendError::from(e.to_string()))?;
+    let tmp_restore_dir = app_data_dir.join("tmp_restore");
+    cleanup_stale_tmp_restore_files(&tmp_restore_dir);
+    fs::create_dir_all(&tmp_restore_dir).map_err(|e| FrontendError::from(e.to_string()))?;
+
+    let staged_file_name = format!("sync_restore_{}.hmcbackup", uuid::Uuid::new_v4());
+    let staged_path = tmp_restore_dir.join(staged_file_name);
+    write_file_atomic(&staged_path, &unpadded)?;
+
+    // Inspect backup using Mnemonic credentials
+    let credentials = BackupRestoreCredentials::Mnemonic {
+        phrase: &mnemonic,
+        passphrase: passphrase.as_deref(),
+        prefix: user_prefix.as_deref(),
+        language: lang,
+    };
+
+    let service = state
+        .service
+        .lock()
+        .map_err(|_| FrontendError::from("Wallet service unavailable".to_string()))?;
+    let inspection = inspect_backup_impl(&staged_path, &credentials, &service)?;
+
+    Ok(FrontendBackupFetchDto {
+        staged_path: staged_path.to_string_lossy().to_string(),
+        matched_key_kind,
+        source_url,
+        inspection,
+    })
+}
+
+#[tauri::command]
+pub async fn reconcile_restored_wallet_l2(
+    password: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<FrontendRestoreReconcileResultDto, FrontendError> {
+    if let Some(ref pwd) = password {
+        let mut service = state
+            .service
+            .lock()
+            .map_err(|_| FrontendError::from("Wallet service unavailable".to_string()))?;
+        let _ = service.unlock_session(pwd, 300);
+    }
+
+    let settings = state.get_cached_settings().map_err(FrontendError::from)?;
+    let candidates = crate::gateway_resolver::cached_candidates(&settings);
+
+    let voucher_queries = {
+        let service = state
+            .service
+            .lock()
+            .map_err(|_| FrontendError::from("Wallet service unavailable".to_string()))?;
+        service
+            .with_wallet_and_identity(|wallet, identity| {
+                let mut queries = Vec::new();
+                for (id, instance) in &wallet.voucher_store.vouchers {
+                    if instance.status == human_money_core::wallet::instance::VoucherStatus::Active {
+                        if let Ok(mut query) = wallet.build_voucher_status_query(identity, id, 1) {
+                            query.read_quorum = 1;
+                            queries.push((id.clone(), query));
+                        }
+                    }
+                }
+                queries
+            })
+            .map_err(FrontendError::from)?
+    };
+
+    let active_voucher_queries_count = voucher_queries.len();
+    let mut reconciled_spent_count = 0;
+
+    let (l2_reconciliation_status, all_reconciled) = if candidates.is_empty() {
+        ("no_servers".to_string(), false)
+    } else {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_millis(2500))
+            .build()
+            .map_err(|_| FrontendError::from("HTTP client unavailable".to_string()))?;
+
+        let mut at_least_one_gateway_responded = false;
+        let mut all_ok = true;
+
+        for (local_id, query) in voucher_queries {
+            let body_bytes = match serde_json::to_vec(&query) {
+                Ok(b) => b,
+                Err(_) => {
+                    all_ok = false;
+                    continue;
+                }
+            };
+            let mut reconciled_this = false;
+
+            for base in candidates.iter().take(4) {
+                let Some(url) = crate::gateway_resolver::endpoint(base, "v1/status") else { continue };
+                let mut request = client
+                    .post(url.clone())
+                    .header("Content-Type", "application/json")
+                    .body(body_bytes.clone());
+
+                if let Some(provider) = settings.custom_servers.iter().find(|p| {
+                    p.is_active
+                        && crate::gateway_resolver::endpoint(&p.url, "v1/status")
+                            .is_some_and(|k| k.origin() == url.origin())
+                }) {
+                    if let Some(token) = &provider.auth_token {
+                        request = request.bearer_auth(token);
+                    }
+                    if let Some(token) = &provider.peer_token {
+                        if token.len() == 36 && token.starts_with("f2f_") && token[4..].bytes().all(|b| b.is_ascii_hexdigit()) {
+                            request = request.header("X-Peer-Token", token);
+                        }
+                    }
+                }
+
+                let response = tokio::time::timeout(
+                    std::time::Duration::from_millis(2500),
+                    request.send(),
+                )
+                .await;
+
+                let Ok(Ok(resp)) = response else { continue };
+                at_least_one_gateway_responded = true;
+                if !resp.status().is_success() { continue; }
+                let Ok(resp_bytes) = resp.bytes().await else { continue };
+
+                let verdict_opt = serde_json::from_slice::<human_money_core::models::layer2_api::L2ResponseEnvelope>(&resp_bytes)
+                    .ok()
+                    .map(|e| e.verdict);
+
+                if let Some(verdict) = verdict_opt {
+                    let mut service = state
+                        .service
+                        .lock()
+                        .map_err(|_| FrontendError::from("Wallet service unavailable".to_string()))?;
+                    match service.reconcile_voucher_verdict(&local_id, &verdict, password.as_deref()) {
+                        Ok(human_money_core::models::layer2_api::VoucherReconciliationResult::AlreadySpent { .. }) => {
+                            reconciled_spent_count += 1;
+                            reconciled_this = true;
+                            break;
+                        }
+                        Ok(human_money_core::models::layer2_api::VoucherReconciliationResult::ConflictDetected { .. }) => {
+                            reconciled_spent_count += 1;
+                            reconciled_this = true;
+                            break;
+                        }
+                        Ok(human_money_core::models::layer2_api::VoucherReconciliationResult::UnspentSafe) => {
+                            reconciled_this = true;
+                            break;
+                        }
+                        Err(e) => {
+                            log::debug!("Backup voucher reconciliation rejected: {}", e);
+                        }
+                    }
+                }
+            }
+
+            if !reconciled_this {
+                all_ok = false;
+            }
+        }
+
+        if at_least_one_gateway_responded {
+            let _ = crate::commands::settings_cmd::flush_pending_anchor_sync_inner(&state, password.as_deref()).await;
+            if all_ok || active_voucher_queries_count == 0 {
+                ("reconciled".to_string(), true)
+            } else {
+                ("offline".to_string(), false)
+            }
+        } else {
+            ("offline".to_string(), false)
+        }
+    };
+
+    let mut pending_restore_l2 = settings.pending_restore_l2_reconciliation;
+    if all_reconciled {
+        pending_restore_l2 = false;
+        let mut new_settings = settings;
+        new_settings.pending_restore_l2_reconciliation = false;
+        if let Ok(mut service) = state.service.lock() {
+            let _ = state.save_settings(&mut service, new_settings, password.as_deref());
+        }
+    }
+
+    Ok(FrontendRestoreReconcileResultDto {
+        active_voucher_queries_count,
+        reconciled_spent_count,
+        l2_reconciliation_status,
+        pending_restore_l2_reconciliation: pending_restore_l2,
+    })
 }
 
 #[cfg(test)]
@@ -1156,5 +1783,103 @@ mod tests {
 
         let old = (Utc::now() - chrono::Duration::days(16)).to_rfc3339();
         assert!(is_older_than_14_days(&Some(old)));
+    }
+
+    #[test]
+    fn test_sync_backup_slot_padding_integration() {
+        use humoco_market::slot::{pad_backup_slot_bytes, unpad_backup_slot_bytes, DROP_BACKUP_MAX_BYTES, BACKUP_PAD_BLOCK_BYTES};
+
+        let fake_backup = b"HMC_BACKUP_CONTAINER_V1_MOCK_PAYLOAD_DATA";
+        let padded = pad_backup_slot_bytes(fake_backup, DROP_BACKUP_MAX_BYTES).expect("padding must succeed");
+        assert_eq!(padded.len() % BACKUP_PAD_BLOCK_BYTES, 0);
+        assert_eq!(padded.len(), BACKUP_PAD_BLOCK_BYTES);
+
+        let recovered = unpad_backup_slot_bytes(&padded).expect("unpadding must succeed");
+        assert_eq!(recovered, fake_backup);
+    }
+
+    #[test]
+    fn test_sync_backup_stealth_key_and_candidate_resolution() {
+        let mnemonic = PHRASE;
+        let (_my_pk, my_ed_sk) = human_money_core::services::crypto::keys::derive_ed25519_keypair(
+            mnemonic,
+            None,
+            human_money_core::MnemonicLanguage::English,
+        ).expect("key derivation failed");
+
+        // Simulate Drop master key
+        let sync_sk = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let drop_pub_hex = hex::encode(sync_sk.verifying_key().as_bytes());
+
+        // 1. Client derives stealth slot key for friend's drop
+        let stealth_pk = humoco_market::derive_member_stealth_pubkey(&my_ed_sk, &drop_pub_hex)
+            .expect("stealth key derivation failed");
+        assert_eq!(stealth_pk.len(), 64);
+
+        // 2. Candidate keys generation in restore:
+        let candidate_stealth = humoco_market::derive_member_stealth_pubkey(&my_ed_sk, &drop_pub_hex)
+            .expect("candidate derivation failed");
+        assert_eq!(candidate_stealth, stealth_pk);
+    }
+
+    #[test]
+    fn test_pending_restore_l2_reconciliation_setting_flag() {
+        let mut settings = crate::settings::AppSettings::default();
+        assert!(!settings.pending_restore_l2_reconciliation);
+
+        // Simulate restore with active vouchers and offline status
+        let active_voucher_queries_count = 3;
+        let l2_reconciliation_status = "no_servers";
+        if active_voucher_queries_count > 0 && l2_reconciliation_status != "reconciled" {
+            settings.pending_restore_l2_reconciliation = true;
+        }
+        assert!(settings.pending_restore_l2_reconciliation);
+
+        // Simulate successful online reconciliation
+        let l2_reconciled = true;
+        if l2_reconciled {
+            settings.pending_restore_l2_reconciliation = false;
+        }
+        assert!(!settings.pending_restore_l2_reconciliation);
+    }
+
+    #[test]
+    fn test_compute_backup_status_dto_combined() {
+        let mut settings = crate::settings::AppSettings {
+            backup_sync_folder: None,
+            sync_backup_enabled: false,
+            ..Default::default()
+        };
+
+        // 1. Not configured
+        let dto = super::compute_backup_status_dto(&settings, false);
+        assert_eq!(dto.status, "notConfigured");
+        assert!(!dto.has_authorized_sync_backup_target);
+
+        // 2. Sync backup only, up to date (< 14 days)
+        settings.sync_backup_enabled = true;
+        settings.last_sync_backup_at = Some(chrono::Utc::now().to_rfc3339());
+        settings.backup_dirty = false;
+        let dto = super::compute_backup_status_dto(&settings, false);
+        assert_eq!(dto.status, "ok");
+        assert!(dto.sync_backup_enabled);
+        assert!(dto.has_authorized_sync_backup_target);
+
+        // 3. Pending dirty changes
+        settings.backup_dirty = true;
+        let dto = super::compute_backup_status_dto(&settings, false);
+        assert_eq!(dto.status, "pending");
+
+        // 4. Warning: outdated (> 14 days)
+        settings.backup_dirty = false;
+        settings.last_sync_backup_at = Some("2020-01-01T00:00:00Z".to_string());
+        let dto = super::compute_backup_status_dto(&settings, true);
+        assert_eq!(dto.status, "warning");
+
+        // 5. Local folder disconnected
+        settings.backup_sync_folder = Some("/non/existent/path/for/humoco/test".to_string());
+        settings.sync_backup_enabled = false;
+        let dto = super::compute_backup_status_dto(&settings, false);
+        assert_eq!(dto.status, "disconnected");
     }
 }

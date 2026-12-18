@@ -1,12 +1,150 @@
 ---
 project: human-money-app
-version: "0.4.0"
+version: "0.5.3"
 phase: "beta"
 health: "green"
-last_updated: "2026-11-01"
+last_updated: "2026-11-11"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "APP-UX-08"
+    title: "Hardened UX Improvements, Marketplace Settings Tab, Slim AddressBook Header & Quick Contact QR Flow"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-UX-07"]
+    description: "Implemented all 6 phases of hardened UX improvements: version bump to 0.5.2; added marketSyncEnabled setting and decoupled market poll from sync drops; eliminated FrontendVoucherTemplateData and fixed dynamic voucher divisibility derivation; standardized ModalShell with integrated X button and default backdrop closing; disentangled settings with dedicated MarketplaceSettingsTab (auto-saving store hops and unknown creators toggle) and moved network reach to modal; relocated Wi-Fi only and shareMinLevel to ConnectionTab; added optional business card attachment in SendView; streamlined AddressBook header with slim 1-line status bar and 'Mein QR-Code'; implemented fast get_my_quick_contact Tauri command generating lightweight humoco://contact QR SVG; added QuickContactModal and non-blocking sync addition; expanded Help Center and HelpModal with collapsible deep-dive sections and L2 protection topic; updated all 5 locales and verified 497/497 Vitest tests, clippy (0 warnings), and i18n checks."
+  - id: "APP-UX-07"
+    title: "Phase 6 Feinschliff & Absicherung: 32-Step UI Tour, ui-audit Skill Overhaul, Automated Glossary Lint Test & Beginner Flow Verification"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-UX-01", "APP-UX-02", "APP-UX-03", "APP-UX-04", "APP-UX-05a", "APP-UX-05b", "APP-UX-05c", "APP-UX-05d", "APP-UX-05e", "APP-UX-06"]
+    description: "Completed Phase 6 polishing and validation: updated tour-catalog.mjs, ui-tour.mjs, and .agents/skills/ui-audit/SKILL.md to 32 canonical steps across 5 chapters (covering Help Center, Marketplace 3 tabs + ProfileCardEditor, Settings 4 tabs, and AddressBook + AddContactModal); removed temporary legacy tab aliases from tourBridge and SettingsView (Zero-Compat); implemented automated Vitest text lint suite (src/locales/__tests__/glossaryLint.test.ts) enforcing docs/UX_GLOSSARY.md forbidden terms and WoT guarantor prohibition; added beginner integration flows test suite (src/__tests__/beginnerFlows.test.tsx); verified 491/491 vitest tests, 73 src-tauri tests, 57 humoco-market tests, clippy (0 warnings), build, and tour:auto (32/32 passed)."
+  - id: "APP-UX-06"
+    title: "Phase 5 Settings Modularization: 4 Tabs Architecture, Zero-Fallback i18n, Backup Prominence & Zero-Jargon Clean Break"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-064"]
+    description: "Modularized SettingsView into 4 dedicated tab components under `src/components/settings/` (ProfileTab, SecurityBackupTab, ConnectionTab, AdvancedTab), each < 400 lines; added top status banner and primary one-click action in BackupSettingsCard with 'Nach jeder Änderung' as recommended default; separated SyncServiceSettingsCard into consumer vs host modes; eliminated all inline fallback strings in `t(...)` calls across all locales; integrated deep-linking for all section aliases; updated Vitest suites (28/28 tests) and verified automated UI tour (28/28 passed)."
+  - id: "APP-UX-05e"
+    title: "Phase 4e Profil-Vereinheitlichung außerhalb des Marktplatzes: Single Source of Truth & Concept Docs"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-UX-05d"]
+    description: "Unified profile management to a single source of truth in Marketplace 'Meins'; removed redundant profile/needs editing from ProfileSettings and CreatorIdentityForm; wired business card share artifacts across AddressBook and Marketplace; updated concept documentation."
+  - id: "APP-UX-05d"
+    title: "Phase 4d Marktplatz Frontend: 3-Tab Architecture (BoardTab, PeopleTab, MineTab) & ProfileCardEditor"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-UX-05c"]
+    description: "Rebuilt Marketplace frontend with 3 intuitive tabs (BoardTab Pinnwand, PeopleTab Menschen, MineTab Meins), AdCard, AdEditorModal, RenewAdModal, and ProfileCardEditor featuring field-level selective disclosure (Everyone/Contacts/Nobody) and live preview; deleted obsolete listing components and i18n keys."
+  - id: "APP-UX-05c"
+    title: "Phase 4c Tauri-Backend Marktplatz: MARKET_OWN_PROFILE_KEY, SD-Card Signing & Clean Break Commands"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-UX-05b"]
+    description: "Implemented new encrypted storage MARKET_OWN_PROFILE_KEY, auto-renewing rebuild_and_sign_own_card, build_share_artifacts, and clean break commands (get_my_market_profile, save_my_market_profile, set_card_published, upsert_ad, renew_ad, delete_ad, get_market_view); removed legacy contact card commands."
+  - id: "APP-UX-05b"
+    title: "Phase 4b Crate humoco-market: Market-View, Pinnwand (build_ad_board) & 16-Hex Inquiries"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-UX-05a"]
+    description: "Implemented MarketPerson, build_market_view, build_ad_board with descending renewal sorting, MarketInquiry / MarketInquiryReply targeting Ad or Person, and distance-based card forwarding with honest recipient privacy stripping."
+  - id: "APP-UX-05a"
+    title: "Phase 4a Crate humoco-market: SD-Card Format, Skill/Ad Content Types & Validation"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-UX-01"]
+    description: "Clean break in humoco-market crate: eliminated legacy listings in favor of Skill and Ad content types, built SdCard format with 16-byte CSPRNG salts, 128-bit SHA-256 truncated digests, 32-digest decoy padding, 180-day max duration, and accept_envelope versioning."
+  - id: "APP-UX-04"
+    title: "Phase 3 Adressbuch 'Kontakte & Vertrauen': 4 Human Trust Levels, AddContactModal & Reach Selector"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-UX-01", "APP-UX-02"]
+    description: "Overhauled AddressBook to 'Kontakte & Vertrauen': replaced numeric levels with 4 human stages ('Als Mensch bestätigt', 'Bekannt', 'Freund', 'Enger Vertrauter'), integrated 4-tile AddContactModal, business card sharing modal, natural language reach selector, and clear empty states."
+  - id: "APP-UX-03"
+    title: "Phase 2 Dashboard & Navigation: StatusChip, Cause-Based Security Warnings & FirstStepsChecklist"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-UX-01", "APP-UX-02"]
+    description: "Consolidated 3 header badges into 1 unified StatusChip with detailed status popover, introduced specific cause-based security warning banners, FirstStepsChecklist empty state, top primary action bar, and streamlined sidebar navigation with collapsible 'Mehr' section."
+  - id: "APP-UX-02"
+    title: "Phase 1 Hilfe-System: Central HELP_TOPICS Registry, InfoHint Inline Components & HelpCenterView"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-UX-01"]
+    description: "Established centralized HELP_TOPICS registry, InfoHint inline explanation component with 'Mehr erfahren →' links, HelpModal markdown-light renderer, and searchable HelpCenterView replacing legacy ConceptView."
+  - id: "APP-UX-01"
+    title: "Phase 0 UX-Glossar: Unified Human-Centric Terminology & Zero-Jargon Foundation"
+    status: "completed"
+    priority: "high"
+    depends_on: []
+    description: "Created docs/UX_GLOSSARY.md establishing mandatory terminology (Sync-Dienst, Visitenkarte, Fähigkeit, Inserat, Pinnwand, Vertrauensliste, Benutzer-ID, Profil / Meine Gutscheine, Konflikte); eliminated forbidden jargon across all UI keys."
+  - id: "APP-064"
+    title: "Sync Service & Address Book Overhaul: Per-Contact Sync Management, Health Probing, Rate-Limit Cooldown & Channel Member Auto-Push"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-063"]
+    description: "Completed full Sync Service & Address Book overhaul: per-contact sync service management with URL validation, live probing, health status pills (connected, unauthorized, unreachable) in AddressBook and ContactDialog; auto-activation of friend sync targets on contact save; debounced channel member push across active syncs; global rate-limit cooldown manager with Retry-After header parsing; post sync event consolidation; unified 'Sync-Dienst' across all 5 locales (53 Vitest test suites / 431 tests, 70 src-tauri tests, 55 humoco-market tests passing with 0 warnings)."
+  - id: "APP-063"
+    title: "UI/UX Refactoring: Header Badges Z-Index & Opacity, Settings 4-Tabs Reorganization, Sync Service Terminology & Adaptive AddressBook"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-062"]
+    description: "Enhanced app UX: raised Header z-index and made badge popovers 100% opaque (`bg-white dark:bg-gray-900`) preventing overlap behind sticky boxes; unified terminology from legacy 'Ablage' to 'Sync-Dienst'; enabled marketplace sync by default; harmonized backup settings with 'Backups erlauben' and configurable frequency; reorganized SettingsView into 4 intuitive tabs (Profile, Security & Backups, Sync & Network, Standards & General); made AddressBook top banner adaptive/collapsible with trust ratings wording and prominent sync service recommendations."
+  - id: "APP-062"
+    title: "Channel post Dual-Delivery Payments, SST-V4-Safe Retries, Receipts, Async Co-Signing, Async WoT Handshake & Inquiries"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-061", "CORE-007", "CORE-010"]
+    description: "Implemented channel `post` workflows in src-tauri and UI: Dual-Delivery payments for online/offline receivers with SST-V4-safe retries (exact child lock preservation preventing self-inflicted double spending), non-blocking receipt delivery, async voucher co-signing (`VoucherForSigning` to `DetachedSignature`), async WoT handshake exchange, and 1-step marketplace inquiries with rate-limited slot uploads."
+  - id: "APP-061"
+    title: "humoco-market PostBoxEntry Crypto, tag16 Routing, 4-Tier Padding, Dummy Boxes & If-Match Slot Merging"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-058"]
+    description: "Implemented channel `post` slot crypto in `humoco-market`: `PostBoxEntry` containers, 16-byte blind recipient tags (`tag16`), 4-tier CSPRNG bucket padding (4 KiB, 16 KiB, 64 KiB, 256 KiB), indistinguishable dummy boxes, multi-device `If-Match` slot merging (HTTP 412 handling), 1-step marketplace inquiry models, and 10 msg/min recipient rate limiter (10/10 post unit/proptests passing)."
+  - id: "APP-060"
+    title: "Channel backup Debounced Padded Upload, Drop Restore Wizard, Grace-Key Search & Mandatory L2 WalletSeal Spend Lock"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-058", "APP-041"]
+    description: "Implemented channel `backup`: 30s-debounced 64-KB bucket-padded `.hmcbackup` upload to personal drop slots, drop restore wizard in React frontend supporting mnemonic recovery with 180-day grace-key candidate search, and mandatory L2 `WalletSeal` offline-spend lock check preventing double spending on restored wallets."
+  - id: "APP-059"
+    title: "Channel wot Multi-Class SlotBlob Sync & Segregated Trust-List Disclosures"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-058", "WOT-011"]
+    description: "Implemented channel `wot` multi-class `SlotBlob` synchronization in `humoco-market` and `src-tauri`: segregated trust list packaging per distance class (`DropSyncSubpackage`), independent 1-to-1 Sent-Log isolation, and non-blocking background synchronization with configured friend drops."
+  - id: "APP-058"
+    title: "Clean-Break 64-Hex Ed25519 Drop Auth, 1-Inode Rate Limiter, Binary PUT + If-Match, Key Rotation & Drop UI"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-057"]
+    description: "Implemented clean-break unified 64-hex Ed25519 authentication for stealth and public drops, 1-inode 64-KB fixed binary IP rate limiter (`ratelimit.bin.php`), raw binary PUT with atomic temp files and HTTP `If-Match` ETag concurrency, 180-day key rotation with verifiable transition certificates, `<DropStatusBadge />` in Header, and 3-section Drop settings UI in `SettingsView`."
+  - id: "APP-057"
+    title: "Ablagen Frontend, Address Book Trust Impact, Settings, i18n & E2E Market Integration"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-056"]
+    description: "Implemented full Drop Management modal (DropManagementModal.tsx) with two tabs for drop sync/upload targets and own drop administration/setup wizard with ZIP export & HTTP connection verification; integrated non-blocking background drop syncing in MarketplaceView and MyOfferModal; added shareMinLevel and marketPollWifiOnly in SettingsView; added 'Hat eine Ablage' badge and inline trust change permission preview in AddressBook and ContactDialog; completed i18n in all 5 locales; 44 Vitest test suites (379 tests) passing."
+  - id: "APP-056"
+    title: "humoco-market Drop & Slot Crypto with Blind Multi-Recipient CSPRNG Padding & Deterministic Test Vectors"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-055"]
+    description: "Implemented cryptographically blind Drop access derivation (derive_write_token, derive_access_id, derive_admin_token), member access policy calculation with WoT Level 1-3 direct + Hop-2 clamping and allow/deny overrides, CardBundle packaging, and sealed slot blobs with CSPRNG bucket padding (16/32/64/128/256), XChaCha20Poly1305 payload encryption, and per-recipient ChaCha20Poly1305 ephemeral keys without plaintext DIDs. Generated fixed deterministic test vectors (31/31 crate unit/proptests passing)."
+  - id: "APP-055"
+    title: "humoco-market Signed Contact Cards, Pure-Rust QR Generator & src-tauri Piggybacking Backend Integration"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-054", "CORE-014"]
+    description: "Implemented pure-Rust ISO/IEC 18004 Byte-Mode ECC-L QR code SVG generator, ContactCard JWS EdDSA signing and verification with limits and prefix normalization, LRU CardStore with hop-bounded forwarding and offender checks, unified MarketView combining voucher and card listings with profile selection precedence, Tauri IPC commands (get_market_view, get_own_contact_card, save_own_contact_card, delete_own_contact_card, export_forward_card, import_contact_card), and non-blocking piggyback exchange in transfer and checkout flows (49/49 Rust backend tests + 360/360 Vitest tests passing)."
+  - id: "APP-054"
+    title: "humoco-drop Standalone Drop PHP Server, ZIP Packaging Tool & Blind Storage Backend"
+    status: "completed"
+    priority: "high"
+    depends_on: []
+    description: "Implemented standalone zero-dependency drop.php server with SHA-256 constant-time admin authorization, atomic slot writes and reads, quota enforcement, and automated zip builder tool."
   - id: "APP-053"
     title: "Proof-Carrying L2 Client Hardening (Parent-Bound 401 PoW, 1-RTT Offline-Buyer Checkout, Unoccupied Retry & Verified Anchor Sync)"
     status: "completed"
@@ -337,7 +475,7 @@ priority_tasks:
 
 ## Current Focus
 
-Tauri v2 desktop/mobile wallet (`v0.4.0` Beta). Core voucher workflows, switchable Spendable/Net balance views, silent mount-safe auto-backups, `humoco://` contact & payment request sharing, global drag-and-drop, bank-grade Account Statement with CSV export, guided guarantor/redemption/proof workflows, unified navigation history & shared UI primitives (`APP-051`), global 1–4 hops reach selector, passwordless multi-contact `.wot` sharing & progressive-disclosure `BinaryFuse64` provider seals (`APP-052`), L2 PoS checkout, and full Offline-First Web of Trust (`humoco-wot`) are integrated across 5 locales.
+Tauri v2 desktop/mobile wallet (`v0.5.1` Beta). Core voucher workflows, switchable Spendable/Net balance views, silent mount-safe auto-backups, `humoco://` contact & payment request sharing, global drag-and-drop, bank-grade Account Statement with CSV export, guided guarantor/redemption/proof workflows, unified navigation history & shared UI primitives (`APP-051`), global 1–4 hops reach selector, passwordless multi-contact `.wot` sharing & progressive-disclosure `BinaryFuse64` provider seals (`APP-052`), L2 PoS checkout, full Offline-First Web of Trust (`humoco-wot`), multi-purpose 4-channel sync infrastructure (`APP-054`–`APP-062`), and full Sync Service & Address Book overhaul (`APP-063`, `APP-064`: 4-tab settings, z-index/opacity fixes, per-contact sync URLs, live probing, health pills, rate-limit cooldown, and debounced member auto-push) are fully integrated across 5 locales.
 
 ## Architecture
 
@@ -548,5 +686,88 @@ Bumped `human-money-app` to `v0.4.0`. Delivered comprehensive user-centric impro
 - **Parent-Bound 401 PoW (`APP-053`)**: Fixed stateless PoW computation directly from `401 Unauthorized` challenge responses (`HUMOCO_V1_POW_STATELESS`, parent-bound, zero extra roundtrips).
 - **Public Mesh View & 1-RTT Checkout**: Switched regional mesh view polling to unauthenticated 5s-cached `/v1/regional-mesh-view`, upgraded PoS `checkout_bundle` to 1-RTT `POST /v1/checkout` supporting offline buyers and upstream conflict recording via `MissingLocks.anchor_lock`.
 - **Unoccupied Retries & Anchor Sync**: Enabled immediate exact-byte intent re-dispatch on verified 14/20 `Unoccupied` quorum proofs and wired signature-verified `WalletSeal` anchor sync (42 Rust unit/integration tests + 328 Vitest tests passing).
+
+### 2026-11-08 — Market Waves 3A: Signed Contact Cards, Drop/Slot Crypto & Backend IPC (`APP-055`, `APP-056`)
+
+- **`humoco-market` Crate (`APP-055`, `APP-056`)**:
+  - Implemented standalone `#![forbid(unsafe_code)]` crate in `human-money-app/crates/humoco-market`.
+  - Added pure-Rust ISO/IEC 18004 Byte-Mode QR Code SVG generator (`qr.rs`, ECC-L, Versions 1..=40, up to 2900 bytes).
+  - Implemented canonical Ed25519 JWS card signing & verification (`card.rs`, `hmc-card+jwt`, base64url unpadded).
+  - Implemented in-memory & encrypted LRU `CardStore` (`card_store.rs`, hop bounding, known offender check, eviction).
+  - Implemented unified `MarketView` (`market_view.rs`) combining voucher listings and card listings, profile precedence, and trust tiers.
+  - Implemented cryptographically blind Drop access derivation and access control (`drop_access.rs`, `MemberPolicy`, direct + Hop-2 clamping, allow/deny lists).
+  - Implemented multi-recipient sealed slot blobs (`slot.rs`, `CardBundle`, CSPRNG bucket padding 16/32/64/128/256, XChaCha20Poly1305 + ChaCha20Poly1305 trial decryption, zero plaintext DIDs).
+  - Generated deterministic test vectors (`tests/vectors/drop_access.json`).
+  - All 31 unit tests and proptests passing with 0 clippy warnings.
+- **Tauri Host IPC & Piggyback Integration (`APP-055`)**:
+  - Registered Tauri commands: `get_market_view`, `get_own_contact_card`, `save_own_contact_card`, `delete_own_contact_card`, `export_forward_card`, `import_contact_card`.
+  - Added settings: `max_store_hops` (default 2), `market_send_card_on_payment` (default false).
+  - Wired transparent, non-blocking piggyback exchange in transfer creation and checkout receipt.
+  - All 49 backend unit tests and 360 Vitest tests passing with 0 warnings.
+
+### 2026-11-08 — Market Wave 5A: Ablagen Frontend, Drop Sync, Address Book Integration & Full Verification (`APP-057`)
+
+- **Drop Management Modal (`APP-057`)**:
+  - Built `DropManagementModal.tsx` with two clean tabs: "Ablagen nutzen" (sync actions, feedback display, discovered drops list with authorization badges, and selection of up to 3 upload targets) and "Eigene Ablage (Admin)" (guided setup wizard with policy configuration, ZIP package export via native save dialog + base64 fallback, HTTPS base URL validation, live connection testing, and full admin dashboard).
+  - Added admin controls for channel `card`: member counters (direct, hop 2, total / max), editable card policy, allow/deny list management, active slot viewer, manual 32-char hex Access-ID slot blocking, blocked slot unblocking, and local admin credentials reset.
+- **Marketplace & Offer Sync Integration**:
+  - Added non-blocking drop sync on mount and manual pull-to-refresh in `MarketplaceView.tsx`, triggering reload when new cards are imported.
+  - Added "Ablagen" header button in `MarketplaceView.tsx` opening `DropManagementModal`.
+  - Integrated automatic non-blocking drop upload on card save and drop slot cleanup on card deletion in `MyOfferModal.tsx`.
+- **Address Book & Settings Integration**:
+  - Added `shareMinLevel` selector and `marketPollWifiOnly` toggle to Marketplace settings in `SettingsView.tsx` alongside quick link to Drop Management.
+  - Added "Hat eine Ablage" (`hasDrop`) badge on contact cards in `AddressBook.tsx`.
+  - Added real-time permission change preview in `ContactDialog.tsx` on trust level changes (`previewContactTrustChange`), clearly indicating gained/lost reading and writing permissions.
+  - Wired automatic non-blocking drop members recalculation and push on contact save/delete in `contactService.ts`.
+- **i18n & Full Verification**:
+  - Added all Phase 3 keys across German, English, Spanish, French, and Italian and updated `i18n-lock.json`.
+  - Added unit test suites for `DropManagementModal.test.tsx` (5 tests), `AddressBook.test.tsx` (6 tests), and `WotContacts.test.tsx` (13 tests).
+  - All 44 Vitest test suites (379 tests), `tsc`, `eslint`, `i18n:check`, and full `./run-tests.sh -q` passing with 0 errors and 0 warnings.
+
+### 2026-11-08 — Multi-Purpose Drop Infrastructure: Clean-Break Auth, Channels wot/backup/post, Dual-Delivery & SST-V4 Retries (`APP-058`–`APP-062`)
+
+- **Clean Break & Server Hardening (`APP-058`)**:
+  - Implemented unified 64-hex Ed25519 authentication for stealth and public drops (`X-Drop-Signature`, `X-Drop-Timestamp`, raw binary PUT + HTTP `If-Match` ETags) with zero bearer token leftovers.
+  - Implemented 1-inode 64-KB fixed binary IP rate limiter (`ratelimit.bin.php`, 4096 entries, $O(1)$ under `flock`) and automatic 180-day key rotation with verifiable transition certificates.
+  - Added Header `<DropStatusBadge />` and 3-section Drop settings in `SettingsView`.
+- **Channel `wot` Distance-Class Synchronization (`APP-059`)**:
+  - Integrated `WOT-011` multi-class `SlotBlob` synchronization in `humoco-market` and Tauri bridge, segregating trust lists across distance classes with independent Sent-Log tracking.
+- **Channel `backup` Debounced Upload & Restore Wizard (`APP-060`)**:
+  - Implemented 30-second debounced 64-KB bucket-padded `.hmcbackup` upload to personal drop slots.
+  - Built drop restore wizard in `RestoreBackupView.tsx` with 180-day grace-key candidate search and mandatory L2 `WalletSeal` offline-spend lock check.
+- **Channel `post` Crypto, Padding & If-Match Slot Merging (`APP-061`)**:
+  - Implemented `humoco-market` `post.rs`: `PostBoxEntry` containers, 16-byte blind recipient tags (`tag16`), 4-tier CSPRNG bucket padding (4/16/64/256 KiB), indistinguishable dummy boxes, multi-device `If-Match` merge (HTTP 412), 1-step marketplace inquiry models, and 10 msg/min recipient rate limiter.
+- **Channel `post` End-to-End Workflows & UI Integration (`APP-062`)**:
+  - Implemented Dual-Delivery payments for online/offline receivers with strict SST-V4-safe retries (exact child lock preservation preventing self-inflicted double spending).
+  - Implemented non-blocking payment receipts, async voucher co-signing (`VoucherForSigning` to `DetachedSignature`), async WoT handshake exchange, and 1-step marketplace inquiries.
+- **Full Verification**:
+  - All 47 Vitest test suites (399 tests) passing.
+  - All 55 `humoco-market` unit/proptests passing.
+  - All 61 `src-tauri` integration/unit tests passing (116 total Rust tests, 515 total app tests).
+  - 0 ESLint warnings, 0 TypeScript errors, 0 Clippy warnings.
+
+### 2026-11-10 — v0.5.1: Sync Service & Address Book Overhaul (`APP-063`, `APP-064`)
+
+- **Settings 4-Tabs Reorganization & UX Enhancements (`APP-063`)**:
+  - Raised Header z-index and made badge popovers 100% opaque (`bg-white dark:bg-gray-900`) preventing overlap behind sticky headers.
+  - Reorganized SettingsView into 4 clean tabs: Profile, Security & Backups, Sync & Network, Standards & General with badge deep-link navigation.
+  - Enabled marketplace sync channel by default and streamlined backup settings with 'Backups erlauben' and configurable frequency selector.
+- **Sync Service & Address Book Integration (`APP-064`)**:
+  - Implemented per-contact sync service management in `ContactDialog.tsx` (up to 2 sync URLs) with format validation, HTTPS probing via `probe_sync_write_url`, and reachability health indicators.
+  - Added dynamic sync health status pills on contact cards (`connected`, `unauthorized`, `unreachable`) in `AddressBook.tsx` with popover showing last checked timestamp and URL.
+  - Added interactive pull-to-refresh & sync trigger for sync services in AddressBook with global rate-limit cooldown protection (`useRateLimitCooldown`, `rateLimitManager.ts`).
+  - Implemented debounced push channel members sync (`triggerDebouncedChannelMembersSync`) when saving/updating contacts so remote sync services update member lists automatically.
+  - Wired real-time trust change impact preview showing gained/lost read/write permissions for Market, Sync, WoT, and Post channels.
+  - Migrated legacy `dropEvents.ts` to unified `syncEvents.ts` and hardened `postSync.ts`.
+  - Added HTTP `Retry-After` header parsing and exponential client backoff in `sync_client.rs`.
+  - Complete i18n synchronization for all new keys across English, German, Spanish, French, and Italian.
+- **Full Verification**:
+  - All 53 Vitest test suites (431 tests) passing.
+  - All 70 `src-tauri` integration/unit tests passing.
+  - All 55 `humoco-market` unit/proptests passing (125 total Rust tests, 556 total app tests).
+  - 0 TypeScript errors, 0 ESLint errors, 0 Clippy warnings (`-D warnings`).
+
+
+
 
 

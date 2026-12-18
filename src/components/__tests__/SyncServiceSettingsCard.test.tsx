@@ -1,0 +1,447 @@
+/* eslint-disable @typescript-eslint/no-require-imports, no-undef, @typescript-eslint/no-explicit-any */
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { SyncServiceSettingsCard, normalizeSyncUrlInput } from '../settings/SyncServiceSettingsCard';
+import { marketService } from '../../services/marketService';
+import { settingsService } from '../../services/settingsService';
+import { save } from '@tauri-apps/plugin-dialog';
+import { AppSettings, FrontendSyncAdminStatus } from '../../types';
+
+vi.mock('react-i18next', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const enPath = path.resolve(process.cwd(), 'src/locales/en.json');
+    let enTranslations = {};
+    try {
+        enTranslations = JSON.parse(fs.readFileSync(enPath, 'utf-8'));
+    } catch (err) {
+        console.error(err);
+    }
+
+    const stableT = (key: string, options?: any) => {
+        let val = (enTranslations as Record<string, string>)[key] || (typeof options === 'string' ? options : key);
+        if (options && typeof options === 'object') {
+            if (options.defaultValue) {
+                val = (enTranslations as Record<string, string>)[key] || options.defaultValue;
+            }
+            for (const [k, v] of Object.entries(options)) {
+                val = val.replace(new RegExp(`\\{\\{\\s*${k}\\s*\\}\\}`, 'g'), String(v));
+            }
+        }
+        return val;
+    };
+
+    return {
+        useTranslation: () => ({
+            t: stableT,
+            i18n: { language: 'en', changeLanguage: vi.fn() },
+            ready: true,
+        }),
+    };
+});
+
+vi.mock('@tauri-apps/plugin-dialog', () => ({
+    save: vi.fn(),
+}));
+
+vi.mock('../../services/marketService', () => ({
+    marketService: {
+        discoverAvailableSyncs: vi.fn(),
+        getSyncAdminStatus: vi.fn(),
+        probePublicSync: vi.fn(),
+        savePublicSync: vi.fn(),
+        prepareSyncSetup: vi.fn(),
+        saveSyncSetupZip: vi.fn(),
+        testSyncConnection: vi.fn(),
+        finalizeSyncSetup: vi.fn(),
+        updateSyncAdminConfig: vi.fn(),
+        deleteSyncAdmin: vi.fn(),
+        getSyncOverviewStatus: vi.fn(),
+        probeContactSyncs: vi.fn().mockResolvedValue([]),
+    },
+}));
+
+vi.mock('../../services/settingsService', () => ({
+    settingsService: {
+        getSettings: vi.fn(),
+        saveSettings: vi.fn().mockResolvedValue(undefined),
+    },
+}));
+
+const mockProtectAction = vi.fn(async (cb: (pw: string) => Promise<any>) => cb('mock-wallet-pw'));
+
+vi.mock('../../context/SessionContext', () => ({
+    useSession: () => ({
+        protectAction: mockProtectAction,
+    }),
+}));
+
+describe('SyncServiceSettingsCard Component', () => {
+    const defaultSettings: AppSettings = {
+        sessionTimeoutSeconds: 300,
+        privacyDefault: 'public',
+        activeNetwork: 'mainnet',
+        postAcceptFromContacts: true,
+        marketSendCardOnPayment: false,
+        marketSyncEnabled: true,
+        wotShareViaSync: true,
+        syncBackupEnabled: true,
+        publicSyncs: [],
+    };
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.mocked(marketService.discoverAvailableSyncs).mockResolvedValue([]);
+        vi.mocked(marketService.getSyncAdminStatus).mockResolvedValue(null);
+        vi.mocked(settingsService.getSettings).mockResolvedValue(defaultSettings);
+    });
+
+    it('renders card header and default connected tab with channel toggles', async () => {
+        render(
+            <SyncServiceSettingsCard
+                settings={defaultSettings}
+                onSettingsUpdated={vi.fn()}
+            />
+        );
+
+        expect(screen.getByText(/HuMoCo Sync-Dienst|HuMoCo Sync Service/i)).toBeInTheDocument();
+        expect(screen.getByText(/Verbundene Dienste|Connected Services/i)).toBeInTheDocument();
+        expect(screen.getByText(/Eigenen Dienst bereitstellen|Host Own Service/i)).toBeInTheDocument();
+
+        // Check channel labels
+        expect(screen.getByText(/Postfach aktivieren|mailbox/i)).toBeInTheDocument();
+        expect(screen.getByText(/Marktplatz.*synchronisieren|marketplace/i)).toBeInTheDocument();
+        expect(screen.getAllByText(/Vertrauens(liste|einstufungen).*teilen|web of trust|trust ratings/i).length).toBeGreaterThan(0);
+        expect(screen.getByText(/Backups erlauben|Cloud-Sicherung nutzen|Allow Backups|Use Cloud Backup/i)).toBeInTheDocument();
+    });
+
+    it('toggles channel switch and calls settingsService.saveSettings', async () => {
+        const onUpdated = vi.fn();
+        render(
+            <SyncServiceSettingsCard
+                settings={defaultSettings}
+                onSettingsUpdated={onUpdated}
+            />
+        );
+
+        const mailboxToggle = screen.getByLabelText(/Postfach aktivieren|mailbox/i);
+        expect(mailboxToggle).toBeChecked();
+
+        fireEvent.click(mailboxToggle);
+
+        await waitFor(() => {
+            expect(settingsService.saveSettings).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    postAcceptFromContacts: false,
+                })
+            );
+            expect(onUpdated).toHaveBeenCalled();
+        });
+    });
+
+    it('probes a public sync drop URL and adds it to publicSyncs', async () => {
+        vi.mocked(marketService.probePublicSync).mockResolvedValue({
+            writeUrl: 'https://test-drop.org/sync.php',
+            readUrl: 'https://test-drop.org/sync.php',
+            dropPub: 'test-pubkey',
+            isAuthorized: true,
+            authorizedChannels: ['mailbox', 'market', 'backup'],
+        } as any);
+        vi.mocked(marketService.savePublicSync).mockResolvedValue(undefined as any);
+
+        render(
+            <SyncServiceSettingsCard
+                settings={defaultSettings}
+                onSettingsUpdated={vi.fn()}
+            />
+        );
+
+        const input = screen.getByPlaceholderText(/https:\/\//i);
+        fireEvent.change(input, { target: { value: 'https://test-drop.org/sync.php' } });
+
+        const probeBtn = screen.getByRole('button', { name: /Verbinden & Prüfen|Connect & Probe/i });
+        fireEvent.click(probeBtn);
+
+        await waitFor(() => {
+            expect(marketService.probePublicSync).toHaveBeenCalledWith('https://test-drop.org/sync.php');
+            expect(marketService.savePublicSync).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    writeUrl: 'https://test-drop.org/sync.php',
+                    enabled: true,
+                })
+            );
+        });
+    });
+
+    it('switches to host tab and triggers setup ZIP generation', async () => {
+        vi.mocked(save).mockResolvedValue('/tmp/humoco-sync-setup.zip');
+        vi.mocked(marketService.prepareSyncSetup).mockResolvedValue(undefined as any);
+        vi.mocked(marketService.saveSyncSetupZip).mockResolvedValue(undefined as any);
+
+        render(
+            <SyncServiceSettingsCard
+                settings={defaultSettings}
+                onSettingsUpdated={vi.fn()}
+            />
+        );
+
+        const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
+        fireEvent.click(hostTabBtn);
+
+        await waitFor(() => {
+            expect(screen.getByRole('button', { name: /humoco-sync-setup\.zip herunterladen|Download humoco-sync-setup\.zip/i })).toBeInTheDocument();
+        });
+
+        const downloadBtn = screen.getByRole('button', { name: /humoco-sync-setup\.zip herunterladen|Download humoco-sync-setup\.zip/i });
+        fireEvent.click(downloadBtn);
+
+        await waitFor(() => {
+            expect(save).toHaveBeenCalled();
+            expect(marketService.prepareSyncSetup).toHaveBeenCalled();
+            expect(marketService.saveSyncSetupZip).toHaveBeenCalledWith('/tmp/humoco-sync-setup.zip', 'mock-wallet-pw');
+        });
+    });
+
+    it('renders active admin dashboard when admin status is returned', async () => {
+        const mockAdmin: FrontendSyncAdminStatus = {
+            descriptor: {
+                readUrl: 'https://my-space.org/sync.php',
+                writeUrl: 'https://my-space.org/sync.php',
+                dropPub: 'ed25519-public-key',
+            },
+            adminPubkey: 'admin-pubkey',
+            dataDir: 'data',
+            maxMembers: 300,
+            maxTotalStorageMb: 50,
+            usedBytes: 10 * 1024 * 1024,
+            softWarning: false,
+            cardPolicy: {
+                directMin: 2,
+                hop2Enabled: true,
+                bridgeMin: 2,
+                hop2Min: 2,
+            },
+            allow: [],
+            deny: [],
+            blockedPubkeys: [],
+            directMemberCount: 10,
+            hop2MemberCount: 5,
+            totalMemberCount: 15,
+            activeSlotIds: [],
+        };
+
+        vi.mocked(marketService.getSyncAdminStatus).mockResolvedValue(mockAdmin);
+
+        render(
+            <SyncServiceSettingsCard
+                settings={defaultSettings}
+                onSettingsUpdated={vi.fn()}
+            />
+        );
+
+        const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
+        fireEvent.click(hostTabBtn);
+
+        await waitFor(() => {
+            expect(screen.getByText(/Eigener Sync-Dienst ist aktiv|Own Sync Service Active/i)).toBeInTheDocument();
+            expect(screen.getByText(/15 \/ 300/)).toBeInTheDocument();
+            expect(screen.getByText(/10 \/ 50 MB/)).toBeInTheDocument();
+            expect(screen.getByText(/Zugriffsregeln.*aktualisieren|Update Access Rules on Server/i)).toBeInTheDocument();
+            expect(screen.getByText(/Dienst löschen|Delete/i)).toBeInTheDocument();
+        });
+    });
+
+    it('allows editing policy options and updates them on the active server', async () => {
+        const mockAdmin: FrontendSyncAdminStatus = {
+            descriptor: {
+                readUrl: 'https://my-space.org/sync.php',
+                writeUrl: 'https://my-space.org/sync.php',
+                dropPub: 'ed25519-public-key',
+            },
+            adminPubkey: 'admin-pubkey',
+            dataDir: 'data',
+            maxMembers: 300,
+            maxTotalStorageMb: 50,
+            usedBytes: 10 * 1024 * 1024,
+            softWarning: false,
+            cardPolicy: {
+                directMin: 2,
+                hop2Enabled: true,
+                bridgeMin: 2,
+                hop2Min: 2,
+            },
+            allow: [],
+            deny: [],
+            blockedPubkeys: [],
+            directMemberCount: 10,
+            hop2MemberCount: 5,
+            totalMemberCount: 15,
+            activeSlotIds: [],
+        };
+
+        vi.mocked(marketService.getSyncAdminStatus).mockResolvedValue(mockAdmin);
+        vi.mocked(marketService.updateSyncAdminConfig).mockResolvedValue({
+            ...mockAdmin,
+            cardPolicy: {
+                directMin: 3,
+                hop2Enabled: true,
+                bridgeMin: 3,
+                hop2Min: 1,
+            },
+        });
+
+        render(
+            <SyncServiceSettingsCard
+                settings={defaultSettings}
+                onSettingsUpdated={vi.fn()}
+            />
+        );
+
+        const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
+        fireEvent.click(hostTabBtn);
+
+        await waitFor(() => {
+            expect(screen.getByText(/Zugriffsregeln|Access Rules/i)).toBeInTheDocument();
+        });
+
+        // Select level 3
+        const directMinSelect = screen.getByRole('combobox', { name: /Welche deiner Kontakte|Which contacts/i });
+        fireEvent.change(directMinSelect, { target: { value: '3' } });
+        expect(directMinSelect).toHaveValue('3');
+
+        // Click update rules
+        const updateBtn = screen.getByRole('button', { name: /Zugriffsregeln.*aktualisieren|Update Access Rules on Server/i });
+        fireEvent.click(updateBtn);
+
+        await waitFor(() => {
+            expect(marketService.updateSyncAdminConfig).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    cardPolicy: expect.objectContaining({
+                        directMin: 3,
+                    }),
+                }),
+                true,
+                'mock-wallet-pw'
+            );
+        });
+    });
+
+    it('intelligently auto-completes https and sync.php in host setup and does not remove url on failure', async () => {
+        vi.mocked(marketService.testSyncConnection).mockResolvedValueOnce({
+            success: false,
+            message: 'Server unreachable',
+            writeOk: false,
+            readOk: false,
+        });
+
+        render(
+            <SyncServiceSettingsCard
+                settings={defaultSettings}
+                onSettingsUpdated={vi.fn()}
+                mode="host"
+            />
+        );
+
+        // Find the host url input
+        const input = screen.getByPlaceholderText(/your-domain\.com\/sync|dein-webspace\.de\/sync/i);
+        expect(input).toBeInTheDocument();
+
+        // Enter domain without https and without sync.php
+        fireEvent.change(input, { target: { value: 'my-custom-host.org/sync' } });
+
+        // Check that detected sync url preview is displayed
+        await waitFor(() => {
+            expect(screen.getByText('https://my-custom-host.org/sync/sync.php')).toBeInTheDocument();
+        });
+
+        // Click test connection & activate
+        const testBtn = screen.getByRole('button', { name: /Test Connection & Activate|Verbindung testen & aktivieren/i });
+        fireEvent.click(testBtn);
+
+        await waitFor(() => {
+            expect(marketService.testSyncConnection).toHaveBeenCalledWith('https://my-custom-host.org/sync/sync.php', 'mock-wallet-pw');
+        });
+
+        // Verify the input still contains the entered/normalized URL (NOT cleared/removed!)
+        expect(input).toHaveValue('https://my-custom-host.org/sync/sync.php');
+        expect(screen.getByText(/Server unreachable/i)).toBeInTheDocument();
+    });
+
+    it('normalizes various input formats with normalizeSyncUrlInput helper', () => {
+        expect(normalizeSyncUrlInput('')).toBe('');
+        expect(normalizeSyncUrlInput('   ')).toBe('');
+        expect(normalizeSyncUrlInput('dein-webspace.de')).toBe('https://dein-webspace.de/sync.php');
+        expect(normalizeSyncUrlInput('dein-webspace.de/')).toBe('https://dein-webspace.de/sync.php');
+        expect(normalizeSyncUrlInput('dein-webspace.de/sync')).toBe('https://dein-webspace.de/sync/sync.php');
+        expect(normalizeSyncUrlInput('dein-webspace.de/sync/')).toBe('https://dein-webspace.de/sync/sync.php');
+        expect(normalizeSyncUrlInput('https://dein-webspace.de/sync/sync.php')).toBe('https://dein-webspace.de/sync/sync.php');
+        expect(normalizeSyncUrlInput('https://dein-webspace.de/sync/sync.php/')).toBe('https://dein-webspace.de/sync/sync.php');
+        expect(normalizeSyncUrlInput('http://mein-server.de/sync')).toBe('https://mein-server.de/sync/sync.php');
+        expect(normalizeSyncUrlInput('http://localhost:8080/sync')).toBe('http://localhost:8080/sync/sync.php');
+        expect(normalizeSyncUrlInput('http://127.0.0.1:9000')).toBe('http://127.0.0.1:9000/sync.php');
+        expect(normalizeSyncUrlInput('https://example.com:443/sync')).toBe('https://example.com/sync/sync.php');
+    });
+
+    it('renders discovered drops with non-contradictory titles and status badges', async () => {
+        vi.mocked(marketService.discoverAvailableSyncs).mockResolvedValue([
+            {
+                descriptor: {
+                    readUrl: 'https://friend1.org/data',
+                    writeUrl: 'https://friend1.org/sync.php',
+                    dropPub: 'pk1',
+                    status: 'pending_auth',
+                    failCount: 0,
+                },
+                isAuthorized: false,
+                isSelected: false,
+                sourceLabel: 'Alice',
+                status: 'pending_auth',
+            },
+            {
+                descriptor: {
+                    readUrl: 'https://friend2.org/data',
+                    writeUrl: 'https://friend2.org/sync.php',
+                    dropPub: 'pk2',
+                    status: 'unreachable',
+                    failCount: 1,
+                },
+                isAuthorized: false,
+                isSelected: false,
+                sourceLabel: 'Bob',
+                status: 'unreachable',
+            },
+            {
+                descriptor: {
+                    readUrl: 'https://friend3.org/data',
+                    writeUrl: 'https://friend3.org/sync.php',
+                    dropPub: 'pk3',
+                    status: 'active',
+                    failCount: 0,
+                },
+                isAuthorized: true,
+                isSelected: true,
+                sourceLabel: 'Carol',
+                status: 'active',
+            },
+        ]);
+
+        render(
+            <SyncServiceSettingsCard
+                settings={defaultSettings}
+                onSettingsUpdated={vi.fn()}
+            />
+        );
+
+        await waitFor(() => {
+            // Check that the title does not contradict offline/pending status
+            expect(screen.getByText('Sync service of Alice')).toBeInTheDocument();
+            expect(screen.getByText('Sync service of Bob')).toBeInTheDocument();
+            expect(screen.getByText('Sync service of Carol')).toBeInTheDocument();
+
+            // Check badges
+            expect(screen.getByText('Reachable, not authorized')).toBeInTheDocument();
+            expect(screen.getByText('Unreachable (offline)')).toBeInTheDocument();
+            expect(screen.getAllByText('Connected').length).toBeGreaterThan(0);
+        });
+    });
+});

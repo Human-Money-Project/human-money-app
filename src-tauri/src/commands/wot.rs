@@ -621,7 +621,6 @@ pub fn evaluate_voucher_trust_preview_impl(
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
     use human_money_core::app_service::AppService;
     use crate::models::{FrontendContact, FrontendUserProfile};
 
@@ -649,15 +648,7 @@ mod tests {
     }
 
     fn create_test_state(service: AppService) -> AppState {
-        AppState {
-            service: Mutex::new(service),
-            history: Mutex::new(None),
-            events: Mutex::new(None),
-            contacts: Mutex::new(None),
-            settings: Mutex::new(None),
-            regional_views: Mutex::new(None),
-            wot: Mutex::new(None),
-        }
+        AppState::new(service)
     }
 
     #[test]
@@ -684,6 +675,7 @@ mod tests {
             desired_hops: Some(3),
             has_peer_list: false,
             peer_list_updated_at: None,
+            syncs: vec![],
         };
 
         {
@@ -775,6 +767,7 @@ mod tests {
             desired_hops: Some(3),
             has_peer_list: false,
             peer_list_updated_at: None,
+            syncs: vec![],
         };
         {
             let mut s = alice_state.service.lock().unwrap();
@@ -852,6 +845,7 @@ mod tests {
             desired_hops: Some(0),
             has_peer_list: false,
             peer_list_updated_at: None,
+            syncs: vec![],
         };
         {
             let mut s = state.service.lock().unwrap();
@@ -878,6 +872,7 @@ mod tests {
             desired_hops: Some(2),
             has_peer_list: false,
             peer_list_updated_at: None,
+            syncs: vec![],
         };
         {
             let mut s = state.service.lock().unwrap();
@@ -920,6 +915,7 @@ mod tests {
             desired_hops: Some(3),
             has_peer_list: false,
             peer_list_updated_at: None,
+            syncs: vec![],
         };
         {
             let mut s = alice_state.service.lock().unwrap();
@@ -940,6 +936,7 @@ mod tests {
             desired_hops: Some(0),
             has_peer_list: false,
             peer_list_updated_at: None,
+            syncs: vec![],
         };
         {
             let mut s = alice_state.service.lock().unwrap();
@@ -1040,6 +1037,7 @@ mod tests {
             desired_hops: Some(3),
             has_peer_list: false,
             peer_list_updated_at: None,
+            syncs: vec![],
         };
         let charlie_contact = FrontendContact {
             did: charlie_did.clone(),
@@ -1054,6 +1052,7 @@ mod tests {
             desired_hops: Some(3),
             has_peer_list: false,
             peer_list_updated_at: None,
+            syncs: vec![],
         };
         {
             let mut s = alice_state.service.lock().unwrap();

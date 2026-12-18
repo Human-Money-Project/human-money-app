@@ -10,13 +10,16 @@ import { Button } from "./ui/Button";
 import { VoucherSummary, AppSettings, PublicProfile, VoucherStandardDefinition } from "../types";
 import { getMissingProfileHint } from "../utils/signatureHints";
 import { useSession } from "../context/SessionContext";
-import { stringifyError } from "../utils/errorHelper";
+import { stringifyError, translateError } from "../utils/errorHelper";
 import { PageLayout } from "./ui/PageLayout";
+import { AlertBanner } from "./ui/AlertBanner";
 import { VoucherCard } from "./ui/VoucherCard";
 import { formatDate } from "../utils/format";
 import { 
     Plus, 
-    History
+    History,
+    ArrowUpRight,
+    ArrowDownLeft
 } from "lucide-react";
 
 import { useNavigation } from "../context/NavigationContext";
@@ -35,6 +38,7 @@ export function WalletView() {
     const [userProfile, setUserProfile] = useState<PublicProfile | null>(null);
     const [parsedStandards, setParsedStandards] = useState<Record<string, VoucherStandardDefinition>>({});
     const [ownUserId, setOwnUserId] = useState<string>("");
+    const [feedbackMsg, setFeedbackMsg] = useState("");
 
     // Export state
     const [showExportModal, setShowExportModal] = useState(false);
@@ -77,6 +81,7 @@ export function WalletView() {
     const [expandedVoucherIds, setExpandedVoucherIds] = useState<string[]>([]);
 
     useEffect(() => {
+        let active = true;
         logger.info("WalletView component displayed");
         async function fetchData() {
             try {
@@ -87,6 +92,7 @@ export function WalletView() {
                     standardsService.getStandards().catch(() => []),
                     voucherService.getUserId().catch(() => "")
                 ]);
+                if (!active) return;
                 setVouchers(voucherList || []);
                 setSettings(currentSettings);
                 setUserProfile(profile);
@@ -101,14 +107,18 @@ export function WalletView() {
                         logger.error(`Failed to parse standard ${s.id}: ${stringifyError(e)}`);
                     }
                 }
+                if (!active) return;
                 setParsedStandards(parsed);
             } catch (e) {
+                if (!active) return;
                 const msg = `Failed to fetch wallet data: ${stringifyError(e)}`;
                 console.error(msg);
+                setFeedbackMsg(translateError(e, t));
             }
         }
         fetchData();
-    }, []);
+        return () => { active = false; };
+    }, [t]);
 
     const toggleVoucherExpansion = useCallback((voucherId: string) => {
         setExpandedVoucherIds(prev => 
@@ -144,13 +154,47 @@ export function WalletView() {
             description={t('wallet.description')} 
             onBack={goBack}
             actions={
-                <Button onClick={() => navigate({ view: 'create_voucher' })} size="sm" className="gap-2">
-                    <Plus size={18} />
-                    {t('common.create')}
-                </Button>
+                <div className="flex items-center gap-2">
+                    <Button 
+                        onClick={() => navigate({ view: 'send_vouchers' })} 
+                        size="sm"
+                        variant="secondary"
+                        className="gap-1.5"
+                        disabled={vouchers.filter(v => v.status === 'active').length === 0}
+                        data-testid="wallet-action-send"
+                    >
+                        <ArrowUpRight size={16} />
+                        <span className="hidden sm:inline">{t('transfer.send')}</span>
+                    </Button>
+                    <Button 
+                        onClick={() => navigate({ view: 'receive_bundle' })} 
+                        size="sm"
+                        variant="secondary"
+                        className="gap-1.5"
+                        data-testid="wallet-action-receive"
+                    >
+                        <ArrowDownLeft size={16} />
+                        <span className="hidden sm:inline">{t('transfer.receive')}</span>
+                    </Button>
+                    <Button 
+                        onClick={() => navigate({ view: 'create_voucher', previousView: appState })} 
+                        size="sm" 
+                        variant="primary"
+                        className="gap-1.5"
+                        data-testid="wallet-action-create"
+                    >
+                        <Plus size={16} />
+                        <span>{t('common.create')}</span>
+                    </Button>
+                </div>
             }
         >
             <div className="max-w-5xl mx-auto space-y-6">
+                {feedbackMsg && (
+                    <AlertBanner variant="error">
+                        {feedbackMsg}
+                    </AlertBanner>
+                )}
                 <VoucherFilterBar 
                     statusFilters={statusFilters}
                     standardFilters={standardFilters}

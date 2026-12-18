@@ -63,6 +63,7 @@ pub async fn create_transfer_bundle(
     sender_profile_name: Option<String>,
     standard_definitions_toml: HashMap<String, String>,
     use_privacy_mode: Option<bool>,
+    send_card_override: Option<bool>,
     password: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<CreateBundleResult, FrontendError> {
@@ -73,6 +74,11 @@ pub async fn create_transfer_bundle(
     );
 
     let settings=state.get_cached_settings().map_err(FrontendError::from)?;
+    if settings.pending_restore_l2_reconciliation {
+        return Err(FrontendError::from(
+            "Nach einer Wiederherstellung aus der Sicherung ist vor dem Ausgeben von Gutscheinen ein einmaliger Online-Sicherheitsabgleich erforderlich.".to_string(),
+        ));
+    }
     validate_l2_routing(&settings)?;
     let network=match settings.active_network.to_lowercase().as_str() {"mainnet"=>0,"testnet"=>1,_=>return Err(FrontendError::from("Invalid L2 network".to_string()))};
     let source_transfers = sources
@@ -88,6 +94,54 @@ pub async fn create_transfer_bundle(
 
         let mut wot_sync_json: Option<String> = None;
         let mut pending_receipt: Option<humoco_wot::SyncReceipt> = None;
+
+        let mut contact_card_json: Option<String> = None;
+        let mut pending_card_sent: Option<([u8; 32], u64)> = None;
+
+        let settings = state
+            .get_cached_settings()
+            .or_else(|_| state.load_settings(&mut service, password.as_deref()))
+            .unwrap_or_default();
+
+        let should_send_card = send_card_override.unwrap_or(settings.market_send_card_on_payment);
+        if should_send_card {
+            let now_secs = chrono::Utc::now().timestamp().max(0) as u64;
+            let own_profile_opt: Option<crate::models::StoredOwnMarketProfile> = service
+                .load_encrypted_data(crate::state::MARKET_OWN_PROFILE_KEY, password.as_deref())
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+
+            if let Some(own_profile) = own_profile_opt {
+                if own_profile.published {
+                    if let Some(card) = own_profile.last_card {
+                        if now_secs < card.payload.valid_until {
+                            if let Ok(peer_pk) = human_money_core::crypto::get_pubkey_from_user_id(&recipient_id) {
+                                let peer_pk_bytes = *peer_pk.as_bytes();
+                                let store: humoco_market::CardStore = service
+                                    .load_encrypted_data(crate::state::MARKET_CARD_STORE_KEY, password.as_deref())
+                                    .ok()
+                                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                                    .unwrap_or_default();
+
+                                if humoco_market::should_attach_card(&store, &peer_pk_bytes, card.payload.v) {
+                                    let wire_opt = match humoco_market::render_wire(&card, 1, humoco_market::WireFilter::NoAds) {
+                                        Some(wire) if wire.len() <= humoco_market::MAX_BUNDLE_CARD_WIRE_BYTES => Some(wire),
+                                        _ => humoco_market::render_wire(&card, 1, humoco_market::WireFilter::FitBytes(humoco_market::MAX_BUNDLE_CARD_WIRE_BYTES)),
+                                    };
+                                    if let Some(wire) = wire_opt {
+                                        let env = humoco_market::own_envelope(wire);
+                                        if let Ok(json) = serde_json::to_string(&env) {
+                                            contact_card_json = Some(json);
+                                            pending_card_sent = Some((peer_pk_bytes, card.payload.v));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         if let Ok(can_recipient) = crate::state::canonicalize_did(&recipient_id) {
             if let Ok(mut reg) = state.get_or_load_wot_register(&mut service, password.as_deref()) {
@@ -116,10 +170,25 @@ pub async fn create_transfer_bundle(
             sender_profile_name,
             use_privacy_mode,
             wot_sync_json,
+            contact_card_json,
         };
 
         let archive = open_wallet_archive(&app, &service);
         let result=service.create_transfer_bundle_with_l2_intents(request,&standard_definitions_toml,archive.as_ref(),password.as_deref(),network).map_err(FrontendError::from)?;
+
+        if let Some((peer_pk_bytes, own_v)) = pending_card_sent {
+            let mut store: humoco_market::CardStore = service
+                .load_encrypted_data(crate::state::MARKET_CARD_STORE_KEY, password.as_deref())
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default();
+            humoco_market::mark_sent(&mut store, peer_pk_bytes, own_v);
+            if let Ok(bytes) = serde_json::to_vec(&store) {
+                if let Err(e) = service.save_encrypted_data(crate::state::MARKET_CARD_STORE_KEY, &bytes, password.as_deref()) {
+                    log::warn!("Failed to save CardStore after sending card: {}", e);
+                }
+            }
+        }
 
         if let Some(receipt) = pending_receipt {
             if let Ok(mut reg) = state.get_or_load_wot_register(&mut service, password.as_deref()) {
@@ -217,6 +286,10 @@ pub fn receive_bundle(
             } else {
                 None
             };
+
+            if let Some(ref card_json) = result.contact_card_json {
+                state.try_import_piggybacked_contact_card(&mut service, Some(card_json), password.as_deref());
+            }
 
             Ok(ReceiveSuccessPayload {
                 sender_id: result.header.sender_id,
