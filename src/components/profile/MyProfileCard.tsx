@@ -335,7 +335,7 @@ export const MyProfileCard: React.FC<MyProfileCardProps> = ({
                 <p className="text-[11px] text-theme-light leading-relaxed">
                     {t(
                         "marketplace.unpublishedCardHint",
-                        "Aktiviere „Veröffentlicht“, damit deine Visitenkarte signiert wird, geteilt werden kann und über Sync-Dienste auffindbar ist."
+                        "Aktiviere „Veröffentlicht“, damit deine Visitenkarte signiert wird, geteilt werden kann und über Online-Postfächer auffindbar ist."
                     )}
                 </p>
             )}

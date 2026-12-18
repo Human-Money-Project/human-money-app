@@ -288,12 +288,12 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                     message: hasFork
                         ? t(
                               'settings.syncBackupForkDetected',
-                              'Abweichender Profilstand auf dem Sync-Dienst erkannt. Sicherung wurde zum Schutz vor Überschreiben abgebrochen.',
+                              'Abweichender Profilstand auf dem Online-Postfach erkannt. Sicherung wurde zum Schutz vor Überschreiben abgebrochen.',
                           )
                         : hasStale
                           ? t(
                                 'settings.syncBackupStaleLocal',
-                                'Auf dem Sync-Dienst liegt eine neuere Sicherung vor. Upload wurde abgebrochen, um nichts zu überschreiben.',
+                                'Auf dem Online-Postfach liegt eine neuere Sicherung vor. Upload wurde abgebrochen, um nichts zu überschreiben.',
                             )
                           : t('settings.syncBackupFailed', {
                                 error: translateErrorList(res.errors, t, ', '),
@@ -1007,7 +1007,7 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                                         {t('settings.syncQuotaExceededNotice', {
                                             hosts: syncOverview!.quotaExceededHosts!.join(', '),
                                             defaultValue:
-                                                'Speicherplatz beim Sync-Dienst voll ({{hosts}}). Bitte nutze oder ergänze einen Gemeinschaftsserver.',
+                                                'Speicherplatz beim Online-Postfach voll ({{hosts}}). Bitte nutze oder ergänze einen Gemeinschaftsserver.',
                                         })}
                                     </span>
                                 </div>

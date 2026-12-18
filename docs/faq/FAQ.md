@@ -437,7 +437,7 @@ The core library provides a high-level `AppService` facade that handles session 
 
 All data is stored as **encrypted JSON files** on the local filesystem using `human_money_core`'s concrete `FileStorage` with atomic `WalletSeal` rollback protection (no external database). This means:
 
-- Your wallet data never leaves your device unless you explicitly create encrypted backups (`.hmcbackup`, zero-knowledge `humoco-sync`, or Social Recovery shares).
+- Your wallet data never leaves your device unless you explicitly create encrypted backups (`.hmcbackup`, zero-knowledge `human-money-postbox`, or Social Recovery shares).
 - **A note on backups:** Always use the built-in backup/restore and Device Handover workflows rather than manually copying old wallet directories. Restoring an outdated file copy manually can cause accidental double-spending of already transferred vouchers.
 - No database server to install or maintain.
 
@@ -445,7 +445,7 @@ All data is stored as **encrypted JSON files** on the local filesystem using `hu
 
 Layer 2 is an **optional enhancement** — not required for the system to work:
 
-- Decentralized `humoco-sync` Sync-Lock committees (1–5 blind collision lock servers, PHP shared hosting or Rust daemon) check spent output commitments blindly.
+- Decentralized `human-money-postbox` `N = 1` blind collision lock servers (PHP shared hosting or Rust daemon) check spent output commitments blindly.
 - Enables **preventive** double-spend protection before accepting a voucher, shown as a simple traffic-light risk indicator.
 - Requires **no blockchain or global consensus** — and every core flow still works 100% offline.
 
@@ -484,7 +484,7 @@ The app is in **beta** (`v0.7.0-beta`). Core and comfort features implemented an
 - ✅ Voucher creation, signing, and multi-signature workflows
 - ✅ Sending and receiving value transfers (3 encryption modes + Stealth Mode)
 - ✅ Offline-First Web of Trust trust ratings, `<TrustBadge />`, `.wot` containers & transaction piggybacking
-- ✅ Optional Sync-Lock L2 double-spend protection, zero-knowledge comfort sync (`humoco-sync`), Marketplace & Social Recovery
+- ✅ Optional Sync-Lock L2 double-spend protection, zero-knowledge comfort postbox (`human-money-postbox`), Marketplace & Social Recovery
 - ✅ Decentralized fraud/conflict detection and management (`SST V5`)
 - ✅ Localization in 5 languages (`EN`, `DE`, `ES`, `FR`, `IT`)
 

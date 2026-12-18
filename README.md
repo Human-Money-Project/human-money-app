@@ -15,7 +15,7 @@ An open-source **desktop and mobile app** for human-issued, offline-first, trust
 [![Languages](https://img.shields.io/badge/languages-EN%20%7C%20DE%20%7C%20ES%20%7C%20FR%20%7C%20IT-green)](#-localization)
 [![Status: Beta](https://img.shields.io/badge/status-Pre--Launch%20Beta-orange)](#%EF%B8%8F-status--disclaimer)
 
-> **Pre-Launch Beta (`v0.9.1`):** Start 100% offline in seconds with built-in test vouchers (**FreeTaler**), explore local trust circles and the marketplace, or host your own lightweight community sync mailbox. Not recommended for high-value production use until v1.0 launch.
+> **Pre-Launch Beta (`v0.9.1`):** Start 100% offline in seconds with built-in test vouchers (**FreeTaler**), explore local trust circles and the marketplace, or host your own lightweight community postbox. Not recommended for high-value production use until v1.0 launch.
 
 </div>
 
@@ -84,8 +84,8 @@ Every voucher is a self-contained, cryptographically chained JSON document (`Pro
 
 - **Offline Safety (`SST V5`):** If someone deliberately double-spends a voucher offline, conflicting signatures contain a Pedersen-VRF Sigma proof (`SST V5`) that mathematically exposes the offender's identity when paths converge — while honest mistakes (like an accidental restore) can be resolved transparently with the affected party through social reconciliation.
 - **Two Honest Signals:** The app clearly separates *"Do I know and trust the issuer?"* (Web of Trust) from *"Was double-spending checked online?"* (optional Layer-2 lock check). Offline payments among people you trust are normal everyday life.
-- **Optional Online Postbox & Lock ([`humoco-sync`](https://github.com/Human-Money-Project/humoco-sync)):** Want automatic delivery, encrypted backups, and preventive double-spend checks with strangers? Connect a public community sync service or export a **pre-configured 7-file PHP ZIP** (runs on ordinary shared web hosting) or Rust server bundle right from **Settings**.
-- **Permanent Phase-2 Horizon ([`human-money-node`](https://github.com/Human-Money-Project/human-money-node)):** As communities grow, cooperative notary cells & trust-based alliances (*HMNN v2+*, active `2.0.0-alpha.1`) coexist permanently alongside `humoco-sync` on equal footing — giving groups worldwide stranger-protection with zero blockchain and zero Euro protocol clearing.
+- **Optional Online Postbox & Lock ([`human-money-postbox`](https://github.com/Human-Money-Project/human-money-postbox)):** Want automatic delivery, encrypted backups, and preventive double-spend checks with strangers? Connect a public community postbox or export a **pre-configured 7-file PHP ZIP** (runs on ordinary shared web hosting) or Rust postbox bundle right from **Settings**.
+- **Permanent Phase-2 Horizon ([`human-money-node`](https://github.com/Human-Money-Project/human-money-node)):** As communities grow, cooperative notary cells & trust-based alliances (*HMNN v2+*, active `2.0.0-alpha.1`) coexist permanently alongside `human-money-postbox` on equal footing — giving groups worldwide stranger-protection with zero blockchain and zero Euro protocol clearing.
 
 ---
 
@@ -119,7 +119,7 @@ A **standard** defines the rules for a voucher type (unit, divisibility, validit
 - **Backup, Emergency Sheet & Social Recovery:** Encrypted `.hmcbackup` exports, printable 1-page Emergency Kits (`@media print`), `WalletSeal` rollback protection, and Shamir GF(256) Guardian Recovery via trusted contacts.
 
 ### 📬 Zero-Knowledge Comfort Sync & Self-Hosting
-- **Own Sync Service in Minutes:** Export an overwrite-safe 7-file PHP archive or turnkey Rust/Docker setup directly inside Settings.
+- **Own Postbox in Minutes:** Export an overwrite-safe 7-file PHP archive or turnkey Rust/Docker setup directly inside Settings.
 - **Guided Host Relocation & Orderly Sunset:** Move your server domain cleanly in two guided steps or wind down a server gracefully without stranding active vouchers.
 - **Encrypted Cloud Backups & Async Inbox:** AEAD-encrypted backups (`HMBKP002` + delta channel) and ticket-authenticated async payments (`HMPOST02`) — servers never see plaintext vouchers, contacts, or balances.
 - **Signed Update Checks:** Opt-in, zero-tracking update verification using offline Ed25519 release manifests.
@@ -152,7 +152,7 @@ graph TD
     end
 
     subgraph OptionalL2["Optional Zero-Knowledge Layer 2 (Coexisting)"]
-        Sync["humoco-sync (v1.0 Online-Postfach\nN = 1 Lock, PHP >= 8.1 / Rust)"]
+        Sync["human-money-postbox (v1.0 Online-Postfach\nN = 1 Lock, PHP >= 8.1 / Rust)"]
         Node["human-money-node (Phase-2 Active\nHMNN v2+ Notary Cells & Alliances)"]
     end
 
@@ -167,7 +167,7 @@ graph TD
 - [`human-money-core`](https://github.com/Human-Money-Project/human-money-core) — Sovereign L1 voucher engine, SST V5, CEL, `FileStorage`, WASM bindings
 - [`humoco-proto`](https://github.com/Human-Money-Project/humoco-proto) — Shared `#![forbid(unsafe_code)]` wire formats & verifiers
 - [`humoco-web-of-trust`](https://github.com/Human-Money-Project/humoco-web-of-trust) — Standalone subjective Web of Trust crate (`ADR 00–10`)
-- [`humoco-sync`](https://github.com/Human-Money-Project/humoco-sync) — Zero-knowledge comfort sync & `N = 1` lock server (PHP & Rust)
+- [`human-money-postbox`](https://github.com/Human-Money-Project/human-money-postbox) — Zero-knowledge comfort postbox & `N = 1` lock server (PHP & Rust)
 - [`human-money-node`](https://github.com/Human-Money-Project/human-money-node) — Phase-2 cooperative notary cells & alliances (`2.0.0-alpha.1`)
 
 ---
@@ -182,7 +182,7 @@ graph TD
 
 ### Clone & Run Locally
 
-`human-money-app` links its sibling Rust crates (`human-money-core`, `humoco-proto`, `humoco-web-of-trust`, and `humoco-sync`) from a shared parent folder:
+`human-money-app` links its sibling Rust crates (`human-money-core`, `humoco-proto`, `humoco-web-of-trust`, and `human-money-postbox`) from a shared parent folder:
 
 ```sh
 # 1. Clone the sibling repositories side-by-side
@@ -190,7 +190,7 @@ git clone https://github.com/Human-Money-Project/human-money-app.git
 git clone https://github.com/Human-Money-Project/human-money-core.git
 git clone https://github.com/Human-Money-Project/humoco-proto.git
 git clone https://github.com/Human-Money-Project/humoco-web-of-trust.git
-git clone https://github.com/Human-Money-Project/humoco-sync.git
+git clone https://github.com/Human-Money-Project/human-money-postbox.git
 
 # 2. Install frontend dependencies and start Desktop dev mode
 cd human-money-app
@@ -230,7 +230,7 @@ The **Menschlich Miteinander** association supports this project. Their mission:
 
 ## ⚠️ Status & Disclaimer
 
-This software is in **Pre-Launch Beta (`v0.9.1`)**. Core voucher, Web of Trust, marketplace, backup, and `humoco-sync` workflows are thoroughly tested and ready for community pilots, experimentation, and developer evaluation — not yet for high-value production use. This is **not** a cryptocurrency, investment instrument, or financial product.
+This software is in **Pre-Launch Beta (`v0.9.1`)**. Core voucher, Web of Trust, marketplace, backup, and `human-money-postbox` workflows are thoroughly tested and ready for community pilots, experimentation, and developer evaluation — not yet for high-value production use. This is **not** a cryptocurrency, investment instrument, or financial product.
 
 ## 📄 License
 

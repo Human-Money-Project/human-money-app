@@ -251,7 +251,7 @@ export const ShareCardPanel: React.FC<ShareCardPanelProps> = ({
                             <div className="text-xs p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 flex items-start gap-2 text-left mt-2">
                                 <Info size={16} className="text-amber-600 shrink-0 mt-0.5" />
                                 <p className="leading-relaxed">
-                                    {t('marketplace.qrPartialNotice', 'Der QR-Code enthält die wichtigsten Angaben. Den Rest bekommt dein Gegenüber über den Sync-Dienst oder als Datei.')}
+                                    {t('marketplace.qrPartialNotice', 'Der QR-Code enthält die wichtigsten Angaben. Den Rest bekommt dein Gegenüber über das Online-Postfach oder als Datei.')}
                                 </p>
                             </div>
                         )}

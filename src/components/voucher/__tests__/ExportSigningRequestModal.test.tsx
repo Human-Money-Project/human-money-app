@@ -266,7 +266,7 @@ describe('ExportSigningRequestModal', () => {
         }
       });
 
-      expect(screen.getByText(/deposited to 2 sync service/i)).toBeInTheDocument();
+      expect(screen.getByText(/deposited to 2 postbox/i)).toBeInTheDocument();
       act(() => {
         vi.advanceTimersByTime(1599);
       });

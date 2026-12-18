@@ -248,7 +248,7 @@ export const GuardianSetupModal: React.FC<GuardianSetupModalProps> = ({
                           })
                         : t(
                               'backup.guardianSetupSyncUnreachable',
-                              'Die Vertrauenskontakte wurden gespeichert, aber keiner ihrer Sync-Dienste war erreichbar. Bitte synchronisiere erneut oder stelle sicher, dass ein aktiver Sync-Dienst verbunden ist.'
+                              'Die Vertrauenskontakte wurden gespeichert, aber keines ihrer Online-Postfächer war erreichbar. Bitte synchronisiere erneut oder stelle sicher, dass ein aktives Online-Postfach verbunden ist.'
                           )
                 );
                 onSuccess?.();

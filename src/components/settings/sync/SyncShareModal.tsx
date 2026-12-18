@@ -56,7 +56,7 @@ export const SyncShareModal: React.FC<SyncShareModalProps> = ({
 
     const resolvedTitle =
         title ||
-        t('settings.syncShareModalTitle', 'Sync-Dienst teilen');
+        t('settings.syncShareModalTitle', 'Online-Postfach teilen');
 
     return (
         <ModalShell
@@ -120,7 +120,7 @@ export const SyncShareModal: React.FC<SyncShareModalProps> = ({
                               )
                             : t(
                                   'settings.syncShareNoticePublic',
-                                  'Öffentlich erreichbarer Sync-Dienst: Jeder mit diesem Link oder QR-Code kann den Dienst zum Verbinden prüfen.',
+                                  'Öffentlich erreichbares Online-Postfach: Jeder mit diesem Link oder QR-Code kann den Dienst zum Verbinden prüfen.',
                               )}
                     </p>
                 </div>

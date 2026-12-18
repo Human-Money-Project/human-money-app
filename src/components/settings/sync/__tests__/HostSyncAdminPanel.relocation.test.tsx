@@ -100,7 +100,7 @@ describe('HostSyncAdminPanel Stage 4B 2-step relocation', () => {
 
     await userEvent.click(
       screen.getByRole('button', {
-        name: /Sync-Dienst abkündigen \/ umziehen|Deprecate \/ migrate sync service/i,
+        name: /Online-Postfach abkündigen \/ umziehen|Deprecate \/ migrate postbox/i,
       }),
     );
 

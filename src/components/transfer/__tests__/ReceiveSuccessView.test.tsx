@@ -26,7 +26,7 @@ describe('ReceiveSuccessView payment evidence', () => {
       expect(screen.getByTestId('l2-status-pill')).toHaveTextContent(/Unverified|Ungeprüft/i);
       expect(screen.queryByTestId('l2-quorum-count')).not.toBeInTheDocument();
       fireEvent.click(screen.getByTestId('l2-toggle-details'));
-      expect(screen.getByText(/Keine Verbindung zu einem Sync-Dienst|No sync service connection/)).toBeInTheDocument();
+      expect(screen.getByText(/Keine Verbindung zu einem Online-Postfach|No postbox connection/)).toBeInTheDocument();
     },
   );
 
@@ -662,7 +662,7 @@ describe('ReceiveSuccessView payment evidence', () => {
     );
 
     expect(screen.queryByText(/Offline-only voucher \(N = 0\)/)).not.toBeInTheDocument();
-    expect(screen.getByTestId('goods-release-card')).toHaveTextContent(/No sync service connection|Keine Verbindung zu einem Sync-Dienst/i);
+    expect(screen.getByTestId('goods-release-card')).toHaveTextContent(/No postbox connection|Keine Verbindung zu einem Online-Postfach/i);
   });
 
   it('never shows yellow witness reassurance together with red quarantined/victim warning when both witness summary and quarantine verdict exist', () => {

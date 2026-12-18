@@ -698,7 +698,7 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
                       }
                     : {
                           type: 'success',
-                          message: t('settings.syncProbeSuccess', 'Sync-Dienste erfolgreich geprüft.'),
+                          message: t('settings.syncProbeSuccess', 'Online-Postfächer erfolgreich geprüft.'),
                       },
             );
         });
@@ -771,8 +771,8 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
             setFeedback({
                 type: 'success',
                 message: opts.clearRevocation
-                    ? t('settings.syncHostRevokeCleared', 'Abkündigung für Sync-Dienst wurde aufgehoben.')
-                    : t('settings.syncHostRevokeSaved', 'Abkündigung für Sync-Dienst wurde veröffentlicht.'),
+                    ? t('settings.syncHostRevokeCleared', 'Abkündigung für Online-Postfach wurde aufgehoben.')
+                    : t('settings.syncHostRevokeSaved', 'Abkündigung für Online-Postfach wurde veröffentlicht.'),
             });
         }, protectCommandOptions('revoke_own_sync_server'));
 
@@ -787,7 +787,7 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
                 type: 'success',
                 message: t(
                     'settings.syncHostRelocateCompleted',
-                    'Umzug abgeschlossen: Der neue Sync-Dienst ist jetzt aktiv.'
+                    'Umzug abgeschlossen: Das neue Online-Postfach ist jetzt aktiv.'
                 ),
             });
         }, protectCommandOptions('complete_own_sync_relocation'));

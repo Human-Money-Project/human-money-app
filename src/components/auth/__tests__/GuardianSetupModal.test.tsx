@@ -287,7 +287,7 @@ describe('GuardianSetupModal Component', () => {
 
         await waitFor(() => {
             expect(screen.getByTestId('guardian-setup-unreachable-warning')).toHaveTextContent(
-                'none of their sync services were reachable'
+                'none of their postboxes were reachable'
             );
         });
 

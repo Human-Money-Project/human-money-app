@@ -400,25 +400,25 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
         if (rateLimitSeconds > 0) {
             return t(
                 "statusChip.syncRateLimited",
-                "Sync-Dienst bremst Anfragen vorübergehend ab (noch {{seconds}}s warten).",
+                "Online-Postfach bremst Anfragen vorübergehend ab (noch {{seconds}}s warten).",
                 { seconds: rateLimitSeconds },
             );
         }
         if (syncHasQuotaExceeded) {
             return t(
                 "statusChip.syncQuotaExceeded",
-                "Speicherplatz beim Sync-Dienst voll ({{hosts}}).",
+                "Speicherplatz beim Online-Postfach voll ({{hosts}}).",
                 { hosts: (syncOverview.quotaExceededHosts || []).join(", ") },
             );
         }
         if ((syncOverview.failingCount ?? 0) > 0) {
-            return t("statusChip.syncFailing", "Mindestens ein Sync-Dienst ist derzeit nicht erreichbar.");
+            return t("statusChip.syncFailing", "Mindestens ein Online-Postfach ist derzeit nicht erreichbar.");
         }
         if (syncOverview.connectedCount === 0) {
             if ((syncOverview.pendingAuthCount ?? 0) > 0) {
                 return t("statusChip.syncPendingAuth", "Sync wartet auf Freigabe.");
             }
-            return t("statusChip.syncOptionalHint", "Optional: Sync-Dienst für automatischen Abgleich einrichten.");
+            return t("statusChip.syncOptionalHint", "Optional: Online-Postfach für automatischen Abgleich einrichten.");
         }
         if (syncOverview.isStarterOnly) {
             return t(
@@ -426,7 +426,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                 "Starthilfe-Sync aktiv (vorübergehend) – bald Gemeinschaftsserver nutzen.",
             );
         }
-        return t("statusChip.syncOk", "Verbunden mit {{count}} Sync-Dienst(en).", {
+        return t("statusChip.syncOk", "Verbunden mit {{count}} Online-Postfach/Postfächern.", {
             count: syncOverview.connectedCount,
         });
     };
@@ -444,7 +444,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
         if (protectionIsOfflineOnly) {
             return t(
                 "statusChip.voucherProtectionOffline",
-                "Offline-Schutz aktiv (Fälschungsschutz) – ohne Sync-Dienst keine Online-Konfliktprüfung.",
+                "Offline-Schutz aktiv (Fälschungsschutz) – ohne Online-Postfach keine Online-Konfliktprüfung.",
             );
         }
         return t("statusChip.voucherProtectionOk", "Gutscheinschutz aktiv – Fälschungsschutz & Konfliktprüfung bereit.");
@@ -591,7 +591,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                                     <div className="flex items-center gap-1.5">
                                         <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${getRowDot(syncLevel, syncIsOptional)}`} />
                                         <p className="text-xs font-bold text-theme-primary">
-                                            {t("statusChip.syncTitle", "Sync-Dienst")}
+                                            {t("statusChip.syncTitle", "Online-Postfach")}
                                         </p>
                                     </div>
                                     <p className="text-xs text-theme-light mt-0.5 leading-tight">

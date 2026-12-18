@@ -216,7 +216,7 @@ describe('ContactDialog Component', () => {
     fireEvent.click(deleteBtn);
 
     // Confirmation appears
-    expect(screen.getByText(/contacts\.syncDeleteConfirm|Really remove sync service\?|Wirklich entfernen\?/i)).toBeInTheDocument();
+    expect(screen.getByText(/contacts\.syncDeleteConfirm|Really remove postbox\?|Wirklich entfernen\?/i)).toBeInTheDocument();
 
     // Confirm deletion
     const confirmBtn = screen.getByRole('button', { name: /contacts\.syncDeleteConfirmBtn|Yes|Ja/i });
@@ -320,7 +320,7 @@ describe('ContactDialog Component', () => {
     fireEvent.click(screen.getByTestId('contact-syncs-edit-toggle'));
 
     // Input field should not be present; limit message shown
-    expect(screen.getByText(/contacts\.syncMaxReached|Maximal 3 Sync-Dienste erlaubt|Maximum 3 sync services allowed/i)).toBeInTheDocument();
+    expect(screen.getByText(/contacts\.syncMaxReached|Maximal 3 Online-Postfächer erlaubt|Maximum 3 postboxes allowed/i)).toBeInTheDocument();
     expect(screen.queryByPlaceholderText(/https:\/\/sync-server\./i)).not.toBeInTheDocument();
   });
 
@@ -457,7 +457,7 @@ describe('ContactDialog Component', () => {
     fireEvent.click(probeBtn);
 
     await waitFor(() => {
-      expect(screen.getByText(/Could not reach sync service|Sync-Dienst konnte nicht erreicht werden/i)).toBeInTheDocument();
+      expect(screen.getByText(/Could not reach postbox|Online-Postfach konnte nicht erreicht werden/i)).toBeInTheDocument();
     });
     expect(screen.queryByText('broken.example.com')).not.toBeInTheDocument();
 

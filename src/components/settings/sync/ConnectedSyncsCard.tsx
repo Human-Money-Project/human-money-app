@@ -415,10 +415,10 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                             const localizedSourceLabel = (() => {
                                 const raw = drop.sourceLabel?.trim();
                                 if (!raw) return displayUrl;
-                                if (raw === 'Eigener Sync-Dienst') {
-                                    return t('settings.syncBadgeKindOwn', 'Eigener Dienst');
+                                if (raw === 'Eigenes Online-Postfach') {
+                                    return t('settings.syncBadgeKindOwn', 'Eigenes Postfach');
                                 }
-                                if (raw === 'Öffentlicher Sync-Dienst' || raw === 'Ausgewählter Sync-Dienst') {
+                                if (raw === 'Öffentliches Online-Postfach' || raw === 'Ausgewähltes Online-Postfach') {
                                     return displayUrl;
                                 }
                                 if (raw === 'Unbenannter Kontakt' || raw === 'Visitenkarte' || raw === 'Kontakt') {
@@ -426,7 +426,7 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                 }
                                 return raw;
                             })();
-                            const isRawUrlLabel = drop.sourceLabel?.trim() === 'Ausgewählter Sync-Dienst';
+                            const isRawUrlLabel = drop.sourceLabel?.trim() === 'Ausgewähltes Online-Postfach';
                             const isContactDiscovered = !isOwn && !isPublic && !isRawUrlLabel;
                             const additionalCount = drop.additionalSourceCount ?? 0;
                             const kindLabel = isOwn
@@ -701,7 +701,7 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                                     data-testid={`unified-sync-adopt-replacement-btn-${idx}`}
                                                     className="gap-1.5 text-[11px] h-7 px-2.5"
                                                 >
-                                                    <span>{t('settings.syncUseReplacement', 'Neuen Sync-Dienst übernehmen')}</span>
+                                                    <span>{t('settings.syncUseReplacement', 'Neues Online-Postfach übernehmen')}</span>
                                                 </Button>
                                             </div>
                                         )}

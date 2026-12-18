@@ -382,7 +382,7 @@ export function SettingsView({ onBack }: SettingsViewProps) {
                     />
                 </div>
                 <Disclosure
-                    title={t('settings.manageSyncServicesSimpleToggle', 'Sync-Dienste verwalten')}
+                    title={t('settings.manageSyncServicesSimpleToggle', 'Online-Postfächer verwalten')}
                     open={simpleSyncDisclosureOpen}
                     onOpenChange={setSimpleSyncDisclosureOpen}
                     toggleTestId="simple-manage-syncs-toggle"

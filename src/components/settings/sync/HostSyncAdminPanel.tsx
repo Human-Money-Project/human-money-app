@@ -197,7 +197,7 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
         try {
             const bytes = await marketService.exportSyncUpdateZip();
             const res = await saveBytesToFile(bytes, {
-                defaultFilename: 'humoco-sync-update.zip',
+                defaultFilename: 'postbox-update.zip',
                 filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
             });
             if (res) {
@@ -205,7 +205,7 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                     type: 'success',
                     message: t('settings.syncHostUpdateZipSaved', {
                         defaultValue:
-                            'humoco-sync-update.zip saved (without config.php/.htaccess — safe to unpack over existing webspace files).',
+                            'postbox-update.zip saved (without config.php/.htaccess — safe to unpack over existing webspace files).',
                     }),
                 });
             }
@@ -344,7 +344,7 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                                 {t('settings.syncHostServerVersionLabel', {
                                     version: adminStatus.serverVersion,
                                     runtime: adminStatus.serverRuntime || 'php',
-                                    defaultValue: 'Sync Service: v{{version}} ({{runtime}})',
+                                    defaultValue: 'Postbox: v{{version}} ({{runtime}})',
                                 })}
                             </p>
                         )}
@@ -628,7 +628,7 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                         <span>
                             {t(
                                 'settings.syncHostExportUpdateZipButton',
-                                'PHP-Update-ZIP erzeugen (humoco-sync-update.zip)',
+                                'PHP-Update-ZIP erzeugen (postbox-update.zip)',
                             )}
                         </span>
                     </Button>
@@ -642,7 +642,7 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                     className="gap-1.5 text-xs"
                 >
                     <ExternalLink size={13} />
-                    <span>{t('settings.syncHostRustReleaseButton', 'Rust-Sync-Release')}</span>
+                    <span>{t('settings.syncHostRustReleaseButton', 'Rust-Postfach-Release')}</span>
                 </Button>
                 <Button
                     type="button"
@@ -669,7 +669,7 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                     className="gap-1.5 text-xs max-w-full whitespace-normal text-left"
                 >
                     <AlertTriangle size={13} />
-                    <span>{t('settings.syncHostRevokeButton', 'Sync-Dienst abkündigen / umziehen')}</span>
+                    <span>{t('settings.syncHostRevokeButton', 'Online-Postfach abkündigen / umziehen')}</span>
                 </Button>
                 <Button
                     type="button"
@@ -689,7 +689,7 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                     className="p-4 bg-sky-50/70 border border-sky-200 rounded-2xl space-y-3 text-xs"
                 >
                     <h4 className="font-bold text-sky-950">
-                        {t('settings.syncHostSunsetPanelTitle', 'Sync-Dienst geordnet beenden')}
+                        {t('settings.syncHostSunsetPanelTitle', 'Online-Postfach geordnet beenden')}
                     </h4>
                     <p className="text-[11px] text-sky-900 leading-relaxed" data-testid="sync-host-sunset-safe-date">
                         {adminStatus.maxActiveLockQuarter != null && safeShutdownDate
@@ -776,7 +776,7 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
             {isRevokeModalOpen && (
                 <div className="p-4 bg-amber-50/70 border border-amber-200 rounded-2xl space-y-3 text-xs">
                     <h4 className="font-bold text-amber-900">
-                        {t('settings.syncHostRevokeModalTitle', 'Sync-Dienst abkündigen oder umziehen')}
+                        {t('settings.syncHostRevokeModalTitle', 'Online-Postfach abkündigen oder umziehen')}
                     </h4>
                     <p className="text-[11px] text-amber-800 leading-relaxed">
                         {t(

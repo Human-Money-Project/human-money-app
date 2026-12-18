@@ -1170,18 +1170,20 @@ mod tests {
                 min_safe_version: None,
                 requires_backup_notice: true,
                 notes_i18n: notes,
-                release_url: "https://github.com/Human-Money-Project/human-money-app/releases/tag/v1.0.0"
-                    .to_string(),
+                release_url:
+                    "https://github.com/Human-Money-Project/human-money-app/releases/tag/v1.0.0"
+                        .to_string(),
                 artifacts,
             },
             sync: ReleaseSyncSection {
                 latest_version: "0.1.6".to_string(),
                 min_protocol_version: 1,
                 security: false,
-                php_zip_url: "https://example.org/humoco-sync-php-0.1.6.zip".to_string(),
+                php_zip_url: "https://example.org/human-money-postbox-php-0.1.6.zip".to_string(),
                 php_zip_sha256: "ef".repeat(32),
-                release_url: "https://github.com/Human-Money-Project/humoco-sync/releases/tag/v0.1.6"
-                    .to_string(),
+                release_url:
+                    "https://github.com/Human-Money-Project/human-money-postbox/releases/tag/v0.1.6"
+                        .to_string(),
             },
             starter_sync_urls: Vec::new(),
         }

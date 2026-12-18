@@ -807,7 +807,7 @@ describe('StatusChip Component', () => {
         expect(protRow.querySelector('.bg-slate-400')).toBeInTheDocument();
         expect(protRow.querySelector('.bg-emerald-500')).not.toBeInTheDocument();
         expect(protRow).toHaveTextContent(
-            'Offline-Schutz aktiv (Fälschungsschutz) – ohne Sync-Dienst keine Online-Konfliktprüfung.',
+            'Offline-Schutz aktiv (Fälschungsschutz) – ohne Online-Postfach keine Online-Konfliktprüfung.',
         );
     });
 
@@ -899,8 +899,8 @@ describe('StatusChip Component', () => {
         fireEvent.click(screen.getByTestId('status-chip-button'));
         const syncRow = screen.getByTestId('status-chip-row-sync');
 
-        expect(syncRow).toHaveTextContent('Mindestens ein Sync-Dienst ist derzeit nicht erreichbar.');
-        expect(syncRow).not.toHaveTextContent('Optional: Sync-Dienst');
+        expect(syncRow).toHaveTextContent('Mindestens ein Online-Postfach ist derzeit nicht erreichbar.');
+        expect(syncRow).not.toHaveTextContent('Optional: Online-Postfach');
         expect(syncRow).toHaveTextContent(/Zuletzt aktualisiert:/i);
         expect(within(syncRow).getByTestId('status-chip-sync-now-btn')).toBeInTheDocument();
         expect(within(syncRow).getByRole('button', { name: 'Öffnen' })).toBeInTheDocument();

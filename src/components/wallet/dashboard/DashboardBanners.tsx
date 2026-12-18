@@ -226,11 +226,11 @@ export function DashboardBanners({
                                           : walletSyncAlert.kind === 'server_rollback'
                                             ? t(
                                                   'dashboard.syncAlertRollbackTitle',
-                                                  'Zurückgesetzter Sync-Dienst erkannt',
+                                                  'Zurückgesetzter Online-Postfach erkannt',
                                               )
                                             : t(
                                                   'dashboard.syncAlertDataLossTitle',
-                                                  'Unerwarteter Datenverlust auf dem Sync-Dienst',
+                                                  'Unerwarteter Datenverlust auf dem Online-Postfach',
                                               )}
                                 </h3>
                                 {!isCriticalSyncAlert && onDismissSyncAlert && (
@@ -274,7 +274,7 @@ export function DashboardBanners({
                                     <p className="text-[11px] font-medium opacity-80">
                                         {t(
                                             'dashboard.syncAlertAckProof',
-                                            'Signierte Empfangsbestätigung des Sync-Dienstes liegt als Nachweis vor.',
+                                            'Signierte Empfangsbestätigung des Online-Postfachs liegt als Nachweis vor.',
                                         )}
                                     </p>
                                 )}
@@ -331,7 +331,7 @@ export function DashboardBanners({
                                         >
                                             {t(
                                                 'dashboard.syncAlertOpenSync',
-                                                'Sync-Dienste prüfen',
+                                                'Online-Postfächer prüfen',
                                             )}
                                             <ArrowUpRight size={13} />
                                         </button>
@@ -1136,13 +1136,13 @@ export function DashboardBanners({
                         </div>
                         <div className="min-w-0">
                             <p className="font-bold text-sm text-theme-secondary">
-                                {t('dashboard.soleDeprecatingSyncTitle', 'Dein Sync-Dienst läuft aus')}
+                                {t('dashboard.soleDeprecatingSyncTitle', 'Dein Online-Postfach läuft aus')}
                             </p>
                             <p className="text-xs text-theme-light">
                                 {t('dashboard.soleDeprecatingSyncDesc', {
                                     date: formatUtcCalendarDate(soleDeprecatingSunsetAt),
                                     defaultValue:
-                                        'Dein einziger Sync-Dienst wird am {{date}} abgeschaltet. Verbinde rechtzeitig einen weiteren Sync-Dienst.',
+                                        'Dein einziges Online-Postfach wird am {{date}} abgeschaltet. Verbinde rechtzeitig ein weiteres Online-Postfach.',
                                 })}
                             </p>
                         </div>
@@ -1155,7 +1155,7 @@ export function DashboardBanners({
                         onClick={() => onNavigate({ view: 'settings', initialSection: 'sync' })}
                         className="shrink-0"
                     >
-                        {t('dashboard.syncAlertOpenSync', 'Sync-Dienste öffnen')}
+                        {t('dashboard.syncAlertOpenSync', 'Online-Postfächer öffnen')}
                     </Button>
                 </Card>
             )}

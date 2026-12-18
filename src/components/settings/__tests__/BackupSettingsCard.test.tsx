@@ -636,7 +636,7 @@ describe('BackupSettingsCard', () => {
         expect(screen.getByText('No sync folder configured.')).toBeInTheDocument();
         expect((screen.getByDisplayValue('mnemonic_only') as HTMLInputElement).checked).toBe(true);
         await waitFor(() => {
-            expect(screen.getByText(/No Sync Service authorized for backups/i)).toBeInTheDocument();
+            expect(screen.getByText(/No Postbox authorized for backups/i)).toBeInTheDocument();
         });
 
         // Update config props externally -> syncFolder & protectionMode must sync
@@ -748,12 +748,12 @@ describe('BackupSettingsCard', () => {
 
         renderCard(createDefaultConfig(), onConfigUpdated);
 
-        fireEvent.click(screen.getByRole('button', { name: 'Back up to sync service now' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Back up to postbox now' }));
 
         await waitFor(() => {
             expect(backupService.syncBackup).toHaveBeenCalledWith('mock-wallet-pw');
             expect(
-                screen.getByText('Backup successfully updated in 2 sync service(s).')
+                screen.getByText('Backup successfully updated in 2 postbox(es).')
             ).toBeInTheDocument();
             expect(onConfigUpdated).toHaveBeenCalled();
         });
@@ -779,13 +779,13 @@ describe('BackupSettingsCard', () => {
 
         renderCard(createDefaultConfig(), onConfigUpdated);
 
-        const syncBtn = screen.getByRole('button', { name: 'Back up to sync service now' });
+        const syncBtn = screen.getByRole('button', { name: 'Back up to postbox now' });
         fireEvent.click(syncBtn);
 
         await waitFor(() => {
             expect(
                 screen.getByText(
-                    'No sync service authorized for backup channel. Please authorize in sync service settings.'
+                    'No postbox authorized for backup channel. Please authorize in postbox settings.'
                 )
             ).toBeInTheDocument();
         });
@@ -794,7 +794,7 @@ describe('BackupSettingsCard', () => {
 
         await waitFor(() => {
             expect(
-                screen.getByText('Failed to back up to sync service: HTTP 503')
+                screen.getByText('Failed to back up to postbox: HTTP 503')
             ).toBeInTheDocument();
         });
         expect(onConfigUpdated).not.toHaveBeenCalled();
@@ -946,7 +946,7 @@ describe('BackupSettingsCard', () => {
 
         fireEvent.click(screen.getByTestId('backup-now-button'));
         await waitFor(() => {
-            expect(screen.getByText(/newer state already exists on the sync service/i)).toBeInTheDocument();
+            expect(screen.getByText(/newer state already exists on the postbox/i)).toBeInTheDocument();
         });
         expect(screen.queryByText(/STALE_LOCAL_BACKUP:/i)).not.toBeInTheDocument();
     });

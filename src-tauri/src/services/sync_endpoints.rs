@@ -526,7 +526,7 @@ pub(crate) fn resolve_all_sync_candidates(
                     ResolvedSyncCandidate {
                         descriptor: desc,
                         kind: SyncEndpointKind::Own,
-                        source_label: "Eigener Sync-Dienst".to_string(),
+                        source_label: "Eigenes Online-Postfach".to_string(),
                         trust_level: None,
                         status,
                         is_authorized,
@@ -562,7 +562,7 @@ pub(crate) fn resolve_all_sync_candidates(
 
     let is_generic_sync_label = |s: &str| {
         let t = s.trim();
-        t.is_empty() || t == "Visitenkarte" || t == "Ausgewählter Sync-Dienst" || t == "Kontakt"
+        t.is_empty() || t == "Visitenkarte" || t == "Ausgewähltes Online-Postfach" || t == "Kontakt"
     };
     let record_source_label = |seen: &mut Vec<String>, label: &str| {
         let t = label.trim();
@@ -675,7 +675,7 @@ pub(crate) fn resolve_all_sync_candidates(
                 ResolvedSyncCandidate {
                     descriptor: desc,
                     kind: SyncEndpointKind::Contact,
-                    source_label: "Ausgewählter Sync-Dienst".to_string(),
+                    source_label: "Ausgewähltes Online-Postfach".to_string(),
                     trust_level: None,
                     status,
                     is_authorized,
@@ -765,7 +765,7 @@ pub(crate) fn resolve_all_sync_candidates(
                 (Some(host), None) => Some(host.to_string()),
                 _ => None,
             })
-            .unwrap_or_else(|| "Öffentlicher Sync-Dienst".to_string());
+            .unwrap_or_else(|| "Öffentliches Online-Postfach".to_string());
 
         if let Some(existing_key) = find_existing_key(&ordered_keys, &map, &desc) {
             if let Some(existing) = map.get_mut(&existing_key) {

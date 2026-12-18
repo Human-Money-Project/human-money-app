@@ -170,12 +170,12 @@ describe('SyncServiceSettingsCard Component', () => {
             </UiModeProvider>
         );
 
-        expect(screen.getByText(/^(Sync-Dienst|Sync Service)$/i)).toBeInTheDocument();
+        expect(screen.getByText(/^(Online-Postfach|Postbox)$/i)).toBeInTheDocument();
         expect(screen.getByText(/Verbundene Dienste|Connected Services/i)).toBeInTheDocument();
         expect(screen.getByText(/Eigenen Dienst bereitstellen|Host Own Service/i)).toBeInTheDocument();
 
         // Check channel labels (Allow Backups duplicate removed in APP-UX-09 P6)
-        expect(screen.getByText(/Postfach aktivieren|mailbox/i)).toBeInTheDocument();
+        expect(screen.getByText(/Postfach aktivieren|Enable Digital Postbox/i)).toBeInTheDocument();
         expect(screen.getByText(/Marktplatz.*synchronisieren|marketplace/i)).toBeInTheDocument();
         expect(screen.getAllByText(/Vertrauens(liste|einstufungen).*teilen|web of trust|trust ratings/i).length).toBeGreaterThan(0);
         expect(screen.queryByText(/Backups erlauben|Cloud-Sicherung nutzen|Allow Backups|Use Cloud Backup/i)).not.toBeInTheDocument();
@@ -190,7 +190,7 @@ describe('SyncServiceSettingsCard Component', () => {
             />
         );
 
-        const mailboxToggle = screen.getByLabelText(/Postfach aktivieren|mailbox/i);
+        const mailboxToggle = screen.getByLabelText(/Postfach aktivieren|postbox/i);
         expect(mailboxToggle).toBeChecked();
 
         fireEvent.click(mailboxToggle);
@@ -243,7 +243,7 @@ describe('SyncServiceSettingsCard Component', () => {
     });
 
     it('switches to host tab and triggers setup ZIP generation', async () => {
-        vi.mocked(save).mockResolvedValue('/tmp/humoco-sync-setup.zip');
+        vi.mocked(save).mockResolvedValue('/tmp/postbox-setup.zip');
         vi.mocked(writeFile).mockResolvedValue(undefined);
         vi.mocked(marketService.prepareSyncSetup).mockResolvedValue({
             descriptor: {
@@ -280,14 +280,14 @@ describe('SyncServiceSettingsCard Component', () => {
         fireEvent.click(hostTabBtn);
 
         await waitFor(() => {
-            expect(screen.getByRole('button', { name: /humoco-sync-setup\.zip herunterladen|Download humoco-sync-setup\.zip/i })).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: /postbox-setup\.zip herunterladen|Download postbox-setup\.zip/i })).toBeInTheDocument();
         });
 
         expect(screen.getByLabelText(/Gesamtspeicher \(MB\)|Total Storage \(MB\)/i)).toHaveValue(2048);
         expect(screen.getByLabelText(/Max\. Mitglieder|Max Members/i)).toHaveValue(300);
         expect(screen.getByLabelText(/Limit pro Nutzer \(MB\)|Limit per User \(MB\)/i)).toHaveValue(25);
 
-        const downloadBtn = screen.getByRole('button', { name: /humoco-sync-setup\.zip herunterladen|Download humoco-sync-setup\.zip/i });
+        const downloadBtn = screen.getByRole('button', { name: /postbox-setup\.zip herunterladen|Download postbox-setup\.zip/i });
         fireEvent.click(downloadBtn);
 
         await waitFor(() => {
@@ -301,7 +301,7 @@ describe('SyncServiceSettingsCard Component', () => {
             );
             expect(save).toHaveBeenCalled();
             expect(writeFile).toHaveBeenCalledWith(
-                '/tmp/humoco-sync-setup.zip',
+                '/tmp/postbox-setup.zip',
                 Uint8Array.from('PK\x03\x04test', (c) => c.charCodeAt(0))
             );
         });
@@ -346,7 +346,7 @@ describe('SyncServiceSettingsCard Component', () => {
         fireEvent.click(hostTabBtn);
 
         await waitFor(() => {
-            expect(screen.getByText(/Eigener Sync-Dienst ist aktiv|Own Sync Service Active/i)).toBeInTheDocument();
+            expect(screen.getByText(/Eigenes Online-Postfach ist aktiv|Own Postbox Active/i)).toBeInTheDocument();
             expect(screen.getByText(/15 \/ 300/)).toBeInTheDocument();
             expect(screen.getByText(/10 \/ 50 MB/)).toBeInTheDocument();
             expect(screen.getByText(/Zugriffsregeln.*aktualisieren|Update Access Rules on Server/i)).toBeInTheDocument();
@@ -759,8 +759,8 @@ describe('SyncServiceSettingsCard Component', () => {
         fireEvent.click(hostTabBtn);
 
         expect(await screen.findByText(/Next steps before entering the URL below:/i)).toBeInTheDocument();
-        expect(screen.getByText(/PHP webspace \(humoco-sync-setup\.zip\)/i)).toBeInTheDocument();
-        expect(screen.getByText(/Rust server \(humoco-sync-rust-setup\.zip\).*config\.toml/i)).toBeInTheDocument();
+        expect(screen.getByText(/PHP webspace \(postbox-setup\.zip\)/i)).toBeInTheDocument();
+        expect(screen.getByText(/Rust postbox \(postbox-rust-setup\.zip\).*config\.toml/i)).toBeInTheDocument();
     });
 
     it('H13: keeps delete confirmation dialog open and renders remote error when remote delete fails', async () => {
@@ -993,7 +993,7 @@ describe('SyncServiceSettingsCard Component', () => {
             </UiModeProvider>
         );
 
-        const mailboxToggle = screen.getByLabelText(/Postfach aktivieren|mailbox/i) as HTMLInputElement;
+        const mailboxToggle = screen.getByLabelText(/Postfach aktivieren|postbox/i) as HTMLInputElement;
         expect(mailboxToggle).toBeChecked();
 
         fireEvent.click(mailboxToggle);
@@ -1132,7 +1132,7 @@ describe('SyncServiceSettingsCard Component', () => {
 
         vi.mocked(marketService.discoverAvailableSyncs).mockResolvedValue([
             mkDrop('https://Own.Example.org/HuMoCo', 'Own', 1),
-            mkDrop('https://Peer.Example.org/CasePath', 'Ausgewählter Sync-Dienst', 2),
+            mkDrop('https://Peer.Example.org/CasePath', 'Ausgewähltes Online-Postfach', 2),
             mkDrop('https://Anon.Example.org', 'Kontakt', 3),
         ]);
         const setSelectedMock = vi.mocked(marketService.setSelectedUploadSyncs);
@@ -1149,7 +1149,7 @@ describe('SyncServiceSettingsCard Component', () => {
             expect(screen.getByText('#1 Active')).toBeInTheDocument();
             expect(screen.getByText('#2 Active')).toBeInTheDocument();
         });
-        expect(screen.queryByText(/Ausgewählter Sync-Dienst/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/Ausgewähltes Online-Postfach/)).not.toBeInTheDocument();
         expect(screen.queryByText(/Via https:\/\/peer/i)).not.toBeInTheDocument();
         const peerRow = screen.getByTestId('unified-sync-row-1');
         expect(within(peerRow).getAllByText('https://peer.example.org/CasePath')[0]).toBeInTheDocument();
@@ -1187,7 +1187,7 @@ describe('SyncServiceSettingsCard Component', () => {
         });
     });
 
-    it('displays host server version, outdated notice when syncLatestVersion is newer, and exports humoco-sync-update.zip', async () => {
+    it('displays host server version, outdated notice when syncLatestVersion is newer, and exports postbox-update.zip', async () => {
         const cfg = createDefaultConfig();
         const adminStatus: FrontendSyncAdminStatus = {
             descriptor: {
@@ -1220,9 +1220,9 @@ describe('SyncServiceSettingsCard Component', () => {
             distChannel: 'appimage',
             canDownloadInstaller: true,
             syncLatestVersion: '0.1.6',
-            syncReleaseUrl: 'https://github.com/Human-Money-Project/humoco-sync/releases/tag/v0.1.6',
+            syncReleaseUrl: 'https://github.com/Human-Money-Project/human-money-postbox/releases/tag/v0.1.6',
         });
-        vi.mocked(save).mockResolvedValueOnce('/tmp/humoco-sync-update.zip');
+        vi.mocked(save).mockResolvedValueOnce('/tmp/postbox-update.zip');
 
         render(
             <UiModeProvider initialMode="expert">
@@ -1242,7 +1242,7 @@ describe('SyncServiceSettingsCard Component', () => {
         await waitFor(() => {
             expect(marketService.exportSyncUpdateZip).toHaveBeenCalledTimes(1);
             expect(writeFile).toHaveBeenCalledWith(
-                '/tmp/humoco-sync-update.zip',
+                '/tmp/postbox-update.zip',
                 new Uint8Array([80, 75, 5, 6]),
             );
             expect(screen.getByTestId('sync-host-update-zip-feedback')).toBeInTheDocument();
@@ -1282,7 +1282,7 @@ describe('SyncServiceSettingsCard Component', () => {
             distChannel: 'appimage',
             canDownloadInstaller: true,
             syncLatestVersion: '0.1.6',
-            syncReleaseUrl: 'https://github.com/Human-Money-Project/humoco-sync/releases/tag/v0.1.6',
+            syncReleaseUrl: 'https://github.com/Human-Money-Project/human-money-postbox/releases/tag/v0.1.6',
         });
 
         render(
@@ -1702,7 +1702,7 @@ describe('SyncServiceSettingsCard Component', () => {
             fireEvent.click(probeBtn);
             await waitFor(() => {
                 expect(screen.getByTestId('unified-sync-title-0')).toHaveTextContent('127.0.0.1:18081');
-                expect(screen.getByText(/At least one sync service is currently unreachable/i)).toBeInTheDocument();
+                expect(screen.getByText(/At least one postbox is currently unreachable/i)).toBeInTheDocument();
                 expect(statusEvents).toBeGreaterThanOrEqual(1);
             });
         } finally {
@@ -1866,7 +1866,7 @@ describe('SyncServiceSettingsCard Component', () => {
                     status: 'pending_auth',
                 },
                 kind: 'public',
-                sourceLabel: 'Ausgewählter Sync-Dienst',
+                sourceLabel: 'Ausgewähltes Online-Postfach',
                 trustLevel: null,
                 activeRank: null,
                 isPaused: false,
@@ -2011,8 +2011,8 @@ describe('SyncServiceSettingsCard Component', () => {
         expect(within(stealthRow).queryByTestId('public-sync-access-key-preview-1')).not.toBeInTheDocument();
     });
 
-    it('generates and saves humoco-sync-rust-setup.zip with optional publicBaseUrl in host wizard', async () => {
-        vi.mocked(save).mockResolvedValue('/tmp/humoco-sync-rust-setup.zip');
+    it('generates and saves postbox-rust-setup.zip with optional publicBaseUrl in host wizard', async () => {
+        vi.mocked(save).mockResolvedValue('/tmp/postbox-rust-setup.zip');
         vi.mocked(writeFile).mockResolvedValue(undefined);
         vi.mocked(marketService.prepareSyncSetup).mockResolvedValue({
             descriptor: {
@@ -2067,11 +2067,11 @@ describe('SyncServiceSettingsCard Component', () => {
             );
             expect(save).toHaveBeenCalledWith(
                 expect.objectContaining({
-                    defaultPath: expect.stringMatching(/humoco-sync-rust-setup\.zip$/),
+                    defaultPath: expect.stringMatching(/postbox-rust-setup\.zip$/),
                 })
             );
             expect(writeFile).toHaveBeenCalledWith(
-                '/tmp/humoco-sync-rust-setup.zip',
+                '/tmp/postbox-rust-setup.zip',
                 Uint8Array.from('PK-rust-starter', (c) => c.charCodeAt(0))
             );
         });

@@ -21,7 +21,7 @@ describe('L2QuorumBadge', () => {
     expect(screen.queryByText(quorum.details!)).not.toBeInTheDocument();
     expect(screen.queryByTestId('l2-toggle-tech-diagnostics')).toBeNull();
     expect(screen.getByTestId('l2-quorum-badge').className).toContain('slate');
-    expect(screen.getByText(/No sync service connection/)).toBeInTheDocument();
+    expect(screen.getByText(/No postbox connection/)).toBeInTheDocument();
   });
 
   it('does not trust standalone confirmation props either', () => {
@@ -61,7 +61,7 @@ describe('L2QuorumBadge', () => {
     expect(screen.queryByTestId('l2-merchant-infobox')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('l2-toggle-details'));
     expect(screen.getByText(/Empfangs-Hinweis|Recipient Guidance/i)).toBeInTheDocument();
-    expect(screen.getByText(/No sync service connection/)).toBeInTheDocument();
+    expect(screen.getByText(/No postbox connection/)).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('l2-toggle-details'));
     expect(screen.queryByTestId('l2-merchant-infobox')).not.toBeInTheDocument();
   });
@@ -72,8 +72,8 @@ describe('L2QuorumBadge', () => {
     expect(screen.getByTestId('l2-status-pill')).toHaveTextContent('Confirmed');
     expect(screen.getByTestId('l2-status-pill')).toHaveTextContent('●●');
     expect(screen.getByTestId('l2-quorum-badge').className).toContain('emerald');
-    expect(screen.getByText(/Enough trusted sync services have secured this payment online/)).toBeInTheDocument();
-    expect(screen.getByTestId('l2-quorum-count')).toHaveTextContent(/3\/4 Sync Services/);
+    expect(screen.getByText(/Enough trusted postboxes have secured this payment online/)).toBeInTheDocument();
+    expect(screen.getByTestId('l2-quorum-count')).toHaveTextContent(/3\/4 Postboxes/);
 
     fireEvent.click(screen.getByTestId('l2-toggle-tech-diagnostics'));
     expect(screen.getByTestId('l2-tech-details')).toHaveTextContent('3/4 (75%)');
@@ -121,7 +121,7 @@ describe('L2QuorumBadge', () => {
       />
     );
     expect(screen.getByText('Restricted (Yellow)')).toBeInTheDocument();
-    expect(screen.getByTestId('l2-quorum-count')).toHaveTextContent('1/3 Sync Services');
+    expect(screen.getByTestId('l2-quorum-count')).toHaveTextContent('1/3 Postboxes');
 
     fireEvent.click(screen.getByTestId('l2-toggle-tech-diagnostics'));
     expect(screen.getByTestId('l2-tech-details')).toHaveTextContent('1/3 (33%)');

@@ -475,7 +475,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                                 !hasMessageSync
                                     ? t(
                                           'messages.contactNoSyncTooltip',
-                                          'Kein Sync-Dienst bei diesem Kontakt hinterlegt',
+                                          'Kein Online-Postfach bei diesem Kontakt hinterlegt',
                                       )
                                     : t('messages.messageContactBtn', 'Nachricht')
                             }

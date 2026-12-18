@@ -101,7 +101,7 @@ export function WotNetworkOptionsPanel({
                                 <span className="font-bold text-amber-950">
                                     {t('contacts.syncRecommendationTitle', 'Empfohlen')}:
                                 </span>{' '}
-                                {t('contacts.syncRecommendationDesc', 'Verbinde einen Sync-Dienst, damit Zahlungen, Gutschein-Garantien und Vertrauenseinstufungen automatisch im Hintergrund fließen und du Dateien nicht manuell austauschen musst.')}
+                                {t('contacts.syncRecommendationDesc', 'Verbinde ein Online-Postfach, damit Zahlungen, Gutschein-Garantien und Vertrauenseinstufungen automatisch im Hintergrund fließen und du Dateien nicht manuell austauschen musst.')}
                             </p>
                         </div>
                         <Button
@@ -112,7 +112,7 @@ export function WotNetworkOptionsPanel({
                             className="self-start sm:self-auto shrink-0 bg-white hover:bg-amber-50 border-amber-200 text-amber-900 font-bold text-xs gap-1.5 shadow-xs"
                         >
                             <Settings size={13} />
-                            <span>{t('contacts.connectSyncServiceBtn', 'Sync-Dienst verbinden')}</span>
+                            <span>{t('contacts.connectSyncServiceBtn', 'Online-Postfach verbinden')}</span>
                         </Button>
                     </div>
                 )}

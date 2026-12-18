@@ -383,7 +383,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                     <span>
                         {t(
                             "messages.asyncBanner",
-                            "Asynchrone Kurznachrichten über Sync-Dienste — Zustellung beim nächsten Abgleich, kein Echtzeit-Chat."
+                            "Asynchrone Kurznachrichten über Online-Postfächer — Zustellung beim nächsten Abgleich, kein Echtzeit-Chat."
                         )}
                     </span>
                 </div>

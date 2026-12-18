@@ -122,7 +122,7 @@ describe('MarketPersonView Component', () => {
 
     render(<MarketPersonView person={personPending} onBack={vi.fn()} />);
 
-    expect(screen.getByText(/3 Inserate werden über den Sync-Dienst nachgeladen|3 ads will be loaded via sync service/i)).toBeInTheDocument();
+    expect(screen.getByText(/3 Inserate werden über das Online-Postfach nachgeladen|3 ads will be loaded via postbox/i)).toBeInTheDocument();
     const fetchBtn = screen.getByRole('button', { name: /Jetzt abrufen|Fetch now/i });
     expect(fetchBtn).toBeInTheDocument();
 
@@ -130,7 +130,7 @@ describe('MarketPersonView Component', () => {
     await waitFor(() => {
       expect(marketService.syncMarketChannels).toHaveBeenCalled();
       expect(marketService.getMarketView).toHaveBeenCalled();
-      expect(screen.queryByText(/3 Inserate werden über den Sync-Dienst nachgeladen|3 ads will be loaded via sync service/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/3 Inserate werden über das Online-Postfach nachgeladen|3 ads will be loaded via postbox/i)).not.toBeInTheDocument();
     });
   });
 
@@ -517,7 +517,7 @@ describe('MarketPersonView Component', () => {
     expect(screen.getByText('Minuto Region')).toBeInTheDocument();
     expect(screen.getByText(/Aus Gutschein-Profil|From voucher profile/i)).toBeInTheDocument();
     expect(screen.getByText(/Visitenkarte \(Stufe 2\)|Business card \(Degree 2\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/Sync-Dienst|Sync Service/i)).toBeInTheDocument();
+    expect(screen.getByText(/Online-Postfach|Postbox/i)).toBeInTheDocument();
   });
 
   it('renders read-only skills heading without the editor (max. 8) suffix', () => {

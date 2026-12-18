@@ -351,14 +351,14 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                             <p className="text-xs text-theme-light leading-relaxed max-w-md mx-auto">
                                 {t(
                                     'marketplace.emptyBoardNoSyncDesc',
-                                    'Ohne Sync-Dienst siehst du nur Inserate von Visitenkarten, die du direkt bekommen hast.'
+                                    'Ohne Online-Postfach siehst du nur Inserate von Visitenkarten, die du direkt bekommen hast.'
                                 )}
                             </p>
                         </div>
                         <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
                             <Button variant="primary" onClick={onNavigateToSyncSettings} className="flex items-center gap-2">
                                 <Cloud size={16} />
-                                <span>{t('marketplace.setupSyncBtn', 'Sync-Dienst einrichten')}</span>
+                                <span>{t('marketplace.setupSyncBtn', 'Online-Postfach einrichten')}</span>
                             </Button>
                             <Button variant="outline" onClick={onImportCard} className="flex items-center gap-2">
                                 <FileUp size={16} />

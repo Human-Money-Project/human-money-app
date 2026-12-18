@@ -349,7 +349,7 @@ export function MarketplaceOptionsPanel({
                                 </span>{' '}
                                 {t(
                                     'marketplace.syncRecommendationDesc',
-                                    'Verbinde einen Sync-Dienst, damit deine Visitenkarte, Inserate und Angebote aus deinem Umfeld automatisch im Hintergrund abgeglichen werden.'
+                                    'Verbinde ein Online-Postfach, damit deine Visitenkarte, Inserate und Angebote aus deinem Umfeld automatisch im Hintergrund abgeglichen werden.'
                                 )}
                             </p>
                         </div>
@@ -362,7 +362,7 @@ export function MarketplaceOptionsPanel({
                                 className="self-start sm:self-auto shrink-0 bg-white hover:bg-amber-50 border-amber-200 text-amber-900 font-bold text-xs gap-1.5 shadow-xs"
                             >
                                 <Settings size={13} />
-                                <span>{t('contacts.connectSyncServiceBtn', 'Sync-Dienst verbinden')}</span>
+                                <span>{t('contacts.connectSyncServiceBtn', 'Online-Postfach verbinden')}</span>
                             </Button>
                         )}
                     </div>

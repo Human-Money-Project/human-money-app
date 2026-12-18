@@ -510,7 +510,7 @@ async fn resolve_new_device_sync_phase(
                     return Err(FrontendError::with_code(
                         "error.recovery.syncUnreachable",
                         format!(
-                            "SYNC_UNREACHABLE: Sync-Dienst nicht erreichbar: {}",
+                            "SYNC_UNREACHABLE: Online-Postfach nicht erreichbar: {}",
                             probe.error.unwrap_or_else(|| "Netzwerkfehler".to_string())
                         ),
                     ));

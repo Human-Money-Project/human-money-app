@@ -482,7 +482,7 @@ describe('EmergencyKitModal Component', () => {
     });
 
     it('renders dynamic 13th vs 25th passphrase ordinal, full untruncated sync URLs, red alert, and instructions in printable sheet', async () => {
-        const longUrl = 'https://very-long-community-sync-node.example.org/custom/subpath/humoco-sync';
+        const longUrl = 'https://very-long-community-sync-node.example.org/custom/subpath/human-money-postbox';
         vi.mocked(recoveryService.exportProfileMnemonic).mockResolvedValueOnce({
             ...mockKitData,
             hasBip39Passphrase: true,

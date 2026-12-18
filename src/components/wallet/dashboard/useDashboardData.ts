@@ -548,7 +548,7 @@ export function useDashboardData() {
                     setFeedbackMsg(
                         t(
                             'transfer.pendingL2ReconciliationStillBlocked',
-                            'Der Online-Sicherheitsabgleich ist noch nicht abgeschlossen. Bitte prüfe die Hinweise oben und stelle sicher, dass ein aktiver Sync-Dienst erreichbar ist.',
+                            'Der Online-Sicherheitsabgleich ist noch nicht abgeschlossen. Bitte prüfe die Hinweise oben und stelle sicher, dass ein aktives Online-Postfach erreichbar ist.',
                         ),
                     );
                 }

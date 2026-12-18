@@ -71,7 +71,7 @@ function makeStatus(overrides: Partial<FrontendUpdateStatusDto> = {}): FrontendU
         artifactBytes: 42000000,
         releaseUrl: 'https://github.com/Human-Money-Project/human-money-app/releases/tag/v1.0.0',
         syncLatestVersion: '0.1.6',
-        syncReleaseUrl: 'https://github.com/Human-Money-Project/humoco-sync/releases/tag/v0.1.6',
+        syncReleaseUrl: 'https://github.com/Human-Money-Project/human-money-postbox/releases/tag/v0.1.6',
         lastCheckedAt: 1700000000,
         autoCheckOptIn: false,
         ...overrides,

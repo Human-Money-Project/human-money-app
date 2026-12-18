@@ -59,7 +59,7 @@ describe('SyncShareModal', () => {
             />,
         );
 
-        expect(screen.getByTestId('sync-share-context-notice')).toHaveTextContent('Öffentlich erreichbarer Sync-Dienst');
+        expect(screen.getByTestId('sync-share-context-notice')).toHaveTextContent('Öffentlich erreichbares Online-Postfach');
         await waitFor(() => {
             expect(encodeTextQrSvgMock).toHaveBeenCalledWith(
                 'humoco://sync?url=https%3A%2F%2Fpublic.example.org',

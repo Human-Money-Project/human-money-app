@@ -26,7 +26,7 @@ describe('UX Glossary Linting (docs/UX_GLOSSARY.md)', () => {
     const stripPlaceholders = (text: string): string =>
         text
             .replace(/\{\{[^}]+\}\}/g, '')
-            .replace(/humoco-sync-(?:server|setup\.zip|rust-setup\.zip|update\.zip)/g, '')
+            .replace(/(?:human-money-postbox|postbox-(?:setup|rust-setup|update)\.zip)/g, '')
             .replace(/humoco:\/\/[^\s)"']*/g, '');
 
     const isAllowlisted = (key: string): boolean => {
@@ -73,6 +73,8 @@ describe('UX Glossary Linting (docs/UX_GLOSSARY.md)', () => {
         { name: 'quarantänisiert', pattern: /quarantänisiert\w*/i },
         { name: 'Notfallzettel/Notfallblatt', pattern: /\b(Notfallzettel|Notfallblatt)\b/i },
         { name: 'Online-Schutzdienst', pattern: /Online-Schutzdienst\w*/i },
+        { name: 'Sync-Dienst', pattern: /Sync-Dienst\w*/i },
+        { name: 'Mailbox', pattern: /\bMailbox\w*/i },
     ];
 
     const WOT_KEY_PREFIXES = ['addressBook.', 'contacts.', 'wot.', 'help.wot', 'help.trustLevels'];
@@ -147,6 +149,8 @@ describe('UX Glossary Linting (docs/UX_GLOSSARY.md)', () => {
             { name: 'ISO 5218', pattern: /ISO\s*5218/i },
             { name: 'Known Offender', pattern: /Known\s+Offender/i },
             { name: 'Booked', pattern: /\bBooked\b/i },
+            { name: 'Sync Service', pattern: /\bSync\s+Services?\b/i },
+            { name: 'Mailbox', pattern: /\bMailbox(?:es)?\b/i },
         ];
 
         for (const [key, value] of Object.entries(en)) {
@@ -229,6 +233,8 @@ describe('UX Glossary Linting (docs/UX_GLOSSARY.md)', () => {
             'Quarantänisierte Gutscheine',
             'Notfallblatt ausdrucken',
             'Online-Schutzdienst erreichbar',
+            'Sync-Dienst verbinden',
+            'Deine Mailbox ist aktiv',
         ];
 
         for (const sample of sampleViolations) {
@@ -404,20 +410,25 @@ describe('UX Glossary Linting (docs/UX_GLOSSARY.md)', () => {
             { name: 'Sync-Lock', pattern: /Sync-Lock/i },
             { name: 'N=0', pattern: /\bN\s*=\s*0\b/ },
             { name: 'Known Offender', pattern: /Known\s+Offender/i },
+            { name: 'Sync Service', pattern: /\bSync\s+Services?\b/i },
+            { name: 'Mailbox', pattern: /\bMailbox(?:es)?\b/i },
         ];
 
         const FORBIDDEN_BY_LANG: Record<'es' | 'fr' | 'it', Array<{ name: string; pattern: RegExp }>> = {
             es: [
                 { name: 'billetera/monedero/cartera', pattern: /\b(billetera|monedero|cartera)\b/i },
                 { name: 'salto/saltos', pattern: /\bsaltos?\b/i },
+                { name: 'servicio de sincronización', pattern: /servicios?\s+de\s+sincronizaci[oó]n/i },
             ],
             fr: [
                 { name: 'portefeuille', pattern: /\bportefeuille\b/i },
                 { name: 'saut/sauts', pattern: /\bsauts?\b/i },
+                { name: 'service de synchronisation', pattern: /services?\s+de\s+synchronisation/i },
             ],
             it: [
                 { name: 'portafoglio', pattern: /\bportafoglio\b/i },
                 { name: 'salto/salti', pattern: /\bsalt[oi]\b/i },
+                { name: 'servizio di sincronizzazione', pattern: /serviz(?:io|i)\s+di\s+sincronizzazione/i },
             ],
         };
 

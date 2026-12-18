@@ -667,7 +667,7 @@ priority_tasks:
 
 ## Current Focus
 
-Tauri v2 Desktop/Mobile wallet (`v0.7.0` Beta). Subaccount prefix removal & fixed delta channels (`APP-082`, `humoco-market v0.3.0`), `v0.6.0` UI/UX polish (`APP-081`), `v1.0` update handling & Android readiness (`APP-080`), Launch Sync-Lock double-spend protection (`APP-070`–`APP-079`), `humoco-sync` channels (`card`, `card_delta`, `wot`, `backup`, `backup_delta`, `post`, `media`, `lock` + revocation), GF(256) Shamir Social Recovery + Quick-PIN/Cashier `AccessMode` (`APP-065`–`APP-069`), Simple/Expert `uiMode` + `UX_GLOSSARY.md` (`APP-UX-01`–`APP-UX-11`), and Offline-First `humoco-wot` (`BinaryFuse64` seals, Drop-Sync subpackages, `ServerOffenderList`) are completed across all 5 locales (`en`, `de`, `es`, `fr`, `it`).
+Tauri v2 Desktop/Mobile wallet (`v0.7.0` Beta). Subaccount prefix removal & fixed delta channels (`APP-082`, `humoco-market v0.3.0`), `v0.6.0` UI/UX polish (`APP-081`), `v1.0` update handling & Android readiness (`APP-080`), Launch Sync-Lock double-spend protection (`APP-070`–`APP-079`), `human-money-postbox` channels (`card`, `card_delta`, `wot`, `backup`, `backup_delta`, `post`, `media`, `lock` + revocation), GF(256) Shamir Social Recovery + Quick-PIN/Cashier `AccessMode` (`APP-065`–`APP-069`), Simple/Expert `uiMode` + `UX_GLOSSARY.md` (`APP-UX-01`–`APP-UX-11`), and Offline-First `humoco-wot` (`BinaryFuse64` seals, Drop-Sync subpackages, `ServerOffenderList`) are completed across all 5 locales (`en`, `de`, `es`, `fr`, `it`).
 
 ## Architecture
 
@@ -788,7 +788,7 @@ Tauri v2 Desktop/Mobile wallet (`v0.7.0` Beta). Subaccount prefix removal & fixe
 - [x] Decoupled On-Demand Voucher Standard Management (.standard): Implemented container inspection, import preview with metadata, cleartext/password export, standard deletion with in-use safeguards, ReceiveView drag-and-drop integration, and a dedicated Standards Manager UI in Settings (APP-032).
 ## Next Milestones
 
-- [ ] **Real-World Everyday Testing (v1.0 Readiness):** Desktop + Mobile field testing across real PHP shared hosters (`humoco-sync`), offline payments, backups, and social recovery.
+- [ ] **Real-World Everyday Testing (v1.0 Readiness):** Desktop + Mobile field testing across real PHP shared hosters (`human-money-postbox`), offline payments, backups, and social recovery.
 - [ ] **Post-MVP (`APP-003`, `APP-004`):** Optional BLE/NFC stranger discovery and extended production-scale L2 sync hardening.
 
 *(Historical MVP milestones `APP-041`–`APP-087` are tracked in YAML `priority_tasks` above and summarized in `../MASTER_OVERVIEW.md`.)*

@@ -611,10 +611,10 @@ export function useAddressBook({
                 type: 'warning',
                 message: t(
                     'contacts.syncServicesNoneConfigured',
-                    'Kein Sync-Dienst eingerichtet. Richte zuerst einen Sync-Dienst ein, um Vertrauenslisten und Angebote abzugleichen.',
+                    'Kein Online-Postfach eingerichtet. Richte zuerst ein Online-Postfach ein, um Vertrauenslisten und Angebote abzugleichen.',
                 ),
                 action: {
-                    label: t('contacts.connectSyncServiceBtn', 'Sync-Dienst verbinden'),
+                    label: t('contacts.connectSyncServiceBtn', 'Online-Postfach verbinden'),
                     onClick: handleNavigateToSyncSettings,
                 },
             });
@@ -626,7 +626,7 @@ export function useAddressBook({
             type: 'success',
             message: t(
                 'contacts.syncServicesSuccess',
-                'Sync-Dienste synchronisiert: {{wot}} Vertrauensliste(n), {{cards}} Angebot(e).',
+                'Online-Postfächer synchronisiert: {{wot}} Vertrauensliste(n), {{cards}} Angebot(e).',
                 { wot: totalImportedWotLists, cards: res?.importedCards ?? 0 },
             ),
         });

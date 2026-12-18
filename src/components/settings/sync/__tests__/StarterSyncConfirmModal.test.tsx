@@ -122,7 +122,7 @@ describe('StarterSyncConfirmModal', () => {
 
         const content = screen.getByTestId('sync-list-confirm-content');
         expect(content).toHaveTextContent('Vereins-Liste');
-        expect(content).toHaveTextContent('3 Sync-Dienste in Liste');
+        expect(content).toHaveTextContent('3 Online-Postfächer in Liste');
         expect(content).toHaveTextContent('Externe Community-Liste');
 
         fireEvent.click(screen.getByTestId('starter-sync-confirm-btn'));

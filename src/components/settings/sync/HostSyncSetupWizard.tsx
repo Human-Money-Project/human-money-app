@@ -97,7 +97,7 @@ export const HostSyncSetupWizard: React.FC<HostSyncSetupWizardProps> = ({
                 const binary = globalThis.atob(payloadBase64);
                 const zipBytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
                 const saved = await saveBytesToFile(zipBytes, {
-                    defaultFilename: kind === 'rust' ? 'humoco-sync-rust-setup.zip' : 'humoco-sync-setup.zip',
+                    defaultFilename: kind === 'rust' ? 'postbox-rust-setup.zip' : 'postbox-setup.zip',
                     filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
                     mimeType: 'application/zip',
                 });
@@ -307,13 +307,13 @@ export const HostSyncSetupWizard: React.FC<HostSyncSetupWizardProps> = ({
                         <li>
                             {t(
                                 'settings.syncHostNextStepPhp',
-                                'PHP webspace (humoco-sync-setup.zip): Extract the ZIP archive and upload its contents (sync.php & config) to your webspace directory via FTP/SFTP.'
+                                'PHP webspace (postbox-setup.zip): Extract the ZIP archive and upload its contents (sync.php & config) to your webspace directory via FTP/SFTP.'
                             )}
                         </li>
                         <li>
                             {t(
                                 'settings.syncHostNextStepRust',
-                                'Rust server (humoco-sync-rust-setup.zip): Extract on your Linux server and run "docker compose up -d" or "sudo bash install.sh" (or copy config.toml alone).'
+                                'Rust postbox (postbox-rust-setup.zip): Extract on your Linux server and run "docker compose up -d" or "sudo bash install.sh" (or copy config.toml alone).'
                             )}
                         </li>
                         <li>

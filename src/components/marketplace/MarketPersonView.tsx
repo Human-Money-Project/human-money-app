@@ -489,7 +489,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200 text-[10px] font-semibold"
                                             >
                                                 <Box size={11} />
-                                                {t('marketplace.sourceSync', 'Sync-Dienst')}
+                                                {t('marketplace.sourceSync', 'Online-Postfach')}
                                             </span>
                                         );
                                     }
@@ -519,7 +519,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                         <div className="flex items-center gap-2">
                             <Clock size={16} className="text-sky-600 shrink-0" />
                             <span>
-                                {t('marketplace.adsPendingHint', '{{count}} Inserate werden über den Sync-Dienst nachgeladen.', {
+                                {t('marketplace.adsPendingHint', '{{count}} Inserate werden über das Online-Postfach nachgeladen.', {
                                     count: currentPerson.adsPending,
                                 })}
                             </span>

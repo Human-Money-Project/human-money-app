@@ -190,7 +190,7 @@ export const StarterSyncConfirmModal: React.FC<StarterSyncConfirmModalProps> = (
             host,
             attempt: progress.attempt,
             total: progress.total,
-            defaultValue: 'Prüfe Sync-Dienst {{attempt}} von {{total}} ({{host}}) …',
+            defaultValue: 'Prüfe Online-Postfach {{attempt}} von {{total}} ({{host}}) …',
         });
     })();
 
@@ -235,7 +235,7 @@ export const StarterSyncConfirmModal: React.FC<StarterSyncConfirmModalProps> = (
                             data-testid="starter-sync-confirm-btn"
                         >
                             {listMode
-                                ? t('settings.syncListConfirmModal.confirm', 'Zufälligen Sync-Dienst verbinden')
+                                ? t('settings.syncListConfirmModal.confirm', 'Zufälliges Online-Postfach verbinden')
                                 : t('settings.starterSyncModal.confirm', 'Verstanden & verbinden')}
                         </Button>
                     )}
@@ -248,7 +248,7 @@ export const StarterSyncConfirmModal: React.FC<StarterSyncConfirmModalProps> = (
                         <p className="text-xs leading-relaxed">
                             {t(
                                 'settings.syncListConfirmModal.intro',
-                                'Die App wählt zufällig einen passenden öffentlichen Sync-Dienst aus dieser Liste aus und verbindet dich automatisch. Deine Daten bleiben dabei immer vollständig Ende-zu-Ende-verschlüsselt.',
+                                'Die App wählt zufällig ein passendes öffentliches Online-Postfach aus dieser Liste aus und verbindet dich automatisch. Deine Daten bleiben dabei immer vollständig Ende-zu-Ende-verschlüsselt.',
                             )}
                         </p>
                         <div className="p-3 rounded-xl border border-theme-subtle bg-theme-surface/50 space-y-1.5 text-xs">
@@ -262,7 +262,7 @@ export const StarterSyncConfirmModal: React.FC<StarterSyncConfirmModalProps> = (
                                 <span className="px-2 py-0.5 rounded-full bg-white border border-theme-subtle font-medium">
                                     {t('settings.syncListConfirmModal.serverCount', {
                                         count: listMode.serverCount,
-                                        defaultValue: '{{count}} Sync-Dienste in Liste',
+                                        defaultValue: '{{count}} Online-Postfächer in Liste',
                                     })}
                                 </span>
                                 <span
@@ -346,7 +346,7 @@ export const StarterSyncConfirmModal: React.FC<StarterSyncConfirmModalProps> = (
                                     </strong>{' '}
                                     {t(
                                         'settings.starterSyncModal.communityRecBody',
-                                        'Besorge dir möglichst bald einen Sync-Dienst über Freunde, deinen Verein oder eine lokale Gruppe. Solche Gemeinschaftsserver sind auf einfachem Webspace sehr leicht eingerichtet – und du musst das nicht selbst können: Frag einfach jemanden im Bekanntenkreis, der sich ein bisschen mit Webseiten auskennt. Sobald du solche Dienste nutzt, löst die App die Starthilfe ganz automatisch ab.',
+                                        'Besorge dir möglichst bald ein Online-Postfach über Freunde, deinen Verein oder eine lokale Gruppe. Solche Gemeinschaftsserver sind auf einfachem Webspace sehr leicht eingerichtet – und du musst das nicht selbst können: Frag einfach jemanden im Bekanntenkreis, der sich ein bisschen mit Webseiten auskennt. Sobald du solche Dienste nutzt, löst die App die Starthilfe ganz automatisch ab.',
                                     )}
                                 </li>
                             </ul>

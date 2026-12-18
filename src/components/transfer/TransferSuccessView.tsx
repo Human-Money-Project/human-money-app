@@ -155,7 +155,7 @@ export function TransferSuccessView({
                     setFeedback(
                         t(
                             'history.redepositOwnCopyOnly',
-                            'Nur als eigene Kopie gesichert – Empfänger hat keinen aktiven Sync-Dienst.',
+                            'Nur als eigene Kopie gesichert – Empfänger hat kein aktives Online-Postfach.',
                         ),
                     );
                 }

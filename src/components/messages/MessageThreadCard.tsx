@@ -370,7 +370,7 @@ export const MessageThreadCard: React.FC<MessageThreadCardProps> = ({
                                     <span>
                                         {t(
                                             "messages.noReplyChannel",
-                                            "Kein Rückkanal: Diese Person hat keinen Sync-Dienst für Antworten hinterlegt."
+                                            "Kein Rückkanal: Diese Person hat kein Online-Postfach für Antworten hinterlegt."
                                         )}
                                     </span>
                                 </div>

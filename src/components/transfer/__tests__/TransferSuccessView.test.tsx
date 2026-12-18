@@ -115,7 +115,7 @@ describe('TransferSuccessView Component (Dual-Delivery & SST-V4 Retry)', () => {
 
     // Emerald card is visible
     expect(screen.getByText(/Payment deposited in Post/i)).toBeInTheDocument();
-    expect(screen.getByText(/transfer bundle was securely deposited into 2 (Post sync|sync service)/i)).toBeInTheDocument();
+    expect(screen.getByText(/transfer bundle was securely deposited into 2 postbox/i)).toBeInTheDocument();
 
     // Direct sharing options remain fully accessible (100% offline sovereignty)
     expect(screen.getByRole('button', { name: /save/i })).toBeInTheDocument();
@@ -288,11 +288,11 @@ describe('TransferSuccessView Component (Dual-Delivery & SST-V4 Retry)', () => {
     );
 
     expect(screen.getByTestId('transfer-hero-subtitle').textContent).toMatch(/encrypted and deposited in the recipient/i);
-    expect(screen.getByText(/deposited into 1 sync service/i)).toBeInTheDocument();
+    expect(screen.getByText(/deposited into 1 postbox/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('direct-handover-toggle'));
     expect(screen.getByText(/Optional File Handover/i)).toBeInTheDocument();
-    expect(screen.getByText(/already waiting in the sync service/i)).toBeInTheDocument();
+    expect(screen.getByText(/already waiting in the postbox/i)).toBeInTheDocument();
   });
 
   it('distinguishes own backup copy only from complete offline handover and does not claim profile sync on file save', async () => {
@@ -413,7 +413,7 @@ describe('TransferSuccessView Component (Dual-Delivery & SST-V4 Retry)', () => {
     fireEvent.click(screen.getByTestId('retry-deposit-button'));
 
     await waitFor(() => {
-      expect(screen.getByText('Sync service is currently unreachable.')).toBeInTheDocument();
+      expect(screen.getByText('Postbox is currently unreachable.')).toBeInTheDocument();
     });
     expect(screen.queryByText('error.sync.unreachable')).not.toBeInTheDocument();
   });

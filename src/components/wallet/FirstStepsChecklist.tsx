@@ -302,7 +302,7 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
                             <h4 className="text-sm font-bold text-theme-primary">
                                 {t(
                                     "dashboard.zeroSyncCardTitle",
-                                    "Schnellstart ohne eigenen Sync-Dienst",
+                                    "Schnellstart ohne eigenes Online-Postfach",
                                 )}
                             </h4>
                         }

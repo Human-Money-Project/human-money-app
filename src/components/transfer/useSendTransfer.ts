@@ -885,7 +885,7 @@ export function useSendTransfer({
                 alertKind === 'fork_detected' || alertKind === 'stale_local_backup'
                     ? t(
                           'transfer.pendingL2ReconciliationStaleDesc',
-                          'Auf einem Sync-Dienst wurde ein neuerer oder abweichender Profilstand erkannt. Das Ausgeben von Gutscheinen ist gesperrt, bis du entweder die neuere Sicherung einspielst oder einen Online-Sicherheitsabgleich durchführst.',
+                          'Auf einem Online-Postfach wurde ein neuerer oder abweichender Profilstand erkannt. Das Ausgeben von Gutscheinen ist gesperrt, bis du entweder die neuere Sicherung einspielst oder einen Online-Sicherheitsabgleich durchführst.',
                       )
                     : t(
                           'transfer.pendingL2ReconciliationBlocked',

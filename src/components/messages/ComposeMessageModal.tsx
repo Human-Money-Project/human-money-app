@@ -167,7 +167,7 @@ export const ComposeMessageModal: React.FC<ComposeMessageModalProps> = ({
                             <p>
                                 {t(
                                     "messages.noReachableSyncHint",
-                                    "Für diese Person ist aktuell kein Sync-Dienst hinterlegt. Speichere sie als Kontakt und ergänze bei Bedarf einen Sync-Dienst."
+                                    "Für diese Person ist aktuell kein Online-Postfach hinterlegt. Speichere sie als Kontakt und ergänze bei Bedarf ein Online-Postfach."
                                 )}
                             </p>
                         </div>

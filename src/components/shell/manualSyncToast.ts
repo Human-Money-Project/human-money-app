@@ -45,7 +45,7 @@ export async function runManualSyncChannelsWithFeedback(t: TFunction): Promise<v
         showTransientSyncToast({
             message: t(
                 'common.syncErrorToast',
-                'Abruf fehlgeschlagen – offline oder Sync-Dienst nicht erreichbar.',
+                'Abruf fehlgeschlagen – offline oder Online-Postfach nicht erreichbar.',
             ),
             variant: 'error',
         });

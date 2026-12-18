@@ -279,7 +279,7 @@ export const SyncChannelPanel: React.FC<SyncChannelPanelProps> = ({
                         <p className="text-[11px] text-theme-light">
                             {t(
                                 'settings.postKeys.desc',
-                                'Erneuert den Einwurf-Schutz bei deinem Sync-Dienst. Bestehende Kontakte rufen den neuen Stand automatisch ab.',
+                                'Erneuert den Einwurf-Schutz bei deinem Online-Postfach. Bestehende Kontakte rufen den neuen Stand automatisch ab.',
                             )}
                         </p>
                         <label className="flex items-center gap-2 text-[11px] text-theme-secondary cursor-pointer">

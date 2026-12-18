@@ -262,7 +262,7 @@ describe('AddressBook Component', () => {
     });
 
     expect(screen.getByTestId('contact-has-sync-badge')).toBeInTheDocument();
-    expect(screen.getByText(/Hat eine Ablage|Has a Drop|Hat Sync-Dienst|Has Sync Service/i)).toBeInTheDocument();
+    expect(screen.getByText(/Hat Online-Postfach|Has Postbox/i)).toBeInTheDocument();
   });
 
   it('triggers market sync via drops and shows feedback message', async () => {
@@ -423,10 +423,10 @@ describe('AddressBook Component', () => {
       expect(screen.getByTestId('sync-service-recommendation')).toBeInTheDocument();
     });
 
-    expect(screen.getByText(/Verbinde einen Sync-Dienst|Connect a sync service/i)).toBeInTheDocument();
+    expect(screen.getByText(/Verbinde ein Online-Postfach|Connect a postbox/i)).toBeInTheDocument();
 
     // Click connect button
-    const connectBtn = screen.getByRole('button', { name: /Sync-Dienst verbinden|Connect Sync Service/i });
+    const connectBtn = screen.getByRole('button', { name: /Online-Postfach verbinden|Connect Postbox/i });
     fireEvent.click(connectBtn);
 
     expect(mockNavigateToSettingsSection).toHaveBeenCalledWith('sync');
@@ -545,7 +545,7 @@ describe('AddressBook Component', () => {
     });
 
     fireEvent.click(screen.getByTestId('page-header-more-actions'));
-    const syncBtn = screen.getByRole('button', { name: /contacts\.syncServicesButton|Sync via drops|Über Sync-Dienste synchronisieren|Sync via sync services/i });
+    const syncBtn = screen.getByRole('button', { name: /contacts\.syncServicesButton|Über Online-Postfächer synchronisieren|Sync via postboxes/i });
     fireEvent.click(syncBtn);
 
     await waitFor(() => {
@@ -611,15 +611,15 @@ describe('AddressBook Component', () => {
     });
 
     fireEvent.click(screen.getByTestId('page-header-more-actions'));
-    const syncBtn = screen.getByRole('button', { name: /contacts\.syncServicesButton|Sync via drops|Über Sync-Dienste synchronisieren|Sync via sync services/i });
+    const syncBtn = screen.getByRole('button', { name: /contacts\.syncServicesButton|Über Online-Postfächer synchronisieren|Sync via postboxes/i });
     fireEvent.click(syncBtn);
 
     await waitFor(() => {
-      expect(screen.getByText(/Kein Sync-Dienst eingerichtet|No sync service configured/i)).toBeInTheDocument();
-      expect(screen.queryByText(/Sync-Dienste synchronisiert: 0|Sync services synchronized: 0/i)).not.toBeInTheDocument();
+      expect(screen.getByText(/Kein Online-Postfach eingerichtet|No postbox configured/i)).toBeInTheDocument();
+      expect(screen.queryByText(/Online-Postfächer synchronisiert: 0|Postboxes synchronized: 0/i)).not.toBeInTheDocument();
     });
 
-    const connectBtn = screen.getAllByRole('button', { name: /Sync-Dienst verbinden|Connect sync service/i })[0];
+    const connectBtn = screen.getAllByRole('button', { name: /Online-Postfach verbinden|Connect postbox/i })[0];
     fireEvent.click(connectBtn);
     expect(mockNavigateToSettingsSection).toHaveBeenCalledWith('sync');
   });
@@ -927,7 +927,7 @@ describe('AddressBook Component', () => {
 
       fireEvent.click(screen.getByTestId('page-header-more-actions'));
       const syncBtn = screen.getByRole('button', {
-        name: /contacts\.syncServicesButton|Sync via drops|Über Sync-Dienste synchronisieren|Sync via sync services/i,
+        name: /contacts\.syncServicesButton|Über Online-Postfächer synchronisieren|Sync via postboxes/i,
       });
       fireEvent.click(syncBtn);
 
@@ -1258,7 +1258,7 @@ describe('AddressBook Component', () => {
     fireEvent.click(await screen.findByTestId('sync-services-button'));
 
     expect(
-      await screen.findByText(/Sync service is currently unreachable|Sync-Dienst ist derzeit nicht erreichbar/i),
+      await screen.findByText(/Postbox is currently unreachable|Online-Postfach ist derzeit nicht erreichbar/i),
     ).toBeInTheDocument();
     expect(screen.queryByText(/error\.sync\.unreachable/)).not.toBeInTheDocument();
   });

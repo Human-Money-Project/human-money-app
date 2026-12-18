@@ -491,7 +491,7 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
                             {t('settings.syncQuotaExceededNotice', {
                                 hosts: syncOverview!.quotaExceededHosts!.join(', '),
                                 defaultValue:
-                                    'Speicherplatz beim Sync-Dienst voll ({{hosts}}). Bitte nutze oder ergänze einen Gemeinschaftsserver.',
+                                    'Speicherplatz beim Online-Postfach voll ({{hosts}}). Bitte nutze oder ergänze einen Gemeinschaftsserver.',
                             })}
                         </span>
                     </AlertBanner>

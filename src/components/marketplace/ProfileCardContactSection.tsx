@@ -368,7 +368,7 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
                         <span className="text-[11px] text-theme-light block mt-0.5 leading-snug">
                             {t(
                                 'marketplace.profileAllowInquiriesDesc',
-                                'Andere können dir über ihren Sync-Dienst eine Nachricht oder Reservierungsanfrage senden (gilt für alle deine Inserate).',
+                                'Andere können dir über ihr Online-Postfach eine Nachricht oder Reservierungsanfrage senden (gilt für alle deine Inserate).',
                             )}
                         </span>
                     </div>

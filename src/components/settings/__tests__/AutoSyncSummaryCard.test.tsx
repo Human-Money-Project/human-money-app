@@ -369,7 +369,7 @@ describe('AutoSyncSummaryCard', () => {
         }),
         'mock-wallet-pw'
       );
-      expect(screen.getByText('Sync services successfully probed.')).toBeInTheDocument();
+      expect(screen.getByText('Postboxes successfully probed.')).toBeInTheDocument();
     });
   });
 
@@ -419,7 +419,7 @@ describe('AutoSyncSummaryCard', () => {
     expect(alert).toHaveTextContent('Host shutting down');
     expect(alert).toHaveTextContent('https://new.example/sync.php');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Use new sync service' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use new postbox' }));
     await waitFor(() => {
       expect(marketService.probePublicSync).toHaveBeenCalledWith(
         'https://new.example/sync.php',

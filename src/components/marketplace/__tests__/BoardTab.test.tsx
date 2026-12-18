@@ -104,7 +104,7 @@ describe('BoardTab Component', () => {
 
     expect(screen.getByText(/Noch keine Inserate vorhanden|No ads available yet/i)).toBeInTheDocument();
 
-    const setupSyncBtn = screen.getByRole('button', { name: /Sync-Dienst einrichten|Setup sync service/i });
+    const setupSyncBtn = screen.getByRole('button', { name: /Online-Postfach einrichten|Setup postbox/i });
     fireEvent.click(setupSyncBtn);
     expect(onNavigateToSync).toHaveBeenCalled();
 

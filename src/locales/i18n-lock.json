@@ -1124,7 +1124,7 @@
     }
   },
   "backup.directOpenNoSyncWarning": {
-    "source_text": "Note: Without a Sync Service address or backup file, only an empty profile without previous vouchers is opened. If you forgot your sync address: it is automatically saved on your Emergency Sheet (QR/link) and with your Trusted Contacts.",
+    "source_text": "Note: Without a Postbox address or backup file, only an empty profile without previous vouchers is opened. If you forgot your sync address: it is automatically saved on your Emergency Sheet (QR/link) and with your Trusted Contacts.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -1364,7 +1364,7 @@
     }
   },
   "backup.emergencyKitNoSyncs": {
-    "source_text": "(No external sync services)",
+    "source_text": "(No external postboxes)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -1494,7 +1494,7 @@
     }
   },
   "backup.emergencyKitSyncUrls": {
-    "source_text": "Associated sync services",
+    "source_text": "Associated postboxes",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -1574,7 +1574,7 @@
     }
   },
   "backup.guardianSetupSyncUnreachable": {
-    "source_text": "The recovery contacts were saved, but none of their sync services were reachable. Please sync again once back online.",
+    "source_text": "The recovery contacts were saved, but none of their postboxes were reachable. Please sync again once back online.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -1874,7 +1874,7 @@
     }
   },
   "backup.optionalSyncAddressHint": {
-    "source_text": "Optional: If you previously used automatic online backups, enter your Sync Service address here. Leave blank to open directly without a backup.",
+    "source_text": "Optional: If you previously used automatic online backups, enter your Postbox address here. Leave blank to open directly without a backup.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -1884,7 +1884,7 @@
     }
   },
   "backup.optionalSyncAddressLabel": {
-    "source_text": "Sync Service address (optional – leave blank without online backup)",
+    "source_text": "Postbox address (optional – leave blank without online backup)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -2776,7 +2776,7 @@
     }
   },
   "backup.socialOverviewStep3": {
-    "source_text": "3. Unlock with your 3 recovery questions – your online sync service is restored automatically.",
+    "source_text": "3. Unlock with your 3 recovery questions – your postbox is restored automatically.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -2946,7 +2946,7 @@
     }
   },
   "backup.socialSyncAutoDetectedHint": {
-    "source_text": "Your online sync service was automatically detected from your contacts.",
+    "source_text": "Your postbox was automatically detected from your contacts.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -2956,7 +2956,7 @@
     }
   },
   "backup.socialSyncEmptyNotice": {
-    "source_text": "Your trusted contacts released your key, but no backup file was found on the linked Sync Service. You can still open the profile directly without prior data.",
+    "source_text": "Your trusted contacts released your key, but no backup file was found on the linked Postbox. You can still open the profile directly without prior data.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -2966,7 +2966,7 @@
     }
   },
   "backup.socialSyncUnreachableHint": {
-    "source_text": "The linked Sync Service was unreachable. You can retry or explicitly proceed without a backup.",
+    "source_text": "The linked Postbox was unreachable. You can retry or explicitly proceed without a backup.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -3046,7 +3046,7 @@
     }
   },
   "backup.syncNotFoundDesc": {
-    "source_text": "The Sync Service responded, but no backup exists there for this User ID. If you want to start without a backup, you can continue below.",
+    "source_text": "The Postbox responded, but no backup exists there for this User ID. If you want to start without a backup, you can continue below.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -3056,7 +3056,7 @@
     }
   },
   "backup.syncUnreachableDesc": {
-    "source_text": "Could not reach the specified Sync Service. Check your connection or edit the address.",
+    "source_text": "Could not reach the specified Postbox. Check your connection or edit the address.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -3066,7 +3066,7 @@
     }
   },
   "backup.syncUnreachableTitle": {
-    "source_text": "Sync Service unreachable",
+    "source_text": "Postbox unreachable",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -4515,7 +4515,7 @@
     }
   },
   "common.syncErrorToast": {
-    "source_text": "Sync failed – offline or sync service unreachable.",
+    "source_text": "Sync failed – offline or postbox unreachable.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -6079,7 +6079,7 @@
     }
   },
   "contacts.connectSyncServiceBtn": {
-    "source_text": "Connect Sync Service",
+    "source_text": "Connect Postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -6430,7 +6430,7 @@
     }
   },
   "contacts.hasSync": {
-    "source_text": "Has Sync Service",
+    "source_text": "Has Postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -6440,7 +6440,7 @@
     }
   },
   "contacts.hasSyncTooltip": {
-    "source_text": "Contact provides their own sync service",
+    "source_text": "Contact provides their own postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7085,7 +7085,7 @@
     }
   },
   "contacts.syncAlreadyAdded": {
-    "source_text": "This sync service has already been added.",
+    "source_text": "This postbox has already been added.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7126,7 +7126,7 @@
     }
   },
   "contacts.syncDeleteConfirm": {
-    "source_text": "Really remove sync service?",
+    "source_text": "Really remove postbox?",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7156,7 +7156,7 @@
     }
   },
   "contacts.syncEndpointsHint": {
-    "source_text": "Configured sync services of this contact for direct deliveries.",
+    "source_text": "Configured postboxes of this contact for direct deliveries.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7166,7 +7166,7 @@
     }
   },
   "contacts.syncEndpointsLabel": {
-    "source_text": "Sync Services (max. 3)",
+    "source_text": "Postboxes (max. 3)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7206,7 +7206,7 @@
     }
   },
   "contacts.syncMaxReached": {
-    "source_text": "Maximum 3 sync services allowed.",
+    "source_text": "Maximum 3 postboxes allowed.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7236,7 +7236,7 @@
     }
   },
   "contacts.syncProbeFailed": {
-    "source_text": "Could not reach sync service or address is invalid.",
+    "source_text": "Could not reach postbox or address is invalid.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7296,7 +7296,7 @@
     }
   },
   "contacts.syncRecommendationDesc": {
-    "source_text": "Connect a sync service so payments, voucher guarantees, and trust ratings flow automatically in the background without manual file exchange.",
+    "source_text": "Connect a postbox so payments, voucher guarantees, and trust ratings flow automatically in the background without manual file exchange.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7316,7 +7316,7 @@
     }
   },
   "contacts.syncServicesButton": {
-    "source_text": "Sync via sync services",
+    "source_text": "Sync via postboxes",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7336,7 +7336,7 @@
     }
   },
   "contacts.syncServicesNoneConfigured": {
-    "source_text": "No sync service configured. Please connect a sync service in settings first to synchronize trust lists and offers.",
+    "source_text": "No postbox configured. Please connect a postbox in settings first to synchronize trust lists and offers.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7346,7 +7346,7 @@
     }
   },
   "contacts.syncServicesSuccess": {
-    "source_text": "Sync services synchronized: {{wot}} trust list(s), {{cards}} card(s).",
+    "source_text": "Postboxes synchronized: {{wot}} trust list(s), {{cards}} card(s).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7778,7 +7778,7 @@
     }
   },
   "contacts.trustPreviewGainWot": {
-    "source_text": "Can read your trust list via sync services",
+    "source_text": "Can read your trust list via postboxes",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7788,7 +7788,7 @@
     }
   },
   "contacts.trustPreviewGainWrite": {
-    "source_text": "Can write to your sync service",
+    "source_text": "Can write to your postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7818,7 +7818,7 @@
     }
   },
   "contacts.trustPreviewLoseWot": {
-    "source_text": "Can no longer read your trust list via sync services",
+    "source_text": "Can no longer read your trust list via postboxes",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7828,7 +7828,7 @@
     }
   },
   "contacts.trustPreviewLoseWrite": {
-    "source_text": "Can no longer write to your sync service",
+    "source_text": "Can no longer write to your postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -8472,7 +8472,7 @@
     }
   },
   "dashboard.protectionWarningBoth": {
-    "source_text": "You have vouchers on this device, but neither your access (via contacts or emergency sheet) nor a sync service for your vouchers is secured!",
+    "source_text": "You have vouchers on this device, but neither your access (via contacts or emergency sheet) nor a postbox for your vouchers is secured!",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -8482,7 +8482,7 @@
     }
   },
   "dashboard.protectionWarningBothProfileOnly": {
-    "source_text": "Your profile on this device is not yet backed up against device loss (neither via contacts/emergency sheet nor via a sync service).",
+    "source_text": "Your profile on this device is not yet backed up against device loss (neither via contacts/emergency sheet nor via a postbox).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -8522,7 +8522,7 @@
     }
   },
   "dashboard.protectionWarningSyncOnly": {
-    "source_text": "Your profile is secured via your contacts/emergency sheet, but no sync service is active for your vouchers yet!",
+    "source_text": "Your profile is secured via your contacts/emergency sheet, but no postbox is active for your vouchers yet!",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -8532,7 +8532,7 @@
     }
   },
   "dashboard.protectionWarningSyncOnlyProfileOnly": {
-    "source_text": "Your profile is secured via your contacts/emergency sheet, but no sync service is active yet to back up future profile data.",
+    "source_text": "Your profile is secured via your contacts/emergency sheet, but no postbox is active yet to back up future profile data.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -8872,7 +8872,7 @@
     }
   },
   "dashboard.setupChecklist.stepSyncTitle": {
-    "source_text": "Connect sync service",
+    "source_text": "Connect postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -8922,7 +8922,7 @@
     }
   },
   "dashboard.soleDeprecatingSyncDesc": {
-    "source_text": "Your only sync service will shut down on {{date}}. Connect another sync service in time.",
+    "source_text": "Your only postbox will shut down on {{date}}. Connect another postbox in time.",
     "status": {
       "de": "human-verified",
       "en": "human-verified",
@@ -8933,7 +8933,7 @@
     "ai_hint": "Banner description on dashboard when user has no other healthy sync service."
   },
   "dashboard.soleDeprecatingSyncTitle": {
-    "source_text": "Your sync service is winding down",
+    "source_text": "Your postbox is winding down",
     "status": {
       "de": "human-verified",
       "en": "human-verified",
@@ -8954,7 +8954,7 @@
     }
   },
   "dashboard.syncAlertAckProof": {
-    "source_text": "A signed upload receipt from the sync service is stored as cryptographic proof.",
+    "source_text": "A signed upload receipt from the postbox is stored as cryptographic proof.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -8964,7 +8964,7 @@
     }
   },
   "dashboard.syncAlertDataLossDesc": {
-    "source_text": "The backup stored on {{url}} disappeared unexpectedly before retention expiry. It was re-uploaded automatically, though you should check that sync service's reliability.",
+    "source_text": "The backup stored on {{url}} disappeared unexpectedly before retention expiry. It was re-uploaded automatically, though you should check that postbox's reliability.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -8974,7 +8974,7 @@
     }
   },
   "dashboard.syncAlertDataLossTitle": {
-    "source_text": "Unexpected data loss on sync service",
+    "source_text": "Unexpected data loss on postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -9024,7 +9024,7 @@
     }
   },
   "dashboard.syncAlertOpenSync": {
-    "source_text": "Check sync services",
+    "source_text": "Check postboxes",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -9044,7 +9044,7 @@
     }
   },
   "dashboard.syncAlertRollbackDesc": {
-    "source_text": "Sync service {{url}} reported an older state than previously confirmed. Your current backup was re-uploaded automatically; consider reviewing this sync service.",
+    "source_text": "Postbox {{url}} reported an older state than previously confirmed. Your current backup was re-uploaded automatically; consider reviewing this postbox.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -9054,7 +9054,7 @@
     }
   },
   "dashboard.syncAlertRollbackTitle": {
-    "source_text": "Sync service rollback detected",
+    "source_text": "Postbox rollback detected",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -9315,7 +9315,7 @@
     }
   },
   "dashboard.zeroSyncCardDesc": {
-    "source_text": "You can start right away — even 100% offline. For automatic transfers and encrypted online backups, you can connect for free to a public starter sync service.",
+    "source_text": "You can start right away — even 100% offline. For automatic transfers and encrypted online backups, you can connect for free to a public starter postbox.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -9325,7 +9325,7 @@
     }
   },
   "dashboard.zeroSyncCardTitle": {
-    "source_text": "Quick start without your own sync service",
+    "source_text": "Quick start without your own postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -9585,7 +9585,7 @@
     }
   },
   "error.l2.anchorQuorumUnhealthy": {
-    "source_text": "Too many sync services for this voucher have been revoked to reach the required online protection majority.",
+    "source_text": "Too many postboxes for this voucher have been revoked to reach the required online protection majority.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -9735,7 +9735,7 @@
     }
   },
   "error.post.recipientUnreachable": {
-    "source_text": "The recipient inbox is unreachable via any sync service right now. Please send the file manually instead.",
+    "source_text": "The recipient inbox is unreachable via any postbox right now. Please send the file manually instead.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -9855,7 +9855,7 @@
     }
   },
   "error.recovery.syncUnreachable": {
-    "source_text": "No sync service reachable. Check your connection or use offline recovery.",
+    "source_text": "No postbox reachable. Check your connection or use offline recovery.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -10065,7 +10065,7 @@
     }
   },
   "error.sync.httpStatus": {
-    "source_text": "The sync service reported an error (code {{status}}).",
+    "source_text": "The postbox reported an error (code {{status}}).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -10085,7 +10085,7 @@
     }
   },
   "error.sync.invalidPayload": {
-    "source_text": "Sync service returned an invalid or unexpected response.",
+    "source_text": "Postbox returned an invalid or unexpected response.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -10145,7 +10145,7 @@
     }
   },
   "error.sync.ownServerAlreadyActive": {
-    "source_text": "An own sync service is already active at this URL for this root key. Connect as a member or explicitly confirm admin takeover.",
+    "source_text": "An own postbox is already active at this URL for this root key. Connect as a member or explicitly confirm admin takeover.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -10175,7 +10175,7 @@
     }
   },
   "error.sync.powHighLoadDeferred": {
-    "source_text": "Sync service is currently under high load and will be retried automatically.",
+    "source_text": "Postbox is currently under high load and will be retried automatically.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -10195,7 +10195,7 @@
     }
   },
   "error.sync.rateLimited": {
-    "source_text": "The sync service is currently busy (code {{status}}). Please retry in {{retryAfterSecs}} seconds.",
+    "source_text": "The postbox is currently busy (code {{status}}). Please retry in {{retryAfterSecs}} seconds.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -10205,7 +10205,7 @@
     }
   },
   "error.sync.rateLimitedDeposit": {
-    "source_text": "Sync service is currently rate-limiting requests — delivery will retry automatically.",
+    "source_text": "Postbox is currently rate-limiting requests — delivery will retry automatically.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -10215,7 +10215,7 @@
     }
   },
   "error.sync.relocationDropPubMismatch": {
-    "source_text": "The target sync service belongs to a different operator key than this frozen service. Please check the new web address.",
+    "source_text": "The target postbox belongs to a different operator key than this frozen service. Please check the new web address.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -10226,7 +10226,7 @@
     "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "error.sync.relocationLockPubMismatch": {
-    "source_text": "The target sync service does not share the same protection key as the frozen host. Copy BOTH the protection keys and the full data directory together before activating.",
+    "source_text": "The target postbox does not share the same protection key as the frozen host. Copy BOTH the protection keys and the full data directory together before activating.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -10237,7 +10237,7 @@
     "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "error.sync.relocationSameUrl": {
-    "source_text": "The new sync service URL must differ from the frozen host URL.",
+    "source_text": "The new postbox URL must differ from the frozen host URL.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -10268,7 +10268,7 @@
     }
   },
   "error.sync.transport": {
-    "source_text": "Network error communicating with sync service.",
+    "source_text": "Network error communicating with postbox.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -10278,7 +10278,7 @@
     }
   },
   "error.sync.unauthorized": {
-    "source_text": "Sync service rejected the transfer (not authorized).",
+    "source_text": "Postbox rejected the transfer (not authorized).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -10288,7 +10288,7 @@
     }
   },
   "error.sync.unreachable": {
-    "source_text": "Sync service is currently unreachable.",
+    "source_text": "Postbox is currently unreachable.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -10298,7 +10298,7 @@
     }
   },
   "error.sync.uploadFailed": {
-    "source_text": "Failed to deposit message on sync service.",
+    "source_text": "Failed to deposit message on postbox.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -10618,7 +10618,7 @@
     }
   },
   "error.voucher.invalidSelectedLockPub": {
-    "source_text": "The selected protection sync service key is invalid.",
+    "source_text": "The selected protection postbox key is invalid.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -10649,7 +10649,7 @@
     }
   },
   "error.voucher.selectedLockServerUnavailable": {
-    "source_text": "The selected protection sync service is currently unavailable or does not cover the voucher validity period.",
+    "source_text": "The selected protection postbox is currently unavailable or does not cover the voucher validity period.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -10840,7 +10840,7 @@
     }
   },
   "help.backup.long": {
-    "source_text": "**What is this?**\nBecause your data resides solely on your device, regular backups are vital to protect your vouchers and identity.\n\n**How does it work?**\nYou can configure automated, encrypted backups to a local folder or your sync service.\n\n**What happens in an emergency?**\nUsing your seed phrase and backup file, you can restore your complete profile including all vouchers and contacts on a new device.",
+    "source_text": "**What is this?**\nBecause your data resides solely on your device, regular backups are vital to protect your vouchers and identity.\n\n**How does it work?**\nYou can configure automated, encrypted backups to a local folder or your postbox.\n\n**What happens in an emergency?**\nUsing your seed phrase and backup file, you can restore your complete profile including all vouchers and contacts on a new device.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -11030,7 +11030,7 @@
     }
   },
   "help.conceptPrivacy.long": {
-    "source_text": "**What is this?**\nHuman Money deliberately avoids a global blockchain. There is no public ledger where all transactions worldwide are visible forever.\n\n**Why is it important?**\nYour financial transactions are nobody else's business. Vouchers are exchanged directly as protected files between you and your counterpart.\n\n**How does it work offline?**\nYou can transfer vouchers even without an internet connection via QR code or local file transfer. Encrypted sync services only assist when you are not online at the same time.",
+    "source_text": "**What is this?**\nHuman Money deliberately avoids a global blockchain. There is no public ledger where all transactions worldwide are visible forever.\n\n**Why is it important?**\nYour financial transactions are nobody else's business. Vouchers are exchanged directly as protected files between you and your counterpart.\n\n**How does it work offline?**\nYou can transfer vouchers even without an internet connection via QR code or local file transfer. Encrypted postboxes only assist when you are not online at the same time.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -11120,7 +11120,7 @@
     }
   },
   "help.connection.short": {
-    "source_text": "A sync service synchronizes your encrypted data with contacts even when you are not online together.",
+    "source_text": "A postbox synchronizes your encrypted data with contacts even when you are not online together.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -11130,7 +11130,7 @@
     }
   },
   "help.connection.title": {
-    "source_text": "The Sync Service",
+    "source_text": "The Postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -11330,7 +11330,7 @@
     }
   },
   "help.faqWhatDoesItCost.long": {
-    "source_text": "**Zero network fees:**\nSending, receiving, and creating vouchers costs nothing inside the app.\n\n**Optional sync service:**\nIf you use an external sync helper to exchange vouchers when friends are offline, its operator sets whether that server is free, community-run, or paid.",
+    "source_text": "**Zero network fees:**\nSending, receiving, and creating vouchers costs nothing inside the app.\n\n**Optional postbox:**\nIf you use an external sync helper to exchange vouchers when friends are offline, its operator sets whether that server is free, community-run, or paid.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -11481,7 +11481,7 @@
     "ai_hint": "Expert deep-dive help text for static pubkey-pinned Sync-Lock architecture."
   },
   "help.l2Protection.long": {
-    "source_text": "Online protection prevents the same voucher from being spent twice immediately when paying with an internet connection.\n\n• The chosen trusted sync service stores only an encrypted lock marker — without knowing amounts, currencies, or names.\n• Each voucher pins strictly 1 fixed protection server (N = 1) by its cryptographic key (preferably a trusted regional or club server).\n• Temporary starter services can also provide immediate online protection. If such a service later shuts down, already-issued vouchers remain valid offline — for long-term vouchers, a permanent club or self-hosted server is recommended.\n• If a server moves to a new web address while keeping its cryptographic key, wallets follow the signed relocation automatically.\n• Once the voucher expires, these locks are deleted automatically. Vouchers without online protection work completely offline and expose double-spending automatically during the next sync.",
+    "source_text": "Online protection prevents the same voucher from being spent twice immediately when paying with an internet connection.\n\n• The chosen trusted postbox stores only an encrypted lock marker — without knowing amounts, currencies, or names.\n• Each voucher pins strictly 1 fixed protection server (N = 1) by its cryptographic key (preferably a trusted regional or club server).\n• Temporary starter services can also provide immediate online protection. If such a service later shuts down, already-issued vouchers remain valid offline — for long-term vouchers, a permanent club or self-hosted server is recommended.\n• If a server moves to a new web address while keeping its cryptographic key, wallets follow the signed relocation automatically.\n• Once the voucher expires, these locks are deleted automatically. Vouchers without online protection work completely offline and expose double-spending automatically during the next sync.",
     "status": {
       "en": "ai-translated",
       "de": "ai-translated",
@@ -11514,7 +11514,7 @@
     "ai_hint": "Help topic title for Layer-2 protection"
   },
   "help.marketCard.long": {
-    "source_text": "**What is this?**\nYour business card is your digital storefront. It summarizes your profile and your permanent skills (e.g. craftsmanship, consulting, repair).\n\n**Why is it important?**\nWith your business card, contacts in the address book and marketplace can see what you offer and how to reach you.\n\n**Easy sharing:**\nYou can share your card via QR code, file, or automatically through your sync service with friends.",
+    "source_text": "**What is this?**\nYour business card is your digital storefront. It summarizes your profile and your permanent skills (e.g. craftsmanship, consulting, repair).\n\n**Why is it important?**\nWith your business card, contacts in the address book and marketplace can see what you offer and how to reach you.\n\n**Easy sharing:**\nYou can share your card via QR code, file, or automatically through your postbox with friends.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -13158,7 +13158,7 @@
     }
   },
   "history.redepositOwnCopyOnly": {
-    "source_text": "Saved as your own backup copy only — recipient has no active sync service.",
+    "source_text": "Saved as your own backup copy only — recipient has no active postbox.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -13169,7 +13169,7 @@
     "ai_hint": "Feedback when backup sync deposited the sender copy only because the recipient has no active sync service."
   },
   "history.redepositSuccess": {
-    "source_text": "Transfer redeposited into Post sync service!",
+    "source_text": "Transfer redeposited into Post postbox!",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -13979,7 +13979,7 @@
     }
   },
   "marketplace.adsPendingHint": {
-    "source_text": "{{count}} ads will be loaded via sync service.",
+    "source_text": "{{count}} ads will be loaded via postbox.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -13989,7 +13989,7 @@
     }
   },
   "marketplace.allowInquiriesGeneralDesc": {
-    "source_text": "Allows other contacts to send you direct messages or inquiries via the sync service.",
+    "source_text": "Allows other contacts to send you direct messages or inquiries via the postbox.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -14519,7 +14519,7 @@
     }
   },
   "marketplace.emptyBoardNoSyncDesc": {
-    "source_text": "Connect to a sync service or import a business card to see ads from your network.",
+    "source_text": "Connect to a postbox or import a business card to see ads from your network.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -14829,7 +14829,7 @@
     }
   },
   "marketplace.imageDeferredHint": {
-    "source_text": "Click \"Load image\" to fetch this image from the creator's sync service.",
+    "source_text": "Click \"Load image\" to fetch this image from the creator's postbox.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -15609,7 +15609,7 @@
     }
   },
   "marketplace.profileAllowInquiriesDesc": {
-    "source_text": "Others can send you a message or reservation request via their sync service (applies to all your ads).",
+    "source_text": "Others can send you a message or reservation request via their postbox (applies to all your ads).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -15740,7 +15740,7 @@
     "ai_hint": "Helpful hint in marketplace share card modal under QR code"
   },
   "marketplace.qrPartialNotice": {
-    "source_text": "The QR code contains the most important information. Your counterparty receives the rest via the sync service or as a file.",
+    "source_text": "The QR code contains the most important information. Your counterparty receives the rest via the postbox or as a file.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -16130,7 +16130,7 @@
     }
   },
   "marketplace.setupSyncBtn": {
-    "source_text": "Setup sync service",
+    "source_text": "Setup postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -16280,7 +16280,7 @@
     }
   },
   "marketplace.sourceSync": {
-    "source_text": "Sync Service",
+    "source_text": "Postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -16330,7 +16330,7 @@
     }
   },
   "marketplace.syncRecommendationDesc": {
-    "source_text": "Connect a sync service so your business card, ads, and offers from your network sync automatically in the background.",
+    "source_text": "Connect a postbox so your business card, ads, and offers from your network sync automatically in the background.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -16650,7 +16650,7 @@
     }
   },
   "messages.asyncBanner": {
-    "source_text": "Asynchronous short messages via sync services — delivered on next sync, not real-time chat.",
+    "source_text": "Asynchronous short messages via postboxes — delivered on next sync, not real-time chat.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -16730,7 +16730,7 @@
     }
   },
   "messages.contactNoSyncTooltip": {
-    "source_text": "No sync service saved for this contact",
+    "source_text": "No postbox saved for this contact",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -16870,7 +16870,7 @@
     }
   },
   "messages.noReachableSyncHint": {
-    "source_text": "This person currently has no sync service saved. Save them as a contact and add a shared sync service if needed.",
+    "source_text": "This person currently has no postbox saved. Save them as a contact and add a shared postbox if needed.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -16880,7 +16880,7 @@
     }
   },
   "messages.noReplyChannel": {
-    "source_text": "No reply channel: This person has no sync service configured for replies.",
+    "source_text": "No reply channel: This person has no postbox configured for replies.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -17195,7 +17195,7 @@
     }
   },
   "profile.backupRestoreOfflineNotice": {
-    "source_text": "Restored offline. No sync services are configured for online protection yet.",
+    "source_text": "Restored offline. No postboxes are configured for online protection yet.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -19280,7 +19280,7 @@
     }
   },
   "settings.autoSyncDesc": {
-    "source_text": "Automatically syncs mailbox, marketplace, trust list, and encrypted backup in the background.",
+    "source_text": "Automatically syncs postbox, marketplace, trust list, and encrypted backup in the background.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -19290,7 +19290,7 @@
     }
   },
   "settings.autoSyncDisconnected": {
-    "source_text": "No sync service connected yet",
+    "source_text": "No postbox connected yet",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -19762,7 +19762,7 @@
     }
   },
   "settings.l2ModeAutoSummary": {
-    "source_text": "Configured sync services are used automatically for online double-spend protection. Disable trust on any service below if you do not want to use it for payment locks.",
+    "source_text": "Configured postboxes are used automatically for online double-spend protection. Disable trust on any service below if you do not want to use it for payment locks.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -19792,7 +19792,7 @@
     }
   },
   "settings.l2ModeNoSyncsHint": {
-    "source_text": "No sync services configured yet. Vouchers work offline with mathematical signature traps; add a sync service under Sync & Visibility whenever you also want instant online protection.",
+    "source_text": "No postboxes configured yet. Vouchers work offline with mathematical signature traps; add a postbox under Sync & Visibility whenever you also want instant online protection.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -19983,7 +19983,7 @@
     }
   },
   "settings.manageSyncServicesSimpleToggle": {
-    "source_text": "Manage sync services",
+    "source_text": "Manage postboxes",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -19993,7 +19993,7 @@
     }
   },
   "settings.marketPollWifiOnly": {
-    "source_text": "Sync services on WiFi only",
+    "source_text": "Postboxes on WiFi only",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -20003,7 +20003,7 @@
     }
   },
   "settings.marketPollWifiOnlyDesc": {
-    "source_text": "Saves mobile data by querying sync services in the background only when connected to WiFi.",
+    "source_text": "Saves mobile data by querying postboxes in the background only when connected to WiFi.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -20033,7 +20033,7 @@
     }
   },
   "settings.marketSendCardOnPaymentPrivacyNote": {
-    "source_text": "Privacy note: When enabled, the payment partner receives your public business card and sync service addresses if configured.",
+    "source_text": "Privacy note: When enabled, the payment partner receives your public business card and postbox addresses if configured.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -20163,7 +20163,7 @@
     }
   },
   "settings.noSyncAuthorizedBackup": {
-    "source_text": "No sync service authorized for backup channel. Please authorize in sync service settings.",
+    "source_text": "No postbox authorized for backup channel. Please authorize in postbox settings.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -20173,7 +20173,7 @@
     }
   },
   "settings.noSyncBackupTargetWarning": {
-    "source_text": "No sync service authorized for backups",
+    "source_text": "No postbox authorized for backups",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -20581,7 +20581,7 @@
     }
   },
   "settings.reachCustomSyncAccessLabel": {
-    "source_text": "Who can read from my sync service",
+    "source_text": "Who can read from my postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -20733,7 +20733,7 @@
     }
   },
   "settings.starterSyncModal.communityRecBody": {
-    "source_text": "Get a sync service from friends, your association, or a local group as soon as possible. Such community servers are very easy to set up on simple web hosting — and you do not have to do it yourself: just ask someone you know who knows a bit about websites. As soon as you use such services, the app replaces the starter sync automatically.",
+    "source_text": "Get a postbox from friends, your association, or a local group as soon as possible. Such community servers are very easy to set up on simple web hosting — and you do not have to do it yourself: just ask someone you know who knows a bit about websites. As soon as you use such services, the app replaces the starter sync automatically.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -20803,7 +20803,7 @@
     }
   },
   "settings.starterSyncModal.intro": {
-    "source_text": "To get started quickly, you can connect to a public starter sync service for free. Your data always remains completely encrypted — the operator cannot read anything.",
+    "source_text": "To get started quickly, you can connect to a public starter postbox for free. Your data always remains completely encrypted — the operator cannot read anything.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -20983,7 +20983,7 @@
     }
   },
   "settings.syncAddDesc": {
-    "source_text": "Enter the URL of a friend's web space or a public sync service:",
+    "source_text": "Enter the URL of a friend's web space or a public postbox:",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21003,7 +21003,7 @@
     }
   },
   "settings.syncAddTitle": {
-    "source_text": "Add Sync Service",
+    "source_text": "Add Postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21023,7 +21023,7 @@
     }
   },
   "settings.syncBackupDesc": {
-    "source_text": "Automatically backs up your encrypted profile to authorized sync services (with 64 KB padding).",
+    "source_text": "Automatically backs up your encrypted profile to authorized postboxes (with 64 KB padding).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21033,7 +21033,7 @@
     }
   },
   "settings.syncBackupFailed": {
-    "source_text": "Failed to back up to sync service: {{error}}",
+    "source_text": "Failed to back up to postbox: {{error}}",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21043,7 +21043,7 @@
     }
   },
   "settings.syncBackupForkDetected": {
-    "source_text": "Backup rejected: A diverging device history (fork) was detected on the sync service. Please run security recovery.",
+    "source_text": "Backup rejected: A diverging device history (fork) was detected on the postbox. Please run security recovery.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21071,7 +21071,7 @@
     }
   },
   "settings.syncBackupNowButton": {
-    "source_text": "Back up to sync service now",
+    "source_text": "Back up to postbox now",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21081,7 +21081,7 @@
     }
   },
   "settings.syncBackupStaleLocal": {
-    "source_text": "Backup rejected: A newer state already exists on the sync service. Please check whether you are running an outdated local copy.",
+    "source_text": "Backup rejected: A newer state already exists on the postbox. Please check whether you are running an outdated local copy.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21091,7 +21091,7 @@
     }
   },
   "settings.syncBackupSuccess": {
-    "source_text": "Backup successfully updated in {{count}} sync service(s).",
+    "source_text": "Backup successfully updated in {{count}} postbox(es).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21101,7 +21101,7 @@
     }
   },
   "settings.syncBackupTitle": {
-    "source_text": "Online Backup (Sync Service)",
+    "source_text": "Online Backup (Postbox)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21121,7 +21121,7 @@
     }
   },
   "settings.syncBackupToggleLabel": {
-    "source_text": "Automatically back up to sync services",
+    "source_text": "Automatically back up to postboxes",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21210,7 +21210,7 @@
     }
   },
   "settings.syncChannelPostLabel": {
-    "source_text": "Enable Digital Mailbox",
+    "source_text": "Enable Digital Postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21340,7 +21340,7 @@
     }
   },
   "settings.syncHostActivatedSuccess": {
-    "source_text": "Your sync service was successfully activated and verified!",
+    "source_text": "Your postbox was successfully activated and verified!",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21350,7 +21350,7 @@
     }
   },
   "settings.syncHostActiveTitle": {
-    "source_text": "Own Sync Service Active",
+    "source_text": "Own Postbox Active",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21360,7 +21360,7 @@
     }
   },
   "settings.syncHostAlreadyActiveConflictDesc": {
-    "source_text": "An own sync service for this root key is already active at this URL. Connect this profile as a member or explicitly take over admin management?",
+    "source_text": "An own postbox for this root key is already active at this URL. Connect this profile as a member or explicitly take over admin management?",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21462,7 +21462,7 @@
     }
   },
   "settings.syncHostDeleteConfirmDesc": {
-    "source_text": "Do you really want to disconnect your sync service from this app? Your friends will no longer be able to use it until you set it up again.",
+    "source_text": "Do you really want to disconnect your postbox from this app? Your friends will no longer be able to use it until you set it up again.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21472,7 +21472,7 @@
     }
   },
   "settings.syncHostDeleteConfirmTitle": {
-    "source_text": "Delete Own Sync Service?",
+    "source_text": "Delete Own Postbox?",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21482,7 +21482,7 @@
     }
   },
   "settings.syncHostDeletedSuccess": {
-    "source_text": "Your sync service has been disconnected.",
+    "source_text": "Your postbox has been disconnected.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21532,7 +21532,7 @@
     }
   },
   "settings.syncHostDownloadZip": {
-    "source_text": "Download humoco-sync-setup.zip",
+    "source_text": "Download postbox-setup.zip",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21542,7 +21542,7 @@
     }
   },
   "settings.syncHostExportUpdateZipButton": {
-    "source_text": "Generate PHP Update ZIP (humoco-sync-update.zip)",
+    "source_text": "Generate PHP Update ZIP (postbox-update.zip)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21592,7 +21592,7 @@
     }
   },
   "settings.syncHostIndexHint": {
-    "source_text": "Default 0. Pick another index if you host multiple own sync services under the same root key.",
+    "source_text": "Default 0. Pick another index if you host multiple own postboxes under the same root key.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21612,7 +21612,7 @@
     }
   },
   "settings.syncHostIntroDesc": {
-    "source_text": "Use your own web space to provide your circle with secure mailboxes, automatic marketplace sync, and encrypted backups.",
+    "source_text": "Use your own web space to provide your circle with secure postboxes, automatic marketplace sync, and encrypted backups.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21622,7 +21622,7 @@
     }
   },
   "settings.syncHostIntroTitle": {
-    "source_text": "Host a Sync Service for Your Circle",
+    "source_text": "Host a Postbox for Your Circle",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21672,7 +21672,7 @@
     }
   },
   "settings.syncHostNextStepPhp": {
-    "source_text": "PHP webspace (humoco-sync-setup.zip): Extract the ZIP archive and upload its contents (sync.php & config) to your webspace directory via FTP/SFTP.",
+    "source_text": "PHP webspace (postbox-setup.zip): Extract the ZIP archive and upload its contents (sync.php & config) to your webspace directory via FTP/SFTP.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21682,7 +21682,7 @@
     }
   },
   "settings.syncHostNextStepRust": {
-    "source_text": "Rust server (config.toml): Save the copied configuration as config.toml on your server and start humoco-sync-server.",
+    "source_text": "Rust postbox (postbox-rust-setup.zip): Extract on your Linux server and run \"docker compose up -d\" or \"sudo bash install.sh\" (or copy config.toml alone).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21785,7 +21785,7 @@
     "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "settings.syncHostRelocateCompleted": {
-    "source_text": "Relocation completed: the new sync service is active and redirects are signed.",
+    "source_text": "Relocation completed: the new postbox is active and redirects are signed.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21818,7 +21818,7 @@
     "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "settings.syncHostRevokeButton": {
-    "source_text": "Deprecate / migrate sync service",
+    "source_text": "Deprecate / migrate postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21839,7 +21839,7 @@
     "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "settings.syncHostRevokeCleared": {
-    "source_text": "Sync service deprecation cancelled.",
+    "source_text": "Postbox deprecation cancelled.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21870,7 +21870,7 @@
     "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "settings.syncHostRevokeModalTitle": {
-    "source_text": "Deprecate or migrate sync service",
+    "source_text": "Deprecate or migrate postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21900,7 +21900,7 @@
     }
   },
   "settings.syncHostRevokeReplacementLabel": {
-    "source_text": "Planned new sync service URL (optional)",
+    "source_text": "Planned new postbox URL (optional)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21911,7 +21911,7 @@
     "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "settings.syncHostRevokeSaved": {
-    "source_text": "Sync service deprecation notice published.",
+    "source_text": "Postbox deprecation notice published.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21931,7 +21931,7 @@
     }
   },
   "settings.syncHostRustReleaseButton": {
-    "source_text": "Rust Sync Release",
+    "source_text": "Rust Postbox Release",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21941,7 +21941,7 @@
     }
   },
   "settings.syncHostServerVersionLabel": {
-    "source_text": "Sync Service: v{{version}} ({{runtime}})",
+    "source_text": "Postbox: v{{version}} ({{runtime}})",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21981,7 +21981,7 @@
     }
   },
   "settings.syncHostSoftWarning": {
-    "source_text": "Notice: Storage or member capacity for this sync service is approaching the configured limit.",
+    "source_text": "Notice: Storage or member capacity for this postbox is approaching the configured limit.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22067,7 +22067,7 @@
     "ai_hint": "Info line when GET ?status reports maxActiveLockQuarter == null."
   },
   "settings.syncHostSunsetPanelTitle": {
-    "source_text": "Orderly shutdown of your sync service",
+    "source_text": "Orderly shutdown of your postbox",
     "status": {
       "de": "human-verified",
       "en": "human-verified",
@@ -22141,7 +22141,7 @@
     }
   },
   "settings.syncHostUpdateZipSaved": {
-    "source_text": "humoco-sync-update.zip saved (without config.php/.htaccess — safe to unpack over your webspace).",
+    "source_text": "postbox-update.zip saved (without config.php/.htaccess — safe to unpack over your webspace).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22161,7 +22161,7 @@
     }
   },
   "settings.syncInputHint": {
-    "source_text": "Address of a sync service or link to a sync list (https://…)",
+    "source_text": "Address of a postbox or link to a sync list (https://…)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22271,7 +22271,7 @@
     }
   },
   "settings.syncPriorityListEmpty": {
-    "source_text": "No sync services connected yet. Add an address above or exchange contact cards with friends.",
+    "source_text": "No postboxes connected yet. Add an address above or exchange contact cards with friends.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22281,7 +22281,7 @@
     }
   },
   "settings.syncPriorityListTitle": {
-    "source_text": "Connected Sync Services & Priority",
+    "source_text": "Connected Postboxes & Priority",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22331,7 +22331,7 @@
     }
   },
   "settings.syncProbeSuccess": {
-    "source_text": "Sync services successfully probed.",
+    "source_text": "Postboxes successfully probed.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22401,7 +22401,7 @@
     }
   },
   "settings.syncPublicDangerZoneDesc": {
-    "source_text": "Permanently deletes your account on this sync service, including your trust list and all stored data.",
+    "source_text": "Permanently deletes your account on this postbox, including your trust list and all stored data.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22431,7 +22431,7 @@
     }
   },
   "settings.syncPublicDeleteConfirmDesc": {
-    "source_text": "Do you really want to remove this public sync service from your settings?",
+    "source_text": "Do you really want to remove this public postbox from your settings?",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22441,7 +22441,7 @@
     }
   },
   "settings.syncPublicDeleteConfirmTitle": {
-    "source_text": "Remove public sync service?",
+    "source_text": "Remove public postbox?",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22491,7 +22491,7 @@
     }
   },
   "settings.syncPublicRemovedSuccess": {
-    "source_text": "Public sync service removed.",
+    "source_text": "Public postbox removed.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22551,7 +22551,7 @@
     }
   },
   "settings.syncRedundancyTip": {
-    "source_text": "Tip: Connect at least 2 independent sync services so your vouchers remain protected even if one sync service fails or is deleted.",
+    "source_text": "Tip: Connect at least 2 independent postboxes so your vouchers remain protected even if one postbox fails or is deleted.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22571,7 +22571,7 @@
     }
   },
   "settings.syncRevocationBannerTitle": {
-    "source_text": "Sync service shutdown announced",
+    "source_text": "Postbox shutdown announced",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22601,7 +22601,7 @@
     }
   },
   "settings.syncServiceCardTitle": {
-    "source_text": "Sync Service",
+    "source_text": "Postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22651,7 +22651,7 @@
     }
   },
   "settings.syncShareModalTitle": {
-    "source_text": "Share sync service",
+    "source_text": "Share postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22671,7 +22671,7 @@
     }
   },
   "settings.syncShareNoticePublic": {
-    "source_text": "Publicly accessible sync service: anyone with this link or QR code can check and connect to this server.",
+    "source_text": "Publicly accessible postbox: anyone with this link or QR code can check and connect to this server.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22850,7 +22850,7 @@
     }
   },
   "settings.syncUseReplacement": {
-    "source_text": "Use new sync service",
+    "source_text": "Use new postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -23895,7 +23895,7 @@
     }
   },
   "statusChip.syncFailing": {
-    "source_text": "At least one sync service is currently unreachable.",
+    "source_text": "At least one postbox is currently unreachable.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -23905,7 +23905,7 @@
     }
   },
   "statusChip.syncOk": {
-    "source_text": "Connected to {{count}} sync service(s).",
+    "source_text": "Connected to {{count}} postbox(s).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -23915,7 +23915,7 @@
     }
   },
   "statusChip.syncOptionalHint": {
-    "source_text": "Optional: Set up a sync service for automatic updates.",
+    "source_text": "Optional: Set up a postbox for automatic updates.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -23945,7 +23945,7 @@
     }
   },
   "statusChip.syncRateLimited": {
-    "source_text": "Sync service temporarily throttling requests ({{seconds}}s left).",
+    "source_text": "Postbox temporarily throttling requests ({{seconds}}s left).",
     "status": {
       "de": "ai-translated",
       "es": "ai-translated",
@@ -23964,7 +23964,7 @@
     }
   },
   "statusChip.syncTitle": {
-    "source_text": "Sync Service",
+    "source_text": "Postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -23974,7 +23974,7 @@
     }
   },
   "statusChip.voucherProtectionOffline": {
-    "source_text": "Offline protection active (fraud protection) — no online conflict check without a sync service.",
+    "source_text": "Offline protection active (fraud protection) — no online conflict check without a postbox.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -24087,7 +24087,7 @@
     }
   },
   "transfer.checkout.acceptOnTrustDesc": {
-    "source_text": "No sync service connection available. Payment relies on trust (e.g. regular customers or small amounts).",
+    "source_text": "No postbox connection available. Payment relies on trust (e.g. regular customers or small amounts).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -24332,7 +24332,7 @@
     }
   },
   "transfer.depositOwnCopyOnlyDesc": {
-    "source_text": "The recipient has no reachable sync service configured yet. Hand over the payment file below directly or retry delivery later.",
+    "source_text": "The recipient has no reachable postbox configured yet. Hand over the payment file below directly or retry delivery later.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -24372,7 +24372,7 @@
     }
   },
   "transfer.depositedInPostDesc": {
-    "source_text": "The transfer bundle was securely deposited into {{count}} sync service(s) of the recipient.",
+    "source_text": "The transfer bundle was securely deposited into {{count}} postbox(s) of the recipient.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -24975,7 +24975,7 @@
     }
   },
   "transfer.l2.finalHint": {
-    "source_text": "Enough trusted sync services have secured this payment online against double-spending. Goods can be released safely.",
+    "source_text": "Enough trusted postboxes have secured this payment online against double-spending. Goods can be released safely.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -24985,7 +24985,7 @@
     }
   },
   "transfer.l2.finalSub": {
-    "source_text": "Trusted Sync Services",
+    "source_text": "Trusted Postboxes",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -25025,7 +25025,7 @@
     }
   },
   "transfer.l2.offlineHint": {
-    "source_text": "No sync service connection. The payment was transferred directly from device to device. Recommended for trusted parties (e.g. regular customers, small amounts).",
+    "source_text": "No postbox connection. The payment was transferred directly from device to device. Recommended for trusted parties (e.g. regular customers, small amounts).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -25085,7 +25085,7 @@
     }
   },
   "transfer.l2.serverConfirmations": {
-    "source_text": "{{count}}/{{total}} Sync Services",
+    "source_text": "{{count}}/{{total}} Postboxes",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -25185,7 +25185,7 @@
     }
   },
   "transfer.l2.unverifiedHint": {
-    "source_text": "No sync service connection. The payment was transferred directly from device to device. Recommended for trusted parties (e.g. regular customers, small amounts).",
+    "source_text": "No postbox connection. The payment was transferred directly from device to device. Recommended for trusted parties (e.g. regular customers, small amounts).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -25215,7 +25215,7 @@
     }
   },
   "transfer.l2.yellowHint": {
-    "source_text": "Not enough trusted sync services could be reached to secure this payment online automatically. Please review briefly before handing over goods.",
+    "source_text": "Not enough trusted postboxes could be reached to secure this payment online automatically. Please review briefly before handing over goods.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -25255,7 +25255,7 @@
     }
   },
   "transfer.l2DispatchedDesc": {
-    "source_text": "Online protection has been successfully submitted to active sync services.",
+    "source_text": "Online protection has been successfully submitted to active postboxes.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -25275,7 +25275,7 @@
     }
   },
   "transfer.l2PreparedOfflineDesc": {
-    "source_text": "Your vouchers are ready to share. Online protection is queued in your profile and will complete automatically once sync services become reachable.",
+    "source_text": "Your vouchers are ready to share. Online protection is queued in your profile and will complete automatically once postboxes become reachable.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -25498,7 +25498,7 @@
     }
   },
   "transfer.pendingL2ReconciliationStaleDesc": {
-    "source_text": "A newer or conflicting profile state was detected on a sync service. Spending vouchers is locked until you either restore the newer backup or run an online security reconciliation.",
+    "source_text": "A newer or conflicting profile state was detected on a postbox. Spending vouchers is locked until you either restore the newer backup or run an online security reconciliation.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -25508,7 +25508,7 @@
     }
   },
   "transfer.pendingL2ReconciliationStillBlocked": {
-    "source_text": "Online security reconciliation is still incomplete. Please review the notice above and ensure an active sync service is reachable.",
+    "source_text": "Online security reconciliation is still incomplete. Please review the notice above and ensure an active postbox is reachable.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -26061,7 +26061,7 @@
     }
   },
   "transfer.receiveTabImport": {
-    "source_text": "Open File / Mailbox",
+    "source_text": "Open File / Postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -26654,7 +26654,7 @@
     "ai_hint": "Subtitle in the transfer success view."
   },
   "transfer.success.descriptionDelivered": {
-    "source_text": "The payment has been encrypted and deposited in the recipient's sync service. They will receive it automatically on their next sync.",
+    "source_text": "The payment has been encrypted and deposited in the recipient's postbox. They will receive it automatically on their next sync.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -26664,7 +26664,7 @@
     }
   },
   "transfer.success.descriptionOwnCopyOnly": {
-    "source_text": "Saved as your own backup copy — no active sync service was reachable for the recipient. Please save the payment file and share it directly.",
+    "source_text": "Saved as your own backup copy — no active postbox was reachable for the recipient. Please save the payment file and share it directly.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -26718,7 +26718,7 @@
     "ai_hint": "Instructions for the next step after transfer."
   },
   "transfer.success.optionalFileDesc": {
-    "source_text": "The payment is already waiting in the sync service. If the recipient is currently offline, you can also save the payment file and send it directly.",
+    "source_text": "The payment is already waiting in the postbox. If the recipient is currently offline, you can also save the payment file and send it directly.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -27140,7 +27140,7 @@
     }
   },
   "voucher.basics.l2AnchorOfflineOnlyWarning": {
-    "source_text": "No sync services selected. Protected offline with post-fact fraud detection, without live online checks.",
+    "source_text": "No postboxes selected. Protected offline with post-fact fraud detection, without live online checks.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -27852,7 +27852,7 @@
     }
   },
   "voucher.create.l2UnavailableDesc": {
-    "source_text": "No trusted sync service could be reached right now to activate online protection. You can retry or intentionally issue this voucher offline-only (without live online check, protected by trust and post-fact fraud detection).",
+    "source_text": "No trusted postbox could be reached right now to activate online protection. You can retry or intentionally issue this voucher offline-only (without live online check, protected by trust and post-fact fraud detection).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -28951,7 +28951,7 @@
     }
   },
   "voucher.l2StatusNoServers": {
-    "source_text": "Offline mode (no sync services)",
+    "source_text": "Offline mode (no postboxes)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -29532,7 +29532,7 @@
     }
   },
   "voucher.signRequest.anchorIssue.banned_lock_server_in_manifest": {
-    "source_text": "The sync service pinned on this voucher is blocked due to misconduct.",
+    "source_text": "The postbox pinned on this voucher is blocked due to misconduct.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -29543,7 +29543,7 @@
     "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "voucher.signRequest.anchorIssue.creator_controls_quorum_majority": {
-    "source_text": "This voucher uses only the issuer’s own sync service without independent trust on your device.",
+    "source_text": "This voucher uses only the issuer’s own postbox without independent trust on your device.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -29554,7 +29554,7 @@
     "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "voucher.signRequest.anchorIssue.insufficient_trusted_servers": {
-    "source_text": "The sync service pinned on this voucher is not yet marked as trusted on your device.",
+    "source_text": "The postbox pinned on this voucher is not yet marked as trusted on your device.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -29595,7 +29595,7 @@
     }
   },
   "voucher.signRequest.anchorIssue.retention_does_not_cover_deletable_at": {
-    "source_text": "The sync service retention period expires before the voucher deadline.",
+    "source_text": "The postbox retention period expires before the voucher deadline.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -30020,7 +30020,7 @@
     }
   },
   "voucher.signRequest.postSentDesc": {
-    "source_text": "The signed container was deposited into the requester's sync service.",
+    "source_text": "The signed container was deposited into the requester's postbox.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -30030,7 +30030,7 @@
     }
   },
   "voucher.signRequest.postSentTitle": {
-    "source_text": "Signature sent via sync service",
+    "source_text": "Signature sent via postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -30130,7 +30130,7 @@
     }
   },
   "voucher.signRequest.sendViaPostButton": {
-    "source_text": "Request via sync service",
+    "source_text": "Request via postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -30150,7 +30150,7 @@
     }
   },
   "voucher.signRequest.sentViaPostSuccess": {
-    "source_text": "Signing request deposited to {{count}} sync service(s)!",
+    "source_text": "Signing request deposited to {{count}} postbox(s)!",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -30160,7 +30160,7 @@
     }
   },
   "voucher.signRequest.sentViaPostZeroSyncs": {
-    "source_text": "No reachable sync service is known for this guarantor. Please save the request as a file and share it directly.",
+    "source_text": "No reachable postbox is known for this guarantor. Please save the request as a file and share it directly.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -30301,7 +30301,7 @@
     "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
   "voucher.signRequest.untrustedServersHint": {
-    "source_text": "The sync service on this voucher is not yet marked as trusted on this device.",
+    "source_text": "The postbox on this voucher is not yet marked as trusted on this device.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",

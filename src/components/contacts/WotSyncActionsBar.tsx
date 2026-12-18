@@ -43,7 +43,7 @@ export const WotSyncActionsBar: React.FC<WotSyncActionsBarProps> = ({
           })
         : isSyncingServices
           ? t('settings.syncing', 'Synchronisiere...')
-          : t('contacts.syncServicesButton', 'Über Sync-Dienste synchronisieren');
+          : t('contacts.syncServicesButton', 'Über Online-Postfächer synchronisieren');
 
     return (
         <>

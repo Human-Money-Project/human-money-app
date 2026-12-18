@@ -860,7 +860,7 @@ describe('Dashboard Component', () => {
 
         const first = render(<Dashboard />);
         const banner = await screen.findByTestId('dashboard-sole-deprecating-sync-banner');
-        expect(banner).toHaveTextContent('Dein Sync-Dienst läuft aus');
+        expect(banner).toHaveTextContent('Dein Online-Postfach läuft aus');
         expect(banner).toHaveTextContent('dashboard.soleDeprecatingSyncDesc');
         fireEvent.click(screen.getByTestId('dashboard-sole-deprecating-sync-btn'));
         expect(mockNavigate).toHaveBeenCalledWith({ view: 'settings', initialSection: 'sync' });

@@ -384,7 +384,7 @@ export function useSocialRecoveryFlow({
                 setErrorMsg(t('backup.wrongAnswersRetry'));
             } else if (
                 code === 'error.recovery.syncUnreachable' ||
-                msg.includes('Sync-Dienst nicht erreichbar')
+                msg.includes('Online-Postfach nicht erreichbar')
             ) {
                 setUnreachableSyncError(true);
                 setErrorMsg(translateError(err, t));

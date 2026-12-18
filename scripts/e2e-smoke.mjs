@@ -245,10 +245,10 @@ async function main() {
         await clickByPattern('alice', /Abgleich & Sichtbarkeit/i);
         await waitForText('alice', /Eigenen Dienst bereitstellen/i);
         await clickByPattern('alice', /Eigenen Dienst bereitstellen/i);
-        await waitForText('alice', /humoco-sync-setup\.zip herunterladen/i);
+        await waitForText('alice', /postbox-setup\.zip herunterladen/i);
         const zipPath = path.join(BASE_DIR, 'exchange', 'alice-sync.zip');
         pilot('queue-save', 'alice', zipPath);
-        await clickByPattern('alice', /humoco-sync-setup\.zip herunterladen/i);
+        await clickByPattern('alice', /postbox-setup\.zip herunterladen/i);
         await maybeConfirmPasswordModal('alice');
         const zipDeadline = Date.now() + 10000;
         while (Date.now() < zipDeadline && !fs.existsSync(zipPath)) await sleep(150);

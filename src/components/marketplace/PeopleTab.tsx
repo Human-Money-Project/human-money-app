@@ -267,7 +267,7 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
                         {t('marketplace.noPeopleTitle', 'Noch keine Personen im Umfeld')}
                     </h3>
                     <p className="text-xs text-theme-light leading-relaxed">
-                        {t('marketplace.noPeopleDesc', 'Sobald du Visitenkarten von Kontakten importierst oder über den Sync-Dienst empfängst, erscheinen die Menschen hier.')}
+                        {t('marketplace.noPeopleDesc', 'Sobald du Visitenkarten von Kontakten importierst oder über das Online-Postfach empfängst, erscheinen die Menschen hier.')}
                     </p>
                 </div>
             ) : (

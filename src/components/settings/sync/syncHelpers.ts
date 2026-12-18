@@ -318,7 +318,7 @@ export function getDiscoveredDropBadge(
     } else if (status === 'pending_auth') {
         badgeColor = 'bg-amber-100 text-amber-800 border border-amber-200';
         statusText = t('settings.syncStatusPendingAuthBadge', 'Erreichbar, nicht freigeschaltet');
-        statusTooltip = t('settings.syncStatusPendingAuthDesc', 'Sync-Dienst erreichbar, aber dein Schlüssel ist beim Betreiber noch nicht freigeschaltet.');
+        statusTooltip = t('settings.syncStatusPendingAuthDesc', 'Online-Postfach erreichbar, aber dein Schlüssel ist beim Betreiber noch nicht freigeschaltet.');
     } else if (rateLimitSeconds > 0) {
         badgeColor = 'bg-amber-100 text-amber-800 border border-amber-200';
         statusText = t('settings.syncStatusRateLimited', 'Vorübergehend gedrosselt (noch {{seconds}}s)', {
