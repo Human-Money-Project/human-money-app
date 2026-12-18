@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BoardTab } from '../BoardTab';
 import { clearAdImageCache } from '../AdCard';
@@ -70,7 +70,7 @@ describe('BoardTab Component', () => {
     expect(screen.queryByText('Suche Balken')).not.toBeInTheDocument();
 
     // Filter by search (text)
-    const searchInput = screen.getByPlaceholderText(/Inserate nach Titel, Text oder Name durchsuchen|Search ads/i);
+    const searchInput = screen.getByPlaceholderText(/Inserate durchsuchen|Search ads/i);
     fireEvent.change(searchInput, { target: { value: 'Blütenhonig' } });
     expect(screen.getByText('Bio-Honig 500g')).toBeInTheDocument();
     expect(screen.queryByText('Suche Balken')).not.toBeInTheDocument();
@@ -440,18 +440,17 @@ describe('BoardTab Component', () => {
     expect(screen.getByText('Suche Balken')).toBeInTheDocument();
   });
 
-  it('excludes non-remote ads without owner coordinates and resolves recipientDid for prefixed accounts', () => {
-    const aliceSub = 'shop:ab12@did:key:z6MkuAlice';
-    const subAccountItems: FrontendBoardItem[] = [
+  it('excludes non-remote ads without owner coordinates and keeps ads with owner coordinates', () => {
+    const aliceDid = 'did:key:z6MkuAlice';
+    const boardItems: FrontendBoardItem[] = [
       {
-        ownerDid: 'did:key:z6MkuAlice',
-        recipientDid: aliceSub,
+        ownerDid: aliceDid,
         ownerName: 'Alice Shop',
         trust: 'trusted',
         ad: {
           id: 'ad-sub-alice',
           kind: 'offer',
-          title: 'Subaccount Käse',
+          title: 'Lokaler Käse',
           publishedAt: nowSecs,
           expiresAt: nowSecs + 86400 * 10,
           allowInquiries: true,
@@ -475,9 +474,8 @@ describe('BoardTab Component', () => {
     ];
     const people: FrontendMarketPerson[] = [
       {
-        did: 'did:key:z6MkuAlice',
-        recipientDid: aliceSub,
-        profile: { id: aliceSub, coordinates: '52.52, 13.40' },
+        did: aliceDid,
+        profile: { id: aliceDid, coordinates: '52.52, 13.40' },
         skills: [],
         activeAds: [],
         adsPending: 0,
@@ -507,7 +505,7 @@ describe('BoardTab Component', () => {
 
     render(
       <BoardTab
-        items={subAccountItems}
+        items={boardItems}
         people={people}
         myCoordinates="52.52, 13.40"
         maxDistanceKm={10}
@@ -518,7 +516,7 @@ describe('BoardTab Component', () => {
       />
     );
 
-    expect(screen.getByText('Subaccount Käse')).toBeInTheDocument();
+    expect(screen.getByText('Lokaler Käse')).toBeInTheDocument();
     expect(screen.queryByText('Ohne Standort')).not.toBeInTheDocument();
   });
 
@@ -552,11 +550,10 @@ describe('BoardTab Component', () => {
     const onOwnerClick = vi.fn();
     const onEditOwnAd = vi.fn();
 
-    const targetDid = 'farm:ab12@did:key:z6MkuFarAlice';
-    const itemsWithPrefixedAndOwn: FrontendBoardItem[] = [
+    const targetDid = 'did:key:z6MkuFarAlice';
+    const itemsWithFarAndOwn: FrontendBoardItem[] = [
       {
-        ownerDid: 'did:key:z6MkuFarAlice',
-        recipientDid: targetDid,
+        ownerDid: targetDid,
         ownerName: 'Far Alice',
         trust: 'trusted',
         ad: {
@@ -588,8 +585,7 @@ describe('BoardTab Component', () => {
     ];
     const people: FrontendMarketPerson[] = [
       {
-        did: 'did:key:z6MkuFarAlice',
-        recipientDid: targetDid,
+        did: targetDid,
         profile: { id: targetDid },
         skills: [],
         activeAds: [],
@@ -606,7 +602,7 @@ describe('BoardTab Component', () => {
 
     render(
       <BoardTab
-        items={itemsWithPrefixedAndOwn}
+        items={itemsWithFarAndOwn}
         people={people}
         mediaAutoLoadMaxHops={2}
         hasSyncService={true}
@@ -624,17 +620,29 @@ describe('BoardTab Component', () => {
     expect(screen.getByTestId('ad-card-image-placeholder')).toBeInTheDocument();
     expect(getAdImageSpy).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: /Gutschein senden|Send voucher/i }));
+    // Open Far Alice ad detail modal for Pay
+    fireEvent.click(screen.getByTestId('ad-card-ad-hop3-img'));
+    const payDialog = screen.getByRole('dialog');
+    fireEvent.click(within(payDialog).getByRole('button', { name: /Gutschein senden|Send voucher/i }));
     expect(onPay).toHaveBeenCalledWith(targetDid);
 
-    fireEvent.click(screen.getByRole('button', { name: /^Anfragen$|^Inquire$/i }));
-    expect(onInquire).toHaveBeenCalledWith(itemsWithPrefixedAndOwn[0].ad, targetDid, 'Far Alice');
+    // Reopen Far Alice ad detail modal for Inquire
+    fireEvent.click(screen.getByTestId('ad-card-ad-hop3-img'));
+    const inquireDialog = screen.getByRole('dialog');
+    fireEvent.click(within(inquireDialog).getByRole('button', { name: /^Anfragen$|^Inquire$/i }));
+    expect(onInquire).toHaveBeenCalledWith(itemsWithFarAndOwn[0].ad, targetDid, 'Far Alice');
 
-    fireEvent.click(screen.getByText('Far Alice'));
+    // Reopen Far Alice ad detail modal for Owner click
+    fireEvent.click(screen.getByTestId('ad-card-ad-hop3-img'));
+    const ownerDialog = screen.getByRole('dialog');
+    fireEvent.click(within(ownerDialog).getByTestId('ad-detail-owner-btn'));
     expect(onOwnerClick).toHaveBeenCalledWith(targetDid);
 
-    fireEvent.click(screen.getByTestId('ad-edit-own-btn'));
-    expect(onEditOwnAd).toHaveBeenCalledWith(itemsWithPrefixedAndOwn[1].ad);
+    // Open own ad detail modal for Edit
+    fireEvent.click(screen.getByTestId('ad-card-ad-own-board'));
+    const ownDialog = screen.getByRole('dialog');
+    fireEvent.click(within(ownDialog).getByTestId('ad-edit-own-btn'));
+    expect(onEditOwnAd).toHaveBeenCalledWith(itemsWithFarAndOwn[1].ad);
   });
 
   it('hides category select when all ads are other, filters by category and city when concrete categories exist', () => {

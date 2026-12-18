@@ -320,8 +320,9 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
             }
             onBack={onBack}
             maxWidth="4xl"
-            advancedActions={
-                <div className="flex flex-wrap items-center gap-2">
+            menuBusy={isImportingUpdated || isExporting}
+            menuActions={
+                <>
                     <Button
                         variant="secondary"
                         size="sm"
@@ -342,7 +343,7 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
                         <Download size={16} />
                         {isExporting ? t('common.loading') : t('conflict.exportProofBtn')}
                     </Button>
-                </div>
+                </>
             }
         >
             <div className="space-y-6 animate-in fade-in duration-500 pb-12">
@@ -492,33 +493,17 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
                                     <TechId value={proof.offenderId} kind="did" />
                                 </Advanced>
                             </div>
-                            {!proof.isCryptographicallyAttributed && proof.suspectedIdentity && (
+                            {!proof.isCryptographicallyAttributed && (
                                 <Advanced>
-                                    <div className="min-w-0" data-testid="conflict-suspected-identity">
-                                        <p className="text-xs font-semibold text-theme-light uppercase tracking-wider mb-1">
-                                            {t('conflict.suspectedIdentityLabel')}
-                                        </p>
-                                        <TechId value={proof.suspectedIdentity} kind="did" />
-                                    </div>
-                                </Advanced>
-                            )}
-                            <Advanced>
-                                {proof.isCryptographicallyAttributed ? (
-                                    proof.hasVictimWitness && (
-                                        <p className="text-xs font-medium text-emerald-700 bg-emerald-50/60 p-2.5 rounded-lg border border-emerald-100">
-                                            {t((proof.victimWitnessCount ?? 0) > 1 ? 'conflict.witnessDisclosedPlural' : 'conflict.witnessDisclosed', { count: proof.victimWitnessCount ?? 1 })}
-                                        </p>
-                                    )
-                                ) : (
                                     <p className="text-xs font-medium text-amber-700 bg-amber-50/60 p-2.5 rounded-lg border border-amber-100">
                                         {t('conflict.expert.unverifiedHintWarning')}
                                     </p>
-                                )}
-                            </Advanced>
+                                </Advanced>
+                            )}
                             <p className="text-sm text-theme-light leading-relaxed italic">
                                 {t('conflict.offenderDescription')}
                             </p>
-                            {matchedContact && (
+                            {matchedContact && !proof.nonRedeemableTestVoucher && (
                                 <div className="mt-4 p-4 bg-rose-50 border-2 border-rose-200 rounded-2xl space-y-3">
                                     <div className="flex items-center gap-2 text-rose-900 font-bold text-sm">
                                         <ShieldAlert size={18} className="text-rose-600 shrink-0" />
@@ -573,7 +558,17 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
                             )}
                             <div>
                                 <p className="text-xs font-semibold text-theme-light uppercase">{t('conflict.affectedVoucherLabel')}</p>
-                                <p className="text-sm font-medium">{proof.affectedVoucherName || t('conflict.genericVoucherInstance')}</p>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <p className="text-sm font-medium">{proof.affectedVoucherName || t('conflict.genericVoucherInstance')}</p>
+                                    {proof.nonRedeemableTestVoucher && (
+                                        <span
+                                            data-testid="conflict-test-voucher-badge"
+                                            className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-slate-100 text-slate-700 border border-slate-200"
+                                        >
+                                            {t('voucher.testVoucher')}
+                                        </span>
+                                    )}
+                                </div>
                             </div>
                             <Advanced>
                                 <div>

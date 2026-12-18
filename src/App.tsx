@@ -4,7 +4,10 @@ import "./App.css";
 import { ForkLockOverlay } from './components/auth/ForkLockOverlay';
 import { Button } from './components/ui/Button';
 import { AlertBanner } from './components/ui/AlertBanner';
+import { ConfirmationModal } from './components/ui/ConfirmationModal';
 import { UpdateBanner } from './components/ui/UpdateBanner';
+import { StarterSyncConfirmModal, type SyncListConnectTarget } from './components/settings/sync/StarterSyncConfirmModal';
+import { CONSUMER_SYNC_DRAFT_KEY, setSessionDraft } from './components/settings/sync/syncHelpers';
 import { logger } from "./utils/log";
 
 // Contexts
@@ -23,7 +26,9 @@ import { GuardianReleaseModal } from "./components/auth/GuardianReleaseModal";
 import { GlobalProfileEditorModal } from "./components/profile/GlobalProfileEditorModal";
 import { SetupChecklistModal } from "./components/wallet/SetupChecklistModal";
 import { EventToastStack } from "./components/shell/EventToastStack";
-import { parseCardUri } from "./utils/humocoUri";
+import { parseCardUri, parseSyncUri } from "./utils/humocoUri";
+import { formatShortSyncUrl } from "./utils/syncUrl";
+import { notifySyncStatusUpdated } from "./utils/syncEvents";
 import { classifyExtension, classifyHumocoFile, extractHumocoDeepLink, formatCardImportStatusFeedback } from "./utils/humocoFileClassifier";
 import { marketService } from "./services/marketService";
 import { recoveryService } from "./services/recoveryService";
@@ -61,7 +66,14 @@ type ClassifiedLaunchItem =
 function AppContent() {
     const { t } = useTranslation();
     const { appState, navigate, pendingDroppedFile, setPendingDroppedFile } = useNavigation();
-    const { isForkLocked, isRecoveryRequired, clearLocks, isAuthenticated, protectAction } = useSession();
+    const {
+        isForkLocked,
+        isRecoveryRequired,
+        clearLocks,
+        isAuthenticated,
+        protectAction,
+        clockDriftDetected,
+    } = useSession();
     const isLoggedIn = isAuthenticated;
     const isAuthReady = isLoggedIn && appState.view !== 'needs_profile';
 
@@ -97,6 +109,9 @@ function AppContent() {
     const [deepLinkFeedback, setDeepLinkFeedback] = useState<string | null>(null);
     const [autoUpdateStatus, setAutoUpdateStatus] = useState<FrontendUpdateStatusDto | null>(null);
     const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+    const [pendingDeepLinkSync, setPendingDeepLinkSync] = useState<{ url: string; isList: boolean } | null>(null);
+    const [isProbingDeepLinkSync, setIsProbingDeepLinkSync] = useState(false);
+    const [pendingDeepLinkList, setPendingDeepLinkList] = useState<SyncListConnectTarget | null>(null);
 
     useEffect(() => {
         let mounted = true;
@@ -156,6 +171,8 @@ function AppContent() {
             hasEnteredReceiveViewRef.current = false;
             setReservedLaunchItem(null);
             skippedLaunchItemsRef.current.clear();
+            setPendingDeepLinkSync(null);
+            setPendingDeepLinkList(null);
         }
     }, [isAuthReady]);
 
@@ -236,9 +253,49 @@ function AppContent() {
         } else if (lowerUri.startsWith('humoco://recovery-req?')) {
             setReleaseRequestUri(normalizedUri);
             setReleaseModalOpen(true);
+        } else if (lowerUri.startsWith('humoco://sync?')) {
+            const parsedSync = parseSyncUri(normalizedUri);
+            if (parsedSync) {
+                setPendingDeepLinkSync(parsedSync);
+            }
         }
         return 'ack';
     }, [navigate, protectAction, t]);
+
+    const handleConfirmDeepLinkSync = async () => {
+        if (!pendingDeepLinkSync || isProbingDeepLinkSync) return;
+        const target = pendingDeepLinkSync;
+        setIsProbingDeepLinkSync(true);
+        try {
+            const probed = await marketService.probeSyncOrList(target.url);
+            if (!isMountedRef.current || !isAuthReadyRef.current) {
+                return;
+            }
+            setPendingDeepLinkSync(null);
+            if (probed.kind === 'list') {
+                setPendingDeepLinkList({
+                    listUrl: probed.listUrl,
+                    title: probed.title,
+                    serverCount: probed.serverCount,
+                    verifiedManifest: probed.verifiedManifest,
+                });
+            } else {
+                const shortOrWrite = formatShortSyncUrl(probed.probe.writeUrl || target.url);
+                setSessionDraft(CONSUMER_SYNC_DRAFT_KEY, shortOrWrite);
+                navigate({ view: 'settings', initialSection: 'sync' });
+            }
+        } catch (err) {
+            if (!isMountedRef.current || !isAuthReadyRef.current) {
+                return;
+            }
+            setPendingDeepLinkSync(null);
+            setDeepLinkFeedback(translateError(err, t));
+        } finally {
+            if (isMountedRef.current) {
+                setIsProbingDeepLinkSync(false);
+            }
+        }
+    };
 
     const classifyLaunchItem = useCallback(async (item: string): Promise<ClassifiedLaunchItem> => {
         const cached = classifiedLaunchCacheRef.current.get(item);
@@ -532,6 +589,13 @@ function AppContent() {
         return () => window.removeEventListener('humoco:navigate-help-center', handleHelpCenterNav);
     }, [navigate, appState]);
 
+    const isAuthLayoutView =
+        appState.view === 'needs_login' ||
+        appState.view === 'needs_profile' ||
+        appState.view === 'needs_recovery' ||
+        appState.view === 'restore_backup' ||
+        (!isLoggedIn && appState.view === 'help_center');
+
     return (
         <div className="flex h-dvh w-full bg-bg-app font-sans text-theme-secondary overflow-hidden pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]">
                 <GlobalFileDropZone>
@@ -547,9 +611,16 @@ function AppContent() {
                         >
                         <div className="flex flex-1 flex-col min-w-0 h-full overflow-hidden">
                             <Header />
-                            <main ref={mainRef} className="w-full flex-1 min-h-0 overflow-y-auto px-3 sm:px-5 lg:px-8 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))]">
+                            <main
+                                ref={mainRef}
+                                className={`w-full flex-1 min-h-0 overflow-y-auto px-3 sm:px-5 lg:px-8 ${
+                                    isAuthLayoutView
+                                        ? 'flex flex-col pb-[env(safe-area-inset-bottom,0px)]'
+                                        : 'pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))]'
+                                }`}
+                            >
                                 {!isLoggedIn && (hasDeferredLink || hasDeferredFile || pendingDroppedFile || launchQueue.length > 0) && (
-                                    <div className="max-w-xl mx-auto mt-3 mb-2" data-testid="pending-deeplink-banner">
+                                    <div className="w-full max-w-xl mx-auto mt-3 mb-2 shrink-0" data-testid="pending-deeplink-banner">
                                         <AlertBanner
                                             variant="info"
                                             onDismiss={() => {
@@ -568,15 +639,28 @@ function AppContent() {
                                         </AlertBanner>
                                     </div>
                                 )}
+                                {isLoggedIn && clockDriftDetected && (
+                                    <div className="w-full max-w-xl mx-auto mt-3 mb-2 shrink-0" data-testid="clock-drift-banner">
+                                        <AlertBanner
+                                            variant="warning"
+                                            title={t('auth.clockDriftTitle', 'Geräteuhr weicht ab')}
+                                        >
+                                            {t(
+                                                'auth.clockDriftDescription',
+                                                'Deine Geräteuhr weicht deutlich vom letzten bekannten Stand ab. Automatisches Aufräumen und Ablaufen sind zum Schutz deiner Daten pausiert, bis Datum und Uhrzeit auf diesem Gerät wieder stimmen.',
+                                            )}
+                                        </AlertBanner>
+                                    </div>
+                                )}
                                 {deepLinkFeedback && (
-                                    <div className="max-w-xl mx-auto mt-3 mb-2" data-testid="deeplink-feedback-banner">
+                                    <div className="w-full max-w-xl mx-auto mt-3 mb-2 shrink-0" data-testid="deeplink-feedback-banner">
                                         <AlertBanner variant="warning" onDismiss={() => setDeepLinkFeedback(null)}>
                                             {deepLinkFeedback}
                                         </AlertBanner>
                                     </div>
                                 )}
                                 {autoUpdateStatus?.updateAvailable && !updateBannerDismissed && (
-                                    <div className="max-w-xl mx-auto mt-3 mb-2">
+                                    <div className="w-full max-w-xl mx-auto mt-3 mb-2 shrink-0">
                                         <UpdateBanner
                                             status={autoUpdateStatus}
                                             onDismiss={() => setUpdateBannerDismissed(true)}
@@ -632,6 +716,36 @@ function AppContent() {
                 <GlobalProfileEditorModal />
                 <SetupChecklistModal />
                 <EventToastStack />
+                <ConfirmationModal
+                    isOpen={pendingDeepLinkSync !== null}
+                    title={t('settings.syncDeepLinkConfirmTitle', 'Sync-Link öffnen?')}
+                    description={
+                        pendingDeepLinkSync
+                            ? t('settings.syncDeepLinkConfirmDesc', {
+                                  url: formatShortSyncUrl(pendingDeepLinkSync.url),
+                                  defaultValue:
+                                      'Möchtest du diese Sync-Adresse prüfen und verbinden?\n{{url}}',
+                              })
+                            : ''
+                    }
+                    confirmText={t('common.confirm', 'Bestätigen')}
+                    isProcessing={isProbingDeepLinkSync}
+                    onConfirm={() => void handleConfirmDeepLinkSync()}
+                    onCancel={() => {
+                        if (!isProbingDeepLinkSync) {
+                            setPendingDeepLinkSync(null);
+                        }
+                    }}
+                />
+                <StarterSyncConfirmModal
+                    isOpen={pendingDeepLinkList !== null}
+                    onClose={() => setPendingDeepLinkList(null)}
+                    listMode={pendingDeepLinkList}
+                    onConnected={() => {
+                        setPendingDeepLinkList(null);
+                        notifySyncStatusUpdated();
+                    }}
+                />
             </div>
     );
 }

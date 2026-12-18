@@ -1,5 +1,5 @@
 // src/components/settings/sync/syncHelpers.ts
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import type { TFunction } from 'i18next';
 import {
     FrontendDiscoveredSync,
@@ -10,9 +10,9 @@ import {
 import { normalizeSyncUrlInput } from '../../../utils/humocoUri';
 import { formatSyncHostLabel } from '../../../utils/syncUrl';
 
-export const COMMUNITY_SYNC_PRESET_URL = 'https://sync.menschlich-miteinander.org/sync.php';
 export const HOST_SYNC_DRAFT_KEY = 'humoco_draft_host_webspace_url';
 export const CONSUMER_SYNC_DRAFT_KEY = 'humoco_draft_consumer_sync_url';
+export const HUMOCO_SYNC_DRAFT_UPDATED_EVENT = 'humoco:sync-draft-updated';
 
 export interface SyncFeedback {
     type: 'success' | 'error' | 'info';
@@ -216,6 +216,11 @@ export function setSessionDraft(key: string, value: string): void {
                 window.sessionStorage.removeItem(key);
             }
         }
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(
+                new CustomEvent(HUMOCO_SYNC_DRAFT_UPDATED_EVENT, { detail: { key, value } })
+            );
+        }
     } catch {
         // Ignore unavailable sessionStorage
     }
@@ -226,6 +231,17 @@ export function setSessionDraft(key: string, value: string): void {
  */
 export function useSessionDraft(key: string): [string, (val: string) => void] {
     const [value, setValueState] = useState(() => getSessionDraft(key));
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const onDraftUpdated = (ev: Event) => {
+            const detail = (ev as CustomEvent<{ key?: string; value?: string }>).detail;
+            if (detail?.key === key) {
+                setValueState(detail.value ?? '');
+            }
+        };
+        window.addEventListener(HUMOCO_SYNC_DRAFT_UPDATED_EVENT, onDraftUpdated);
+        return () => window.removeEventListener(HUMOCO_SYNC_DRAFT_UPDATED_EVENT, onDraftUpdated);
+    }, [key]);
     const setValue = useCallback(
         (next: string) => {
             setValueState(next);
@@ -281,7 +297,11 @@ export function collectRevokedNotices(
 /**
  * Resolves badge classes, label, and tooltip for an entry in the unified sync priority list.
  */
-export function getDiscoveredDropBadge(drop: FrontendDiscoveredSync, t: TFunction) {
+export function getDiscoveredDropBadge(
+    drop: FrontendDiscoveredSync,
+    t: TFunction,
+    rateLimitSeconds = 0,
+) {
     const status = drop.status || drop.descriptor.status || 'unverified';
     let badgeColor = 'bg-slate-100 text-slate-700';
     let statusText = t('settings.syncStatusUnverified', 'Noch nicht geprüft');
@@ -298,6 +318,11 @@ export function getDiscoveredDropBadge(drop: FrontendDiscoveredSync, t: TFunctio
         badgeColor = 'bg-amber-100 text-amber-800 border border-amber-200';
         statusText = t('settings.syncStatusPendingAuthBadge', 'Erreichbar, nicht freigeschaltet');
         statusTooltip = t('settings.syncStatusPendingAuthDesc', 'Sync-Dienst erreichbar, aber dein Schlüssel ist beim Betreiber noch nicht freigeschaltet.');
+    } else if (rateLimitSeconds > 0) {
+        badgeColor = 'bg-amber-100 text-amber-800 border border-amber-200';
+        statusText = t('settings.syncStatusRateLimited', 'Vorübergehend gedrosselt (noch {{seconds}}s)', {
+            seconds: rateLimitSeconds,
+        });
     } else if (status === 'unreachable') {
         badgeColor = 'bg-rose-100 text-rose-800 border border-rose-200';
         statusText = t('settings.syncStatusOffline', 'Nicht erreichbar (Offline)');

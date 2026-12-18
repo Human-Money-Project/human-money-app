@@ -143,15 +143,17 @@ export const LoginCredentialPanel: React.FC<LoginCredentialPanelProps> = ({
             }}
         >
             <div className="space-y-3">
-                <div className="flex items-center gap-1.5">
-                    <label
-                        htmlFor="profile-select"
-                        className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1"
-                    >
-                        <UserCircle size={12} />
-                        <span>{t('profile.selectProfile')}</span>
-                    </label>
-                    <HelpIcon topic="profile" size={12} />
+                <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                        <label
+                            htmlFor="profile-select"
+                            className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1"
+                        >
+                            <UserCircle size={12} />
+                            <span>{t('profile.selectProfile')}</span>
+                        </label>
+                        <HelpIcon topic="profile" size={12} />
+                    </div>
                 </div>
                 <div className="relative group">
                     <select

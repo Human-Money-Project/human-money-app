@@ -28,7 +28,7 @@ import {
     Heart,
     MessageSquare,
     Clock,
-    EyeOff,
+    ShieldBan,
 } from 'lucide-react';
 import {
     FrontendMarketPerson,
@@ -51,13 +51,13 @@ import { ComposeMessageModal } from '../messages/ComposeMessageModal';
 import { ShareCardModal } from './ShareCardModal';
 import { AdCard, resolveAuthorHops } from './AdCard';
 import { copyToClipboard } from '../../utils/clipboard';
-import { truncateUserId, findContactByDid, isExactSameUserId, isSameRootIdentity } from '../../utils/userIdHelper';
+import { truncateUserId, findContactByDid, isExactSameUserId } from '../../utils/userIdHelper';
 import { translateError, stringifyError } from '../../utils/errorHelper';
 import { logger } from '../../utils/log';
 import { Advanced } from '../ui/Advanced';
 import { Card } from '../ui/Card';
 import { Button } from '../ui/Button';
-import { openUrl } from '@tauri-apps/plugin-opener';
+import { ExternalContactLink } from '../ui/ExternalContactLink';
 
 export interface MarketPersonViewProps {
     person: FrontendMarketPerson;
@@ -129,13 +129,10 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
             }
             const snapshot = await marketService.getMarketView();
             if (!mountedRef.current || seq !== syncSeqRef.current) return;
-            const targetId = currentPerson.recipientDid || currentPerson.did;
-            const updated =
-                (snapshot.people || []).find((p) =>
-                    isExactSameUserId(p.recipientDid || p.did, targetId),
-                ) ||
-                (snapshot.people || []).find((p) => isExactSameUserId(p.did, targetId)) ||
-                (snapshot.people || []).find((p) => isSameRootIdentity(p.did, targetId));
+            const targetId = currentPerson.did;
+            const updated = (snapshot.people || []).find((p) =>
+                isExactSameUserId(p.did, targetId),
+            );
             if (updated) {
                 setCurrentPerson(updated);
             }
@@ -175,7 +172,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
         }
     }, [loadContacts]);
 
-    const paymentRecipientId = currentPerson.recipientDid || currentPerson.did;
+    const paymentRecipientId = currentPerson.did;
     const existingContact = Array.isArray(contacts)
         ? findContactByDid(contacts, paymentRecipientId)
         : undefined;
@@ -217,28 +214,6 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
             if (mountedRef.current && seq === forwardSeqRef.current) {
                 setIsForwarding(false);
             }
-        }
-    };
-
-    const handleOpenWebsite = async (url: string) => {
-        const trimmed = url.trim();
-        if (!trimmed) return;
-        const candidate = /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(trimmed) ? trimmed : `https://${trimmed}`;
-        let parsed: URL;
-        try {
-            parsed = new URL(candidate);
-        } catch {
-            logger.warn(`Refused to open invalid website URL: ${url}`);
-            return;
-        }
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-            logger.warn(`Refused to open website with unsupported scheme: ${parsed.protocol}`);
-            return;
-        }
-        try {
-            await openUrl(parsed.toString());
-        } catch (err) {
-            logger.warn(`Failed to open website ${url}: ${stringifyError(err)}`);
         }
     };
 
@@ -390,11 +365,11 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                             size="sm"
                             onClick={() => onMutePerson(currentPerson.did, displayName)}
                             data-testid="market-person-mute-btn"
-                            title={t('marketplace.mutePersonBtn', 'Person ausblenden')}
+                            title={t('marketplace.mutePersonBtn', 'Als Spam blockieren')}
                             className="gap-2 shadow-sm text-theme-light hover:text-rose-700 hover:border-rose-300"
                         >
-                            <EyeOff size={15} />
-                            <span>{t('marketplace.mutePersonBtn', 'Person ausblenden')}</span>
+                            <ShieldBan size={15} />
+                            <span>{t('marketplace.mutePersonBtn', 'Als Spam blockieren')}</span>
                         </Button>
                     )}
                 </div>
@@ -438,7 +413,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                             )}
 
                             <CreatorBalanceBadge
-                                balance={getActiveBalanceForDid(currentPerson.recipientDid || currentPerson.did)}
+                                balance={getActiveBalanceForDid(currentPerson.did)}
                             />
                         </div>
 
@@ -584,29 +559,33 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                         {currentPerson.profile.email && (
                             <div className="flex items-center gap-2">
                                 <Mail size={15} className="shrink-0 text-theme-primary" />
-                                <a href={`mailto:${currentPerson.profile.email}`} className="hover:underline truncate">
-                                    {currentPerson.profile.email}
-                                </a>
+                                <ExternalContactLink
+                                    kind="email"
+                                    value={currentPerson.profile.email}
+                                    className="hover:underline truncate text-left cursor-pointer"
+                                />
                             </div>
                         )}
                         {currentPerson.profile.phone && (
                             <div className="flex items-center gap-2">
                                 <Phone size={15} className="shrink-0 text-theme-primary" />
-                                <a href={`tel:${currentPerson.profile.phone}`} className="hover:underline truncate">
-                                    {currentPerson.profile.phone}
-                                </a>
+                                <ExternalContactLink
+                                    kind="phone"
+                                    value={currentPerson.profile.phone}
+                                    className="hover:underline truncate text-left cursor-pointer"
+                                />
                             </div>
                         )}
                         {currentPerson.profile.url && (
                             <div className="flex items-center gap-2">
                                 <Globe size={15} className="shrink-0 text-theme-primary" />
-                                <button
-                                    type="button"
-                                    onClick={() => handleOpenWebsite(currentPerson.profile.url!)}
-                                    className="hover:underline truncate text-theme-primary text-left"
+                                <ExternalContactLink
+                                    kind="url"
+                                    value={currentPerson.profile.url}
+                                    className="hover:underline truncate text-theme-primary text-left cursor-pointer"
                                 >
                                     {currentPerson.profile.url}
-                                </button>
+                                </ExternalContactLink>
                             </div>
                         )}
                     </div>
@@ -728,7 +707,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                 </div>
 
                 {(currentPerson.activeAds || []).length > 0 ? (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         {(currentPerson.activeAds || []).map((ad) => {
                             const nowSecs = Math.floor(Date.now() / 1000);
                             const daysLeft =
@@ -779,16 +758,9 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                     if (typeof marketService?.getMarketView === 'function') {
                         const snap = await marketService.getMarketView().catch(() => null);
                         if (mountedRef.current && snap?.people) {
-                            const updated =
-                                snap.people.find((p) =>
-                                    isExactSameUserId(p.recipientDid || p.did, paymentRecipientId),
-                                ) ||
-                                snap.people.find((p) =>
-                                    isExactSameUserId(p.did, paymentRecipientId),
-                                ) ||
-                                snap.people.find((p) =>
-                                    isSameRootIdentity(p.did, paymentRecipientId),
-                                );
+                            const updated = snap.people.find((p) =>
+                                isExactSameUserId(p.did, paymentRecipientId),
+                            );
                             if (updated) {
                                 setCurrentPerson(updated);
                             }

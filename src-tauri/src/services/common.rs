@@ -3,7 +3,6 @@ use crate::services::fs_helpers::collect_custom_standards;
 use crate::settings::InternalLifecycleState;
 use crate::AppState;
 use human_money_core::app_service::AppService;
-use human_money_core::crypto::get_prefix_from_user_id;
 use human_money_core::humoco_proto::crypto::DEFAULT_LOCK_POW_BASE_BITS;
 use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
 use human_money_core::FileVoucherArchive;
@@ -15,7 +14,6 @@ pub(crate) struct SyncIdentityContext {
     pub my_did: String,
     pub my_ed_sk: ed25519_dalek::SigningKey,
     pub master_seed: zeroize::Zeroizing<[u8; 32]>,
-    pub my_prefix: Option<String>,
 }
 
 impl SyncIdentityContext {
@@ -30,12 +28,10 @@ impl SyncIdentityContext {
                 |_w, id| {
                     let my_ed_sk = id.signing_key.clone();
                     let master_seed = zeroize::Zeroizing::new(my_ed_sk.to_bytes());
-                    let my_prefix = get_prefix_from_user_id(&id.user_id).map(|s| s.to_string());
                     Self {
                         my_did: id.user_id.clone(),
                         my_ed_sk,
                         master_seed,
-                        my_prefix,
                     }
                 },
             )
@@ -60,17 +56,55 @@ pub(crate) fn get_wallet_master_seed(
 
 pub(crate) use crate::services::sync_endpoints::{canonical_drop_pub_hex, normalize_sync_url};
 
+/// Canonical standard slot channels hosted on a Drop/Sync endpoint.
+pub(crate) const STANDARD_SLOT_CHANNELS: [&str; 6] = [
+    "card",
+    "card_delta",
+    "wot",
+    "backup",
+    "backup_delta",
+    "post",
+];
+
+/// Capability probe channels (`HEAD ?channel=<ch>`) supported by Drop/Sync endpoints.
+pub(crate) const AUTH_CAPABILITY_CHANNELS: [&str; 5] = ["card", "wot", "backup", "post", "lock"];
+
 /// Unifies direct public-sync and stealth drop-channel signing across `sync`, `post`, and `backup`.
 pub(crate) struct DropChannelSigner<'a> {
-    pub is_public: bool,
     pub master_seed: &'a [u8; 32],
     pub my_ed_sk: &'a ed25519_dalek::SigningKey,
     pub drop_desc: &'a humoco_market::DropDescriptor,
 }
 
 impl<'a> DropChannelSigner<'a> {
+    pub(crate) fn new(
+        master_seed: &'a [u8; 32],
+        my_ed_sk: &'a ed25519_dalek::SigningKey,
+        drop_desc: &'a humoco_market::DropDescriptor,
+    ) -> Self {
+        Self {
+            master_seed,
+            my_ed_sk,
+            drop_desc,
+        }
+    }
+
+    pub(crate) fn from_identity(
+        id: &'a SyncIdentityContext,
+        drop_desc: &'a humoco_market::DropDescriptor,
+    ) -> Self {
+        Self::new(&id.master_seed, &id.my_ed_sk, drop_desc)
+    }
+
+    pub(crate) fn is_public_slot(&self) -> bool {
+        self.drop_desc
+            .slot_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+    }
+
     pub(crate) fn derive_slot_pubkey(&self) -> Result<String, String> {
-        if self.is_public || self.drop_desc.slot_id.is_some() {
+        if self.is_public_slot() {
             let (_, r_vk, _) = humoco_market::derive_public_drop_keypair(
                 self.master_seed,
                 &self.drop_desc.write_url,
@@ -87,19 +121,18 @@ impl<'a> DropChannelSigner<'a> {
         &self,
         method: &str,
         channel: &str,
-        prefix: Option<&str>,
         now_secs: u64,
         nonce: &str,
         payload: &[u8],
     ) -> Result<humoco_market::SignedDropHeaders, String> {
-        if self.is_public || self.drop_desc.slot_id.is_some() {
+        if self.is_public_slot() {
             let (r_sk, _, _) = humoco_market::derive_public_drop_keypair(
                 self.master_seed,
                 &self.drop_desc.write_url,
             )
             .map_err(|e| format!("Public drop key derivation error: {}", e))?;
             humoco_market::sign_member_request_direct(
-                &r_sk, method, channel, prefix, now_secs, nonce, payload,
+                &r_sk, method, channel, now_secs, nonce, payload,
             )
             .map_err(|e| format!("Direct signing error: {}", e))
         } else {
@@ -108,7 +141,6 @@ impl<'a> DropChannelSigner<'a> {
                 &self.drop_desc.drop_pub,
                 method,
                 channel,
-                prefix,
                 now_secs,
                 nonce,
                 payload,
@@ -118,13 +150,13 @@ impl<'a> DropChannelSigner<'a> {
     }
 }
 
-/// Compares two User IDs after strict syntax/checksum validation via their underlying root public key.
+/// Compares two User IDs after strict syntax/checksum validation.
 pub(crate) fn are_dids_equal(a: &str, b: &str) -> bool {
     match (
         human_money_core::ValidatedUserId::parse(a),
         human_money_core::ValidatedUserId::parse(b),
     ) {
-        (Ok(va), Ok(vb)) => va.same_root_identity(&vb),
+        (Ok(va), Ok(vb)) => va.as_str() == vb.as_str(),
         _ => false,
     }
 }
@@ -189,6 +221,29 @@ pub(crate) fn load_all_standard_tomls(
     map
 }
 
+/// Builds per-standard [`human_money_core::wallet::coin_selection::StandardSelectionRules`] from
+/// all available standards (bundled + optional extra + optional custom standards on disk) so
+/// balance aggregation and coin selection share one canonical rule map (`#20` / Law 4).
+pub(crate) fn load_standard_selection_rules(
+    app: Option<&tauri::AppHandle>,
+    extra: Option<&HashMap<String, String>>,
+) -> HashMap<String, human_money_core::wallet::coin_selection::StandardSelectionRules> {
+    let combined_tomls = load_all_standard_tomls(app, extra);
+    let mut standard_rules = HashMap::with_capacity(combined_tomls.len());
+    for (uuid, toml_str) in combined_tomls {
+        if let Ok((def, _)) = VoucherStandardDefinition::from_toml(&toml_str) {
+            if let Ok(rules) =
+                human_money_core::wallet::coin_selection::StandardSelectionRules::from_standard(
+                    &def,
+                )
+            {
+                standard_rules.insert(uuid, rules);
+            }
+        }
+    }
+    standard_rules
+}
+
 /// Loads the active own sync descriptor normalized for priority resolution (`status` defaults to `"active"`).
 pub(crate) fn load_active_own_sync_descriptor(
     state: &AppState,
@@ -214,7 +269,6 @@ pub(crate) fn load_active_own_sync_descriptor(
 pub(crate) fn collect_backup_sync_targets(
     security_policy: &crate::settings::SecurityPolicy,
     own_sync_descriptor: Option<&humoco_market::DropDescriptor>,
-    user_prefix: Option<&str>,
     max_count: Option<usize>,
 ) -> Vec<humoco_market::DropDescriptor> {
     let own_fe: Option<crate::models::FrontendSyncDescriptor> = own_sync_descriptor.map(|d| {
@@ -228,7 +282,6 @@ pub(crate) fn collect_backup_sync_targets(
         security_policy,
         own_fe.as_ref(),
         &[],
-        user_prefix,
         Some("backup"),
         max_count,
     );
@@ -255,14 +308,9 @@ pub(crate) fn collect_backup_sync_targets_with_service(
         .get_or_load_security_policy(service, password)
         .map_err(FrontendError::from)?;
     let own_desc = state.get_or_load_own_sync_descriptor(service, password)?;
-    let user_prefix = service
-        .with_wallet(|w| get_prefix_from_user_id(w.get_user_id()).map(|s| s.to_string()))
-        .ok()
-        .flatten();
     Ok(collect_backup_sync_targets(
         &security_policy,
         own_desc.as_ref(),
-        user_prefix.as_deref(),
         max_count,
     ))
 }
@@ -690,6 +738,12 @@ pub(crate) fn spawn_pending_l2_reconciliation(
             Some(owned_secret.as_str()),
         )
         .await;
+        let _ = crate::intent_reconciliation::reconcile_due_intents_with_password(
+            &app_state,
+            Some(owned_secret.as_str()),
+            true,
+        )
+        .await;
     });
 }
 
@@ -698,7 +752,7 @@ mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
     use human_money_core::humoco_proto::crypto::MAX_LOCK_POW_BITS;
-    use human_money_core::humoco_proto::manifest::{AnchorManifest, NominatedBy, ServerEntry};
+    use human_money_core::humoco_proto::manifest::{AnchorManifest, NominatedBy};
 
     fn make_signed_delegation(
         admin_sk: &SigningKey,
@@ -762,6 +816,8 @@ mod tests {
             probed_at_secs,
             delegation,
             error: None,
+            max_entries_per_bucket: None,
+            max_entries_per_bound_bucket: None,
         }
     }
 
@@ -845,17 +901,16 @@ mod tests {
         let manifest = AnchorManifest {
             revision: 0,
             threshold: 1,
-            servers: vec![ServerEntry {
-                lock_pub: lock_bytes,
-                admin_pub: admin_sk.verifying_key().to_bytes(),
-                write_url: write_url.to_string(),
-                read_url: read_url.to_string(),
-                nominated_by: NominatedBy::Creator,
-            }],
-            successors: vec![],
+            servers: vec![crate::sync_client::signed_server_entry_for_test(
+                write_url,
+                read_url,
+                &admin_sk,
+                lock_bytes,
+                NominatedBy::Creator,
+            )],
             authority: human_money_core::humoco_proto::manifest::AnchorAuthority {
                 creator_mig_pub: [0x11u8; 32],
-                guarantor_mig_pubs: vec![],
+                cosigner_mig_pubs: vec![],
             },
             migration_chain: vec![],
             issued_at_ms: 1_760_000_000_000,
@@ -932,6 +987,7 @@ mod tests {
             sunset_at: None,
             revocation_reason: None,
             replacement: None,
+            ..Default::default()
         });
         for i in 0..9 {
             policy.public_syncs.push(crate::settings::StoredPublicSync {
@@ -946,13 +1002,13 @@ mod tests {
                 sunset_at: None,
                 revocation_reason: None,
                 replacement: None,
+                ..Default::default()
             });
         }
 
         let capped = collect_backup_sync_targets(
             &policy,
             Some(&own),
-            Some("pc"),
             Some(humoco_market::MAX_RECOVERY_SYNC_DESCRIPTORS),
         );
         assert_eq!(
@@ -969,10 +1025,7 @@ mod tests {
         assert!(capped
             .iter()
             .all(|d| !d.write_url.contains("revoked") && !d.write_url.contains("evil")));
-        assert!(capped[2]
-            .slot_id
-            .as_deref()
-            .is_some_and(|s| s.ends_with("_pc")));
+        assert_eq!(capped[2].slot_id.as_deref(), Some(acc2.as_str()));
     }
 
     #[test]
@@ -1022,16 +1075,11 @@ mod tests {
             ..Default::default()
         };
 
-        // Even with an invalid prefix (which makes format_slot_id fail), public_syncs must NOT fall back to raw access_pubkey!
-        let bad_prefix_targets =
-            collect_backup_sync_targets(&policy, Some(&bad_own), Some("BAD--PREFIX"), None);
-        assert!(bad_prefix_targets.is_empty());
-
-        // With valid prefix, invalid own/public targets are skipped and only good.example.org remains
-        let targets = collect_backup_sync_targets(&policy, Some(&bad_own), Some("pc"), None);
+        // Invalid own/public targets are skipped and only good.example.org remains
+        let targets = collect_backup_sync_targets(&policy, Some(&bad_own), None);
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].write_url, "https://good.example.org/sync.php");
-        assert_eq!(targets[0].slot_id, Some(format!("{}_pc", valid_acc)));
+        assert_eq!(targets[0].slot_id, Some(valid_acc));
         assert_eq!(targets[0].drop_pub, valid_pub);
     }
 
@@ -1039,11 +1087,9 @@ mod tests {
     fn test_common_did_equality_pow_bits_and_locator_delegation_resolution() {
         let sk1 = SigningKey::from_bytes(&[0x15u8; 32]);
         let sk2 = SigningKey::from_bytes(&[0x16u8; 32]);
-        let did1 = human_money_core::crypto::create_user_id(&sk1.verifying_key(), None).unwrap();
-        let did1_sub =
-            human_money_core::crypto::create_user_id(&sk1.verifying_key(), Some("shop")).unwrap();
-        let did2 = human_money_core::crypto::create_user_id(&sk2.verifying_key(), None).unwrap();
-        assert!(are_dids_equal(&did1, &did1_sub));
+        let did1 = human_money_core::crypto::create_user_id(&sk1.verifying_key()).unwrap();
+        let did2 = human_money_core::crypto::create_user_id(&sk2.verifying_key()).unwrap();
+        assert!(are_dids_equal(&did1, &did1));
         assert!(!are_dids_equal(&did1, &did2));
         assert!(!are_dids_equal(&did1, "not-a-did"));
 
@@ -1065,21 +1111,20 @@ mod tests {
         let r_url = "https://sync.example.org/data";
 
         let valid_del = make_signed_delegation(&admin_sk, &lock_hex, w_url, r_url, 200);
-        let manifest_entry = ServerEntry {
-            lock_pub: lock_bytes,
-            admin_pub: admin_sk.verifying_key().to_bytes(),
-            write_url: "https://fallback.example/sync.php".to_string(),
-            read_url: "https://fallback.example/data".to_string(),
-            nominated_by: NominatedBy::Creator,
-        };
+        let manifest_entry = crate::sync_client::signed_server_entry_for_test(
+            "https://fallback.example/sync.php",
+            "https://fallback.example/data",
+            &admin_sk,
+            lock_bytes,
+            NominatedBy::Creator,
+        );
         let manifest = AnchorManifest {
             revision: 0,
             threshold: 1,
             servers: vec![manifest_entry.clone()],
-            successors: vec![],
             authority: human_money_core::humoco_proto::manifest::AnchorAuthority {
                 creator_mig_pub: [0x11u8; 32],
-                guarantor_mig_pubs: vec![],
+                cosigner_mig_pubs: vec![],
             },
             migration_chain: vec![],
             issued_at_ms: 1_760_000_000_000,

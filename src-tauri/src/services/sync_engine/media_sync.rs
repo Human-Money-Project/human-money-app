@@ -85,6 +85,17 @@ pub(crate) async fn upload_media_blobs_to_target(
             ));
             break;
         }
+        if state.is_origin_channel_write_unauthorized(
+            &drop_desc.write_url,
+            "media",
+            std::time::Instant::now(),
+        ) {
+            log::debug!(
+                "Media upload to {} skipped: media channel recently returned HTTP 403",
+                drop_desc.write_url
+            );
+            break;
+        }
 
         let upload_key = format!("{}::{}", norm_write_url, blob_id);
         if !force_upload && sync_state.uploaded_media_blobs.contains(&upload_key) {
@@ -92,16 +103,10 @@ pub(crate) async fn upload_media_blobs_to_target(
         }
 
         let media_ch = format!("media:{}", blob_id);
-        let signer = DropChannelSigner {
-            is_public: false,
-            master_seed: &id_ctx.master_seed,
-            my_ed_sk: &id_ctx.my_ed_sk,
-            drop_desc,
-        };
+        let signer = DropChannelSigner::from_identity(id_ctx, drop_desc);
         match signer.sign_request(
             "PUT",
             &media_ch,
-            None,
             now_secs,
             &sync_client::generate_sync_nonce(),
             ciphertext,
@@ -116,6 +121,8 @@ pub(crate) async fn upload_media_blobs_to_target(
             .await
             {
                 Ok(PutSlotOutcome::Saved { .. }) => {
+                    state.update_sync_quota_exceeded(&drop_desc.write_url, "media", false);
+                    state.clear_write_unauthorized_channel(&drop_desc.write_url, "media");
                     sync_state.uploaded_media_blobs.insert(upload_key);
                 }
                 Ok(PutSlotOutcome::PreconditionFailed { .. }) => {
@@ -129,7 +136,13 @@ pub(crate) async fn upload_media_blobs_to_target(
                 Err(e) => {
                     let msg = format!("Media upload to {} error: {}", drop_desc.write_url, e);
                     log::warn!("{}", msg);
-                    errors.record_sync_error(state, &drop_desc.write_url, &e, msg);
+                    state.record_origin_cooldown_for_channel_error(
+                        &drop_desc.write_url,
+                        "media",
+                        &e,
+                    );
+                    errors.record_retry_after(e.retry_after_secs());
+                    errors.push(msg);
                 }
             },
             Err(e) => {
@@ -198,18 +211,23 @@ pub(crate) async fn gc_orphaned_media_blobs(
             ));
             continue;
         }
+        if state.is_origin_channel_write_unauthorized(
+            &drop_desc.write_url,
+            "media",
+            std::time::Instant::now(),
+        ) {
+            log::debug!(
+                "Orphaned media DELETE on {} skipped: media channel recently returned HTTP 403",
+                drop_desc.write_url
+            );
+            continue;
+        }
 
         let media_ch = format!("media:{}", blob_id);
-        let signer = DropChannelSigner {
-            is_public: false,
-            master_seed: &id_ctx.master_seed,
-            my_ed_sk: &id_ctx.my_ed_sk,
-            drop_desc: &drop_desc,
-        };
+        let signer = DropChannelSigner::from_identity(id_ctx, &drop_desc);
         match signer.sign_request(
             "DELETE",
             &media_ch,
-            None,
             now_secs,
             &sync_client::generate_sync_nonce(),
             b"",
@@ -223,12 +241,14 @@ pub(crate) async fn gc_orphaned_media_blobs(
             .await
             {
                 Ok(_) => {
+                    state.clear_write_unauthorized_channel(&drop_desc.write_url, "media");
                     sync_state.uploaded_media_blobs.remove(&key);
                 }
                 Err(e) => {
-                    errors.record_sync_error(
+                    errors.record_channel_sync_error(
                         state,
                         &drop_desc.write_url,
+                        "media",
                         &e,
                         format!(
                             "Orphaned media DELETE on {} failed: {}",

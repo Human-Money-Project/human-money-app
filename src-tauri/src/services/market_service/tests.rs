@@ -95,11 +95,11 @@ fn setup_test_app(dir: &Path, profile_name: &str, phrase: &str, password: &str) 
             profile_name,
             phrase,
             None,
-            Some("pc"),
             password,
             human_money_core::MnemonicLanguage::English,
             "device-market-test".into(),
             true,
+            human_money_core::ProfileCreationOrigin::Fresh,
         )
         .unwrap();
     service
@@ -769,7 +769,7 @@ async fn test_visibility_rules_and_sd_card_disclosures() {
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     {
         let mut s = alice_state.service.lock().unwrap();
-        rebuild_and_sign_own_card(&mut s, &mut stored, now).unwrap();
+        rebuild_and_sign_own_card(&mut s, &mut stored, now, Some(password)).unwrap();
     }
 
     let card = stored.last_card.unwrap();
@@ -965,8 +965,8 @@ async fn test_full_marketplace_flow_import_forward_and_board() {
     assert_eq!(bob_view.board[0].ad.title, "Fresh Baguettes");
     assert!(!bob_view.board[0].is_own);
 
-    // 3. Bob forwards Alice's card to Charlie (hops = 2) using exact subaccount recipient DID
-    let alice_recipient_did = bob_view.people[0].recipient_did.clone();
+    // 3. Bob forwards Alice's card to Charlie (hops = 2) using Alice's DID
+    let alice_recipient_did = bob_view.people[0].did.clone();
     let bob_export = export_forward_card_impl(
         alice_recipient_did.clone(),
         Some(password.to_string()),
@@ -1766,11 +1766,11 @@ fn h3_h4_negative_cache_clears_on_logout_and_foreign_media_skips_wallet_seal() {
 }
 
 #[test]
-fn h5_resolve_card_recipient_preserves_subaccount_and_rejects_tamper() {
+fn h5_resolve_card_recipient_rejects_tampered_did_and_signature() {
     use human_money_core::app_service::AppService;
     use human_money_core::services::mnemonic::MnemonicLanguage;
 
-    let dir = temp_test_dir("h5_resolve_subaccount");
+    let dir = temp_test_dir("h5_resolve_card_recipient");
     let pw = "pw-h5-test";
     let mut service = AppService::new(dir.path()).unwrap();
     let mnemonic = AppService::generate_mnemonic(12, MnemonicLanguage::English).unwrap();
@@ -1779,19 +1779,17 @@ fn h5_resolve_card_recipient_preserves_subaccount_and_rejects_tamper() {
             "Alice Shop",
             &mnemonic,
             None,
-            Some("shop"),
             pw,
             MnemonicLanguage::English,
             "dev-h5".into(),
             true,
+            human_money_core::ProfileCreationOrigin::Fresh,
         )
         .unwrap();
-    let (expected_uid, alice_pk) = service
-        .with_wallet_and_identity(|w, id| {
-            (w.get_user_id().to_string(), id.signing_key.verifying_key())
-        })
+    let expected_uid = service
+        .with_wallet(|w| w.get_user_id().to_string())
         .unwrap();
-    assert!(expected_uid.starts_with("shop:"));
+    assert!(expected_uid.starts_with("did:key:z"));
 
     let state = crate::test_support::create_test_state(service);
     let profile = save_my_market_profile_impl(
@@ -1840,12 +1838,9 @@ fn h5_resolve_card_recipient_preserves_subaccount_and_rejects_tamper() {
         "Invalid contact card: Identity error:",
     );
 
-    // Tampering payload.recipient_did with another valid canonical subaccount for the same key passes
-    // DID checks and MUST fail at JWS signature verification!
-    let evil_recipient_did =
-        human_money_core::crypto::create_user_id(&alice_pk, Some("evil")).unwrap();
+    // Tampering a signed payload field (e.g. max_hops) passes structural checks and MUST fail JWS signature verification!
     let mut sig_tampered = payload_val;
-    sig_tampered["recipient_did"] = serde_json::json!(evil_recipient_did);
+    sig_tampered["max_hops"] = serde_json::json!(99);
     let mut sig_parts = parts;
     sig_parts[1] =
         human_money_core::crypto::encode_base64(&serde_json::to_vec(&sig_tampered).unwrap());
@@ -1921,6 +1916,7 @@ fn h10_import_contact_card_updates_contacts_atomically_and_rolls_back_cache_on_w
                     has_peer_list: false,
                     peer_list_updated_at: None,
                     syncs: vec![],
+                    cosigner_veto_pub: None,
                 },
                 Some(pw),
             )
@@ -2014,11 +2010,12 @@ fn test_f2_f3_strict_card_envelope_and_no_subaccount_sibling_fallback() {
         "unknown field `extra`",
     );
 
-    // F3: export_forward_card_impl for missing subaccount does not fall back to sibling card
+    // F3: export_forward_card_impl for missing DID does not fall back to another card
     let sib_sk = SigningKey::from_bytes(&[77u8; 32]);
-    let sib_vk = sib_sk.verifying_key();
-    let sib_a = human_money_core::crypto::create_user_id(&sib_vk, Some("shop")).unwrap();
-    let sib_missing = human_money_core::crypto::create_user_id(&sib_vk, Some("work")).unwrap();
+    let sib_a = human_money_core::crypto::create_user_id(&sib_sk.verifying_key()).unwrap();
+    let sib_missing_sk = SigningKey::from_bytes(&[78u8; 32]);
+    let sib_missing =
+        human_money_core::crypto::create_user_id(&sib_missing_sk.verifying_key()).unwrap();
     let card = humoco_market::sign_sd_card(
         humoco_market::CardPayloadInput {
             did: sib_a.clone(),
@@ -2033,6 +2030,7 @@ fn test_f2_f3_strict_card_envelope_and_no_subaccount_sibling_fallback() {
                 slot_id: None,
                 drop_pub: "11".repeat(32),
             }],
+            cosigner_veto_pub: None,
         },
         Vec::new(),
         &sib_sk,
@@ -2070,7 +2068,7 @@ fn f8_parse_card_envelope_payload_accepts_quotes_linebreaks_and_standard_base64(
         human_money_core::MnemonicLanguage::English,
     )
     .unwrap();
-    let did = human_money_core::crypto::create_user_id(&sib_sk.verifying_key(), None).unwrap();
+    let did = human_money_core::crypto::create_user_id(&sib_sk.verifying_key()).unwrap();
     let card = humoco_market::sign_sd_card(
         humoco_market::CardPayloadInput {
             did,
@@ -2085,6 +2083,7 @@ fn f8_parse_card_envelope_payload_accepts_quotes_linebreaks_and_standard_base64(
                 slot_id: None,
                 drop_pub: "11".repeat(32),
             }],
+            cosigner_veto_pub: None,
         },
         Vec::new(),
         &sib_sk,
@@ -2163,7 +2162,7 @@ fn s11_f2_build_card_drops_filters_revoked_and_invalid_keys() {
             write_url: "https://goodpub.example/sync.php".to_string(),
             read_url: "https://goodpub.example/data".to_string(),
             drop_pub: pub5,
-            access_pubkey: pub6,
+            access_pubkey: pub6.clone(),
             enabled: true,
             status: "active".to_string(),
             ..Default::default()
@@ -2172,12 +2171,11 @@ fn s11_f2_build_card_drops_filters_revoked_and_invalid_keys() {
     let drops = super::card_signing::build_card_drops(
         &[revoked_selected, bad_drop_pub_selected, active_selected],
         &public_syncs,
-        Some("laden"),
     );
     assert_eq!(drops.len(), 2);
     assert_eq!(drops[0].write_url, "https://s1.example/sync.php/");
     assert_eq!(drops[1].write_url, "https://goodpub.example/sync.php");
-    assert!(drops[1].slot_id.as_deref().unwrap().ends_with("_laden"));
+    assert_eq!(drops[1].slot_id.as_deref(), Some(pub6.as_str()));
 }
 
 #[test]
@@ -2439,6 +2437,7 @@ fn seed_s11_f5_wallet(name: &str, pw: &str, cashier_pin: &str) -> SeededS11F5Env
                     ad_count: 1,
                     allow_inquiries: true,
                     drops: vec![drop_desc.clone()],
+                    cosigner_veto_pub: None,
                 },
                 vec![],
                 &own_sk,
@@ -2456,6 +2455,7 @@ fn seed_s11_f5_wallet(name: &str, pw: &str, cashier_pin: &str) -> SeededS11F5Env
                 ad_count: 0,
                 allow_inquiries: true,
                 drops: vec![drop_desc],
+                cosigner_veto_pub: None,
             },
             vec![],
             &bob_sk,
@@ -2783,6 +2783,7 @@ async fn s11_q2_timeout_zero_marketplace_view_and_ad_image_from_caches() {
                 slot_id: None,
                 drop_pub: "11".repeat(32),
             }],
+            cosigner_veto_pub: None,
         },
         vec![(
             humoco_market::CardItem::Ad(humoco_market::Ad {
@@ -3074,10 +3075,9 @@ fn wave4_market_view_enriches_address_book_and_get_known_card_names() {
     ));
 
     let bob_sk = SigningKey::from_bytes(&[71u8; 32]);
-    let bob_root = create_user_id(&bob_sk.verifying_key(), None).unwrap();
-    let bob_prefixed = create_user_id(&bob_sk.verifying_key(), Some("bakery")).unwrap();
+    let bob_did = create_user_id(&bob_sk.verifying_key()).unwrap();
     let carol_sk = SigningKey::from_bytes(&[72u8; 32]);
-    let carol_did = create_user_id(&carol_sk.verifying_key(), None).unwrap();
+    let carol_did = create_user_id(&carol_sk.verifying_key()).unwrap();
 
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     let ad = humoco_market::Ad {
@@ -3098,13 +3098,14 @@ fn wave4_market_view_enriches_address_book_and_get_known_card_names() {
     };
     let bob_card = humoco_market::sign_sd_card(
         humoco_market::CardPayloadInput {
-            did: bob_prefixed.clone(),
+            did: bob_did.clone(),
             v: 1,
             valid_until: now + 86_400,
             max_hops: 2,
             ad_count: 1,
             allow_inquiries: true,
             drops: vec![],
+            cosigner_veto_pub: None,
         },
         vec![
             (
@@ -3128,6 +3129,7 @@ fn wave4_market_view_enriches_address_book_and_get_known_card_names() {
             ad_count: 0,
             allow_inquiries: false,
             drops: vec![],
+            cosigner_veto_pub: None,
         },
         vec![(
             humoco_market::CardItem::Organization("Old Org".to_string()),
@@ -3141,7 +3143,7 @@ fn wave4_market_view_enriches_address_book_and_get_known_card_names() {
         let mut s = alice_state.service.lock().unwrap();
         let mut store = humoco_market::CardStore::default();
         store.cards.insert(
-            bob_prefixed.clone(),
+            bob_did.clone(),
             humoco_market::StoredCard {
                 card_wire: humoco_market::render_wire(
                     &bob_card,
@@ -3175,7 +3177,7 @@ fn wave4_market_view_enriches_address_book_and_get_known_card_names() {
             .save_contact(
                 &mut s,
                 crate::models::FrontendContact {
-                    did: bob_root.clone(),
+                    did: bob_did.clone(),
                     profile: FrontendUserProfile {
                         first_name: Some("Onkel Bob".to_string()),
                         ..Default::default()
@@ -3188,6 +3190,7 @@ fn wave4_market_view_enriches_address_book_and_get_known_card_names() {
                     has_peer_list: false,
                     peer_list_updated_at: None,
                     syncs: vec![],
+                    cosigner_veto_pub: None,
                 },
                 Some(pw),
             )
@@ -3195,19 +3198,15 @@ fn wave4_market_view_enriches_address_book_and_get_known_card_names() {
     }
 
     let snap = get_market_view_impl(Some(pw.to_string()), &alice_state).unwrap();
-    let bob_person = snap
-        .people
-        .iter()
-        .find(|p| p.recipient_did == bob_prefixed)
-        .unwrap();
+    let bob_person = snap.people.iter().find(|p| p.did == bob_did).unwrap();
     assert!(bob_person.is_in_address_book);
     assert_eq!(bob_person.profile.first_name.as_deref(), Some("Onkel Bob"));
     assert_eq!(snap.board[0].owner_name, "Onkel Bob");
 
     let known = get_known_card_names_impl(Some(pw.to_string()), &alice_state).unwrap();
     assert_eq!(known.len(), 1);
-    assert_eq!(known[0].did, bob_prefixed);
-    assert_eq!(known[0].canonical_did, bob_root);
+    assert_eq!(known[0].did, bob_did);
+    assert_eq!(known[0].canonical_did, bob_did);
     assert_eq!(known[0].display_name.as_deref(), Some("CardBob"));
     assert_eq!(known[0].active_ads_count, 1);
 }
@@ -3227,18 +3226,18 @@ fn wave5_market_view_preserves_card_organization_on_nickname() {
     ));
 
     let bob_sk = SigningKey::from_bytes(&[73u8; 32]);
-    let bob_root = create_user_id(&bob_sk.verifying_key(), None).unwrap();
-    let bob_prefixed = create_user_id(&bob_sk.verifying_key(), Some("bakery")).unwrap();
+    let bob_did = create_user_id(&bob_sk.verifying_key()).unwrap();
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     let bob_with_org = humoco_market::sign_sd_card(
         humoco_market::CardPayloadInput {
-            did: bob_prefixed.clone(),
+            did: bob_did.clone(),
             v: 1,
             valid_until: now + 86_400,
             max_hops: 2,
             ad_count: 1,
             allow_inquiries: true,
             drops: vec![],
+            cosigner_veto_pub: None,
         },
         vec![
             (
@@ -3284,7 +3283,7 @@ fn wave5_market_view_preserves_card_organization_on_nickname() {
         let mut s = alice_state.service.lock().unwrap();
         let mut store = humoco_market::CardStore::default();
         store.cards.insert(
-            bob_prefixed.clone(),
+            bob_did.clone(),
             humoco_market::StoredCard {
                 card_wire: humoco_market::render_wire(
                     &bob_with_org,
@@ -3304,7 +3303,7 @@ fn wave5_market_view_preserves_card_organization_on_nickname() {
             .save_contact(
                 &mut s,
                 crate::models::FrontendContact {
-                    did: bob_root,
+                    did: bob_did.clone(),
                     profile: FrontendUserProfile {
                         first_name: Some("Onkel Bob".to_string()),
                         ..Default::default()
@@ -3317,6 +3316,7 @@ fn wave5_market_view_preserves_card_organization_on_nickname() {
                     has_peer_list: false,
                     peer_list_updated_at: None,
                     syncs: vec![],
+                    cosigner_veto_pub: None,
                 },
                 Some(pw),
             )
@@ -3324,11 +3324,7 @@ fn wave5_market_view_preserves_card_organization_on_nickname() {
     }
 
     let snap = get_market_view_impl(Some(pw.to_string()), &alice_state).unwrap();
-    let bob_person = snap
-        .people
-        .iter()
-        .find(|p| p.recipient_did == bob_prefixed)
-        .unwrap();
+    let bob_person = snap.people.iter().find(|p| p.did == bob_did).unwrap();
     assert!(bob_person.is_in_address_book);
     assert_eq!(bob_person.profile.first_name.as_deref(), Some("Onkel Bob"));
     assert_eq!(
@@ -3432,8 +3428,7 @@ fn seed_media_cache_fixture(tag: &str) -> MediaCachePruneFixture {
     let state = create_test_state(alice_svc);
 
     let owner_sk = SigningKey::from_bytes(&[71u8; 32]);
-    let owner_did =
-        human_money_core::crypto::create_user_id(&owner_sk.verifying_key(), None).unwrap();
+    let owner_did = human_money_core::crypto::create_user_id(&owner_sk.verifying_key()).unwrap();
 
     let mut active_ads = Vec::new();
     let mut ref_keys = Vec::new();
@@ -3473,6 +3468,7 @@ fn seed_media_cache_fixture(tag: &str) -> MediaCachePruneFixture {
             ad_count: 3,
             allow_inquiries: true,
             drops: vec![],
+            cosigner_veto_pub: None,
         },
         items,
         &owner_sk,
@@ -3705,7 +3701,10 @@ fn upsert_ad_preserves_and_updates_category() {
     assert_eq!(p2.ads[0].category, humoco_market::AdCategory::Mobility);
 
     let reloaded = get_my_market_profile_impl(Some(pw.to_string()), &state).unwrap();
-    assert_eq!(reloaded.ads[0].category, humoco_market::AdCategory::Mobility);
+    assert_eq!(
+        reloaded.ads[0].category,
+        humoco_market::AdCategory::Mobility
+    );
 }
 
 #[test]
@@ -3716,7 +3715,7 @@ fn muted_person_is_hidden_with_resolved_name_and_unmute_restores_offline() {
     let state = create_test_state(alice_svc);
 
     let bob_sk = SigningKey::from_bytes(&[0x44; 32]);
-    let bob_did = human_money_core::crypto::create_user_id(&bob_sk.verifying_key(), None).unwrap();
+    let bob_did = human_money_core::crypto::create_user_id(&bob_sk.verifying_key()).unwrap();
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     let bob_card = humoco_market::sign_sd_card(
         humoco_market::CardPayloadInput {
@@ -3727,6 +3726,7 @@ fn muted_person_is_hidden_with_resolved_name_and_unmute_restores_offline() {
             ad_count: 1,
             allow_inquiries: true,
             drops: vec![],
+            cosigner_veto_pub: None,
         },
         vec![
             (
@@ -3823,4 +3823,222 @@ fn muted_person_is_hidden_with_resolved_name_and_unmute_restores_offline() {
     assert!(after_unmute.people.iter().any(|p| p.did == bob_did));
     assert!(after_unmute.board.iter().any(|b| b.owner_did == bob_did));
     assert!(after_unmute.muted_people.is_empty());
+}
+
+#[test]
+fn ws3_explicit_password_forwards_to_lifecycle_key_and_rejects_wrong_pw() {
+    let dir = temp_test_dir("ws3_explicit_pw_veto_key");
+    let master_pw = "MasterPwWs3!";
+    let pin = "123456";
+    let (mut svc, _) = human_money_core::test_utils::setup_service_with_profile(
+        dir.path(),
+        &human_money_core::test_utils::ACTORS.alice,
+        "Alice",
+        master_pw,
+    );
+    svc.unlock_session(master_pw, 600).unwrap();
+    let folder = svc.list_profiles().unwrap()[0].folder_name.clone();
+    svc.enable_secondary_auth(master_pw, pin, human_money_core::SecondaryScope::DailyPay)
+        .unwrap();
+    svc.logout();
+    assert_eq!(
+        svc.login_with_secondary(&folder, pin, false, "test-id".into())
+            .unwrap(),
+        human_money_core::AccessMode::DailyPay
+    );
+
+    let mut stored = crate::models::StoredOwnMarketProfile {
+        published: true,
+        skills: vec![humoco_market::Skill {
+            title: "Repair".into(),
+            text: None,
+            pricing: None,
+            is_remote: false,
+        }],
+        ..Default::default()
+    };
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+
+    let wrong_err = rebuild_and_sign_own_card(&mut svc, &mut stored, now, Some("wrong-pw"))
+        .expect_err("wrong explicit password must fail rather than silently dropping veto key");
+    assert_eq!(wrong_err.code, "error.auth.invalidPassword");
+
+    rebuild_and_sign_own_card(&mut svc, &mut stored, now, Some(master_pw))
+        .expect("explicit master password must persist veto key under DailyPay session");
+    let lc = crate::l2_lifecycle::load_lifecycle_state(&mut svc, Some(master_pw)).unwrap();
+    let persisted_veto_pub = lc
+        .active_cosigner_veto_pub_hex
+        .expect("STORE_L2_LIFECYCLE must persist generated cosigner veto pubkey");
+    assert_eq!(
+        stored
+            .last_card
+            .as_ref()
+            .and_then(|c| c.payload.cosigner_veto_pub.as_deref()),
+        Some(persisted_veto_pub.as_str()),
+        "signed card must carry the persisted cosigner_veto_pub"
+    );
+}
+
+#[test]
+fn test_build_share_artifacts_and_resolve_card_recipient_preserve_picture_and_tombstone_clears_contact(
+) {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+
+    let base_dir = temp_test_dir("card_avatar_share_resolve_tombstone");
+    let pw = "TestPassword123!";
+    let alice_svc = setup_test_app(&base_dir.path().join("alice"), "Alice", ALICE_PHRASE, pw);
+    let bob_svc = setup_test_app(&base_dir.path().join("bob"), "Bob", BOB_PHRASE, pw);
+    let alice_did = alice_svc
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    let alice_state = create_test_state(alice_svc);
+    let bob_state = create_test_state(bob_svc);
+
+    let picture_uri = format!(
+        "data:image/webp;base64,{}",
+        STANDARD.encode(make_test_vp8_webp(96, 96))
+    );
+    let saved_profile = save_my_market_profile_impl(
+        FrontendSaveMyMarketProfileRequest {
+            profile: FrontendUserProfile {
+                first_name: Some("Alice".to_string()),
+                last_name: Some("Card".to_string()),
+                picture_url: Some(picture_uri.clone()),
+                ..Default::default()
+            },
+            visibility: CardFieldVisibility {
+                picture: FieldAudience::Everyone,
+                ..Default::default()
+            },
+            skills: vec![],
+            max_hops: 2,
+            validity_years: 2,
+            allow_inquiries: true,
+            published: Some(true),
+        },
+        Some(pw.to_string()),
+        &alice_state,
+    )
+    .unwrap();
+
+    let share_uri = saved_profile
+        .share_uri
+        .clone()
+        .expect("published profile must produce full share_uri");
+
+    // Recipient resolves share_uri and receives Alice's avatar picture_url
+    let resolved = resolve_card_recipient_impl(share_uri.clone(), &bob_state).unwrap();
+    assert_eq!(resolved.did, alice_did);
+    assert_eq!(resolved.picture_url.as_deref(), Some(picture_uri.as_str()));
+
+    // Seed Alice as an existing contact without avatar before importing her card
+    {
+        let mut bob_guard = bob_state.lock_service().unwrap();
+        let alice_contact = crate::models::FrontendContact {
+            did: alice_did.clone(),
+            profile: human_money_core::models::profile::PublicProfile {
+                first_name: Some("Alice".to_string()),
+                picture_url: None,
+                ..Default::default()
+            }
+            .into(),
+            tags: vec![],
+            added_at: "2026-12-07T00:00:00Z".to_string(),
+            notes: None,
+            trust_level: None,
+            desired_hops: None,
+            has_peer_list: false,
+            peer_list_updated_at: None,
+            syncs: vec![],
+            cosigner_veto_pub: None,
+        };
+        bob_state
+            .save_contact_with_companions(
+                &mut bob_guard,
+                alice_contact,
+                Some(pw),
+                false,
+                |_, _, _| Ok(()),
+            )
+            .unwrap();
+    }
+
+    // Importing Alice's card returns her picture_url and updates the stored contact's picture_url
+    let import_res = import_contact_card_impl(share_uri, Some(pw.to_string()), &bob_state).unwrap();
+    assert_eq!(import_res.did.as_deref(), Some(alice_did.as_str()));
+    assert_eq!(
+        import_res
+            .imported_profile
+            .as_ref()
+            .and_then(|p| p.picture_url.as_deref()),
+        Some(picture_uri.as_str())
+    );
+    let bob_contacts = {
+        let mut bob_guard = bob_state.lock_service().unwrap();
+        bob_state.load_contacts(&mut bob_guard, Some(pw)).unwrap()
+    };
+    assert_eq!(
+        bob_contacts
+            .iter()
+            .find(|c| c.did == alice_did)
+            .and_then(|c| c.profile.picture_url.as_deref()),
+        Some(picture_uri.as_str())
+    );
+
+    // Alice unpublishes her card -> generates tombstone envelope; Bob importing it clears cached avatar
+    let unpublished = save_my_market_profile_impl(
+        FrontendSaveMyMarketProfileRequest {
+            profile: FrontendUserProfile {
+                first_name: Some("Alice".to_string()),
+                last_name: Some("Card".to_string()),
+                organization: Some("Regensburg".to_string()),
+                picture_url: Some(picture_uri),
+                ..Default::default()
+            },
+            visibility: CardFieldVisibility {
+                organization: FieldAudience::Everyone,
+                picture: FieldAudience::Everyone,
+                ..Default::default()
+            },
+            skills: vec![],
+            max_hops: 2,
+            validity_years: 2,
+            allow_inquiries: true,
+            published: Some(false),
+        },
+        Some(pw.to_string()),
+        &alice_state,
+    )
+    .unwrap();
+    assert!(!unpublished.published);
+
+    let alice_tombstone_env = {
+        let mut alice_guard = alice_state.lock_service().unwrap();
+        let store =
+            super::storage::load_own_market_profile_state(&alice_state, &mut alice_guard, Some(pw))
+                .unwrap();
+        let card = store
+            .last_card
+            .expect("unpublishing should preserve tombstone card for propagation");
+        assert!(card.disclosures.is_empty());
+        serde_json::to_string(&humoco_market::own_envelope(
+            humoco_market::render_wire(&card, 1, humoco_market::WireFilter::Full).unwrap(),
+        ))
+        .unwrap()
+    };
+
+    import_contact_card_impl(alice_tombstone_env, Some(pw.to_string()), &bob_state).unwrap();
+    let bob_contacts_after = {
+        let mut bob_guard = bob_state.lock_service().unwrap();
+        bob_state.load_contacts(&mut bob_guard, Some(pw)).unwrap()
+    };
+    assert_eq!(
+        bob_contacts_after
+            .iter()
+            .find(|c| c.did == alice_did)
+            .and_then(|c| c.profile.picture_url.as_ref()),
+        None,
+        "importing a tombstone card must clear cached contact picture_url"
+    );
 }

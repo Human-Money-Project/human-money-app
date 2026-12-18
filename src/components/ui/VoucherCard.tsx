@@ -52,6 +52,8 @@ function getVoucherStatus(status: VoucherStatus | string): { name: string; color
             return { name: 'expired', color: 'text-orange-600', bgColor: 'bg-orange-50', icon: Clock };
         case 'incomplete':
             return { name: 'incomplete', color: 'text-amber-600', bgColor: 'bg-amber-50', icon: Clock };
+        case 'pending_reconciliation':
+            return { name: 'pending_reconciliation', color: 'text-amber-700', bgColor: 'bg-amber-50', icon: Clock };
         default:
             return { name: statusName, color: 'text-gray-600', bgColor: 'bg-gray-100', icon: Clock };
     }
@@ -88,6 +90,8 @@ export const VoucherCard = React.memo(({
                 return t('voucher.statusIncomplete');
             case 'quarantined':
                 return t('voucher.statusQuarantined');
+            case 'pending_reconciliation':
+                return t('voucher.statusPendingReconciliation');
             default:
                 return t('voucher.statusUnknown');
         }
@@ -110,7 +114,7 @@ export const VoucherCard = React.memo(({
         <div className="relative group">
             {voucher.isTestVoucher && (
                 <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-20 overflow-hidden rounded-3xl">
-                    <span className="text-[60px] font-black text-rose-500/10 -rotate-12 select-none uppercase tracking-[0.5em]">TEST</span>
+                    <span className="text-[60px] font-black text-rose-500/10 -rotate-12 select-none uppercase tracking-[0.5em]">{t('voucher.mode.test').toUpperCase()}</span>
                 </div>
             )}
             
@@ -226,8 +230,8 @@ export const VoucherCard = React.memo(({
                             </div>
                             
                             {!isExpanded && (
-                                <div className="flex items-center gap-6">
-                                    <div className="text-right">
+                                <div className="flex items-center justify-between md:justify-end gap-6">
+                                    <div className="text-left md:text-right">
                                         <p className="text-[10px] font-black text-theme-light uppercase tracking-widest mb-1">{t('voucher.validUntilLabel')}</p>
                                         <p className="text-xs font-bold text-theme-secondary">{formatDate(voucher.validUntil)}</p>
                                     </div>

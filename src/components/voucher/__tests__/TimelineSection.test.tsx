@@ -290,11 +290,91 @@ describe('TimelineSection', () => {
         expect(screen.getByText('marta@dorf.example')).toBeInTheDocument();
         expect(screen.getByText('+49 761 1234')).toBeInTheDocument();
 
-        const safeLink = screen.getByRole('link', { name: 'https://dorf.example' });
-        expect(safeLink).toHaveAttribute('href', 'https://dorf.example');
+        const safeBtn = screen.getByRole('button', { name: 'https://dorf.example' });
+        expect(safeBtn).toBeInTheDocument();
+        expect(screen.queryByRole('link')).not.toBeInTheDocument();
 
-        // Unsafe javascript: scheme MUST render as inert text, never as an anchor link
+        // Unsafe javascript: scheme MUST render as inert text, never as a link or button
         expect(screen.getByText('javascript:alert(1)')).toBeInTheDocument();
         expect(screen.queryByRole('link', { name: 'javascript:alert(1)' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'javascript:alert(1)' })).not.toBeInTheDocument();
+    });
+
+    it('allows creator to remove non-creator signatures on unspent single-init active vouchers, but never for non-creator or spent chains', () => {
+        const initOnlyTx: TransactionHistoryEntry[] = [
+            {
+                tId: 'tx-init',
+                tType: 'init',
+                amount: '100',
+                tTime: '2024-01-01T00:00:00Z',
+                recipientId: 'did:key:creator',
+            },
+        ];
+        const multiTxs: TransactionHistoryEntry[] = [
+            ...initOnlyTx,
+            {
+                tId: 'tx-transfer',
+                tType: 'transfer',
+                amount: '50',
+                senderId: 'did:key:creator',
+                recipientId: 'did:key:bob',
+                tTime: '2024-01-02T00:00:00Z',
+            },
+        ];
+
+        const onRemoveSignature = vi.fn();
+        const { rerender } = render(
+            <TimelineSection
+                signatures={mockSignatures}
+                transactions={initOnlyTx}
+                displayCurrency="Minutos"
+                onRemoveSignature={onRemoveSignature}
+                voucherStatus="active"
+                isOwnVoucher={true}
+            />,
+        );
+        const btns = screen.getAllByTestId('remove-signature');
+        expect(btns).toHaveLength(1);
+        fireEvent.click(btns[0]);
+        expect(onRemoveSignature).toHaveBeenCalledWith('sig-guarantor-2');
+
+        // Non-creator viewing active single-init voucher MUST NOT see remove button.
+        rerender(
+            <TimelineSection
+                signatures={mockSignatures}
+                transactions={initOnlyTx}
+                displayCurrency="Minutos"
+                onRemoveSignature={onRemoveSignature}
+                voucherStatus="active"
+                isOwnVoucher={false}
+            />,
+        );
+        expect(screen.queryAllByTestId('remove-signature')).toHaveLength(0);
+
+        // Creator viewing already-transferred voucher MUST NOT see remove button.
+        rerender(
+            <TimelineSection
+                signatures={mockSignatures}
+                transactions={multiTxs}
+                displayCurrency="Minutos"
+                onRemoveSignature={onRemoveSignature}
+                voucherStatus="active"
+                isOwnVoucher={true}
+            />,
+        );
+        expect(screen.queryAllByTestId('remove-signature')).toHaveLength(0);
+
+        // Creator viewing a length-1 non-`init` transaction chain MUST NOT see remove button.
+        rerender(
+            <TimelineSection
+                signatures={mockSignatures}
+                transactions={[multiTxs[1]]}
+                displayCurrency="Minutos"
+                onRemoveSignature={onRemoveSignature}
+                voucherStatus="active"
+                isOwnVoucher={true}
+            />,
+        );
+        expect(screen.queryAllByTestId('remove-signature')).toHaveLength(0);
     });
 });

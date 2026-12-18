@@ -48,6 +48,8 @@ pub struct StoredPrecommitL2Evidence {
     )>,
     pub competing_entries: Vec<(human_money_core::models::layer2_api::LockEntry, u32)>,
     pub is_conflict: bool,
+    #[serde(default)]
+    pub green_checkouts: Vec<crate::checkout::OwnedGreenCheckout>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -163,6 +165,44 @@ pub struct StoredSyncState {
     pub wot_tombstone_fp_by_write_url: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub card_shared_readers_until: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
+    pub wot_self_tombstones: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
+    pub wot_slot_etags_by_write_url: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub discovery_probe_last_at: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
+    pub discovered_register_urls: std::collections::BTreeMap<String, String>,
+}
+
+pub const MAX_WOT_SELF_TOMBSTONES: usize = 500;
+
+impl StoredSyncState {
+    pub fn record_wot_self_tombstone(&mut self, root_did: String, ts: u64) {
+        let replace = self
+            .wot_self_tombstones
+            .get(&root_did)
+            .is_none_or(|&prev| ts >= prev);
+        if replace {
+            self.wot_self_tombstones.insert(root_did, ts);
+            while self.wot_self_tombstones.len() > MAX_WOT_SELF_TOMBSTONES {
+                if let Some(oldest_key) = self
+                    .wot_self_tombstones
+                    .iter()
+                    .min_by_key(|(k, &v)| (v, (*k).clone()))
+                    .map(|(k, _)| k.clone())
+                {
+                    self.wot_self_tombstones.remove(&oldest_key);
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    pub fn clear_wot_self_tombstone(&mut self, root_did: &str) -> bool {
+        self.wot_self_tombstones.remove(root_did).is_some()
+    }
 }
 
 pub(crate) fn merge_btree_map_3way<K: Ord + Clone, V: Eq + Clone>(
@@ -272,6 +312,26 @@ pub(crate) fn merge_sync_state_3way(
         &baseline.card_shared_readers_until,
         &mut working.card_shared_readers_until,
         &latest.card_shared_readers_until,
+    );
+    merge_btree_map_3way(
+        &baseline.wot_self_tombstones,
+        &mut working.wot_self_tombstones,
+        &latest.wot_self_tombstones,
+    );
+    merge_btree_map_3way(
+        &baseline.wot_slot_etags_by_write_url,
+        &mut working.wot_slot_etags_by_write_url,
+        &latest.wot_slot_etags_by_write_url,
+    );
+    merge_btree_map_3way(
+        &baseline.discovery_probe_last_at,
+        &mut working.discovery_probe_last_at,
+        &latest.discovery_probe_last_at,
+    );
+    merge_btree_map_3way(
+        &baseline.discovered_register_urls,
+        &mut working.discovered_register_urls,
+        &latest.discovered_register_urls,
     );
     let all_blobs: std::collections::HashSet<String> = baseline
         .uploaded_media_blobs
@@ -1203,19 +1263,125 @@ impl AppState {
             log::warn!("Failed to persist app notices: {:?}", e);
         }
     }
+
+    pub fn reconcile_app_notices_with_post_state(
+        &self,
+        service: &mut AppService,
+        post_state: &super::StoredPostState,
+        password: Option<&str>,
+    ) -> Result<bool, crate::models::FrontendError> {
+        let mut store = match load_store_opt(service, STORE_APP_NOTICES, password) {
+            Ok(Some(s)) => s,
+            Ok(None) => return Ok(false),
+            Err(e) => {
+                log::warn!("Failed to load app notices for reconciliation: {}", e);
+                return Ok(false);
+            }
+        };
+        if reconcile_app_notices_with_post_state(&mut store.notices, post_state) {
+            self.save_app_notices(service, &store, password)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
 }
 
 pub(crate) fn apply_app_notices_update(
     store: &mut crate::models::StoredAppNotices,
     last_sync_at: Option<u64>,
-    mut new_items: Vec<crate::models::FrontendAppNotice>,
+    new_items: Vec<crate::models::FrontendAppNotice>,
 ) {
     if let Some(ts) = last_sync_at {
         store.last_sync_at = Some(store.last_sync_at.map_or(ts, |prev| prev.max(ts)));
     }
-    if !new_items.is_empty() {
-        new_items.extend(std::mem::take(&mut store.notices));
-        new_items.truncate(MAX_APP_NOTICES);
-        store.notices = new_items;
+    if new_items.is_empty() {
+        return;
     }
+
+    let mut existing = std::mem::take(&mut store.notices);
+    let mut coalesced_incoming: Vec<crate::models::FrontendAppNotice> =
+        Vec::with_capacity(new_items.len());
+    for mut item in new_items {
+        if item.kind == "message" {
+            if let Some(ref tid) = item.thread_id {
+                let mut merged_threads = item.new_message_threads;
+                let mut merged_msgs = item.new_thread_messages;
+                let mut max_created = item.created_at;
+                let mut cp_name = item.counterparty_name.take();
+
+                existing.retain(|old| {
+                    let same_thread =
+                        old.kind == "message" && old.thread_id.as_deref() == Some(tid.as_str());
+                    if same_thread {
+                        if !old.read {
+                            merged_threads += old.new_message_threads;
+                            merged_msgs += old.new_thread_messages;
+                        }
+                        max_created = max_created.max(old.created_at);
+                        if cp_name.is_none() {
+                            cp_name = old.counterparty_name.clone();
+                        }
+                        false
+                    } else {
+                        true
+                    }
+                });
+
+                item.new_message_threads = merged_threads;
+                item.new_thread_messages = merged_msgs;
+                item.created_at = max_created;
+                item.counterparty_name = cp_name;
+            }
+        }
+        coalesced_incoming.push(item);
+    }
+
+    coalesced_incoming.extend(existing);
+    coalesced_incoming.truncate(MAX_APP_NOTICES);
+    store.notices = coalesced_incoming;
+}
+
+pub(crate) fn reconcile_app_notices_with_post_state(
+    notices: &mut [crate::models::FrontendAppNotice],
+    post_state: &super::StoredPostState,
+) -> bool {
+    let mut changed = false;
+    let has_any_unread_thread = post_state.message_threads.iter().any(|t| t.unread);
+
+    for notice in notices.iter_mut() {
+        if notice.read {
+            continue;
+        }
+        match notice.kind.as_str() {
+            "message" => {
+                let still_unread = match notice.thread_id.as_deref() {
+                    Some(tid) => post_state
+                        .message_threads
+                        .iter()
+                        .any(|t| t.thread_id == tid && t.unread),
+                    None => has_any_unread_thread,
+                };
+                if !still_unread {
+                    notice.read = true;
+                    changed = true;
+                }
+            }
+            "trust" if notice.imported_signatures == 0 => {
+                let has_handshakes =
+                    notice.new_wot_handshakes != 0 && !post_state.pending_wot_handshakes.is_empty();
+                let has_sign_reqs =
+                    notice.new_sign_requests != 0 && !post_state.pending_sign_requests.is_empty();
+                if (notice.new_wot_handshakes != 0 || notice.new_sign_requests != 0)
+                    && !has_handshakes
+                    && !has_sign_reqs
+                {
+                    notice.read = true;
+                    changed = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    changed
 }

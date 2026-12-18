@@ -102,6 +102,8 @@ pub struct FrontendNewVoucherData {
     pub explicit_offline_only: bool,
     #[serde(default)]
     pub required_signatures: std::collections::BTreeMap<String, u32>,
+    #[serde(default)]
+    pub cosigner_dids: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -161,6 +163,7 @@ impl From<human_money_core::wallet::types::VoucherSummary> for FrontendVoucherSu
             VoucherStatus::Quarantined { .. } => "quarantined",
             VoucherStatus::Endorsed { .. } => "endorsed",
             VoucherStatus::Expired => "expired",
+            VoucherStatus::PendingReconciliation { .. } => "pending_reconciliation",
         };
 
         Self {
@@ -209,12 +212,16 @@ pub struct FrontendVoucherDetails {
     pub expired_days: u64,
     #[serde(default)]
     pub past_l2_retention: bool,
+    #[serde(default)]
+    pub can_courtesy_redeem: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest_revision: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor_manifest_json: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor_delegations_json: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocking_parent_intent_local_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -246,6 +253,7 @@ impl From<human_money_core::wallet::types::VoucherDetails> for FrontendVoucherDe
             VoucherStatus::Quarantined { .. } => "quarantined",
             VoucherStatus::Endorsed { .. } => "endorsed",
             VoucherStatus::Expired => "expired",
+            VoucherStatus::PendingReconciliation { .. } => "pending_reconciliation",
         };
         let current_amount = d.voucher.nominal_value.amount.clone();
 
@@ -262,9 +270,11 @@ impl From<human_money_core::wallet::types::VoucherDetails> for FrontendVoucherDe
             is_expired: false,
             expired_days: 0,
             past_l2_retention: false,
+            can_courtesy_redeem: false,
             manifest_revision: None,
             anchor_manifest_json: None,
             anchor_delegations_json: None,
+            blocking_parent_intent_local_id: None,
         }
     }
 }
@@ -378,6 +388,7 @@ pub struct FrontendTransaction {
     pub t_time: String,
     pub prev_hash: String,
     pub receiver_ephemeral_pub_hash: Option<String>,
+    pub receiver_commitment_hash: Option<String>,
     pub sender_id: Option<String>,
     pub sender_identity_signature: Option<String>,
     pub recipient_id: String,
@@ -385,6 +396,9 @@ pub struct FrontendTransaction {
     pub sender_remaining_amount: Option<String>,
     pub sender_ephemeral_pub: Option<String>,
     pub change_ephemeral_pub_hash: Option<String>,
+    pub change_commitment_hash: Option<String>,
+    pub genesis_blinding_scalar: Option<String>,
+    pub sender_blinding_scalar: Option<String>,
     pub privacy_guard: Option<String>,
     pub trap_data: Option<FrontendTrapData>,
     pub layer2_signature: Option<String>,
@@ -399,6 +413,7 @@ impl From<human_money_core::models::voucher::Transaction> for FrontendTransactio
             t_time: t.t_time,
             prev_hash: t.prev_hash,
             receiver_ephemeral_pub_hash: t.receiver_ephemeral_pub_hash,
+            receiver_commitment_hash: t.receiver_commitment_hash,
             sender_id: t.sender_id,
             sender_identity_signature: t.sender_identity_signature,
             recipient_id: t.recipient_id,
@@ -406,6 +421,9 @@ impl From<human_money_core::models::voucher::Transaction> for FrontendTransactio
             sender_remaining_amount: t.sender_remaining_amount,
             sender_ephemeral_pub: t.sender_ephemeral_pub,
             change_ephemeral_pub_hash: t.change_ephemeral_pub_hash,
+            change_commitment_hash: t.change_commitment_hash,
+            genesis_blinding_scalar: t.genesis_blinding_scalar,
+            sender_blinding_scalar: t.sender_blinding_scalar,
             privacy_guard: t.privacy_guard,
             trap_data: t.trap_data.map(|td| td.into()),
             layer2_signature: t.layer2_signature,
@@ -418,16 +436,22 @@ impl From<human_money_core::models::voucher::Transaction> for FrontendTransactio
 #[serde(rename_all = "camelCase")]
 pub struct FrontendTrapData {
     pub ds_tag: String,
-    pub trap_r: String,
-    pub trap_s: String,
+    pub commitment_c: String,
+    pub trap_p: String,
+    pub sigma_c: String,
+    pub sigma_z_x: String,
+    pub sigma_z_h: String,
 }
 
 impl From<human_money_core::models::voucher::TrapData> for FrontendTrapData {
     fn from(td: human_money_core::models::voucher::TrapData) -> Self {
         Self {
             ds_tag: td.ds_tag,
-            trap_r: td.trap_r,
-            trap_s: td.trap_s,
+            commitment_c: td.commitment_c,
+            trap_p: td.trap_p,
+            sigma_c: td.sigma_c,
+            sigma_z_x: td.sigma_z_x,
+            sigma_z_h: td.sigma_z_h,
         }
     }
 }
@@ -557,8 +581,11 @@ impl From<FrontendTrapData> for human_money_core::models::voucher::TrapData {
     fn from(td: FrontendTrapData) -> Self {
         Self {
             ds_tag: td.ds_tag,
-            trap_r: td.trap_r,
-            trap_s: td.trap_s,
+            commitment_c: td.commitment_c,
+            trap_p: td.trap_p,
+            sigma_c: td.sigma_c,
+            sigma_z_x: td.sigma_z_x,
+            sigma_z_h: td.sigma_z_h,
         }
     }
 }
@@ -571,6 +598,7 @@ impl From<FrontendTransaction> for human_money_core::models::voucher::Transactio
             t_time: t.t_time,
             prev_hash: t.prev_hash,
             receiver_ephemeral_pub_hash: t.receiver_ephemeral_pub_hash,
+            receiver_commitment_hash: t.receiver_commitment_hash,
             sender_id: t.sender_id,
             sender_identity_signature: t.sender_identity_signature,
             recipient_id: t.recipient_id,
@@ -578,6 +606,9 @@ impl From<FrontendTransaction> for human_money_core::models::voucher::Transactio
             sender_remaining_amount: t.sender_remaining_amount,
             sender_ephemeral_pub: t.sender_ephemeral_pub,
             change_ephemeral_pub_hash: t.change_ephemeral_pub_hash,
+            change_commitment_hash: t.change_commitment_hash,
+            genesis_blinding_scalar: t.genesis_blinding_scalar,
+            sender_blinding_scalar: t.sender_blinding_scalar,
             privacy_guard: t.privacy_guard,
             trap_data: t.trap_data.map(|td| td.into()),
             layer2_signature: t.layer2_signature,
@@ -708,6 +739,7 @@ pub struct FrontendEndorsementVoucherEntry {
     pub counterparty_did: String,
     pub counterparty_name: Option<String>,
     pub is_fully_redeemed: bool,
+    pub is_quarantined: bool,
 }
 
 impl From<human_money_core::EndorsementVoucherEntry> for FrontendEndorsementVoucherEntry {
@@ -725,6 +757,7 @@ impl From<human_money_core::EndorsementVoucherEntry> for FrontendEndorsementVouc
             counterparty_did: e.counterparty_did,
             counterparty_name: e.counterparty_name,
             is_fully_redeemed: e.is_fully_redeemed,
+            is_quarantined: e.is_quarantined,
         }
     }
 }
@@ -941,6 +974,7 @@ mod tests {
             (
                 VoucherStatus::Quarantined {
                     reason: "fork".into(),
+                    conflict_tx_id: None,
                 },
                 "quarantined",
             ),
@@ -1014,6 +1048,7 @@ mod tests {
                     t_time: "2026-01-01T00:00:00Z".into(),
                     prev_hash: "p0".into(),
                     receiver_ephemeral_pub_hash: Some("rh".into()),
+                    receiver_commitment_hash: Some("rc".into()),
                     sender_id: Some("did:key:zAlice".into()),
                     sender_identity_signature: Some("sig".into()),
                     recipient_id: "did:key:zBob".into(),
@@ -1021,11 +1056,17 @@ mod tests {
                     sender_remaining_amount: None,
                     sender_ephemeral_pub: None,
                     change_ephemeral_pub_hash: None,
+                    change_commitment_hash: None,
+                    genesis_blinding_scalar: Some("h0".into()),
+                    sender_blinding_scalar: None,
                     privacy_guard: Some("pg".into()),
                     trap_data: Some(TrapData {
                         ds_tag: "ds".into(),
-                        trap_r: "r".into(),
-                        trap_s: "s".into(),
+                        commitment_c: "c".into(),
+                        trap_p: "p".into(),
+                        sigma_c: "sc".into(),
+                        sigma_z_x: "zx".into(),
+                        sigma_z_h: "zh".into(),
                     }),
                     layer2_signature: None,
                     deletable_at: None,
@@ -1082,5 +1123,38 @@ mod tests {
         assert_eq!(impact.fatal_conflicts, vec!["f1"]);
         assert_eq!(impact.resolved_rules, vec!["r1"]);
         assert_eq!(impact.gentle_hints, vec!["g1"]);
+    }
+
+    #[test]
+    fn test_pending_reconciliation_status_conversion() {
+        use human_money_core::wallet::instance::{PendingRestoreStatus, VoucherStatus};
+        use human_money_core::wallet::types::VoucherSummary;
+
+        let summary = VoucherSummary {
+            local_instance_id: "inst-pending".into(),
+            status: VoucherStatus::PendingReconciliation {
+                has_l2_anchor: true,
+                restore_status: PendingRestoreStatus::Active,
+            },
+            creator_id: "did:key:zAlice".into(),
+            valid_until: "2027-01-01T00:00:00Z".into(),
+            current_amount: "10.00".into(),
+            unit: "FT".into(),
+            raw_standard_name: "FreeTaler".into(),
+            voucher_standard_uuid: "uuid-ft".into(),
+            transaction_count: 1,
+            signatures_count: 1,
+            has_collateral: false,
+            creator_first_name: "Alice".into(),
+            creator_last_name: "Smith".into(),
+            creator_geo: vec![],
+            is_test_voucher: false,
+            display_currency: "FT".into(),
+            display_standard_name: "FreeTaler".into(),
+        };
+        assert_eq!(
+            FrontendVoucherSummary::from(summary).status,
+            "pending_reconciliation"
+        );
     }
 }

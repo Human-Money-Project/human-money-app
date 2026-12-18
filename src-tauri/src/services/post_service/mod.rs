@@ -18,7 +18,7 @@ use crate::state::{
     STORE_POST_POLL_CACHE, STORE_POST_STATE,
 };
 
-mod handlers;
+pub(crate) mod handlers;
 pub mod inbox_poller;
 pub mod outbox;
 #[cfg(test)]
@@ -137,6 +137,19 @@ pub(crate) fn save_post_state_with_service(
     Ok(())
 }
 
+/// Atomically persists `StoredPostState` at inbox consumption sites and reconciles
+/// dependent `STORE_APP_NOTICES` entries 1-way (`STORE_POST_STATE` -> `STORE_APP_NOTICES`).
+pub(crate) fn commit_post_state_and_reconcile_notices(
+    state: &AppState,
+    service: &mut human_money_core::app_service::AppService,
+    post_state: &StoredPostState,
+    password: Option<&str>,
+) -> Result<(), FrontendError> {
+    save_post_state_with_service(state, service, post_state, password)?;
+    state.reconcile_app_notices_with_post_state(service, post_state, password)?;
+    Ok(())
+}
+
 /// Loads `StoredPostPollCache` (`StorageTier::Cache`), falling back to default on `StorageError::NotFound`.
 pub(crate) fn load_post_poll_cache_with_service(
     service: &mut human_money_core::app_service::AppService,
@@ -168,6 +181,15 @@ pub(crate) fn merge_post_poll_cache_3way(
     working: &mut StoredPostPollCache,
     latest: &StoredPostPollCache,
 ) {
+    // Exhaustiveness guard: keep every field of StoredPostPollCache merged here.
+    let StoredPostPollCache {
+        slot_etags_by_write_url: _,
+        read_index_etags: _,
+        read_index_last_modified: _,
+        read_slot_etags: _,
+        last_senders_fingerprint: _,
+        last_poll_at: _,
+    } = baseline;
     if latest == baseline {
         return;
     }
@@ -387,6 +409,22 @@ pub(crate) fn merge_post_state_with_service(
     working: &mut StoredPostState,
     password: Option<&str>,
 ) -> Result<(), FrontendError> {
+    // Exhaustiveness guard: keep every field of StoredPostState merged here.
+    let StoredPostState {
+        outbox_entries: _,
+        processed_msg_ids: _,
+        pending_sign_requests: _,
+        pending_wot_handshakes: _,
+        pending_payment_requests: _,
+        pending_wot_packages_by_msg_id: _,
+        message_threads: _,
+        unsupported_messages: _,
+        pending_tolerance_payments: _,
+        message_rate_tracker: _,
+        outbox_rotation_tick: _,
+        replied_sign_request_ids: _,
+        pruned_outbox_tag16s: _,
+    } = baseline;
     let latest: StoredPostState =
         load_store_or_default(service, STORE_POST_STATE, password).map_err(FrontendError::from)?;
 
@@ -408,14 +446,18 @@ pub(crate) fn merge_post_state_with_service(
                     .max(latest_entry.deposited_server_count);
             }
         }
-        let now_secs = chrono::Utc::now().timestamp().max(0) as u64;
-        prune_expired_processed_msg_ids(&mut working.processed_msg_ids, now_secs);
+        let cleanup_now_secs = service.conservative_cleanup_now_secs();
+        if let Some(cleanup_now) = cleanup_now_secs {
+            prune_expired_processed_msg_ids(&mut working.processed_msg_ids, cleanup_now);
+        }
         merge_btree_map_3way(
             &baseline.processed_msg_ids,
             &mut working.processed_msg_ids,
             &latest.processed_msg_ids,
         );
-        prune_expired_processed_msg_ids(&mut working.processed_msg_ids, now_secs);
+        if let Some(cleanup_now) = cleanup_now_secs {
+            prune_expired_processed_msg_ids(&mut working.processed_msg_ids, cleanup_now);
+        }
         merge_vec_by_id(
             &baseline.pending_sign_requests,
             &mut working.pending_sign_requests,
@@ -427,6 +469,12 @@ pub(crate) fn merge_post_state_with_service(
             &mut working.pending_wot_handshakes,
             &latest.pending_wot_handshakes,
             |h| scoped_processed_msg_key(&h.sender_did, &h.msg_id),
+        );
+        merge_vec_by_id(
+            &baseline.pending_payment_requests,
+            &mut working.pending_payment_requests,
+            &latest.pending_payment_requests,
+            |p| scoped_processed_msg_key(&p.sender_did, &p.msg_id),
         );
         merge_btree_map_3way(
             &baseline.pending_wot_packages_by_msg_id,
@@ -530,13 +578,11 @@ pub(crate) fn save_post_state(
 pub(crate) fn collect_own_reply_syncs_with_own(
     security_policy: &SecurityPolicy,
     own_sync: Option<&FrontendSyncDescriptor>,
-    my_prefix: Option<&str>,
 ) -> Vec<FrontendSyncDescriptor> {
     crate::services::sync_endpoints::resolve_active_prioritized_sync_descriptors(
         security_policy,
         own_sync,
         &[],
-        my_prefix,
         Some("post"),
         Some(humoco_market::MAX_CARD_DROPS),
     )
@@ -546,13 +592,11 @@ pub(crate) fn collect_own_reply_syncs_with_own(
 pub(crate) fn collect_post_upload_targets_with_own(
     security_policy: &SecurityPolicy,
     own_sync: Option<&FrontendSyncDescriptor>,
-    my_prefix: Option<&str>,
 ) -> Vec<humoco_market::DropDescriptor> {
     crate::services::sync_endpoints::resolve_active_prioritized_sync_descriptors(
         security_policy,
         own_sync,
         &[],
-        my_prefix,
         Some("post"),
         Some(humoco_market::MAX_CARD_DROPS),
     )
@@ -585,11 +629,7 @@ pub(crate) fn load_post_signing_context_for_service(
             }
             fe
         });
-    let own_reply_syncs = collect_own_reply_syncs_with_own(
-        &security_policy,
-        own_sync_fe.as_ref(),
-        sync_ctx.my_prefix.as_deref(),
-    );
+    let own_reply_syncs = collect_own_reply_syncs_with_own(&security_policy, own_sync_fe.as_ref());
     Ok(PostSigningContext {
         identity,
         sync_ctx,

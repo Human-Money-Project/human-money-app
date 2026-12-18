@@ -50,6 +50,9 @@ return [
     // Deterministic directory name, part of read_url
     'data_dir'             => '{}',
 
+    // Optional canonical HTTPS URL for HTML landing bridge links (null avoids trusting HTTP_HOST)
+    'public_base_url'      => null,
+
     // Optional URL where new users can register on public sync services
     'register_url'         => {},
 
@@ -68,11 +71,13 @@ return [
 
     // Configured channels: max byte sizes and retention TTL
     'channels' => [
-        'card'   => ['max_bytes' => 524288,  'ttl_days' => 30],
-        'wot'    => ['max_bytes' => 524288,  'ttl_days' => 30],
-        'backup' => ['max_bytes' => 5242880, 'ttl_days' => 180],
-        'post'   => ['max_bytes' => 524288,  'ttl_days' => 21],
-        'media'  => [
+        'card'         => ['max_bytes' => 524288,  'ttl_days' => 30],
+        'card_delta'   => ['max_bytes' => 131072,  'ttl_days' => 30],
+        'wot'          => ['max_bytes' => 524288,  'ttl_days' => 30],
+        'backup'       => ['max_bytes' => 5242880, 'ttl_days' => 180],
+        'backup_delta' => ['max_bytes' => 524288,  'ttl_days' => 180],
+        'post'         => ['max_bytes' => 524288,  'ttl_days' => 21],
+        'media'        => [
             'max_bytes'      => 524288,
             'max_user_count' => 12,
             'max_user_bytes' => {},
@@ -83,12 +88,14 @@ return [
 
     // Lock channel settings (SPEC.md Section 6, Concept Sections 5 & 6)
     'lock' => [
-        'enabled'               => true,
-        'max_retention_quarter' => 8159,
-        'max_inodes'            => 50000,
-        'pow_base_bits'         => 8,
-        'allow_pow_tickets'     => false,
-        'ticket_pow_bits'       => 16,
+        'enabled'                      => true,
+        'max_retention_quarter'        => 8159,
+        'max_inodes'                   => 50000,
+        'pow_base_bits'                => 0,
+        'allow_pow_tickets'            => false,
+        'ticket_pow_bits'              => 16,
+        'max_entries_per_bucket'       => 1024,
+        'max_entries_per_bound_bucket' => 512,
     ],
 ];
 "#,
@@ -198,9 +205,11 @@ ttl_days = 90
 enabled = true
 max_retention_quarter = 8159
 max_inodes = 50000
-pow_base_bits = 8
+pow_base_bits = 0
 allow_pow_tickets = false
 ticket_pow_bits = 16
+max_entries_per_bucket = 1024
+max_entries_per_bound_bucket = 512
 pre_freeze_ttl_secs = 1800
 proposal_timelock_secs = 259200
 creator_inactivity_secs = 2592000
@@ -695,6 +704,9 @@ mod tests {
         for reg in [None, Some(""), Some("   ")] {
             let php_blank = generate_sync_config_php("aa", "d-1", 50, 100, 10, reg);
             assert!(php_blank.contains("'register_url'         => null"));
+            assert!(php_blank.contains("'pow_base_bits'                => 0"));
+            assert!(php_blank.contains("'max_entries_per_bucket'       => 1024"));
+            assert!(php_blank.contains("'max_entries_per_bound_bucket' => 512"));
         }
 
         let toml_ctrl = generate_rust_sync_config_toml(
@@ -771,6 +783,9 @@ mod tests {
         assert!(toml_cfg.contains("max_total_storage_mb = 2048"));
         assert!(toml_cfg.contains("max_free_pool_mb = 512"));
         assert!(toml_cfg.contains("[lock]"));
+        assert!(toml_cfg.contains("pow_base_bits = 0"));
+        assert!(toml_cfg.contains("max_entries_per_bucket = 1024"));
+        assert!(toml_cfg.contains("max_entries_per_bound_bucket = 512"));
         assert!(toml_cfg.contains("[profiles.free]"));
         assert!(toml_cfg.contains("[profiles.friends]"));
         assert!(toml_cfg.contains("[profiles.pro]"));
@@ -793,5 +808,18 @@ mod tests {
         assert_eq!(extracted["README.md"], README_MD);
         assert_eq!(extracted["robots.txt"], ROBOTS_TXT);
         assert_eq!(extracted["index.html"], INDEX_HTML);
+    }
+
+    #[test]
+    fn test_generate_sync_config_php_includes_null_public_base_url() {
+        let cfg = generate_sync_config_php(
+            "aa".repeat(32).as_str(),
+            "d-0123456789abcdef",
+            100,
+            500,
+            10,
+            None,
+        );
+        assert!(cfg.contains("'public_base_url'      => null,"));
     }
 }

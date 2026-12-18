@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { X, AlertTriangle, Save, RefreshCw } from 'lucide-react';
 import { voucherService } from '../../services/voucherService';
 import { backupService } from '../../services/backupService';
+import { protectCommandOptions } from '../../services/commandPolicy';
 import { saveBytesToFile, type ProtectActionFn } from '../../utils/fileIo';
 import { translateError } from '../../utils/errorHelper';
 import { evaluateWalletSyncAlert } from '../../utils/walletSyncAlert';
@@ -11,6 +12,7 @@ import { notifySyncStatusUpdated } from '../../utils/syncEvents';
 import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { ConfirmationModal } from '../ui/ConfirmationModal';
+import { ConfirmSummaryList, ConfirmSummaryRow } from '../ui/ConfirmSummary';
 import type {
     AppConfigDto,
     ClaimBundleDto,
@@ -125,7 +127,7 @@ export function GuarantorClaimPanel({
                         ),
                     });
                 }
-            });
+            }, protectCommandOptions('reconcile_restored_wallet_l2'));
         } catch (err) {
             onFeedback({ type: 'error', msg: translateError(err, t) });
         } finally {
@@ -329,7 +331,19 @@ export function GuarantorClaimPanel({
                 onConfirm={handleCreateGuarantorClaim}
                 onCancel={() => setShowConfirm(false)}
                 isProcessing={isClaimingGuarantor}
-            />
+            >
+                <ConfirmSummaryList>
+                    <ConfirmSummaryRow
+                        label={t('voucher.signRequest.confirmAmountLabel', 'Betrag')}
+                        value={`${normalizedAmount} ${details.displayCurrency}`}
+                        emphasize
+                    />
+                    <ConfirmSummaryRow
+                        label={t('voucher.role.guarantor', 'Bürge')}
+                        value={formatSignerLabel(selectedSigner, selectedIndex >= 0 ? selectedIndex : undefined)}
+                    />
+                </ConfirmSummaryList>
+            </ConfirmationModal>
         </Card>
     );
 }

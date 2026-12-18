@@ -35,6 +35,13 @@ pub(crate) enum PostDispatchOutcome {
     UnsupportedPayload { payload_type: String },
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct MessageNoticeTarget {
+    pub thread_id: String,
+    pub counterparty_name: Option<String>,
+    pub is_new_thread: bool,
+}
+
 /// Counters and notices accumulated while dispatching decrypted incoming Post envelopes.
 #[derive(Default)]
 pub(crate) struct PostDispatchStats {
@@ -49,7 +56,7 @@ pub(crate) struct PostDispatchStats {
     pub new_thread_messages: usize,
     pub new_tolerance_payments: usize,
     pub pruned_boxes: usize,
-    pub last_message_notice_target: Option<(String, Option<String>)>,
+    pub message_notice_targets: Vec<MessageNoticeTarget>,
     pub errors: Vec<String>,
 }
 
@@ -99,9 +106,7 @@ pub(crate) async fn dispatch_post_payload(
         PayloadType::TransactionBundle => {
             handle_transaction_bundle(ctx, post_state, baseline_post_state, stats).await
         }
-        PayloadType::VoucherForSigning => {
-            as_outcome(handle_voucher_for_signing(ctx, post_state, stats))
-        }
+        PayloadType::VoucherForSigning => handle_voucher_for_signing(ctx, post_state, stats),
         PayloadType::DetachedSignature => as_outcome(handle_detached_signature(
             ctx,
             post_state,
@@ -161,6 +166,8 @@ fn queue_ack_receipt(
 const MAX_PENDING_TOLERANCE_PAYMENTS: usize = 20;
 const MAX_PENDING_TOLERANCE_TOTAL_B64_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PENDING_SIGN_REQUESTS: usize = 32;
+const MAX_PENDING_SIGN_REQUESTS_PER_SENDER: usize = 4;
+const MAX_SIGN_REQUEST_CONTAINER_BYTES: usize = 512 * 1024;
 const MAX_PENDING_WOT_HANDSHAKES: usize = 50;
 const MAX_PENDING_QUEUE_BYTES: usize = 4 * 1024 * 1024;
 
@@ -191,6 +198,59 @@ pub(crate) enum PostBundleCommitResult {
 /// Commits an incoming PoST transaction bundle together with its history and `market_post_state`
 /// companions and stored/precommit L2 evidence on an already-locked `AppService`.
 #[allow(clippy::too_many_arguments)]
+fn park_pending_manual_review_payment(
+    ctx: &PostEnvelopeContext<'_>,
+    post_state: &mut StoredPostState,
+    stats: &mut PostDispatchStats,
+    zone: &str,
+    error_message: String,
+    l2_evidence: Option<crate::state::StoredPrecommitL2Evidence>,
+) -> PostDispatchOutcome {
+    if post_state
+        .pending_tolerance_payments
+        .iter()
+        .any(|p| p.msg_id == ctx.envelope.msg_id && are_dids_equal(&p.sender_did, ctx.sender_did))
+    {
+        return PostDispatchOutcome::Handled;
+    }
+    use base64::Engine as _;
+    let container_b64 =
+        base64::engine::general_purpose::STANDARD.encode(&ctx.envelope.container_bytes);
+    let current_total_b64: usize = post_state
+        .pending_tolerance_payments
+        .iter()
+        .map(|p| p.container_b64.len())
+        .sum();
+    if post_state.pending_tolerance_payments.len() >= MAX_PENDING_TOLERANCE_PAYMENTS
+        || current_total_b64.saturating_add(container_b64.len())
+            > MAX_PENDING_TOLERANCE_TOTAL_B64_BYTES
+    {
+        stats.errors.push(
+            "Pending tolerance payment queue limit reached; confirm or dismiss pending payments first"
+                .to_string(),
+        );
+        return PostDispatchOutcome::RetryLater;
+    }
+    let (sender_name, _, _) =
+        resolve_counterparty_info_for_session(ctx.state, ctx.session, ctx.sender_did, ctx.password);
+    post_state
+        .pending_tolerance_payments
+        .push(crate::state::StoredPendingTolerancePayment {
+            msg_id: ctx.envelope.msg_id.clone(),
+            sender_did: ctx.sender_did.to_string(),
+            sender_name,
+            created_at: super::clamp_post_ts(ctx.envelope.created_at, ctx.now_secs),
+            zone: zone.to_string(),
+            error_message,
+            tag16_hex: hex::encode(ctx.tag16),
+            container_b64,
+            l2_evidence,
+        });
+    stats.new_tolerance_payments += 1;
+    PostDispatchOutcome::Handled
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn commit_post_transaction_bundle(
     service: &mut human_money_core::app_service::AppService,
     state: &AppState,
@@ -198,6 +258,7 @@ pub(crate) fn commit_post_transaction_bundle(
     container_bytes: &[u8],
     all_standards: &HashMap<String, String>,
     l2_evidence: Option<&crate::state::StoredPrecommitL2Evidence>,
+    outgoing_slot_states: &[(String, human_money_core::ObservedSlotState<'_>)],
     force_accept_tolerance_bundle: bool,
     password: Option<&str>,
     baseline_post_state: &StoredPostState,
@@ -218,9 +279,20 @@ pub(crate) fn commit_post_transaction_bundle(
         &mut candidate_post_state,
         password,
     )?;
-    let core_l2_evidence = l2_evidence.map(|ev| human_money_core::ReceiveL2Evidence {
-        quorum_certificates: ev.quorum_certificates.as_slice(),
-        competing_entries: ev.competing_entries.as_slice(),
+    let borrowed_green: Vec<human_money_core::ReceiveGreenCheckout<'_>> = l2_evidence
+        .map(|ev| ev.green_checkouts.iter().map(|g| g.as_borrowed()).collect())
+        .unwrap_or_default();
+    let core_l2_evidence = (l2_evidence.is_some() || !outgoing_slot_states.is_empty()).then(|| {
+        human_money_core::ReceiveL2Evidence {
+            quorum_certificates: l2_evidence
+                .map(|ev| ev.quorum_certificates.as_slice())
+                .unwrap_or(&[]),
+            competing_entries: l2_evidence
+                .map(|ev| ev.competing_entries.as_slice())
+                .unwrap_or(&[]),
+            outgoing_slot_states,
+            green_checkouts: &borrowed_green,
+        }
     });
     let next_history_cell = std::cell::RefCell::new(None::<Vec<TransactionRecord>>);
     let post_state_cell = std::cell::RefCell::new(Some(candidate_post_state));
@@ -317,6 +389,19 @@ pub(crate) fn commit_post_transaction_bundle(
     }
 }
 
+fn is_wire_payload_future_component(component: &str) -> bool {
+    matches!(
+        component,
+        "transaction_bundle" | "voucher" | "secure_container"
+    )
+}
+
+fn unsupported_future_payload(component: &str, found: &str) -> PostDispatchOutcome {
+    PostDispatchOutcome::UnsupportedPayload {
+        payload_type: format!("{component}_v{found}"),
+    }
+}
+
 async fn handle_transaction_bundle(
     ctx: &PostEnvelopeContext<'_>,
     post_state: &mut StoredPostState,
@@ -337,6 +422,25 @@ async fn handle_transaction_bundle(
             return PostDispatchOutcome::RetryLater;
         }
         Ok(v) => v,
+        Err(err) if err.code == "error.validation.voucherExpired" => {
+            stats.errors.push(format!(
+                "Pre-commit L2 verification rejected expired bundle: {}",
+                err.message
+            ));
+            return PostDispatchOutcome::Handled;
+        }
+        Err(err)
+            if err.code == "error.storage.unsupportedFutureFormat"
+                && err
+                    .details
+                    .get("component")
+                    .map(String::as_str)
+                    .is_some_and(is_wire_payload_future_component) =>
+        {
+            let component = err.details["component"].as_str();
+            let found = err.details.get("found").map(String::as_str).unwrap_or("?");
+            return unsupported_future_payload(component, found);
+        }
         Err(err) => {
             stats.errors.push(format!(
                 "Pre-commit L2 verification failed: {}",
@@ -350,11 +454,34 @@ async fn handle_transaction_bundle(
         crate::checkout::PrecommitL2Verification::OfflineOnly => None,
         crate::checkout::PrecommitL2Verification::CleanQuorum {
             quorum_certificates,
+            green_checkouts,
         } => Some(crate::state::StoredPrecommitL2Evidence {
             quorum_certificates,
             competing_entries: Vec::new(),
             is_conflict: false,
+            green_checkouts,
         }),
+        crate::checkout::PrecommitL2Verification::PastRetentionNeedsManualReview {
+            quorum_certificates,
+            reason,
+        } => {
+            let ev = (!quorum_certificates.is_empty()).then_some(
+                crate::state::StoredPrecommitL2Evidence {
+                    quorum_certificates,
+                    competing_entries: Vec::new(),
+                    is_conflict: false,
+                    green_checkouts: Vec::new(),
+                },
+            );
+            return park_pending_manual_review_payment(
+                ctx,
+                post_state,
+                stats,
+                "past_l2_retention",
+                reason,
+                ev,
+            );
+        }
         crate::checkout::PrecommitL2Verification::ConflictDetected {
             quorum_certificates,
             competing_entries,
@@ -362,6 +489,7 @@ async fn handle_transaction_bundle(
             quorum_certificates,
             competing_entries,
             is_conflict: true,
+            green_checkouts: Vec::new(),
         }),
         crate::checkout::PrecommitL2Verification::RetryLater { .. } => unreachable!(),
     };
@@ -381,6 +509,7 @@ async fn handle_transaction_bundle(
                 &ctx.envelope.container_bytes,
                 &all_standards,
                 l2_evidence_owned.as_ref(),
+                &[],
                 false,
                 ctx.password,
                 baseline_post_state,
@@ -441,74 +570,47 @@ async fn handle_transaction_bundle(
             let tolerance_zone = match &e {
                 human_money_core::Error::BundleInRecoveryToleranceZone => Some("soft"),
                 human_money_core::Error::BundleInExtendedRecoveryToleranceZone => Some("critical"),
+                human_money_core::Error::Validation(
+                    human_money_core::error::ValidationError::IssuanceMinimumValidityViolated {
+                        ..
+                    },
+                ) => Some("delayed_validity"),
+                human_money_core::Error::Validation(
+                    human_money_core::error::ValidationError::RedeemRequiredForExpiredIssuance {
+                        ..
+                    },
+                ) => Some("delayed_creator_redeem"),
+                human_money_core::Error::Validation(
+                    human_money_core::error::ValidationError::DelayedGuarantorClaimPastExpiry {
+                        ..
+                    },
+                ) => Some("delayed_guarantor_claim"),
                 _ => None,
             };
             if let Some(zone) = tolerance_zone {
-                if post_state.pending_tolerance_payments.iter().any(|p| {
-                    p.msg_id == ctx.envelope.msg_id && are_dids_equal(&p.sender_did, ctx.sender_did)
-                }) {
-                    return PostDispatchOutcome::Handled;
-                }
-                use base64::Engine as _;
-                let container_b64 =
-                    base64::engine::general_purpose::STANDARD.encode(&ctx.envelope.container_bytes);
-                let current_total_b64: usize = post_state
-                    .pending_tolerance_payments
-                    .iter()
-                    .map(|p| p.container_b64.len())
-                    .sum();
-                if post_state.pending_tolerance_payments.len() >= MAX_PENDING_TOLERANCE_PAYMENTS
-                    || current_total_b64.saturating_add(container_b64.len())
-                        > MAX_PENDING_TOLERANCE_TOTAL_B64_BYTES
-                {
-                    stats.errors.push(
-                        "Pending tolerance payment queue limit reached; confirm or dismiss pending payments first".to_string(),
-                    );
-                    return PostDispatchOutcome::RetryLater;
-                }
-                let (sender_name, _, _) = resolve_counterparty_info_for_session(
-                    ctx.state,
-                    ctx.session,
-                    ctx.sender_did,
-                    ctx.password,
+                return park_pending_manual_review_payment(
+                    ctx,
+                    post_state,
+                    stats,
+                    zone,
+                    e.to_string(),
+                    l2_evidence_owned,
                 );
-                post_state.pending_tolerance_payments.push(
-                    crate::state::StoredPendingTolerancePayment {
-                        msg_id: ctx.envelope.msg_id.clone(),
-                        sender_did: ctx.sender_did.to_string(),
-                        sender_name,
-                        created_at: super::clamp_post_ts(ctx.envelope.created_at, ctx.now_secs),
-                        zone: zone.to_string(),
-                        error_message: e.to_string(),
-                        tag16_hex: hex::encode(ctx.tag16),
-                        container_b64,
-                        l2_evidence: l2_evidence_owned,
-                    },
-                );
-                stats.new_tolerance_payments += 1;
-                return PostDispatchOutcome::Handled;
             }
-            if matches!(e, human_money_core::Error::BundlePredatesCurrentEpoch) {
+            if matches!(
+                e,
+                human_money_core::Error::BundlePredatesCurrentEpoch
+                    | human_money_core::Error::BundleAlreadySpentOnL2 { .. }
+            ) {
                 stats.errors.push(format!(
-                    "Receive payment bundle rejected (predates current recovery epoch): {}",
+                    "Receive payment bundle rejected (stale or already spent): {}",
                     e
                 ));
                 return PostDispatchOutcome::Handled;
             }
-            let is_sibling_subaccount = matches!(
-                &e,
-                human_money_core::Error::BundleRecipientMismatch { expected, found }
-                    if crate::state::canonicalize_did(expected)
-                        .ok()
-                        .is_some_and(|ce| {
-                            crate::state::canonicalize_did(found).ok().as_ref() == Some(&ce)
-                        })
-            );
             let is_duplicate = matches!(e, human_money_core::Error::BundleAlreadyProcessed { .. });
             if is_duplicate {
                 queue_ack_receipt(ctx, post_state, None);
-                PostDispatchOutcome::Handled
-            } else if is_sibling_subaccount {
                 PostDispatchOutcome::Handled
             } else {
                 stats
@@ -528,21 +630,80 @@ fn handle_voucher_for_signing(
     ctx: &PostEnvelopeContext<'_>,
     post_state: &mut StoredPostState,
     stats: &mut PostDispatchStats,
-) -> bool {
+) -> PostDispatchOutcome {
     if post_state
         .pending_sign_requests
         .iter()
         .any(|r| r.msg_id == ctx.envelope.msg_id && are_dids_equal(&r.sender_did, ctx.sender_did))
     {
         queue_ack_receipt(ctx, post_state, None);
-        return true;
+        return PostDispatchOutcome::Handled;
     }
+    if ctx.envelope.container_bytes.len() > MAX_SIGN_REQUEST_CONTAINER_BYTES {
+        stats.errors.push(format!(
+            "Dropped oversized voucher signing request from {} ({} bytes)",
+            ctx.sender_did,
+            ctx.envelope.container_bytes.len()
+        ));
+        return PostDispatchOutcome::Handled;
+    }
+    enum SignRequestCheck {
+        Valid(bool),
+        UnsupportedFuture(PostDispatchOutcome),
+    }
+    let check = match ctx.state.with_session(ctx.session, |service| {
+        match service.open_voucher_signing_request(&ctx.envelope.container_bytes, ctx.password) {
+            Ok(bundle) => Ok(SignRequestCheck::Valid(
+                bundle
+                    .voucher
+                    .creator_profile
+                    .id
+                    .as_deref()
+                    .is_some_and(|cid| are_dids_equal(cid, ctx.sender_did)),
+            )),
+            Err(human_money_core::Error::UnsupportedFutureFormat {
+                component, found, ..
+            }) if is_wire_payload_future_component(&component) => {
+                Ok(SignRequestCheck::UnsupportedFuture(
+                    unsupported_future_payload(&component, &found.to_string()),
+                ))
+            }
+            Err(e) => {
+                log::warn!(
+                    "Rejected malformed/unreadable voucher signing request from {}: {}",
+                    ctx.sender_did,
+                    e
+                );
+                Ok(SignRequestCheck::Valid(false))
+            }
+        }
+    }) {
+        Ok(Some(res)) => res,
+        Ok(None) | Err(_) => return PostDispatchOutcome::RetryLater,
+    };
+    let validated = match check {
+        SignRequestCheck::UnsupportedFuture(outcome) => return outcome,
+        SignRequestCheck::Valid(v) => v,
+    };
+    if !validated {
+        stats.errors.push(format!(
+            "Dropped invalid or spoofed voucher signing request from {}",
+            ctx.sender_did
+        ));
+        return PostDispatchOutcome::Handled;
+    }
+    let sender_pending_count = post_state
+        .pending_sign_requests
+        .iter()
+        .filter(|r| are_dids_equal(&r.sender_did, ctx.sender_did))
+        .count();
     let current_bytes: usize = post_state
         .pending_sign_requests
         .iter()
         .map(|r| r.container_bytes.len())
         .sum();
-    if post_state.pending_sign_requests.len() >= MAX_PENDING_SIGN_REQUESTS
+    if sender_pending_count >= MAX_PENDING_SIGN_REQUESTS_PER_SENDER
+        || post_state.pending_sign_requests.len() >= MAX_PENDING_SIGN_REQUESTS
         || current_bytes.saturating_add(ctx.envelope.container_bytes.len())
             > MAX_PENDING_QUEUE_BYTES
     {
@@ -550,7 +711,7 @@ fn handle_voucher_for_signing(
             "Pending sign request queue limit reached; answer or dismiss requests first"
                 .to_string(),
         );
-        return false;
+        return PostDispatchOutcome::RetryLater;
     }
     let (sender_name, _, _) =
         resolve_counterparty_info_for_session(ctx.state, ctx.session, ctx.sender_did, ctx.password);
@@ -569,7 +730,7 @@ fn handle_voucher_for_signing(
         });
     stats.new_sign_requests += 1;
     queue_ack_receipt(ctx, post_state, None);
-    true
+    PostDispatchOutcome::Handled
 }
 
 fn is_retryable_post_attach_error(err: &human_money_core::app_service::AppFacadeError) -> bool {
@@ -624,11 +785,12 @@ fn handle_detached_signature(
         );
 
         let companion_ps = std::cell::RefCell::new(Some(candidate_ps));
-        match service.process_and_attach_signature_with_companions(
+        match service.process_and_attach_signature_with_policy_and_companions(
             &ctx.envelope.container_bytes,
             &all_standards,
             None,
             ctx.password,
+            human_money_core::wallet::SignatureAttachPolicy::BackgroundInboxOnlyIncomplete,
             |_updated_id, _wallet| {
                 let next_ps = companion_ps.borrow_mut().take().ok_or_else(|| {
                     human_money_core::Error::Storage(human_money_core::StorageError::InvalidFormat(
@@ -1139,7 +1301,11 @@ fn handle_message_thread_start(
     }
 
     let ts = super::clamp_post_ts(start.created_at, ctx.now_secs);
-    stats.last_message_notice_target = Some((start.thread_id.clone(), sender_name.clone()));
+    stats.message_notice_targets.push(MessageNoticeTarget {
+        thread_id: start.thread_id.clone(),
+        counterparty_name: sender_name.clone(),
+        is_new_thread: true,
+    });
     post_state.message_threads.push(FrontendMessageThread {
         thread_id: start.thread_id.clone(),
         context: frontend_context,
@@ -1236,7 +1402,11 @@ fn handle_message_thread_reply(
     let cp_name =
         resolve_counterparty_info_for_session(ctx.state, ctx.session, ctx.sender_did, ctx.password)
             .0;
-    stats.last_message_notice_target = Some((thread.thread_id.clone(), cp_name));
+    stats.message_notice_targets.push(MessageNoticeTarget {
+        thread_id: thread.thread_id.clone(),
+        counterparty_name: cp_name,
+        is_new_thread: false,
+    });
     queue_ack_receipt(ctx, post_state, None);
     PostDispatchOutcome::Handled
 }
@@ -1979,5 +2149,203 @@ mod tests {
         };
         assert!(!vault_after.wards.contains_key(&bob_key));
         assert_eq!(vault_after.revoked_epoch_by_owner.get(&bob_key), Some(&1));
+    }
+
+    #[tokio::test]
+    async fn test_future_transaction_bundle_schema_v2_returns_unsupported_payload() {
+        let base_dir_guard = TempDirGuard(temp_test_dir("handlers_future_bundle_v2"));
+        let password = "TestPassword123!";
+        let service = setup_test_app(&base_dir_guard.0, "Alice", ALICE_PHRASE, password);
+        let state = create_test_state(service);
+
+        let (session, my_identity, alice_did) = {
+            let s = state.service.lock().unwrap();
+            let session = state.session_token_for_service(&s).unwrap();
+            let id = s.with_wallet_and_identity(|_, id| id.clone()).unwrap();
+            let did = id.user_id.clone();
+            (session, id, did)
+        };
+
+        let future_bundle_json = br#"{"schema_version":2,"hmnn_anchors":{}}"#;
+        let container = human_money_core::models::secure_container::SecureContainer::seal(
+            &my_identity,
+            &human_money_core::models::secure_container::ContainerConfig::TargetDid(
+                alice_did.clone(),
+                human_money_core::models::secure_container::PrivacyMode::TrialDecryption,
+            ),
+            future_bundle_json,
+            PayloadType::TransactionBundle,
+        )
+        .unwrap();
+        let container_bytes = serde_json::to_vec(&container).unwrap();
+
+        let mut envelope = humoco_market::PostEnvelope::new(
+            "msg-future-bundle-v2",
+            alice_did.clone(),
+            1_750_000_050,
+            Vec::new(),
+            Vec::new(),
+        );
+        envelope.container_bytes = container_bytes;
+
+        let tag16 = [9u8; 16];
+        let my_ed_sk = my_identity.signing_key.clone();
+        let ctx = PostEnvelopeContext {
+            state: &state,
+            session: &session,
+            app: None,
+            extra_standards: None,
+            password: Some(password),
+            my_identity: &my_identity,
+            my_ed_sk: &my_ed_sk,
+            own_reply_syncs: &[],
+            sender_did: &alice_did,
+            envelope: &envelope,
+            tag16: &tag16,
+            decrypted_bytes: future_bundle_json,
+            now_secs: 1_750_000_050,
+        };
+
+        let mut post_state = StoredPostState::default();
+        let mut baseline_post_state = post_state.clone();
+        let mut stats = PostDispatchStats::default();
+        let outcome = dispatch_post_payload(
+            &ctx,
+            &PayloadType::TransactionBundle,
+            &mut post_state,
+            &mut baseline_post_state,
+            &mut stats,
+        )
+        .await;
+        assert_eq!(
+            outcome,
+            PostDispatchOutcome::UnsupportedPayload {
+                payload_type: "transaction_bundle_v2".to_string(),
+            }
+        );
+
+        // Positive baseline: invalid/unreadable non-v2 container still yields RetryLater.
+        let mut bad_envelope = humoco_market::PostEnvelope::new(
+            "msg-corrupt-bundle",
+            alice_did.as_str(),
+            1_750_000_050,
+            Vec::new(),
+            Vec::new(),
+        );
+        bad_envelope.container_bytes = b"not-a-container".to_vec();
+        let bad_ctx = PostEnvelopeContext {
+            envelope: &bad_envelope,
+            ..ctx
+        };
+        let bad_outcome = dispatch_post_payload(
+            &bad_ctx,
+            &PayloadType::TransactionBundle,
+            &mut post_state,
+            &mut baseline_post_state,
+            &mut stats,
+        )
+        .await;
+        assert_eq!(bad_outcome, PostDispatchOutcome::RetryLater);
+
+        // Guard: local storage components must NOT be misclassified as UnsupportedPayload.
+        assert!(is_wire_payload_future_component("transaction_bundle"));
+        assert!(!is_wire_payload_future_component("seal"));
+        assert!(!is_wire_payload_future_component("voucher_standard"));
+    }
+
+    #[tokio::test]
+    async fn test_future_voucher_for_signing_schema_v2_returns_unsupported_payload() {
+        let base_dir_guard = TempDirGuard(temp_test_dir("handlers_future_sign_req_v2"));
+        let password = "TestPassword123!";
+        let service = setup_test_app(&base_dir_guard.0, "Alice", ALICE_PHRASE, password);
+        let state = create_test_state(service);
+
+        let (session, my_identity, alice_did) = {
+            let s = state.service.lock().unwrap();
+            let session = state.session_token_for_service(&s).unwrap();
+            let id = s.with_wallet_and_identity(|_, id| id.clone()).unwrap();
+            let did = id.user_id.clone();
+            (session, id, did)
+        };
+
+        let future_sign_req_json = br#"{"voucher":{"schema_version":2}}"#;
+        let container = human_money_core::models::secure_container::SecureContainer::seal(
+            &my_identity,
+            &human_money_core::models::secure_container::ContainerConfig::TargetDid(
+                String::from(alice_did.as_str()),
+                human_money_core::models::secure_container::PrivacyMode::TrialDecryption,
+            ),
+            future_sign_req_json,
+            PayloadType::VoucherForSigning,
+        )
+        .unwrap();
+        let container_bytes = serde_json::to_vec(&container).unwrap();
+
+        let mut envelope = humoco_market::PostEnvelope::new(
+            "msg-future-sign-req-v2",
+            alice_did.as_str(),
+            1_750_000_060,
+            Vec::new(),
+            Vec::new(),
+        );
+        envelope.container_bytes = container_bytes;
+
+        let tag16 = [10u8; 16];
+        let ctx = PostEnvelopeContext {
+            state: &state,
+            session: &session,
+            app: None,
+            extra_standards: None,
+            password: Some(password),
+            my_identity: &my_identity,
+            my_ed_sk: &my_identity.signing_key,
+            own_reply_syncs: &[],
+            sender_did: &alice_did,
+            envelope: &envelope,
+            tag16: &tag16,
+            decrypted_bytes: future_sign_req_json,
+            now_secs: 1_750_000_060,
+        };
+
+        let mut post_state = StoredPostState::default();
+        let mut baseline_post_state = StoredPostState::default();
+        let mut stats = PostDispatchStats::default();
+        let outcome = dispatch_post_payload(
+            &ctx,
+            &PayloadType::VoucherForSigning,
+            &mut post_state,
+            &mut baseline_post_state,
+            &mut stats,
+        )
+        .await;
+        assert_eq!(
+            outcome,
+            PostDispatchOutcome::UnsupportedPayload {
+                payload_type: "voucher_v2".to_string(),
+            }
+        );
+
+        // Positive baseline: malformed non-future VoucherForSigning still drops as Handled.
+        let mut bad_envelope = humoco_market::PostEnvelope::new(
+            "msg-corrupt-sign-req",
+            alice_did.as_str(),
+            1_750_000_060,
+            Vec::new(),
+            Vec::new(),
+        );
+        bad_envelope.container_bytes = b"not-a-container".to_vec();
+        let bad_ctx = PostEnvelopeContext {
+            envelope: &bad_envelope,
+            ..ctx
+        };
+        let bad_outcome = dispatch_post_payload(
+            &bad_ctx,
+            &PayloadType::VoucherForSigning,
+            &mut post_state,
+            &mut baseline_post_state,
+            &mut stats,
+        )
+        .await;
+        assert_eq!(bad_outcome, PostDispatchOutcome::Handled);
     }
 }

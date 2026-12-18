@@ -452,17 +452,19 @@ describe('TransactionHistoryView', () => {
         });
     });
 
-    it('triggers CSV export directly from header actions in expert mode', async () => {
+    it('triggers CSV export from the header more menu in expert mode', async () => {
         vi.mocked(save).mockResolvedValue('/path/to/kontoauszug.csv');
         vi.mocked(writeFile).mockResolvedValue();
 
         renderWithMode('expert');
 
         await waitFor(() => {
-            expect(screen.getByText('history.exportCsv')).toBeInTheDocument();
+            expect(screen.getByText('Alice Wonder')).toBeInTheDocument();
         });
 
-        fireEvent.click(screen.getByText('history.exportCsv'));
+        fireEvent.click(screen.getByTestId('page-header-more-actions'));
+        const exportBtn = await screen.findByText('history.exportCsv');
+        fireEvent.click(exportBtn);
 
         await waitFor(() => {
             expect(save).toHaveBeenCalledWith(expect.objectContaining({
@@ -511,11 +513,13 @@ describe('TransactionHistoryView', () => {
         });
     });
 
-    it('renders empty state CTAs when history is empty and surfaces load error when getHistory rejects', async () => {
+    it('renders empty state CTAs when history is empty, filter-empty hint when filtered out, and surfaces load error when getHistory rejects', async () => {
         vi.mocked(transferService.getHistory).mockResolvedValue([]);
 
         const { unmount } = renderWithMode('simple');
-        expect(await screen.findByText('history.noMatchingTx')).toBeInTheDocument();
+        expect(await screen.findByText('history.emptyTitle')).toBeInTheDocument();
+        expect(screen.getByText('history.emptyDesc')).toBeInTheDocument();
+        expect(screen.queryByText('history.noMatchingTx')).not.toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', { name: 'voucher.create' }));
         expect(mockNavigate).toHaveBeenCalledWith({
@@ -523,6 +527,27 @@ describe('TransactionHistoryView', () => {
             previousView: { view: 'transaction_history' },
         });
         unmount();
+
+        // Non-empty history filtered down to zero matches shows noMatchingTx + adjustFilter
+        vi.mocked(transferService.getHistory).mockResolvedValue([
+            {
+                id: 'tx-1',
+                direction: 'received',
+                senderId: 'did:key:zBob123456',
+                recipientId: 'did:key:zMe',
+                timestamp: '2026-11-10T10:00:00Z',
+                summableAmounts: { Minuto: '10' },
+                countableItems: {},
+                bundleId: 'bundle-1',
+                involvedVouchers: [],
+            },
+        ]);
+        const { unmount: unmountFiltered } = renderWithMode('simple');
+        const searchInput = await screen.findByPlaceholderText('history.searchPlaceholder');
+        fireEvent.change(searchInput, { target: { value: 'does-not-match-anything' } });
+        expect(await screen.findByText('history.noMatchingTx')).toBeInTheDocument();
+        expect(screen.getByText('history.adjustFilter')).toBeInTheDocument();
+        unmountFiltered();
 
         vi.mocked(transferService.getHistory).mockRejectedValue(new Error('storage failure'));
         renderWithMode('simple');
@@ -533,6 +558,10 @@ describe('TransactionHistoryView', () => {
         vi.mocked(save).mockResolvedValueOnce(null);
 
         renderWithMode('expert');
+        await waitFor(() => {
+            expect(screen.getByText('Alice Wonder')).toBeInTheDocument();
+        });
+        fireEvent.click(screen.getByTestId('page-header-more-actions'));
         fireEvent.click(await screen.findByText('history.exportCsv'));
 
         await waitFor(() => {

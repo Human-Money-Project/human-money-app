@@ -16,6 +16,7 @@ pub fn prepare_sync_setup(
     max_members: Option<usize>,
     max_total_storage_mb: Option<usize>,
     max_user_storage_mb: Option<usize>,
+    sync_index: Option<u32>,
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<FrontendSyncSetupDraft, FrontendError> {
@@ -24,6 +25,7 @@ pub fn prepare_sync_setup(
         max_members,
         max_total_storage_mb,
         max_user_storage_mb,
+        sync_index,
         password,
         &state,
     )
@@ -40,10 +42,12 @@ pub fn get_rust_sync_config(
 #[tauri::command]
 pub async fn finalize_sync_setup(
     base_url: String,
+    takeover_admin: Option<bool>,
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<FrontendSyncAdminStatus, FrontendError> {
-    let status = sync_engine::finalize_sync_setup_impl(base_url, password, &state).await?;
+    let status =
+        sync_engine::finalize_sync_setup_impl(base_url, takeover_admin, password, &state).await?;
     state.wake_sync_coordinator(crate::state::SyncWakeRequest {
         sync_backup: true,
         ..Default::default()
@@ -221,6 +225,15 @@ pub async fn remove_public_sync(
 }
 
 #[tauri::command]
+pub async fn delete_public_sync_account(
+    write_url: String,
+    password: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), FrontendError> {
+    sync_engine::delete_public_sync_account_impl(write_url, password, &state).await
+}
+
+#[tauri::command]
 pub fn get_sync_overview_status(
     password: Option<String>,
     state: State<'_, AppState>,
@@ -253,4 +266,48 @@ pub fn wake_sync_coordinator(
 pub fn export_sync_update_zip(state: State<'_, AppState>) -> Result<Vec<u8>, FrontendError> {
     state.authorize(crate::state::RequiredAccess::Unlocked, None)?;
     Ok(crate::sync_zip::build_sync_update_zip_bytes())
+}
+
+#[tauri::command]
+pub async fn probe_sync_or_list(
+    url: String,
+    password: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<crate::models::FrontendProbeSyncOrListResult, FrontendError> {
+    crate::services::sync_engine::probe_sync_or_list_impl(url, password, &state).await
+}
+
+#[tauri::command]
+pub async fn connect_starter_sync(
+    password: Option<String>,
+    exclude_urls: Option<Vec<String>>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<crate::models::FrontendPublicSyncInfo, FrontendError> {
+    crate::services::sync_engine::connect_starter_sync_impl(password, exclude_urls, &state, app)
+        .await
+}
+
+#[tauri::command]
+pub async fn connect_sync_from_list(
+    list_url: String,
+    password: Option<String>,
+    is_starter_sync: Option<bool>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<crate::models::FrontendPublicSyncInfo, FrontendError> {
+    crate::services::sync_engine::connect_sync_from_list_impl(
+        list_url,
+        password,
+        is_starter_sync,
+        &state,
+        app,
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn cancel_sync_connect(state: State<'_, AppState>) -> Result<(), FrontendError> {
+    state.authorize(crate::state::RequiredAccess::Unlocked, None)?;
+    crate::services::sync_engine::cancel_sync_connect_impl(&state)
 }

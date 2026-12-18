@@ -178,8 +178,8 @@ mod tests {
         MAX_RESOLUTION_ENDORSEMENTS,
     };
     use human_money_core::services::crypto;
-    use human_money_core::services::trap_manager::generate_sst_trap;
-    use human_money_core::test_utils::{disclose_proof_receipt, sign_proof_fingerprints};
+    use human_money_core::services::trap_manager::generate_sst_v5_proof;
+    use human_money_core::test_utils::sign_proof_fingerprints;
     use human_money_core::UserIdentity;
 
     struct TempDirGuard(std::path::PathBuf);
@@ -229,43 +229,71 @@ mod tests {
             .with_wallet_and_identity(|_, id| id.clone())
             .unwrap();
         let seed = [seed_byte; 32];
-        let input_key = crypto::derive_owned_ephemeral_key(&offender.signing_key, &seed).unwrap();
+        let (x_eph, h_blind, e_pt, c_pt, _) =
+            crypto::derive_stealth_secret_and_commitment(&offender.signing_key, &seed).unwrap();
+        let input_key =
+            crypto::EphemeralKey::from_stealth_components(*x_eph, *h_blind, e_pt, c_pt, seed)
+                .unwrap();
         let eph = input_key.verifying_key().to_bytes();
         let eph_b58 = bs58::encode(eph).into_string();
         let fork = crypto::get_hash(format!("app-fork-{seed_byte}"));
         let ds_tag = crypto::get_ds_tag(&fork, &eph_b58).unwrap();
-        let id1 = crypto::get_hash(format!("app-tx1-{seed_byte}"));
-        let id2 = crypto::get_hash(format!("app-tx2-{seed_byte}"));
-        let (trap1, _) =
-            generate_sst_trap(&offender.signing_key, &ds_tag, &eph, &id1, "", &seed).unwrap();
-        let (trap2, _) =
-            generate_sst_trap(&offender.signing_key, &ds_tag, &eph, &id2, "", &seed).unwrap();
-        let mut txs = vec![
-            Transaction {
-                t_id: id1,
-                prev_hash: fork.clone(),
-                t_type: "transfer".into(),
-                t_time: "2026-06-01T10:00:00Z".into(),
-                recipient_id: victim.user_id.clone(),
-                sender_ephemeral_pub: Some(eph_b58.clone()),
-                trap_data: Some(trap1),
-                ..Default::default()
-            },
-            Transaction {
-                t_id: id2,
-                prev_hash: fork.clone(),
-                t_type: "transfer".into(),
-                t_time: "2026-06-01T11:00:00Z".into(),
-                recipient_id: victim.user_id.clone(),
-                sender_ephemeral_pub: Some(eph_b58),
-                trap_data: Some(trap2),
-                ..Default::default()
-            },
-        ];
+        let mut tx1 = Transaction {
+            t_id: String::new(),
+            prev_hash: fork.clone(),
+            t_type: "transfer".into(),
+            t_time: "2026-06-01T10:00:00Z".into(),
+            recipient_id: victim.user_id.clone(),
+            sender_ephemeral_pub: Some(eph_b58.clone()),
+            trap_data: None,
+            ..Default::default()
+        };
+        let mut tx2 = Transaction {
+            t_id: String::new(),
+            prev_hash: fork.clone(),
+            t_type: "transfer".into(),
+            t_time: "2026-06-01T11:00:00Z".into(),
+            recipient_id: victim.user_id.clone(),
+            sender_ephemeral_pub: Some(eph_b58),
+            trap_data: None,
+            ..Default::default()
+        };
+        let id1 =
+            crypto::get_hash(human_money_core::services::utils::to_canonical_json(&tx1).unwrap());
+        let id2 =
+            crypto::get_hash(human_money_core::services::utils::to_canonical_json(&tx2).unwrap());
+        tx1.t_id = id1.clone();
+        tx2.t_id = id2.clone();
+        tx1.trap_data = Some(
+            generate_sst_v5_proof(
+                &offender.signing_key,
+                &h_blind,
+                &e_pt,
+                &c_pt,
+                &ds_tag,
+                &id1,
+                "",
+            )
+            .unwrap(),
+        );
+        tx2.trap_data = Some(
+            generate_sst_v5_proof(
+                &offender.signing_key,
+                &h_blind,
+                &e_pt,
+                &c_pt,
+                &ds_tag,
+                &id2,
+                "",
+            )
+            .unwrap(),
+        );
+        let mut txs = vec![tx1, tx2];
         let fps = sign_proof_fingerprints(&mut txs, &input_key);
         let mut proof = create_proof_of_double_spend(
             offender.user_id.clone(),
             fork,
+            ds_tag,
             txs,
             "2099-01-01T00:00:00Z".into(),
             &victim,
@@ -273,7 +301,10 @@ mod tests {
         )
         .unwrap();
         proof.fingerprints = fps;
-        disclose_proof_receipt(&mut proof, &offender, &seed, 0);
+        human_money_core::services::conflict_manager::resign_proof_of_double_spend(
+            &mut proof, &victim,
+        )
+        .unwrap();
         proof
     }
 
@@ -321,6 +352,7 @@ mod tests {
                         has_peer_list: false,
                         peer_list_updated_at: None,
                         syncs: vec![],
+                        cosigner_veto_pub: None,
                     },
                     Some(master_pw),
                 )
@@ -373,7 +405,7 @@ mod tests {
         for idx in 0..count {
             let (pk, sk) =
                 crypto::generate_ed25519_keypair_for_tests(Some(&format!("app-sybil-{idx}")));
-            let uid = crypto::create_user_id(&pk, None).unwrap();
+            let uid = crypto::create_user_id(&pk).unwrap();
             let id = UserIdentity {
                 signing_key: sk,
                 public_key: pk,

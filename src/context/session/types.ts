@@ -1,4 +1,3 @@
-import type { CheckIntegrityOptions } from '../../hooks/useIntegrityCheck';
 import type { SessionAccessMode } from '../../services/authService';
 import type { IntegrityReport } from '../../types';
 
@@ -38,11 +37,12 @@ export interface SessionContextType {
     triggerSecurityLockdown: (kind: SecurityLockdownKind, details?: SecurityLockdownDetails) => void;
     isRecoveryRequired: boolean;
     integrityReport: IntegrityReport | null;
-    checkIntegrity: (options?: CheckIntegrityOptions) => Promise<void>;
+    checkIntegrity: () => Promise<void>;
     clearLocks: () => void;
     lockSession: (options?: { showLockScreen?: boolean }) => Promise<void>;
     isScreenLocked?: boolean;
     sessionTimeoutSeconds?: number | null;
+    clockDriftDetected?: boolean;
     refreshSessionStatus?: () => Promise<void>;
 }
 

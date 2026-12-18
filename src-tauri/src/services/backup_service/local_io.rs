@@ -17,12 +17,32 @@ use human_money_core::{
     AuthMethod, FileStorage, UserIdentity, Wallet,
 };
 
+pub(super) fn pin_current_seal_for_backup(
+    service: &mut AppService,
+    password: Option<&str>,
+) -> Result<(), FrontendError> {
+    if let Some(reason) = service
+        .get_seal_lock_reason(password)
+        .map_err(FrontendError::from)?
+    {
+        return Err(FrontendError::from(reason.to_error()));
+    }
+    if let Some(seal) = service.get_current_seal().map_err(FrontendError::from)? {
+        let hash = seal.compute_hash().map_err(FrontendError::from)?;
+        service
+            .pin_backup_seal_hash(&hash, password)
+            .map_err(FrontendError::from)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn build_portable_backup_container_impl(
     protection: BackupProtection<'_>,
     password: Option<&str>,
     service: &mut AppService,
     custom_standards: HashMap<String, String>,
 ) -> Result<FrontendExportedBackupDto, FrontendError> {
+    pin_current_seal_for_backup(service, password)?;
     let diff = service
         .create_differential_backup(None, protection, password)
         .map_err(FrontendError::from)?;
@@ -120,16 +140,35 @@ pub(crate) fn sync_backup_folder_impl(
     service: &mut AppService,
     custom_standards: HashMap<String, String>,
 ) -> Result<FrontendBackupSummaryDto, FrontendError> {
-    let previous_manifest_bytes = if !force_full && base_dir.join("manifest.enc").exists() {
-        fs::read(base_dir.join("manifest.enc"))
-            .ok()
-            .filter(|bytes| {
-                serde_json::from_slice::<EncryptedBackupManifest>(bytes)
-                    .is_ok_and(|old| old.protection_mode == expected_mode)
-            })
+    let manifest_path = base_dir.join("manifest.enc");
+    let previous_manifest_bytes = if manifest_path.exists() {
+        let old_bytes = fs::read(&manifest_path).map_err(|e| FrontendError::from(e.to_string()))?;
+        let report = service
+            .inspect_mnemonic_backup_with_unlocked_identity(&old_bytes, password)
+            .map_err(FrontendError::from)?;
+        if matches!(
+            report.sync_state,
+            Some(
+                human_money_core::models::seal::SealSyncState::RemoteIsNewer
+                    | human_money_core::models::seal::SealSyncState::ForkDetected
+            )
+        ) {
+            return Err(FrontendError::from(
+                "Existing backup manifest is newer or forked; refusing to overwrite.".to_string(),
+            ));
+        }
+        let mode_matches = serde_json::from_slice::<EncryptedBackupManifest>(&old_bytes)
+            .is_ok_and(|old| old.protection_mode == expected_mode);
+        if !force_full && mode_matches {
+            Some(old_bytes)
+        } else {
+            None
+        }
     } else {
         None
     };
+
+    pin_current_seal_for_backup(service, password)?;
 
     let diff = service
         .create_differential_backup(previous_manifest_bytes.as_deref(), protection, password)
@@ -201,8 +240,9 @@ pub(crate) fn sync_wallet_backup_folder_impl(
     let custom_standards = collect_custom_standards(app);
     // H2: Changing backup destination folder / policy requires Full access even for encrypted_wallet mode.
     let mut service = state.authorize_and_lock(crate::state::RequiredAccess::Full, password)?;
+    let target_dir = resolve_profile_backup_subdir(Path::new(&folder_path), &service)?;
     let summary = sync_backup_folder_impl(
-        Path::new(&folder_path),
+        &target_dir,
         expected_mode,
         protection,
         password,
@@ -272,23 +312,38 @@ pub(crate) fn find_local_profile_collision_impl(
     }
 
     // Fallback when inspecting a password-protected backup before metadata recorded user_id:
-    // only match root accounts unambiguously by verifying the local integrity signature.
-    if identity_opt.is_none()
-        && human_money_core::crypto::get_prefix_from_user_id(target_user_id).is_none()
-    {
+    // match accounts unambiguously by verifying the local integrity signature.
+    if identity_opt.is_none() {
         let mut sig_matches: Vec<&ProfileInfo> = Vec::new();
         for p in &profiles {
             if !is_safe_folder_name(&p.folder_name) {
                 continue;
             }
+            if user_ids_by_folder
+                .get(&p.folder_name)
+                .and_then(|u| u.as_deref())
+                .is_some_and(|uid| uid != target_user_id)
+            {
+                continue;
+            }
             let storage = FileStorage::new(wallet_data_dir.join(&p.folder_name));
+            if let Some(id) = identity_opt {
+                if storage
+                    .load_seal(&AuthMethod::RecoveryIdentity(id))
+                    .ok()
+                    .flatten()
+                    .is_some_and(|rec| rec.seal.payload.user_id != target_user_id)
+                {
+                    continue;
+                }
+            }
             if let Ok(Some(ir)) = storage.load_integrity() {
                 if verify_integrity_record_signature(&ir, target_user_id) {
                     sig_matches.push(p);
                 }
             }
         }
-        if sig_matches.len() == 1 {
+        if !sig_matches.is_empty() {
             let p = sig_matches[0];
             return Some(LocalProfileCollisionDto {
                 folder_name: p.folder_name.clone(),
@@ -321,11 +376,15 @@ pub(crate) fn inspect_backup_with_collision_impl(
     identity_opt: Option<&UserIdentity>,
     user_ids_by_folder: &HashMap<String, Option<String>>,
 ) -> Result<FrontendBackupInspectionDto, FrontendError> {
-    let source_meta = fs::symlink_metadata(source_path).map_err(|_| {
-        FrontendError::from(format!("Backup path not found: {}", source_path.display()))
+    let resolved_path = resolve_backup_dir_for_restore(source_path, service, credentials)?;
+    let source_meta = fs::symlink_metadata(&resolved_path).map_err(|_| {
+        FrontendError::from(format!(
+            "Backup path not found: {}",
+            resolved_path.display()
+        ))
     })?;
     let (manifest_bytes, blob_count, custom_standard_count) = if source_meta.file_type().is_file() {
-        let bytes = read_regular_file_bounded(source_path, MAX_DROPPED_BACKUP_BYTES)?;
+        let bytes = read_regular_file_bounded(&resolved_path, MAX_DROPPED_BACKUP_BYTES)?;
         let container = parse_portable_backup_container(&bytes)?;
         let m_bytes = human_money_core::hex::decode(&container.manifest_hex)
             .map_err(|e| FrontendError::from(format!("Invalid manifest hex encoding: {}", e)))?;
@@ -335,19 +394,19 @@ pub(crate) fn inspect_backup_with_collision_impl(
             container.custom_standards.len(),
         )
     } else if source_meta.file_type().is_dir() {
-        let manifest_path = source_path.join("manifest.enc");
+        let manifest_path = resolved_path.join("manifest.enc");
         let m_bytes = read_regular_file_bounded(&manifest_path, MAX_DROPPED_BACKUP_BYTES)?;
-        let b_count = fs::read_dir(source_path.join("blobs"))
+        let b_count = fs::read_dir(resolved_path.join("blobs"))
             .map(|d| d.flatten().filter(|e| e.path().is_file()).count())
             .unwrap_or(0);
-        let s_count = fs::read_dir(source_path.join("standards"))
+        let s_count = fs::read_dir(resolved_path.join("standards"))
             .map(|d| d.flatten().filter(|e| e.path().is_file()).count())
             .unwrap_or(0);
         (m_bytes, b_count, s_count)
     } else {
         return Err(FrontendError::from(format!(
             "Backup path is not a regular file or directory: {}",
-            source_path.display()
+            resolved_path.display()
         )));
     };
 
@@ -388,18 +447,15 @@ pub(crate) fn inspect_wallet_backup_impl(
     backup_password: Option<&str>,
     mnemonic: Option<&str>,
     passphrase: Option<&str>,
-    user_prefix: Option<&str>,
     language: Option<MnemonicLanguage>,
     state: &AppState,
     app: &tauri::AppHandle,
 ) -> Result<FrontendBackupInspectionDto, FrontendError> {
-    let cleaned_prefix = user_prefix.map(str::trim).filter(|s| !s.is_empty());
     let credentials = parse_credentials(
         credential_mode,
         backup_password,
         mnemonic,
         passphrase,
-        cleaned_prefix,
         language,
     )?;
 
@@ -407,16 +463,9 @@ pub(crate) fn inspect_wallet_backup_impl(
         mnemonic.and_then(|phrase| {
             let core_lang: human_money_core::MnemonicLanguage =
                 language.unwrap_or(MnemonicLanguage::English).into();
-            Wallet::new_from_mnemonic(
-                phrase,
-                passphrase,
-                cleaned_prefix,
-                core_lang,
-                "inspect".to_string(),
-                false,
-            )
-            .ok()
-            .map(|(_, id)| id)
+            Wallet::new_from_mnemonic(phrase, passphrase, core_lang, "inspect".to_string(), false)
+                .ok()
+                .map(|(_, id)| id)
         })
     } else {
         None
@@ -439,18 +488,15 @@ pub(crate) fn inspect_wallet_backup_impl(
 pub(crate) fn preview_mnemonic_identity_impl(
     mnemonic: &str,
     passphrase: Option<&str>,
-    user_prefix: Option<&str>,
     language: Option<MnemonicLanguage>,
     wallet_data_dir: &Path,
     service: &AppService,
 ) -> Result<MnemonicIdentityPreviewDto, FrontendError> {
-    let cleaned_prefix = user_prefix.map(str::trim).filter(|s| !s.is_empty());
     let core_lang: human_money_core::MnemonicLanguage =
         language.unwrap_or(MnemonicLanguage::English).into();
     let (_, identity) = Wallet::new_from_mnemonic(
         mnemonic,
         passphrase.filter(|p| !p.is_empty()),
-        cleaned_prefix,
         core_lang,
         "preview".to_string(),
         false,
@@ -475,21 +521,13 @@ pub(crate) fn preview_mnemonic_identity_impl(
 pub(crate) fn preview_mnemonic_identity_for_app_impl(
     mnemonic: &str,
     passphrase: Option<&str>,
-    user_prefix: Option<&str>,
     language: Option<MnemonicLanguage>,
     state: &AppState,
     app: &tauri::AppHandle,
 ) -> Result<MnemonicIdentityPreviewDto, FrontendError> {
     let wallet_data_dir = get_wallet_data_dir(app).map_err(FrontendError::from)?;
     let service = state.lock_service()?;
-    preview_mnemonic_identity_impl(
-        mnemonic,
-        passphrase,
-        user_prefix,
-        language,
-        &wallet_data_dir,
-        &service,
-    )
+    preview_mnemonic_identity_impl(mnemonic, passphrase, language, &wallet_data_dir, &service)
 }
 
 pub(crate) fn stage_dropped_backup_bytes_impl(

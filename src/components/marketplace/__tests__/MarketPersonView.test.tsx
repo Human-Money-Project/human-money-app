@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MarketPersonView } from '../MarketPersonView';
 import { UiModeProvider } from '../../../context/UiModeContext';
@@ -225,8 +225,9 @@ describe('MarketPersonView Component', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'javascript:alert(1)' }));
-    await Promise.resolve();
+    expect(screen.getByText('javascript:alert(1)')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'javascript:alert(1)' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'javascript:alert(1)' })).not.toBeInTheDocument();
     expect(openUrl).not.toHaveBeenCalled();
 
     rerender(
@@ -238,8 +239,9 @@ describe('MarketPersonView Component', () => {
         onBack={vi.fn()}
       />
     );
-    fireEvent.click(screen.getByRole('button', { name: 'file:///etc/passwd' }));
-    await Promise.resolve();
+    expect(screen.getByText('file:///etc/passwd')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'file:///etc/passwd' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'file:///etc/passwd' })).not.toBeInTheDocument();
     expect(openUrl).not.toHaveBeenCalled();
 
     rerender(
@@ -269,6 +271,20 @@ describe('MarketPersonView Component', () => {
     await waitFor(() => {
       expect(openUrl).toHaveBeenCalledWith('https://imkerei.example.org/');
     });
+
+    vi.mocked(openUrl).mockClear();
+    rerender(
+      <MarketPersonView
+        person={{
+          ...basePerson,
+          profile: { ...basePerson.profile, url: 'localhost' },
+        }}
+        onBack={vi.fn()}
+      />
+    );
+    expect(screen.getByText('localhost')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'localhost' })).not.toBeInTheDocument();
+    expect(openUrl).not.toHaveBeenCalled();
   });
 
   it('renders profile.address.fullAddress fallback when structured street/city fields are absent', () => {
@@ -290,8 +306,8 @@ describe('MarketPersonView Component', () => {
     expect(screen.getByText('Test Street 123, 12345 Test City, Germany')).toBeInTheDocument();
   });
 
-  it('navigates to payment recipientDid and copies truncated DID to clipboard', async () => {
-    const subDid = 'shop:ab12@did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH';
+  it('navigates to payment recipient and copies truncated DID to clipboard', async () => {
+    const bareDid = 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH';
     const onBack = vi.fn();
 
     const { container } = render(
@@ -299,9 +315,8 @@ describe('MarketPersonView Component', () => {
         <MarketPersonView
           person={{
             ...basePerson,
-            did: 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH',
-            recipientDid: subDid,
-            profile: { id: subDid },
+            did: bareDid,
+            profile: { id: bareDid },
             skills: [],
           }}
           onBack={onBack}
@@ -316,8 +331,7 @@ describe('MarketPersonView Component', () => {
         <MarketPersonView
           person={{
             ...basePerson,
-            did: 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH',
-            recipientDid: subDid,
+            did: bareDid,
           }}
           onBack={onBack}
         />
@@ -330,12 +344,12 @@ describe('MarketPersonView Component', () => {
     fireEvent.click(expertRender.getAllByRole('button', { name: /^Bezahlen$|^Pay$/i })[1]);
     expect(mockNavigate).toHaveBeenCalledWith({
       view: 'send_vouchers',
-      initialRecipientId: subDid,
+      initialRecipientId: bareDid,
     });
 
-    fireEvent.click(screen.getByTitle(subDid));
+    fireEvent.click(screen.getByTitle(bareDid));
     await waitFor(() => {
-      expect(copyToClipboard).toHaveBeenCalledWith(subDid);
+      expect(copyToClipboard).toHaveBeenCalledWith(bareDid);
     });
   });
 
@@ -512,5 +526,71 @@ describe('MarketPersonView Component', () => {
     const heading = screen.getByRole('heading', { level: 3, name: /Fähigkeiten & Angebote|Skills & Offers/i });
     expect(heading).toBeInTheDocument();
     expect(heading.textContent).not.toMatch(/max\.\s*8/i);
+  });
+
+  it('opens active ad detail modal and triggers ad inquiry compose modal', async () => {
+    const nowSecs = Math.floor(Date.now() / 1000);
+    const personWithAds: FrontendMarketPerson = {
+      ...basePerson,
+      activeAds: [
+        {
+          id: 'ad-person-1',
+          kind: 'offer',
+          title: 'Frisches Eichenbrennholz',
+          text: '2 Ster trockenes Holz',
+          pricing: '120 Minuto',
+          publishedAt: nowSecs - 3600,
+          expiresAt: nowSecs + 86400 * 30,
+          allowInquiries: true,
+        },
+      ],
+    };
+
+    render(<MarketPersonView person={personWithAds} onBack={vi.fn()} />);
+
+    fireEvent.click(screen.getByTestId('ad-card-ad-person-1'));
+    const detailDialog = screen.getByRole('dialog');
+    expect(detailDialog).toHaveTextContent('Frisches Eichenbrennholz');
+    expect(detailDialog).toHaveTextContent('2 Ster trockenes Holz');
+
+    fireEvent.click(
+      within(detailDialog).getByRole('button', { name: /^Anfragen$|^Inquire$/i }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('compose-context-label')).toHaveTextContent(/Frisches Eichenbrennholz/);
+    });
+  });
+
+  it('opens email and phone targets via openExternalTarget buttons without raw anchor links', async () => {
+    render(
+      <MarketPersonView
+        person={{
+          ...basePerson,
+          profile: {
+            ...basePerson.profile,
+            email: 'imker@example.org',
+            phone: '+49 170 5551234',
+          },
+        }}
+        onMutePerson={vi.fn()}
+        onBack={vi.fn()}
+      />
+    );
+
+    expect(document.querySelectorAll('a')).toHaveLength(0);
+    expect(screen.getByTestId('market-person-mute-btn')).toHaveTextContent(
+      /Als Spam blockieren|Block as spam/i
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'imker@example.org' }));
+    await waitFor(() => {
+      expect(openUrl).toHaveBeenCalledWith('mailto:imker@example.org');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '+49 170 5551234' }));
+    await waitFor(() => {
+      expect(openUrl).toHaveBeenCalledWith('tel:+491705551234');
+    });
   });
 });

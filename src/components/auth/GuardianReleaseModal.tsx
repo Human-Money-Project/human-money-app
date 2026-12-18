@@ -531,7 +531,7 @@ export const GuardianReleaseModal: React.FC<GuardianReleaseModalProps> = ({
                                             </option>
                                             {inspection.wards.map((ward) => (
                                                 <option key={ward.ownerDid} value={ward.ownerDid}>
-                                                    {ward.ownerDisplayName} ({ward.thresholdM}/{ward.totalN})
+                                                    {`${ward.ownerDisplayName} (${ward.thresholdM}/${ward.totalN})`}
                                                 </option>
                                             ))}
                                         </select>
@@ -539,11 +539,13 @@ export const GuardianReleaseModal: React.FC<GuardianReleaseModalProps> = ({
                                 )}
 
                                 {inspection.wards && inspection.wards.length === 1 && (
-                                    <div className="p-3 bg-bg-app rounded-xl border border-theme-subtle flex items-center justify-between text-xs">
-                                        <span className="font-bold text-theme-secondary">
-                                            {inspection.wards[0].ownerDisplayName}
-                                        </span>
-                                        <span className="text-theme-light">
+                                    <div className="p-3 bg-bg-app rounded-xl border border-theme-subtle flex items-center justify-between gap-2 text-xs">
+                                        <div className="flex items-center gap-2 min-w-0">
+                                            <span className="font-bold text-theme-secondary truncate">
+                                                {inspection.wards[0].ownerDisplayName}
+                                            </span>
+                                        </div>
+                                        <span className="text-theme-light shrink-0">
                                             {t('backup.wardThresholdInfo', {
                                                 threshold: inspection.wards[0].thresholdM,
                                                 total: inspection.wards[0].totalN,

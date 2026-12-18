@@ -78,13 +78,13 @@ async fn write_http_response(stream: &mut tokio::net::TcpStream, payload: &[u8])
 }
 
 fn make_server_entry(sk: &SigningKey, base_url: &str, nominated_by: NominatedBy) -> ServerEntry {
-    ServerEntry {
-        write_url: format!("{base_url}/sync.php"),
-        read_url: format!("{base_url}/d"),
-        admin_pub: sk.verifying_key().to_bytes(),
-        lock_pub: sk.verifying_key().to_bytes(),
+    sync_client::signed_server_entry_for_test(
+        format!("{base_url}/sync.php"),
+        format!("{base_url}/d"),
+        sk,
+        sk.verifying_key().to_bytes(),
         nominated_by,
-    }
+    )
 }
 
 fn make_test_manifest(
@@ -92,21 +92,19 @@ fn make_test_manifest(
     s2_sk: &SigningKey,
     s1_url: &str,
     s2_url: &str,
-    successor: Option<ServerEntry>,
     creator_mig_pub: [u8; 32],
-    guarantor_mig_pubs: Vec<[u8; 32]>,
+    cosigner_mig_pubs: Vec<[u8; 32]>,
 ) -> AnchorManifest {
     AnchorManifest {
         revision: 1,
         threshold: 2,
         servers: vec![
             make_server_entry(s1_sk, s1_url, NominatedBy::Creator),
-            make_server_entry(s2_sk, s2_url, NominatedBy::Guarantor(0)),
+            make_server_entry(s2_sk, s2_url, NominatedBy::Cosigner(0)),
         ],
-        successors: successor.into_iter().collect(),
         authority: AnchorAuthority {
             creator_mig_pub,
-            guarantor_mig_pubs,
+            cosigner_mig_pubs,
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
@@ -128,6 +126,7 @@ fn make_genesis_tickets(
                 issued_at,
                 lock_pub: sk.verifying_key().to_bytes(),
                 sig: [0u8; 64],
+                bound_root_slot: None,
             };
             t.sig = sk.sign(&t.digest()).to_bytes();
             t
@@ -179,17 +178,21 @@ fn make_signed_commit_sigs(
 
 fn build_migrated_rev2_manifest(
     rev1: &AnchorManifest,
+    creator_mig_sk: &SigningKey,
     s1_sk: &SigningKey,
     s2_sk: &SigningKey,
     s3_sk: &SigningKey,
+    s3_entry: ServerEntry,
     now0: u64,
 ) -> ([u8; 32], MigrationProposal, AnchorManifest) {
     let anchor_id = rev1.rev1_anchor_id().unwrap();
-    let prop = l2_rotation::build_holder_standby_proposal(
+    let prop = l2_rotation::build_creator_rotation_proposal(
         anchor_id,
         rev1,
-        &[s1_sk.verifying_key().to_bytes()],
+        rev1.threshold,
+        vec![s3_entry, rev1.servers[1].clone()],
         now0,
+        creator_mig_sk,
     )
     .unwrap();
     let prop_hash = prop.core_digest().unwrap();
@@ -300,6 +303,7 @@ fn spawn_committee_mock_server(
                     proposal_hash: ph,
                     frozen_at: effective_ts.saturating_sub(100),
                     expires_at: None,
+                    bound_root_slot: None,
                     lock_pub,
                     sig: [0u8; 64],
                 };
@@ -314,6 +318,7 @@ fn spawn_committee_mock_server(
                 let rev_val = if revoked_flag.load(Ordering::Relaxed) {
                     let n = sync_client::sign_revocation_notice(
                         &sk,
+                        &write_url,
                         1_760_000_000,
                         1_760_000_010,
                         Some("planned".into()),
@@ -389,6 +394,7 @@ fn spawn_committee_mock_server(
                 let ish = humoco_proto::compute_import_union_state_hash(
                     &anchor_id,
                     prop.to_rev,
+                    None,
                     &BTreeMap::new(),
                 )
                 .unwrap();
@@ -566,6 +572,7 @@ fn test_server_offender_list_blocks_equivocating_lock_key() {
             child_lock: child,
             entry_hash: eh,
             retain_until_quarter: 8159,
+            manifest_revision: 1,
             write_seq: 1,
             bucket_head: [3u8; 32],
             recipient_nonce: [4u8; 32],
@@ -654,23 +661,26 @@ async fn test_discovery_cascade_resolves_successor_chain_and_card_store() {
     let s2_sk = SigningKey::from_bytes(&[12u8; 32]);
     let s3_sk = SigningKey::from_bytes(&[13u8; 32]);
     let creator_mig_sk = SigningKey::from_bytes(&[14u8; 32]);
+    let s3_entry = make_server_entry(&s3_sk, "http://127.0.0.1:9", NominatedBy::Creator);
     let rev1 = make_test_manifest(
         &s1_sk,
         &s2_sk,
         "http://127.0.0.1:9",
         "http://127.0.0.1:9",
-        Some(make_server_entry(
-            &s3_sk,
-            "http://127.0.0.1:9",
-            NominatedBy::Creator,
-        )),
         creator_mig_sk.verifying_key().to_bytes(),
         vec![SigningKey::from_bytes(&[15u8; 32])
             .verifying_key()
             .to_bytes()],
     );
-    let (anchor_id, _prop, rev2) =
-        build_migrated_rev2_manifest(&rev1, &s1_sk, &s2_sk, &s3_sk, 1_760_000_100);
+    let (anchor_id, _prop, rev2) = build_migrated_rev2_manifest(
+        &rev1,
+        &creator_mig_sk,
+        &s1_sk,
+        &s2_sk,
+        &s3_sk,
+        s3_entry,
+        1_760_000_100,
+    );
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -708,6 +718,7 @@ async fn test_discovery_cascade_resolves_successor_chain_and_card_store() {
                 slot_id: None,
                 drop_pub: "aa".repeat(32),
             }],
+            cosigner_veto_pub: None,
         },
         vec![],
         &ACTORS.charlie.identity.signing_key,
@@ -760,7 +771,7 @@ async fn test_discovery_cascade_resolves_successor_chain_and_card_store() {
 
 #[tokio::test]
 async fn test_hysteresis_5d_vs_immediate_revocation_and_guarantor_auto_veto() {
-    // Invariant: active SyncRevocationNotice bypasses 5-day hysteresis and completes standby rotation once timelock expires.
+    // Invariant: active SyncRevocationNotice bypasses 5-day hysteresis and completes creator rotation once timelock expires.
     let dir_guard = TempDirGuard::new("hysteresis");
     let pw = "pw";
     let (mut svc, _) =
@@ -786,17 +797,11 @@ async fn test_hysteresis_5d_vs_immediate_revocation_and_guarantor_auto_veto() {
     let l3 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let p3 = l3.local_addr().unwrap().port();
 
-    let s3_entry = make_server_entry(
-        &s3_sk,
-        &format!("http://127.0.0.1:{p3}"),
-        NominatedBy::Creator,
-    );
     let manifest = make_test_manifest(
         &s1_sk,
         &s2_sk,
         &format!("http://127.0.0.1:{p1}"),
         &format!("http://127.0.0.1:{p2}"),
-        Some(s3_entry),
         creator_mig_sk.verifying_key().to_bytes(),
         vec![g_mig_sk.verifying_key().to_bytes()],
     );
@@ -843,6 +848,14 @@ async fn test_hysteresis_5d_vs_immediate_revocation_and_guarantor_auto_veto() {
         false,
         Arc::clone(&stop_servers),
     );
+    let s3_probe = make_signed_probe_result(
+        &s3_sk,
+        &s3_sk,
+        &format!("http://127.0.0.1:{p3}/sync.php"),
+        &format!("http://127.0.0.1:{p3}/d"),
+        1_760_000_000,
+        retain_q,
+    );
     let h3 = spawn_committee_mock_server(
         l3,
         anchor_id,
@@ -856,6 +869,10 @@ async fn test_hysteresis_5d_vs_immediate_revocation_and_guarantor_auto_veto() {
     );
 
     let state = AppState::new(svc);
+    let mut ilc = crate::settings::InternalLifecycleState::default();
+    ilc.l2_probe_cache
+        .insert(s3_probe.write_url.clone(), s3_probe);
+    state.set_cached_internal_lifecycle(Some(ilc));
     let session = state.begin_session_op().unwrap();
     let client = sync_client::create_sync_probe_client();
 
@@ -899,7 +916,7 @@ async fn test_guarantor_auto_veto_and_5d_hysteresis_timing() {
     let ctx_nonce = [44u8; 32];
     let g_mig_pub = svc
         .with_wallet_and_identity(|_, id| {
-            l2_rotation::derive_guarantor_mig_signing_key(id, &ctx_nonce)
+            l2_rotation::derive_cosigner_mig_signing_key(id, &ctx_nonce)
                 .map(|k| k.verifying_key().to_bytes())
         })
         .unwrap()
@@ -914,7 +931,6 @@ async fn test_guarantor_auto_veto_and_5d_hysteresis_timing() {
         &s2_sk,
         &format!("http://127.0.0.1:{p1}"),
         &format!("http://127.0.0.1:{p2}"),
-        None,
         creator_mig_sk.verifying_key().to_bytes(),
         vec![g_mig_pub],
     );
@@ -930,26 +946,23 @@ async fn test_guarantor_auto_veto_and_5d_hysteresis_timing() {
             manifest.servers[0].clone(),
             make_server_entry(&s_evil_sk, "https://evil.example", NominatedBy::Creator),
         ],
-        new_successors: vec![],
         retain_until_quarter: manifest.retain_until_quarter,
         proposed_at: 1_760_000_000,
         initiator: ProposalInitiator::Creator,
-        proposer_sig: None,
-        guarantor_cosigs: vec![],
+        proposer_sig: [0u8; 64],
+        cosigner_cosigs: vec![],
     };
-    bad_proposal.proposer_sig = Some(
-        creator_mig_sk
-            .sign(&bad_proposal.core_digest().unwrap())
-            .to_bytes(),
-    );
+    bad_proposal.proposer_sig = creator_mig_sk
+        .sign(&bad_proposal.core_digest().unwrap())
+        .to_bytes();
 
     svc.update_l2_anchor_manifest(manifest, Some(pw)).unwrap();
     let mut lc = load_lifecycle_state(&mut svc, Some(pw)).unwrap();
-    lc.guarantor_roles.insert(
+    lc.cosigner_roles.insert(
         anchor_hex.clone(),
-        StoredGuarantorRole {
+        StoredCosignerRole {
             anchor_id: anchor_hex,
-            guarantor_index: 0,
+            cosigner_index: 0,
             context_nonce_hex: hex::encode(ctx_nonce),
         },
     );
@@ -985,7 +998,7 @@ async fn test_guarantor_auto_veto_and_5d_hysteresis_timing() {
     assert!(dto.auto_vetoes_sent >= 1);
     assert_eq!(
         dto.last_veto_reason.as_deref(),
-        Some("cannot expand creator-nominated seats without all guarantors co-signing")
+        Some("cannot expand creator-nominated seats without all active cosigners co-signing")
     );
 
     stop_and_join_mocks(stop, vec![h1, h2]).await;
@@ -1042,17 +1055,12 @@ async fn test_5day_unhealthy_hysteresis_boundary_blocks_day4_rotates_day5() {
             make_server_entry(
                 &s3_sk,
                 &format!("http://127.0.0.1:{p3}"),
-                NominatedBy::Guarantor(0),
+                NominatedBy::Cosigner(0),
             ),
         ],
-        successors: vec![make_server_entry(
-            &s4_sk,
-            &format!("http://127.0.0.1:{p4}"),
-            NominatedBy::Creator,
-        )],
         authority: AnchorAuthority {
             creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![g_mig_sk.verifying_key().to_bytes()],
+            cosigner_mig_pubs: vec![g_mig_sk.verifying_key().to_bytes()],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
@@ -1085,6 +1093,14 @@ async fn test_5day_unhealthy_hysteresis_boundary_blocks_day4_rotates_day5() {
         true,
         Arc::clone(&stop),
     );
+    let s4_probe = make_signed_probe_result(
+        &s4_sk,
+        &s4_sk,
+        &format!("http://127.0.0.1:{p4}/sync.php"),
+        &format!("http://127.0.0.1:{p4}/d"),
+        1_760_000_000,
+        retain_q,
+    );
     let h4 = spawn_committee_mock_server(
         l4,
         anchor_id,
@@ -1098,6 +1114,10 @@ async fn test_5day_unhealthy_hysteresis_boundary_blocks_day4_rotates_day5() {
     );
 
     let state = AppState::new(svc);
+    let mut ilc = crate::settings::InternalLifecycleState::default();
+    ilc.l2_probe_cache
+        .insert(s4_probe.write_url.clone(), s4_probe);
+    state.set_cached_internal_lifecycle(Some(ilc));
     let session = state.begin_session_op().unwrap();
     let client = sync_client::create_sync_probe_client();
 
@@ -1275,6 +1295,7 @@ fn test_guarantor_claim_bundle_roundtrip() {
             None,
             Some("partial claim".into()),
             human_money_core::L2TransferMode::Offline,
+            None,
             Some(pw),
         )
         .unwrap();
@@ -1326,8 +1347,11 @@ fn make_probe_info(
             pow_base_bits: 0,
             allow_pow_tickets: true,
             ticket_pow_bits: 16,
+            max_entries_per_bucket: None,
+            max_entries_per_bound_bucket: None,
             selftest: None,
         }),
+        registration: None,
     }
 }
 
@@ -1352,6 +1376,7 @@ fn make_freeze_export(
         proposal_hash: Some(proposal_hash),
         frozen_at,
         expires_at: None,
+        bound_root_slot: None,
         lock_pub,
         sig: [0u8; 64],
     };
@@ -1372,62 +1397,72 @@ fn test_server_probe_classification_and_5d_hysteresis_state_machine() {
 
     let now0 = 1_760_000_000u64;
 
+    let s1_write = "https://s1.example/sync.php";
+
     // 1. Classify probe info: healthy, mismatched lock_pub, missing lock, future/invalid/forged/active revocation
     let healthy_info = make_probe_info(&s1_hex.to_uppercase(), &s1_hex, &s1_sk, None);
     assert_eq!(
-        classify_server_probe_info(&healthy_info, &s1_hex, &s1_hex, now0),
+        classify_server_probe_info(&healthy_info, &s1_hex, &s1_hex, s1_write, now0),
         ServerProbeOutcome::Healthy
     );
 
     let mismatched_info = make_probe_info(&wrong_hex, &s1_hex, &s1_sk, None);
     assert_eq!(
-        classify_server_probe_info(&mismatched_info, &s1_hex, &s1_hex, now0),
+        classify_server_probe_info(&mismatched_info, &s1_hex, &s1_hex, s1_write, now0),
         ServerProbeOutcome::Unhealthy
     );
 
     let mut no_lock_info = make_probe_info(&s1_hex, &s1_hex, &s1_sk, None);
     no_lock_info.lock = None;
     assert_eq!(
-        classify_server_probe_info(&no_lock_info, &s1_hex, &s1_hex, now0),
+        classify_server_probe_info(&no_lock_info, &s1_hex, &s1_hex, s1_write, now0),
         ServerProbeOutcome::Unhealthy
     );
 
     let future_rev =
-        sync_client::sign_revocation_notice(&s1_sk, now0, now0 + 600, None, None).unwrap();
+        sync_client::sign_revocation_notice(&s1_sk, s1_write, now0, now0 + 600, None, None)
+            .unwrap();
     let future_rev_info = make_probe_info(&s1_hex, &s1_hex, &s1_sk, Some(future_rev));
     assert_eq!(
-        classify_server_probe_info(&future_rev_info, &s1_hex, &s1_hex, now0),
+        classify_server_probe_info(&future_rev_info, &s1_hex, &s1_hex, s1_write, now0),
         ServerProbeOutcome::Healthy,
         "future revocation notice must not trigger early revocation"
     );
 
     let mut forged_rev =
-        sync_client::sign_revocation_notice(&s2_sk, now0, now0, None, None).unwrap();
+        sync_client::sign_revocation_notice(&s2_sk, s1_write, now0, now0, None, None).unwrap();
     forged_rev.drop_pub = s1_hex.clone();
     let forged_rev_info = make_probe_info(&s1_hex, &s1_hex, &s1_sk, Some(forged_rev));
     assert_eq!(
-        classify_server_probe_info(&forged_rev_info, &s1_hex, &s1_hex, now0),
+        classify_server_probe_info(&forged_rev_info, &s1_hex, &s1_hex, s1_write, now0),
         ServerProbeOutcome::Healthy,
         "forged revocation notice must be ignored"
     );
 
     // H8 regression guard: attacker hijacks domain, advertises own drop_pub & self-signed revocation
     let s2_hex = hex::encode(s2_sk.verifying_key().as_bytes());
-    let attacker_self_rev =
-        sync_client::sign_revocation_notice(&s2_sk, now0, now0, Some("hijack".into()), None)
-            .unwrap();
+    let attacker_self_rev = sync_client::sign_revocation_notice(
+        &s2_sk,
+        s1_write,
+        now0,
+        now0,
+        Some("hijack".into()),
+        None,
+    )
+    .unwrap();
     let hijacked_info = make_probe_info(&s2_hex, &s2_hex, &s2_sk, Some(attacker_self_rev));
     assert_eq!(
-        classify_server_probe_info(&hijacked_info, &s1_hex, &s1_hex, now0),
+        classify_server_probe_info(&hijacked_info, &s1_hex, &s1_hex, s1_write, now0),
         ServerProbeOutcome::Unhealthy,
         "self-signed revocation under foreign drop_pub must never mark expected server as Revoked"
     );
 
     let active_rev =
-        sync_client::sign_revocation_notice(&s1_sk, now0, now0, Some("eol".into()), None).unwrap();
+        sync_client::sign_revocation_notice(&s1_sk, s1_write, now0, now0, Some("eol".into()), None)
+            .unwrap();
     let active_rev_info = make_probe_info(&s1_hex, &s1_hex, &s1_sk, Some(active_rev.clone()));
     assert_eq!(
-        classify_server_probe_info(&active_rev_info, &s1_hex, &s1_hex, now0),
+        classify_server_probe_info(&active_rev_info, &s1_hex, &s1_hex, s1_write, now0),
         ServerProbeOutcome::Revoked
     );
 
@@ -1492,15 +1527,15 @@ fn test_server_probe_classification_and_5d_hysteresis_state_machine() {
 
     // 3. Immediate revocation bypasses 5-day hysteresis via apply_revocation_notices_to_health
     let mut rev_health = StoredAnchorHealth::new("bb".repeat(32));
-    let expected_servers = vec![ServerEntry {
-        write_url: "https://s1.example/sync.php".into(),
-        read_url: "https://s1.example/d".into(),
-        admin_pub: s1_sk.verifying_key().to_bytes(),
-        lock_pub: s1_sk.verifying_key().to_bytes(),
-        nominated_by: NominatedBy::Creator,
-    }];
+    let expected_servers = vec![sync_client::signed_server_entry_for_test(
+        "https://s1.example/sync.php",
+        "https://s1.example/d",
+        &s1_sk,
+        s1_sk.verifying_key().to_bytes(),
+        NominatedBy::Creator,
+    )];
     let s2_wrong_notice =
-        sync_client::sign_revocation_notice(&s2_sk, now0, now0, None, None).unwrap();
+        sync_client::sign_revocation_notice(&s2_sk, s1_write, now0, now0, None, None).unwrap();
     apply_revocation_notices_to_health(
         &mut rev_health,
         &[
@@ -1536,9 +1571,9 @@ fn rotation_test_fixture() -> (
     let s3_sk = SigningKey::from_bytes(&[73u8; 32]);
     let creator_mig_sk = SigningKey::from_bytes(&[76u8; 32]);
     let g_mig_sk = SigningKey::from_bytes(&[77u8; 32]);
-    let s3_standby = make_server_entry(
+    let s3_replacement = make_server_entry(
         &s3_sk,
-        "https://standby.gamma.example",
+        "https://replacement.gamma.example",
         NominatedBy::Creator,
     );
     let manifest = make_test_manifest(
@@ -1546,7 +1581,6 @@ fn rotation_test_fixture() -> (
         &s2_sk,
         "https://srv1.alpha.example",
         "https://srv2.beta.example",
-        Some(s3_standby.clone()),
         creator_mig_sk.verifying_key().to_bytes(),
         vec![g_mig_sk.verifying_key().to_bytes()],
     );
@@ -1556,7 +1590,7 @@ fn rotation_test_fixture() -> (
         s2_sk,
         s3_sk,
         creator_mig_sk,
-        s3_standby,
+        s3_replacement,
         manifest,
         anchor_id,
         1_760_000_100,
@@ -1565,8 +1599,8 @@ fn rotation_test_fixture() -> (
 
 #[test]
 fn test_rotation_select_proposal_and_timelock_phases() {
-    // Invariant: proposal selection promotes standby or probe fallback and Phase 2 enforces timelock and valid snapshot quorum.
-    let (s1_sk, s2_sk, _s3_sk, creator_mig_sk, s3_standby, manifest, anchor_id, now0) =
+    // Invariant: proposal selection picks verified non-sybil probe fallback for Creator and Phase 2 enforces timelock and valid snapshot quorum.
+    let (s1_sk, s2_sk, _s3_sk, creator_mig_sk, _s3_entry, manifest, anchor_id, now0) =
         rotation_test_fixture();
     let s4_sk = SigningKey::from_bytes(&[74u8; 32]);
     let bad_sk = SigningKey::from_bytes(&[75u8; 32]);
@@ -1585,23 +1619,6 @@ fn test_rotation_select_proposal_and_timelock_phases() {
     .is_none());
 
     let failed = HashSet::from([s1_sk.verifying_key().to_bytes()]);
-    let standby_prop = select_rotation_proposal(
-        anchor_id,
-        &manifest,
-        &failed,
-        Some(&creator_mig_sk),
-        None,
-        &SecurityPolicy::default(),
-        &InternalLifecycleState::default(),
-        &ServerOffenderList::new(),
-        now0,
-    )
-    .expect("standby successor must be promoted");
-    assert_eq!(standby_prop.initiator, ProposalInitiator::HolderStandby);
-    assert_eq!(standby_prop.new_servers[0], s3_standby);
-
-    let mut manifest_no_standby = manifest.clone();
-    manifest_no_standby.successors.clear();
     let mut lifecycle_with_probe = InternalLifecycleState::default();
     let s4_probe = make_signed_probe_result(
         &s4_sk,
@@ -1616,7 +1633,7 @@ fn test_rotation_select_proposal_and_timelock_phases() {
         .insert(s4_probe.lock_pub.clone(), s4_probe);
     let creator_prop = select_rotation_proposal(
         anchor_id,
-        &manifest_no_standby,
+        &manifest,
         &failed,
         Some(&creator_mig_sk),
         None,
@@ -1634,7 +1651,7 @@ fn test_rotation_select_proposal_and_timelock_phases() {
 
     assert!(compute_proposal_phase(
         &manifest,
-        standby_prop.clone(),
+        creator_prop.clone(),
         &[Some(now0 + 100)],
         manifest.threshold,
         now0,
@@ -1645,7 +1662,7 @@ fn test_rotation_select_proposal_and_timelock_phases() {
         effective_at_secs,
     } = compute_proposal_phase(
         &manifest,
-        standby_prop,
+        creator_prop,
         &[Some(now0 + 400), Some(now0 + 500)],
         manifest.threshold,
         now0,
@@ -1728,12 +1745,15 @@ fn test_rotation_select_proposal_and_timelock_phases() {
 #[test]
 fn test_rotation_import_ack_and_commit_transition() {
     // Invariant: ImportAck requires matching expected_state_hash and commit phase requires distinct valid threshold sigs.
-    let (s1_sk, s2_sk, s3_sk, _, _, manifest, anchor_id, now0) = rotation_test_fixture();
-    let prop = l2_rotation::build_holder_standby_proposal(
+    let (s1_sk, s2_sk, s3_sk, creator_mig_sk, s3_entry, manifest, anchor_id, now0) =
+        rotation_test_fixture();
+    let prop = l2_rotation::build_creator_rotation_proposal(
         anchor_id,
         &manifest,
-        &[s1_sk.verifying_key().to_bytes()],
+        manifest.threshold,
+        vec![s3_entry, manifest.servers[1].clone()],
         now0,
+        &creator_mig_sk,
     )
     .unwrap();
     let prop_hash = prop.core_digest().unwrap();
@@ -1824,6 +1844,8 @@ fn test_rotation_import_ack_and_commit_transition() {
         prop.clone(),
         expected_state_hash,
         vec![ack_s3.clone(), ack_s2.clone()],
+        vec![],
+        vec![],
         vec![sigs[0].clone(), sigs[0].clone()],
     )
     .unwrap();
@@ -1835,6 +1857,8 @@ fn test_rotation_import_ack_and_commit_transition() {
         prop,
         expected_state_hash,
         vec![ack_s3, ack_s2],
+        vec![],
+        vec![],
         sigs,
     )
     .unwrap();
@@ -1847,12 +1871,15 @@ fn test_rotation_import_ack_and_commit_transition() {
 #[test]
 fn test_apply_rotation_step_outcome_state_transitions() {
     // Invariant: transient errors and Aborted preserve health/revoked sets while Completed clears them and advances last_rotated_rev.
-    let (s1_sk, s2_sk, s3_sk, _, _, manifest, anchor_id, now0) = rotation_test_fixture();
-    let prop = l2_rotation::build_holder_standby_proposal(
+    let (s1_sk, s2_sk, s3_sk, creator_mig_sk, s3_entry, manifest, anchor_id, now0) =
+        rotation_test_fixture();
+    let prop = l2_rotation::build_creator_rotation_proposal(
         anchor_id,
         &manifest,
-        &[s1_sk.verifying_key().to_bytes()],
+        manifest.threshold,
+        vec![s3_entry, manifest.servers[1].clone()],
         now0,
+        &creator_mig_sk,
     )
     .unwrap();
     let imported_phase = StoredRotationPhase::Imported {
@@ -1867,6 +1894,8 @@ fn test_apply_rotation_step_outcome_state_transitions() {
             now0 + 1,
             &s3_sk,
         )],
+        import_snapshots: vec![],
+        import_quorum_certificates: vec![],
     };
 
     let mut health = StoredAnchorHealth::new(hex::encode(anchor_id));
@@ -1929,35 +1958,36 @@ fn test_conflict_veto_checks_and_deduplication() {
     let creator_mig_sk = SigningKey::from_bytes(&[85u8; 32]);
     let g_mig_sk = SigningKey::from_bytes(&[86u8; 32]);
 
-    let s3_standby_g0 = ServerEntry {
-        write_url: "https://gstandby.gamma.example/sync.php".into(),
-        read_url: "https://gstandby.gamma.example/d".into(),
-        admin_pub: s3_sk.verifying_key().to_bytes(),
-        lock_pub: s3_sk.verifying_key().to_bytes(),
-        nominated_by: NominatedBy::Guarantor(0),
-    };
+    let s3_creator = sync_client::signed_server_entry_for_test(
+        "https://creator-rep.gamma.example/sync.php",
+        "https://creator-rep.gamma.example/d",
+        &s3_sk,
+        s3_sk.verifying_key().to_bytes(),
+        NominatedBy::Creator,
+    );
     let manifest = make_test_manifest(
         &s1_sk,
         &s2_sk,
         "https://srv1.alpha.example",
         "https://srv2.beta.example",
-        Some(s3_standby_g0),
         creator_mig_sk.verifying_key().to_bytes(),
         vec![g_mig_sk.verifying_key().to_bytes()],
     );
     let anchor_id = manifest.rev1_anchor_id().unwrap();
 
-    // 1. Authorized HolderStandby promotion of guarantor's own standby seat -> NO veto
-    let ok_standby_prop = l2_rotation::build_holder_standby_proposal(
+    // 1. Authorized Creator swap of Creator's own seat -> NO cosigner veto
+    let ok_creator_prop = l2_rotation::build_creator_rotation_proposal(
         anchor_id,
         &manifest,
-        &[s2_sk.verifying_key().to_bytes()],
+        2,
+        vec![s3_creator, manifest.servers[1].clone()],
         1_760_000_100,
+        &creator_mig_sk,
     )
     .unwrap();
     assert!(
-        evaluate_polled_proposals_for_veto(&manifest, &[ok_standby_prop], 0).is_empty(),
-        "authorized standby promotion of guarantor seat must not trigger veto"
+        evaluate_polled_proposals_for_veto(&manifest, &[ok_creator_prop], 0).is_empty(),
+        "authorized swap of Creator's own seat must not trigger cosigner veto"
     );
 
     // 2. Unauthorized proposal replacing guarantor seat with creator server (and reducing protection)
@@ -1968,23 +1998,22 @@ fn test_conflict_veto_checks_and_deduplication() {
         new_threshold: 2,
         new_servers: vec![
             manifest.servers[0].clone(),
-            ServerEntry {
-                write_url: "https://evil.example/sync.php".into(),
-                read_url: "https://evil.example/d".into(),
-                admin_pub: s_evil_sk.verifying_key().to_bytes(),
-                lock_pub: s_evil_sk.verifying_key().to_bytes(),
-                nominated_by: NominatedBy::Creator,
-            },
+            sync_client::signed_server_entry_for_test(
+                "https://evil.example/sync.php",
+                "https://evil.example/d",
+                &s_evil_sk,
+                s_evil_sk.verifying_key().to_bytes(),
+                NominatedBy::Creator,
+            ),
         ],
-        new_successors: vec![],
         retain_until_quarter: manifest.retain_until_quarter,
         proposed_at: 1_760_000_200,
         initiator: ProposalInitiator::Creator,
-        proposer_sig: None,
-        guarantor_cosigs: vec![],
+        proposer_sig: [0u8; 64],
+        cosigner_cosigs: vec![],
     };
     let digest = bad_prop.core_digest().unwrap();
-    bad_prop.proposer_sig = Some(creator_mig_sk.sign(&digest).to_bytes());
+    bad_prop.proposer_sig = creator_mig_sk.sign(&digest).to_bytes();
 
     // Duplicate identical proposals polled across multiple servers deduplicate to 1 VetoDecision
     let decisions = evaluate_polled_proposals_for_veto(&manifest, &[bad_prop.clone(), bad_prop], 0);
@@ -1992,7 +2021,7 @@ fn test_conflict_veto_checks_and_deduplication() {
     assert_eq!(decisions[0].proposal_hash, digest);
 
     let mut lc = StoredL2LifecycleState::default();
-    record_guarantor_veto_sent(&mut lc, decisions[0].reason);
+    record_cosigner_veto_sent(&mut lc, decisions[0].reason);
     assert_eq!(lc.auto_vetoes_sent, 1);
     assert_eq!(lc.last_veto_reason.as_deref(), Some(decisions[0].reason));
 }
@@ -2040,6 +2069,8 @@ fn make_signed_probe_result(
         probed_at_secs: issued_at,
         delegation: Some(del),
         error: None,
+        max_entries_per_bucket: None,
+        max_entries_per_bound_bucket: None,
     }
 }
 
@@ -2048,13 +2079,13 @@ fn test_relocation_by_delegation_and_revocation_notice() {
     let admin_sk = SigningKey::from_bytes(&[71u8; 32]);
     let lock_sk = SigningKey::from_bytes(&[72u8; 32]);
     let retain_q = encode_quarter(2035, 4).unwrap();
-    let entry = ServerEntry {
-        write_url: "https://old.host.example/sync.php".into(),
-        read_url: "https://old.host.example/d".into(),
-        admin_pub: admin_sk.verifying_key().to_bytes(),
-        lock_pub: lock_sk.verifying_key().to_bytes(),
-        nominated_by: NominatedBy::Creator,
-    };
+    let entry = sync_client::signed_server_entry_for_test(
+        "https://old.host.example/sync.php",
+        "https://old.host.example/d",
+        &admin_sk,
+        lock_sk.verifying_key().to_bytes(),
+        NominatedBy::Creator,
+    );
     let lock_hex = hex::encode(entry.lock_pub);
     let mut cache = BTreeMap::new();
 
@@ -2100,6 +2131,7 @@ fn test_relocation_by_delegation_and_revocation_notice() {
     // 2. Relocate via signed SyncRevocationNotice pointing to same lock_pub at new URL
     let notice = sync_client::sign_revocation_notice(
         &admin_sk,
+        "https://old.host.example/sync.php",
         250,
         300,
         Some("relocated".into()),
@@ -2153,6 +2185,7 @@ fn make_public_sync_entry(sk: &SigningKey, w: &str, r: &str) -> crate::settings:
         sunset_at: None,
         revocation_reason: None,
         replacement: None,
+        ..Default::default()
     }
 }
 
@@ -2214,10 +2247,9 @@ async fn test_auto_growth_n1_to_n3_and_stops_at_n3() {
         revision: 1,
         threshold: 1,
         servers: vec![s1.clone()],
-        successors: vec![],
         authority: AnchorAuthority {
             creator_mig_pub,
-            guarantor_mig_pubs: vec![],
+            cosigner_mig_pubs: vec![],
         },
         migration_chain: vec![],
         issued_at_ms: now0 * 1000,
@@ -2442,23 +2474,24 @@ fn test_s05_f1_rotation_rejects_unverified_snapshot_and_bad_commit_sig() {
     let creator_mig_sk = SigningKey::from_bytes(&[105u8; 32]);
     let g_mig_sk = SigningKey::from_bytes(&[106u8; 32]);
 
-    let s3_standby = make_server_entry(&s3_sk, "https://s3.gamma.example", NominatedBy::Creator);
+    let s3_entry = make_server_entry(&s3_sk, "https://s3.gamma.example", NominatedBy::Creator);
     let manifest = make_test_manifest(
         &s1_sk,
         &s2_sk,
         "https://s1.alpha.example",
         "https://s2.beta.example",
-        Some(s3_standby),
         creator_mig_sk.verifying_key().to_bytes(),
         vec![g_mig_sk.verifying_key().to_bytes()],
     );
     let anchor_id = manifest.rev1_anchor_id().unwrap();
     let now0 = 1_760_100_000u64;
-    let prop = l2_rotation::build_holder_standby_proposal(
+    let prop = l2_rotation::build_creator_rotation_proposal(
         anchor_id,
         &manifest,
-        &[s1_sk.verifying_key().to_bytes()],
+        manifest.threshold,
+        vec![s3_entry, manifest.servers[1].clone()],
         now0,
+        &creator_mig_sk,
     )
     .unwrap();
     let prop_hash = prop.core_digest().unwrap();
@@ -2561,6 +2594,8 @@ fn test_s05_f1_rotation_rejects_unverified_snapshot_and_bad_commit_sig() {
         prop.clone(),
         expected_state_hash,
         vec![ack_s3.clone(), ack_s2.clone()],
+        vec![],
+        vec![],
         vec![cs1_bad.clone(), cs2_good.clone()],
     )
     .expect("forged commit_sig must be filtered -> AwaitCommitSigs");
@@ -2572,6 +2607,8 @@ fn test_s05_f1_rotation_rejects_unverified_snapshot_and_bad_commit_sig() {
         prop,
         expected_state_hash,
         vec![ack_s3, ack_s2],
+        vec![],
+        vec![],
         vec![cs1_bad, cs1_good, cs2_good],
     )
     .expect("forged sig must not block subsequent valid sig for same lock_pub");
@@ -2610,6 +2647,8 @@ fn test_s05_f2_max_pow_ignores_unverified_probes_and_clamps_to_max() {
             probed_at_secs: 100,
             delegation: None,
             error: None,
+            max_entries_per_bucket: None,
+            max_entries_per_bound_bucket: None,
         },
     );
     assert_eq!(
@@ -2642,6 +2681,8 @@ fn test_s05_f2_max_pow_ignores_unverified_probes_and_clamps_to_max() {
             probed_at_secs: 100,
             delegation: None,
             error: None,
+            max_entries_per_bucket: None,
+            max_entries_per_bound_bucket: None,
         },
     );
     assert_eq!(
@@ -2652,52 +2693,28 @@ fn test_s05_f2_max_pow_ignores_unverified_probes_and_clamps_to_max() {
 }
 
 #[test]
-fn test_s05_f6_standby_and_probe_filtering_preserves_unsigned_successors() {
+fn test_s05_f6_probe_filtering_skips_unverified_and_revoked_probes() {
     let s1_sk = SigningKey::from_bytes(&[111u8; 32]);
     let s2_sk = SigningKey::from_bytes(&[112u8; 32]);
-    let s3_standby_sk = SigningKey::from_bytes(&[113u8; 32]);
-    let g_succ_sk = SigningKey::from_bytes(&[114u8; 32]);
     let bad_probe_sk = SigningKey::from_bytes(&[115u8; 32]);
     let good_probe_sk = SigningKey::from_bytes(&[116u8; 32]);
     let creator_mig_sk = SigningKey::from_bytes(&[117u8; 32]);
     let g_mig_sk = SigningKey::from_bytes(&[118u8; 32]);
 
-    let s3_standby = ServerEntry {
-        write_url: "https://standby.gamma.example/sync.php".into(),
-        read_url: "https://standby.gamma.example/d".into(),
-        admin_pub: s3_standby_sk.verifying_key().to_bytes(),
-        lock_pub: s3_standby_sk.verifying_key().to_bytes(),
-        nominated_by: NominatedBy::Creator,
-    };
-    let g_succ = ServerEntry {
-        write_url: "https://gsucc.epsilon.example/sync.php".into(),
-        read_url: "https://gsucc.epsilon.example/d".into(),
-        admin_pub: g_succ_sk.verifying_key().to_bytes(),
-        lock_pub: g_succ_sk.verifying_key().to_bytes(),
-        nominated_by: NominatedBy::Guarantor(0),
-    };
-    let mut manifest = make_test_manifest(
+    let manifest = make_test_manifest(
         &s1_sk,
         &s2_sk,
         "https://s1.alpha.example",
         "https://s2.beta.example",
-        Some(s3_standby.clone()),
         creator_mig_sk.verifying_key().to_bytes(),
         vec![g_mig_sk.verifying_key().to_bytes()],
     );
-    manifest.successors.push(g_succ.clone());
     let anchor_id = manifest.rev1_anchor_id().unwrap();
     let now0 = 1_760_200_000u64;
     let failed = HashSet::from([s1_sk.verifying_key().to_bytes()]);
 
-    // (a) Revoked Creator standby MUST NOT be promoted by HolderStandby
-    let mut offenders = ServerOffenderList::new();
-    offenders.revoked_lock_pubs.insert(s3_standby.lock_pub);
-    // Mark Guarantor's successor admin untrusted locally -> Creator rotation MUST STILL preserve g_succ in new_successors!
-    let mut policy = SecurityPolicy::default();
-    policy
-        .lock_trust_by_admin_pub
-        .insert(hex::encode(g_succ.admin_pub), false);
+    let offenders = ServerOffenderList::new();
+    let policy = SecurityPolicy::default();
 
     // Add one probe with delegation_valid=false (must be ignored) and one valid probe
     let mut lc = InternalLifecycleState::default();
@@ -2727,7 +2744,16 @@ fn test_s05_f6_standby_and_probe_filtering_preserves_unsigned_successors() {
             probed_at_secs: now0,
             delegation: None,
             error: None,
+            max_entries_per_bucket: None,
+            max_entries_per_bound_bucket: None,
         },
+    );
+    let good_del = sync_client::signed_lock_delegation_dto_for_test(
+        &good_probe_sk,
+        good_probe_sk.verifying_key().to_bytes(),
+        "https://goodprobe.eta.example/sync.php",
+        "https://goodprobe.eta.example/d",
+        now0,
     );
     lc.l2_probe_cache.insert(
         good_hex.clone(),
@@ -2751,8 +2777,10 @@ fn test_s05_f6_standby_and_probe_filtering_preserves_unsigned_successors() {
             used_inodes: 0,
             max_inodes: 1000,
             probed_at_secs: now0,
-            delegation: None,
+            delegation: Some(good_del),
             error: None,
+            max_entries_per_bucket: None,
+            max_entries_per_bound_bucket: None,
         },
     );
 
@@ -2767,16 +2795,12 @@ fn test_s05_f6_standby_and_probe_filtering_preserves_unsigned_successors() {
         &offenders,
         now0,
     )
-    .expect("must fall back to Creator proposal while preserving guarantor's successor");
+    .expect("must select verified probe for Creator rotation");
     assert_eq!(prop.initiator, ProposalInitiator::Creator);
     assert_eq!(
         prop.new_servers[0].lock_pub,
         good_probe_sk.verifying_key().to_bytes(),
-        "must skip delegation_valid=false probe and banned standby"
-    );
-    assert!(
-        prop.new_successors.iter().any(|s| s.same_identity(&g_succ)),
-        "must preserve non-signing Guarantor successor in new_successors"
+        "must skip delegation_valid=false probe"
     );
     assert!(
         prop.verify_against_manifest(&anchor_id, &manifest).is_ok(),
@@ -2791,29 +2815,30 @@ fn test_s05_f13_rogue_server_cannot_shorten_proposal_timelock() {
     let s3_sk = SigningKey::from_bytes(&[123u8; 32]);
     let creator_mig_sk = SigningKey::from_bytes(&[124u8; 32]);
     let g_mig_sk = SigningKey::from_bytes(&[125u8; 32]);
-    let s3_standby = ServerEntry {
-        write_url: "https://s3.gamma.example/sync.php".into(),
-        read_url: "https://s3.gamma.example/d".into(),
-        admin_pub: s3_sk.verifying_key().to_bytes(),
-        lock_pub: s3_sk.verifying_key().to_bytes(),
-        nominated_by: NominatedBy::Creator,
-    };
+    let s3_entry = sync_client::signed_server_entry_for_test(
+        "https://s3.gamma.example/sync.php",
+        "https://s3.gamma.example/d",
+        &s3_sk,
+        s3_sk.verifying_key().to_bytes(),
+        NominatedBy::Creator,
+    );
     let manifest = make_test_manifest(
         &s1_sk,
         &s2_sk,
         "https://s1.alpha.example",
         "https://s2.beta.example",
-        Some(s3_standby),
         creator_mig_sk.verifying_key().to_bytes(),
         vec![g_mig_sk.verifying_key().to_bytes()],
     );
     let anchor_id = manifest.rev1_anchor_id().unwrap();
     let now0 = 1_760_300_000u64;
-    let prop = l2_rotation::build_holder_standby_proposal(
+    let prop = l2_rotation::build_creator_rotation_proposal(
         anchor_id,
         &manifest,
-        &[s1_sk.verifying_key().to_bytes()],
+        manifest.threshold,
+        vec![s3_entry, manifest.servers[1].clone()],
         now0,
+        &creator_mig_sk,
     )
     .unwrap();
 
@@ -2851,7 +2876,7 @@ fn test_s05_f13_rogue_server_cannot_shorten_proposal_timelock() {
     );
 }
 
-fn make_three_server_manifest_with_standby() -> (
+fn make_three_server_manifest() -> (
     SigningKey,
     SigningKey,
     SigningKey,
@@ -2866,6 +2891,7 @@ fn make_three_server_manifest_with_standby() -> (
     let s4_sk = SigningKey::from_bytes(&[134u8; 32]);
     let creator_mig_sk = SigningKey::from_bytes(&[135u8; 32]);
     let retain_q = encode_quarter(2035, 4).unwrap();
+    let s4_entry = make_server_entry(&s4_sk, "https://s4.example", NominatedBy::Creator);
     let manifest = AnchorManifest {
         revision: 1,
         threshold: 2,
@@ -2874,25 +2900,26 @@ fn make_three_server_manifest_with_standby() -> (
             make_server_entry(&s2_sk, "https://s2.example", NominatedBy::Creator),
             make_server_entry(&s3_sk, "https://s3.example", NominatedBy::Creator),
         ],
-        successors: vec![make_server_entry(
-            &s4_sk,
-            "https://s4.example",
-            NominatedBy::Creator,
-        )],
         authority: AnchorAuthority {
             creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
-            guarantor_mig_pubs: vec![],
+            cosigner_mig_pubs: vec![],
         },
         migration_chain: vec![],
         issued_at_ms: 1_760_000_000_000,
         retain_until_quarter: retain_q,
     };
     let anchor_id = manifest.rev1_anchor_id().unwrap();
-    let prop = l2_rotation::build_holder_standby_proposal(
+    let prop = l2_rotation::build_creator_rotation_proposal(
         anchor_id,
         &manifest,
-        &[s3_sk.verifying_key().to_bytes()],
+        manifest.threshold,
+        vec![
+            manifest.servers[0].clone(),
+            manifest.servers[1].clone(),
+            s4_entry,
+        ],
         1_760_400_000,
+        &creator_mig_sk,
     )
     .unwrap();
     (s1_sk, s2_sk, s3_sk, s4_sk, manifest, anchor_id, prop)
@@ -2901,8 +2928,7 @@ fn make_three_server_manifest_with_standby() -> (
 #[test]
 fn test_s05_f1_byzantine_export_filtered_out() {
     // Invariant: 1 Byzantine export among 3 (threshold=2) is filtered out when causal PoW check fails.
-    let (s1_sk, s2_sk, s3_sk, _, manifest, anchor_id, prop) =
-        make_three_server_manifest_with_standby();
+    let (s1_sk, s2_sk, s3_sk, _, manifest, anchor_id, prop) = make_three_server_manifest();
     let retain_q = manifest.retain_until_quarter;
     let now0 = 1_760_400_000u64;
     let prop_hash = prop.core_digest().unwrap();
@@ -2920,7 +2946,7 @@ fn test_s05_f1_byzantine_export_filtered_out() {
         change_pubkey_hash: None,
         causal_sig: [0x55u8; 64],
         root_mig_sig: Some([0x44u8; 64]),
-        encrypted_payload: [0x33u8; 265],
+        encrypted_payload: [0x33u8; humoco_proto::causal::HOP_ENCRYPTED_PAYLOAD_LEN],
         pow_nonce: 0,
     };
     let s3_pub = s3_sk.verifying_key().to_bytes();
@@ -2942,6 +2968,7 @@ fn test_s05_f1_byzantine_export_filtered_out() {
         proposal_hash: Some(prop_hash),
         frozen_at: now0,
         expires_at: None,
+        bound_root_slot: None,
         lock_pub: s3_pub,
         sig: [0u8; 64],
     };
@@ -2978,8 +3005,7 @@ fn test_s05_f1_byzantine_export_filtered_out() {
 #[test]
 fn test_s05_f1_import_ack_verification_rejects_forgeries_and_duplicates() {
     // Invariant: verify_single_import_ack and verify_collected_import_acks reject bad sigs, lock_pub mismatches, duplicates, and wrong sets.
-    let (s1_sk, s2_sk, _s3_sk, s4_sk, manifest, anchor_id, prop) =
-        make_three_server_manifest_with_standby();
+    let (s1_sk, s2_sk, _s3_sk, s4_sk, manifest, anchor_id, prop) = make_three_server_manifest();
     let now0 = 1_760_400_000u64;
     let prop_hash = prop.core_digest().unwrap();
     let expected_state_hash = [0x42u8; 32];
@@ -3131,19 +3157,25 @@ async fn test_s05_f3_vetoed_committee_aborts_preserving_health_and_active_manife
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let s3_standby = make_server_entry(&s3_sk, &format!("{base_url}/s3"), NominatedBy::Creator);
+    let s3_entry = make_server_entry(&s3_sk, &format!("{base_url}/s3"), NominatedBy::Creator);
     let manifest = make_test_manifest(
         &s1_sk,
         &s2_sk,
         &format!("{base_url}/s1"),
         &format!("{base_url}/s2"),
-        Some(s3_standby),
         creator_mig_sk.verifying_key().to_bytes(),
         vec![g_mig_sk.verifying_key().to_bytes()],
     );
     let now0 = 1_760_500_000u64;
-    let (anchor_id, prop, rev2_manifest) =
-        build_migrated_rev2_manifest(&manifest, &s1_sk, &s2_sk, &s3_sk, now0);
+    let (anchor_id, prop, rev2_manifest) = build_migrated_rev2_manifest(
+        &manifest,
+        &creator_mig_sk,
+        &s1_sk,
+        &s2_sk,
+        &s3_sk,
+        s3_entry,
+        now0,
+    );
     let anchor_hex = hex::encode(anchor_id);
     let tickets = make_genesis_tickets(
         anchor_id,
@@ -3280,13 +3312,13 @@ fn test_s05_f9_in_place_delegation_refresh_validation() {
     let admin_sk = SigningKey::from_bytes(&[151u8; 32]);
     let lock_sk = SigningKey::from_bytes(&[152u8; 32]);
     let other_sk = SigningKey::from_bytes(&[153u8; 32]);
-    let srv = ServerEntry {
-        write_url: "https://old.example/sync.php".into(),
-        read_url: "https://old.example/d".into(),
-        admin_pub: admin_sk.verifying_key().to_bytes(),
-        lock_pub: lock_sk.verifying_key().to_bytes(),
-        nominated_by: NominatedBy::Creator,
-    };
+    let srv = sync_client::signed_server_entry_for_test(
+        "https://old.example/sync.php",
+        "https://old.example/d",
+        &admin_sk,
+        lock_sk.verifying_key().to_bytes(),
+        NominatedBy::Creator,
+    );
     let valid_probe = make_signed_probe_result(
         &admin_sk,
         &lock_sk,
@@ -3388,6 +3420,7 @@ fn test_s05_f11_record_equivocation_and_refresh_cache_revokes_admin_pub_and_upda
             child_lock: child,
             entry_hash: eh,
             retain_until_quarter: 8159,
+            manifest_revision: 1,
             write_seq: 1,
             bucket_head: [3u8; 32],
             recipient_nonce: [4u8; 32],
@@ -3460,6 +3493,24 @@ fn test_s05_f13_quorum_creator_activity_resists_byzantine_outlier() {
 }
 
 #[test]
+fn w4_06_quorum_creator_activity_ignores_future_baseline_when_quorum_reached() {
+    let now = 1_800_000_000u64;
+    let t_old = 1_750_000_000u64;
+
+    // Untrusted future baseline (> now) must not block takeover once >= q servers report.
+    assert_eq!(
+        compute_quorum_creator_activity_secs(now + 10_000, &[t_old, t_old, t_old], 2, now),
+        t_old
+    );
+
+    // Positive control: valid baseline <= now still raises quorum activity when higher than reports.
+    assert_eq!(
+        compute_quorum_creator_activity_secs(now - 5, &[t_old, t_old, t_old], 2, now),
+        now - 5
+    );
+}
+
+#[test]
 fn test_s04_s05_same_child_lock_distinct_entry_hash_and_dedup() {
     let dir_guard = TempDirGuard::new("s04_s05_equiv_dedup");
     let pw = "pw";
@@ -3476,6 +3527,7 @@ fn test_s04_s05_same_child_lock_distinct_entry_hash_and_dedup() {
             child_lock: child,
             entry_hash: eh,
             retain_until_quarter: 8159,
+            manifest_revision: 1,
             write_seq: 1,
             bucket_head: [3u8; 32],
             recipient_nonce: [4u8; 32],
@@ -3571,4 +3623,2353 @@ fn test_s04_s05_same_child_lock_distinct_entry_hash_and_dedup() {
     assert!(list_final.is_lock_pub_revoked(&lock_pub2));
     assert!(list_final.is_admin_pub_revoked(&admin_pub2));
     assert_eq!(list_final.records.len(), 3);
+}
+
+#[tokio::test]
+async fn test_cosigner_veto_watcher_signs_with_archived_veto_key_after_rotation() {
+    let dir = TempDirGuard::new("cosigner_archived_veto");
+    let pw = "pw-archived-veto";
+    let (mut svc, _) = test_utils::setup_service_with_profile(&dir.0, &ACTORS.bob, "Bob", pw);
+    svc.unlock_session(pw, 600).unwrap();
+
+    // Generate V1 veto key, rotate to V2 so V1 is in archived_cosigner_veto_key_nonces
+    let mut lc = load_lifecycle_state(&mut svc, Some(pw)).unwrap();
+    let now_secs = 1_760_000_000u64;
+    let v1_pub = svc
+        .with_authorized_identity(human_money_core::AccessMode::Full, Some(pw), |_, id| {
+            let (v1_sk, _, _) = ensure_active_cosigner_veto_keypair(&mut lc, id).unwrap();
+            let _v2_pub = rotate_cosigner_veto_key(&mut lc, id, now_secs, 86_400).unwrap();
+            Ok::<_, FrontendError>(v1_sk.verifying_key().to_bytes())
+        })
+        .unwrap()
+        .unwrap();
+    save_lifecycle_state(&mut svc, &lc, Some(pw)).unwrap();
+
+    let s1_sk = SigningKey::from_bytes(&[201u8; 32]);
+    let s2_sk = SigningKey::from_bytes(&[203u8; 32]);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://127.0.0.1:{}", addr.port());
+
+    let creator_mig_sk = SigningKey::from_bytes(&[205u8; 32]);
+    let manifest = make_test_manifest(
+        &s1_sk,
+        &s2_sk,
+        &base_url,
+        &base_url,
+        creator_mig_sk.verifying_key().to_bytes(),
+        vec![v1_pub],
+    );
+    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    svc.update_l2_anchor_manifest(manifest.clone(), Some(pw))
+        .unwrap();
+
+    // Creator proposes removing Cosigner-nominated s2 (unauthorized removal -> must trigger veto!)
+    let s3_sk = SigningKey::from_bytes(&[206u8; 32]);
+    let s3 = make_server_entry(&s3_sk, "https://new.example", NominatedBy::Cosigner(0));
+    let mut malicious_prop = MigrationProposal {
+        anchor_id,
+        from_rev: 1,
+        to_rev: 2,
+        new_threshold: 2,
+        new_servers: vec![manifest.servers[0].clone(), s3],
+        retain_until_quarter: manifest.retain_until_quarter,
+        proposed_at: now_secs,
+        initiator: ProposalInitiator::Creator,
+        proposer_sig: [0u8; 64],
+        cosigner_cosigs: vec![],
+    };
+    let prop_hash = malicious_prop.core_digest().unwrap();
+    malicious_prop.proposer_sig = creator_mig_sk.sign(&prop_hash).to_bytes();
+    let freeze_status_body = serde_json::json!({
+        "anchor_id": hex::encode(anchor_id),
+        "bucket": "00".repeat(32),
+        "active_manifest": serde_json::Value::Null,
+        "last_creator_activity_secs": now_secs,
+        "bucket_freeze_state": {},
+        "voted_proposal": malicious_prop,
+        "snapshot_export": serde_json::Value::Null,
+    })
+    .to_string();
+
+    let captured_veto_sigs: Arc<Mutex<Vec<[u8; 64]>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_ref = Arc::clone(&captured_veto_sigs);
+    let expected_prop_hash = prop_hash;
+    let veto_manifest = manifest.clone();
+    let veto_proposal = malicious_prop.clone();
+    let stop_srv = Arc::new(AtomicBool::new(false));
+    let stop_srv_loop = Arc::clone(&stop_srv);
+
+    let server_task = tokio::spawn(async move {
+        while !stop_srv_loop.load(Ordering::Relaxed) {
+            if let Ok(Ok((mut stream, _))) =
+                tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept()).await
+            {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let n = stream.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&buf[..pos]);
+                    let cl = head
+                        .lines()
+                        .find_map(|l| {
+                            l.split_once(':').and_then(|(k, v)| {
+                                if k.eq_ignore_ascii_case("content-length") {
+                                    v.trim().parse::<usize>().ok()
+                                } else {
+                                    None
+                                }
+                            })
+                        })
+                        .unwrap_or(0);
+                    if buf.len() >= pos + 4 + cl {
+                        break;
+                    }
+                }
+                let raw = String::from_utf8_lossy(&buf);
+                if raw.starts_with("GET ") {
+                    let http = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                        freeze_status_body.len(),
+                        freeze_status_body
+                    );
+                    let _ = stream.write_all(http.as_bytes()).await;
+                } else {
+                    let body_str = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+                    let json: serde_json::Value = serde_json::from_str(body_str)
+                        .expect("POST ?lock_freeze request must carry valid JSON body");
+                    assert_eq!(json.get("action").and_then(|v| v.as_str()), Some("veto"));
+                    let veto: humoco_proto::MigrationVeto =
+                        serde_json::from_value(json.get("veto").unwrap().clone()).unwrap();
+                    assert_eq!(veto.proposal_hash, expected_prop_hash);
+                    assert_eq!(veto.vetoer_pub, v1_pub);
+                    assert!(
+                        veto.verify(&veto_manifest, &veto_proposal).is_ok(),
+                        "dispatched cosigner MigrationVeto signature must verify"
+                    );
+                    captured_ref.lock().unwrap().push(veto.sig);
+                    let ok_body = r#"{"status":"ok"}"#;
+                    let http = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                        ok_body.len(),
+                        ok_body
+                    );
+                    let _ = stream.write_all(http.as_bytes()).await;
+                }
+            }
+        }
+    });
+
+    let state = AppState::new(svc);
+    let session = {
+        let s = state.lock_service().unwrap();
+        state.session_token_for_service(&s).unwrap()
+    };
+    let client = sync_client::create_sync_http_client();
+    check_cosigner_vetoes(&state, &session, &client, now_secs, Some(pw))
+        .await
+        .expect("check_cosigner_vetoes must succeed using archived veto key");
+
+    stop_srv.store(true, Ordering::Relaxed);
+    server_task.await.unwrap();
+    let sigs = captured_veto_sigs.lock().unwrap();
+    assert!(
+        !sigs.is_empty(),
+        "archived veto key must dispatch MigrationVeto"
+    );
+}
+
+#[test]
+fn ws2b_option_x_unanimous_cosigners_grants_zero_timelock_while_partial_enforces_72h() {
+    let s1_sk = SigningKey::from_bytes(&[221u8; 32]);
+    let s2_sk = SigningKey::from_bytes(&[222u8; 32]);
+    let s3_sk = SigningKey::from_bytes(&[223u8; 32]);
+    let creator_sk = SigningKey::from_bytes(&[224u8; 32]);
+    let c0_sk = SigningKey::from_bytes(&[225u8; 32]);
+    let c1_sk = SigningKey::from_bytes(&[226u8; 32]);
+
+    let manifest = make_test_manifest(
+        &s1_sk,
+        &s2_sk,
+        "https://s1.example",
+        "https://s2.example",
+        creator_sk.verifying_key().to_bytes(),
+        vec![
+            c0_sk.verifying_key().to_bytes(),
+            c1_sk.verifying_key().to_bytes(),
+        ],
+    );
+    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    let s3 = make_server_entry(&s3_sk, "https://s3.example", NominatedBy::Creator);
+    let new_servers = vec![s3, manifest.servers[1].clone()];
+    let now_secs = 1_760_000_100u64;
+
+    let mut prop_partial = l2_rotation::build_creator_rotation_proposal(
+        anchor_id,
+        &manifest,
+        2,
+        new_servers,
+        now_secs,
+        &creator_sk,
+    )
+    .unwrap();
+    l2_rotation::cosign_proposal_as_cosigner(&mut prop_partial, &manifest, 0, &c0_sk).unwrap();
+    let Some(StoredRotationPhase::Proposed {
+        effective_at_secs: partial_eff,
+        ..
+    }) = compute_proposal_phase(&manifest, prop_partial.clone(), &[None, None], 2, now_secs)
+    else {
+        panic!("quorum acks must produce Proposed phase");
+    };
+    assert_eq!(
+        partial_eff,
+        now_secs + humoco_proto::PROPOSAL_TIMELOCK_SECS,
+        "missing cosigner 1 must enforce 72h timelock"
+    );
+
+    let mut prop_unanimous = prop_partial;
+    l2_rotation::cosign_proposal_as_cosigner(&mut prop_unanimous, &manifest, 1, &c1_sk).unwrap();
+    let Some(StoredRotationPhase::Proposed {
+        effective_at_secs: unanimous_eff,
+        ..
+    }) = compute_proposal_phase(&manifest, prop_unanimous, &[None, None], 2, now_secs)
+    else {
+        panic!("unanimous acks must produce Proposed phase");
+    };
+    assert_eq!(
+        unanimous_eff, now_secs,
+        "Option X: unanimous creator + all cosigners must grant 0s timelock"
+    );
+}
+
+#[allow(clippy::type_complexity)]
+fn spawn_mock_veto_committee_endpoint(
+    listener: tokio::net::TcpListener,
+    status_body: String,
+    info_body: String,
+    healthy: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+) -> (
+    Arc<Mutex<Vec<(humoco_proto::ProposalInitiator, [u8; 32])>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let vetos: Arc<Mutex<Vec<(humoco_proto::ProposalInitiator, [u8; 32])>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let vetos_ref = Arc::clone(&vetos);
+    let handle = tokio::spawn(async move {
+        while !stop.load(Ordering::Relaxed) {
+            if let Ok(Ok((mut stream, _))) =
+                tokio::time::timeout(std::time::Duration::from_millis(40), listener.accept()).await
+            {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut header_end_opt = None;
+                let mut content_len = 0usize;
+                loop {
+                    let read_res = tokio::time::timeout(
+                        std::time::Duration::from_millis(200),
+                        stream.read(&mut chunk),
+                    )
+                    .await;
+                    let Ok(Ok(n)) = read_res else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if header_end_opt.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let h_end = pos + 4;
+                            header_end_opt = Some(h_end);
+                            let headers_str = String::from_utf8_lossy(&buf[..pos]);
+                            for line in headers_str.lines() {
+                                if let Some((name, val)) = line.split_once(':') {
+                                    if name.trim().eq_ignore_ascii_case("content-length") {
+                                        content_len = val.trim().parse::<usize>().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(h_end) = header_end_opt {
+                        if buf.len() >= h_end.saturating_add(content_len) {
+                            break;
+                        }
+                    }
+                }
+                if !healthy.load(Ordering::Relaxed) {
+                    let err = r#"{"error":"unavailable"}"#;
+                    let http = format!(
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\n\r\n{}",
+                        err.len(),
+                        err
+                    );
+                    write_http_response(&mut stream, http.as_bytes()).await;
+                    continue;
+                }
+                let raw = String::from_utf8_lossy(&buf);
+                let body = if raw.starts_with("POST ") {
+                    let body_str = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(body_str) {
+                        if let Some(v_val) = json.get("veto") {
+                            if let Ok(veto) =
+                                serde_json::from_value::<humoco_proto::MigrationVeto>(v_val.clone())
+                            {
+                                vetos_ref.lock().unwrap().push((
+                                    humoco_proto::ProposalInitiator::Creator,
+                                    veto.proposal_hash,
+                                ));
+                            }
+                        }
+                    }
+                    r#"{"status":"ok"}"#.to_string()
+                } else if raw.contains("lock_freeze") {
+                    status_body.clone()
+                } else {
+                    info_body.clone()
+                };
+                let http = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                write_http_response(&mut stream, http.as_bytes()).await;
+            }
+        }
+    });
+    (vetos, handle)
+}
+
+#[tokio::test]
+async fn ws2_cosigner_auto_vetoes_unconsented_creator_removal_of_own_server() {
+    let dir = TempDirGuard::new("ws2_cosigner_unconsented_veto");
+    let pw = "pw-ws2-cosigner";
+    let (mut svc, _) = test_utils::setup_service_with_profile(&dir.0, &ACTORS.bob, "Bob", pw);
+    svc.unlock_session(pw, 600).unwrap();
+
+    let mut lc = load_lifecycle_state(&mut svc, Some(pw)).unwrap();
+    let v_sk = svc
+        .with_authorized_identity(human_money_core::AccessMode::Full, Some(pw), |_, id| {
+            Ok::<_, FrontendError>(ensure_active_cosigner_veto_keypair(&mut lc, id).unwrap().0)
+        })
+        .unwrap()
+        .unwrap();
+    let v_pub = v_sk.verifying_key().to_bytes();
+    save_lifecycle_state(&mut svc, &lc, Some(pw)).unwrap();
+
+    let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base1 = format!("http://127.0.0.1:{}", l1.local_addr().unwrap().port());
+    let base2 = format!("http://127.0.0.1:{}", l2.local_addr().unwrap().port());
+    let s1_sk = SigningKey::from_bytes(&[231u8; 32]);
+    let s2_sk = SigningKey::from_bytes(&[232u8; 32]);
+    let s3_sk = SigningKey::from_bytes(&[233u8; 32]);
+    let creator_sk = SigningKey::from_bytes(&[234u8; 32]);
+    let s3_entry = make_server_entry(&s3_sk, "https://s3.example", NominatedBy::Creator);
+    let manifest = make_test_manifest(
+        &s1_sk,
+        &s2_sk,
+        &base1,
+        &base2,
+        creator_sk.verifying_key().to_bytes(),
+        vec![v_pub],
+    );
+    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    svc.update_l2_anchor_manifest(manifest.clone(), Some(pw))
+        .unwrap();
+
+    // Unconsented Creator proposal removing Cosigner(0)'s seat s2 and replacing with creator seat s3.
+    let mut prop_unconsented = MigrationProposal {
+        anchor_id,
+        from_rev: 1,
+        to_rev: 2,
+        new_threshold: 2,
+        new_servers: vec![manifest.servers[0].clone(), s3_entry],
+        retain_until_quarter: manifest.retain_until_quarter,
+        proposed_at: 1_760_000_000,
+        initiator: ProposalInitiator::Creator,
+        proposer_sig: [0u8; 64],
+        cosigner_cosigs: Vec::new(),
+    };
+    let prop_hash = prop_unconsented.core_digest().unwrap();
+    prop_unconsented.proposer_sig = creator_sk.sign(&prop_hash).to_bytes();
+
+    // Positive control: identical proposal WITH Cosigner(0)'s co-signature must NOT be vetoed.
+    let mut prop_consented = prop_unconsented.clone();
+    l2_rotation::cosign_proposal_as_cosigner(&mut prop_consented, &manifest, 0, &v_sk).unwrap();
+    let status_unconsented = serde_json::json!({
+        "anchor_id": hex::encode(anchor_id), "bucket": "00".repeat(32),
+        "active_manifest": serde_json::Value::Null, "last_creator_activity_secs": 1_760_000_000u64,
+        "bucket_freeze_state": {}, "voted_proposal": prop_unconsented, "snapshot_export": serde_json::Value::Null,
+    })
+    .to_string();
+    let status_consented = serde_json::json!({
+        "anchor_id": hex::encode(anchor_id), "bucket": "00".repeat(32),
+        "active_manifest": serde_json::Value::Null, "last_creator_activity_secs": 1_760_000_000u64,
+        "bucket_freeze_state": {}, "voted_proposal": prop_consented, "snapshot_export": serde_json::Value::Null,
+    })
+    .to_string();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let (vetos1, h1) = spawn_mock_veto_committee_endpoint(
+        l1,
+        status_unconsented,
+        String::new(),
+        Arc::new(AtomicBool::new(true)),
+        Arc::clone(&stop),
+    );
+    let (_vetos2, h2) = spawn_mock_veto_committee_endpoint(
+        l2,
+        status_consented,
+        String::new(),
+        Arc::new(AtomicBool::new(true)),
+        Arc::clone(&stop),
+    );
+
+    let state = AppState::new(svc);
+    let session = state
+        .session_token_for_service(&state.lock_service().unwrap())
+        .unwrap();
+    let client = sync_client::create_sync_http_client();
+
+    check_cosigner_vetoes(&state, &session, &client, 1_760_000_005, Some(pw))
+        .await
+        .unwrap();
+    stop_and_join_mocks(stop, vec![h1, h2]).await;
+    let sent = vetos1.lock().unwrap();
+    assert_eq!(
+        sent.len(),
+        1,
+        "cosigner must veto only the unconsented proposal and skip its own co-signed proposal"
+    );
+    assert_eq!(sent[0].1, prop_hash);
+}
+
+#[tokio::test]
+async fn ws2_creator_vetoes_cosigner_takeover_while_active() {
+    let dir = TempDirGuard::new("ws2_creator_takeover_veto");
+    let pw = "pw-ws2-creator";
+    let (mut svc, _) = test_utils::setup_service_with_profile(&dir.0, &ACTORS.alice, "Alice", pw);
+    svc.unlock_session(pw, 600).unwrap();
+
+    let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base1 = format!("http://127.0.0.1:{}", l1.local_addr().unwrap().port());
+    let base2 = format!("http://127.0.0.1:{}", l2.local_addr().unwrap().port());
+
+    let s1_sk = SigningKey::from_bytes(&[241u8; 32]);
+    let s2_sk = SigningKey::from_bytes(&[242u8; 32]);
+    let s3_sk = SigningKey::from_bytes(&[243u8; 32]);
+    let s4_sk = SigningKey::from_bytes(&[244u8; 32]);
+    let c0_sk = SigningKey::from_bytes(&[245u8; 32]);
+    let creator_nonce = vec![0x88u8; 32];
+    let creator_mig_sk = svc
+        .with_authorized_identity(human_money_core::AccessMode::Full, Some(pw), |_, id| {
+            Ok::<_, FrontendError>(
+                l2_gateway::derive_anchor_mig_signing_key(id, &creator_nonce).unwrap(),
+            )
+        })
+        .unwrap()
+        .unwrap();
+
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let s1 = make_server_entry(&s1_sk, &base1, NominatedBy::Creator);
+    let s2 = make_server_entry(&s2_sk, &base2, NominatedBy::Creator);
+    let s3 = make_server_entry(&s3_sk, "https://s3.example", NominatedBy::Cosigner(0));
+    let s4 = make_server_entry(&s4_sk, "https://s4.example", NominatedBy::Cosigner(0));
+    let manifest = AnchorManifest {
+        revision: 1,
+        threshold: 2,
+        servers: vec![s1.clone(), s2.clone(), s3.clone()],
+        authority: AnchorAuthority {
+            creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
+            cosigner_mig_pubs: vec![c0_sk.verifying_key().to_bytes()],
+        },
+        migration_chain: vec![],
+        issued_at_ms: 1_760_000_000_000,
+        retain_until_quarter: retain_q,
+    };
+    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    let tickets = make_genesis_tickets(
+        anchor_id,
+        retain_q,
+        1_760_000_000,
+        &[&s1_sk, &s2_sk, &s3_sk],
+    );
+    svc.register_l2_anchor_template_with_nonce(
+        manifest.clone(),
+        tickets,
+        Some(&creator_nonce),
+        Some(pw),
+    )
+    .unwrap();
+
+    // Proposal A (positive control): Creator's own proposal must NOT be vetoed.
+    let prop_creator = l2_rotation::build_creator_rotation_proposal(
+        anchor_id,
+        &manifest,
+        2,
+        vec![s1.clone(), s3.clone()],
+        1_760_000_000,
+        &creator_mig_sk,
+    )
+    .unwrap();
+    // Proposal B: Cosigner emergency takeover while creator is active -> must ALWAYS veto!
+    let prop_takeover = l2_rotation::build_cosigner_takeover_proposal(
+        anchor_id,
+        &manifest,
+        2,
+        vec![s3, s4],
+        1_760_000_001,
+        0,
+        &c0_sk,
+        1_760_000_000,
+        1_760_000_001 + humoco_proto::CREATOR_INACTIVITY_TAKEOVER_SECS,
+    )
+    .unwrap();
+    let takeover_hash = prop_takeover.core_digest().unwrap();
+
+    let body1 = serde_json::json!({
+        "anchor_id": hex::encode(anchor_id), "bucket": "00".repeat(32),
+        "active_manifest": serde_json::Value::Null, "last_creator_activity_secs": 1_760_000_000u64,
+        "bucket_freeze_state": {}, "voted_proposal": prop_creator, "snapshot_export": serde_json::Value::Null,
+    })
+    .to_string();
+    let body2 = serde_json::json!({
+        "anchor_id": hex::encode(anchor_id), "bucket": "00".repeat(32),
+        "active_manifest": serde_json::Value::Null, "last_creator_activity_secs": 1_760_000_000u64,
+        "bucket_freeze_state": {}, "voted_proposal": prop_takeover, "snapshot_export": serde_json::Value::Null,
+    })
+    .to_string();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let (vetos1, h1) = spawn_mock_veto_committee_endpoint(
+        l1,
+        body1,
+        String::new(),
+        Arc::new(AtomicBool::new(true)),
+        Arc::clone(&stop),
+    );
+    let (_vetos2, h2) = spawn_mock_veto_committee_endpoint(
+        l2,
+        body2,
+        String::new(),
+        Arc::new(AtomicBool::new(true)),
+        Arc::clone(&stop),
+    );
+
+    let state = AppState::new(svc);
+    let session = state
+        .session_token_for_service(&state.lock_service().unwrap())
+        .unwrap();
+    let client = sync_client::create_sync_http_client();
+    check_creator_vetoes(&state, &session, &client, 1_760_000_005, Some(pw))
+        .await
+        .unwrap();
+    stop_and_join_mocks(stop, vec![h1, h2]).await;
+
+    let sent = vetos1.lock().unwrap();
+    assert_eq!(
+        sent.len(),
+        1,
+        "active creator must veto ONLY the Cosigner takeover proposal, not its own proposal"
+    );
+    assert_eq!(sent[0].1, takeover_hash);
+}
+
+#[tokio::test]
+async fn test_background_lifecycle_tick_creator_auto_vetoes_takeover_partial_committee_and_is_idempotent(
+) {
+    let dir = TempDirGuard::new("bg_tick_creator_veto");
+    let pw = "pw-bg-creator";
+    let (mut svc, _) = test_utils::setup_service_with_profile(&dir.0, &ACTORS.alice, "Alice", pw);
+    svc.unlock_session(pw, 600).unwrap();
+
+    let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base1 = format!("http://127.0.0.1:{}", l1.local_addr().unwrap().port());
+    let base2 = format!("http://127.0.0.1:{}", l2.local_addr().unwrap().port());
+
+    let s1_sk = SigningKey::from_bytes(&[101u8; 32]);
+    let s2_sk = SigningKey::from_bytes(&[102u8; 32]);
+    let s3_sk = SigningKey::from_bytes(&[103u8; 32]);
+    let c0_sk = SigningKey::from_bytes(&[104u8; 32]);
+    let creator_nonce = vec![0x71u8; 32];
+    let creator_mig_sk = svc
+        .with_authorized_identity(human_money_core::AccessMode::Full, Some(pw), |_, id| {
+            Ok::<_, FrontendError>(
+                l2_gateway::derive_anchor_mig_signing_key(id, &creator_nonce).unwrap(),
+            )
+        })
+        .unwrap()
+        .unwrap();
+
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let s1 = make_server_entry(&s1_sk, &base1, NominatedBy::Creator);
+    let s2 = make_server_entry(&s2_sk, &base2, NominatedBy::Cosigner(0));
+    let s3 = make_server_entry(&s3_sk, "https://s3-bg.example", NominatedBy::Cosigner(0));
+    let manifest = AnchorManifest {
+        revision: 1,
+        threshold: 2,
+        servers: vec![s1, s2.clone()],
+        authority: AnchorAuthority {
+            creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
+            cosigner_mig_pubs: vec![c0_sk.verifying_key().to_bytes()],
+        },
+        migration_chain: vec![],
+        issued_at_ms: 1_760_000_000_000,
+        retain_until_quarter: retain_q,
+    };
+    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    let tickets = make_genesis_tickets(anchor_id, retain_q, 1_760_000_000, &[&s1_sk, &s2_sk]);
+    svc.register_l2_anchor_template_with_nonce(
+        manifest.clone(),
+        tickets,
+        Some(&creator_nonce),
+        Some(pw),
+    )
+    .unwrap();
+
+    // Cosigner takeover replacing creator seat s1; S1 returns 404 on ?lock_freeze while S2 holds voted_proposal.
+    let prop_takeover = l2_rotation::build_cosigner_takeover_proposal(
+        anchor_id,
+        &manifest,
+        2,
+        vec![s2, s3],
+        1_760_000_000,
+        0,
+        &c0_sk,
+        1_760_000_000,
+        1_760_000_000 + humoco_proto::CREATOR_INACTIVITY_TAKEOVER_SECS,
+    )
+    .unwrap();
+    let prop_hash = prop_takeover.core_digest().unwrap();
+    let body2 = serde_json::json!({
+        "anchor_id": hex::encode(anchor_id), "bucket": "00".repeat(32),
+        "active_manifest": serde_json::Value::Null, "last_creator_activity_secs": 1_760_000_000u64,
+        "bucket_freeze_state": {}, "voted_proposal": prop_takeover, "snapshot_export": serde_json::Value::Null,
+    })
+    .to_string();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let (_v1, h1) = spawn_mock_veto_committee_endpoint(
+        l1,
+        String::new(),
+        String::new(),
+        Arc::new(AtomicBool::new(false)),
+        Arc::clone(&stop),
+    );
+    let (vetos2, h2) = spawn_mock_veto_committee_endpoint(
+        l2,
+        body2,
+        String::new(),
+        Arc::new(AtomicBool::new(true)),
+        Arc::clone(&stop),
+    );
+
+    // 1. Locked/inactive session must skip without sending vetoes.
+    svc.lock_session();
+    let state = AppState::new(svc);
+    maybe_run_background_lifecycle_tick(&state).await;
+    assert!(vetos2.lock().unwrap().is_empty());
+
+    // 2. Active session must detect Cosigner takeover on Server B and send creator veto.
+    state
+        .lock_service()
+        .unwrap()
+        .unlock_session(pw, 600)
+        .unwrap();
+    state.set_cached_internal_lifecycle(Some(crate::settings::InternalLifecycleState::default()));
+    maybe_run_background_lifecycle_tick(&state).await;
+    assert_eq!(vetos2.lock().unwrap().len(), 1);
+    assert_eq!(vetos2.lock().unwrap()[0].1, prop_hash);
+    assert_eq!(
+        load_lifecycle_state(&mut state.lock_service().unwrap(), None)
+            .unwrap()
+            .auto_vetoes_sent,
+        1
+    );
+
+    // 3. Back-to-back background tick must remain idempotent via tick cooldown (zero duplicate vetoes).
+    maybe_run_background_lifecycle_tick(&state).await;
+    assert_eq!(vetos2.lock().unwrap().len(), 1);
+    assert_eq!(
+        load_lifecycle_state(&mut state.lock_service().unwrap(), None)
+            .unwrap()
+            .auto_vetoes_sent,
+        1
+    );
+    stop_and_join_mocks(stop, vec![h1, h2]).await;
+}
+
+#[tokio::test]
+async fn test_background_lifecycle_tick_cosigner_auto_vetoes_unconsented_rotation_under_dailypay_pin_session(
+) {
+    let dir = TempDirGuard::new("bg_tick_cosigner_dailypay");
+    let pw = "pw-bg-cosigner";
+    let pin = "123456";
+    let (mut svc, _) = test_utils::setup_service_with_profile(&dir.0, &ACTORS.bob, "Bob", pw);
+    svc.unlock_session(pw, 600).unwrap();
+
+    let mut lc = load_lifecycle_state(&mut svc, Some(pw)).unwrap();
+    let v_pub = svc
+        .with_authorized_identity(human_money_core::AccessMode::Full, Some(pw), |_, id| {
+            Ok::<_, FrontendError>(
+                ensure_active_cosigner_veto_keypair(&mut lc, id)
+                    .unwrap()
+                    .0
+                    .verifying_key()
+                    .to_bytes(),
+            )
+        })
+        .unwrap()
+        .unwrap();
+    save_lifecycle_state(&mut svc, &lc, Some(pw)).unwrap();
+
+    svc.enable_secondary_auth(pw, pin, human_money_core::SecondaryScope::DailyPay)
+        .unwrap();
+    let folder = svc.list_profiles().unwrap()[0].folder_name.clone();
+    svc.logout();
+    let mode = svc
+        .login_with_secondary(&folder, pin, false, "test-id".into())
+        .unwrap();
+    assert_eq!(mode, human_money_core::AccessMode::DailyPay);
+    svc.unlock_secondary_session(pin, 600).unwrap();
+
+    let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base1 = format!("http://127.0.0.1:{}", l1.local_addr().unwrap().port());
+    let base2 = format!("http://127.0.0.1:{}", l2.local_addr().unwrap().port());
+
+    let s1_sk = SigningKey::from_bytes(&[111u8; 32]);
+    let s2_sk = SigningKey::from_bytes(&[112u8; 32]);
+    let creator_sk = SigningKey::from_bytes(&[113u8; 32]);
+    let s3_sk = SigningKey::from_bytes(&[114u8; 32]);
+    let s3 = make_server_entry(
+        &s3_sk,
+        "https://s3-bg-cosigner.example",
+        NominatedBy::Creator,
+    );
+    let manifest = make_test_manifest(
+        &s1_sk,
+        &s2_sk,
+        &base1,
+        &base2,
+        creator_sk.verifying_key().to_bytes(),
+        vec![v_pub],
+    );
+    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    svc.update_l2_anchor_manifest(manifest.clone(), Some(pw))
+        .unwrap();
+
+    let mut prop = MigrationProposal {
+        anchor_id,
+        from_rev: 1,
+        to_rev: 2,
+        new_threshold: 2,
+        new_servers: vec![manifest.servers[0].clone(), s3],
+        retain_until_quarter: manifest.retain_until_quarter,
+        proposed_at: 1_760_000_000,
+        initiator: ProposalInitiator::Creator,
+        proposer_sig: [0u8; 64],
+        cosigner_cosigs: Vec::new(),
+    };
+    let prop_hash = prop.core_digest().unwrap();
+    prop.proposer_sig = creator_sk.sign(&prop_hash).to_bytes();
+    let status_body = serde_json::json!({
+        "anchor_id": hex::encode(anchor_id), "bucket": "00".repeat(32),
+        "active_manifest": serde_json::Value::Null, "last_creator_activity_secs": 1_760_000_000u64,
+        "bucket_freeze_state": {}, "voted_proposal": prop, "snapshot_export": serde_json::Value::Null,
+    })
+    .to_string();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let (vetos1, h1) = spawn_mock_veto_committee_endpoint(
+        l1,
+        status_body.clone(),
+        String::new(),
+        Arc::new(AtomicBool::new(true)),
+        Arc::clone(&stop),
+    );
+    let (_v2, h2) = spawn_mock_veto_committee_endpoint(
+        l2,
+        status_body,
+        String::new(),
+        Arc::new(AtomicBool::new(true)),
+        Arc::clone(&stop),
+    );
+
+    let state = AppState::new(svc);
+    // Warm up session cache before switching to DailyPay timeout / active session check.
+    state.set_cached_internal_lifecycle(Some(crate::settings::InternalLifecycleState::default()));
+    // Under DailyPay unlocked session (password = None), background tick must send cosigner veto and stay idempotent.
+    maybe_run_background_lifecycle_tick(&state).await;
+    assert_eq!(vetos1.lock().unwrap().len(), 1);
+    assert_eq!(vetos1.lock().unwrap()[0].1, prop_hash);
+    assert_eq!(
+        load_lifecycle_state(&mut state.lock_service().unwrap(), None)
+            .unwrap()
+            .auto_vetoes_sent,
+        1
+    );
+
+    maybe_run_background_lifecycle_tick(&state).await;
+    assert_eq!(vetos1.lock().unwrap().len(), 1);
+    assert_eq!(
+        load_lifecycle_state(&mut state.lock_service().unwrap(), None)
+            .unwrap()
+            .auto_vetoes_sent,
+        1
+    );
+    stop_and_join_mocks(stop, vec![h1, h2]).await;
+}
+
+#[test]
+fn select_rotation_proposal_enforces_universal_threshold_floor_and_blocks_lowering() {
+    let s1_sk = SigningKey::from_bytes(&[11u8; 32]);
+    let s2_sk = SigningKey::from_bytes(&[12u8; 32]);
+    let s3_sk = SigningKey::from_bytes(&[13u8; 32]);
+    let creator_mig_sk = SigningKey::from_bytes(&[14u8; 32]);
+    let cosigner_sk = SigningKey::from_bytes(&[15u8; 32]);
+    let retain_q = humoco_proto::encode_quarter(2035, 4).unwrap();
+    let now0 = 1_760_000_100;
+
+    // 1. Positive control: 3-of-N with threshold=2 (creator-only) shrinking 3 -> 2 keeps threshold=2 == manifest.threshold.
+    let manifest_2of3_creator = AnchorManifest {
+        revision: 1,
+        threshold: 2,
+        servers: vec![
+            make_server_entry(&s1_sk, "https://s1.example", NominatedBy::Creator),
+            make_server_entry(&s2_sk, "https://s2.example", NominatedBy::Creator),
+            make_server_entry(&s3_sk, "https://s3.example", NominatedBy::Creator),
+        ],
+        authority: human_money_core::humoco_proto::AnchorAuthority {
+            creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
+            cosigner_mig_pubs: vec![],
+        },
+        migration_chain: vec![],
+        issued_at_ms: 1_760_000_000_000,
+        retain_until_quarter: retain_q,
+    };
+    let anchor_pos = manifest_2of3_creator.rev1_anchor_id().unwrap();
+    let failed_pos = HashSet::from([s3_sk.verifying_key().to_bytes()]);
+    let prop_ok = select_rotation_proposal(
+        anchor_pos,
+        &manifest_2of3_creator,
+        &failed_pos,
+        Some(&creator_mig_sk),
+        None,
+        &SecurityPolicy::default(),
+        &InternalLifecycleState::default(),
+        &ServerOffenderList::new(),
+        now0,
+    )
+    .expect("3 -> 2 server shrink preserving threshold=2 must remain allowed");
+    assert_eq!(prop_ok.new_threshold, 2);
+
+    // 2. Creator-only 3-of-3 (`cosigner_mig_pubs == []`) losing 1 server -> new_threshold = 2 < 3.
+    //    `humoco-proto` permits creator lowering on empty cosigners, so ONLY `rotation_policy.rs:184` blocks it!
+    let mut manifest_3of3_creator = manifest_2of3_creator;
+    manifest_3of3_creator.threshold = 3;
+    let anchor_3 = manifest_3of3_creator.rev1_anchor_id().unwrap();
+    assert!(
+        select_rotation_proposal(
+            anchor_3,
+            &manifest_3of3_creator,
+            &failed_pos,
+            Some(&creator_mig_sk),
+            None,
+            &SecurityPolicy::default(),
+            &InternalLifecycleState::default(),
+            &ServerOffenderList::new(),
+            now0,
+        )
+        .is_none(),
+        "#8a Opt 1: unilateral creator rotation must not lower threshold (3 -> 2)"
+    );
+
+    // 3. 2-of-2 with NON-EMPTY cosigner_mig_pubs via cosigner takeover (creator inactive > 30d):
+    //    shrinking N=2 -> N=1 would drop threshold 2 -> 1 and must return None.
+    let manifest_2of2 = AnchorManifest {
+        revision: 1,
+        threshold: 2,
+        servers: vec![
+            make_server_entry(&s1_sk, "https://s1.example", NominatedBy::Creator),
+            make_server_entry(&s2_sk, "https://s2.example", NominatedBy::Cosigner(0)),
+        ],
+        authority: human_money_core::humoco_proto::AnchorAuthority {
+            creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
+            cosigner_mig_pubs: vec![cosigner_sk.verifying_key().to_bytes()],
+        },
+        migration_chain: vec![],
+        issued_at_ms: 1_760_000_000_000,
+        retain_until_quarter: retain_q,
+    };
+    let anchor_2 = manifest_2of2.rev1_anchor_id().unwrap();
+    let failed_2 = HashSet::from([s2_sk.verifying_key().to_bytes()]);
+    let past_inactivity_now = 1_760_000_000 + 2_600_000;
+    assert!(
+        select_rotation_proposal(
+            anchor_2,
+            &manifest_2of2,
+            &failed_2,
+            None,
+            Some((0, &cosigner_sk, 1_760_000_000)),
+            &SecurityPolicy::default(),
+            &InternalLifecycleState::default(),
+            &ServerOffenderList::new(),
+            past_inactivity_now,
+        )
+        .is_none(),
+        "#8a Opt 1: must never drop threshold >= 2 down to 1 even when cosigner_mig_pubs is non-empty"
+    );
+}
+
+#[test]
+fn cosigner_auto_veto_rejects_threshold_change_and_unapproved_seat_expansion() {
+    let s1_sk = SigningKey::from_bytes(&[21u8; 32]);
+    let s2_sk = SigningKey::from_bytes(&[22u8; 32]);
+    let s3_sk = SigningKey::from_bytes(&[23u8; 32]);
+    let creator_mig_sk = SigningKey::from_bytes(&[24u8; 32]);
+    let cosigner_sk = SigningKey::from_bytes(&[25u8; 32]);
+    let retain_q = humoco_proto::encode_quarter(2035, 4).unwrap();
+    let manifest = AnchorManifest {
+        revision: 1,
+        threshold: 2,
+        servers: vec![
+            make_server_entry(&s1_sk, "https://s1.example", NominatedBy::Creator),
+            make_server_entry(&s2_sk, "https://s2.example", NominatedBy::Cosigner(0)),
+        ],
+        authority: human_money_core::humoco_proto::AnchorAuthority {
+            creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
+            cosigner_mig_pubs: vec![cosigner_sk.verifying_key().to_bytes()],
+        },
+        migration_chain: vec![],
+        issued_at_ms: 1_760_000_000_000,
+        retain_until_quarter: retain_q,
+    };
+    let anchor_id = manifest.rev1_anchor_id().unwrap();
+
+    // 1. Creator tries raising threshold 2 -> 3 by adding a creator seat without unanimous consent
+    let mut prop_expand = MigrationProposal {
+        anchor_id,
+        from_rev: 1,
+        to_rev: 2,
+        new_threshold: 3,
+        new_servers: vec![
+            manifest.servers[0].clone(),
+            manifest.servers[1].clone(),
+            make_server_entry(&s3_sk, "https://s3.example", NominatedBy::Creator),
+        ],
+        retain_until_quarter: manifest.retain_until_quarter,
+        proposed_at: 1_760_000_100,
+        initiator: humoco_proto::ProposalInitiator::Creator,
+        proposer_sig: [0u8; 64],
+        cosigner_cosigs: vec![],
+    };
+    let d1 = prop_expand.core_digest().unwrap();
+    prop_expand.proposer_sig = creator_mig_sk.sign(&d1).to_bytes();
+    assert!(
+        !evaluate_polled_proposals_for_veto(&manifest, &[prop_expand], 0).is_empty(),
+        "#12: creator expanding committee / changing threshold without cosigner unanimity must be vetoed"
+    );
+
+    // 2. Same seat count expansion preserving threshold 2 -> 2 by adding another creator seat without unanimity
+    let mut prop_seat_pack = MigrationProposal {
+        anchor_id,
+        from_rev: 1,
+        to_rev: 2,
+        new_threshold: 2,
+        new_servers: vec![
+            manifest.servers[0].clone(),
+            manifest.servers[1].clone(),
+            make_server_entry(&s3_sk, "https://s3.example", NominatedBy::Creator),
+        ],
+        retain_until_quarter: manifest.retain_until_quarter,
+        proposed_at: 1_760_000_100,
+        initiator: humoco_proto::ProposalInitiator::Creator,
+        proposer_sig: [0u8; 64],
+        cosigner_cosigs: vec![],
+    };
+    let d2 = prop_seat_pack.core_digest().unwrap();
+    prop_seat_pack.proposer_sig = creator_mig_sk.sign(&d2).to_bytes();
+    assert!(
+        !evaluate_polled_proposals_for_veto(&manifest, &[prop_seat_pack], 0).is_empty(),
+        "#12: unapproved creator seat expansion without unanimous consent must be vetoed"
+    );
+}
+
+#[tokio::test]
+async fn discover_anchor_manifest_skips_forked_higher_revision_mirror() {
+    let dir = TempDirGuard::new("disc_fork_skip");
+    let pw = "pw-disc-fork";
+    let (mut svc, _) =
+        test_utils::setup_service_with_profile(&dir.0, &test_utils::ACTORS.alice, "Alice", pw);
+    svc.unlock_session(pw, 600).unwrap();
+
+    let (s1_sk, s2a_sk, s2b_sk, s3b_sk) = (
+        SigningKey::from_bytes(&[141u8; 32]),
+        SigningKey::from_bytes(&[142u8; 32]),
+        SigningKey::from_bytes(&[143u8; 32]),
+        SigningKey::from_bytes(&[144u8; 32]),
+    );
+    let creator_mig_sk = SigningKey::from_bytes(&[145u8; 32]);
+    let now0 = 1_760_000_000u64;
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let rev1 = AnchorManifest {
+        revision: 1,
+        threshold: 1,
+        servers: vec![make_server_entry(
+            &s1_sk,
+            "https://s1.example",
+            NominatedBy::Creator,
+        )],
+        authority: AnchorAuthority {
+            creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
+            cosigner_mig_pubs: vec![],
+        },
+        migration_chain: vec![],
+        issued_at_ms: now0 * 1000,
+        retain_until_quarter: retain_q,
+    };
+    let aid = rev1.rev1_anchor_id().unwrap();
+    let step_manifest = |prev: &AnchorManifest,
+                         prev_sk: &SigningKey,
+                         next_sk: &SigningKey,
+                         url: &str,
+                         to_rev: u64| {
+        let next_srv = make_server_entry(next_sk, url, NominatedBy::Creator);
+        let mut prop = MigrationProposal {
+            anchor_id: aid,
+            from_rev: to_rev - 1,
+            to_rev,
+            new_threshold: 1,
+            new_servers: vec![next_srv],
+            retain_until_quarter: retain_q,
+            proposed_at: now0 + to_rev * 10,
+            initiator: ProposalInitiator::Creator,
+            proposer_sig: [0u8; 64],
+            cosigner_cosigs: vec![],
+        };
+        let ph = prop.core_digest().unwrap();
+        prop.proposer_sig = creator_mig_sk.sign(&ph).to_bytes();
+        let mut snap_exp = make_freeze_export(aid, prev_sk, retain_q, ph, now0 + to_rev * 10);
+        snap_exp.snapshot.from_rev = to_rev - 1;
+        snap_exp.snapshot.state_hash =
+            humoco_proto::compute_freeze_state_hash(&aid, to_rev - 1, &[], &[]).unwrap();
+        snap_exp.snapshot.sig = prev_sk.sign(&snap_exp.snapshot.digest()).to_bytes();
+        let res = resolve_import_union(&aid, prev, &prop, &[snap_exp], &[], 0).unwrap();
+        let acks = vec![make_signed_import_ack(
+            aid,
+            ph,
+            to_rev,
+            res.imported_state_hash,
+            retain_q,
+            now0 + to_rev * 10 + 1,
+            next_sk,
+        )];
+        let csigs = make_signed_commit_sigs(
+            aid,
+            ph,
+            to_rev,
+            res.imported_state_hash,
+            now0 + to_rev * 10 + 2,
+            &[prev_sk],
+        );
+        l2_rotation::assemble_migrated_manifest(
+            prev,
+            &aid,
+            prop,
+            res.imported_state_hash,
+            acks,
+            csigs,
+        )
+        .unwrap()
+        .0
+    };
+
+    let rev2_a = step_manifest(&rev1, &s1_sk, &s2a_sk, "https://s2a.example", 2);
+    let rev2_b = step_manifest(&rev1, &s1_sk, &s2b_sk, "https://s2b.example", 2);
+    let rev3_b = step_manifest(&rev2_b, &s2b_sk, &s3b_sk, "https://s3b.example", 3);
+    svc.update_l2_anchor_manifest(rev2_a.clone(), Some(pw))
+        .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mirror_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let rev3_bytes = serde_json::to_vec(&rev3_b).unwrap();
+    let mirror_task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            if stream.read(&mut buf).await.is_ok() {
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                    rev3_bytes.len()
+                );
+                if stream.write_all(hdr.as_bytes()).await.is_ok()
+                    && stream.write_all(&rev3_bytes).await.is_err()
+                {
+                    break;
+                }
+            }
+        }
+    });
+
+    let mut policy = SecurityPolicy::default();
+    policy.public_syncs.push(crate::settings::StoredPublicSync {
+        read_url: mirror_url.clone(),
+        write_url: mirror_url,
+        drop_pub: "11".repeat(32),
+        register_url: None,
+        access_pubkey: "22".repeat(32),
+        enabled: true,
+        authorized_channels: vec![],
+        status: "active".into(),
+        sunset_at: None,
+        revocation_reason: None,
+        replacement: None,
+        is_starter_sync: false,
+        registration_mode: None,
+        backup_ttl_days: None,
+    });
+    let state = AppState::new(svc);
+    let session = state.begin_session_op().unwrap();
+    {
+        let mut s = state.lock_service().unwrap();
+        state
+            .save_security_policy(&mut s, policy, Some(pw))
+            .unwrap();
+    }
+    let client = sync_client::create_sync_http_client();
+    let discovered = discover_anchor_manifest(&state, &session, &client, &aid, None, &[], Some(pw))
+        .await
+        .unwrap()
+        .expect("local manifest must survive mirror fork");
+    mirror_task.abort();
+    assert_eq!(
+        discovered.revision, 2,
+        "#5b: forked rev3 mirror must be ignored"
+    );
+    assert_eq!(
+        discovered.servers, rev2_a.servers,
+        "#5b: local rev2_a servers must remain intact"
+    );
+}
+
+fn make_freeze_export_with_root(
+    anchor_id: [u8; 32],
+    sk: &SigningKey,
+    retain_q: u16,
+    proposal_hash: [u8; 32],
+    frozen_at: u64,
+    owner_sk: &SigningKey,
+    creator_sk: &SigningKey,
+) -> SnapshotExport {
+    let sender_pub = owner_sk.verifying_key().to_bytes();
+    let slot = humoco_proto::derive_slot(&anchor_id, &[0x44u8; 32]);
+    let child_lock = [0x45u8; 32];
+    let recv_hash = humoco_proto::hash_pubkey_sha3(&sender_pub);
+    let encrypted_payload = [0x5Au8; humoco_proto::HOP_ENCRYPTED_PAYLOAD_LEN];
+    let mut causal = humoco_proto::CausalOutputProof {
+        anchor_id,
+        slot,
+        parent_slot: [0u8; 32],
+        output_branch: 0,
+        depth: 0,
+        child_lock,
+        sender_pubkey: sender_pub,
+        receiver_pubkey_hash: recv_hash,
+        change_pubkey_hash: None,
+        encrypted_payload_hash: humoco_proto::causal::hash_encrypted_payload(&encrypted_payload),
+        causal_sig: [0u8; 64],
+    };
+    causal.causal_sig = owner_sk.sign(&causal.digest().unwrap()).to_bytes();
+    let root_auth_digest =
+        humoco_proto::compute_root_mig_auth_digest(&anchor_id, &slot, &sender_pub);
+    let root_entry = humoco_proto::LockEntry {
+        slot,
+        parent_slot: [0u8; 32],
+        output_branch: 0,
+        depth: 0,
+        child_lock,
+        sender_pubkey: sender_pub,
+        receiver_pubkey_hash: recv_hash,
+        change_pubkey_hash: None,
+        causal_sig: causal.causal_sig,
+        root_mig_sig: Some(creator_sk.sign(&root_auth_digest).to_bytes()),
+        encrypted_payload,
+        pow_nonce: humoco_proto::solve_lock_pow(&slot, &child_lock, 0, 0, 0, 1000).unwrap(),
+    };
+    let lock_pub = sk.verifying_key().to_bytes();
+    let bucket = humoco_proto::derive_bucket(&anchor_id, &lock_pub);
+    let mut snap = humoco_proto::FreezeSnapshot {
+        anchor_id,
+        bucket,
+        from_rev: 1,
+        retain_until_quarter: retain_q,
+        write_seq: 1,
+        bucket_head: humoco_proto::crypto::compute_bucket_init_head(&bucket, retain_q),
+        state_hash: humoco_proto::compute_freeze_state_hash(
+            &anchor_id,
+            1,
+            std::slice::from_ref(&root_entry),
+            &[],
+        )
+        .unwrap(),
+        permanent: true,
+        proposal_hash: Some(proposal_hash),
+        frozen_at,
+        expires_at: None,
+        bound_root_slot: None,
+        lock_pub,
+        sig: [0u8; 64],
+    };
+    snap.sig = sk.sign(&snap.digest()).to_bytes();
+    SnapshotExport {
+        snapshot: snap,
+        entries: vec![root_entry.to_wire_hex().unwrap()],
+        conflicts: vec![],
+    }
+}
+
+#[test]
+fn t_k4_4_select_convergent_snapshot_subset_recovers_exact_quorum_hash() {
+    let (s1_sk, s2_sk, s3_sk, _s4_sk, manifest, anchor_id, prop) = make_three_server_manifest();
+    let creator_sk = SigningKey::from_bytes(&[135u8; 32]);
+    let now0 = 1_760_400_000u64;
+    let prop_hash = prop.core_digest().unwrap();
+    let retain_q = manifest.retain_until_quarter;
+    let owner_sk = SigningKey::from_bytes(&[0x77u8; 32]);
+    let exp_s1 = make_freeze_export(anchor_id, &s1_sk, retain_q, prop_hash, now0);
+    let exp_s2 = make_freeze_export(anchor_id, &s2_sk, retain_q, prop_hash, now0);
+    let exp_s3 = make_freeze_export_with_root(
+        anchor_id,
+        &s3_sk,
+        retain_q,
+        prop_hash,
+        now0,
+        &owner_sk,
+        &creator_sk,
+    );
+    let h1 = resolve_import_union(
+        &anchor_id,
+        &manifest,
+        &prop,
+        &[exp_s1.clone(), exp_s2.clone()],
+        &[],
+        0,
+    )
+    .unwrap()
+    .imported_state_hash;
+    let h2 = resolve_import_union(
+        &anchor_id,
+        &manifest,
+        &prop,
+        &[exp_s1.clone(), exp_s2.clone(), exp_s3.clone()],
+        &[],
+        0,
+    )
+    .unwrap()
+    .imported_state_hash;
+    assert_ne!(h1, h2);
+
+    let (recovered, recovered_qcs) = select_convergent_snapshot_subset(
+        &anchor_id,
+        &manifest,
+        &prop,
+        &[exp_s3.clone(), exp_s1.clone(), exp_s2.clone()],
+        &[],
+        0,
+        h1,
+    )
+    .expect("must recover exact snapshot subset matching committed_state_hash h1");
+    assert_eq!(recovered.len(), 2);
+    assert!(recovered_qcs.is_empty());
+    assert_eq!(
+        resolve_import_union(&anchor_id, &manifest, &prop, &recovered, &[], 0)
+            .unwrap()
+            .imported_state_hash,
+        h1
+    );
+    assert!(select_convergent_snapshot_subset(
+        &anchor_id,
+        &manifest,
+        &prop,
+        &[exp_s3, exp_s1, exp_s2],
+        &[],
+        0,
+        [0xFF; 32],
+    )
+    .is_none());
+}
+
+#[tokio::test]
+async fn t_k4_4_post_lock_commit_sign_parses_409_conflict_and_finalize_sends_snapshots() {
+    let (_s1_sk, _s2_sk, s3_sk, creator_mig_sk, s3_entry, manifest, anchor_id, now0) =
+        rotation_test_fixture();
+    let prop = l2_rotation::build_creator_rotation_proposal(
+        anchor_id,
+        &manifest,
+        2,
+        vec![s3_entry, manifest.servers[1].clone()],
+        now0,
+        &creator_mig_sk,
+    )
+    .unwrap();
+    let prop_hash = prop.core_digest().unwrap();
+    let h1 = [0xA1u8; 32];
+    let h2 = [0xB2u8; 32];
+    let exp_s3 = make_freeze_export(
+        anchor_id,
+        &s3_sk,
+        manifest.retain_until_quarter,
+        prop_hash,
+        now0,
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let captured_srv = captured.clone();
+    let server = tokio::spawn(async move {
+        for idx in 0..2usize {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 16384];
+            let n = stream.read(&mut buf).await.unwrap();
+            let raw = String::from_utf8_lossy(&buf[..n]);
+            let body_str = raw.split("\r\n\r\n").nth(1).unwrap_or("{}");
+            let json_body: serde_json::Value = serde_json::from_str(body_str).unwrap();
+            captured_srv.lock().unwrap().push(json_body);
+            let (status, resp_json) = if idx == 0 {
+                (
+                    "409 Conflict",
+                    serde_json::json!({
+                        "error": "commit_state_hash_conflict",
+                        "committed_state_hash": hex::encode(h1),
+                    })
+                    .to_string(),
+                )
+            } else {
+                (
+                    "200 OK",
+                    serde_json::json!({"status": "finalized"}).to_string(),
+                )
+            };
+            let http = format!(
+                "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                status,
+                resp_json.len(),
+                resp_json
+            );
+            stream.write_all(http.as_bytes()).await.unwrap();
+        }
+    });
+    let client = reqwest::Client::new();
+    let outcome = sync_client::post_lock_commit_sign(
+        &client,
+        &format!("{}/sync.php", base_url),
+        &anchor_id,
+        &prop,
+        &h2,
+        &[],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        outcome,
+        sync_client::LockCommitSignOutcome::StateHashConflict {
+            committed_state_hash: h1
+        }
+    );
+    sync_client::post_lock_commit_finalize(
+        &client,
+        &format!("{}/sync.php", base_url),
+        &anchor_id,
+        &manifest,
+        std::slice::from_ref(&exp_s3),
+        &[],
+    )
+    .await
+    .unwrap();
+    server.await.unwrap();
+
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[1]["action"], "finalize");
+    assert_eq!(reqs[1]["import_snapshots"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        reqs[1]["import_quorum_certificates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_sign_commit_tie_mock_server(
+    listener: tokio::net::TcpListener,
+    stop: Arc<AtomicBool>,
+    anchor_id: [u8; 32],
+    anchor_hex: String,
+    manifest: AnchorManifest,
+    prop: MigrationProposal,
+    prop_hash: [u8; 32],
+    now0: u64,
+    h_honest: [u8; 32],
+    h_divergent: [u8; 32],
+    h_byzantine: [u8; 32],
+    s1_sk: SigningKey,
+    s2_sk: SigningKey,
+    s3_sk: SigningKey,
+    s4_sk: SigningKey,
+    exp_s1: SnapshotExport,
+    exp_s2: SnapshotExport,
+    exp_s3: SnapshotExport,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let sign_commit_resp = |sk: &SigningKey, ish: [u8; 32]| {
+            let dig = MigrationCert::commit_digest(&anchor_id, &prop_hash, 2, &ish);
+            serde_json::json!({
+                "status": "signed",
+                "committee_signature": CommitteeSignature {
+                    lock_pub: sk.verifying_key().to_bytes(),
+                    committed_at: now0,
+                    sig: sk.sign(&dig).to_bytes(),
+                }
+            })
+        };
+        while !stop.load(Ordering::Relaxed) {
+            let Ok(Ok((mut stream, _))) =
+                tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept()).await
+            else {
+                continue;
+            };
+            let mut buf = vec![0u8; 32768];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            if n == 0 {
+                continue;
+            }
+            let raw = String::from_utf8_lossy(&buf[..n]);
+            let req_line = raw.lines().next().unwrap_or("");
+            let path = req_line.split_whitespace().nth(1).unwrap_or("");
+            let body_str = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+            let srv_tag = if path.starts_with("/s1/") {
+                1
+            } else if path.starts_with("/s2/") {
+                2
+            } else if path.starts_with("/s3/") {
+                3
+            } else {
+                4
+            };
+            let (status, json_val) = if path.contains("lock_selftest") {
+                let sk = match srv_tag {
+                    1 => &s1_sk,
+                    2 => &s2_sk,
+                    3 => &s3_sk,
+                    _ => &s4_sk,
+                };
+                (
+                    "200 OK",
+                    serde_json::json!({ "lock_pub": hex::encode(sk.verifying_key().to_bytes()), "all_passed": true }),
+                )
+            } else if path.contains("lock_freeze") {
+                let (sk, exp) = match srv_tag {
+                    1 => (&s1_sk, &exp_s1),
+                    2 => (&s2_sk, &exp_s2),
+                    _ => (&s3_sk, &exp_s3),
+                };
+                (
+                    "200 OK",
+                    serde_json::json!({
+                        "anchor_id": anchor_hex,
+                        "lock_pub": hex::encode(sk.verifying_key().to_bytes()),
+                        "snapshot_export": exp,
+                    }),
+                )
+            } else if path.contains("lock_import") {
+                let v: serde_json::Value = serde_json::from_str(body_str).unwrap();
+                let sn: Vec<SnapshotExport> =
+                    serde_json::from_value(v["snapshots"].clone()).unwrap();
+                let res = resolve_import_union(&anchor_id, &manifest, &prop, &sn, &[], 0).unwrap();
+                let sk = match srv_tag {
+                    1 => &s1_sk,
+                    2 => &s2_sk,
+                    3 => &s3_sk,
+                    _ => &s4_sk,
+                };
+                let ack = make_signed_import_ack(
+                    anchor_id,
+                    prop_hash,
+                    2,
+                    res.imported_state_hash,
+                    manifest.retain_until_quarter,
+                    now0,
+                    sk,
+                );
+                ("200 OK", serde_json::json!({ "import_ack": ack }))
+            } else if path.contains("lock_commit") {
+                let v: serde_json::Value = serde_json::from_str(body_str).unwrap();
+                if v["action"] == "sign_commit" {
+                    let req_ish =
+                        human_money_core::hex::decode(v["imported_state_hash"].as_str().unwrap())
+                            .unwrap();
+                    if req_ish.as_slice() == h_divergent {
+                        match srv_tag {
+                            1 => (
+                                "409 Conflict",
+                                serde_json::json!({
+                                    "error": "commit_state_hash_conflict",
+                                    "committed_state_hash": hex::encode(h_honest),
+                                }),
+                            ),
+                            2 => (
+                                "409 Conflict",
+                                serde_json::json!({
+                                    "error": "commit_state_hash_conflict",
+                                    "committed_state_hash": hex::encode(h_byzantine),
+                                }),
+                            ),
+                            _ => ("503 Service Unavailable", serde_json::json!({})),
+                        }
+                    } else if req_ish.as_slice() == h_honest {
+                        match srv_tag {
+                            1 => ("200 OK", sign_commit_resp(&s1_sk, h_honest)),
+                            3 => ("200 OK", sign_commit_resp(&s3_sk, h_honest)),
+                            _ => (
+                                "409 Conflict",
+                                serde_json::json!({
+                                    "error": "commit_state_hash_conflict",
+                                    "committed_state_hash": hex::encode(h_byzantine),
+                                }),
+                            ),
+                        }
+                    } else {
+                        ("400 Bad Request", serde_json::json!({}))
+                    }
+                } else {
+                    ("200 OK", serde_json::json!({ "status": "finalized" }))
+                }
+            } else {
+                ("404 Not Found", serde_json::json!({}))
+            };
+            let body_out = json_val.to_string();
+            let http = format!(
+                "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                status,
+                body_out.len(),
+                body_out
+            );
+            let _ = stream.write_all(http.as_bytes()).await;
+        }
+    })
+}
+
+#[tokio::test]
+async fn sign_commit_tie_skips_unreproducible_byzantine_hash_and_converges_on_honest_hash() {
+    let dir = TempDirGuard::new("sign_commit_byzantine_tie");
+    let pw = "test-pw-tie-1";
+    let (mut svc, _) =
+        test_utils::setup_service_with_profile(&dir.path_buf(), &ACTORS.alice, "Alice", pw);
+    svc.unlock_session(pw, 600).unwrap();
+    let creator_mig_sk = SigningKey::from_bytes(&[145u8; 32]);
+    let s1_sk = SigningKey::from_bytes(&[141u8; 32]);
+    let s2_sk = SigningKey::from_bytes(&[142u8; 32]);
+    let s3_sk = SigningKey::from_bytes(&[143u8; 32]);
+    let s4_sk = SigningKey::from_bytes(&[144u8; 32]);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let s4_entry = make_server_entry(&s4_sk, &format!("{base_url}/s4"), NominatedBy::Creator);
+    let manifest = AnchorManifest {
+        revision: 1,
+        threshold: 2,
+        servers: vec![
+            make_server_entry(&s1_sk, &format!("{base_url}/s1"), NominatedBy::Creator),
+            make_server_entry(&s2_sk, &format!("{base_url}/s2"), NominatedBy::Creator),
+            make_server_entry(&s3_sk, &format!("{base_url}/s3"), NominatedBy::Creator),
+        ],
+        authority: AnchorAuthority {
+            creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
+            cosigner_mig_pubs: vec![],
+        },
+        migration_chain: vec![],
+        issued_at_ms: 1_760_000_000_000,
+        retain_until_quarter: retain_q,
+    };
+    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    let anchor_hex = hex::encode(anchor_id);
+    let now0 = 1_760_400_000u64;
+    let prop = l2_rotation::build_creator_rotation_proposal(
+        anchor_id,
+        &manifest,
+        2,
+        vec![
+            manifest.servers[0].clone(),
+            manifest.servers[1].clone(),
+            s4_entry,
+        ],
+        now0,
+        &creator_mig_sk,
+    )
+    .unwrap();
+    let prop_hash = prop.core_digest().unwrap();
+    let owner_sk = SigningKey::from_bytes(&[0x78u8; 32]);
+    let exp_s1 = make_freeze_export(anchor_id, &s1_sk, retain_q, prop_hash, now0);
+    let exp_s2 = make_freeze_export(anchor_id, &s2_sk, retain_q, prop_hash, now0);
+    let exp_s3 = make_freeze_export_with_root(
+        anchor_id,
+        &s3_sk,
+        retain_q,
+        prop_hash,
+        now0,
+        &owner_sk,
+        &creator_mig_sk,
+    );
+    let h_honest = resolve_import_union(
+        &anchor_id,
+        &manifest,
+        &prop,
+        &[exp_s1.clone(), exp_s2.clone()],
+        &[],
+        0,
+    )
+    .unwrap()
+    .imported_state_hash;
+    let h_divergent = resolve_import_union(
+        &anchor_id,
+        &manifest,
+        &prop,
+        &[exp_s1.clone(), exp_s2.clone(), exp_s3.clone()],
+        &[],
+        0,
+    )
+    .unwrap()
+    .imported_state_hash;
+    assert_ne!(h_honest, h_divergent);
+    let h_byzantine = [0u8; 32];
+    assert!(h_byzantine < h_honest);
+
+    let tickets = make_genesis_tickets(anchor_id, retain_q, now0, &[&s1_sk, &s2_sk, &s3_sk]);
+    svc.register_l2_anchor_template(manifest.clone(), tickets, Some(pw))
+        .unwrap();
+
+    let ack_s1 =
+        make_signed_import_ack(anchor_id, prop_hash, 2, h_divergent, retain_q, now0, &s1_sk);
+    let ack_s2 =
+        make_signed_import_ack(anchor_id, prop_hash, 2, h_divergent, retain_q, now0, &s2_sk);
+    let ack_s4 =
+        make_signed_import_ack(anchor_id, prop_hash, 2, h_divergent, retain_q, now0, &s4_sk);
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = spawn_sign_commit_tie_mock_server(
+        listener,
+        Arc::clone(&stop),
+        anchor_id,
+        anchor_hex.clone(),
+        manifest,
+        prop.clone(),
+        prop_hash,
+        now0,
+        h_honest,
+        h_divergent,
+        h_byzantine,
+        s1_sk,
+        s2_sk,
+        s3_sk,
+        s4_sk,
+        exp_s1.clone(),
+        exp_s2.clone(),
+        exp_s3.clone(),
+    );
+
+    let state = AppState::new(svc);
+    let session = {
+        let mut s = state.service.lock().unwrap();
+        let mut lc = StoredL2LifecycleState::default();
+        let mut health = StoredAnchorHealth::new(anchor_hex.clone());
+        health.active_rotation = Some(StoredRotationPhase::Imported {
+            proposal: prop,
+            imported_state_hash_hex: hex::encode(h_divergent),
+            import_acks: vec![ack_s1, ack_s2, ack_s4],
+            import_snapshots: vec![exp_s1, exp_s2, exp_s3],
+            import_quorum_certificates: Vec::new(),
+        });
+        lc.anchors.insert(anchor_hex.clone(), health);
+        save_lifecycle_state(&mut s, &lc, Some(pw)).unwrap();
+        state.session_token_for_service(&s).unwrap()
+    };
+
+    let client = sync_client::create_sync_probe_client();
+    let status = run_lifecycle_tick_with_now(&state, &session, &client, now0 + 5, true, Some(pw))
+        .await
+        .unwrap();
+    stop.store(true, Ordering::Relaxed);
+    server.await.unwrap();
+
+    let anchor_dto = status
+        .anchors
+        .iter()
+        .find(|a| a.anchor_id == anchor_hex)
+        .expect("anchor dto");
+    assert_eq!(
+        anchor_dto.revision, 2,
+        "convergence loop must skip unreproducible Byzantine tie [0x00; 32] and finalize rev 2 on h_honest"
+    );
+    assert!(anchor_dto.active_rotation_phase.is_none());
+}
+
+#[tokio::test]
+async fn issue3_cosigner_who_signed_proposal_does_not_self_veto_and_self_veto_fails_verify() {
+    let dir = TempDirGuard::new("issue3_cosigner_self_consent");
+    let pw = "pw-issue3";
+    let (mut svc, _) = test_utils::setup_service_with_profile(&dir.0, &ACTORS.bob, "Bob", pw);
+    svc.unlock_session(pw, 600).unwrap();
+
+    let mut lc = load_lifecycle_state(&mut svc, Some(pw)).unwrap();
+    let now_secs = 1_760_000_000u64;
+    let (c0_sk, c0_pub) = svc
+        .with_authorized_identity(human_money_core::AccessMode::Full, Some(pw), |_, id| {
+            let (sk, _, _) = ensure_active_cosigner_veto_keypair(&mut lc, id).unwrap();
+            let pub_bytes = sk.verifying_key().to_bytes();
+            Ok::<_, FrontendError>((sk, pub_bytes))
+        })
+        .unwrap()
+        .unwrap();
+    save_lifecycle_state(&mut svc, &lc, Some(pw)).unwrap();
+
+    let s1_sk = SigningKey::from_bytes(&[231u8; 32]);
+    let s2_sk = SigningKey::from_bytes(&[232u8; 32]);
+    let s3_sk = SigningKey::from_bytes(&[233u8; 32]);
+    let creator_sk = SigningKey::from_bytes(&[234u8; 32]);
+    let c1_sk = SigningKey::from_bytes(&[235u8; 32]);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://127.0.0.1:{}", addr.port());
+
+    let mut manifest = make_test_manifest(
+        &s1_sk,
+        &s2_sk,
+        &base_url,
+        &base_url,
+        creator_sk.verifying_key().to_bytes(),
+        vec![c0_pub, c1_sk.verifying_key().to_bytes()],
+    );
+    manifest.servers[1].nominated_by = NominatedBy::Cosigner(0);
+    let s3 = make_server_entry(&s3_sk, &base_url, NominatedBy::Cosigner(1));
+    manifest.servers.push(s3);
+    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    svc.update_l2_anchor_manifest(manifest.clone(), Some(pw))
+        .unwrap();
+
+    // Proposal removes dead Cosigner 1's seat (shrinking cosigner seats from 2 to 1),
+    // AND Cosigner 0 (Bob) explicitly co-signed it!
+    let mut signed_prop = humoco_proto::MigrationProposal {
+        anchor_id,
+        from_rev: 1,
+        to_rev: 2,
+        new_threshold: 2,
+        new_servers: vec![manifest.servers[0].clone(), manifest.servers[1].clone()],
+        retain_until_quarter: manifest.retain_until_quarter,
+        proposed_at: now_secs,
+        initiator: humoco_proto::ProposalInitiator::Creator,
+        proposer_sig: [0u8; 64],
+        cosigner_cosigs: vec![],
+    };
+    let core_h = signed_prop.core_digest().unwrap();
+    signed_prop.proposer_sig = creator_sk.sign(&core_h).to_bytes();
+    human_money_core::services::l2_rotation::cosign_proposal_as_cosigner(
+        &mut signed_prop,
+        &manifest,
+        0,
+        &c0_sk,
+    )
+    .unwrap();
+
+    // Protocol verification MUST reject a self-veto from co-signer 0 (#3).
+    let mut self_veto = humoco_proto::MigrationVeto {
+        anchor_id,
+        from_rev: 1,
+        proposal_hash: core_h,
+        vetoer_pub: c0_pub,
+        vetoed_at: now_secs,
+        sig: [0u8; 64],
+    };
+    let veto_digest = self_veto.digest();
+    self_veto.sig = c0_sk.sign(&veto_digest).to_bytes();
+    assert_eq!(
+        self_veto.verify(&manifest, &signed_prop),
+        Err("cosigner cannot veto a proposal it co-signed"),
+        "protocol verify MUST reject veto from cosigner who already co-signed the proposal"
+    );
+    // Positive baseline: Cosigner 1 (who did NOT co-sign `signed_prop`) CAN validly veto it.
+    let mut non_cosigner_veto = humoco_proto::MigrationVeto {
+        anchor_id,
+        from_rev: 1,
+        proposal_hash: core_h,
+        vetoer_pub: c1_sk.verifying_key().to_bytes(),
+        vetoed_at: now_secs,
+        sig: [0u8; 64],
+    };
+    non_cosigner_veto.sig = c1_sk.sign(&non_cosigner_veto.digest()).to_bytes();
+    assert_eq!(
+        non_cosigner_veto.verify(&manifest, &signed_prop),
+        Ok(()),
+        "positive baseline: non-co-signing active cosigner 1 MUST be able to veto"
+    );
+
+    let freeze_status_body = serde_json::json!({
+        "anchor_id": hex::encode(anchor_id),
+        "bucket": "00".repeat(32),
+        "active_manifest": serde_json::Value::Null,
+        "last_creator_activity_secs": now_secs,
+        "bucket_freeze_state": {},
+        "voted_proposal": signed_prop,
+        "snapshot_export": serde_json::Value::Null,
+    })
+    .to_string();
+
+    let get_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let get_ref = Arc::clone(&get_calls);
+    let post_veto_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let post_ref = Arc::clone(&post_veto_calls);
+    let server_task = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.expect("mock listener accept");
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let raw = String::from_utf8_lossy(&buf[..n]);
+            let body = if raw.starts_with("GET ") {
+                get_ref.fetch_add(1, Ordering::SeqCst);
+                freeze_status_body.clone()
+            } else {
+                post_ref.fetch_add(1, Ordering::SeqCst);
+                r#"{"status":"ok"}"#.to_string()
+            };
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream
+                .write_all(http.as_bytes())
+                .await
+                .expect("mock listener write");
+        }
+    });
+
+    let state = AppState::new(svc);
+    let session = {
+        let s = state.lock_service().unwrap();
+        state.session_token_for_service(&s).unwrap()
+    };
+    let client = sync_client::create_sync_http_client();
+    check_cosigner_vetoes(&state, &session, &client, now_secs, Some(pw))
+        .await
+        .expect("check_cosigner_vetoes must succeed without error");
+    server_task.abort();
+
+    assert!(
+        get_calls.load(Ordering::SeqCst) >= 1,
+        "positive baseline: veto watcher must inspect proposal on lock_freeze endpoint"
+    );
+    assert_eq!(
+        post_veto_calls.load(Ordering::SeqCst),
+        0,
+        "cosigner who explicitly co-signed proposal must NOT auto-dispatch a veto"
+    );
+}
+
+#[tokio::test]
+async fn wave5_collect_commit_sigs_collects_all_reachable_beyond_threshold() {
+    let s1_sk = SigningKey::from_bytes(&[71u8; 32]);
+    let s2_sk = SigningKey::from_bytes(&[72u8; 32]);
+    let s3_sk = SigningKey::from_bytes(&[73u8; 32]);
+    let s4_sk = SigningKey::from_bytes(&[74u8; 32]);
+    let creator_mig_sk = SigningKey::from_bytes(&[75u8; 32]);
+    let now0 = 1_760_000_000u64;
+    let retain_q = encode_quarter(2035, 4).unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let manifest = AnchorManifest {
+        revision: 1,
+        threshold: 2,
+        servers: vec![
+            make_server_entry(&s1_sk, &format!("{base}/s1"), NominatedBy::Creator),
+            make_server_entry(&s2_sk, &format!("{base}/s2"), NominatedBy::Creator),
+            make_server_entry(&s3_sk, &format!("{base}/s3"), NominatedBy::Creator),
+        ],
+        authority: AnchorAuthority {
+            creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
+            cosigner_mig_pubs: vec![],
+        },
+        migration_chain: vec![],
+        issued_at_ms: now0 * 1000,
+        retain_until_quarter: retain_q,
+    };
+    let anchor_id = manifest.rev1_anchor_id().unwrap();
+    let mut prop = MigrationProposal {
+        anchor_id,
+        from_rev: 1,
+        to_rev: 2,
+        new_threshold: 2,
+        new_servers: vec![
+            make_server_entry(&s1_sk, &format!("{base}/s1"), NominatedBy::Creator),
+            make_server_entry(&s2_sk, &format!("{base}/s2"), NominatedBy::Creator),
+            make_server_entry(&s4_sk, &format!("{base}/s4"), NominatedBy::Creator),
+        ],
+        retain_until_quarter: retain_q,
+        proposed_at: now0,
+        initiator: ProposalInitiator::Creator,
+        proposer_sig: [0u8; 64],
+        cosigner_cosigs: vec![],
+    };
+    prop.proposer_sig = creator_mig_sk.sign(&prop.core_digest().unwrap()).to_bytes();
+    let prop_hash = prop.core_digest().unwrap();
+    let imported_state_hash = [0x42u8; 32];
+    let commit_digest =
+        MigrationCert::commit_digest(&anchor_id, &prop_hash, 2, &imported_state_hash);
+
+    let (s1, s2, s3) = (s1_sk.clone(), s2_sk.clone(), s3_sk.clone());
+    let server = tokio::spawn(async move {
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 16_384];
+            let n = stream.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let path = req
+                .lines()
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("");
+            let sk = if path.starts_with("/s1/") {
+                &s1
+            } else if path.starts_with("/s2/") {
+                &s2
+            } else {
+                &s3
+            };
+            let body = serde_json::json!({
+                "status": "signed",
+                "committee_signature": CommitteeSignature {
+                    lock_pub: sk.verifying_key().to_bytes(),
+                    committed_at: now0 + 5,
+                    sig: sk.sign(&commit_digest).to_bytes(),
+                }
+            })
+            .to_string();
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(http.as_bytes()).await.unwrap();
+        }
+    });
+
+    let client = reqwest::Client::new();
+    let lc = InternalLifecycleState::default();
+    let (commit_sigs, conflict_hashes) = super::rotation_runner::collect_commit_sigs_or_conflicts(
+        &client,
+        &lc,
+        &manifest,
+        &anchor_id,
+        &prop,
+        &imported_state_hash,
+        &[],
+    )
+    .await;
+    server.abort();
+
+    assert!(conflict_hashes.is_empty());
+    assert_eq!(
+        commit_sigs.len(),
+        3,
+        "2-of-3 rotation MUST collect all 3 reachable commit_sigs rather than stopping early at threshold=2"
+    );
+}
+
+#[test]
+fn wave5_collect_and_record_equivocations_scopes_by_bucket_and_rejects_same_bucket_conflict() {
+    use human_money_core::humoco_proto::{derive_bucket, LockReceipt, LockReceiptKind};
+
+    let dir = TempDirGuard::new("wave5_bucket_equiv");
+    let pw = "pw-bucket-equiv";
+    let (mut svc, _) =
+        test_utils::setup_service_with_profile(&dir.0, &test_utils::ACTORS.alice, "Alice", pw);
+    svc.unlock_session(pw, 600).unwrap();
+    let state = AppState::new(svc);
+    let srv_sk = SigningKey::from_bytes(&[88u8; 32]);
+    let lp = srv_sk.verifying_key().to_bytes();
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let make_fw = |anchor: [u8; 32], eh_byte: u8| {
+        let mut r = LockReceipt {
+            kind: LockReceiptKind::FirstWrite,
+            lock_pub: lp,
+            bucket: derive_bucket(&anchor, &lp),
+            slot: [0xAAu8; 32],
+            child_lock: [0x11u8; 32],
+            entry_hash: [eh_byte; 32],
+            retain_until_quarter: retain_q,
+            manifest_revision: 1,
+            write_seq: 1,
+            bucket_head: [0x22u8; 32],
+            recipient_nonce: [0x33u8; 32],
+            sig: [0u8; 64],
+        };
+        r.sig = srv_sk.sign(&r.digest()).to_bytes();
+        r
+    };
+
+    let r_anchor_a = make_fw([0x01u8; 32], 0x10);
+    let r_anchor_b = make_fw([0x02u8; 32], 0x20);
+    let mut service = state.lock_service().unwrap();
+    let (proofs_cross, locks_cross, list_after_cross) = super::collect_and_record_equivocations(
+        &state,
+        &mut service,
+        &BTreeMap::new(),
+        &[],
+        &[r_anchor_a.clone(), r_anchor_b],
+        1_760_000_000,
+        Some(pw),
+    )
+    .unwrap();
+    assert!(
+        proofs_cross.is_empty() && locks_cross.is_empty(),
+        "Cross-bucket FirstWrites for different anchors on same slot index must NEVER equivocate"
+    );
+    assert!(!list_after_cross.is_lock_pub_revoked(&lp));
+
+    let r_conflict_a = make_fw([0x01u8; 32], 0x99);
+    let (proofs_same, locks_same, list_after_same) = super::collect_and_record_equivocations(
+        &state,
+        &mut service,
+        &BTreeMap::new(),
+        &[],
+        &[r_anchor_a, r_conflict_a],
+        1_760_000_001,
+        Some(pw),
+    )
+    .unwrap();
+    assert_eq!(proofs_same.len(), 1);
+    assert!(locks_same.contains(&lp));
+    assert!(list_after_same.is_lock_pub_revoked(&lp));
+}
+
+#[test]
+fn w7_02_collect_all_equivocation_proofs_returns_every_offender_and_skips_honest() {
+    use human_money_core::humoco_proto::{derive_bucket, LockReceipt, LockReceiptKind};
+
+    let s1_sk = SigningKey::from_bytes(&[71u8; 32]);
+    let s2_sk = SigningKey::from_bytes(&[72u8; 32]);
+    let honest_sk = SigningKey::from_bytes(&[73u8; 32]);
+    let anchor = [0x44u8; 32];
+    let retain_q = encode_quarter(2035, 4).unwrap();
+    let mk_fw = |sk: &SigningKey, slot_b: u8, eh_b: u8| {
+        let lp = sk.verifying_key().to_bytes();
+        let mut r = LockReceipt {
+            kind: LockReceiptKind::FirstWrite,
+            lock_pub: lp,
+            bucket: derive_bucket(&anchor, &lp),
+            slot: [slot_b; 32],
+            child_lock: [eh_b; 32],
+            entry_hash: [eh_b; 32],
+            retain_until_quarter: retain_q,
+            manifest_revision: 1,
+            write_seq: 1,
+            bucket_head: [0x22u8; 32],
+            recipient_nonce: [0x33u8; 32],
+            sig: [0u8; 64],
+        };
+        r.sig = sk.sign(&r.digest()).to_bytes();
+        r
+    };
+
+    let s1_a = mk_fw(&s1_sk, 0x01, 0x10);
+    let s1_b = mk_fw(&s1_sk, 0x01, 0x11);
+    let s2_a = mk_fw(&s2_sk, 0x02, 0x20);
+    let s2_b = mk_fw(&s2_sk, 0x02, 0x21);
+    let honest_a = mk_fw(&honest_sk, 0x03, 0x30);
+    let honest_dup = mk_fw(&honest_sk, 0x03, 0x30);
+
+    // Positive baseline: non-conflicting receipts yield zero equivocation proofs.
+    assert!(
+        super::collect_all_equivocation_proofs(&[
+            s1_a.clone(),
+            s2_a.clone(),
+            honest_a.clone(),
+            honest_dup.clone(),
+        ])
+        .is_empty(),
+        "#2: non-conflicting receipts must produce zero proofs"
+    );
+
+    let proofs =
+        super::collect_all_equivocation_proofs(&[s1_a, s1_b, s2_a, s2_b, honest_a, honest_dup]);
+    assert_eq!(
+        proofs.len(),
+        2,
+        "#2: both equivocating servers must be collected"
+    );
+    let pks: std::collections::HashSet<_> = proofs
+        .iter()
+        .map(|p| {
+            p.verify().expect("returned proof must verify");
+            p.receipt_a.lock_pub
+        })
+        .collect();
+    assert!(pks.contains(&s1_sk.verifying_key().to_bytes()));
+    assert!(pks.contains(&s2_sk.verifying_key().to_bytes()));
+    assert!(!pks.contains(&honest_sk.verifying_key().to_bytes()));
+}
+
+struct HistoricalTrustFixture {
+    state: AppState,
+    sp: SecurityPolicy,
+    lc: InternalLifecycleState,
+    rev2: AnchorManifest,
+    s1_admin: SigningKey,
+    s1_lock: SigningKey,
+    s2_lock: SigningKey,
+}
+
+fn build_full_rotated_rev2_manifest_and_trust_fixture(
+    dir: &TempDirGuard,
+    pw: &str,
+) -> HistoricalTrustFixture {
+    let (mut svc, _) =
+        test_utils::setup_service_with_profile(&dir.0, &test_utils::ACTORS.alice, "Alice", pw);
+    svc.unlock_session(pw, 600).unwrap();
+
+    let s1_admin = SigningKey::from_bytes(&[91u8; 32]);
+    let s1_lock = SigningKey::from_bytes(&[92u8; 32]);
+    let s2_admin = SigningKey::from_bytes(&[93u8; 32]);
+    let s2_lock = SigningKey::from_bytes(&[94u8; 32]);
+    let s3_sk = SigningKey::from_bytes(&[95u8; 32]);
+    let creator_mig_sk = SigningKey::from_bytes(&[96u8; 32]);
+    let s4_sk = SigningKey::from_bytes(&[97u8; 32]);
+    let s5_sk = SigningKey::from_bytes(&[98u8; 32]);
+    let s6_sk = SigningKey::from_bytes(&[99u8; 32]);
+    let now0 = 1_760_000_000u64;
+    let retain_q = encode_quarter(2035, 4).unwrap();
+
+    let mk_entry = |admin_sk: &SigningKey, lock_sk: &SigningKey, url: &str| {
+        crate::sync_client::signed_server_entry_for_test(
+            format!("{url}/sync.php"),
+            format!("{url}/d"),
+            admin_sk,
+            lock_sk.verifying_key().to_bytes(),
+            NominatedBy::Creator,
+        )
+    };
+    let make_rev1 = || AnchorManifest {
+        revision: 1,
+        threshold: 2,
+        servers: vec![
+            mk_entry(&s1_admin, &s1_lock, "https://rev1-s1.example"),
+            mk_entry(&s2_admin, &s2_lock, "https://rev1-s2.example"),
+            mk_entry(&s3_sk, &s3_sk, "https://rev1-s3.example"),
+        ],
+        authority: AnchorAuthority {
+            creator_mig_pub: creator_mig_sk.verifying_key().to_bytes(),
+            cosigner_mig_pubs: vec![],
+        },
+        migration_chain: vec![],
+        issued_at_ms: now0 * 1000,
+        retain_until_quarter: retain_q,
+    };
+    let rev1 = make_rev1();
+    let aid = rev1.rev1_anchor_id().unwrap();
+    let mut prop = MigrationProposal {
+        anchor_id: aid,
+        from_rev: 1,
+        to_rev: 2,
+        new_threshold: 2,
+        new_servers: vec![
+            mk_entry(&s4_sk, &s4_sk, "https://rev2-s4.example"),
+            mk_entry(&s5_sk, &s5_sk, "https://rev2-s5.example"),
+            mk_entry(&s6_sk, &s6_sk, "https://rev2-s6.example"),
+        ],
+        retain_until_quarter: retain_q,
+        proposed_at: now0 + 60,
+        initiator: ProposalInitiator::Creator,
+        proposer_sig: [0u8; 64],
+        cosigner_cosigs: vec![],
+    };
+    prop.proposer_sig = creator_mig_sk.sign(&prop.core_digest().unwrap()).to_bytes();
+    let prop_hash = prop.core_digest().unwrap();
+    let ish = [0x33u8; 32];
+    let import_acks: Vec<_> = [&s4_sk, &s5_sk, &s6_sk]
+        .into_iter()
+        .map(|sk| {
+            let mut ack = ImportAck {
+                anchor_id: aid,
+                proposal_hash: prop_hash,
+                to_rev: 2,
+                imported_state_hash: ish,
+                retain_until_quarter: retain_q,
+                lock_pub: sk.verifying_key().to_bytes(),
+                acked_at: now0 + 70,
+                sig: [0u8; 64],
+            };
+            ack.sig = sk.sign(&ack.digest()).to_bytes();
+            ack
+        })
+        .collect();
+    let commit_dig = MigrationCert::commit_digest(&aid, &prop_hash, 2, &ish);
+    let commit_sigs: Vec<_> = [&s1_lock, &s2_lock, &s3_sk]
+        .into_iter()
+        .map(|sk| CommitteeSignature {
+            lock_pub: sk.verifying_key().to_bytes(),
+            committed_at: now0 + 80,
+            sig: sk.sign(&commit_dig).to_bytes(),
+        })
+        .collect();
+    let (rev2, _) = MigrationCert {
+        anchor_id: aid,
+        genesis_manifest: Some(Box::new(rev1)),
+        proposal: prop,
+        imported_state_hash: ish,
+        import_acks,
+        commit_sigs,
+    }
+    .verify_step(&aid, &make_rev1())
+    .unwrap();
+
+    let state = AppState::new(svc);
+    let mut sp = SecurityPolicy::default();
+    let mut lc = InternalLifecycleState::default();
+    for (admin_sk, lock_sk, url) in [
+        (&s1_admin, &s1_lock, "https://rev1-s1.example"),
+        (&s2_admin, &s2_lock, "https://rev1-s2.example"),
+        (&s3_sk, &s3_sk, "https://rev1-s3.example"),
+        (&s4_sk, &s4_sk, "https://rev2-s4.example"),
+        (&s5_sk, &s5_sk, "https://rev2-s5.example"),
+        (&s6_sk, &s6_sk, "https://rev2-s6.example"),
+    ] {
+        let admin_hex = hex::encode(admin_sk.verifying_key().to_bytes());
+        let lock_pub = lock_sk.verifying_key().to_bytes();
+        let wurl = format!("{url}/sync.php");
+        let rurl = format!("{url}/d");
+        sp.lock_trust_by_admin_pub.insert(admin_hex.clone(), true);
+        sp.market_selected_syncs.push(
+            humoco_market::DropDescriptor {
+                write_url: wurl.clone(),
+                read_url: rurl.clone(),
+                slot_id: None,
+                drop_pub: admin_hex.clone(),
+            }
+            .into(),
+        );
+        let msg = human_money_core::humoco_proto::format_lock_delegate_message(
+            &admin_sk.verifying_key().to_bytes(),
+            &lock_pub,
+            &wurl,
+            &rurl,
+            now0,
+        );
+        lc.l2_probe_cache.insert(
+            hex::encode(lock_pub),
+            sync_client::FrontendLockServerProbeResult {
+                write_url: wurl.clone(),
+                read_url: rurl.clone(),
+                drop_pub: admin_hex.clone(),
+                admin_pub: admin_hex,
+                lock_pub: hex::encode(lock_pub),
+                delegation_valid: true,
+                waf_probe_passed: true,
+                selftest_passed: true,
+                key_leak_safe: true,
+                passed: true,
+                latency_ms: 1,
+                max_retention_quarter: retain_q,
+                pow_base_bits: 0,
+                allow_pow_tickets: false,
+                ticket_pow_bits: 16,
+                inode_warning: false,
+                used_inodes: 1,
+                max_inodes: 50_000,
+                max_entries_per_bucket: None,
+                max_entries_per_bound_bucket: None,
+                probed_at_secs: now0,
+                delegation: Some(sync_client::SyncLockDelegationDto {
+                    admin_pub: hex::encode(admin_sk.verifying_key().to_bytes()),
+                    lock_pub: hex::encode(lock_pub),
+                    write_url: wurl,
+                    read_url: rurl,
+                    issued_at: now0,
+                    sig: hex::encode(admin_sk.sign(msg.as_bytes()).to_bytes()),
+                }),
+                error: None,
+            },
+        );
+    }
+
+    HistoricalTrustFixture {
+        state,
+        sp,
+        lc,
+        rev2,
+        s1_admin,
+        s1_lock,
+        s2_lock,
+    }
+}
+
+#[tokio::test]
+async fn wave5_trusted_lock_keys_and_strip_revoked_cover_retired_historical_servers() {
+    use std::collections::HashSet;
+
+    let dir = TempDirGuard::new("wave5_hist_trust");
+    let pw = "pw-hist-trust";
+    let fx = build_full_rotated_rev2_manifest_and_trust_fixture(&dir, pw);
+    let session = fx.state.begin_session_op().unwrap();
+    let client = reqwest::Client::new();
+    let (mut base_trusted, mut pinned_creator) =
+        crate::checkout::trusted_keys::resolve_trusted_lock_keys(
+            &fx.state,
+            &session,
+            &fx.sp,
+            &fx.lc,
+            &client,
+            None,
+            Some(&fx.rev2),
+            Some(pw),
+        )
+        .await
+        .unwrap();
+    let s1_lp = fx.s1_lock.verifying_key().to_bytes();
+    let s2_lp = fx.s2_lock.verifying_key().to_bytes();
+    assert!(
+        base_trusted.contains(&s1_lp) && base_trusted.contains(&s2_lp),
+        "Fresh-Eyes #1: resolve_trusted_lock_keys must include trusted retired Rev-1 servers for CommitSigGreenRule"
+    );
+
+    // Fresh-Eyes #2: admin_pub ban on retired Rev-1 server S1 must strip s1_lp even when S1 is absent from rev2.servers.
+    let mut offenders = humoco_wot::ServerOffenderList::default();
+    offenders
+        .revoked_admin_pubs
+        .insert(fx.s1_admin.verifying_key().to_bytes());
+    super::strip_revoked_for_manifest(
+        &offenders,
+        &HashSet::new(),
+        &fx.rev2,
+        &mut base_trusted,
+        &mut pinned_creator,
+    );
+    assert!(!base_trusted.contains(&s1_lp));
+    assert!(!pinned_creator.contains(&s1_lp));
+    assert!(base_trusted.contains(&s2_lp));
 }

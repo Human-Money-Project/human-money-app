@@ -1,6 +1,7 @@
 import { render, screen, waitFor, fireEvent, within, act } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi, Mock } from 'vitest';
 import { MarketplaceView } from '../MarketplaceView';
+import { MineTab } from '../MineTab';
 import { UiModeProvider } from '../../../context/UiModeContext';
 import { APP_EVENTS, emitAppEvent } from '../../../utils/appEvents';
 import { notifyMyProfileUpdated, notifySyncStatusUpdated } from '../../../utils/syncEvents';
@@ -356,7 +357,7 @@ describe('MarketplaceView Component', () => {
     expect(screen.getByText('Suche Eichenbohlen')).toBeInTheDocument();
 
     // Filter by search input
-    const searchInput = screen.getByPlaceholderText(/Inserate nach Titel, Text oder Name durchsuchen|Search ads/i);
+    const searchInput = screen.getByPlaceholderText(/Inserate durchsuchen|Search ads/i);
     fireEvent.change(searchInput, { target: { value: 'Honey' } });
 
     expect(screen.getByText('Bio Honey 500g')).toBeInTheDocument();
@@ -409,9 +410,11 @@ describe('MarketplaceView Component', () => {
       expect(screen.getByText('Alice Honey Farm')).toBeInTheDocument();
     });
 
-    // Click owner name on board card
-    const ownerBtn = screen.getByText('Alice Honey Farm');
-    fireEvent.click(ownerBtn);
+    // Open Alice's board ad detail modal and click owner link
+    const aliceAdCard = await screen.findByTestId('ad-card-ad-alice-1');
+    fireEvent.click(aliceAdCard);
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByTestId('ad-detail-owner-btn'));
 
     // Should render MarketPersonView
     await waitFor(() => {
@@ -445,7 +448,7 @@ describe('MarketplaceView Component', () => {
     });
 
     // Fill title and text
-    const titleInput = screen.getByPlaceholderText(/z\. B\. Brennholz abzugeben|e\.g\. Firewood/i);
+    const titleInput = screen.getByPlaceholderText(/z\. B\. Brennholz|e\.g\. Firewood/i);
     fireEvent.change(titleInput, { target: { value: 'Frische Äpfel abzugeben' } });
 
     const textInput = screen.getByTestId('ad-text-input');
@@ -621,6 +624,7 @@ describe('MarketplaceView Component', () => {
       expect(screen.getByRole('heading', { level: 1, name: /Marktplatz|Marketplace/i })).toBeInTheDocument();
     });
 
+    fireEvent.click(screen.getByTestId('page-header-more-actions'));
     fireEvent.click(screen.getByTestId('toggle-marketplace-options-button'));
 
     await waitFor(() => {
@@ -697,10 +701,13 @@ describe('MarketplaceView Component', () => {
       expect(screen.getByRole('heading', { level: 1, name: /Marktplatz|Marketplace/i })).toBeInTheDocument();
     });
 
-    // Options panel is initially closed
+    // Options panel is initially closed and secondary buttons stay inside the header more menu
     expect(screen.queryByTestId('marketplace-options-panel')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('toggle-marketplace-options-button')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('refresh-marketplace-button')).not.toBeInTheDocument();
 
-    // Toggle button should be present
+    // Open header more menu and toggle options
+    fireEvent.click(screen.getByTestId('page-header-more-actions'));
     const toggleBtn = screen.getByTestId('toggle-marketplace-options-button');
     expect(toggleBtn).toBeInTheDocument();
     fireEvent.click(toggleBtn);
@@ -727,97 +734,10 @@ describe('MarketplaceView Component', () => {
     });
     expect(invoke).not.toHaveBeenCalledWith('set_wot_max_hops', expect.anything());
 
-    // Toggle close
-    fireEvent.click(toggleBtn);
+    // Toggle close via header more menu
+    fireEvent.click(screen.getByTestId('page-header-more-actions'));
+    fireEvent.click(screen.getByTestId('toggle-marketplace-options-button'));
     expect(screen.queryByTestId('marketplace-options-panel')).not.toBeInTheDocument();
-  });
-
-  it('selects and opens distinct prefix profiles sharing the same root key by recipientDid', async () => {
-    const sharedRoot = 'did:key:z6MkuSharedRoot';
-    const ladenId = `laden:111@${sharedRoot}`;
-    const privatId = `privat:222@${sharedRoot}`;
-    const multiPrefixSnapshot: FrontendMarketSnapshot = {
-      board: [],
-      people: [
-        {
-          did: sharedRoot,
-          recipientDid: ladenId,
-          profile: {
-            id: ladenId,
-            firstName: 'Alice',
-            lastName: 'Shop',
-          },
-          trust: 'trusted',
-          skills: [{ title: 'Laden-Korb', text: 'Frische Backwaren', origin: 'card' }],
-          activeAds: [],
-          adsPending: 0,
-          allowInquiries: true,
-          sources: [{ kind: 'card', hops: 1 }],
-          standards: [],
-          cardSyncs: [],
-          asOf: 1731000000,
-          canForward: true,
-        },
-        {
-          did: sharedRoot,
-          recipientDid: privatId,
-          profile: {
-            id: privatId,
-            firstName: 'Alice',
-            lastName: 'Private',
-          },
-          trust: 'trusted',
-          skills: [{ title: 'Privat-Rad', text: 'Repariert Fahrräder', origin: 'card' }],
-          activeAds: [],
-          adsPending: 0,
-          allowInquiries: true,
-          sources: [{ kind: 'card', hops: 1 }],
-          standards: [],
-          cardSyncs: [],
-          asOf: 1731000001,
-          canForward: true,
-        },
-      ],
-      now: nowSecs,
-    };
-
-    const baseImpl = (invoke as Mock).getMockImplementation()!;
-    (invoke as Mock).mockImplementation((cmd: string, args?: unknown) => {
-      if (cmd === 'get_market_view') {
-        return Promise.resolve(multiPrefixSnapshot);
-      }
-      return baseImpl(cmd, args);
-    });
-
-    render(<MarketplaceView />);
-
-    await waitFor(() => {
-      expect(invoke).toHaveBeenCalledWith('get_market_view', {});
-    });
-
-    fireEvent.click(screen.getByRole('tab', { name: /Menschen|People/i }));
-
-    await waitFor(() => {
-      expect(screen.getByText('Alice Shop')).toBeInTheDocument();
-      expect(screen.getByText('Alice Private')).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByText('Alice Private'));
-    await waitFor(() => {
-      expect(screen.getByText('Privat-Rad')).toBeInTheDocument();
-      expect(screen.queryByText('Laden-Korb')).not.toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByRole('button', { name: /Zurück|Back/i }));
-    await waitFor(() => {
-      expect(screen.getByText('Alice Shop')).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByText('Alice Shop'));
-    await waitFor(() => {
-      expect(screen.getByText('Laden-Korb')).toBeInTheDocument();
-      expect(screen.queryByText('Privat-Rad')).not.toBeInTheDocument();
-    });
   });
 
   it('shows skipped feedback instead of up-to-date toast when sync returns skippedWifiOnly', async () => {
@@ -858,6 +778,7 @@ describe('MarketplaceView Component', () => {
     window.addEventListener('humoco:transient-sync-toast', onToast);
     try {
       render(<MarketplaceView />);
+      fireEvent.click(await screen.findByTestId('page-header-more-actions'));
       const syncBtn = await screen.findByTestId('refresh-marketplace-button');
       fireEvent.click(syncBtn);
 
@@ -968,29 +889,32 @@ describe('MarketplaceView Component', () => {
     window.addEventListener('humoco:transient-sync-toast', onToast);
     try {
       render(<MarketplaceView />);
-      const syncBtn = await screen.findByTestId('refresh-marketplace-button');
+      const triggerManualSync = async () => {
+        fireEvent.click(await screen.findByTestId('page-header-more-actions'));
+        fireEvent.click(await screen.findByTestId('refresh-marketplace-button'));
+      };
 
       // 1) Error + retryAfterSecs
-      fireEvent.click(syncBtn);
+      await triggerManualSync();
       expect(await screen.findByText(/Sync timeout/i)).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: /Ausblenden|Dismiss/i }));
 
       // 2) skippedCooldown
-      fireEvent.click(syncBtn);
+      await triggerManualSync();
       await waitFor(() => {
         expect(toasts.some((item) => /cooldown|Abkühlzeit|kürzlich durchgeführt/i.test(item.message))).toBe(true);
       });
 
       // 3) Empty clean sync -> up-to-date toast
       toasts.length = 0;
-      fireEvent.click(syncBtn);
+      await triggerManualSync();
       await waitFor(() => {
         expect(toasts.some((item) => /up to date|Alles aktuell/i.test(item.message))).toBe(true);
       });
 
       // 4) newAds: 1 -> NO up-to-date toast
       toasts.length = 0;
-      fireEvent.click(syncBtn);
+      await triggerManualSync();
       await waitFor(() => {
         expect(syncStep).toBe(4);
       });
@@ -1025,15 +949,19 @@ describe('MarketplaceView Component', () => {
     render(<MarketplaceView />);
     const aliceCard = await screen.findByTestId('ad-card-ad-alice-1');
 
-    // Pay on Alice card navigates to send_vouchers
-    fireEvent.click(within(aliceCard).getByRole('button', { name: /Gutschein senden|Send voucher/i }));
+    // Open Alice card detail modal -> Pay navigates to send_vouchers
+    fireEvent.click(aliceCard);
+    const payDialog = screen.getByRole('dialog');
+    fireEvent.click(within(payDialog).getByRole('button', { name: /Gutschein senden|Send voucher/i }));
     expect(mockNavigate).toHaveBeenCalledWith({
       view: 'send_vouchers',
       initialRecipientId: 'did:key:z6MkuAlice',
     });
 
-    // Inquire on Alice card opens MarketPersonView with compose modal for her ad
-    fireEvent.click(within(aliceCard).getByRole('button', { name: /^Anfragen$|^Inquire$/i }));
+    // Reopen Alice card detail modal -> Inquire opens MarketPersonView with compose modal for her ad
+    fireEvent.click(screen.getByTestId('ad-card-ad-alice-1'));
+    const inquireDialog = screen.getByRole('dialog');
+    fireEvent.click(within(inquireDialog).getByRole('button', { name: /^Anfragen$|^Inquire$/i }));
     expect(await screen.findByTestId('compose-context-label')).toHaveTextContent(
       /Bio Honey 500g/,
     );
@@ -1041,9 +969,11 @@ describe('MarketplaceView Component', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Abbrechen$|^Cancel$/i }));
     fireEvent.click(screen.getByRole('button', { name: /Zurück|Back/i }));
 
-    // Clicking owner button on own board ad navigates directly to Mine tab
+    // Clicking owner button inside own board ad detail modal navigates directly to Mine tab
     const ownCard = await screen.findByTestId('ad-card-ad-own-on-board');
-    fireEvent.click(within(ownCard).getByText('Me Self'));
+    fireEvent.click(ownCard);
+    const ownDialog = screen.getByRole('dialog');
+    fireEvent.click(within(ownDialog).getByTestId('ad-detail-owner-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('my-published-card-summary')).toBeInTheDocument();
     });
@@ -1168,11 +1098,22 @@ describe('MarketplaceView Component', () => {
 
     render(<MarketplaceView />);
 
-    const bar = await screen.findByTestId('wot-trust-circle-compact');
-    expect(within(bar).getByTestId('wot-trust-circle-total')).toHaveTextContent(/19/);
-    expect(within(bar).getByTestId('wot-trust-circle-direct')).toHaveTextContent(/4/);
-    expect(within(bar).getByTestId('wot-trust-circle-hop2')).toHaveTextContent(/\+9/);
-    expect(within(bar).getByTestId('wot-trust-circle-hop3')).toHaveTextContent(/\+6/);
+    const pill = await screen.findByTestId('wot-trust-circle-compact');
+    expect(within(pill).getByTestId('wot-trust-circle-total')).toHaveTextContent(/19/);
+    expect(pill).toHaveAttribute('aria-expanded', 'false');
+    expect(pill).toHaveAttribute('title', expect.stringMatching(/4.*\+9.*\+6/));
+    expect(screen.queryByTestId('wot-trust-circle-details')).not.toBeInTheDocument();
+
+    fireEvent.click(pill);
+    expect(pill).toHaveAttribute('aria-expanded', 'true');
+    const details = screen.getByTestId('wot-trust-circle-details');
+    expect(within(details).getByTestId('wot-trust-circle-direct')).toHaveTextContent(/4/);
+    expect(within(details).getByTestId('wot-trust-circle-hop2')).toHaveTextContent(/\+9/);
+    expect(within(details).getByTestId('wot-trust-circle-hop3')).toHaveTextContent(/\+6/);
+    expect(within(details).getByTestId('wot-mini-graphic')).toBeInTheDocument();
+
+    fireEvent.click(pill);
+    expect(screen.queryByTestId('wot-trust-circle-details')).not.toBeInTheDocument();
   });
 
   it('MarketplaceOptionsPanel forwards protectAction to ReachPresetSelector on preset selection', async () => {
@@ -1199,6 +1140,7 @@ describe('MarketplaceView Component', () => {
       </UiModeProvider>
     );
 
+    fireEvent.click(await screen.findByTestId('page-header-more-actions'));
     fireEvent.click(await screen.findByTestId('toggle-marketplace-options-button'));
     const nearBtn = await screen.findByTestId('preset-option-near');
 
@@ -1299,11 +1241,24 @@ describe('MarketplaceView Component', () => {
     );
 
     const bobAdCard = await screen.findByTestId('ad-card-ad-bob-1');
-    fireEvent.click(within(bobAdCard).getByTestId('ad-mute-person-btn'));
+    expect(within(bobAdCard).queryByTestId('ad-mute-person-btn')).not.toBeInTheDocument();
 
-    // Confirmation modal appears before muting
-    expect(screen.getByText(/Person ausblenden\?|Hide person\?/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /^Ausblenden$|^Hide$/i }));
+    // Open Bob's ad detail modal and navigate into Bob's person view to block as spam
+    fireEvent.click(bobAdCard);
+    const bobAdDialog = screen.getByRole('dialog');
+    fireEvent.click(within(bobAdDialog).getByTestId('ad-detail-owner-btn'));
+    const blockBtn = await screen.findByTestId('market-person-mute-btn');
+    fireEvent.click(blockBtn);
+
+    // Honest spam-blocking confirmation modal appears
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText(/Als Spam blockieren\?|Block as spam\?/i)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/Adressbuch und Gutscheine bleiben|address book contacts and vouchers remain/i),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: /^Als Spam blockieren$|^Block as spam$/i }),
+    );
 
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith('patch_ui_preferences', {
@@ -1316,6 +1271,7 @@ describe('MarketplaceView Component', () => {
     });
 
     // Open options in Simple Mode: marketShowUnknown AND muted people list are both accessible
+    fireEvent.click(screen.getByTestId('page-header-more-actions'));
     fireEvent.click(screen.getByTestId('toggle-marketplace-options-button'));
     expect(await screen.findByLabelText(/Unbekannte Personen im Marktplatz anzeigen|Show unknown people in marketplace/i)).toBeInTheDocument();
     const mutedRow = await screen.findByTestId('muted-person-row-did:key:z6MkuBob');
@@ -1352,6 +1308,7 @@ describe('MarketplaceView Component', () => {
       </UiModeProvider>
     );
 
+    fireEvent.click(await screen.findByTestId('page-header-more-actions'));
     fireEvent.click(await screen.findByTestId('toggle-marketplace-options-button'));
     const hint = await screen.findByTestId('reach-marketplace-wot-hint');
     expect(hint).toHaveTextContent(/nur im engen Kreis geteilt|shared only with direct contacts/i);
@@ -1380,6 +1337,7 @@ describe('MarketplaceView Component', () => {
       </UiModeProvider>
     );
 
+    fireEvent.click(await screen.findByTestId('page-header-more-actions'));
     fireEvent.click(await screen.findByTestId('toggle-marketplace-options-button'));
     const hint = await screen.findByTestId('reach-marketplace-wot-hint');
     expect(hint).toHaveTextContent(/Sync-Einstellungen deaktiviert|turned off in your sync settings/i);
@@ -1410,6 +1368,7 @@ describe('MarketplaceView Component', () => {
       </UiModeProvider>
     );
 
+    fireEvent.click(await screen.findByTestId('page-header-more-actions'));
     fireEvent.click(await screen.findByTestId('toggle-marketplace-options-button'));
     expect(await screen.findByTestId('reach-far-privacy-hint')).toBeInTheDocument();
     expect(screen.queryByTestId('reach-marketplace-wot-hint')).not.toBeInTheDocument();
@@ -1441,6 +1400,7 @@ describe('MarketplaceView Component', () => {
       </UiModeProvider>
     );
 
+    fireEvent.click(await screen.findByTestId('page-header-more-actions'));
     fireEvent.click(await screen.findByTestId('toggle-marketplace-options-button'));
     // Positive baseline proving hydration completed before transition
     expect(await screen.findByTestId('reach-marketplace-wot-hint')).toBeInTheDocument();
@@ -1493,5 +1453,182 @@ describe('MarketplaceView Component', () => {
 
     expect(await screen.findByText('Bio Honey 500g')).toBeInTheDocument();
     expect(screen.queryByText(/^Laden\.\.\.$|^Loading\.\.\.$/i)).not.toBeInTheDocument();
+  });
+
+  it('MineTab renders mine-expiring-ads-chip strictly for published active non-event ads with daysLeft <= 14', () => {
+    const emptyInbox: FrontendPostInboxSummary = {
+      pendingWotHandshakes: [],
+      pendingSignRequests: [],
+      pendingPaymentRequests: [],
+      messageThreads: [],
+      unacknowledgedPayments: [],
+    };
+    const baseMyProfile: FrontendMyMarketProfile = {
+      profile: { id: 'did:key:zSelf', firstName: 'Alice' },
+      visibility: {
+        name: 'everyone',
+        organization: 'everyone',
+        community: 'everyone',
+        city: 'everyone',
+        url: 'everyone',
+        picture: 'everyone',
+        street: 'contacts',
+        email: 'contacts',
+        phone: 'contacts',
+        coordinates: 'contacts',
+        gender: 'nobody',
+      },
+      skills: [],
+      ads: [
+        {
+          id: 'ad-expiring',
+          kind: 'offer',
+          title: 'Honey Expiring',
+          publishedAt: 100,
+          expiresAt: 200,
+          allowInquiries: true,
+          status: 'active',
+          daysLeft: 14,
+          published: true,
+        },
+        {
+          id: 'ad-fresh',
+          kind: 'offer',
+          title: 'Bread Fresh',
+          publishedAt: 100,
+          expiresAt: 500,
+          allowInquiries: true,
+          status: 'active',
+          daysLeft: 15,
+          published: true,
+        },
+        {
+          id: 'ad-event',
+          kind: 'event',
+          title: 'Market Meetup',
+          publishedAt: 100,
+          expiresAt: 200,
+          eventAt: Math.floor(Date.now() / 1000) + 86400,
+          allowInquiries: true,
+          status: 'active',
+          daysLeft: 2,
+          published: true,
+        },
+        {
+          id: 'ad-draft',
+          kind: 'request',
+          title: 'Draft Request',
+          publishedAt: 100,
+          expiresAt: 200,
+          allowInquiries: true,
+          status: 'active',
+          daysLeft: 3,
+          published: false,
+        },
+      ],
+      maxHops: 2,
+      validityYears: 2,
+      allowInquiries: true,
+      published: true,
+      qrIsPartial: false,
+    };
+
+    const { rerender } = render(
+      <UiModeProvider initialMode="simple">
+        <MineTab
+          myProfile={baseMyProfile}
+          inbox={emptyInbox}
+          onOpenProfileEditor={vi.fn()}
+          onOpenShareCard={vi.fn()}
+          onTogglePublished={vi.fn().mockResolvedValue(undefined)}
+          onCreateAd={vi.fn()}
+          onEditAd={vi.fn()}
+          onRenewAd={vi.fn()}
+          onDeleteAd={vi.fn().mockResolvedValue(undefined)}
+        />
+      </UiModeProvider>
+    );
+
+    const chip = screen.getByTestId('mine-expiring-ads-chip');
+    expect(chip).toHaveTextContent(/1 läuft bald ab|1 expiring soon/i);
+    expect(screen.getByTestId('my-active-ad-ad-expiring').className).toContain('border-amber-300');
+    expect(screen.getByTestId('my-active-ad-ad-fresh').className).not.toContain('border-amber-300');
+
+    // Removing the daysLeft <= 14 offer removes the chip cleanly
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <MineTab
+          myProfile={{
+            ...baseMyProfile,
+            ads: baseMyProfile.ads.filter((a) => a.id !== 'ad-expiring'),
+          }}
+          inbox={emptyInbox}
+          onOpenProfileEditor={vi.fn()}
+          onOpenShareCard={vi.fn()}
+          onTogglePublished={vi.fn().mockResolvedValue(undefined)}
+          onCreateAd={vi.fn()}
+          onEditAd={vi.fn()}
+          onRenewAd={vi.fn()}
+          onDeleteAd={vi.fn().mockResolvedValue(undefined)}
+        />
+      </UiModeProvider>
+    );
+    expect(screen.queryByTestId('mine-expiring-ads-chip')).not.toBeInTheDocument();
+  });
+
+  it('signals busy state on page-header-more-actions while manual marketplace sync is in flight', async () => {
+    let resolveSync!: (val: unknown) => void;
+    const baseImpl = (invoke as Mock).getMockImplementation()!;
+    (invoke as Mock).mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === 'sync_market_channels') {
+        return new Promise((resolve) => {
+          resolveSync = resolve;
+        });
+      }
+      if (cmd === 'sync_post_channels') {
+        return Promise.resolve({
+          uploadedTo: 0,
+          polledSyncs: 0,
+          importedPayments: 0,
+          importedReceipts: 0,
+          importedSignatures: 0,
+          newSignRequests: 0,
+          newWotHandshakes: 0,
+          newMessageThreads: 0,
+          newThreadMessages: 0,
+          errors: [],
+        });
+      }
+      return baseImpl(cmd, args);
+    });
+
+    render(<MarketplaceView />);
+
+    const moreBtn = await screen.findByTestId('page-header-more-actions');
+    expect(moreBtn).not.toHaveAttribute('aria-busy');
+
+    fireEvent.click(moreBtn);
+    fireEvent.click(screen.getByTestId('refresh-marketplace-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('page-header-more-actions')).toHaveAttribute('aria-busy', 'true');
+    });
+
+    await act(async () => {
+      resolveSync({
+        status: 'completed',
+        uploadedTo: 0,
+        polledSyncs: 1,
+        decryptedSlots: 0,
+        importedCards: 0,
+        newAds: 0,
+        importedWotLists: 0,
+        errors: [],
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('page-header-more-actions')).not.toHaveAttribute('aria-busy');
+    });
   });
 });

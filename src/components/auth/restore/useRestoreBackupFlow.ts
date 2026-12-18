@@ -7,6 +7,7 @@ import { backupService } from '../../../services/backupService';
 import { recoveryService } from '../../../services/recoveryService';
 import { profileService } from '../../../services/profileService';
 import { authService } from '../../../services/authService';
+import { protectCommandOptions } from '../../../services/commandPolicy';
 import { useOptionalSession } from '../../../context/SessionContext';
 import {
     ActiveRecoverySessionDto,
@@ -81,7 +82,6 @@ export function useRestoreBackupFlow({
     const [syncProbe, setSyncProbe] = useState<SyncBackupProbeResultDto | null>(null);
     const [resolvedSyncTargets, setResolvedSyncTargets] = useState<ResolvedSyncTargetDto[]>([]);
     const [matchedSyncKeyKind, setMatchedSyncKeyKind] = useState<string | null>(null);
-    const [focusPrefixTrigger, setFocusPrefixTrigger] = useState<number>(0);
 
     const [sourcePath, setSourcePath] = useState<string>('');
     const [probe, setProbe] = useState<BackupProbeDto | null>(null);
@@ -223,7 +223,6 @@ export function useRestoreBackupFlow({
                 syncInputs: inputsToProbe,
                 mnemonic: seedState.mnemonic,
                 passphrase: seedState.passphrase || null,
-                userPrefix: seedState.userPrefix.trim() || null,
                 language: seedState.language,
             });
             if (!mountedRef.current || seq !== opSeqRef.current) return;
@@ -286,7 +285,6 @@ export function useRestoreBackupFlow({
                 const preview = await backupService.previewMnemonicIdentity({
                     mnemonic: seedState.mnemonic,
                     passphrase: seedState.passphrase || null,
-                    userPrefix: seedState.userPrefix.trim() || null,
                     language: seedState.language,
                 });
                 setSyncProbe(null);
@@ -310,7 +308,7 @@ export function useRestoreBackupFlow({
         e.preventDefault();
         setFeedback(null);
 
-        const effectiveProfileName = profileName.trim() || seedState.userPrefix.trim();
+        const effectiveProfileName = profileName.trim();
         if (!effectiveProfileName) {
             setFeedback({ type: 'error', message: t('profile.profileNameRequired') });
             return;
@@ -329,11 +327,11 @@ export function useRestoreBackupFlow({
                     profileName: effectiveProfileName,
                     mnemonic: seedState.mnemonic,
                     passphrase: seedState.passphrase || undefined,
-                    userPrefix: seedState.userPrefix.trim() || undefined,
                     password: newPassword,
                     localInstanceId,
                     language: seedState.language,
                     retainMnemonic: true,
+                    isSeedRecovery: true,
                     initialReachPreset: 'medium',
                     initialSyncTargets:
                         resolvedSyncTargets.length > 0 ? resolvedSyncTargets : undefined,
@@ -381,6 +379,7 @@ export function useRestoreBackupFlow({
                 newPassword,
                 localInstanceId,
                 language: seedState.language,
+                expectedUserId: activeCollision.userId,
             });
             onRestoreSuccess({
                 folderName: activeCollision.folderName,
@@ -395,13 +394,6 @@ export function useRestoreBackupFlow({
         } finally {
             setIsBusy(false);
         }
-    };
-
-    const handleSwitchToSubaccountFromCollision = () => {
-        setFeedback(null);
-        setActiveCollision(null);
-        setWordsPhase('input');
-        setFocusPrefixTrigger((n) => n + 1);
     };
 
     const handleSelectSource = async (directory: boolean) => {
@@ -467,7 +459,7 @@ export function useRestoreBackupFlow({
         try {
             const result = await backupService.inspectBackup({
                 sourcePath,
-                ...buildBackupCredentialArgs(credentialMode, backupPassword, fileSeedState, true),
+                ...buildBackupCredentialArgs(credentialMode, backupPassword, fileSeedState),
             });
             setInspection(result);
             setActiveCollision(result.localCollision);
@@ -505,7 +497,6 @@ export function useRestoreBackupFlow({
                         effectiveCredMode,
                         backupPassword,
                         activeCredSeed,
-                        false
                     ),
                     newPassword,
                     localInstanceId,
@@ -527,7 +518,6 @@ export function useRestoreBackupFlow({
                     effectiveCredMode,
                     backupPassword,
                     activeCredSeed,
-                    true
                 ),
                 newPassword,
                 localInstanceId,
@@ -556,7 +546,7 @@ export function useRestoreBackupFlow({
                 : session?.protectAction
                   ? await session.protectAction(async (pwd) => {
                         return await backupService.reconcileRestoredWalletL2(pwd || undefined);
-                    })
+                    }, protectCommandOptions('reconcile_restored_wallet_l2'))
                   : await backupService.reconcileRestoredWalletL2(undefined);
             if (!mountedRef.current || seq !== opSeqRef.current || !res) return;
             if (restoreOutcome) {
@@ -605,7 +595,6 @@ export function useRestoreBackupFlow({
         lastSyncInputs,
         setResolvedSyncTargets,
         matchedSyncKeyKind,
-        focusPrefixTrigger,
         sourcePath,
         probe,
         setProbe,
@@ -641,7 +630,6 @@ export function useRestoreBackupFlow({
         handleWordsContinue,
         handleDirectOpenProfile,
         handleDirectCollisionResetPassword,
-        handleSwitchToSubaccountFromCollision,
         handleSelectFile: () => handleSelectSource(false),
         handleSelectFolder: () => handleSelectSource(true),
         handleInlineDrop,

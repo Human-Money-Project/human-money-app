@@ -4,7 +4,7 @@ use super::*;
 use ed25519_dalek::SigningKey;
 use human_money_core::humoco_proto::{
     crypto::verify_ed25519_strict, decode_hex_fixed, AnchorManifest, GenesisTicket,
-    MigrationProposal, SnapshotExport,
+    MigrationProposal, NominatedBy, ServerEntry, SnapshotExport,
 };
 use human_money_core::models::layer2_api::SyncLockBatchResponse;
 use serde::{Deserialize, Serialize};
@@ -38,7 +38,9 @@ pub enum SyncClientError {
 }
 
 /// Validates an optional server-reported `protocol_version` against [`SUPPORTED_SYNC_PROTOCOL_VERSION`].
-pub fn validate_sync_protocol_version(protocol_version: Option<u32>) -> Result<(), SyncClientError> {
+pub fn validate_sync_protocol_version(
+    protocol_version: Option<u32>,
+) -> Result<(), SyncClientError> {
     match protocol_version {
         None | Some(1..=SUPPORTED_SYNC_PROTOCOL_VERSION) => Ok(()),
         Some(0) => Err(SyncClientError::InvalidPayload(
@@ -180,8 +182,6 @@ impl std::error::Error for SyncClientError {}
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SyncIndexEntry {
     pub id: String, // 64-hex pubkey
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prefix: Option<String>,
     pub channel: String,
     pub mtime: u64,
     pub size: usize,
@@ -219,6 +219,7 @@ pub struct SyncReplacementTarget {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SyncRevocationNotice {
     pub drop_pub: String,
+    pub write_url: String,
     pub issued_at: u64,
     pub effective_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -279,7 +280,35 @@ pub struct SyncLockInfoDto {
     pub allow_pow_tickets: bool,
     pub ticket_pow_bits: u32,
     #[serde(default)]
+    pub max_entries_per_bucket: Option<u32>,
+    #[serde(default)]
+    pub max_entries_per_bound_bucket: Option<u32>,
+    #[serde(default)]
     pub selftest: Option<SyncLockSelftestReportDto>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SyncServerRegistrationInfo {
+    #[serde(default)]
+    pub gates: Vec<String>,
+    #[serde(default)]
+    pub pow_difficulty_bits: Option<u8>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct PowChallengeResponse {
+    pub challenge: String,
+    pub difficulty_bits: u8,
+    pub expires_at: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct PowSubmitResponse {
+    pub registered: bool,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub channels: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -296,6 +325,8 @@ pub struct SyncServerInfo {
     pub revocation: Option<SyncRevocationNotice>,
     #[serde(default)]
     pub lock: Option<SyncLockInfoDto>,
+    #[serde(default)]
+    pub registration: Option<SyncServerRegistrationInfo>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -319,10 +350,109 @@ pub struct FrontendLockServerProbeResult {
     pub inode_warning: bool,
     pub used_inodes: u64,
     pub max_inodes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_entries_per_bucket: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_entries_per_bound_bucket: Option<u32>,
     pub probed_at_secs: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation: Option<SyncLockDelegationDto>,
     pub error: Option<String>,
+}
+
+impl FrontendLockServerProbeResult {
+    pub fn to_server_entry(&self, nominated_by: NominatedBy) -> Option<ServerEntry> {
+        if !self.delegation_valid {
+            return None;
+        }
+        let del = self.delegation.as_ref()?;
+        let write_url = del.write_url.trim().to_string();
+        let read_url = del.read_url.trim().to_string();
+        if !del.admin_pub.eq_ignore_ascii_case(&self.admin_pub)
+            || !del.lock_pub.eq_ignore_ascii_case(&self.lock_pub)
+            || crate::services::common::normalize_sync_url(&write_url)
+                != crate::services::common::normalize_sync_url(&self.write_url)
+            || crate::services::common::normalize_sync_url(&read_url)
+                != crate::services::common::normalize_sync_url(&self.read_url)
+        {
+            return None;
+        }
+        let admin_pub = decode_hex_fixed::<32>(del.admin_pub.trim()).ok()?;
+        let lock_pub = decode_hex_fixed::<32>(del.lock_pub.trim()).ok()?;
+        let locator_sig = decode_hex_fixed::<64>(del.sig.trim()).ok()?;
+        let entry = ServerEntry {
+            write_url,
+            read_url,
+            admin_pub,
+            lock_pub,
+            locator_issued_at: del.issued_at,
+            locator_sig,
+            nominated_by,
+        };
+        let min_guarantor_count = match nominated_by {
+            NominatedBy::Creator => 0,
+            NominatedBy::Cosigner(idx) => usize::from(idx) + 1,
+        };
+        entry.validate(min_guarantor_count).ok()?;
+        Some(entry)
+    }
+}
+
+#[cfg(test)]
+pub fn signed_lock_delegation_dto_for_test(
+    admin_sk: &SigningKey,
+    lock_pub: [u8; 32],
+    write_url: impl Into<String>,
+    read_url: impl Into<String>,
+    issued_at: u64,
+) -> SyncLockDelegationDto {
+    let write_url = write_url.into();
+    let read_url = read_url.into();
+    let admin_hex = hex::encode(admin_sk.verifying_key().as_bytes());
+    let lock_hex = hex::encode(lock_pub);
+    let msg = human_money_core::humoco_proto::format_lock_delegate_hex_message(
+        &admin_hex, &lock_hex, &write_url, &read_url, issued_at,
+    );
+    let sig = hex::encode(ed25519_dalek::Signer::sign(admin_sk, msg.as_bytes()).to_bytes());
+    SyncLockDelegationDto {
+        admin_pub: admin_hex,
+        lock_pub: lock_hex,
+        write_url,
+        read_url,
+        issued_at,
+        sig,
+    }
+}
+
+#[cfg(test)]
+pub fn signed_server_entry_for_test(
+    write_url: impl Into<String>,
+    read_url: impl Into<String>,
+    admin_sk: &SigningKey,
+    lock_pub: [u8; 32],
+    nominated_by: NominatedBy,
+) -> ServerEntry {
+    let write_url = write_url.into();
+    let read_url = read_url.into();
+    let admin_pub = admin_sk.verifying_key().to_bytes();
+    let locator_issued_at = 1_760_000_000u64;
+    let msg = human_money_core::humoco_proto::format_lock_delegate_message(
+        &admin_pub,
+        &lock_pub,
+        &write_url,
+        &read_url,
+        locator_issued_at,
+    );
+    let locator_sig = ed25519_dalek::Signer::sign(admin_sk, msg.as_bytes()).to_bytes();
+    ServerEntry {
+        write_url,
+        read_url,
+        admin_pub,
+        lock_pub,
+        locator_issued_at,
+        locator_sig,
+        nominated_by,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -341,8 +471,6 @@ pub struct SyncCapabilityResult {
 pub struct SlotAckReceipt {
     pub lock_pub: String,
     pub pubkey: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prefix: Option<String>,
     pub channel: String,
     pub etag: String,
     pub timestamp: u64,
@@ -354,15 +482,12 @@ impl SlotAckReceipt {
         &self,
         expected_lock_pub: &str,
         expected_pubkey: &str,
-        expected_prefix: Option<&str>,
         expected_channel: &str,
         expected_etag: &str,
     ) -> bool {
         if self.timestamp == 0 || has_outer_ws_or_control(&self.lock_pub) {
             return false;
         }
-        let norm_expected_pfx = expected_prefix.filter(|s| !s.is_empty());
-        let norm_self_pfx = self.prefix.as_deref().filter(|s| !s.is_empty());
         let Some(clean_expected_etag) = normalize_etag_token(expected_etag) else {
             return false;
         };
@@ -371,7 +496,6 @@ impl SlotAckReceipt {
         };
         if !self.lock_pub.eq_ignore_ascii_case(expected_lock_pub.trim())
             || self.pubkey != expected_pubkey
-            || norm_self_pfx != norm_expected_pfx
             || self.channel != expected_channel
             || clean_self_etag != clean_expected_etag
         {
@@ -384,13 +508,8 @@ impl SlotAckReceipt {
             return false;
         };
         let msg = format!(
-            "HUMOCO-SLOT-ACK-V1\n{}\n{}\n{}\n{}\n{}\n{}",
-            self.lock_pub,
-            self.pubkey,
-            norm_self_pfx.unwrap_or(""),
-            self.channel,
-            self.etag,
-            self.timestamp
+            "HUMOCO-SLOT-ACK-V1\n{}\n{}\n{}\n{}\n{}",
+            self.lock_pub, self.pubkey, self.channel, self.etag, self.timestamp
         );
         verify_ed25519_strict(&pk_bytes, msg.as_bytes(), &sig_bytes)
     }
@@ -401,6 +520,7 @@ pub enum PutSlotOutcome {
     Saved {
         etag: Option<String>,
         slot_ack: Option<SlotAckReceipt>,
+        companion_cleared: bool,
     },
     PreconditionFailed {
         current_etag: Option<String>,
@@ -456,6 +576,10 @@ pub enum SyncLockBatchOutcome {
         status_code: u16,
         notice: Option<Box<SyncRevocationNotice>>,
     },
+    RetentionExpired {
+        status_code: u16,
+        error: String,
+    },
     Rejected {
         status_code: u16,
         error: String,
@@ -470,7 +594,15 @@ pub struct LockFreezeStatusDto {
     pub last_creator_activity_secs: Option<u64>,
     pub bucket_freeze_state: serde_json::Value,
     pub voted_proposal: Option<MigrationProposal>,
+    #[serde(default)]
+    pub committed_state_hash: Option<String>,
     pub snapshot_export: Option<SnapshotExport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockCommitSignOutcome {
+    Signed(human_money_core::humoco_proto::CommitteeSignature),
+    StateHashConflict { committed_state_hash: [u8; 32] },
 }
 
 #[derive(Clone, Debug)]
@@ -483,4 +615,85 @@ pub enum LockTicketAuth {
     Pow {
         pow_bits: u32,
     },
+}
+
+#[cfg(test)]
+mod to_server_entry_tests {
+    use super::*;
+
+    #[test]
+    fn to_server_entry_rejects_missing_tampered_or_cleartext_delegation() {
+        let admin_sk = SigningKey::from_bytes(&[0x41u8; 32]);
+        let lock_sk = SigningKey::from_bytes(&[0x42u8; 32]);
+        let lock_pub = lock_sk.verifying_key().to_bytes();
+        let wu = "https://sync.example/sync.php".to_string();
+        let ru = "https://sync.example/d".to_string();
+        let del = signed_lock_delegation_dto_for_test(&admin_sk, lock_pub, &wu, &ru, 1_760_000_000);
+        let base_probe = FrontendLockServerProbeResult {
+            write_url: wu.clone(),
+            read_url: ru.clone(),
+            drop_pub: del.admin_pub.clone(),
+            admin_pub: del.admin_pub.clone(),
+            lock_pub: del.lock_pub.clone(),
+            delegation_valid: true,
+            waf_probe_passed: true,
+            selftest_passed: true,
+            key_leak_safe: true,
+            passed: true,
+            latency_ms: 5,
+            max_retention_quarter: 8159,
+            pow_base_bits: 8,
+            allow_pow_tickets: true,
+            ticket_pow_bits: 16,
+            inode_warning: false,
+            used_inodes: 0,
+            max_inodes: 50_000,
+            probed_at_secs: 1_760_000_000,
+            delegation: Some(del.clone()),
+            error: None,
+            max_entries_per_bucket: None,
+            max_entries_per_bound_bucket: None,
+        };
+
+        // Positive baseline
+        let ok = base_probe
+            .to_server_entry(NominatedBy::Creator)
+            .expect("valid signed probe must build ServerEntry");
+        assert_eq!(ok.write_url, wu);
+        assert_eq!(ok.read_url, ru);
+        assert!(ok.validate(0).is_ok());
+
+        // 1. delegation: None -> None
+        let no_del = FrontendLockServerProbeResult {
+            delegation: None,
+            ..base_probe.clone()
+        };
+        assert!(no_del.to_server_entry(NominatedBy::Creator).is_none());
+
+        // 2. Mismatched write_url vs delegation.write_url -> None
+        let mut mismatch = base_probe.clone();
+        mismatch.write_url = "https://other.example/sync.php".into();
+        assert!(mismatch.to_server_entry(NominatedBy::Creator).is_none());
+
+        // 3. Forged delegation.sig -> None
+        let mut forged = base_probe.clone();
+        forged.delegation.as_mut().unwrap().sig = "00".repeat(64);
+        assert!(forged.to_server_entry(NominatedBy::Creator).is_none());
+
+        // 4. Non-loopback http:// URL even if signed -> None
+        let http_del = signed_lock_delegation_dto_for_test(
+            &admin_sk,
+            lock_pub,
+            "http://evil.example/sync.php",
+            "https://evil.example/d",
+            1_760_000_001,
+        );
+        let http_probe = FrontendLockServerProbeResult {
+            write_url: "http://evil.example/sync.php".into(),
+            read_url: "https://evil.example/d".into(),
+            delegation: Some(http_del),
+            ..base_probe
+        };
+        assert!(http_probe.to_server_entry(NominatedBy::Creator).is_none());
+    }
 }

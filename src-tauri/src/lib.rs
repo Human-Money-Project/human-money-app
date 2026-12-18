@@ -2,6 +2,8 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(test)]
+mod chaos_e2e;
 pub mod commands;
 #[cfg(feature = "e2e-pilot")]
 mod e2e_pilot;
@@ -601,6 +603,7 @@ pub fn run() {
             enable_profile_pin,
             disable_profile_pin,
             elevate_session_with_password,
+            change_profile_password,
             recover_wallet_and_set_new_password,
             logout,
             delete_profile,
@@ -629,8 +632,10 @@ pub fn run() {
             get_voucher_details,
             get_active_asset_classes,
             create_new_voucher,
+            confirm_restored_voucher_unspent,
             create_transfer_bundle,
             receive_bundle,
+            reject_and_return_delayed_bundle,
             get_transaction_history,
             prepare_transfer_plan,
             get_app_config,
@@ -673,6 +678,7 @@ pub fn run() {
             prewarm_l2_checkout,
             discover_anchor_manifest_cmd,
             create_guarantor_claim_bundle,
+            abandon_dead_quorum_l2_intent,
             // Integrity
             check_wallet_integrity,
             repair_wallet_integrity,
@@ -739,8 +745,13 @@ pub fn run() {
             wake_sync_coordinator,
             preview_contact_trust_change,
             probe_public_sync,
+            probe_sync_or_list,
             save_public_sync,
+            connect_starter_sync,
+            connect_sync_from_list,
+            cancel_sync_connect,
             remove_public_sync,
+            delete_public_sync_account,
             get_sync_overview_status,
             deposit_transfer_to_post,
             send_signing_request_via_post,

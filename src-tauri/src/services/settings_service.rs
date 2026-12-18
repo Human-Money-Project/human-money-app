@@ -1,4 +1,4 @@
-use log::info;
+use log::{debug, info};
 
 use crate::{
     models::{FrontendError, FrontendStorageUsageDto, ReachPresetDto},
@@ -108,7 +108,7 @@ pub fn apply_reach_preset_impl(
 }
 
 pub fn get_app_config_impl(state: &AppState) -> Result<AppConfigDto, FrontendError> {
-    info!("Getting split app config from cache...");
+    debug!("Getting split app config from cache...");
     state.authorize(RequiredAccess::Unlocked, None)?;
     state.get_cached_app_config().map_err(FrontendError::from)
 }
@@ -656,8 +656,13 @@ mod tests {
             )
             .unwrap();
             let now = chrono::Utc::now().timestamp().max(0) as u64;
-            crate::services::market_service::rebuild_and_sign_own_card(&mut svc, &mut prof, now)
-                .unwrap();
+            crate::services::market_service::rebuild_and_sign_own_card(
+                &mut svc,
+                &mut prof,
+                now,
+                Some(&pw),
+            )
+            .unwrap();
             prof.published = false;
             let v = prof.last_card.as_ref().unwrap().payload.v;
             let mut batch = crate::state::ProfileBatchCommit::new();
@@ -762,8 +767,10 @@ mod tests {
             prof.published = true;
             prof.max_hops = 1;
             let now = chrono::Utc::now().timestamp().max(0) as u64;
-            crate::services::market_service::rebuild_and_sign_own_card(&mut svc, &mut prof, now)
-                .unwrap();
+            crate::services::market_service::rebuild_and_sign_own_card(
+                &mut svc, &mut prof, now, None,
+            )
+            .unwrap();
             let v0 = prof.last_card.as_ref().unwrap().payload.v;
             let mut batch = crate::state::ProfileBatchCommit::new();
             batch.own_market_profile(prof);
@@ -1312,7 +1319,10 @@ mod tests {
 
     #[test]
     fn patch_ui_preferences_muted_dids_rejects_self_mute_and_canonicalizes_peers() {
-        let dir = crate::test_support::temp_test_dir("muted_dids_self_guard");
+        let dir_guard = crate::services::fs_helpers::TempDirGuard(
+            crate::test_support::temp_test_dir("muted_dids_self_guard"),
+        );
+        let dir = &dir_guard.0;
         let pw = "TestPassword123!";
         let service = crate::test_support::setup_test_app(
             dir.as_path(),
@@ -1329,38 +1339,35 @@ mod tests {
             .with_wallet(|w| w.get_user_id().to_string())
             .unwrap();
         let own_canonical = crate::state::canonicalize_did(&own_did).unwrap();
-        let own_vk = human_money_core::crypto::get_pubkey_from_user_id(&own_canonical).unwrap();
-        let own_sub = human_money_core::crypto::create_user_id(&own_vk, Some("sub1")).unwrap();
 
-        // Self-mute must fail with exact error (both canonical and subaccount-prefixed)
-        for self_variant in [own_canonical.clone(), own_sub] {
-            let err = patch_ui_preferences_impl(
-                UiPreferencesPatch {
-                    muted_market_dids: Some(vec![self_variant]),
-                    ..Default::default()
-                },
-                Some(pw.to_string()),
-                &state,
-            )
-            .unwrap_err();
-            assert_eq!(err.message, "Cannot mute your own identity");
-        }
+        // Self-mute must fail with exact error
+        let err = patch_ui_preferences_impl(
+            UiPreferencesPatch {
+                muted_market_dids: Some(vec![own_canonical]),
+                ..Default::default()
+            },
+            Some(pw.to_string()),
+            &state,
+        )
+        .unwrap_err();
+        assert_eq!(err.message, "Cannot mute your own identity");
 
-        // Positive baseline: valid peer DIDs (including subaccount prefix + duplicate) canonicalize and dedup
+        // Positive baseline: valid peer DIDs canonicalize and dedup
         let peer_sk_1 = ed25519_dalek::SigningKey::from_bytes(&[0x31; 32]);
         let peer_sk_2 = ed25519_dalek::SigningKey::from_bytes(&[0x32; 32]);
         let peer1_can =
-            human_money_core::crypto::create_user_id(&peer_sk_1.verifying_key(), None).unwrap();
-        let peer1_sub =
-            human_money_core::crypto::create_user_id(&peer_sk_1.verifying_key(), Some("shop"))
-                .unwrap();
+            human_money_core::crypto::create_user_id(&peer_sk_1.verifying_key()).unwrap();
         let peer2_can =
-            human_money_core::crypto::create_user_id(&peer_sk_2.verifying_key(), None).unwrap();
+            human_money_core::crypto::create_user_id(&peer_sk_2.verifying_key()).unwrap();
 
         reset_wake(&state);
         let updated = patch_ui_preferences_impl(
             UiPreferencesPatch {
-                muted_market_dids: Some(vec![peer1_sub, peer1_can.clone(), peer2_can.clone()]),
+                muted_market_dids: Some(vec![
+                    peer1_can.clone(),
+                    peer1_can.clone(),
+                    peer2_can.clone(),
+                ]),
                 ..Default::default()
             },
             Some(pw.to_string()),
@@ -1369,5 +1376,30 @@ mod tests {
         .unwrap();
         assert_eq!(updated.muted_market_dids, vec![peer1_can, peer2_can]);
         assert!(state.sync_control_snapshot().pending_wake.market);
+    }
+
+    #[tokio::test]
+    async fn clear_local_cache_serializes_behind_market_op_lock_and_completes_concurrent_syncs_without_deadlock(
+    ) {
+        let (_dir_guard, state, pw, _before) =
+            seed_three_tier_cache_fixture("clear_cache_concurrent_syncs");
+        let market_guard = state.market_op_lock.lock().await;
+        let state_bg = std::sync::Arc::clone(&state);
+        let mut handle =
+            tokio::spawn(async move { clear_local_cache_impl(Some(pw), &state_bg).await });
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !handle.is_finished(),
+            "clear_local_cache_impl must wait for market_op_lock before deleting cache blobs"
+        );
+        drop(market_guard);
+        let removed = tokio::time::timeout(std::time::Duration::from_secs(5), &mut handle)
+            .await
+            .expect("clear_local_cache_impl must complete promptly once market_op_lock releases")
+            .unwrap()
+            .unwrap();
+        assert_eq!(removed, 5);
     }
 }

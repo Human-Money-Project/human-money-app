@@ -54,6 +54,7 @@ interface DashboardBannersProps {
     onOpenSignRequest: (req: FrontendPendingSignRequest) => void;
     onDismissSignRequest: (msgId: string) => void;
     onConfirmTolerancePayment?: (msgId: string) => Promise<boolean>;
+    onRejectDelayedTolerancePayment?: (msgId: string) => Promise<boolean>;
     onDismissTolerancePayment?: (msgId: string) => void;
     onDismissUnsupportedPost?: (msgId: string) => void;
     onOpenIntegrityModal: () => void;
@@ -85,6 +86,7 @@ export function DashboardBanners({
     onOpenSignRequest,
     onDismissSignRequest,
     onConfirmTolerancePayment,
+    onRejectDelayedTolerancePayment,
     onDismissTolerancePayment,
     onDismissUnsupportedPost,
     onOpenIntegrityModal,
@@ -498,14 +500,19 @@ export function DashboardBanners({
                                                     <span className="uppercase font-bold text-rose-600">
                                                         {item.zone === 'critical'
                                                             ? t('transfer.importFile.criticalConflict')
-                                                            : t('transfer.importFile.syncFromBackup')}
+                                                            : item.zone === 'past_l2_retention'
+                                                              ? t('transfer.importFile.pastL2Retention')
+                                                              : item.zone === 'delayed_validity' ||
+                                                                  item.zone ===
+                                                                      'delayed_creator_redeem' ||
+                                                                  item.zone ===
+                                                                      'delayed_guarantor_claim'
+                                                                ? t('transfer.importFile.delayedValidity')
+                                                                : t('transfer.importFile.syncFromBackup')}
                                                     </span>
                                                 </div>
                                                 <p className="text-[11px] text-theme-light line-clamp-2">
-                                                    {t(
-                                                        'dashboard.pendingToleranceSimpleHint',
-                                                        'Öffne die Prüfung, um die Abweichung vor der Buchung anzusehen.',
-                                                    )}
+                                                    {t('dashboard.pendingToleranceSimpleHint')}
                                                 </p>
                                                 <Advanced>
                                                     <p className="text-[11px] text-theme-light line-clamp-2 font-mono">
@@ -557,6 +564,7 @@ export function DashboardBanners({
                     zone={activeToleranceItem.zone === 'critical' ? 'Critical' : 'Soft'}
                     message={activeToleranceItem.errorMessage}
                     hasConflict={activeToleranceItem.hasConflict}
+                    isDelayedValidity={activeToleranceItem.zone === 'delayed_validity'}
                     confirmText={toleranceConfirmText}
                     onConfirmTextChange={setToleranceConfirmText}
                     isProcessing={isConfirmingTolerance}
@@ -564,6 +572,24 @@ export function DashboardBanners({
                         setActiveToleranceItem(null);
                         setToleranceConfirmText('');
                     }}
+                    onRejectAndReturn={
+                        activeToleranceItem.zone === 'delayed_validity' &&
+                        onRejectDelayedTolerancePayment
+                            ? async () => {
+                                  const targetId = activeToleranceItem.msgId;
+                                  setIsConfirmingTolerance(true);
+                                  try {
+                                      const ok = await onRejectDelayedTolerancePayment(targetId);
+                                      if (ok) {
+                                          setActiveToleranceItem(null);
+                                          setToleranceConfirmText('');
+                                      }
+                                  } finally {
+                                      setIsConfirmingTolerance(false);
+                                  }
+                              }
+                            : undefined
+                    }
                     onConfirm={async () => {
                         const targetId = activeToleranceItem.msgId;
                         setIsConfirmingTolerance(true);
@@ -665,7 +691,6 @@ export function DashboardBanners({
 
             {integrityReport &&
                 integrityReport.type !== 'valid' &&
-                integrityReport.type !== 'missingIntegrityRecord' &&
                 (() => {
                     const details = getIntegrityDetails(integrityReport);
                     return (

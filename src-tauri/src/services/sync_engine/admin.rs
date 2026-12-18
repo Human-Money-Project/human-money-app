@@ -126,12 +126,6 @@ pub(crate) fn build_resigned_own_card_profile_for_policy(
     if !existing.published {
         return None;
     }
-    let my_prefix = service
-        .with_wallet_and_identity(|_w, id| {
-            human_money_core::crypto::get_prefix_from_user_id(&id.user_id).map(|s| s.to_string())
-        })
-        .ok()
-        .flatten();
     let own_sync_fe = state
         .get_or_load_own_sync_descriptor(service, password)
         .ok()
@@ -143,13 +137,11 @@ pub(crate) fn build_resigned_own_card_profile_for_policy(
             }
             fe
         });
-    let drops = crate::services::market_service::build_card_drops_for_policy(
-        policy,
-        own_sync_fe.as_ref(),
-        my_prefix.as_deref(),
-    );
+    let drops =
+        crate::services::market_service::build_card_drops_for_policy(policy, own_sync_fe.as_ref());
     let now_unix = sync_client::current_unix_timestamp();
-    rebuild_and_sign_own_card_with_drops(service, &mut existing, now_unix, Some(drops)).ok()?;
+    rebuild_and_sign_own_card_with_drops(service, &mut existing, now_unix, Some(drops), password)
+        .ok()?;
     Some(existing)
 }
 
@@ -350,7 +342,7 @@ pub(crate) async fn push_all_channel_members(
         "Active wallet session changed before channel members could be computed",
         |service| {
             let mut list = Vec::new();
-            for ch in ["card", "wot", "backup", "post", "lock"] {
+            for ch in crate::services::common::AUTH_CAPABILITY_CHANNELS {
                 let (_stats, pks) =
                     compute_admin_sync_members_with_stats(state, service, admin, ch, password)?;
                 list.push((ch, pks));
@@ -562,14 +554,21 @@ pub fn prepare_sync_setup_impl(
     max_members: Option<usize>,
     max_total_storage_mb: Option<usize>,
     max_user_storage_mb: Option<usize>,
+    sync_index: Option<u32>,
     password: Option<String>,
     state: &AppState,
 ) -> Result<FrontendSyncSetupDraft, FrontendError> {
+    let drop_index = sync_index.unwrap_or(0);
+    if drop_index > 15 {
+        return Err(FrontendError::from(
+            "syncIndex must be between 0 and 15".to_string(),
+        ));
+    }
+
     let mut service =
         state.authorize_and_lock(crate::state::RequiredAccess::Full, password.as_deref())?;
     let master_seed = get_wallet_master_seed(&mut service, password.as_deref())?;
 
-    let drop_index = 0u32;
     let (_admin_sk, _admin_vk, admin_pubkey) =
         humoco_market::derive_drop_admin_keypair(&master_seed, drop_index);
     let data_dir = humoco_market::derive_drop_data_dir(&master_seed, drop_index);
@@ -624,6 +623,7 @@ pub fn prepare_sync_setup_impl(
 
     Ok(FrontendSyncSetupDraft {
         descriptor: stored_admin.descriptor.into(),
+        sync_index: drop_index,
         data_dir,
         admin_pubkey,
         max_members: max_mem,
@@ -671,6 +671,7 @@ pub fn get_rust_sync_config_impl(
 
 pub async fn finalize_sync_setup_impl(
     base_url: String,
+    takeover_admin: Option<bool>,
     password: Option<String>,
     state: &AppState,
 ) -> Result<FrontendSyncAdminStatus, FrontendError> {
@@ -680,10 +681,15 @@ pub async fn finalize_sync_setup_impl(
 
     let _market_guard = state.market_op_lock.lock().await;
 
-    let (mut admin, admin_sk, auth) = load_admin_with_signing_key(state, password.as_deref())?;
+    let (mut admin, mut admin_sk, auth) = load_admin_with_signing_key(state, password.as_deref())?;
     let session = &auth.token;
     let pw = auth.pw();
     let expected_sync_index = admin.sync_index;
+    let master_seed = state.with_session_required(
+        session,
+        "Active wallet session changed before sync admin verification",
+        |service| get_wallet_master_seed(service, pw),
+    )?;
 
     let client = sync_client::create_sync_http_client();
 
@@ -702,6 +708,37 @@ pub async fn finalize_sync_setup_impl(
             write_url, e.message
         ))
     })?;
+    let matched_own_index = (0u32..16).find(|&idx| {
+        humoco_market::derive_drop_admin_keypair(&master_seed, idx)
+            .2
+            .eq_ignore_ascii_case(&info_drop_pub)
+    });
+    let already_own_for_url = !admin.descriptor.write_url.trim().is_empty()
+        && normalize_sync_url(&admin.descriptor.write_url) == normalize_sync_url(&write_url);
+    if !already_own_for_url && takeover_admin != Some(true) {
+        if let Some(found_idx) = matched_own_index {
+            if found_idx != expected_sync_index {
+                return Err(FrontendError::with_code(
+                    "error.sync.ownServerAlreadyActive",
+                    format!(
+                        "An own sync server (index #{}) is already active at {}. Connect as a member or explicitly confirm admin takeover.",
+                        found_idx, write_url
+                    ),
+                ));
+            }
+        }
+    }
+    if takeover_admin == Some(true) {
+        if let Some(found_idx) = matched_own_index {
+            if found_idx != expected_sync_index {
+                let (sk, _, pk) = humoco_market::derive_drop_admin_keypair(&master_seed, found_idx);
+                admin.sync_index = found_idx;
+                admin.data_dir = humoco_market::derive_drop_data_dir(&master_seed, found_idx);
+                admin.descriptor.drop_pub = pk;
+                admin_sk = sk;
+            }
+        }
+    }
     if info_drop_pub != admin.descriptor.drop_pub.trim().to_ascii_lowercase() {
         return Err(FrontendError::from(format!(
             "Sync server admin public key mismatch at {}: expected {}, got {}",
@@ -721,7 +758,7 @@ pub async fn finalize_sync_setup_impl(
             write_url, server_read_url, e
         ))
     })?;
-    sync_client::list_index(&client, &server_read_url, None, None)
+    let index_entries = sync_client::list_index(&client, &server_read_url, None, None)
         .await
         .map_err(|e| {
             FrontendError::from(format!(
@@ -729,6 +766,10 @@ pub async fn finalize_sync_setup_impl(
                 server_read_url, write_url, e
             ))
         })?;
+    let remote_entries_non_empty = match index_entries {
+        sync_client::IndexFetchResult::Modified { entries, .. } => !entries.is_empty(),
+        sync_client::IndexFetchResult::NotModified => false,
+    };
 
     if !state.is_generation_current(session.generation) {
         return Err(FrontendError::from(
@@ -736,7 +777,7 @@ pub async fn finalize_sync_setup_impl(
         ));
     }
 
-    sync_client::fetch_admin_status(&client, &write_url, &admin_sk)
+    let admin_status_before = sync_client::fetch_admin_status(&client, &write_url, &admin_sk)
         .await
         .map_err(|e| {
             FrontendError::from(format!(
@@ -744,6 +785,21 @@ pub async fn finalize_sync_setup_impl(
                 write_url, e
             ))
         })?;
+    if !already_own_for_url
+        && takeover_admin != Some(true)
+        && matched_own_index.is_some()
+        && (remote_entries_non_empty
+            || admin_status_before.slot_count > 0
+            || admin_status_before.used_bytes > 0)
+    {
+        return Err(FrontendError::with_code(
+            "error.sync.ownServerAlreadyActive",
+            format!(
+                "An own sync server is already active at {}. Connect as a member or explicitly confirm admin takeover.",
+                write_url
+            ),
+        ));
+    }
 
     let mut lock_probe_result = None;
     let norm_write_url = normalize_sync_url(&write_url);
@@ -837,11 +893,16 @@ pub async fn finalize_sync_setup_impl(
         |service| {
             let mut fresh_admin = load_stored_sync_admin_opt(service, pw)?
                 .ok_or_else(|| FrontendError::from("Sync admin not configured".to_string()))?;
-            if fresh_admin.sync_index != expected_sync_index {
+            if fresh_admin.sync_index != expected_sync_index
+                && fresh_admin.sync_index != admin.sync_index
+            {
                 return Err(FrontendError::from(
                     "Sync admin configuration changed concurrently".to_string(),
                 ));
             }
+            fresh_admin.sync_index = admin.sync_index;
+            fresh_admin.data_dir = admin.data_dir.clone();
+            fresh_admin.descriptor.drop_pub = admin.descriptor.drop_pub.clone();
             fresh_admin.descriptor.write_url = admin.descriptor.write_url.clone();
             fresh_admin.descriptor.read_url = admin.descriptor.read_url.clone();
             for (k, v) in &admin.last_members_hash {
@@ -908,10 +969,11 @@ pub async fn finalize_sync_setup_impl(
     )?;
 
     drop(_market_guard);
-    if let Err(e) = crate::services::recovery_service::enqueue_guardian_locator_updates_if_configured(
-        state, session, pw,
-    )
-    .await
+    if let Err(e) =
+        crate::services::recovery_service::enqueue_guardian_locator_updates_if_configured(
+            state, session, pw,
+        )
+        .await
     {
         log::warn!(
             "Failed to enqueue guardian locator updates after sync setup: {}",
@@ -1221,32 +1283,32 @@ pub async fn delete_sync_admin_impl(
         session,
         "Session changed while deleting sync admin.",
         |service| {
-        let admin_opt = load_stored_sync_admin_opt(service, pw)?;
+            let admin_opt = load_stored_sync_admin_opt(service, pw)?;
 
-        let policy_update = if let Some(ref admin) = admin_opt {
-            prepare_policy_without_sync(state, service, &admin.descriptor.read_url, pw)?
-        } else {
-            None
-        };
+            let policy_update = if let Some(ref admin) = admin_opt {
+                prepare_policy_without_sync(state, service, &admin.descriptor.read_url, pw)?
+            } else {
+                None
+            };
 
-        let (next_policy_opt, next_profile_opt) = match policy_update {
-            Some((pol, prof)) => (Some(pol), prof),
-            None => (None, None),
-        };
+            let (next_policy_opt, next_profile_opt) = match policy_update {
+                Some((pol, prof)) => (Some(pol), prof),
+                None => (None, None),
+            };
 
-        let mut batch = ProfileBatchCommit::new();
-        batch.clear_sync_admin();
-        if let Some(pol) = next_policy_opt {
-            batch.security_policy(pol);
-        }
-        if let Some(prof) = next_profile_opt {
-            batch.own_market_profile(prof);
-        }
-        batch
-            .commit(state, service, pw)
-            .map_err(FrontendError::from)?;
-        Ok(admin_opt.is_some())
-    },
+            let mut batch = ProfileBatchCommit::new();
+            batch.clear_sync_admin();
+            if let Some(pol) = next_policy_opt {
+                batch.security_policy(pol);
+            }
+            if let Some(prof) = next_profile_opt {
+                batch.own_market_profile(prof);
+            }
+            batch
+                .commit(state, service, pw)
+                .map_err(FrontendError::from)?;
+            Ok(admin_opt.is_some())
+        },
     )?;
 
     drop(_market_guard);
@@ -1344,9 +1406,15 @@ pub async fn revoke_own_sync_server_impl(
             None
         };
 
-        let notice =
-            sync_client::sign_revocation_notice(&admin_sk, issued_at, eff, reason, replacement)
-                .map_err(FrontendError::from)?;
+        let notice = sync_client::sign_revocation_notice(
+            &admin_sk,
+            &admin.descriptor.write_url,
+            issued_at,
+            eff,
+            reason,
+            replacement,
+        )
+        .map_err(FrontendError::from)?;
 
         if !state.is_generation_current(session.generation) {
             return Err(FrontendError::from(
@@ -1441,10 +1509,11 @@ pub async fn revoke_own_sync_server_impl(
     }
 
     drop(_market_guard);
-    if let Err(e) = crate::services::recovery_service::enqueue_guardian_locator_updates_if_configured(
-        state, session, pw,
-    )
-    .await
+    if let Err(e) =
+        crate::services::recovery_service::enqueue_guardian_locator_updates_if_configured(
+            state, session, pw,
+        )
+        .await
     {
         log::warn!(
             "Failed to enqueue guardian locator updates after sync revocation: {}",
@@ -1601,5 +1670,181 @@ mod tests {
         assert_eq!(backup.bridge_min, 1);
         assert_eq!(backup.hop2_min, 2);
         assert!(!backup.hop2_enabled, "backup must never allow hop2");
+    }
+
+    #[test]
+    fn prepare_sync_setup_validates_sync_index_bounds() {
+        let dir_guard = crate::services::fs_helpers::TempDirGuard(
+            crate::test_support::temp_test_dir("prep_sync_idx"),
+        );
+        let pw = "StrongPassword123!";
+        let svc = crate::test_support::setup_test_app(
+            &dir_guard.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let state = crate::test_support::create_test_state(svc);
+
+        let draft0 = prepare_sync_setup_impl(
+            None,
+            None,
+            None,
+            None,
+            Some(0),
+            Some(pw.to_string()),
+            &state,
+        )
+        .unwrap();
+        let draft15 = prepare_sync_setup_impl(
+            None,
+            None,
+            None,
+            None,
+            Some(15),
+            Some(pw.to_string()),
+            &state,
+        )
+        .unwrap();
+        assert_ne!(draft0.admin_pubkey, draft15.admin_pubkey);
+        assert_ne!(draft0.data_dir, draft15.data_dir);
+
+        let err = prepare_sync_setup_impl(
+            None,
+            None,
+            None,
+            None,
+            Some(16),
+            Some(pw.to_string()),
+            &state,
+        )
+        .unwrap_err();
+        assert_eq!(err.message, "syncIndex must be between 0 and 15");
+    }
+
+    #[tokio::test]
+    async fn finalize_sync_setup_guards_against_overwriting_active_own_server_unless_takeover() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dir_guard = crate::services::fs_helpers::TempDirGuard(
+            crate::test_support::temp_test_dir("finalize_takeover"),
+        );
+        let pw = "StrongPassword123!";
+        let svc = crate::test_support::setup_test_app(
+            &dir_guard.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let state = crate::test_support::create_test_state(svc);
+
+        let draft0 = prepare_sync_setup_impl(
+            None,
+            None,
+            None,
+            None,
+            Some(0),
+            Some(pw.to_string()),
+            &state,
+        )
+        .unwrap();
+        let admin0_pub = draft0.admin_pubkey.clone();
+        // Prepare local admin draft with index 1 while server still runs index 0
+        prepare_sync_setup_impl(
+            None,
+            None,
+            None,
+            None,
+            Some(1),
+            Some(pw.to_string()),
+            &state,
+        )
+        .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let write_url = format!("http://127.0.0.1:{}/sync.php", port);
+        let read_url = format!("http://127.0.0.1:{}/d", port);
+        let write_url_srv = write_url.clone();
+        let read_url_srv = read_url.clone();
+        let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let srv = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    sig = &mut shutdown_rx => {
+                        sig.expect("admin mock shutdown");
+                        break;
+                    }
+                    accepted = listener.accept() => {
+                        let (mut stream, _) = accepted.unwrap();
+                        let ap = admin0_pub.clone();
+                        let wu = write_url_srv.clone();
+                        let ru = read_url_srv.clone();
+                        tokio::spawn(async move {
+                            let mut buf = [0u8; 4096];
+                            let n = stream.read(&mut buf).await.unwrap_or(0);
+                            if n == 0 {
+                                return;
+                            }
+                            let req = String::from_utf8_lossy(&buf[..n]);
+                            let line = req.lines().next().unwrap_or("");
+                            let (status, body) = if line.starts_with("GET ") && line.contains("?info") {
+                                (
+                                    "200 OK",
+                                    serde_json::json!({
+                                        "drop_pub": ap,
+                                        "write_url": wu,
+                                        "read_url": ru,
+                                        "max_user_bytes": 26_214_400
+                                    })
+                                    .to_string(),
+                                )
+                            } else if line.contains("?admin") || line.contains("?status") {
+                                (
+                                    "200 OK",
+                                    serde_json::json!({
+                                        "used_bytes": 1024,
+                                        "max_bytes": 2_147_483_648u64,
+                                        "soft_limit_bytes": 1_800_000_000u64,
+                                        "soft_warning": false,
+                                        "slot_count": 2,
+                                        "channel_counts": {},
+                                        "admin_pubkey": ap,
+                                        "max_members": 300,
+                                        "max_user_bytes": 26_214_400
+                                    })
+                                    .to_string(),
+                                )
+                            } else if line.starts_with("GET ") && line.contains("/d") {
+                                ("200 OK", "[]".to_string())
+                            } else {
+                                ("200 OK", "{}".to_string())
+                            };
+                            let resp = format!(
+                                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                                body.len()
+                            );
+                            stream.write_all(resp.as_bytes()).await.expect("write admin mock response");
+                        });
+                    }
+                }
+            }
+        });
+
+        let err = finalize_sync_setup_impl(write_url.clone(), None, Some(pw.to_string()), &state)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "error.sync.ownServerAlreadyActive");
+
+        let ok =
+            finalize_sync_setup_impl(write_url.clone(), Some(true), Some(pw.to_string()), &state)
+                .await
+                .unwrap();
+        assert_eq!(ok.descriptor.write_url, write_url);
+
+        shutdown_tx.send(()).expect("admin mock shutdown signal");
+        srv.await.expect("admin mock server join");
     }
 }

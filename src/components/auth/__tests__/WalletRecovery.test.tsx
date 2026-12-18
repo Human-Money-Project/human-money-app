@@ -30,8 +30,16 @@ describe('WalletRecovery Component', () => {
         'apple banana cherry date elderberry fig grape honey iris jasmine kiwi lemon mango nut olive peach quince raspberry strawberry tangerine umbrella violet watermelon xylem';
     const mockWordlist = ['apple', 'banana', 'cherry', 'date'];
     const mockProfiles: ProfileInfo[] = [
-        { profileName: 'Test Profile 1', folderName: 'profile1' },
-        { profileName: 'Test Profile 2', folderName: 'profile2' },
+        {
+            profileName: 'Test Profile 1',
+            folderName: 'profile1',
+            userId: 'privat:did:key:z6MkTestProfile1',
+        },
+        {
+            profileName: 'Test Profile 2',
+            folderName: 'profile2',
+            userId: 'privat:did:key:z6MkTestProfile2',
+        },
     ];
 
     beforeEach(() => {
@@ -54,7 +62,6 @@ describe('WalletRecovery Component', () => {
                     wordCount: 12,
                     language: 'english',
                     hasBip39Passphrase: false,
-                    userPrefix: null,
                     syncUrls: [],
                     syncDescriptorsJson: [],
                 });
@@ -92,7 +99,7 @@ describe('WalletRecovery Component', () => {
         expect(mockOnSwitchToLogin).toHaveBeenCalled();
     });
 
-    it('switches to words mode via SeedPhraseInput without prefix field and resets password', async () => {
+    it('switches to words mode via SeedPhraseInput and resets password', async () => {
         render(
             <WalletRecovery
                 onRecoverySuccess={mockOnRecoverySuccess}
@@ -108,9 +115,8 @@ describe('WalletRecovery Component', () => {
         fireEvent.click(screen.getByTestId('wallet-recovery-choose-words'));
 
         expect(screen.getAllByTestId(/^recovery-word-word-/)).toHaveLength(12);
-        // Subaccount prefix should not appear in local password reset
         fireEvent.click(screen.getByTestId('seed-advanced-toggle'));
-        expect(screen.queryByTestId('seed-user-prefix-input')).not.toBeInTheDocument();
+        expect(screen.getByTestId('seed-passphrase-input')).toBeInTheDocument();
 
         fireEvent.change(screen.getByTestId('recovery-word-word-0'), {
             target: { value: mockSeed12 },
@@ -142,6 +148,7 @@ describe('WalletRecovery Component', () => {
                 newPassword: 'NewPassword123!',
                 localInstanceId: 'test-instance-id',
                 language: 'english',
+                expectedUserId: 'privat:did:key:z6MkTestProfile1',
             });
             expect(mockOnRecoverySuccess).toHaveBeenCalled();
         });

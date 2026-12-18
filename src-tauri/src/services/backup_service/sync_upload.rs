@@ -24,6 +24,7 @@ pub fn compute_backup_status_dto(
     security_policy: &crate::settings::SecurityPolicy,
     lifecycle: &crate::settings::InternalLifecycleState,
     has_own_sync: bool,
+    seal_pending_upload: bool,
 ) -> FrontendAutoBackupStatusDto {
     let sync_backup_enabled = security_policy.sync_backup_enabled;
     let last_sync_backup_at = lifecycle.last_sync_backup_at.clone();
@@ -57,13 +58,12 @@ pub fn compute_backup_status_dto(
         && local_connected
         && !lifecycle.backup_dirty
         && !is_older_than_14_days(&lifecycle.last_backup_at);
-    let sync_current = sync_backup_enabled
-        && has_authorized_sync_backup_target
+    let has_sync_target = sync_backup_enabled && has_authorized_sync_backup_target;
+    let sync_current = has_sync_target
         && !lifecycle.backup_dirty
+        && !seal_pending_upload
         && last_sync_backup_at.is_some()
         && !is_older_than_14_days(&last_sync_backup_at);
-
-    let has_sync_target = sync_backup_enabled && has_authorized_sync_backup_target;
 
     let status = if !local_configured && !has_sync_target {
         "notConfigured"
@@ -71,7 +71,7 @@ pub fn compute_backup_status_dto(
         "ok"
     } else if local_configured && !local_connected && !sync_current {
         "disconnected"
-    } else if lifecycle.backup_dirty {
+    } else if lifecycle.backup_dirty || (has_sync_target && seal_pending_upload) {
         "pending"
     } else {
         "warning"
@@ -102,10 +102,15 @@ pub(crate) fn get_backup_status_impl(
     let has_own_sync = state
         .get_or_load_own_sync_descriptor(&mut service, None)?
         .is_some_and(|d| !d.write_url.trim().is_empty());
+    let seal_pending_upload = matches!(
+        service.get_seal_sync_status(),
+        Ok(human_money_core::SyncStatus::PendingUpload)
+    );
     Ok(compute_backup_status_dto(
         &security_policy,
         &lifecycle,
         has_own_sync,
+        seal_pending_upload,
     ))
 }
 
@@ -123,22 +128,27 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
     let (session, resolved_pw) =
         state.authorize_and_begin_session_secret(crate::state::RequiredAccess::DailyPay, None)?;
     let pw = resolved_pw.as_deref().map(String::as_str);
-    let (security_policy, mut lifecycle, has_own_sync) = state.with_session_required(
-        &session,
-        "Active wallet session changed before auto-backup sync",
-        |service| {
-            let sp = state
-                .get_or_load_security_policy(service, pw)
-                .map_err(FrontendError::from)?;
-            let lc = state
-                .get_or_load_internal_lifecycle(service, pw)
-                .map_err(FrontendError::from)?;
-            let has_own = state
-                .get_or_load_own_sync_descriptor(service, pw)?
-                .is_some_and(|d| !d.write_url.trim().is_empty());
-            Ok((sp, lc, has_own))
-        },
-    )?;
+    let (security_policy, mut lifecycle, has_own_sync, mut seal_pending_upload) = state
+        .with_session_required(
+            &session,
+            "Active wallet session changed before auto-backup sync",
+            |service| {
+                let sp = state
+                    .get_or_load_security_policy(service, pw)
+                    .map_err(FrontendError::from)?;
+                let lc = state
+                    .get_or_load_internal_lifecycle(service, pw)
+                    .map_err(FrontendError::from)?;
+                let has_own = state
+                    .get_or_load_own_sync_descriptor(service, pw)?
+                    .is_some_and(|d| !d.write_url.trim().is_empty());
+                let pending = matches!(
+                    service.get_seal_sync_status(),
+                    Ok(human_money_core::SyncStatus::PendingUpload)
+                );
+                Ok((sp, lc, has_own, pending))
+            },
+        )?;
 
     let folder_str = match &security_policy.backup_sync_folder {
         Some(f) if !f.trim().is_empty() => f.clone(),
@@ -147,6 +157,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
                 &security_policy,
                 &lifecycle,
                 has_own_sync,
+                seal_pending_upload,
             ));
         }
     };
@@ -158,6 +169,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
             &security_policy,
             &lifecycle,
             has_own_sync,
+            seal_pending_upload,
         ));
     }
 
@@ -178,6 +190,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
             &security_policy,
             &lifecycle,
             has_own_sync,
+            seal_pending_upload,
         ));
     }
 
@@ -187,11 +200,12 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
         if let Err(e) = service.require_access_mode(human_money_core::AccessMode::DailyPay, pw) {
             return Ok(Err(FrontendError::from(e)));
         }
+        let target_dir = resolve_profile_backup_subdir(folder_path, service)?;
         let outcome = sync_backup_folder_impl(
-            folder_path,
+            &target_dir,
             "mnemonic",
             BackupProtection::MnemonicOnly,
-            None,
+            pw,
             false,
             service,
             custom_standards,
@@ -204,7 +218,11 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
                         lc.backup_dirty = false;
                     })
                     .ok();
-                Ok(Ok((summary, updated_lc)))
+                let updated_pending = matches!(
+                    service.get_seal_sync_status(),
+                    Ok(human_money_core::SyncStatus::PendingUpload)
+                );
+                Ok(Ok((summary, updated_lc, updated_pending)))
             }
             Err(e) => {
                 let is_locked = e.code == "error.wallet.locked"
@@ -222,17 +240,28 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
     })?;
 
     let Some(inner_res) = sync_res else {
-        let mut dto = compute_backup_status_dto(&security_policy, &lifecycle, has_own_sync);
+        let mut dto = compute_backup_status_dto(
+            &security_policy,
+            &lifecycle,
+            has_own_sync,
+            seal_pending_upload,
+        );
         dto.status = "locked".to_string();
         return Ok(dto);
     };
 
     match inner_res {
-        Ok((summary, updated_lc)) => {
+        Ok((summary, updated_lc, updated_pending)) => {
             if let Some(updated) = updated_lc {
                 lifecycle = updated;
             }
-            let mut dto = compute_backup_status_dto(&security_policy, &lifecycle, has_own_sync);
+            seal_pending_upload = updated_pending;
+            let mut dto = compute_backup_status_dto(
+                &security_policy,
+                &lifecycle,
+                has_own_sync,
+                seal_pending_upload,
+            );
             dto.changed_blobs = Some(summary.changed_blobs);
             Ok(dto)
         }
@@ -242,7 +271,12 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
                 || e.message.to_lowercase().contains("locked")
                 || e.message.to_lowercase().contains("session");
             if is_locked {
-                let mut dto = compute_backup_status_dto(&security_policy, &lifecycle, has_own_sync);
+                let mut dto = compute_backup_status_dto(
+                    &security_policy,
+                    &lifecycle,
+                    has_own_sync,
+                    seal_pending_upload,
+                );
                 dto.status = "locked".to_string();
                 Ok(dto)
             } else {
@@ -252,30 +286,47 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
     }
 }
 
-pub(crate) fn merge_backup_delta_into_base(
+struct DeltaMergeError {
+    message: String,
+    is_base_mismatch: bool,
+}
+
+fn merge_backup_delta_into_base_classified(
     base: &mut PortableBackupContainer,
     delta: &BackupDeltaContainer,
-) -> Result<(), String> {
+) -> Result<(), DeltaMergeError> {
     if base.container_format != BACKUP_CONTAINER_FORMAT_V1 {
-        return Err(format!(
-            "Unsupported base backup container format: {}",
-            base.container_format
-        ));
+        return Err(DeltaMergeError {
+            message: format!(
+                "Unsupported base backup container format: {}",
+                base.container_format
+            ),
+            is_base_mismatch: false,
+        });
     }
     if delta.container_format != BACKUP_DELTA_FORMAT_V1 {
-        return Err(format!(
-            "Unsupported backup delta container format: {}",
-            delta.container_format
-        ));
+        return Err(DeltaMergeError {
+            message: format!(
+                "Unsupported backup delta container format: {}",
+                delta.container_format
+            ),
+            is_base_mismatch: false,
+        });
     }
-    let base_manifest_bytes = human_money_core::hex::decode(&base.manifest_hex)
-        .map_err(|e| format!("Invalid base manifest hex: {}", e))?;
+    let base_manifest_bytes =
+        human_money_core::hex::decode(&base.manifest_hex).map_err(|e| DeltaMergeError {
+            message: format!("Invalid base manifest hex: {}", e),
+            is_base_mismatch: false,
+        })?;
     let actual_sha256 = sha256_hex(&base_manifest_bytes);
     if actual_sha256 != delta.base_manifest_sha256 {
-        return Err(format!(
-            "Backup delta base mismatch (expected {}, got {})",
-            delta.base_manifest_sha256, actual_sha256
-        ));
+        return Err(DeltaMergeError {
+            message: format!(
+                "Backup delta base mismatch (expected {}, got {})",
+                delta.base_manifest_sha256, actual_sha256
+            ),
+            is_base_mismatch: true,
+        });
     }
 
     base.manifest_hex = delta.manifest_hex.clone();
@@ -290,67 +341,226 @@ pub(crate) fn merge_backup_delta_into_base(
     Ok(())
 }
 
-pub(crate) async fn fetch_and_merge_backup_slot(
+#[cfg(test)]
+pub(crate) fn merge_backup_delta_into_base(
+    base: &mut PortableBackupContainer,
+    delta: &BackupDeltaContainer,
+) -> Result<(), String> {
+    merge_backup_delta_into_base_classified(base, delta).map_err(|e| e.message)
+}
+
+pub(crate) enum RemoteBackupFetchOutcome {
+    Ready(PortableBackupContainer),
+    BaseReadyWithUnreadableDelta {
+        base: PortableBackupContainer,
+        delta_error: String,
+        is_base_mismatch: bool,
+    },
+    UnsupportedFutureFormat(String),
+    UnreadableLegacyOrCorrupt(String),
+    TransientFailure(String),
+}
+
+fn classify_slot_open_error(
+    err: humoco_market::MarketError,
+    ctx: &str,
+) -> RemoteBackupFetchOutcome {
+    match err {
+        humoco_market::MarketError::UnsupportedFutureFormat {
+            component,
+            found,
+            max_supported,
+        } => RemoteBackupFetchOutcome::UnsupportedFutureFormat(format!(
+            "{} uses unsupported {} format v{} (max supported v{})",
+            ctx, component, found, max_supported
+        )),
+        other => RemoteBackupFetchOutcome::UnreadableLegacyOrCorrupt(format!(
+            "Failed to open {}: {}",
+            ctx, other
+        )),
+    }
+}
+
+async fn fetch_backup_pair_once(
     client: &reqwest::Client,
     read_url: &str,
     pubkey_hex: &str,
-    base_prefix: Option<&str>,
-) -> Option<Vec<u8>> {
-    let delta_prefix = humoco_market::derive_delta_prefix(base_prefix);
+    master_seed: &[u8; 32],
+    expected_etags: Option<(Option<&str>, Option<&str>)>,
+) -> RemoteBackupFetchOutcome {
     let (base_res, delta_res) = tokio::join!(
-        crate::sync_client::get_slot(client, read_url, pubkey_hex, base_prefix, "backup", None),
-        crate::sync_client::get_slot(
-            client,
-            read_url,
-            pubkey_hex,
-            Some(delta_prefix.as_str()),
-            "backup",
-            None
-        ),
+        crate::sync_client::get_slot(client, read_url, pubkey_hex, "backup", None),
+        crate::sync_client::get_slot(client, read_url, pubkey_hex, "backup_delta", None),
     );
 
     let base_slot_bytes = match base_res {
         Ok(crate::sync_client::SlotFetchResult::Modified { bytes, .. }) => bytes,
-        _ => return None,
+        Ok(crate::sync_client::SlotFetchResult::NotFound)
+        | Ok(crate::sync_client::SlotFetchResult::NotModified) => {
+            return RemoteBackupFetchOutcome::TransientFailure(format!(
+                "Remote backup base slot on {} disappeared or returned NotModified unexpectedly",
+                read_url
+            ));
+        }
+        Err(e) => {
+            return RemoteBackupFetchOutcome::TransientFailure(format!(
+                "Failed to fetch backup base from {}: {}",
+                read_url, e
+            ));
+        }
     };
 
-    let unpadded_base = humoco_market::unpad_backup_slot_bytes(&base_slot_bytes).ok()?;
-    let mut base_container = parse_portable_backup_container(&unpadded_base).ok()?;
+    let delta_slot_bytes_opt = match delta_res {
+        Ok(crate::sync_client::SlotFetchResult::Modified { bytes, .. }) => Some(bytes),
+        Ok(crate::sync_client::SlotFetchResult::NotFound) => None,
+        Ok(crate::sync_client::SlotFetchResult::NotModified) => {
+            return RemoteBackupFetchOutcome::TransientFailure(format!(
+                "Unexpected NotModified on backup_delta fetch from {}",
+                read_url
+            ));
+        }
+        Err(e) => {
+            return RemoteBackupFetchOutcome::TransientFailure(format!(
+                "Failed to fetch backup_delta from {}: {}",
+                read_url, e
+            ));
+        }
+    };
 
-    if let Ok(crate::sync_client::SlotFetchResult::Modified {
-        bytes: delta_slot_bytes,
-        ..
-    }) = delta_res
-    {
-        if let Ok(unpadded_delta) = humoco_market::unpad_backup_slot_bytes(&delta_slot_bytes) {
-            if let Ok(delta_container) =
-                serde_json::from_slice::<BackupDeltaContainer>(&unpadded_delta)
-            {
-                if let Err(e) = merge_backup_delta_into_base(&mut base_container, &delta_container)
-                {
-                    log::warn!(
-                        "Ignoring stale/mismatched backup delta from {}: {}",
-                        read_url,
-                        e
-                    );
-                }
-            }
+    if let Some((exp_base_opt, exp_delta_opt)) = expected_etags {
+        let actual_base_sha = sha256_hex(&base_slot_bytes);
+        if exp_base_opt != Some(actual_base_sha.as_str()) {
+            return RemoteBackupFetchOutcome::TransientFailure(format!(
+                "Remote backup base ETag drifted during GET on {}",
+                read_url
+            ));
+        }
+        let actual_delta_sha = delta_slot_bytes_opt.as_deref().map(sha256_hex);
+        if exp_delta_opt != actual_delta_sha.as_deref() {
+            return RemoteBackupFetchOutcome::TransientFailure(format!(
+                "Remote backup_delta ETag drifted during GET on {}",
+                read_url
+            ));
         }
     }
 
-    serde_json::to_vec(&base_container).ok()
+    let unpadded_base =
+        match humoco_market::open_backup_slot_bytes(&base_slot_bytes, master_seed, "backup") {
+            Ok(bytes) => bytes,
+            Err(e) => return classify_slot_open_error(e, "backup slot"),
+        };
+    let mut base_container = match parse_portable_backup_container(&unpadded_base) {
+        Ok(c) => c,
+        Err(e) => {
+            return RemoteBackupFetchOutcome::UnreadableLegacyOrCorrupt(format!(
+                "Unreadable backup container on {}: {}",
+                read_url, e.message
+            ));
+        }
+    };
+    if human_money_core::hex::decode(&base_container.manifest_hex).is_err() {
+        return RemoteBackupFetchOutcome::UnreadableLegacyOrCorrupt(format!(
+            "Invalid backup manifest hex on {}",
+            read_url
+        ));
+    }
+
+    if let Some(delta_slot_bytes) = delta_slot_bytes_opt {
+        let unpadded_delta = match humoco_market::open_backup_slot_bytes(
+            &delta_slot_bytes,
+            master_seed,
+            "backup_delta",
+        ) {
+            Ok(bytes) => bytes,
+            Err(e @ humoco_market::MarketError::UnsupportedFutureFormat { .. }) => {
+                return classify_slot_open_error(e, "backup_delta slot");
+            }
+            Err(e) => {
+                return RemoteBackupFetchOutcome::BaseReadyWithUnreadableDelta {
+                    base: base_container,
+                    delta_error: format!("Failed to open backup_delta slot: {}", e),
+                    is_base_mismatch: false,
+                };
+            }
+        };
+        let delta_container: BackupDeltaContainer = match serde_json::from_slice(&unpadded_delta) {
+            Ok(d) => d,
+            Err(e) => {
+                return RemoteBackupFetchOutcome::BaseReadyWithUnreadableDelta {
+                    base: base_container,
+                    delta_error: format!(
+                        "Unreadable backup_delta container on {}: {}",
+                        read_url, e
+                    ),
+                    is_base_mismatch: false,
+                };
+            }
+        };
+        if let Err(e) =
+            merge_backup_delta_into_base_classified(&mut base_container, &delta_container)
+        {
+            return RemoteBackupFetchOutcome::BaseReadyWithUnreadableDelta {
+                base: base_container,
+                delta_error: format!(
+                    "Failed to merge backup_delta on {}: {}",
+                    read_url, e.message
+                ),
+                is_base_mismatch: e.is_base_mismatch,
+            };
+        }
+    }
+
+    RemoteBackupFetchOutcome::Ready(base_container)
+}
+
+pub(crate) async fn fetch_and_merge_backup_slot_strict(
+    client: &reqwest::Client,
+    read_url: &str,
+    pubkey_hex: &str,
+    master_seed: &[u8; 32],
+    expected_etags: Option<(Option<&str>, Option<&str>)>,
+) -> RemoteBackupFetchOutcome {
+    let first =
+        fetch_backup_pair_once(client, read_url, pubkey_hex, master_seed, expected_etags).await;
+    if matches!(
+        first,
+        RemoteBackupFetchOutcome::BaseReadyWithUnreadableDelta {
+            is_base_mismatch: true,
+            ..
+        }
+    ) {
+        let second =
+            fetch_backup_pair_once(client, read_url, pubkey_hex, master_seed, expected_etags).await;
+        if expected_etags.is_none() {
+            if let RemoteBackupFetchOutcome::BaseReadyWithUnreadableDelta {
+                base,
+                delta_error,
+                is_base_mismatch: true,
+            } = second
+            {
+                log::warn!(
+                    "Ignoring orphaned backup_delta from {} during restore probe: {}",
+                    read_url,
+                    delta_error
+                );
+                return RemoteBackupFetchOutcome::Ready(base);
+            }
+        }
+        return second;
+    }
+    first
 }
 
 pub(super) struct AuthorizedBackupTarget {
     desc: humoco_market::DropDescriptor,
     norm_write_url: String,
     cap_pubkey: String,
-    is_public: bool,
-    base_prefix: Option<String>,
     remote_base_etag: Option<String>,
     remote_delta_etag: Option<String>,
     ttl_days: Option<u32>,
-    effective_max_bytes: usize,
+    effective_base_max_bytes: usize,
+    effective_delta_max_bytes: usize,
+    delta_authorized: bool,
 }
 
 pub(super) fn target_can_use_delta(
@@ -360,7 +570,10 @@ pub(super) fn target_can_use_delta(
     now_secs: u64,
     force_base_urls: &std::collections::HashSet<String>,
 ) -> bool {
-    if force_base_urls.contains(&target.norm_write_url) {
+    if !target.delta_authorized || force_base_urls.contains(&target.norm_write_url) {
+        return false;
+    }
+    if delta_len > target.effective_delta_max_bytes {
         return false;
     }
     let Some(cur_sha) = state.base_manifest_sha256.as_deref() else {
@@ -384,13 +597,16 @@ pub(super) fn target_can_use_delta(
     if m.delta_slot_etag != target.remote_delta_etag {
         return false;
     }
-    if now_secs.saturating_sub(m.base_uploaded_at) >= BACKUP_BASE_TTL_SECS {
+    let max_delta_age_secs = target
+        .ttl_days
+        .or_else(|| m.last_known_ttl_days.and_then(|d| u32::try_from(d).ok()))
+        .filter(|&d| d > 0)
+        .map(|d| BACKUP_BASE_TTL_SECS.min(u64::from((d / 2).max(1)) * 86_400))
+        .unwrap_or(BACKUP_BASE_TTL_SECS);
+    if now_secs.saturating_sub(m.base_uploaded_at) >= max_delta_age_secs {
         return false;
     }
-    if delta_len > m.base_padded_bytes / 2 {
-        return false;
-    }
-    m.base_padded_bytes.saturating_add(delta_len) <= target.effective_max_bytes
+    delta_len <= m.base_padded_bytes / 2
 }
 
 pub async fn sync_backup_impl(
@@ -407,7 +623,6 @@ struct BackupSyncReady {
     security_policy: crate::settings::SecurityPolicy,
     my_ed_sk: ed25519_dalek::SigningKey,
     master_seed: zeroize::Zeroizing<[u8; 32]>,
-    my_prefix: Option<String>,
     own_admin_opt: Option<crate::state::StoredSyncAdmin>,
 }
 
@@ -475,12 +690,18 @@ fn load_backup_sync_prep(
             if ui_prefs.market_poll_wifi_only && is_wifi == Some(false) {
                 return Ok(BackupSyncPrep::SkipWifi);
             }
-            let (my_ed_sk, my_prefix) = service
-                .with_wallet_and_identity(|_w, id| {
-                    let pfx = human_money_core::crypto::get_prefix_from_user_id(&id.user_id)
-                        .map(|s| s.to_string());
-                    (id.signing_key.clone(), pfx)
-                })
+            if service
+                .get_seal_lock_reason(pw)
+                .map_err(FrontendError::from)?
+                .is_some()
+            {
+                return Err(FrontendError::from(
+                    "Wallet is locked due to a seal conflict; sync backup upload aborted."
+                        .to_string(),
+                ));
+            }
+            let my_ed_sk = service
+                .with_wallet_and_identity(|_w, id| id.signing_key.clone())
                 .map_err(FrontendError::from)?;
             let master_seed = zeroize::Zeroizing::new(my_ed_sk.to_bytes());
             let own_admin_opt =
@@ -489,7 +710,6 @@ fn load_backup_sync_prep(
                 security_policy,
                 my_ed_sk,
                 master_seed,
-                my_prefix,
                 own_admin_opt,
             })))
         },
@@ -500,32 +720,33 @@ async fn discover_authorized_backup_targets(
     state: &AppState,
     probe_client: &reqwest::Client,
     candidate_targets: Vec<humoco_market::DropDescriptor>,
+    master_seed: &[u8; 32],
     my_ed_sk: &ed25519_dalek::SigningKey,
-    my_prefix: Option<&str>,
 ) -> (Vec<AuthorizedBackupTarget>, Vec<String>, Option<u64>) {
     let mut authorized_targets = Vec::new();
     let mut probe_errors = Vec::new();
     let mut max_retry_after_secs: Option<u64> = None;
     for sync_desc in candidate_targets {
-        let (cap_pubkey, is_public, cap_prefix) = if let Some(ref slot_id) = sync_desc.slot_id {
-            match humoco_market::parse_slot_id(slot_id) {
-                Ok((base_pk, sid_pfx)) => (
-                    base_pk,
-                    true,
-                    sid_pfx.or_else(|| my_prefix.map(str::to_string)),
-                ),
-                Err(_) => (slot_id.clone(), true, my_prefix.map(str::to_string)),
-            }
-        } else {
-            match humoco_market::derive_member_stealth_pubkey(my_ed_sk, &sync_desc.drop_pub) {
-                Ok(pk) => (pk, false, my_prefix.map(str::to_string)),
+        let cap_pubkey =
+            match DropChannelSigner::new(master_seed, my_ed_sk, &sync_desc).derive_slot_pubkey() {
+                Ok(pk) => pk,
                 Err(_) => continue,
-            }
-        };
+            };
 
         if state.is_origin_cooling_down(&sync_desc.write_url, std::time::Instant::now()) {
             probe_errors.push(format!(
                 "Backup probe for {} deferred: server origin cooling down after HTTP 429",
+                sync_desc.write_url
+            ));
+            continue;
+        }
+        if state.is_origin_channel_write_unauthorized(
+            &sync_desc.write_url,
+            "backup",
+            std::time::Instant::now(),
+        ) {
+            probe_errors.push(format!(
+                "Backup probe for {} deferred: backup channel unauthorized (HTTP 403)",
                 sync_desc.write_url
             ));
             continue;
@@ -535,38 +756,72 @@ async fn discover_authorized_backup_targets(
             probe_client,
             &sync_desc.write_url,
             &cap_pubkey,
-            cap_prefix.as_deref(),
             "backup",
         )
         .await
         {
             Ok(cap) => {
                 if cap.authorized {
-                    let delta_pfx = humoco_market::derive_delta_prefix(cap_prefix.as_deref());
-                    let remote_delta_etag = crate::sync_client::head_slot_capability(
-                        probe_client,
-                        &sync_desc.write_url,
-                        &cap_pubkey,
-                        Some(delta_pfx.as_str()),
-                        "backup",
-                    )
-                    .await
-                    .ok()
-                    .and_then(|dcap| dcap.slot_etag);
+                    state.clear_write_unauthorized_channel(&sync_desc.write_url, "backup");
+                    let (delta_authorized, remote_delta_etag, effective_delta_max_bytes) =
+                        match crate::sync_client::head_slot_capability(
+                            probe_client,
+                            &sync_desc.write_url,
+                            &cap_pubkey,
+                            "backup_delta",
+                        )
+                        .await
+                        {
+                            Ok(dcap) => {
+                                if dcap.authorized {
+                                    state.clear_write_unauthorized_channel(
+                                        &sync_desc.write_url,
+                                        "backup_delta",
+                                    );
+                                }
+                                (
+                                    dcap.authorized,
+                                    if dcap.authorized {
+                                        dcap.slot_etag
+                                    } else {
+                                        None
+                                    },
+                                    dcap.max_bytes
+                                        .filter(|&v| v > 0)
+                                        .unwrap_or(humoco_market::DROP_BACKUP_DELTA_MAX_BYTES),
+                                )
+                            }
+                            Err(err) => {
+                                state.record_origin_cooldown_for_sync_error(
+                                    &sync_desc.write_url,
+                                    &err,
+                                );
+                                if let Some(secs) = err.retry_after_secs() {
+                                    max_retry_after_secs = Some(
+                                        max_retry_after_secs.map_or(secs, |prev| prev.max(secs)),
+                                    );
+                                }
+                                probe_errors.push(format!(
+                                    "Backup delta capability probe failed for {}: {}",
+                                    sync_desc.write_url, err
+                                ));
+                                continue;
+                            }
+                        };
                     let norm_write_url = normalize_sync_url(&sync_desc.write_url);
                     authorized_targets.push(AuthorizedBackupTarget {
                         desc: sync_desc,
                         norm_write_url,
                         cap_pubkey,
-                        is_public,
-                        base_prefix: cap_prefix,
                         remote_base_etag: cap.slot_etag,
                         remote_delta_etag,
                         ttl_days: cap.ttl_days,
-                        effective_max_bytes: cap
+                        effective_base_max_bytes: cap
                             .max_bytes
                             .filter(|&v| v > 0)
                             .unwrap_or(humoco_market::DROP_BACKUP_MAX_BYTES),
+                        effective_delta_max_bytes,
+                        delta_authorized,
                     });
                     if authorized_targets.len() >= humoco_market::MAX_CARD_DROPS {
                         break;
@@ -647,6 +902,7 @@ async fn inspect_remote_mirrors_for_anomalies(
     pw: Option<&str>,
     probe_client: &reqwest::Client,
     authorized_targets: &[AuthorizedBackupTarget],
+    master_seed: &[u8; 32],
     backup_sync_state: &crate::state::StoredBackupSyncState,
     preflight_epoch: u32,
     preflight_tx_nonce: u64,
@@ -673,36 +929,68 @@ async fn inspect_remote_mirrors_for_anomalies(
         }
 
         if target.remote_base_etag.is_some() {
-            let Some(merged_bytes) = fetch_and_merge_backup_slot(
+            let container = match fetch_and_merge_backup_slot_strict(
                 probe_client,
                 &target.desc.read_url,
                 &target.cap_pubkey,
-                target.base_prefix.as_deref(),
+                master_seed,
+                Some((
+                    target.remote_base_etag.as_deref(),
+                    target.remote_delta_etag.as_deref(),
+                )),
             )
             .await
-            else {
-                skip_urls.insert(target.norm_write_url.clone());
-                errors.push(format!(
-                    "Inspection skipped for {}: unable to fetch remote backup manifest",
-                    target.desc.write_url
-                ));
-                continue;
-            };
-
-            let Ok(container) = parse_portable_backup_container(&merged_bytes) else {
-                skip_urls.insert(target.norm_write_url.clone());
-                errors.push(format!(
-                    "Inspection skipped for {}: unreadable remote backup container",
-                    target.desc.write_url
-                ));
-                continue;
+            {
+                RemoteBackupFetchOutcome::Ready(c) => c,
+                RemoteBackupFetchOutcome::BaseReadyWithUnreadableDelta {
+                    base,
+                    delta_error,
+                    ..
+                } => {
+                    // Corrupt/mismatched delta triggers a fresh CAS base upload, while STILL
+                    // running full seal inspection against the valid base container below.
+                    log::warn!(
+                        "Ignoring unreadable/orphaned backup_delta on {} and scheduling fresh CAS base upload: {}",
+                        target.desc.write_url,
+                        delta_error
+                    );
+                    force_base_urls.insert(target.norm_write_url.clone());
+                    base
+                }
+                RemoteBackupFetchOutcome::UnsupportedFutureFormat(msg) => {
+                    skip_urls.insert(target.norm_write_url.clone());
+                    errors.push(format!(
+                        "Inspection stopped for {}: {}",
+                        target.desc.write_url, msg
+                    ));
+                    continue;
+                }
+                RemoteBackupFetchOutcome::TransientFailure(msg) => {
+                    skip_urls.insert(target.norm_write_url.clone());
+                    errors.push(format!(
+                        "Inspection skipped for {}: {}",
+                        target.desc.write_url, msg
+                    ));
+                    continue;
+                }
+                RemoteBackupFetchOutcome::UnreadableLegacyOrCorrupt(msg) => {
+                    // Fail-closed != deadlock on own slot: never merge legacy/unreadable
+                    // remote slot bytes, and force a fresh CAS overwrite instead of blocking.
+                    log::warn!(
+                        "Replacing unreadable/legacy backup slot on {} cleanly via CAS base upload: {}",
+                        target.desc.write_url,
+                        msg
+                    );
+                    force_base_urls.insert(target.norm_write_url.clone());
+                    continue;
+                }
             };
             let Ok(manifest_bytes) = human_money_core::hex::decode(&container.manifest_hex) else {
-                skip_urls.insert(target.norm_write_url.clone());
-                errors.push(format!(
-                    "Inspection skipped for {}: invalid remote manifest hex",
+                log::warn!(
+                    "Replacing backup slot with invalid manifest hex on {} via CAS base upload",
                     target.desc.write_url
-                ));
+                );
+                force_base_urls.insert(target.norm_write_url.clone());
                 continue;
             };
 
@@ -710,7 +998,7 @@ async fn inspect_remote_mirrors_for_anomalies(
                 session,
                 "Active wallet session changed during backup inspection",
                 |service| {
-                    Ok(service.inspect_mnemonic_backup_with_unlocked_identity(&manifest_bytes))
+                    Ok(service.inspect_mnemonic_backup_with_unlocked_identity(&manifest_bytes, pw))
                 },
             )?;
             let report = match inspect_res {
@@ -884,17 +1172,21 @@ fn prepare_backup_payloads(
     state: &AppState,
     session: &crate::session::SessionToken,
     pw: Option<&str>,
+    master_seed: &[u8; 32],
     custom_standards: HashMap<String, String>,
     authorized_targets: &[AuthorizedBackupTarget],
     backup_sync_state: &crate::state::StoredBackupSyncState,
     inspection: &MirrorInspectionOutcome,
     preflight_now_secs: u64,
-    max_target_bytes: usize,
+    max_base_bytes: usize,
+    max_delta_bytes: usize,
 ) -> Result<PreparedBackupPayloads, FrontendError> {
     state.with_session_required(
         session,
         "Active wallet session changed before creating backup payload",
         |service| {
+            // Pin current seal hash BEFORE creating/uploading backup payloads (M1 crash safety)
+            super::local_io::pin_current_seal_for_backup(service, pw)?;
             let current_seal = service.get_current_seal().map_err(FrontendError::from)?;
             let (local_epoch, local_tx_nonce, local_seal_hash, pending_seal_hash) =
                 match current_seal {
@@ -935,10 +1227,16 @@ fn prepare_backup_payloads(
                             custom_standards: custom_standards.clone(),
                         };
                         serde_json::to_vec(&delta_container).ok().and_then(|bytes| {
-                            humoco_market::pad_backup_slot_bytes(&bytes, max_target_bytes).ok()
+                            humoco_market::seal_backup_slot_bytes(
+                                &bytes,
+                                max_delta_bytes,
+                                master_seed,
+                                "backup_delta",
+                            )
+                            .ok()
                         })
                     }
-                    Err(_) => None,
+                    Err(e) => return Err(FrontendError::from(e)),
                 }
             } else {
                 None
@@ -976,9 +1274,13 @@ fn prepare_backup_payloads(
                     let container_bytes = serde_json::to_vec(&container).map_err(|e| {
                         FrontendError::from(format!("Failed to serialize backup container: {}", e))
                     })?;
-                    let padded =
-                        humoco_market::pad_backup_slot_bytes(&container_bytes, max_target_bytes)
-                            .map_err(|e| FrontendError::from(e.to_string()))?;
+                    let padded = humoco_market::seal_backup_slot_bytes(
+                        &container_bytes,
+                        max_base_bytes,
+                        master_seed,
+                        "backup",
+                    )
+                    .map_err(|e| FrontendError::from(e.to_string()))?;
                     let sha = sha256_hex(&diff.encrypted_manifest_bytes);
                     (Some(diff.encrypted_manifest_bytes), Some(sha), Some(padded))
                 } else {
@@ -1022,75 +1324,91 @@ async fn upload_backup_to_target(
         return;
     }
     let upload_now_secs = crate::sync_client::current_unix_timestamp();
-    let target_delta_prefix = humoco_market::derive_delta_prefix(target.base_prefix.as_deref());
-    let can_use_delta = payloads.base_padded_bytes.is_none()
-        && payloads.delta_padded_opt.as_ref().is_some_and(|d| {
-            target_can_use_delta(
-                &target,
-                backup_sync_state,
-                d.len(),
-                upload_now_secs,
-                &inspection.force_base_urls,
+    let can_use_delta = payloads.delta_padded_opt.as_ref().is_some_and(|d| {
+        target_can_use_delta(
+            &target,
+            backup_sync_state,
+            d.len(),
+            upload_now_secs,
+            &inspection.force_base_urls,
+        )
+    }) && (payloads.base_padded_bytes.is_none()
+        || payloads
+            .base_padded_bytes
+            .as_ref()
+            .is_some_and(|b| b.len() > target.effective_base_max_bytes));
+
+    let (upload_channel, upload_bytes, is_delta_upload, if_match_val, if_companion_match, ch_limit) =
+        if can_use_delta {
+            (
+                "backup_delta",
+                payloads.delta_padded_opt.as_ref().expect("checked above"),
+                true,
+                target.remote_delta_etag.as_deref().unwrap_or("none"),
+                target.remote_base_etag.as_deref(),
+                target.effective_delta_max_bytes,
             )
-        });
+        } else if let Some(ref base_bytes) = payloads.base_padded_bytes {
+            (
+                "backup",
+                base_bytes,
+                false,
+                target.remote_base_etag.as_deref().unwrap_or("none"),
+                Some(target.remote_delta_etag.as_deref().unwrap_or("none")),
+                target.effective_base_max_bytes,
+            )
+        } else {
+            return;
+        };
 
-    let (upload_prefix, upload_bytes, is_delta_upload, if_match_val) = if can_use_delta {
-        (
-            Some(target_delta_prefix.as_str()),
-            payloads.delta_padded_opt.as_ref().expect("checked above"),
-            true,
-            target.remote_delta_etag.as_deref().unwrap_or("none"),
-        )
-    } else if let Some(ref base_bytes) = payloads.base_padded_bytes {
-        (
-            target.base_prefix.as_deref(),
-            base_bytes,
-            false,
-            target.remote_base_etag.as_deref().unwrap_or("none"),
-        )
-    } else {
-        return;
-    };
-
-    if upload_bytes.len() > target.effective_max_bytes {
+    if state.is_origin_channel_write_unauthorized(
+        &target.desc.write_url,
+        upload_channel,
+        std::time::Instant::now(),
+    ) {
         stats.errors.push(format!(
-            "Upload to {} skipped: backup size {} exceeds channel limit {}",
-            target.desc.write_url,
-            upload_bytes.len(),
-            target.effective_max_bytes
+            "Upload to {} deferred: {} channel unauthorized (HTTP 403)",
+            target.desc.write_url, upload_channel
         ));
         return;
     }
 
-    let signer = DropChannelSigner {
-        is_public: target.is_public,
-        master_seed: &prep.master_seed,
-        my_ed_sk: &prep.my_ed_sk,
-        drop_desc: &target.desc,
-    };
+    if upload_bytes.len() > ch_limit {
+        stats.errors.push(format!(
+            "Upload to {} skipped: {} size {} exceeds channel limit {}",
+            target.desc.write_url,
+            upload_channel,
+            upload_bytes.len(),
+            ch_limit
+        ));
+        return;
+    }
+
+    let signer = DropChannelSigner::new(&prep.master_seed, &prep.my_ed_sk, &target.desc);
     let nonce = crate::sync_client::generate_sync_nonce();
-    let signed_res = signer.sign_request(
-        "PUT",
-        "backup",
-        upload_prefix,
-        upload_now_secs,
-        &nonce,
-        upload_bytes,
-    );
+    let signed_res =
+        signer.sign_request("PUT", upload_channel, upload_now_secs, &nonce, upload_bytes);
 
     match signed_res {
         Ok(signed) => {
-            match crate::sync_client::put_slot(
+            match crate::sync_client::put_slot_with_companion(
                 client,
                 &target.desc.write_url,
                 &signed,
-                "backup",
+                upload_channel,
                 upload_bytes,
                 Some(if_match_val),
+                if_companion_match,
             )
             .await
             {
-                Ok(crate::sync_client::PutSlotOutcome::Saved { etag, slot_ack }) => {
+                Ok(crate::sync_client::PutSlotOutcome::Saved {
+                    etag,
+                    slot_ack,
+                    companion_cleared,
+                }) => {
+                    state.update_sync_quota_exceeded(&target.desc.write_url, upload_channel, false);
+                    state.clear_write_unauthorized_channel(&target.desc.write_url, upload_channel);
                     stats.uploaded_to += 1;
                     stats.last_uploaded_bytes = stats.last_uploaded_bytes.max(upload_bytes.len());
                     stats.state_dirty = true;
@@ -1104,7 +1422,7 @@ async fn upload_backup_to_target(
                         ) else {
                             return false;
                         };
-                        ack.verify(expected_lp, &target.cap_pubkey, upload_prefix, "backup", e)
+                        ack.verify(expected_lp, &target.cap_pubkey, upload_channel, e)
                     });
                     let anomaly = inspection
                         .mirror_anomalies
@@ -1130,37 +1448,7 @@ async fn upload_backup_to_target(
                         }
                     } else {
                         stats.base_uploaded_any = true;
-                        let prev_mirror = backup_sync_state
-                            .mirrors_by_write_url
-                            .get(&target.norm_write_url)
-                            .cloned();
-                        let had_delta = prev_mirror
-                            .as_ref()
-                            .map(|m| m.delta_active)
-                            .unwrap_or(false)
-                            || target.remote_delta_etag.is_some();
-                        let mut delta_cleared = !had_delta;
-                        if had_delta {
-                            let del_now_secs = crate::sync_client::current_unix_timestamp();
-                            let del_nonce = crate::sync_client::generate_sync_nonce();
-                            if let Ok(del_signed) = signer.sign_request(
-                                "DELETE",
-                                "backup",
-                                Some(target_delta_prefix.as_str()),
-                                del_now_secs,
-                                &del_nonce,
-                                b"",
-                            ) {
-                                delta_cleared = crate::sync_client::delete_slot(
-                                    client,
-                                    &target.desc.write_url,
-                                    &del_signed,
-                                    "backup",
-                                )
-                                .await
-                                .is_ok();
-                            }
-                        }
+                        let delta_cleared = companion_cleared || target.remote_delta_etag.is_none();
                         if let Some(ref new_sha) = payloads.base_manifest_sha256 {
                             backup_sync_state.mirrors_by_write_url.insert(
                                 target.norm_write_url.clone(),
@@ -1193,7 +1481,11 @@ async fn upload_backup_to_target(
                     ));
                 }
                 Err(e) => {
-                    state.record_origin_cooldown_for_sync_error(&target.desc.write_url, &e);
+                    state.record_origin_cooldown_for_channel_error(
+                        &target.desc.write_url,
+                        upload_channel,
+                        &e,
+                    );
                     if let Some(secs) = e.retry_after_secs() {
                         stats.max_retry_after_secs = Some(
                             stats
@@ -1357,12 +1649,7 @@ pub(crate) async fn sync_backup_with_standards_impl(
         .as_ref()
         .filter(|a| a.revocation.is_none())
         .map(|a| &a.descriptor);
-    let candidate_targets = collect_backup_sync_targets(
-        &prep.security_policy,
-        own_desc_opt,
-        prep.my_prefix.as_deref(),
-        None,
-    );
+    let candidate_targets = collect_backup_sync_targets(&prep.security_policy, own_desc_opt, None);
 
     if candidate_targets.is_empty() {
         return Ok(FrontendBackupSyncResult {
@@ -1382,8 +1669,8 @@ pub(crate) async fn sync_backup_with_standards_impl(
         state,
         &probe_client,
         candidate_targets,
+        &prep.master_seed,
         &prep.my_ed_sk,
-        prep.my_prefix.as_deref(),
     )
     .await;
 
@@ -1400,11 +1687,6 @@ pub(crate) async fn sync_backup_with_standards_impl(
         });
     }
 
-    let max_target_bytes = authorized_targets
-        .iter()
-        .map(|t| t.effective_max_bytes)
-        .max()
-        .unwrap_or(humoco_market::DROP_BACKUP_MAX_BYTES);
     let preflight_now_secs = crate::sync_client::current_unix_timestamp();
 
     let mut preflight = load_preflight_backup_context(state, &session, pw)?;
@@ -1414,6 +1696,7 @@ pub(crate) async fn sync_backup_with_standards_impl(
         pw,
         &probe_client,
         &authorized_targets,
+        &prep.master_seed,
         &preflight.backup_sync_state,
         preflight.preflight_epoch,
         preflight.preflight_tx_nonce,
@@ -1424,21 +1707,52 @@ pub(crate) async fn sync_backup_with_standards_impl(
         return Ok(early);
     }
 
+    let mut initial_errors = probe_errors;
+    initial_errors.extend(std::mem::take(&mut inspection.errors));
+
+    if authorized_targets
+        .iter()
+        .all(|t| inspection.skip_urls.contains(&t.norm_write_url))
+    {
+        return Ok(FrontendBackupSyncResult {
+            uploaded_to: 0,
+            authorized_targets: authorized_count,
+            padded_bytes: 0,
+            timestamp: None,
+            errors: initial_errors,
+            retry_after_secs: probe_retry_after,
+            skipped_wifi_only: false,
+        });
+    }
+
+    let max_base_bytes = authorized_targets
+        .iter()
+        .filter(|t| !inspection.skip_urls.contains(&t.norm_write_url))
+        .map(|t| t.effective_base_max_bytes)
+        .max()
+        .unwrap_or(humoco_market::DROP_BACKUP_MAX_BYTES);
+    let max_delta_bytes = authorized_targets
+        .iter()
+        .filter(|t| !inspection.skip_urls.contains(&t.norm_write_url) && t.delta_authorized)
+        .map(|t| t.effective_delta_max_bytes)
+        .max()
+        .unwrap_or(humoco_market::DROP_BACKUP_DELTA_MAX_BYTES);
+
     let payloads = prepare_backup_payloads(
         state,
         &session,
         pw,
+        &prep.master_seed,
         custom_standards,
         &authorized_targets,
         &preflight.backup_sync_state,
         &inspection,
         preflight_now_secs,
-        max_target_bytes,
+        max_base_bytes,
+        max_delta_bytes,
     )?;
 
     let client = crate::sync_client::create_sync_http_client();
-    let mut initial_errors = probe_errors;
-    initial_errors.extend(std::mem::take(&mut inspection.errors));
     let mut stats = BackupUploadStats {
         uploaded_to: 0,
         last_uploaded_bytes: 0,
@@ -1482,4 +1796,191 @@ pub(crate) async fn sync_backup_with_standards_impl(
         retry_after_secs: stats.max_retry_after_secs,
         skipped_wifi_only: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_can_use_delta_rolls_over_at_half_of_short_server_ttl() {
+        let write_url = "https://starter.example.org/sync.php".to_string();
+        let norm_write_url = normalize_sync_url(&write_url);
+        let base_uploaded_at = 1_000_000u64;
+
+        let mut backup_state = crate::state::StoredBackupSyncState {
+            base_manifest_sha256: Some("aa".repeat(32)),
+            ..Default::default()
+        };
+        backup_state.mirrors_by_write_url.insert(
+            norm_write_url.clone(),
+            crate::state::BackupMirrorState {
+                base_manifest_sha256: "aa".repeat(32),
+                base_slot_etag: Some("etag1".to_string()),
+                delta_slot_etag: None,
+                base_uploaded_at,
+                base_padded_bytes: 100_000,
+                delta_active: false,
+                last_synced_epoch: 1,
+                last_synced_tx_nonce: 1,
+                last_synced_seal_hash: "bb".repeat(32),
+                last_slot_ack: None,
+                last_known_ttl_days: Some(10),
+                anomaly: None,
+            },
+        );
+
+        let target = AuthorizedBackupTarget {
+            desc: humoco_market::DropDescriptor {
+                write_url,
+                read_url: "https://starter.example.org/d".to_string(),
+                slot_id: Some("cc".repeat(32)),
+                drop_pub: "dd".repeat(32),
+            },
+            norm_write_url,
+            cap_pubkey: "cc".repeat(32),
+            remote_base_etag: Some("etag1".to_string()),
+            remote_delta_etag: None,
+            ttl_days: Some(10), // half TTL = 5 days (< 7 day BACKUP_BASE_TTL_SECS)
+            effective_base_max_bytes: 1_000_000,
+            effective_delta_max_bytes: 524_288,
+            delta_authorized: true,
+        };
+        let empty_force = std::collections::HashSet::new();
+
+        // At 4 days elapsed (< 5d), delta is allowed.
+        assert!(target_can_use_delta(
+            &target,
+            &backup_state,
+            10_000,
+            base_uploaded_at + 4 * 86_400,
+            &empty_force,
+        ));
+        // At exact 5 days elapsed (>= ttl_days / 2), full base rollover is forced.
+        assert!(!target_can_use_delta(
+            &target,
+            &backup_state,
+            10_000,
+            base_uploaded_at + 5 * 86_400,
+            &empty_force,
+        ));
+    }
+
+    #[test]
+    fn target_can_use_delta_enforces_delta_authorized_and_channel_limit_boundary() {
+        let write_url = "https://starter.example.org/sync.php".to_string();
+        let norm_write_url = normalize_sync_url(&write_url);
+        let base_uploaded_at = 1_000_000u64;
+
+        let mut backup_state = crate::state::StoredBackupSyncState {
+            base_manifest_sha256: Some("aa".repeat(32)),
+            ..Default::default()
+        };
+        backup_state.mirrors_by_write_url.insert(
+            norm_write_url.clone(),
+            crate::state::BackupMirrorState {
+                base_manifest_sha256: "aa".repeat(32),
+                base_slot_etag: Some("etag1".to_string()),
+                delta_slot_etag: None,
+                base_uploaded_at,
+                base_padded_bytes: 2_000_000,
+                delta_active: false,
+                last_synced_epoch: 1,
+                last_synced_tx_nonce: 1,
+                last_synced_seal_hash: "bb".repeat(32),
+                last_slot_ack: None,
+                last_known_ttl_days: Some(30),
+                anomaly: None,
+            },
+        );
+
+        let mut target = AuthorizedBackupTarget {
+            desc: humoco_market::DropDescriptor {
+                write_url,
+                read_url: "https://starter.example.org/d".to_string(),
+                slot_id: Some("cc".repeat(32)),
+                drop_pub: "dd".repeat(32),
+            },
+            norm_write_url,
+            cap_pubkey: "cc".repeat(32),
+            remote_base_etag: Some("etag1".to_string()),
+            remote_delta_etag: None,
+            ttl_days: Some(30),
+            effective_base_max_bytes: 2_000_000,
+            effective_delta_max_bytes: 65_536,
+            delta_authorized: true,
+        };
+        let empty_force = std::collections::HashSet::new();
+
+        assert!(target_can_use_delta(
+            &target,
+            &backup_state,
+            65_536,
+            base_uploaded_at + 60,
+            &empty_force,
+        ));
+        assert!(!target_can_use_delta(
+            &target,
+            &backup_state,
+            65_537,
+            base_uploaded_at + 60,
+            &empty_force,
+        ));
+
+        target.delta_authorized = false;
+        assert!(!target_can_use_delta(
+            &target,
+            &backup_state,
+            65_536,
+            base_uploaded_at + 60,
+            &empty_force,
+        ));
+    }
+
+    #[test]
+    fn load_backup_sync_prep_rejects_locked_wallet_fail_closed() {
+        struct CleanDir(std::path::PathBuf);
+        impl Drop for CleanDir {
+            fn drop(&mut self) {
+                if let Err(err) = std::fs::remove_dir_all(&self.0) {
+                    eprintln!("test temp cleanup skipped: {err}");
+                }
+            }
+        }
+        let dir = CleanDir(crate::test_support::temp_test_dir("sync_prep_lock"));
+        let pw = "TestSyncLock123!";
+        let svc = crate::test_support::setup_test_app(
+            &dir.0,
+            "LockSyncUser",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let policy = crate::settings::SecurityPolicy {
+            sync_backup_enabled: true,
+            ..Default::default()
+        };
+        let state = AppState::new(svc);
+        let session = {
+            let mut s = state.lock_service().unwrap();
+            state.initialize_profile_session(&mut s, pw).unwrap();
+            state
+                .save_security_policy(&mut s, policy, Some(pw))
+                .unwrap();
+            s.persist_seal_lock_reason(
+                human_money_core::models::seal::SealLockReason::ForkDetected,
+                Some(pw),
+            )
+            .unwrap();
+            state.session_token_for_service(&s).unwrap()
+        };
+        let res = load_backup_sync_prep(&state, &session, Some(pw), None);
+        assert!(
+            matches!(
+                res,
+                Err(ref err) if err.message.to_lowercase().contains("locked")
+            ),
+            "#13d: locked wallet must fail closed with locked-wallet error in load_backup_sync_prep before HTTP backup probe/upload, got err={:?}",
+            res.err()
+        );
+    }
 }

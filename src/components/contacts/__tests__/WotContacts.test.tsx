@@ -294,91 +294,6 @@ describe('WoT Contacts & Trust Ratings', () => {
       expect(invoke).not.toHaveBeenCalledWith('preview_contact_trust_change', expect.anything());
     });
 
-    it('disables self-rating and forces null trustLevel for own subaccount sharing canonical root key', async () => {
-      const onSaveMock = vi.fn().mockResolvedValue(undefined);
-      (invoke as Mock).mockImplementation((cmd: string) => {
-        if (cmd === 'get_user_id') return Promise.resolve('did:key:z6MkOwnRoot');
-        if (cmd === 'get_contacts') return Promise.resolve([]);
-        return Promise.resolve(undefined);
-      });
-
-      render(
-        <ContactDialog
-          isOpen={true}
-          onClose={vi.fn()}
-          onSave={onSaveMock}
-          initialDid="shop:abc@did:key:z6MkOwnRoot"
-        />
-      );
-
-      await waitFor(() => {
-        expect(screen.getByTestId('own-subaccount-trust-notice')).toHaveTextContent(
-          'Own subaccount detected'
-        );
-      });
-
-      expect(screen.queryByText(/Close Confidant/i)).toBeNull();
-      expect(invoke).not.toHaveBeenCalledWith('preview_contact_trust_change', expect.anything());
-
-      fireEvent.click(screen.getByRole('button', { name: /Save Contact/i }));
-
-      await waitFor(() => {
-        expect(onSaveMock).toHaveBeenCalledWith(
-          expect.objectContaining({
-            did: 'shop:abc@did:key:z6MkOwnRoot',
-            trustLevel: null,
-            desiredHops: null,
-          })
-        );
-      });
-    });
-
-    it('inherits trust level from existing sibling-prefix contact sharing the same canonical root key', async () => {
-      const onSaveMock = vi.fn().mockResolvedValue(undefined);
-      (invoke as Mock).mockImplementation((cmd: string) => {
-        if (cmd === 'get_user_id') return Promise.resolve('did:key:z6MkOtherSelf');
-        if (cmd === 'get_contacts') {
-          return Promise.resolve([
-            {
-              did: 'laden:abc@did:key:z6MkAliceRoot',
-              profile: { id: 'laden:abc@did:key:z6MkAliceRoot', firstName: 'Alice' },
-              tags: [],
-              trustLevel: 2,
-              addedAt: '2024-01-01T00:00:00Z',
-            },
-          ]);
-        }
-        return Promise.resolve(undefined);
-      });
-
-      render(
-        <ContactDialog
-          isOpen={true}
-          onClose={vi.fn()}
-          onSave={onSaveMock}
-          initialDid="privat:def@did:key:z6MkAliceRoot"
-        />
-      );
-
-      await waitFor(() => {
-        expect(screen.getByTestId('sibling-prefix-trust-notice')).toHaveTextContent(
-          'You already saved "Alice" under the same base key.'
-        );
-      });
-
-      fireEvent.click(screen.getByRole('button', { name: /Save Contact/i }));
-
-      await waitFor(() => {
-        expect(onSaveMock).toHaveBeenCalledWith(
-          expect.objectContaining({
-            did: 'privat:def@did:key:z6MkAliceRoot',
-            trustLevel: 2,
-            desiredHops: null,
-          })
-        );
-      });
-    });
-
     it('keeps dialog open and displays error when onSave rejects', async () => {
       const onCloseMock = vi.fn();
       const onSaveMock = vi.fn().mockRejectedValue(new Error('Database write failed'));
@@ -585,7 +500,8 @@ describe('WoT Contacts & Trust Ratings', () => {
         expect(screen.getByText('Alice')).toBeInTheDocument();
       });
 
-      // Expand network options in Expert mode
+      // Expand network options in Expert mode via header menu
+      fireEvent.click(screen.getByTestId('page-header-more-actions'));
       fireEvent.click(screen.getByTestId('toggle-network-options-button'));
 
       const mediumBtn = await screen.findByTestId('preset-option-medium');
@@ -667,7 +583,8 @@ describe('WoT Contacts & Trust Ratings', () => {
         expect(screen.getByText('Alice')).toBeInTheDocument();
       });
 
-      // Open Trust List menu modal, then export modal
+      // Open Trust List menu modal via header menu, then export modal
+      fireEvent.click(screen.getByTestId('page-header-more-actions'));
       fireEvent.click(screen.getByTestId('toggle-network-options-button'));
       const trustListMenuBtn = screen.getByTestId('trust-list-menu-button');
       fireEvent.click(trustListMenuBtn);
@@ -830,8 +747,9 @@ describe('WoT Contacts & Trust Ratings', () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByTestId('toggle-network-options-button')).toBeInTheDocument();
+        expect(screen.getByTestId('page-header-more-actions')).toBeInTheDocument();
       });
+      fireEvent.click(screen.getByTestId('page-header-more-actions'));
       fireEvent.click(screen.getByTestId('toggle-network-options-button'));
       fireEvent.click(screen.getByTestId('trust-list-menu-button'));
 

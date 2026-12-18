@@ -16,7 +16,7 @@ import type { VoucherStatus } from '../../types';
 import { useNavigation } from '../../context/NavigationContext';
 import { marketService } from '../../services/marketService';
 import { getMissingProfileHint, getRequiredSignatureProgress } from '../../utils/signatureHints';
-import { findContactByDid, isExactSameUserId, isSameIdentity, isSameRootIdentity } from '../../utils/userIdHelper';
+import { findContactByDid, isExactSameUserId, isSameIdentity } from '../../utils/userIdHelper';
 import { resolveStandardLocale } from '../../utils/standardI18n';
 import { Card } from '../ui/Card';
 import { HelpIcon } from '../ui/HelpIcon';
@@ -53,6 +53,8 @@ function getStatusInfo(status: VoucherStatus, t: (key: string) => string): Vouch
             return { id: 'endorsed', label: t('voucher.statusEndorsed'), color: 'text-indigo-600', bgColor: 'bg-indigo-50', icon: FileSignature };
         case 'expired':
             return { id: 'expired', label: t('voucher.statusExpired'), color: 'text-orange-600', bgColor: 'bg-orange-50', icon: Clock };
+        case 'pending_reconciliation':
+            return { id: 'pending_reconciliation', label: t('voucher.statusPendingReconciliation'), color: 'text-amber-700', bgColor: 'bg-amber-50', icon: Clock };
         default:
             return { id: 'unknown', label: t('voucher.statusUnknown'), color: 'text-gray-600', bgColor: 'bg-gray-50', icon: Info };
     }
@@ -88,15 +90,12 @@ export function VoucherDetailsView() {
             .getMarketView()
             .then((snapshot) => {
                 if (!active) return;
-                const match = (snapshot?.people || []).find(
-                    (p) =>
-                        isExactSameUserId(p.recipientDid || p.did, creatorIdForMarket) ||
-                        isExactSameUserId(p.did, creatorIdForMarket) ||
-                        isSameRootIdentity(p.did, creatorIdForMarket),
+                const match = (snapshot?.people || []).find((p) =>
+                    isExactSameUserId(p.did, creatorIdForMarket),
                 );
                 if (match) {
                     setCreatorMarketPerson({
-                        did: match.recipientDid || match.did,
+                        did: match.did,
                         activeAdsCount: match.activeAds?.length ?? 0,
                     });
                 } else {
@@ -165,8 +164,22 @@ export function VoucherDetailsView() {
         isSameIdentity(voucher.creator.id, state.ownUserId);
     const isEndorsed = statusInfo.id === 'endorsed';
     const isExpired = statusInfo.id === 'expired' || Boolean(details.isExpired);
+    const canCourtesyRedeem = Boolean(details.canCourtesyRedeem);
+    const hasTerminalTx = voucher.transactions.some(
+        (tx) => tx.tType === 'redeem' || tx.tType === 'claim',
+    );
+    const hasRemainingBalance = Number.parseFloat(details.currentAmount || '0') > 0;
+    const showExpiredGraceEndedBanner =
+        isExpired &&
+        !isOwnVoucher &&
+        !isEndorsed &&
+        !canCourtesyRedeem &&
+        (statusInfo.id === 'active' || statusInfo.id === 'expired') &&
+        !hasTerminalTx &&
+        hasRemainingBalance;
     const canRedeemAtIssuer =
-        (statusInfo.id === 'active' || isExpired) &&
+        statusInfo.id !== 'pending_reconciliation' &&
+        ((statusInfo.id === 'active' && !isExpired) || (isExpired && canCourtesyRedeem)) &&
         !isOwnVoucher &&
         !isEndorsed &&
         Boolean(voucher.creator.id);
@@ -227,6 +240,60 @@ export function VoucherDetailsView() {
                     onImportSignatureFile={state.handleImportSignatureFile}
                 />
 
+                {statusInfo.id === 'pending_reconciliation' && (
+                    <AlertBanner
+                        variant="warning"
+                        data-testid="voucher-pending-reconciliation-banner"
+                        icon={<Clock size={18} className="text-amber-600" />}
+                        title={t('voucher.pendingReconciliationTitle')}
+                    >
+                        <div className="space-y-3 text-xs leading-relaxed">
+                            <p>{t('voucher.pendingReconciliationDesc')}</p>
+                            {state.confirmUnspentError && (
+                                <p className="text-rose-700 font-semibold">{state.confirmUnspentError}</p>
+                            )}
+                            <div>
+                                <button
+                                    type="button"
+                                    data-testid="confirm-restored-unspent-btn"
+                                    disabled={state.isConfirmingUnspent}
+                                    onClick={state.handleConfirmRestoredUnspent}
+                                    className="px-3 py-1.5 rounded-xl bg-amber-600 text-white font-bold hover:bg-amber-700 disabled:opacity-60 transition-colors cursor-pointer"
+                                >
+                                    {t('voucher.confirmUnspentBtn')}
+                                </button>
+                            </div>
+                        </div>
+                    </AlertBanner>
+                )}
+
+                {details.blockingParentIntentLocalId && (
+                    <AlertBanner
+                        variant="warning"
+                        data-testid="voucher-blocking-l2-intent-banner"
+                        icon={<AlertCircle size={18} className="text-amber-600" />}
+                        title={t('voucher.blockingL2IntentTitle')}
+                    >
+                        <div className="space-y-3 text-xs leading-relaxed">
+                            <p>{t('voucher.blockingL2IntentDesc')}</p>
+                            {state.abandonIntentError && (
+                                <p className="text-rose-700 font-semibold">{state.abandonIntentError}</p>
+                            )}
+                            <div>
+                                <button
+                                    type="button"
+                                    data-testid="abandon-dead-quorum-intent-btn"
+                                    disabled={state.isAbandoningIntent}
+                                    onClick={state.handleAbandonDeadQuorumIntent}
+                                    className="px-3 py-1.5 rounded-xl bg-amber-600 text-white font-bold hover:bg-amber-700 disabled:opacity-60 transition-colors cursor-pointer"
+                                >
+                                    {t('voucher.abandonDeadQuorumBtn')}
+                                </button>
+                            </div>
+                        </div>
+                    </AlertBanner>
+                )}
+
                 {isEndorsed && (
                     <AlertBanner
                         variant="info"
@@ -240,7 +307,7 @@ export function VoucherDetailsView() {
                     </AlertBanner>
                 )}
 
-                {isExpired && !isOwnVoucher && !isEndorsed && (
+                {isExpired && !isOwnVoucher && !isEndorsed && canCourtesyRedeem && (
                     <AlertBanner
                         variant="info"
                         data-testid="voucher-expired-courtesy-banner"
@@ -264,6 +331,23 @@ export function VoucherDetailsView() {
                                 </p>
                             )}
                         </div>
+                    </AlertBanner>
+                )}
+
+                {showExpiredGraceEndedBanner && (
+                    <AlertBanner
+                        variant="warning"
+                        data-testid="voucher-expired-grace-ended-banner"
+                        icon={<Clock size={18} className="text-amber-600" />}
+                        title={t('voucher.expiredCourtesyTitle', 'Gültigkeitsdatum überschritten')}
+                    >
+                        <p className="text-xs leading-relaxed">
+                            {t('voucher.expiredCourtesyEndedDesc', {
+                                days: details.expiredDays ?? 0,
+                                defaultValue:
+                                    'Dieser Gutschein ist seit {{days}} Tagen abgelaufen. Die 180-tägige Kulanzfrist ist abgelaufen, sodass er nicht mehr eingelöst werden kann.',
+                            })}
+                        </p>
                     </AlertBanner>
                 )}
 
@@ -332,10 +416,8 @@ export function VoucherDetailsView() {
                             creator={voucher.creator}
                             trustStatus={state.trustStatus}
                             isOwnVoucher={isOwnVoucher}
-                            isContact={state.contacts.some(
-                                (c) =>
-                                    isExactSameUserId(c.did, voucher.creator.id) ||
-                                    isSameRootIdentity(c.did, voucher.creator.id),
+                            isContact={state.contacts.some((c) =>
+                                isExactSameUserId(c.did, voucher.creator.id),
                             )}
                             onManageContact={() => {
                                 state.setPendingContactDID(voucher.creator.id);
@@ -352,6 +434,7 @@ export function VoucherDetailsView() {
                             displayCurrency={details.displayCurrency}
                             onRemoveSignature={state.setShowRemoveSignatureModal}
                             voucherStatus={details.status}
+                            isOwnVoucher={isOwnVoucher}
                         />
                     </div>
 

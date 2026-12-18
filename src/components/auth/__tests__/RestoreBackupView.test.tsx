@@ -150,6 +150,7 @@ describe('RestoreBackupView', () => {
                 expect.objectContaining({
                     profileName: 'Alice Ohne Backup',
                     mnemonic: VALID_12,
+                    isSeedRecovery: true,
                     initialReachPreset: 'medium',
                     initialSyncTargets: undefined,
                 })
@@ -158,14 +159,14 @@ describe('RestoreBackupView', () => {
         });
     });
 
-    it('handles subaccount creation with userPrefix and sync not_found adopting initialSyncTargets', async () => {
+    it('handles direct words recovery when sync returns not_found and adopts initialSyncTargets', async () => {
         vi.mocked(backupService.probeSyncBackup).mockResolvedValue({
             status: 'not_found',
             stagedPath: null,
             matchedKeyKind: null,
             sourceUrl: null,
             inspection: null,
-            userId: 'mobil:did:key:z6MkAlice',
+            userId: 'did:key:z6MkAlice',
             localCollision: null,
             resolvedSyncTargets: [
                 {
@@ -191,10 +192,6 @@ describe('RestoreBackupView', () => {
             target: { value: VALID_12 },
         });
 
-        fireEvent.click(screen.getByTestId('seed-advanced-toggle'));
-        fireEvent.change(screen.getByTestId('seed-user-prefix-input'), {
-            target: { value: 'mobil' },
-        });
         fireEvent.change(screen.getByTestId('restore-sync-input'), {
             target: { value: 'https://sync.humoco.org/sync.php' },
         });
@@ -223,7 +220,7 @@ describe('RestoreBackupView', () => {
             expect(profileService.createProfile).toHaveBeenCalledWith(
                 expect.objectContaining({
                     profileName: 'Alice Mobil',
-                    userPrefix: 'mobil',
+                    isSeedRecovery: true,
                     initialSyncTargets: [
                         expect.objectContaining({ writeUrl: 'https://sync.humoco.org/sync.php' }),
                     ],
@@ -289,7 +286,7 @@ describe('RestoreBackupView', () => {
         fireEvent.click(screen.getByTestId('words-continue-btn'));
 
         await waitFor(() => {
-            expect(screen.getByText('Verified Backup Manifest')).toBeInTheDocument();
+            expect(screen.getByText('Verified Backup')).toBeInTheDocument();
             expect(screen.getByText('Bob')).toBeInTheDocument();
         });
 
@@ -516,45 +513,6 @@ describe('RestoreBackupView', () => {
             );
             expect(backupService.restoreBackup).not.toHaveBeenCalled();
             expect(onRestoreSuccess).toHaveBeenCalled();
-        });
-    });
-
-    it('allows switching collision without backup to subaccount setup', async () => {
-        vi.mocked(backupService.previewMnemonicIdentity).mockResolvedValue({
-            userId: 'did:key:z6MkAlice',
-            localCollision: {
-                folderName: 'alice_local',
-                profileName: 'Alice',
-                userId: 'did:key:z6MkAlice',
-                localEpoch: 0,
-                localTxNonce: 1,
-                isLockedOrConflicted: false,
-            },
-        });
-
-        render(
-            <RestoreBackupView
-                onRestoreSuccess={onRestoreSuccess}
-                onBack={onBack}
-                initialMethod="words_or_sheet"
-            />
-        );
-
-        fireEvent.change(screen.getByTestId('restore-words-word-0'), {
-            target: { value: VALID_12 },
-        });
-        await waitFor(() => expect(screen.getByTestId('words-continue-btn')).not.toBeDisabled());
-        fireEvent.click(screen.getByTestId('words-continue-btn'));
-
-        await waitFor(() => {
-            expect(screen.getByTestId('local-collision-card')).toBeInTheDocument();
-            expect(screen.getByTestId('collision-create-subaccount-btn')).toBeInTheDocument();
-        });
-
-        fireEvent.click(screen.getByTestId('collision-create-subaccount-btn'));
-
-        await waitFor(() => {
-            expect(screen.getByTestId('seed-user-prefix-input')).toBeInTheDocument();
         });
     });
 
@@ -900,8 +858,8 @@ describe('RestoreBackupView', () => {
         });
     });
 
-    it('renders restoredActiveVouchersCount and offline local notice instead of 0 Active when no_anchored_vouchers', () => {
-        render(
+    it('renders singular local-only notice for count=1, plural for count=2, and multi-device warning tip', () => {
+        const { unmount } = render(
             <PostRestoreSummary
                 outcome={{
                     folderName: 'eve-device2',
@@ -919,8 +877,29 @@ describe('RestoreBackupView', () => {
         );
 
         expect(screen.getByText('1')).toBeInTheDocument();
-        expect(screen.getByText(/purely locally|rein lokal/i)).toBeInTheDocument();
+        expect(screen.getByText(/The restored voucher operates purely locally|Der wiederhergestellte Gutschein/i)).toBeInTheDocument();
+        expect(screen.queryByText(/All 1 restored vouchers|Alle 1 wiederhergestellten/i)).not.toBeInTheDocument();
+        expect(screen.getByTestId('restore-other-device-tip')).toBeInTheDocument();
         expect(screen.queryByTestId('restore-reconcile-l2-btn')).not.toBeInTheDocument();
+        unmount();
+
+        render(
+            <PostRestoreSummary
+                outcome={{
+                    folderName: 'eve-device2',
+                    profileName: 'Eve',
+                    activeVoucherQueriesCount: 0,
+                    restoredActiveVouchersCount: 2,
+                    reconciledSpentCount: 0,
+                    restoredStandardsCount: 0,
+                    l2ReconciliationStatus: 'no_anchored_vouchers',
+                }}
+                isReconcilingL2={false}
+                onReconcileL2={vi.fn()}
+                onOpenWallet={vi.fn()}
+            />
+        );
+        expect(screen.getByText(/All 2 restored vouchers|Alle 2 wiederhergestellten/i)).toBeInTheDocument();
     });
 
     it('preserves entered seed words when returning via Edit Address from unreachable sync state', async () => {

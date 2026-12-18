@@ -80,13 +80,17 @@ export async function loadSendInitialData(initialVoucherId?: string): Promise<Lo
             try {
                 const details = await voucherService.getDetails(initialVoucherId);
                 const txs = details.voucher?.transactions || [];
-                const lastTx = txs[txs.length - 1];
-                const rawAmount =
-                    lastTx?.amount ||
-                    details.voucher?.nominalValue?.amount ||
-                    details.currentAmount;
-                const amtNum = parseFloat(String(rawAmount ?? '0').replace(',', '.'));
-                if (!Number.isNaN(amtNum) && amtNum > 0 && details.voucher?.creator?.id) {
+                const hasTerminalTx = txs.some((tx) => tx.tType === 'redeem' || tx.tType === 'claim');
+                const rawAmount = details.currentAmount;
+                const amtNum = hasTerminalTx
+                    ? 0
+                    : parseFloat(String(rawAmount ?? '0').replace(',', '.'));
+                if (
+                    Boolean(details.canCourtesyRedeem) &&
+                    !Number.isNaN(amtNum) &&
+                    amtNum > 0 &&
+                    details.voucher?.creator?.id
+                ) {
                     activeVouchers.push({
                         ...expiredTarget,
                         currentAmount: String(rawAmount),

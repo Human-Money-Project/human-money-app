@@ -6,6 +6,7 @@ import { AD_CATEGORIES, AD_CATEGORY_LABEL_KEYS, Ad, AdCategory, AdKind, Frontend
 import { ModalShell } from '../ui/ModalShell';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
+import { DatePickerInput } from '../ui/DatePickerInput';
 import { SegmentedTabs } from '../ui/SegmentedTabs';
 import { Advanced } from '../ui/Advanced';
 import { AdvancedDisclosure } from '../ui/AdvancedDisclosure';
@@ -458,13 +459,12 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                                 >
                                     {t('marketplace.adEventDateLabel', 'Datum')}
                                 </label>
-                                <Input
+                                <DatePickerInput
                                     id="ad-event-date"
-                                    type="date"
                                     value={eventDate}
                                     min={offsetDaysDateInputValue(0)}
                                     max={offsetDaysDateInputValue(180)}
-                                    onChange={(e) => setEventDate(e.target.value)}
+                                    onChange={setEventDate}
                                     required
                                     data-testid="ad-event-date-input"
                                 />
@@ -505,7 +505,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                         value={title}
                         onChange={(e) => setTitle(e.target.value)}
                         placeholder={kind === 'offer'
-                            ? t('marketplace.adTitlePlaceholderOffer', 'z. B. Frischer Honig aus eigenem Garten')
+                            ? t('marketplace.adTitlePlaceholderOffer', 'z. B. Brennholz, Fahrrad-Hilfe')
                             : kind === 'request'
                                 ? t('marketplace.adTitlePlaceholderRequest', 'z. B. Suche Leiter für Samstag')
                                 : t('marketplace.adTitlePlaceholderEvent', 'z. B. Minuto-Stammtisch im Café')}
@@ -767,10 +767,19 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                                     {t('marketplace.adImageLabel', 'Inseratsbild (optional)')}
                                 </label>
                                 <span className="text-[10px] font-semibold text-theme-light" data-testid="media-quota-badge">
-                                    {t('marketplace.mediaQuotaStatus', '{{used}} von {{max}} Bildern belegt', {
-                                        used: mediaUsedCount ?? 0,
-                                        max: mediaMaxCount ?? MAX_ADS_PER_CARD,
-                                    })}
+                                    {(() => {
+                                        const hadSavedImage = Boolean(targetAd?.imageToken);
+                                        const effectiveUsed = Math.max(
+                                            0,
+                                            (mediaUsedCount ?? 0) +
+                                                (!hadSavedImage && typeof imageWebpDataUri === 'string' ? 1 : 0) -
+                                                (hadSavedImage && imageWebpDataUri === null ? 1 : 0),
+                                        );
+                                        return t('marketplace.mediaQuotaStatus', '{{used}} von {{max}} Bildern belegt', {
+                                            used: effectiveUsed,
+                                            max: mediaMaxCount ?? MAX_ADS_PER_CARD,
+                                        });
+                                    })()}
                                 </span>
                             </div>
 

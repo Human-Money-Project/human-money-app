@@ -27,11 +27,15 @@ import { SecurityBackupTab } from './SecurityBackupTab';
 import { ConnectionTab } from './ConnectionTab';
 import { AdvancedTab } from './AdvancedTab';
 import { IdentityRecoveryCard } from './IdentityRecoveryCard';
-import { QuickPinCard } from './QuickPinCard';
+import { AppAccessCard } from './AppAccessCard';
 import { AutoSyncSummaryCard } from './AutoSyncSummaryCard';
 import { SyncServiceSettingsCard } from './SyncServiceSettingsCard';
+import {
+    CONSUMER_SYNC_DRAFT_KEY,
+    HUMOCO_SYNC_DRAFT_UPDATED_EVENT,
+    getSessionDraft,
+} from './sync/syncHelpers';
 import { StandardsManager } from '../standards/StandardsManager';
-import { SessionTimeoutControl } from './ViewAndLockCard';
 import { DangerZoneCard } from './DangerZoneCard';
 import { NetworkProtectionCard } from './NetworkProtectionCard';
 import { UpdateSettingsCard } from './UpdateSettingsCard';
@@ -76,7 +80,26 @@ export function SettingsView({ onBack }: SettingsViewProps) {
     const [devClickCount, setDevClickCount] = useState(0);
     const [hasQuickPin, setHasQuickPin] = useState(false);
     const [reachRefreshKey, setReachRefreshKey] = useState(0);
+    const [simpleSyncDisclosureOpen, setSimpleSyncDisclosureOpen] = useState(() =>
+        Boolean(
+            nav?.appState.view === 'settings' &&
+                nav.appState.initialSection === 'sync' &&
+                getSessionDraft(CONSUMER_SYNC_DRAFT_KEY)
+        )
+    );
     const reachRefreshToken = `${reachRefreshKey}:${String(config?.uiPreferences.wotShareViaSync ?? '')}`;
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const onDraftUpdated = (ev: Event) => {
+            const detail = (ev as CustomEvent<{ key?: string; value?: string }>).detail;
+            if (detail?.key === CONSUMER_SYNC_DRAFT_KEY && detail.value) {
+                setSimpleSyncDisclosureOpen(true);
+            }
+        };
+        window.addEventListener(HUMOCO_SYNC_DRAFT_UPDATED_EVENT, onDraftUpdated);
+        return () => window.removeEventListener(HUMOCO_SYNC_DRAFT_UPDATED_EVENT, onDraftUpdated);
+    }, []);
 
     const updateConfigState = useCallback(
         (updater: AppConfigDto | ((prev: AppConfigDto | null) => AppConfigDto | null)) => {
@@ -176,6 +199,9 @@ export function SettingsView({ onBack }: SettingsViewProps) {
                 } else if (sec === 'connection' || sec === 'sync' || sec === 'reach') {
                     setActiveTab('connection');
                     setInitialOpenSection(undefined);
+                    if (sec === 'sync' && getSessionDraft(CONSUMER_SYNC_DRAFT_KEY)) {
+                        setSimpleSyncDisclosureOpen(true);
+                    }
                 } else if (sec === 'advanced' || sec === 'network' || sec === 'standards') {
                     setActiveTab('advanced');
                     setInitialOpenSection(
@@ -324,24 +350,15 @@ export function SettingsView({ onBack }: SettingsViewProps) {
             </div>
 
             {/* 3. App-Zugang & Sperre (direkt hinter Sicherung, vor Abgleich) */}
-            <div id="settings-access-section">
-                <QuickPinCard
-                    titleKey="settings.appAccessTitle"
-                    onPinStatusChange={setHasQuickPin}
-                    footer={
-                        <div className="pt-4 border-t border-theme-subtle/50">
-                            <SessionTimeoutControl
-                                inputId="viewAndLockTimeoutInput"
-                                sessionTimeoutSeconds={config?.securityPolicy.sessionTimeoutSeconds ?? 600}
-                                hasQuickPin={hasQuickPin}
-                                onSaveTimeout={(seconds) =>
-                                    handlePatchSecurityPolicy({ sessionTimeoutSeconds: seconds })
-                                }
-                            />
-                        </div>
-                    }
-                />
-            </div>
+            <AppAccessCard
+                inputId="viewAndLockTimeoutInput"
+                sessionTimeoutSeconds={config?.securityPolicy.sessionTimeoutSeconds ?? 600}
+                hasQuickPin={hasQuickPin}
+                onPinStatusChange={setHasQuickPin}
+                onSaveTimeout={(seconds) =>
+                    handlePatchSecurityPolicy({ sessionTimeoutSeconds: seconds })
+                }
+            />
 
             {/* 4. Abgleich & Sichtbarkeit */}
             <div id="settings-sync-section" className="space-y-4">
@@ -354,7 +371,8 @@ export function SettingsView({ onBack }: SettingsViewProps) {
                 </div>
                 <Disclosure
                     title={t('settings.manageSyncServicesSimpleToggle', 'Sync-Dienste verwalten')}
-                    defaultOpen={false}
+                    open={simpleSyncDisclosureOpen}
+                    onOpenChange={setSimpleSyncDisclosureOpen}
                     toggleTestId="simple-manage-syncs-toggle"
                 >
                     <SyncServiceSettingsCard

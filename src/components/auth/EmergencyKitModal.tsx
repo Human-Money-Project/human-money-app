@@ -143,10 +143,6 @@ export const EmergencyKitModal: React.FC<EmergencyKitModalProps> = ({
                 ? kitData.guardianNames.map((g) => `<li>${escapeHtml(g)}</li>`).join('')
                 : `<li>${escapeHtml(t('backup.emergencyKitNoGuardians'))}</li>`;
 
-        const prefixHtml = kitData.userPrefix
-            ? `<p><b>${escapeHtml(t('backup.emergencyKitPrefixLabel'))}</b> <code>${escapeHtml(kitData.userPrefix)}</code></p>`
-            : '';
-
         const passphraseNote = kitData.hasBip39Passphrase
             ? `<div class="warn"><b>${escapeHtml(t('backup.emergencyKitPassphraseActiveTitle', { wordNumber }))}</b> ${escapeHtml(t('backup.emergencyKitPassphraseActiveNote', { wordNumber }))}</div>`
             : `<p style="font-size:13px;color:#444;">${escapeHtml(t('backup.emergencyKitPassphraseNoneNote', { wordNumber }))}</p>`;
@@ -176,7 +172,6 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-
   ${escapeHtml(t('backup.emergencyKitRedAlert'))}
 </div>
 <h2>${escapeHtml(t('backup.emergencyKitHtmlHeading'))}</h2>
-${prefixHtml}
 ${passphraseNote}
 <div class="section">
   <h3>${escapeHtml(t('backup.emergencyKitManualWordsTitle', { count: words.length }))}</h3>
@@ -256,9 +251,10 @@ ${qrHtml}
         <ModalShell
             isOpen={isOpen}
             onClose={onClose}
+            maxWidth="xl"
             title={t('backup.emergencyKitTitle')}
         >
-            <div className="space-y-6">
+            <div className="space-y-6 min-w-0">
                 {errorMsg && (
                     <AlertBanner
                         variant="error"
@@ -327,9 +323,9 @@ ${qrHtml}
 
                 {/* Step 2: View Printable Sheet */}
                 {!isNotRetained && step === 'view_sheet' && kitData && (
-                    <div className="space-y-6 animate-in fade-in duration-300">
+                    <div className="space-y-6 min-w-0 animate-in fade-in duration-300">
                         {/* Top action row */}
-                        <div className="flex flex-wrap gap-2 justify-end">
+                        <div className="flex flex-wrap gap-2 justify-end min-w-0">
                             {!isAndroid && (
                                 <Button
                                     type="button"
@@ -412,27 +408,17 @@ ${qrHtml}
                                 </div>
                             </div>
 
-                            {/* Optional Subaccount Prefix & Passphrase Note */}
-                            {(kitData.userPrefix || kitData.hasBip39Passphrase) && (
+                            {/* Optional Passphrase Note */}
+                            {kitData.hasBip39Passphrase && (
                                 <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl text-[11px] text-amber-950 space-y-1">
-                                    {kitData.userPrefix && (
-                                        <p>
-                                            <span className="font-bold">
-                                                {t('backup.kitSubaccountPrefixLabel')}:
-                                            </span>{' '}
-                                            <code className="font-mono font-bold">{kitData.userPrefix}</code>
-                                        </p>
-                                    )}
-                                    {kitData.hasBip39Passphrase && (
-                                        <p className="font-medium">
-                                            {t('backup.kitPassphraseOmittedHint', {
-                                                wordNumber: formatPassphraseWordOrdinal(
-                                                    words.length,
-                                                    i18n.language
-                                                ),
-                                            })}
-                                        </p>
-                                    )}
+                                    <p className="font-medium">
+                                        {t('backup.kitPassphraseOmittedHint', {
+                                            wordNumber: formatPassphraseWordOrdinal(
+                                                words.length,
+                                                i18n.language
+                                            ),
+                                        })}
+                                    </p>
                                 </div>
                             )}
 

@@ -16,8 +16,8 @@ use crate::test_support::{
 use chrono::Utc;
 use human_money_core::app_service::AppService;
 use humoco_market::{
-    canonicalize_owner_account_id, create_social_recovery_vault_bundle, parse_emergency_kit_uri,
-    DropDescriptor, RecoveryKdfParams, RecoveryMasterPayload,
+    create_social_recovery_vault_bundle, parse_emergency_kit_uri, DropDescriptor,
+    RecoveryKdfParams, RecoveryMasterPayload,
 };
 use std::fs;
 use std::path::Path;
@@ -68,6 +68,7 @@ fn make_test_contact(did: &str, first_name: &str, trust_level: Option<u8>) -> Fr
         has_peer_list: false,
         peer_list_updated_at: None,
         syncs: vec![],
+        cosigner_veto_pub: None,
     }
 }
 
@@ -102,7 +103,6 @@ fn create_custom_wallet_state(
     dir_name: &str,
     phrase: &str,
     bip39_pass: Option<&str>,
-    prefix: Option<&str>,
     pass: &str,
 ) -> (std::path::PathBuf, AppState, String) {
     let dir = base_dir.join(dir_name);
@@ -111,11 +111,11 @@ fn create_custom_wallet_state(
         name,
         phrase,
         bip39_pass,
-        prefix,
         pass,
         human_money_core::MnemonicLanguage::English,
         format!("inst-{}", dir_name),
         true,
+        human_money_core::ProfileCreationOrigin::Fresh,
     )
     .unwrap();
     svc.unlock_session(pass, 300).unwrap();
@@ -695,7 +695,7 @@ async fn test_local_password_reset_mode() {
         new_pass.to_string(),
         None,
         Some(folder_name.clone()),
-        "device-reset-1".to_string(),
+        "device-drops-test".to_string(),
         None,
         None,
         &session_file,
@@ -715,7 +715,12 @@ async fn test_local_password_reset_mode() {
     let mut s = alice_state.service.lock().unwrap();
     s.logout();
     let old_err = s
-        .login(&folder_name, old_pass, false, "device-reset-1".to_string())
+        .login(
+            &folder_name,
+            old_pass,
+            false,
+            "device-drops-test".to_string(),
+        )
         .expect_err("Old password must not unlock after reset");
     assert!(
         matches!(
@@ -725,8 +730,13 @@ async fn test_local_password_reset_mode() {
         "Expected password crypto failure, got: {:?}",
         old_err
     );
-    s.login(&folder_name, new_pass, false, "device-reset-1".to_string())
-        .expect("New password must unlock the wallet");
+    s.login(
+        &folder_name,
+        new_pass,
+        false,
+        "device-drops-test".to_string(),
+    )
+    .expect("New password must unlock the wallet");
 }
 
 #[tokio::test]
@@ -758,7 +768,6 @@ async fn test_inspect_emergency_kit_uri_12_and_24_words() {
         version: 1,
         entropy_hex: hex::encode(entropy_24),
         language_code: 2, // German
-        user_prefix: Some("verein".to_string()),
         has_bip39_passphrase: true,
         sync_descriptors: vec![DropDescriptor {
             write_url: "https://sync.example.org/sync.php".to_string(),
@@ -777,7 +786,6 @@ async fn test_inspect_emergency_kit_uri_12_and_24_words() {
         crate::models::MnemonicLanguage::German
     );
     assert!(inspected_24.has_bip39_passphrase);
-    assert_eq!(inspected_24.user_prefix.as_deref(), Some("verein"));
     assert_eq!(
         inspected_24.sync_urls,
         vec!["https://sync.example.org/sync.php".to_string()]
@@ -791,7 +799,6 @@ fn test_inspect_emergency_kit_multi_sync_parses_canonical_descriptors_in_probe()
         version: 1,
         entropy_hex: hex::encode([0x42u8; 16]),
         language_code: 1,
-        user_prefix: None,
         has_bip39_passphrase: false,
         sync_descriptors: vec![
             DropDescriptor {
@@ -941,7 +948,7 @@ async fn test_reset_local_password_preserves_fork_lock_and_rejects_silent_unlock
         new_pass.to_string(),
         None,
         Some(folder_name.clone()),
-        "device-reset-fork".to_string(),
+        "device-drops-test".to_string(),
         None,
         None,
         &session_file,
@@ -1117,7 +1124,6 @@ async fn test_probe_sync_backup_unreachable_and_empty_guard() {
         Vec::new(),
         ALICE_PHRASE.to_string(),
         None,
-        None,
         Some(crate::models::MnemonicLanguage::English),
         &wallet_dir,
         &tmp_restore,
@@ -1136,7 +1142,6 @@ async fn test_probe_sync_backup_unreachable_and_empty_guard() {
             register_url: None,
         }],
         ALICE_PHRASE.to_string(),
-        None,
         None,
         Some(crate::models::MnemonicLanguage::English),
         &wallet_dir,
@@ -1527,28 +1532,12 @@ async fn test_12_question_setup_and_spaced_repetition_rehearsal() {
 }
 
 #[tokio::test]
-async fn test_subaccount_social_recovery_vault_isolation_and_locked_session_status_cache() {
-    let base_dir = TempDirGuard::new("subaccount_recovery_isolation_and_cache");
+async fn test_social_recovery_locked_session_status_cache() {
+    let base_dir = TempDirGuard::new("recovery_locked_session_cache");
     let pass = "TestPassword123!";
 
-    let (laden_dir, laden_state, laden_did) = create_custom_wallet_state(
-        &base_dir,
-        "Alice Laden",
-        "laden",
-        ALICE_PHRASE,
-        None,
-        Some("laden"),
-        pass,
-    );
-    let (_privat_dir, privat_state, privat_did) = create_custom_wallet_state(
-        &base_dir,
-        "Alice Privat",
-        "privat",
-        ALICE_PHRASE,
-        None,
-        Some("privat"),
-        pass,
-    );
+    let (alice_dir, alice_state, alice_did) =
+        create_custom_wallet_state(&base_dir, "Alice", "alice", ALICE_PHRASE, None, pass);
     let (bob_state, bob_did) = create_wallet_state(&base_dir, "Bob", BOB_PHRASE, pass);
     let (_carol_state, carol_did) = create_wallet_state(&base_dir, "Carol", CHARLIE_PHRASE, pass);
     let (_dave_state, dave_did) = create_wallet_state(&base_dir, "Dave", READER1_PHRASE, pass);
@@ -1558,86 +1547,57 @@ async fn test_subaccount_social_recovery_vault_isolation_and_locked_session_stat
         (carol_did.as_str(), "Carol", 2),
         (dave_did.as_str(), "Dave", 2),
     ];
-    save_trusted_contacts(&laden_state, pass, &contacts);
-    save_trusted_contacts(&privat_state, pass, &contacts);
+    save_trusted_contacts(&alice_state, pass, &contacts);
 
     let guardians = vec![bob_did.clone(), carol_did, dave_did];
-    let laden_setup = setup_social_recovery_guardians_with_params(
+    let alice_setup = setup_social_recovery_guardians_with_params(
         pass.to_string(),
-        guardians.clone(),
+        guardians,
         2,
         [1, 2, 3],
         default_answers(),
         RecoveryKdfParams::new_fast_test(),
-        &laden_state,
+        &alice_state,
         None,
     )
     .await
     .unwrap();
-    let privat_setup = setup_social_recovery_guardians_with_params(
-        pass.to_string(),
-        guardians,
-        2,
-        [4, 5, 6],
-        [
-            "Hamburg".to_string(),
-            "Rex".to_string(),
-            "Pasta".to_string(),
-        ],
-        RecoveryKdfParams::new_fast_test(),
-        &privat_state,
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(laden_setup.rotation_epoch, 1);
-    assert_eq!(privat_setup.rotation_epoch, 1);
+    assert_eq!(alice_setup.rotation_epoch, 1);
 
-    let laden_owner = load_owner_state_unwrap(&laden_state, pass);
-    let privat_owner = load_owner_state_unwrap(&privat_state, pass);
-    assert_eq!(laden_owner.guardians[0].sealed_entry.owner_did, laden_did);
-    assert_eq!(privat_owner.guardians[0].sealed_entry.owner_did, privat_did);
+    let alice_owner = load_owner_state_unwrap(&alice_state, pass);
+    assert_eq!(alice_owner.guardians[0].sealed_entry.owner_did, alice_did);
 
-    // Bob stores guardian entries for both subaccounts — second setup must NOT overwrite first
-    deliver_sealed_entry_to_guardian(&laden_owner, &bob_state, &bob_did, pass);
-    deliver_sealed_entry_to_guardian(&privat_owner, &bob_state, &bob_did, pass);
+    deliver_sealed_entry_to_guardian(&alice_owner, &bob_state, &bob_did, pass);
     {
         let mut s = bob_state.service.lock().unwrap();
         let vault = load_guardian_vault_with_cache(&bob_state, &mut s, Some(pass)).unwrap();
-        assert_eq!(vault.wards.len(), 2);
+        assert_eq!(vault.wards.len(), 1);
         assert_eq!(
             vault
-                .get_ward(&laden_did)
-                .expect("laden ward must exist")
+                .get_ward(&alice_did)
+                .expect("alice ward must exist")
                 .owner_did,
-            laden_did
-        );
-        assert_eq!(
-            vault
-                .get_ward(&privat_did)
-                .expect("privat ward must exist")
-                .owner_did,
-            privat_did
+            alice_did
         );
     }
 
     // Timeout = 0 (unlocked session absent after initialize_profile_session): status reads cleanly from cache
     {
-        let mut s = laden_state.service.lock().unwrap();
-        let mut policy = laden_state
+        let mut s = alice_state.service.lock().unwrap();
+        let mut policy = alice_state
             .load_security_policy(&mut s, Some(pass))
             .unwrap();
         policy.session_timeout_seconds = 0;
-        laden_state
+        alice_state
             .save_security_policy(&mut s, policy, Some(pass))
             .unwrap();
     }
-    let mut reloaded_svc = AppService::new(&laden_dir).unwrap();
+    let mut reloaded_svc = AppService::new(&alice_dir).unwrap();
     let folder_name = reloaded_svc.list_profiles().unwrap()[0].folder_name.clone();
     reloaded_svc
-        .login(&folder_name, pass, false, "inst-laden".to_string())
+        .login(&folder_name, pass, false, "inst-alice".to_string())
         .unwrap();
-    let reloaded_state = create_test_state(AppService::new(&laden_dir).unwrap());
+    let reloaded_state = create_test_state(AppService::new(&alice_dir).unwrap());
     reloaded_state
         .initialize_profile_session(&mut reloaded_svc, pass)
         .unwrap();
@@ -1650,21 +1610,12 @@ async fn test_subaccount_social_recovery_vault_isolation_and_locked_session_stat
 }
 
 #[tokio::test]
-async fn s07_f5_setup_rejects_self_guardian_and_same_root_subaccount_duplicates() {
+async fn s07_f5_setup_rejects_self_and_duplicate_guardians() {
     let base_dir = TempDirGuard::new("s07_f5_guardian_validation");
     let pass = "TestPassword123!";
     let (alice_state, alice_did) = create_wallet_state(&base_dir, "Alice", ALICE_PHRASE, pass);
     let (_bob_state, bob_did) = create_wallet_state(&base_dir, "Bob", BOB_PHRASE, pass);
     let (_carol_state, carol_did) = create_wallet_state(&base_dir, "Carol", CHARLIE_PHRASE, pass);
-    let (_, _, bob_work_did) = create_custom_wallet_state(
-        &base_dir,
-        "Bob Work",
-        "bob_sub",
-        BOB_PHRASE,
-        None,
-        Some("work"),
-        pass,
-    );
 
     {
         let mut s = alice_state.service.lock().unwrap();
@@ -1672,7 +1623,6 @@ async fn s07_f5_setup_rejects_self_guardian_and_same_root_subaccount_duplicates(
         let contacts_map = [
             (&alice_did, "Self"),
             (&bob_did, "Bob"),
-            (&bob_work_did, "Bob Work"),
             (&carol_did, "Carol"),
         ]
         .into_iter()
@@ -1701,10 +1651,10 @@ async fn s07_f5_setup_rejects_self_guardian_and_same_root_subaccount_duplicates(
     .expect_err("self-guardian must be rejected");
     check_frontend_err(&self_err, None, "own identity");
 
-    // 2. Two subaccounts sharing the same root key (Bob + Bob Work) must be rejected as duplicates
-    let dup_root_err = setup_social_recovery_guardians_with_params(
+    // 2. Duplicate guardians must be rejected
+    let dup_err = setup_social_recovery_guardians_with_params(
         pass.to_string(),
-        vec![bob_did, bob_work_did, carol_did],
+        vec![bob_did.clone(), bob_did, carol_did],
         2,
         [1, 2, 3],
         default_answers(),
@@ -1713,8 +1663,8 @@ async fn s07_f5_setup_rejects_self_guardian_and_same_root_subaccount_duplicates(
         None,
     )
     .await
-    .expect_err("two guardians sharing root Ed25519 key must be rejected");
-    check_frontend_err(&dup_root_err, None, "Duplicate guardian identity in setup:");
+    .expect_err("duplicate guardians must be rejected");
+    check_frontend_err(&dup_err, None, "Duplicate guardian identity in setup:");
 }
 
 #[tokio::test]
@@ -1729,7 +1679,6 @@ async fn s07_f11_wrong_bip39_passphrase_rejected_and_preserves_session() {
         "alice",
         ALICE_PHRASE,
         Some(bip39_pw),
-        None,
         pass,
     );
     let (bob_state, bob_did) = create_wallet_state(&base_dir, "Bob", BOB_PHRASE, pass);
@@ -1889,12 +1838,11 @@ async fn s07_f19_inconsistent_same_epoch_reply_rejected_and_tampered_share_not_w
         human_money_core::MnemonicLanguage::English,
     )
     .unwrap();
-    let owner_canonical = canonicalize_owner_account_id(&alice_did).unwrap();
+    let owner_canonical = alice_did.clone();
     let master_b = RecoveryMasterPayload::new(
         &owner_canonical,
         entropy,
         human_money_core::MnemonicLanguage::English,
-        None,
         false,
     );
     let entries_b = create_social_recovery_vault_bundle(
@@ -2348,8 +2296,7 @@ async fn test_export_mnemonic_kit_and_guardian_reply_omit_oversized_qr_without_e
     let pass = "TestPassword123!";
     let (alice_state, alice_did) = create_wallet_state(&base_dir, "Alice", ALICE_PHRASE, pass);
     let (bob_state, bob_did) = create_wallet_state(&base_dir, "Bob", BOB_PHRASE, pass);
-    let (_carol_state, carol_did) =
-        create_wallet_state(&base_dir, "Carol", CHARLIE_PHRASE, pass);
+    let (_carol_state, carol_did) = create_wallet_state(&base_dir, "Carol", CHARLIE_PHRASE, pass);
     let (_dave_state, dave_did) = create_wallet_state(&base_dir, "Dave", READER1_PHRASE, pass);
 
     // 1. Positive baseline: small emergency kit fits print QR limit -> qr_svg is Some
@@ -2366,7 +2313,9 @@ async fn test_export_mnemonic_kit_and_guardian_reply_omit_oversized_qr_without_e
     // and guardian reply URI > 550 B.
     {
         let mut s = alice_state.service.lock().unwrap();
-        let mut pol = alice_state.load_security_policy(&mut s, Some(pass)).unwrap();
+        let mut pol = alice_state
+            .load_security_policy(&mut s, Some(pass))
+            .unwrap();
         pol.public_syncs = (0..8)
             .map(|i| crate::settings::StoredPublicSync {
                 write_url: format!(
@@ -2492,11 +2441,11 @@ async fn validate_guardians_rejects_known_offender_with_structured_i18n_code() {
                 proof: ProofOfDoubleSpend {
                     proof_id: "proof-offender-bob".to_string(),
                     offender_id: bob_did.clone(),
-                    suspected_identity: None,
                     fork_point_prev_hash: "00".repeat(32),
+                    ds_tag: "11".repeat(32),
                     conflicting_transactions: Vec::new(),
                     fingerprints: Vec::new(),
-                    victim_witnesses: Vec::new(),
+                    relay_evidence: None,
                     deletable_at: "2099-01-01T00:00:00Z".to_string(),
                     reporter_id: alice_did.clone(),
                     report_timestamp: "2026-01-01T00:00:00Z".to_string(),
@@ -2509,6 +2458,7 @@ async fn validate_guardians_rejects_known_offender_with_structured_i18n_code() {
                 local_override: false,
                 local_note: None,
                 conflict_role: ConflictRole::default(),
+                origin: Default::default(),
             },
         );
     }

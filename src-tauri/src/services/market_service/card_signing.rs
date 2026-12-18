@@ -39,6 +39,7 @@ pub fn build_share_artifacts(
     let file_wire = serde_json::to_string_pretty(&file_env).map_err(|e| {
         FrontendError::from(format!("Failed to serialize file CardEnvelope: {}", e))
     })?;
+    let (_, full_share_uri, _) = build_envelope_share_uri_and_qr(&file_env)?;
 
     if let Some(qr_wire) = humoco_market::render_wire(
         card,
@@ -46,18 +47,17 @@ pub fn build_share_artifacts(
         humoco_market::WireFilter::FitBytes(humoco_market::MAX_SCREEN_QR_BYTES),
     ) {
         let qr_env = humoco_market::own_envelope(qr_wire.clone());
-        let (_, qr_share_uri, qr_svg) = build_envelope_share_uri_and_qr(&qr_env)?;
+        let (_, _, qr_svg) = build_envelope_share_uri_and_qr(&qr_env)?;
         if qr_svg.is_some() {
             return Ok(ShareArtifacts {
                 file_wire,
-                share_uri: qr_share_uri,
+                share_uri: full_share_uri,
                 qr_svg,
                 qr_is_partial: qr_wire.len() < raw_file_wire.len(),
             });
         }
     }
 
-    let (_, full_share_uri, _) = build_envelope_share_uri_and_qr(&file_env)?;
     Ok(ShareArtifacts {
         file_wire,
         share_uri: full_share_uri,
@@ -69,13 +69,11 @@ pub fn build_share_artifacts(
 pub(crate) fn build_card_drops_for_policy(
     security_policy: &crate::settings::SecurityPolicy,
     own_sync: Option<&FrontendSyncDescriptor>,
-    my_prefix: Option<&str>,
 ) -> Vec<humoco_market::DropDescriptor> {
     crate::services::sync_endpoints::resolve_active_prioritized_sync_descriptors(
         security_policy,
         own_sync,
         &[],
-        my_prefix,
         Some("card"),
         Some(humoco_market::MAX_CARD_DROPS),
     )
@@ -88,14 +86,13 @@ pub(crate) fn build_card_drops_for_policy(
 pub(crate) fn build_card_drops(
     selected_syncs: &[FrontendSyncDescriptor],
     public_syncs: &[StoredPublicSync],
-    my_prefix: Option<&str>,
 ) -> Vec<humoco_market::DropDescriptor> {
     let policy = crate::settings::SecurityPolicy {
         market_selected_syncs: selected_syncs.to_vec(),
         public_syncs: public_syncs.to_vec(),
         ..Default::default()
     };
-    build_card_drops_for_policy(&policy, None, my_prefix)
+    build_card_drops_for_policy(&policy, None)
 }
 
 pub(crate) fn sign_unpublish_tombstone_card(
@@ -109,7 +106,7 @@ pub(crate) fn sign_unpublish_tombstone_card(
     let my_signing_key = service
         .with_wallet_and_identity(|_w, id| id.signing_key.clone())
         .map_err(FrontendError::from)?;
-    let card_did = prev.payload.recipient_id().to_string();
+    let card_did = prev.payload.did.clone();
 
     let prev_hops = prev.payload.max_hops.clamp(1, 3);
     let active_hops = if now < stored.shrink_until {
@@ -130,6 +127,7 @@ pub(crate) fn sign_unpublish_tombstone_card(
         ad_count: 0,
         allow_inquiries: false,
         drops: Vec::new(),
+        cosigner_veto_pub: None,
     };
     let tombstone = humoco_market::sign_sd_card(payload_input, Vec::new(), &my_signing_key)
         .map_err(|e| FrontendError::from(format!("Failed to sign tombstone SD card: {}", e)))?;
@@ -156,7 +154,7 @@ pub(crate) fn bump_own_card_version_for_eviction(
         let Ok(drops) = load_drops_from_settings(state, service, None, password) else {
             return;
         };
-        rebuild_and_sign_own_card_with_drops(service, &mut stored, now, Some(drops))
+        rebuild_and_sign_own_card_with_drops(service, &mut stored, now, Some(drops), password)
     } else {
         sign_unpublish_tombstone_card(service, &mut stored, now)
     };
@@ -183,7 +181,7 @@ pub(crate) fn prepare_own_card_max_hops_for_write(
     stored.max_hops = clamped;
     if stored.published {
         let drops = load_drops_from_settings(state, service, None, password)?;
-        rebuild_and_sign_own_card_with_drops(service, &mut stored, now, Some(drops))?;
+        rebuild_and_sign_own_card_with_drops(service, &mut stored, now, Some(drops), password)?;
     } else if bump_for_eviction && stored.last_card.is_some() {
         sign_unpublish_tombstone_card(service, &mut stored, now)?;
     }
@@ -229,8 +227,13 @@ pub fn sync_own_card_drops_on_settings_change(
             let Ok(drops) = load_drops_from_settings(state, service, Some(syncs), password) else {
                 return;
             };
-            let _ =
-                rebuild_and_sign_own_card_with_drops(service, &mut existing, now_unix, Some(drops));
+            let _ = rebuild_and_sign_own_card_with_drops(
+                service,
+                &mut existing,
+                now_unix,
+                Some(drops),
+                password,
+            );
             let _ = save_own_market_profile_state(state, service, &existing, password);
         }
     }
@@ -240,8 +243,9 @@ pub fn rebuild_and_sign_own_card(
     service: &mut AppService,
     stored: &mut StoredOwnMarketProfile,
     now: u64,
+    password: Option<&str>,
 ) -> Result<(), FrontendError> {
-    rebuild_and_sign_own_card_with_drops(service, stored, now, None)
+    rebuild_and_sign_own_card_with_drops(service, stored, now, None, password)
 }
 
 pub fn rebuild_and_sign_own_card_with_drops(
@@ -249,6 +253,7 @@ pub fn rebuild_and_sign_own_card_with_drops(
     stored: &mut StoredOwnMarketProfile,
     now: u64,
     override_drops: Option<Vec<humoco_market::DropDescriptor>>,
+    password: Option<&str>,
 ) -> Result<(), FrontendError> {
     rebuild_and_sign_own_card_with_drops_and_profile_and_coords(
         service,
@@ -257,6 +262,7 @@ pub fn rebuild_and_sign_own_card_with_drops(
         override_drops,
         None,
         None,
+        password,
     )
 }
 
@@ -445,6 +451,7 @@ pub(crate) fn rebuild_and_sign_own_card_with_drops_and_profile_and_coords(
     override_drops: Option<Vec<humoco_market::DropDescriptor>>,
     draft_profile: Option<&human_money_core::models::profile::PublicProfile>,
     draft_coordinates: Option<Option<&str>>,
+    password: Option<&str>,
 ) -> Result<(), FrontendError> {
     let (my_identity, my_signing_key) = service
         .with_wallet_and_identity(|_w, id| (id.clone(), id.signing_key.clone()))
@@ -498,6 +505,57 @@ pub(crate) fn rebuild_and_sign_own_card_with_drops_and_profile_and_coords(
             .unwrap_or_default()
     });
 
+    let cosigner_veto_pub = match crate::l2_lifecycle::load_lifecycle_state(service, password) {
+        Ok(mut lc_state) => {
+            let (_veto_sk, veto_pub_hex, veto_created) =
+                crate::l2_lifecycle::ensure_active_cosigner_veto_keypair(
+                    &mut lc_state,
+                    &my_identity,
+                )?;
+            if veto_created {
+                match crate::l2_lifecycle::save_lifecycle_state(service, &lc_state, password) {
+                    Ok(()) => Some(veto_pub_hex),
+                    Err(err)
+                        if password.is_none()
+                            && matches!(
+                                err.code.as_str(),
+                                "error.auth.sessionNotActive"
+                                    | "error.auth.sessionTimeout"
+                                    | "error.auth.accessDenied"
+                            ) =>
+                    {
+                        log::debug!(
+                            "Skipping unpersisted cosigner veto key while session cannot seal: {}",
+                            err.message
+                        );
+                        stored
+                            .last_card
+                            .as_ref()
+                            .and_then(|c| c.payload.cosigner_veto_pub.clone())
+                    }
+                    Err(err) => return Err(err),
+                }
+            } else {
+                Some(veto_pub_hex)
+            }
+        }
+        Err(err)
+            if password.is_none()
+                && matches!(
+                    err.code.as_str(),
+                    "error.auth.sessionNotActive"
+                        | "error.auth.sessionTimeout"
+                        | "error.auth.accessDenied"
+                ) =>
+        {
+            stored
+                .last_card
+                .as_ref()
+                .and_then(|c| c.payload.cosigner_veto_pub.clone())
+        }
+        Err(err) => return Err(err),
+    };
+
     let payload_input = humoco_market::CardPayloadInput {
         did: my_account_id,
         v,
@@ -506,6 +564,7 @@ pub(crate) fn rebuild_and_sign_own_card_with_drops_and_profile_and_coords(
         ad_count: active_ad_count,
         allow_inquiries: stored.allow_inquiries,
         drops,
+        cosigner_veto_pub,
     };
 
     let signed_card = humoco_market::sign_sd_card(payload_input, items, &my_signing_key)

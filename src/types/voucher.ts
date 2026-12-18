@@ -11,6 +11,7 @@ export type VoucherStatus =
     | "quarantined"
     | "endorsed"
     | "expired"
+    | "pending_reconciliation"
     | { [key: string]: unknown };
 
 export interface ValidationFailureReason {
@@ -198,6 +199,7 @@ export interface NewVoucherData {
     forceReprobe?: boolean;
     explicitOfflineOnly?: boolean;
     requiredSignatures?: Record<string, number>;
+    cosignerDids?: string[];
 }
 
 export interface TransactionHistoryEntry {
@@ -238,9 +240,11 @@ export interface VoucherDetails {
     isExpired?: boolean;
     expiredDays?: number;
     pastL2Retention?: boolean;
+    canCourtesyRedeem?: boolean;
     manifestRevision?: number | null;
     anchorManifestJson?: string;
     anchorDelegationsJson?: string;
+    blockingParentIntentLocalId?: string | null;
 }
 
 export interface CreatorCurrencyBalance {
@@ -268,11 +272,10 @@ export interface SignatureImpact {
     gentleHints: string[];
 }
 
-export type L2VerdictState = 'final' | 'provisional' | 'yellow' | 'conflict' | 'offline' | 'offline_only' | 'unverified';
+export type L2VerdictState = 'final' | 'yellow' | 'conflict' | 'offline' | 'offline_only' | 'unverified';
 
 export interface L2QuorumInfo {
     status: L2VerdictState;
-    shardId?: number;
     signerCount?: number;
     activeNodesCount?: number;
     details?: string;
@@ -303,6 +306,7 @@ export interface EndorsementVoucherEntry {
     counterpartyDid: string;
     counterpartyName?: string | null;
     isFullyRedeemed: boolean;
+    isQuarantined?: boolean;
 }
 
 export interface EndorsementCounterpartySummary {

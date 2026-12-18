@@ -2,7 +2,8 @@
 import React, { useState, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { translateError } from '../../../utils/errorHelper';
-import { commitPendingReceiveBundle } from './receiveImportService';
+import { transferService } from '../../../services/transferService';
+import { commitPendingReceiveBundle, formatDelayedRejectFeedback } from './receiveImportService';
 import type { ProtectActionFn } from '../../../utils/fileIo';
 import type { ReceiveImportKind } from '../../../utils/humocoFileClassifier';
 import type {
@@ -128,6 +129,40 @@ export function useReceiveModals({
         }
     };
 
+    const rejectDelayedToleranceImport = async () => {
+        const modal = toleranceModal;
+        if (!modal || !modal.isDelayedValidity || actionInFlightRef.current) return;
+        actionInFlightRef.current = true;
+        const { pendingCommit } = modal;
+        setIsProcessing(true);
+        try {
+            const res = await protectAction(
+                async (walletPassword: string | null) =>
+                    await transferService.rejectAndReturnDelayedBundle({
+                        bundleData: pendingCommit.bundleData,
+                        standardDefinitionsToml: pendingCommit.standardDefinitionsToml,
+                        depositToPost: true,
+                        password: walletPassword || pendingCommit.bundlePassword || undefined,
+                    }),
+                { requireFullAccess: true },
+            );
+            if (res) {
+                setFeedbackMsg(formatDelayedRejectFeedback(res, t));
+                onFinishPendingLaunchItem?.();
+                resetAllSelections();
+            }
+        } catch (e) {
+            setFeedbackMsg(translateError(e, t));
+            onFinishPendingLaunchItem?.();
+        } finally {
+            actionInFlightRef.current = false;
+            setIsProcessing(false);
+            setToleranceModal(null);
+            setConfirmText('');
+            setShowConfirm(false);
+        }
+    };
+
     return {
         showConfirm,
         setShowConfirm,
@@ -147,6 +182,7 @@ export function useReceiveModals({
         handleConfirmPassword,
         handleCancelPassword,
         confirmToleranceImport,
+        rejectDelayedToleranceImport,
         cancelToleranceImport: () => {
             setToleranceModal(null);
             setConfirmText('');

@@ -29,10 +29,10 @@ use super::handlers::{
     dispatch_post_payload, PostDispatchOutcome, PostDispatchStats, PostEnvelopeContext,
 };
 use super::{
-    clamp_post_ts, load_post_poll_cache_with_service, load_post_state_read_only_for_session,
-    merge_and_save_post_poll_cache, merge_and_save_post_state, push_pruned_outbox_tag16,
-    resolve_counterparty_info_for_session, save_post_state_with_service, scoped_processed_msg_key,
-    CounterpartyInfoResolver,
+    clamp_post_ts, commit_post_state_and_reconcile_notices, load_post_poll_cache_with_service,
+    load_post_state_read_only_for_session, merge_and_save_post_poll_cache,
+    merge_and_save_post_state, push_pruned_outbox_tag16, resolve_counterparty_info_for_session,
+    save_post_state_with_service, scoped_processed_msg_key, CounterpartyInfoResolver,
 };
 use crate::services::post_service::outbox::flush_post_slots_impl;
 use crate::services::sync_endpoints::{
@@ -41,6 +41,8 @@ use crate::services::sync_endpoints::{
 
 const MAX_POST_SLOTS_PER_SERVER: usize = 64;
 const MAX_POST_SLOTS_TOTAL: usize = 256;
+const MAX_UNTRUSTED_CARD_POST_TARGETS: usize = 64;
+const MAX_UNTRUSTED_CARD_POST_SLOTS: usize = 64;
 pub const POST_POLL_COOLDOWN_SECS: u64 = 30;
 const MAX_POST_MSG_ID_LEN: usize = 128;
 
@@ -63,7 +65,9 @@ pub fn mark_message_thread_read_impl(
         }
     }
     if changed {
-        save_post_state_with_service(state, &mut service, &post_state, pw)?;
+        commit_post_state_and_reconcile_notices(state, &mut service, &post_state, pw)?;
+    } else {
+        let _ = state.reconcile_app_notices_with_post_state(&mut service, &post_state, pw)?;
     }
     Ok(())
 }
@@ -102,7 +106,9 @@ pub fn dismiss_message_thread_impl(
         .message_threads
         .retain(|t| t.thread_id != thread_id);
     if post_state.message_threads.len() != before {
-        save_post_state_with_service(state, &mut service, &post_state, pw)?;
+        commit_post_state_and_reconcile_notices(state, &mut service, &post_state, pw)?;
+    } else {
+        let _ = state.reconcile_app_notices_with_post_state(&mut service, &post_state, pw)?;
     }
     Ok(())
 }
@@ -115,7 +121,7 @@ pub async fn confirm_pending_post_payment_impl(
     state: &AppState,
 ) -> Result<crate::models::ReceiveSuccessPayload, FrontendError> {
     let (session, resolved_pw) = state.authorize_and_begin_session_secret(
-        crate::state::RequiredAccess::DailyPay,
+        crate::state::RequiredAccess::Full,
         password.as_deref(),
     )?;
     let pw = resolved_pw.as_deref().map(String::as_str);
@@ -123,6 +129,44 @@ pub async fn confirm_pending_post_payment_impl(
 
     let _post_guard = state.post_op_lock.lock().await;
     let now_secs = sync_client::current_unix_timestamp();
+
+    let probe_container_bytes = state.with_session_required(
+        &session,
+        "Active wallet session changed before probing pending tolerance payment",
+        |service| {
+            let post_state = super::load_post_state_with_service(service, pw)?;
+            let item = post_state
+                .pending_tolerance_payments
+                .iter()
+                .find(|p| p.msg_id == msg_id)
+                .ok_or_else(|| {
+                    FrontendError::from("Pending tolerance payment not found".to_string())
+                })?;
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD
+                .decode(&item.container_b64)
+                .map_err(|e| {
+                    FrontendError::from(format!(
+                        "Corrupt stored pending tolerance payment bytes: {}",
+                        e
+                    ))
+                })
+        },
+    )?;
+
+    let owned_outgoing_states =
+        crate::services::l2_anchor_service::probe_incoming_bundle_outgoing_slots(
+            state,
+            &session,
+            &probe_container_bytes,
+            pw,
+        )
+        .await?;
+    let borrowed_outgoing_states: Vec<(String, human_money_core::ObservedSlotState<'_>)> =
+        owned_outgoing_states
+            .iter()
+            .map(|(vid, obs)| (vid.clone(), obs.as_observed()))
+            .collect();
 
     enum ConfirmCommitOutcome {
         Committed {
@@ -183,7 +227,6 @@ pub async fn confirm_pending_post_payment_impl(
                 let own_reply_syncs = super::collect_own_reply_syncs_with_own(
                     &security_policy,
                     own_sync_fe.as_ref(),
-                    sync_ctx.my_prefix.as_deref(),
                 );
                 Some((my_identity, sync_ctx.my_ed_sk, tag16, own_reply_syncs))
             });
@@ -214,6 +257,7 @@ pub async fn confirm_pending_post_payment_impl(
                 &container_bytes,
                 &all_standards,
                 item.l2_evidence.as_ref(),
+                &borrowed_outgoing_states,
                 true,
                 pw,
                 &baseline,
@@ -250,9 +294,11 @@ pub async fn confirm_pending_post_payment_impl(
                 super::handlers::PostBundleCommitResult::CoreError(e) => {
                     let is_duplicate =
                         matches!(e, human_money_core::Error::BundleAlreadyProcessed { .. });
-                    let is_stale =
-                        matches!(e, human_money_core::Error::BundlePredatesCurrentEpoch)
-                            || is_duplicate;
+                    let is_stale = matches!(
+                        e,
+                        human_money_core::Error::BundlePredatesCurrentEpoch
+                            | human_money_core::Error::BundleAlreadySpentOnL2 { .. }
+                    ) || is_duplicate;
                     if is_stale {
                         post_state.pending_tolerance_payments.retain(|p| {
                             p.msg_id != item.msg_id
@@ -364,7 +410,7 @@ pub fn dismiss_pending_post_item_impl(
             )));
         }
     }
-    save_post_state_with_service(state, &mut service, &post_state, pw)
+    commit_post_state_and_reconcile_notices(state, &mut service, &post_state, pw)
 }
 
 /// Returns the current Post inbox summary enriched with counterparty contact metadata.
@@ -452,11 +498,23 @@ pub fn get_post_inbox_summary_impl(
     })
 }
 
-fn push_sync_slot_targets(
-    direct: &mut Vec<(String, String, Option<String>)>,
-    index_urls: &mut Vec<String>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PostPollTarget {
+    Direct { read_url: String, slot_id: String },
+    Index { read_url: String },
+}
+
+#[derive(Default)]
+struct TieredPostPollTargets {
+    tier1_own: Vec<PostPollTarget>,
+    tier2_trusted: Vec<PostPollTarget>,
+    tier3_untrusted_cards: Vec<PostPollTarget>,
+}
+
+fn push_sync_poll_target(
+    dest: &mut Vec<PostPollTarget>,
+    seen: &mut HashSet<(String, Option<String>)>,
     descriptors: &[FrontendSyncDescriptor],
-    prefix: Option<&str>,
     disabled_set: &HashSet<String>,
 ) {
     for d in descriptors {
@@ -467,29 +525,33 @@ fn push_sync_slot_targets(
             continue;
         }
         let read_url = d.read_url.trim().to_string();
+        let norm_read = normalize_sync_url(&read_url);
+        if norm_read.is_empty() {
+            continue;
+        }
         if let Some(ref sid) = d.slot_id {
             let sid_trimmed = sid.trim();
-            if humoco_market::parse_slot_id(sid_trimmed).is_err() {
+            if humoco_market::parse_ed25519_pubkey_hex64(sid_trimmed).is_err() {
                 continue;
             }
-            direct.push((
-                read_url,
-                sid_trimmed.to_string(),
-                prefix.map(str::to_string),
-            ));
-        } else {
-            index_urls.push(read_url);
+            let sid_lower = sid_trimmed.to_ascii_lowercase();
+            if seen.insert((norm_read, Some(sid_lower.clone()))) {
+                dest.push(PostPollTarget::Direct {
+                    read_url,
+                    slot_id: sid_lower,
+                });
+            }
+        } else if seen.insert((norm_read, None)) {
+            dest.push(PostPollTarget::Index { read_url });
         }
     }
 }
 
-type DirectSlotTarget = (String, String, Option<String>);
-type PollSlotTargets = (Vec<DirectSlotTarget>, Vec<String>);
-type AuthorizedSenderKey = (String, VerifyingKey);
-struct AuthorizedSenders {
-    full: Vec<AuthorizedSenderKey>,
-    card_signers: Vec<AuthorizedSenderKey>,
-    messaging: Vec<AuthorizedSenderKey>,
+pub(super) type AuthorizedSenderKey = (String, VerifyingKey);
+pub(super) struct AuthorizedSenders {
+    pub(super) full: Vec<AuthorizedSenderKey>,
+    pub(super) card_signers: Vec<AuthorizedSenderKey>,
+    pub(super) messaging: Vec<AuthorizedSenderKey>,
 }
 
 fn has_active_messaging_listing(
@@ -514,8 +576,6 @@ fn has_active_messaging_listing(
 struct PollSourceParams<'a> {
     security_policy: &'a SecurityPolicy,
     ui_prefs: &'a UiPreferences,
-    my_did: &'a str,
-    my_prefix: Option<&'a str>,
     post_state: &'a StoredPostState,
     now_secs: u64,
     password: Option<&'a str>,
@@ -525,12 +585,10 @@ fn collect_candidate_slot_sources(
     state: &AppState,
     session: &crate::session::SessionToken,
     params: &PollSourceParams<'_>,
-) -> Result<PollSlotTargets, FrontendError> {
+) -> Result<TieredPostPollTargets, FrontendError> {
     let PollSourceParams {
         security_policy,
         ui_prefs,
-        my_did,
-        my_prefix,
         post_state,
         now_secs,
         password,
@@ -539,8 +597,8 @@ fn collect_candidate_slot_sources(
         session,
         "Active wallet session changed while collecting post slot sources",
         |service| {
-            let mut direct: Vec<(String, String, Option<String>)> = Vec::new();
-            let mut index_urls = Vec::new();
+            let mut targets = TieredPostPollTargets::default();
+            let mut seen_targets: HashSet<(String, Option<String>)> = HashSet::new();
             let disabled_set: HashSet<String> = security_policy
                 .disabled_sync_urls
                 .iter()
@@ -548,32 +606,37 @@ fn collect_candidate_slot_sources(
                 .filter(|u| !u.is_empty())
                 .collect();
 
-            if let Ok(Some(own_desc)) = state.get_or_load_own_sync_descriptor(service, password) {
+            let own_sync_fe = if let Ok(Some(own_desc)) =
+                state.get_or_load_own_sync_descriptor(service, password)
+            {
                 let mut fe: FrontendSyncDescriptor = own_desc.into();
                 if fe.status.trim().is_empty() || fe.status.eq_ignore_ascii_case("unverified") {
                     fe.status = "active".to_string();
                 }
-                push_sync_slot_targets(
-                    &mut direct,
-                    &mut index_urls,
-                    &[fe],
-                    my_prefix,
+                push_sync_poll_target(
+                    &mut targets.tier1_own,
+                    &mut seen_targets,
+                    std::slice::from_ref(&fe),
                     &disabled_set,
                 );
-            }
+                Some(fe)
+            } else {
+                None
+            };
 
-            push_sync_slot_targets(
-                &mut direct,
-                &mut index_urls,
+            push_sync_poll_target(
+                &mut targets.tier1_own,
+                &mut seen_targets,
                 &security_policy.market_selected_syncs,
-                my_prefix,
                 &disabled_set,
             );
 
             let is_public_enabled = |pd: &crate::settings::StoredPublicSync| -> bool {
                 if !pd.enabled
                     || is_endpoint_revoked(&pd.status)
-                    || pd.read_url.is_empty()
+                    || pd.status.trim().eq_ignore_ascii_case("pending_auth")
+                    || pd.access_pubkey.trim().is_empty()
+                    || pd.read_url.trim().is_empty()
                     || (!pd.authorized_channels.is_empty()
                         && !pd.authorized_channels.iter().any(|c| c == "post"))
                 {
@@ -584,68 +647,108 @@ fn collect_candidate_slot_sources(
                 (nw.is_empty() || !disabled_set.contains(&nw))
                     && (nr.is_empty() || !disabled_set.contains(&nr))
             };
+            let active_top3_norm_writes: HashSet<String> =
+                crate::services::sync_endpoints::resolve_active_prioritized_sync_descriptors(
+                    security_policy,
+                    own_sync_fe.as_ref(),
+                    &[],
+                    Some("post"),
+                    Some(humoco_market::MAX_CARD_DROPS),
+                )
+                .into_iter()
+                .map(|d| normalize_sync_url(&d.write_url))
+                .filter(|u| !u.is_empty())
+                .collect();
+            let is_active_public_slot = |pd: &crate::settings::StoredPublicSync| -> bool {
+                is_public_enabled(pd)
+                    && active_top3_norm_writes.contains(&normalize_sync_url(&pd.write_url))
+            };
 
             for pd in &security_policy.public_syncs {
-                if is_public_enabled(pd) {
-                    direct.push((
-                        pd.read_url.clone(),
-                        pd.access_pubkey.clone(),
-                        my_prefix.map(str::to_string),
-                    ));
+                if is_active_public_slot(pd) {
+                    let read_url = pd.read_url.trim().to_string();
+                    let norm_read = normalize_sync_url(&read_url);
+                    let sid_lower = pd.access_pubkey.trim().to_ascii_lowercase();
+                    if !norm_read.is_empty()
+                        && humoco_market::parse_ed25519_pubkey_hex64(&sid_lower).is_ok()
+                        && seen_targets.insert((norm_read, Some(sid_lower.clone())))
+                    {
+                        targets.tier1_own.push(PostPollTarget::Direct {
+                            read_url,
+                            slot_id: sid_lower,
+                        });
+                    }
                 }
             }
 
-            let own_can_did = crate::state::canonicalize_did(my_did).ok();
+            // Tier 2: trusted local state (contacts, active sign requests, message threads)
             if let Ok(contacts) = state.load_contacts(service, password) {
                 for c in contacts {
-                    let c_prefix = human_money_core::crypto::get_prefix_from_user_id(&c.did);
-                    if own_can_did.is_some()
-                        && crate::state::canonicalize_did(&c.did).ok() == own_can_did
-                    {
-                        // Also poll sibling own-subaccount compartments on configured O(1) public syncs.
-                        for pd in &security_policy.public_syncs {
-                            if is_public_enabled(pd) {
-                                direct.push((
-                                    pd.read_url.clone(),
-                                    pd.access_pubkey.clone(),
-                                    c_prefix.map(str::to_string),
-                                ));
-                            }
-                        }
-                    }
-                    push_sync_slot_targets(
-                        &mut direct,
-                        &mut index_urls,
+                    push_sync_poll_target(
+                        &mut targets.tier2_trusted,
+                        &mut seen_targets,
                         &c.syncs,
-                        c_prefix,
                         &disabled_set,
                     );
                 }
             }
+            for req in &post_state.pending_sign_requests {
+                push_sync_poll_target(
+                    &mut targets.tier2_trusted,
+                    &mut seen_targets,
+                    &req.reply_syncs,
+                    &disabled_set,
+                );
+            }
+            for thread in &post_state.message_threads {
+                push_sync_poll_target(
+                    &mut targets.tier2_trusted,
+                    &mut seen_targets,
+                    &thread.reply_syncs,
+                    &disabled_set,
+                );
+            }
 
+            // Tier 3: untrusted CardStore drops, prioritized by hops ASC -> received_at DESC -> DID ASC
             let has_messaging_listing =
                 has_active_messaging_listing(state, service, now_secs, password);
             if ui_prefs.post_accept_from_contacts || has_messaging_listing {
                 match load_store_opt(service, STORE_MARKET_CARDS, password) {
                     Ok(Some(store)) => {
-                        for sc in store.cards.values() {
-                            if !((ui_prefs.post_accept_from_contacts && sc.hops <= 2)
-                                || has_messaging_listing)
+                        let mut ordered_cards: Vec<_> = store
+                            .cards
+                            .values()
+                            .filter(|sc| {
+                                (ui_prefs.post_accept_from_contacts && sc.hops <= 2)
+                                    || has_messaging_listing
+                            })
+                            .collect();
+                        ordered_cards.sort_by(|a, b| {
+                            a.hops
+                                .cmp(&b.hops)
+                                .then_with(|| b.received_at.cmp(&a.received_at))
+                                .then_with(|| a.card.payload.did.cmp(&b.card.payload.did))
+                        });
+                        for sc in ordered_cards {
+                            if targets.tier3_untrusted_cards.len()
+                                >= MAX_UNTRUSTED_CARD_POST_TARGETS
                             {
-                                continue;
+                                break;
                             }
                             let card_drops = sanitize_untrusted_sync_descriptors(
                                 &sc.card.payload.drops,
                                 humoco_market::MAX_CARD_DROPS,
                             );
-                            push_sync_slot_targets(
-                                &mut direct,
-                                &mut index_urls,
+                            push_sync_poll_target(
+                                &mut targets.tier3_untrusted_cards,
+                                &mut seen_targets,
                                 &card_drops,
-                                None,
                                 &disabled_set,
                             );
                         }
+                        targets
+                            .tier3_untrusted_cards
+                            .truncate(MAX_UNTRUSTED_CARD_POST_TARGETS);
                     }
                     Ok(None) => {}
                     Err(e) => {
@@ -657,36 +760,12 @@ fn collect_candidate_slot_sources(
                 }
             }
 
-            for req in &post_state.pending_sign_requests {
-                push_sync_slot_targets(
-                    &mut direct,
-                    &mut index_urls,
-                    &req.reply_syncs,
-                    None,
-                    &disabled_set,
-                );
-            }
-            for thread in &post_state.message_threads {
-                push_sync_slot_targets(
-                    &mut direct,
-                    &mut index_urls,
-                    &thread.reply_syncs,
-                    None,
-                    &disabled_set,
-                );
-            }
-
-            direct.sort();
-            direct.dedup();
-            index_urls.sort();
-            index_urls.dedup();
-
-            Ok((direct, index_urls))
+            Ok(targets)
         },
     )
 }
 
-fn collect_authorized_post_senders(
+pub(super) fn collect_authorized_post_senders(
     state: &AppState,
     session: &crate::session::SessionToken,
     ui_prefs: &UiPreferences,
@@ -701,6 +780,12 @@ fn collect_authorized_post_senders(
             let mut auth = Vec::new();
             let mut card_signers = Vec::new();
             let mut messaging = Vec::new();
+
+            if let Ok((own_uid, own_pk)) =
+                service.with_wallet_and_identity(|_, id| (id.user_id.clone(), id.public_key))
+            {
+                auth.push((own_uid, own_pk));
+            }
 
             if ui_prefs.post_accept_from_contacts {
                 if let Ok(contacts) = state.load_contacts(service, password) {
@@ -771,7 +856,6 @@ fn collect_authorized_post_senders(
 
 fn compute_post_senders_fingerprint(
     my_did: &str,
-    my_prefix: Option<&str>,
     full: &[AuthorizedSenderKey],
     card_signers: &[AuthorizedSenderKey],
     messaging: &[AuthorizedSenderKey],
@@ -779,8 +863,6 @@ fn compute_post_senders_fingerprint(
     let mut hasher = sha2::Sha256::new();
     hasher.update(b"HMC_POST_SENDERS_FP_V1\0");
     hasher.update(my_did.trim().as_bytes());
-    hasher.update(b"\0");
-    hasher.update(my_prefix.unwrap_or("").trim().as_bytes());
     for (tag, list) in [
         (b"full" as &[u8], full),
         (b"card", card_signers),
@@ -799,7 +881,7 @@ fn compute_post_senders_fingerprint(
 }
 
 struct PostSlotDownloadOutcome {
-    fetched_slots: Vec<(String, Vec<u8>)>,
+    fetched_slots: Vec<(String, bool, Vec<u8>)>,
     health_updates: Vec<(String, bool)>,
     polled_syncs: usize,
     errors: Vec<String>,
@@ -808,7 +890,7 @@ struct PostSlotDownloadOutcome {
     candidate_slot_etags: HashMap<String, (String, Option<String>)>,
     seen_index_slot_keys_by_read: HashMap<String, HashSet<String>>,
     incomplete_sources: HashSet<String>,
-    had_any_incomplete_poll: bool,
+    had_trusted_incomplete_poll: bool,
 }
 
 fn record_post_sync_error(
@@ -823,266 +905,336 @@ fn record_post_sync_error(
     }
 }
 
-fn build_post_slot_cache_key(
-    kind: &str,
-    norm_read: &str,
-    prefix: Option<&str>,
-    slot_id: &str,
-) -> String {
-    format!(
-        "{}|{}|{}|{}",
-        kind,
-        norm_read,
-        prefix.unwrap_or(""),
-        slot_id
-    )
+fn build_post_slot_cache_key(kind: &str, norm_read: &str, slot_id: &str) -> String {
+    format!("{}|{}|{}", kind, norm_read, slot_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn poll_post_target_tier(
+    state: &AppState,
+    client: &reqwest::Client,
+    targets: &[PostPollTarget],
+    is_trusted_tier: bool,
+    tier_fetched_cap: usize,
+    use_conditional_cache: bool,
+    cached_index_etags: &std::collections::BTreeMap<String, String>,
+    cached_index_last_modified: &std::collections::BTreeMap<String, String>,
+    cached_slot_etags: &std::collections::BTreeMap<String, String>,
+    outcome: &mut PostSlotDownloadOutcome,
+) {
+    let mut tier_fetched_count = 0usize;
+    for target in targets {
+        match target {
+            PostPollTarget::Direct { read_url, slot_id } => {
+                if outcome.fetched_slots.len() >= MAX_POST_SLOTS_TOTAL
+                    || tier_fetched_count >= tier_fetched_cap
+                {
+                    if is_trusted_tier {
+                        outcome.had_trusted_incomplete_poll = true;
+                    }
+                    break;
+                }
+                let norm_read = normalize_sync_url(read_url);
+                let Ok(pk) = humoco_market::parse_ed25519_pubkey_hex64(slot_id) else {
+                    outcome.errors.push(format!(
+                        "Skipped direct post slot poll due to invalid slot_id for {}",
+                        read_url
+                    ));
+                    continue;
+                };
+                let base_slot_pk = hex::encode(pk);
+                let direct_source = build_post_slot_cache_key("direct", &norm_read, &base_slot_pk);
+
+                if state.is_origin_cooling_down(read_url, std::time::Instant::now()) {
+                    outcome.incomplete_sources.insert(direct_source);
+                    if is_trusted_tier {
+                        outcome.had_trusted_incomplete_poll = true;
+                    }
+                    outcome.errors.push(format!(
+                        "Poll of {} deferred: server origin cooling down after HTTP 429",
+                        read_url
+                    ));
+                    continue;
+                }
+                outcome.polled_syncs += 1;
+                let cached_slot_etag = if use_conditional_cache {
+                    cached_slot_etags.get(&direct_source).map(String::as_str)
+                } else {
+                    None
+                };
+                match sync_client::get_slot(
+                    client,
+                    read_url,
+                    &base_slot_pk,
+                    "post",
+                    cached_slot_etag,
+                )
+                .await
+                {
+                    Ok(sync_client::SlotFetchResult::Modified { bytes, etag }) => {
+                        outcome.health_updates.push((read_url.clone(), true));
+                        outcome
+                            .candidate_slot_etags
+                            .insert(direct_source.clone(), (direct_source.clone(), etag));
+                        outcome
+                            .fetched_slots
+                            .push((direct_source, is_trusted_tier, bytes));
+                        tier_fetched_count += 1;
+                    }
+                    Ok(sync_client::SlotFetchResult::NotFound) => {
+                        outcome.health_updates.push((read_url.clone(), true));
+                        outcome
+                            .candidate_slot_etags
+                            .insert(direct_source.clone(), (direct_source, None));
+                    }
+                    Ok(sync_client::SlotFetchResult::NotModified) => {
+                        outcome.health_updates.push((read_url.clone(), true));
+                    }
+                    Err(e) => {
+                        outcome.incomplete_sources.insert(direct_source);
+                        if is_trusted_tier {
+                            outcome.had_trusted_incomplete_poll = true;
+                        }
+                        record_post_sync_error(
+                            state,
+                            read_url,
+                            &e,
+                            &mut outcome.max_retry_after_secs,
+                        );
+                        let is_auth_rejection =
+                            e.http_status().is_some_and(|s| s == 401 || s == 403);
+                        if !e.is_local_validation() && !is_auth_rejection {
+                            outcome.health_updates.push((read_url.clone(), false));
+                        }
+                        outcome.errors.push(format!(
+                            "Failed to fetch direct post slot from {}: {}",
+                            read_url, e
+                        ));
+                    }
+                }
+            }
+            PostPollTarget::Index { read_url } => {
+                let norm_read = normalize_sync_url(read_url);
+                if outcome.fetched_slots.len() >= MAX_POST_SLOTS_TOTAL
+                    || tier_fetched_count >= tier_fetched_cap
+                {
+                    outcome.incomplete_sources.insert(norm_read);
+                    if is_trusted_tier {
+                        outcome.had_trusted_incomplete_poll = true;
+                    }
+                    break;
+                }
+                if state.is_origin_cooling_down(read_url, std::time::Instant::now()) {
+                    outcome.incomplete_sources.insert(norm_read);
+                    if is_trusted_tier {
+                        outcome.had_trusted_incomplete_poll = true;
+                    }
+                    outcome.errors.push(format!(
+                        "Poll of {} deferred: server origin cooling down after HTTP 429",
+                        read_url
+                    ));
+                    continue;
+                }
+                outcome.polled_syncs += 1;
+                let cached_etag = if use_conditional_cache {
+                    cached_index_etags.get(&norm_read).map(String::as_str)
+                } else {
+                    None
+                };
+                let cached_lm = if use_conditional_cache {
+                    cached_index_last_modified
+                        .get(&norm_read)
+                        .map(String::as_str)
+                } else {
+                    None
+                };
+                match sync_client::list_index(client, read_url, cached_etag, cached_lm).await {
+                    Ok(sync_client::IndexFetchResult::Modified {
+                        entries,
+                        etag,
+                        last_modified,
+                    }) => {
+                        outcome.health_updates.push((read_url.clone(), true));
+                        let mut server_post_count = 0usize;
+                        let mut url_incomplete = false;
+                        let mut seen_index_slot_keys = HashSet::new();
+                        for entry in entries {
+                            if entry.channel != "post" {
+                                continue;
+                            }
+                            if server_post_count >= MAX_POST_SLOTS_PER_SERVER
+                                || outcome.fetched_slots.len() >= MAX_POST_SLOTS_TOTAL
+                                || tier_fetched_count >= tier_fetched_cap
+                            {
+                                url_incomplete = true;
+                                break;
+                            }
+                            server_post_count += 1;
+                            let slot_key =
+                                build_post_slot_cache_key("index", &norm_read, &entry.id);
+                            seen_index_slot_keys.insert(slot_key.clone());
+                            let cached_slot_etag = if use_conditional_cache {
+                                cached_slot_etags.get(&slot_key).map(String::as_str)
+                            } else {
+                                None
+                            };
+                            let entry_etag_norm = entry
+                                .etag
+                                .as_deref()
+                                .and_then(sync_client::normalize_etag_token);
+                            let cached_etag_norm =
+                                cached_slot_etag.and_then(sync_client::normalize_etag_token);
+                            if let (Some(e_et), Some(c_et)) = (&entry_etag_norm, &cached_etag_norm)
+                            {
+                                if e_et == c_et {
+                                    continue;
+                                }
+                            }
+                            match sync_client::get_slot(
+                                client,
+                                read_url,
+                                &entry.id,
+                                "post",
+                                cached_slot_etag,
+                            )
+                            .await
+                            {
+                                Ok(sync_client::SlotFetchResult::Modified {
+                                    bytes,
+                                    etag: slot_etag,
+                                }) => {
+                                    let effective_etag = entry_etag_norm.or(slot_etag);
+                                    outcome
+                                        .candidate_slot_etags
+                                        .insert(slot_key, (norm_read.clone(), effective_etag));
+                                    outcome.fetched_slots.push((
+                                        norm_read.clone(),
+                                        is_trusted_tier,
+                                        bytes,
+                                    ));
+                                    tier_fetched_count += 1;
+                                }
+                                Ok(sync_client::SlotFetchResult::NotFound) => {
+                                    outcome
+                                        .candidate_slot_etags
+                                        .insert(slot_key, (norm_read.clone(), None));
+                                }
+                                Ok(sync_client::SlotFetchResult::NotModified) => {
+                                    if cached_slot_etag.is_none() {
+                                        if let Some(et) = entry_etag_norm {
+                                            outcome
+                                                .candidate_slot_etags
+                                                .insert(slot_key, (norm_read.clone(), Some(et)));
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    url_incomplete = true;
+                                    record_post_sync_error(
+                                        state,
+                                        read_url,
+                                        &e,
+                                        &mut outcome.max_retry_after_secs,
+                                    );
+                                    outcome.errors.push(format!(
+                                        "Failed to fetch post slot {} from {}: {}",
+                                        entry.id, read_url, e
+                                    ));
+                                }
+                            }
+                        }
+                        if url_incomplete {
+                            outcome.incomplete_sources.insert(norm_read);
+                            if is_trusted_tier {
+                                outcome.had_trusted_incomplete_poll = true;
+                            }
+                        } else {
+                            outcome
+                                .seen_index_slot_keys_by_read
+                                .insert(norm_read.clone(), seen_index_slot_keys);
+                            outcome
+                                .candidate_index_headers
+                                .insert(norm_read, (etag, last_modified));
+                        }
+                    }
+                    Ok(sync_client::IndexFetchResult::NotModified) => {
+                        outcome.health_updates.push((read_url.clone(), true));
+                    }
+                    Err(e) => {
+                        outcome.incomplete_sources.insert(norm_read);
+                        if is_trusted_tier {
+                            outcome.had_trusted_incomplete_poll = true;
+                        }
+                        record_post_sync_error(
+                            state,
+                            read_url,
+                            &e,
+                            &mut outcome.max_retry_after_secs,
+                        );
+                        let is_auth_rejection =
+                            e.http_status().is_some_and(|s| s == 401 || s == 403);
+                        if !e.is_local_validation() && !is_auth_rejection {
+                            outcome.health_updates.push((read_url.clone(), false));
+                        }
+                        outcome.errors.push(format!(
+                            "Failed to fetch post slot index from {}: {}",
+                            read_url, e
+                        ));
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn download_post_slots(
     state: &AppState,
     client: &reqwest::Client,
-    direct_slot_fetches: Vec<(String, String, Option<String>)>,
-    candidate_read_urls: Vec<String>,
+    targets: TieredPostPollTargets,
     use_conditional_cache: bool,
     cached_index_etags: &std::collections::BTreeMap<String, String>,
     cached_index_last_modified: &std::collections::BTreeMap<String, String>,
     cached_slot_etags: &std::collections::BTreeMap<String, String>,
 ) -> PostSlotDownloadOutcome {
-    let mut fetched_slots = Vec::new();
-    let mut health_updates = Vec::new();
-    let mut polled_syncs = 0;
-    let mut errors = Vec::new();
-    let mut max_retry_after_secs: Option<u64> = None;
-    let mut candidate_index_headers: HashMap<String, (Option<String>, Option<String>)> =
-        HashMap::new();
-    let mut candidate_slot_etags: HashMap<String, (String, Option<String>)> = HashMap::new();
-    let mut seen_index_slot_keys_by_read: HashMap<String, HashSet<String>> = HashMap::new();
-    let mut incomplete_sources: HashSet<String> = HashSet::new();
-    let mut had_any_incomplete_poll = false;
+    let mut outcome = PostSlotDownloadOutcome {
+        fetched_slots: Vec::new(),
+        health_updates: Vec::new(),
+        polled_syncs: 0,
+        errors: Vec::new(),
+        max_retry_after_secs: None,
+        candidate_index_headers: HashMap::new(),
+        candidate_slot_etags: HashMap::new(),
+        seen_index_slot_keys_by_read: HashMap::new(),
+        incomplete_sources: HashSet::new(),
+        had_trusted_incomplete_poll: false,
+    };
 
-    for (read_url, slot_id, prefix_opt) in direct_slot_fetches {
-        if fetched_slots.len() >= MAX_POST_SLOTS_TOTAL {
-            had_any_incomplete_poll = true;
-            break;
-        }
-        let norm_read = normalize_sync_url(&read_url);
-        let Ok((base_slot_pk, slot_prefix)) = humoco_market::parse_slot_id(&slot_id) else {
-            errors.push(format!(
-                "Skipped direct post slot poll due to invalid slot_id for {}",
-                read_url
-            ));
-            continue;
-        };
-        let post_prefix = slot_prefix.as_deref().or(prefix_opt.as_deref());
-        let direct_source =
-            build_post_slot_cache_key("direct", &norm_read, post_prefix, &base_slot_pk);
-
-        if state.is_origin_cooling_down(&read_url, std::time::Instant::now()) {
-            incomplete_sources.insert(direct_source);
-            had_any_incomplete_poll = true;
-            errors.push(format!(
-                "Poll of {} deferred: server origin cooling down after HTTP 429",
-                read_url
-            ));
-            continue;
-        }
-        polled_syncs += 1;
-        let cached_slot_etag = if use_conditional_cache {
-            cached_slot_etags.get(&direct_source).map(String::as_str)
-        } else {
-            None
-        };
-        match sync_client::get_slot(
+    for (tier, is_trusted, cap) in [
+        (targets.tier1_own.as_slice(), true, MAX_POST_SLOTS_TOTAL),
+        (targets.tier2_trusted.as_slice(), true, MAX_POST_SLOTS_TOTAL),
+        (
+            targets.tier3_untrusted_cards.as_slice(),
+            false,
+            MAX_UNTRUSTED_CARD_POST_SLOTS,
+        ),
+    ] {
+        poll_post_target_tier(
+            state,
             client,
-            &read_url,
-            &base_slot_pk,
-            post_prefix,
-            "post",
-            cached_slot_etag,
+            tier,
+            is_trusted,
+            cap,
+            use_conditional_cache,
+            cached_index_etags,
+            cached_index_last_modified,
+            cached_slot_etags,
+            &mut outcome,
         )
-        .await
-        {
-            Ok(sync_client::SlotFetchResult::Modified { bytes, etag }) => {
-                health_updates.push((read_url.clone(), true));
-                candidate_slot_etags.insert(direct_source.clone(), (direct_source.clone(), etag));
-                fetched_slots.push((direct_source, bytes));
-            }
-            Ok(sync_client::SlotFetchResult::NotFound) => {
-                health_updates.push((read_url.clone(), true));
-                candidate_slot_etags.insert(direct_source.clone(), (direct_source, None));
-            }
-            Ok(sync_client::SlotFetchResult::NotModified) => {
-                health_updates.push((read_url.clone(), true));
-            }
-            Err(e) => {
-                incomplete_sources.insert(direct_source);
-                had_any_incomplete_poll = true;
-                record_post_sync_error(state, &read_url, &e, &mut max_retry_after_secs);
-                let is_auth_rejection = e.http_status().is_some_and(|s| s == 401 || s == 403);
-                if !e.is_local_validation() && !is_auth_rejection {
-                    health_updates.push((read_url.clone(), false));
-                }
-                errors.push(format!(
-                    "Failed to fetch direct post slot from {}: {}",
-                    read_url, e
-                ));
-            }
-        }
+        .await;
     }
 
-    for read_url in candidate_read_urls {
-        let norm_read = normalize_sync_url(&read_url);
-        if fetched_slots.len() >= MAX_POST_SLOTS_TOTAL {
-            incomplete_sources.insert(norm_read);
-            had_any_incomplete_poll = true;
-            break;
-        }
-        if state.is_origin_cooling_down(&read_url, std::time::Instant::now()) {
-            incomplete_sources.insert(norm_read);
-            had_any_incomplete_poll = true;
-            errors.push(format!(
-                "Poll of {} deferred: server origin cooling down after HTTP 429",
-                read_url
-            ));
-            continue;
-        }
-        polled_syncs += 1;
-        let cached_etag = if use_conditional_cache {
-            cached_index_etags.get(&norm_read).map(String::as_str)
-        } else {
-            None
-        };
-        let cached_lm = if use_conditional_cache {
-            cached_index_last_modified
-                .get(&norm_read)
-                .map(String::as_str)
-        } else {
-            None
-        };
-        match sync_client::list_index(client, &read_url, cached_etag, cached_lm).await {
-            Ok(sync_client::IndexFetchResult::Modified {
-                entries,
-                etag,
-                last_modified,
-            }) => {
-                health_updates.push((read_url.clone(), true));
-                let mut server_post_count = 0usize;
-                let mut url_incomplete = false;
-                let mut seen_index_slot_keys = HashSet::new();
-                for entry in entries {
-                    if entry.channel != "post" {
-                        continue;
-                    }
-                    if server_post_count >= MAX_POST_SLOTS_PER_SERVER
-                        || fetched_slots.len() >= MAX_POST_SLOTS_TOTAL
-                    {
-                        url_incomplete = true;
-                        break;
-                    }
-                    server_post_count += 1;
-                    let slot_key = build_post_slot_cache_key(
-                        "index",
-                        &norm_read,
-                        entry.prefix.as_deref(),
-                        &entry.id,
-                    );
-                    seen_index_slot_keys.insert(slot_key.clone());
-                    let cached_slot_etag = if use_conditional_cache {
-                        cached_slot_etags.get(&slot_key).map(String::as_str)
-                    } else {
-                        None
-                    };
-                    let entry_etag_norm = entry
-                        .etag
-                        .as_deref()
-                        .and_then(sync_client::normalize_etag_token);
-                    let cached_etag_norm =
-                        cached_slot_etag.and_then(sync_client::normalize_etag_token);
-                    if let (Some(e_et), Some(c_et)) = (&entry_etag_norm, &cached_etag_norm) {
-                        if e_et == c_et {
-                            continue;
-                        }
-                    }
-                    match sync_client::get_slot(
-                        client,
-                        &read_url,
-                        &entry.id,
-                        entry.prefix.as_deref(),
-                        "post",
-                        cached_slot_etag,
-                    )
-                    .await
-                    {
-                        Ok(sync_client::SlotFetchResult::Modified {
-                            bytes,
-                            etag: slot_etag,
-                        }) => {
-                            let effective_etag = slot_etag.or(entry_etag_norm);
-                            candidate_slot_etags
-                                .insert(slot_key, (norm_read.clone(), effective_etag));
-                            fetched_slots.push((norm_read.clone(), bytes));
-                        }
-                        Ok(sync_client::SlotFetchResult::NotFound) => {
-                            candidate_slot_etags.insert(slot_key, (norm_read.clone(), None));
-                        }
-                        Ok(sync_client::SlotFetchResult::NotModified) => {
-                            if cached_slot_etag.is_none() {
-                                if let Some(et) = entry_etag_norm {
-                                    candidate_slot_etags
-                                        .insert(slot_key, (norm_read.clone(), Some(et)));
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            url_incomplete = true;
-                            record_post_sync_error(state, &read_url, &e, &mut max_retry_after_secs);
-                            errors.push(format!(
-                                "Failed to fetch post slot {} from {}: {}",
-                                entry.id, read_url, e
-                            ));
-                        }
-                    }
-                }
-                if url_incomplete {
-                    incomplete_sources.insert(norm_read);
-                    had_any_incomplete_poll = true;
-                } else {
-                    seen_index_slot_keys_by_read.insert(norm_read.clone(), seen_index_slot_keys);
-                    candidate_index_headers.insert(norm_read, (etag, last_modified));
-                }
-            }
-            Ok(sync_client::IndexFetchResult::NotModified) => {
-                health_updates.push((read_url.clone(), true));
-            }
-            Err(e) => {
-                incomplete_sources.insert(norm_read);
-                had_any_incomplete_poll = true;
-                record_post_sync_error(state, &read_url, &e, &mut max_retry_after_secs);
-                let is_auth_rejection = e.http_status().is_some_and(|s| s == 401 || s == 403);
-                if !e.is_local_validation() && !is_auth_rejection {
-                    health_updates.push((read_url.clone(), false));
-                }
-                errors.push(format!(
-                    "Failed to fetch post slot index from {}: {}",
-                    read_url, e
-                ));
-            }
-        }
-    }
-
-    PostSlotDownloadOutcome {
-        fetched_slots,
-        health_updates,
-        polled_syncs,
-        errors,
-        max_retry_after_secs,
-        candidate_index_headers,
-        candidate_slot_etags,
-        seen_index_slot_keys_by_read,
-        incomplete_sources,
-        had_any_incomplete_poll,
-    }
+    outcome
 }
 
 fn open_verified_container(
@@ -1140,8 +1292,6 @@ fn open_verified_container(
                 e,
                 human_money_core::VoucherCoreError::NotAnIntendedRecipient
             ) {
-                // Suppress NotAnIntendedRecipient: outer PostBox shared our X25519 key
-                // (sibling subaccount/root profile), while inner SecureContainer targets another prefix.
                 errors.push(format!("Failed to open container payload: {}", e));
             }
             None
@@ -1149,7 +1299,11 @@ fn open_verified_container(
     }
 }
 
-fn build_post_notices(stats: &PostDispatchStats, now_secs: u64) -> Vec<FrontendAppNotice> {
+fn build_post_notices(
+    stats: &PostDispatchStats,
+    post_state: &StoredPostState,
+    now_secs: u64,
+) -> Vec<FrontendAppNotice> {
     let mut post_notices = Vec::new();
     if stats.imported_payments > 0 {
         post_notices.push(FrontendAppNotice {
@@ -1170,33 +1324,59 @@ fn build_post_notices(stats: &PostDispatchStats, now_secs: u64) -> Vec<FrontendA
             thread_id: None,
         });
     }
-    if stats.new_message_threads > 0 || stats.new_thread_messages > 0 {
-        let (thread_id, cp_name) = if stats.new_message_threads + stats.new_thread_messages == 1 {
-            match &stats.last_message_notice_target {
-                Some((id, name)) => (Some(id.clone()), name.clone()),
-                None => (None, None),
+
+    if !stats.message_notice_targets.is_empty() {
+        let mut grouped: Vec<(String, Option<String>, usize, usize)> = Vec::new();
+        for target in &stats.message_notice_targets {
+            if !post_state
+                .message_threads
+                .iter()
+                .any(|t| t.thread_id == target.thread_id && t.unread)
+            {
+                continue;
             }
-        } else {
-            (None, None)
-        };
-        post_notices.push(FrontendAppNotice {
-            id: uuid::Uuid::new_v4().to_string(),
-            kind: "message".to_string(),
-            created_at: now_secs,
-            read: false,
-            imported_payments: 0,
-            imported_receipts: 0,
-            imported_signatures: 0,
-            new_sign_requests: 0,
-            new_wot_handshakes: 0,
-            new_message_threads: stats.new_message_threads,
-            new_thread_messages: stats.new_thread_messages,
-            imported_cards: 0,
-            new_ads: 0,
-            counterparty_name: cp_name,
-            thread_id,
-        });
+            if let Some((_, existing_cp, new_t, new_m)) = grouped
+                .iter_mut()
+                .find(|(tid, _, _, _)| *tid == target.thread_id)
+            {
+                if existing_cp.is_none() {
+                    *existing_cp = target.counterparty_name.clone();
+                }
+                if target.is_new_thread {
+                    *new_t += 1;
+                } else {
+                    *new_m += 1;
+                }
+            } else {
+                grouped.push((
+                    target.thread_id.clone(),
+                    target.counterparty_name.clone(),
+                    usize::from(target.is_new_thread),
+                    usize::from(!target.is_new_thread),
+                ));
+            }
+        }
+        for (thread_id, cp_name, new_message_threads, new_thread_messages) in grouped {
+            post_notices.push(FrontendAppNotice {
+                id: uuid::Uuid::new_v4().to_string(),
+                kind: "message".to_string(),
+                created_at: now_secs,
+                read: false,
+                imported_payments: 0,
+                imported_receipts: 0,
+                imported_signatures: 0,
+                new_sign_requests: 0,
+                new_wot_handshakes: 0,
+                new_message_threads,
+                new_thread_messages,
+                imported_cards: 0,
+                new_ads: 0,
+                counterparty_name: cp_name,
+                thread_id: Some(thread_id),
+            });
+        }
     }
+
     if stats.new_wot_handshakes > 0 || stats.new_sign_requests > 0 || stats.imported_signatures > 0
     {
         post_notices.push(FrontendAppNotice {
@@ -1267,55 +1447,59 @@ pub async fn sync_post_channels_with_options_impl(
 
     let _post_guard = state.post_op_lock.lock().await;
     let client = sync_client::create_sync_http_client();
-    let (signing_ctx, mut post_state, mut poll_cache) = state.with_session_required(
-        &session,
-        "Active wallet session changed while preparing post sync",
-        |service| {
-            let ps = crate::services::post_service::load_post_state_with_service(service, pw)?;
-            let pc = load_post_poll_cache_with_service(service, pw)?;
-            let my_identity = service
-                .with_wallet_and_identity(|_w, id| id.clone())
-                .map_err(FrontendError::from)?;
-            let sync_ctx = crate::services::common::SyncIdentityContext::from_service(service, pw)?;
-            let own_sync_fe = state
-                .get_or_load_own_sync_descriptor(service, pw)
-                .ok()
-                .flatten()
-                .map(|d| {
-                    let mut fe: FrontendSyncDescriptor = d.into();
-                    if fe.status.trim().is_empty() {
-                        fe.status = "active".to_string();
-                    }
-                    fe
-                });
-            let own_reply_syncs = crate::services::post_service::collect_own_reply_syncs_with_own(
-                &security_policy,
-                own_sync_fe.as_ref(),
-                sync_ctx.my_prefix.as_deref(),
-            );
-            Ok((
-                super::PostSigningContext {
-                    identity: my_identity,
-                    sync_ctx,
-                    own_reply_syncs,
-                },
-                ps,
-                pc,
-            ))
-        },
-    )?;
+    let (signing_ctx, mut post_state, mut poll_cache, cleanup_now_secs) = state
+        .with_session_required(
+            &session,
+            "Active wallet session changed while preparing post sync",
+            |service| {
+                let ps = crate::services::post_service::load_post_state_with_service(service, pw)?;
+                let pc = load_post_poll_cache_with_service(service, pw)?;
+                let my_identity = service
+                    .with_wallet_and_identity(|_w, id| id.clone())
+                    .map_err(FrontendError::from)?;
+                let sync_ctx =
+                    crate::services::common::SyncIdentityContext::from_service(service, pw)?;
+                let own_sync_fe = state
+                    .get_or_load_own_sync_descriptor(service, pw)
+                    .ok()
+                    .flatten()
+                    .map(|d| {
+                        let mut fe: FrontendSyncDescriptor = d.into();
+                        if fe.status.trim().is_empty() {
+                            fe.status = "active".to_string();
+                        }
+                        fe
+                    });
+                let own_reply_syncs =
+                    crate::services::post_service::collect_own_reply_syncs_with_own(
+                        &security_policy,
+                        own_sync_fe.as_ref(),
+                    );
+                let cleanup_now_secs = service.conservative_cleanup_now_secs();
+                Ok((
+                    super::PostSigningContext {
+                        identity: my_identity,
+                        sync_ctx,
+                        own_reply_syncs,
+                    },
+                    ps,
+                    pc,
+                    cleanup_now_secs,
+                ))
+            },
+        )?;
     let mut baseline_post_state = post_state.clone();
     let baseline_poll_cache = poll_cache.clone();
     let now_secs = sync_client::current_unix_timestamp();
 
     let mut stats = PostDispatchStats::default();
 
-    // 1. Pruning pass (§6.2)
-    {
+    // 1. Pruning pass (§6.2) — Law 4 conservative clock guard
+    if let Some(cleanup_now) = cleanup_now_secs {
         let before_count = post_state.outbox_entries.len();
         let mut pruned_tags = std::mem::take(&mut post_state.pruned_outbox_tag16s);
         post_state.outbox_entries.retain(|e| {
-            if now_secs.saturating_sub(e.created_at) <= POST_TTL_SECS {
+            if cleanup_now.saturating_sub(e.created_at) <= POST_TTL_SECS {
                 true
             } else {
                 push_pruned_outbox_tag16(&mut pruned_tags, e.tag16_hex.clone());
@@ -1338,14 +1522,11 @@ pub async fn sync_post_channels_with_options_impl(
         let poll_params = PollSourceParams {
             security_policy: &security_policy,
             ui_prefs: &ui_prefs,
-            my_did: &signing_ctx.identity.user_id,
-            my_prefix: signing_ctx.sync_ctx.my_prefix.as_deref(),
             post_state: &post_state,
             now_secs,
             password: pw,
         };
-        let (direct_slot_fetches, candidate_read_urls) =
-            collect_candidate_slot_sources(state, &session, &poll_params)?;
+        let targets = collect_candidate_slot_sources(state, &session, &poll_params)?;
 
         // 3. Build authorized_senders, card_signers, and messaging_only_senders
         let authorized_groups =
@@ -1356,7 +1537,6 @@ pub async fn sync_post_channels_with_options_impl(
 
         let senders_fp = compute_post_senders_fingerprint(
             &signing_ctx.identity.user_id,
-            signing_ctx.sync_ctx.my_prefix.as_deref(),
             &authorized_senders,
             &card_signer_senders,
             &messaging_only_senders,
@@ -1375,12 +1555,11 @@ pub async fn sync_post_channels_with_options_impl(
             candidate_slot_etags,
             seen_index_slot_keys_by_read,
             mut incomplete_sources,
-            had_any_incomplete_poll,
+            had_trusted_incomplete_poll,
         } = download_post_slots(
             state,
             &client,
-            direct_slot_fetches,
-            candidate_read_urls,
+            targets,
             use_conditional_cache,
             &poll_cache.read_index_etags,
             &poll_cache.read_index_last_modified,
@@ -1427,6 +1606,7 @@ pub async fn sync_post_channels_with_options_impl(
             payload_type: PayloadType,
             decrypted_bytes: Vec<u8>,
             source_tag: String,
+            is_trusted_tier: bool,
         }
 
         let mut decrypted_items: Vec<DecryptedEnvelopeItem> = Vec::new();
@@ -1440,7 +1620,7 @@ pub async fn sync_post_channels_with_options_impl(
                     prepare_post_senders(&signing_ctx.sync_ctx.my_ed_sk, &messaging_only_senders),
                 )
             };
-        for (source_tag, slot_bytes) in fetched_slots {
+        for (source_tag, is_trusted_tier, slot_bytes) in fetched_slots {
             if slot_bytes.len() > humoco_market::DROP_POST_MAX_BYTES {
                 stats.errors.push(format!(
                     "Rejected oversized post slot ({} > {} bytes)",
@@ -1605,6 +1785,7 @@ pub async fn sync_post_channels_with_options_impl(
                     payload_type: container.c.clone(),
                     decrypted_bytes,
                     source_tag: source_tag.clone(),
+                    is_trusted_tier,
                 });
             }
         }
@@ -1616,7 +1797,7 @@ pub async fn sync_post_channels_with_options_impl(
                 .then_with(|| a.envelope.msg_id.cmp(&b.envelope.msg_id))
         });
 
-        let mut any_retry_later = false;
+        let mut any_trusted_retry_later = false;
         for item in decrypted_items {
             let scoped_key = scoped_processed_msg_key(&item.sender_did, &item.envelope.msg_id);
             if post_state.processed_msg_ids.contains_key(&scoped_key) {
@@ -1704,7 +1885,9 @@ pub async fn sync_post_channels_with_options_impl(
                 }
                 PostDispatchOutcome::RetryLater => {
                     incomplete_sources.insert(item.source_tag);
-                    any_retry_later = true;
+                    if item.is_trusted_tier {
+                        any_trusted_retry_later = true;
+                    }
                 }
             }
         }
@@ -1745,7 +1928,7 @@ pub async fn sync_post_channels_with_options_impl(
                 .read_slot_etags
                 .retain(|k, _| !k.starts_with(&key_prefix) || seen_keys.contains(k));
         }
-        if polled_syncs > 0 && !had_any_incomplete_poll && !any_retry_later {
+        if polled_syncs > 0 && !had_trusted_incomplete_poll && !any_trusted_retry_later {
             poll_cache.last_senders_fingerprint = Some(senders_fp);
             poll_cache.last_poll_at = Some(now_secs);
         }
@@ -1757,13 +1940,36 @@ pub async fn sync_post_channels_with_options_impl(
     if !state.is_generation_current(session.generation) {
         return Ok(FrontendPostSyncResult::default());
     }
-    super::prune_expired_processed_msg_ids(&mut post_state.processed_msg_ids, now_secs);
+    let final_cleanup_now_secs = state
+        .with_session(&session, |service| {
+            Ok(service.conservative_cleanup_now_secs())
+        })
+        .ok()
+        .flatten()
+        .flatten();
+    if let Some(cleanup_now) = final_cleanup_now_secs {
+        super::prune_expired_processed_msg_ids(&mut post_state.processed_msg_ids, cleanup_now);
+    }
     if post_state != baseline_post_state {
         merge_and_save_post_state(state, &session, &baseline_post_state, &mut post_state, pw)?;
         baseline_post_state = post_state.clone();
     }
     if poll_cache != baseline_poll_cache {
         merge_and_save_post_poll_cache(state, &session, &baseline_poll_cache, &mut poll_cache, pw)?;
+    }
+
+    let post_notices = build_post_notices(&stats, &post_state, now_secs);
+    let pre_flush_sync_ts = if any_post_poll_succeeded {
+        Some(now_secs)
+    } else {
+        None
+    };
+    if pre_flush_sync_ts.is_some() || !post_notices.is_empty() {
+        let _ = state.with_session(&session, |service| {
+            state.append_app_notices_with_service(service, pre_flush_sync_ts, post_notices, pw);
+            let _ = state.reconcile_app_notices_with_post_state(service, &post_state, pw);
+            Ok(())
+        });
     }
 
     let flush_outcome =
@@ -1781,16 +1987,9 @@ pub async fn sync_post_channels_with_options_impl(
     if post_state != baseline_post_state {
         merge_and_save_post_state(state, &session, &baseline_post_state, &mut post_state, pw)?;
     }
-
-    let post_notices = build_post_notices(&stats, now_secs);
-    let last_sync_ts = if uploaded_to > 0 || any_post_poll_succeeded {
-        Some(now_secs)
-    } else {
-        None
-    };
-    if last_sync_ts.is_some() || !post_notices.is_empty() {
+    if uploaded_to > 0 && pre_flush_sync_ts.is_none() {
         let _ = state.with_session(&session, |service| {
-            state.append_app_notices_with_service(service, last_sync_ts, post_notices, pw);
+            state.append_app_notices_with_service(service, Some(now_secs), Vec::new(), pw);
             Ok(())
         });
     }
@@ -1822,4 +2021,201 @@ pub async fn sync_post_channels_with_options_impl(
         errors: stats.errors,
         retry_after_secs,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::fs_helpers::TempDirGuard;
+    use crate::state::save_store;
+
+    fn make_unsigned_test_card(
+        seed: u8,
+        hops: u8,
+        received_at: u64,
+        drops: Vec<humoco_market::DropDescriptor>,
+    ) -> (String, humoco_market::StoredCard) {
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+        let did = human_money_core::crypto::create_user_id(&sk.verifying_key()).unwrap();
+        let sc = humoco_market::StoredCard {
+            card: humoco_market::SdCard {
+                jws: "stub-jws".to_string(),
+                payload: humoco_market::CardPayload {
+                    did: did.clone(),
+                    v: 1,
+                    valid_until: received_at + 86_400,
+                    max_hops: 2,
+                    ad_count: 0,
+                    allow_inquiries: false,
+                    drops,
+                    cosigner_veto_pub: None,
+                    _sd: vec![],
+                },
+                disclosures: std::collections::BTreeMap::new(),
+            },
+            card_wire: "stub-wire".to_string(),
+            hops,
+            received_at,
+        };
+        (did, sc)
+    }
+
+    #[test]
+    fn h8_300_card_drops_do_not_starve_own_or_contact_and_hop1_index_beats_hop2_direct() {
+        let dir = TempDirGuard(crate::test_support::temp_test_dir("h8_tier_poll"));
+        let pw = "StrongPassword123!";
+        let svc = crate::test_support::setup_test_app(
+            &dir.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let state = crate::test_support::create_test_state(svc);
+        let auth = state
+            .authorize_session(crate::state::RequiredAccess::Unlocked, Some(pw))
+            .unwrap();
+        let bob = make_unsigned_test_card(2, 1, 100, vec![]).0;
+        let own_idx = FrontendSyncDescriptor {
+            write_url: "https://zzzz-own.example.org/sync.php".to_string(),
+            read_url: "https://zzzz-own.example.org/d".to_string(),
+            slot_id: None,
+            drop_pub: "aa".repeat(32),
+            status: "active".to_string(),
+            ..Default::default()
+        };
+        let contact_slot = "bb".repeat(32);
+        let contact_dir = FrontendSyncDescriptor {
+            write_url: "https://yyyy-contact.example.org/sync.php".to_string(),
+            read_url: "https://yyyy-contact.example.org/d".to_string(),
+            slot_id: Some(contact_slot.clone()),
+            drop_pub: "aa".repeat(32),
+            status: "active".to_string(),
+            ..Default::default()
+        };
+        let policy = SecurityPolicy {
+            market_selected_syncs: vec![own_idx.clone()],
+            ..Default::default()
+        };
+        {
+            let mut s = state.lock_service().unwrap();
+            let mut ab = crate::models::FrontendAddressBook::default();
+            ab.contacts.insert(
+                bob.clone(),
+                crate::models::FrontendContact {
+                    did: bob,
+                    profile: Default::default(),
+                    tags: vec![],
+                    added_at: "2026-01-01T00:00:00Z".to_string(),
+                    notes: None,
+                    trust_level: Some(1),
+                    desired_hops: None,
+                    has_peer_list: false,
+                    peer_list_updated_at: None,
+                    syncs: vec![contact_dir.clone()],
+                    cosigner_veto_pub: None,
+                },
+            );
+            crate::state::save_store(&mut s, crate::state::STORE_ADDRESS_BOOK, &ab, Some(pw))
+                .unwrap();
+
+            let mut store = humoco_market::CardStore::default();
+            let valid_drop_pub_c = hex::encode(
+                ed25519_dalek::SigningKey::from_bytes(&[0x31u8; 32])
+                    .verifying_key()
+                    .as_bytes(),
+            );
+            let valid_drop_pub_d = hex::encode(
+                ed25519_dalek::SigningKey::from_bytes(&[0x32u8; 32])
+                    .verifying_key()
+                    .as_bytes(),
+            );
+            for i in 0..300u16 {
+                let (did, sc) = make_unsigned_test_card(
+                    ((i % 240) + 10) as u8,
+                    2,
+                    1_000 + i as u64,
+                    vec![humoco_market::DropDescriptor {
+                        write_url: format!("https://0000-{i:03}.example.org/sync.php"),
+                        read_url: format!("https://0000-{i:03}.example.org/d"),
+                        slot_id: Some(format!("{:064x}", i + 1)),
+                        drop_pub: valid_drop_pub_c.clone(),
+                    }],
+                );
+                store.cards.insert(format!("{did}-{i}"), sc);
+            }
+            let (hop1_did, hop1_card) = make_unsigned_test_card(
+                250,
+                1,
+                500,
+                vec![humoco_market::DropDescriptor {
+                    write_url: "https://hop1-card.example.org/sync.php".to_string(),
+                    read_url: "https://hop1-card.example.org/d".to_string(),
+                    slot_id: None,
+                    drop_pub: valid_drop_pub_d,
+                }],
+            );
+            store.cards.insert(hop1_did, hop1_card);
+            save_store(&mut s, STORE_MARKET_CARDS, &store, Some(pw)).unwrap();
+        }
+
+        let ui_prefs = UiPreferences::default();
+        let ps = StoredPostState::default();
+        let params = PollSourceParams {
+            security_policy: &policy,
+            ui_prefs: &ui_prefs,
+            post_state: &ps,
+            now_secs: 2_000,
+            password: Some(pw),
+        };
+        let targets = collect_candidate_slot_sources(&state, &auth.token, &params).unwrap();
+        assert_eq!(
+            targets.tier1_own,
+            vec![PostPollTarget::Index {
+                read_url: own_idx.read_url,
+            }]
+        );
+        assert_eq!(
+            targets.tier2_trusted,
+            vec![PostPollTarget::Direct {
+                read_url: contact_dir.read_url,
+                slot_id: contact_slot,
+            }]
+        );
+        assert_eq!(
+            targets.tier3_untrusted_cards.len(),
+            MAX_UNTRUSTED_CARD_POST_TARGETS
+        );
+        assert_eq!(
+            targets.tier3_untrusted_cards[0],
+            PostPollTarget::Index {
+                read_url: "https://hop1-card.example.org/d".to_string(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn h8_tier3_error_does_not_mark_trusted_poll_incomplete() {
+        let dir = TempDirGuard(crate::test_support::temp_test_dir("h8_tier3_no_poison"));
+        let pw = "StrongPassword123!";
+        let svc = crate::test_support::setup_test_app(
+            &dir.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let state = crate::test_support::create_test_state(svc);
+        let client = sync_client::create_sync_http_client();
+        let targets = TieredPostPollTargets {
+            tier1_own: vec![],
+            tier2_trusted: vec![],
+            tier3_untrusted_cards: vec![PostPollTarget::Index {
+                read_url: "http://127.0.0.1:9/d".to_string(),
+            }],
+        };
+        let empty = std::collections::BTreeMap::new();
+        let out =
+            download_post_slots(&state, &client, targets, false, &empty, &empty, &empty).await;
+        assert!(!out.errors.is_empty());
+        assert!(!out.had_trusted_incomplete_poll);
+    }
 }

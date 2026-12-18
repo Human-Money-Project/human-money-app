@@ -24,7 +24,7 @@ mod tests;
 pub(crate) use probe::parse_sync_inputs;
 
 #[cfg(test)]
-use local_io::{
+pub(crate) use local_io::{
     build_portable_backup_container_impl, export_wallet_backup_file_with_standards_impl,
     preview_mnemonic_identity_impl,
 };
@@ -49,7 +49,8 @@ pub(crate) use restore::{
 use restore::{reset_local_password_via_backup_impl, restore_backup_impl};
 pub use sync_upload::{compute_backup_status_dto, sync_backup_impl};
 pub(crate) use sync_upload::{
-    fetch_and_merge_backup_slot, get_backup_status_impl, run_auto_backup_sync_impl,
+    fetch_and_merge_backup_slot_strict, get_backup_status_impl, run_auto_backup_sync_impl,
+    RemoteBackupFetchOutcome,
 };
 #[cfg(test)]
 pub(crate) use sync_upload::{
@@ -81,6 +82,114 @@ fn resolve_app_data_dir(app: &tauri::AppHandle) -> Result<PathBuf, FrontendError
         .map_err(|e| FrontendError::from(e.to_string()))
 }
 
+pub(super) fn resolve_profile_backup_subdir(
+    base_dir: &Path,
+    service: &human_money_core::app_service::AppService,
+) -> Result<PathBuf, FrontendError> {
+    let profile_folder = service
+        .active_profile_folder_name()
+        .map_err(FrontendError::from)?;
+    if !is_safe_folder_name(&profile_folder) {
+        return Err(FrontendError::from(
+            "Invalid active profile folder name for backup subdirectory".to_string(),
+        ));
+    }
+    Ok(base_dir.join(profile_folder))
+}
+
+pub(super) fn list_backup_subdir_candidates(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            continue;
+        }
+        let manifest_path = path.join("manifest.enc");
+        if let Ok(m_meta) = fs::symlink_metadata(&manifest_path) {
+            if !m_meta.file_type().is_symlink() && m_meta.file_type().is_file() {
+                let mtime = m_meta
+                    .modified()
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                found.push((mtime, path));
+            }
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    found.into_iter().map(|(_, p)| p).collect()
+}
+
+pub(super) fn resolve_backup_dir_for_restore(
+    source_path: &Path,
+    service: &human_money_core::app_service::AppService,
+    credentials: &BackupRestoreCredentials<'_>,
+) -> Result<PathBuf, FrontendError> {
+    let source_meta = fs::symlink_metadata(source_path).map_err(|_| {
+        FrontendError::from(format!("Backup path not found: {}", source_path.display()))
+    })?;
+    if !source_meta.file_type().is_dir() {
+        return Ok(source_path.to_path_buf());
+    }
+    let direct_manifest = source_path.join("manifest.enc");
+    if let Ok(m_meta) = fs::symlink_metadata(&direct_manifest) {
+        if !m_meta.file_type().is_symlink() && m_meta.file_type().is_file() {
+            return Ok(source_path.to_path_buf());
+        }
+    }
+    let candidates = list_backup_subdir_candidates(source_path);
+    if candidates.is_empty() {
+        return Err(FrontendError::from(format!(
+            "Directory does not contain a valid backup: manifest.enc missing at {}",
+            direct_manifest.display()
+        )));
+    }
+    let mut best: Option<((u64, u64), PathBuf)> = None;
+    let mut first_err: Option<FrontendError> = None;
+    for cand in candidates {
+        let m_bytes =
+            match read_regular_file_bounded(&cand.join("manifest.enc"), MAX_DROPPED_BACKUP_BYTES) {
+                Ok(b) => b,
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                    continue;
+                }
+            };
+        match service.inspect_backup(&m_bytes, credentials) {
+            Ok(report) => {
+                let rank = (
+                    report.manifest.seal.payload.epoch as u64,
+                    report.manifest.seal.payload.tx_nonce,
+                );
+                if best.as_ref().is_none_or(|(best_rank, _)| rank > *best_rank) {
+                    best = Some((rank, cand));
+                }
+            }
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(FrontendError::from(e));
+                }
+            }
+        }
+    }
+    if let Some((_, path)) = best {
+        Ok(path)
+    } else {
+        Err(first_err.unwrap_or_else(|| {
+            FrontendError::from(format!(
+                "No matching backup found in subdirectories of {}",
+                source_path.display()
+            ))
+        }))
+    }
+}
+
 fn encode_blobs_hex(blobs: HashMap<String, Vec<u8>>) -> HashMap<String, String> {
     let mut blobs_hex = HashMap::with_capacity(blobs.len());
     for (name, data) in blobs {
@@ -94,7 +203,6 @@ fn parse_credentials<'a>(
     backup_password: Option<&'a str>,
     mnemonic: Option<&'a str>,
     passphrase: Option<&'a str>,
-    user_prefix: Option<&'a str>,
     language: Option<MnemonicLanguage>,
 ) -> Result<BackupRestoreCredentials<'a>, FrontendError> {
     match credential_mode {
@@ -121,7 +229,6 @@ fn parse_credentials<'a>(
             Ok(BackupRestoreCredentials::Mnemonic {
                 phrase,
                 passphrase,
-                prefix: user_prefix,
                 language: lang,
             })
         }
@@ -164,21 +271,7 @@ fn verify_integrity_record_signature(
     record: &StorageIntegrityRecord,
     target_user_id: &str,
 ) -> bool {
-    let Ok(pubkey) = human_money_core::crypto::get_pubkey_from_user_id(target_user_id) else {
-        return false;
-    };
-    let Ok(payload_canonical) = human_money_core::to_canonical_json(&record.payload) else {
-        return false;
-    };
-    let payload_hash = human_money_core::crypto::get_hash(payload_canonical.as_bytes());
-    let Ok(sig_vec) = bs58::decode(&record.signature).into_vec() else {
-        return false;
-    };
-    let Ok(sig_bytes) = <[u8; 64]>::try_from(sig_vec.as_slice()) else {
-        return false;
-    };
-    let signature = ed25519_dalek::Signature::from_bytes(&sig_bytes);
-    human_money_core::crypto::verify_ed25519(&pubkey, payload_hash.as_bytes(), &signature)
+    record.verify_signature(target_user_id).unwrap_or(false)
 }
 
 struct BackupParts {

@@ -4,6 +4,7 @@ import { useContactResolver } from '../../hooks/useContactResolver';
 import { IntegrityReportModal } from './IntegrityReportModal';
 import { RecoveryRehearsalModal } from '../auth/RecoveryRehearsalModal';
 import { FirstStepsChecklist } from './FirstStepsChecklist';
+import { StarterSyncConfirmModal } from '../settings/sync/StarterSyncConfirmModal';
 import { deriveHasBackup } from '../../utils/setupChecklist';
 import { PageLayout } from '../ui/PageLayout';
 import { useDashboardData } from './dashboard/useDashboardData';
@@ -18,6 +19,14 @@ export function Dashboard() {
     const data = useDashboardData();
     const [showIntegrityModal, setShowIntegrityModal] = useState(false);
     const [showRehearsalModal, setShowRehearsalModal] = useState(false);
+    const [showStarterSyncModal, setShowStarterSyncModal] = useState(false);
+
+    const showZeroSyncOnboarding =
+        !data.isLoading &&
+        data.syncOverview !== null &&
+        data.syncOverview.connectedCount === 0 &&
+        data.syncOverview.pendingCount === 0 &&
+        (data.syncOverview.failingCount ?? 0) === 0;
 
     return (
         <PageLayout>
@@ -51,6 +60,7 @@ export function Dashboard() {
                     onOpenSignRequest={data.handleOpenSignRequest}
                     onDismissSignRequest={data.handleDismissSignRequest}
                     onConfirmTolerancePayment={data.handleConfirmTolerancePayment}
+                    onRejectDelayedTolerancePayment={data.handleRejectDelayedTolerancePayment}
                     onDismissTolerancePayment={data.handleDismissTolerancePayment}
                     onDismissUnsupportedPost={data.handleDismissUnsupportedPost}
                     onOpenIntegrityModal={() => setShowIntegrityModal(true)}
@@ -73,6 +83,8 @@ export function Dashboard() {
                     hasSync={data.syncConnectedCount > 0}
                     userId={data.userId}
                     profileScope={data.profileScope}
+                    showZeroSyncQuickStart={showZeroSyncOnboarding}
+                    onConnectStarterSync={() => setShowStarterSyncModal(true)}
                 />
 
                 <BalanceSummaryCards
@@ -123,6 +135,11 @@ export function Dashboard() {
                     }}
                 />
             )}
+
+            <StarterSyncConfirmModal
+                isOpen={showStarterSyncModal}
+                onClose={() => setShowStarterSyncModal(false)}
+            />
         </PageLayout>
     );
 }

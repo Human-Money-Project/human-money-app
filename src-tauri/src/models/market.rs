@@ -302,7 +302,6 @@ pub struct FrontendAdInput {
 #[serde(rename_all = "camelCase")]
 pub struct FrontendBoardItem {
     pub owner_did: String,
-    pub recipient_did: String,
     pub owner_name: String,
     pub trust: FrontendTrustTier,
     pub ad: humoco_market::Ad,
@@ -319,7 +318,6 @@ impl FrontendBoardItem {
         };
         Self {
             owner_did: bi.owner_did,
-            recipient_did: bi.recipient_did,
             owner_name: bi.owner_name,
             trust: bi.trust.into(),
             ad: bi.ad,
@@ -543,7 +541,6 @@ pub struct FrontendImportCardResult {
 #[serde(rename_all = "camelCase")]
 pub struct FrontendMarketPerson {
     pub did: String,
-    pub recipient_did: String,
     pub profile: crate::models::FrontendUserProfile,
     pub skills: Vec<FrontendMarketSkill>,
     pub active_ads: Vec<humoco_market::Ad>,
@@ -577,7 +574,6 @@ impl From<humoco_market::MarketPerson> for FrontendMarketPerson {
         profile.coordinates = p.coordinates;
         Self {
             did: p.did,
-            recipient_did: p.recipient_did,
             profile,
             skills: p.skills.into_iter().map(Into::into).collect(),
             active_ads: p.active_ads,
@@ -654,6 +650,7 @@ impl From<FrontendMemberPolicyDto> for humoco_market::MemberPolicy {
 #[serde(rename_all = "camelCase")]
 pub struct FrontendSyncSetupDraft {
     pub descriptor: FrontendSyncDescriptor,
+    pub sync_index: u32,
     pub data_dir: String,
     pub admin_pubkey: String,
     pub max_members: usize,
@@ -669,6 +666,7 @@ pub struct FrontendSyncSetupDraft {
 #[serde(rename_all = "camelCase")]
 pub struct FrontendSyncRevocationNotice {
     pub drop_pub: String,
+    pub write_url: String,
     pub issued_at: u64,
     pub effective_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -682,6 +680,7 @@ impl From<crate::sync_client::SyncRevocationNotice> for FrontendSyncRevocationNo
     fn from(n: crate::sync_client::SyncRevocationNotice) -> Self {
         Self {
             drop_pub: n.drop_pub,
+            write_url: n.write_url,
             issued_at: n.issued_at,
             effective_at: n.effective_at,
             reason: n.reason,
@@ -735,6 +734,12 @@ pub struct FrontendPublicSyncInfo {
     pub register_url: Option<String>,
     pub access_pubkey: String,
     pub authorized_channels: Vec<String>,
+    #[serde(default)]
+    pub is_starter_sync: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_ttl_days: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -750,6 +755,12 @@ pub struct FrontendSyncOverviewStatus {
     pub pending_auth_count: usize,
     #[serde(default)]
     pub failing_count: usize,
+    #[serde(default)]
+    pub is_starter_only: bool,
+    #[serde(default)]
+    pub quota_exceeded_hosts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starter_backup_ttl_days: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -788,6 +799,44 @@ pub struct FrontendDiscoveredSync {
     pub authorized_channels: Vec<String>,
     #[serde(default)]
     pub additional_source_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_mode: Option<String>,
+    #[serde(default)]
+    pub is_starter_sync: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_ttl_days: Option<u32>,
+    #[serde(default)]
+    pub quota_exceeded: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FrontendProbeSyncOrListResult {
+    Server {
+        probe: FrontendPublicSyncInfo,
+    },
+    #[serde(rename_all = "camelCase")]
+    List {
+        list_url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        server_count: usize,
+        servers: Vec<String>,
+        verified_manifest: bool,
+    },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendSyncConnectProgressEvent {
+    pub phase: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difficulty_bits: Option<u8>,
+    pub attempt: usize,
+    pub total: usize,
+    pub high_load_fallback: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -868,6 +917,8 @@ pub struct FrontendResolvedCardRecipient {
     pub did: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture_url: Option<String>,
 }
 
 #[cfg(test)]
@@ -962,6 +1013,7 @@ mod s11_tests {
 
         let notice = crate::sync_client::SyncRevocationNotice {
             drop_pub: "11".repeat(32),
+            write_url: "https://old.example/sync.php".to_string(),
             issued_at: 1_700_000_000,
             effective_at: 1_700_100_000,
             reason: Some("Migrating host".to_string()),

@@ -18,7 +18,7 @@ import { ConfirmationModal } from '../ui/ConfirmationModal';
 import { PageLayout } from '../ui/PageLayout';
 import { PageLoadingState } from '../ui/PageState';
 import { SegmentedTabs } from '../ui/SegmentedTabs';
-import { WotTrustCircleCard } from '../wot/WotTrustCircleCard';
+import { WotNetworkPill, WotTrustCircleDetails } from '../wot/WotTrustCircleCard';
 import { BoardTab } from './BoardTab';
 import { MarketplaceModals } from './MarketplaceModals';
 import { MarketplaceOptionsPanel } from './MarketplaceOptionsPanel';
@@ -51,6 +51,7 @@ export function MarketplaceView({
     });
     const [muteTarget, setMuteTarget] = useState<{ did: string; name: string } | null>(null);
     const [isMuting, setIsMuting] = useState(false);
+    const [isNetworkOpen, setIsNetworkOpen] = useState(false);
 
     const requestMutePerson = (did: string, name: string) => {
         setMuteTarget({ did, name });
@@ -73,14 +74,14 @@ export function MarketplaceView({
     const muteConfirmationModal = (
         <ConfirmationModal
             isOpen={muteTarget !== null}
-            title={t('marketplace.mutePersonConfirmTitle', 'Person ausblenden?')}
+            title={t('marketplace.mutePersonConfirmTitle', 'Als Spam blockieren?')}
             description={t('marketplace.mutePersonConfirmDesc', {
                 name: muteTarget?.name || t('marketplace.unknownPerson', 'Unbekannte Person'),
                 defaultValue:
-                    'Alle Inserate von {{name}} werden ausgeblendet und die Visitenkarte wird nicht mehr an deine Kontakte weitergeleitet. Du kannst das jederzeit in den Marktplatz-Optionen rückgängig machen.',
+                    'Alle Marktplatz-Einträge von {{name}} werden auf diesem Gerät ausgeblendet und die Visitenkarte nicht weitergeleitet. Deine Kontakte im Adressbuch und Gutscheine bleiben davon unberührt. Du kannst die Blockierung jederzeit in den Marktplatz-Optionen aufheben.',
             })}
             confirmVariant="danger"
-            confirmText={t('marketplace.mutePersonConfirmBtn', 'Ausblenden')}
+            confirmText={t('marketplace.mutePersonConfirmBtn', 'Als Spam blockieren')}
             isProcessing={isMuting}
             onConfirm={confirmMutePerson}
             onCancel={() => {
@@ -105,7 +106,7 @@ export function MarketplaceView({
         return (
             <>
                 <MarketPersonView
-                    key={view.selectedPerson.recipientDid || view.selectedPerson.did}
+                    key={view.selectedPerson.did}
                     person={view.selectedPerson}
                     initialInquiryAd={view.inquiryTargetAd}
                     mediaAutoLoadMaxHops={view.mediaAutoLoadMaxHops}
@@ -142,51 +143,51 @@ export function MarketplaceView({
                 ) : null
             }
             actions={
-                <div className="flex flex-wrap items-center gap-2">
+                view.activeTab !== 'mine' ? (
                     <Button
                         size="sm"
-                        variant="outline"
+                        onClick={view.handleCreateAdClick}
+                        className="gap-1.5"
+                    >
+                        <Plus size={16} />
+                        <span>{t('marketplace.createAdBtn', 'Inserat aufgeben')}</span>
+                    </Button>
+                ) : undefined
+            }
+            menuActions={
+                <>
+                    <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
                         onClick={view.handleManualSync}
                         disabled={view.isSyncing}
                         data-testid="refresh-marketplace-button"
                         title={t('marketplace.refresh')}
                         aria-label={t('marketplace.refresh')}
-                        className="flex items-center gap-1.5"
+                        className="gap-1.5"
                     >
-                        <RefreshCw size={15} className={view.isSyncing ? 'animate-spin' : ''} />
-                        <span className="hidden sm:inline text-xs font-bold">
-                            {t('marketplace.refresh')}
-                        </span>
+                        <RefreshCw size={16} className={view.isSyncing ? 'animate-spin' : ''} />
+                        <span>{t('marketplace.refresh')}</span>
                     </Button>
                     <Button
+                        type="button"
                         size="sm"
-                        variant={view.isOptionsOpen ? 'secondary' : 'outline'}
+                        variant={view.isOptionsOpen ? 'primary' : 'secondary'}
                         onClick={() => view.setIsOptionsOpen((prev) => !prev)}
-                        className={
-                            view.isOptionsOpen
-                                ? 'flex items-center gap-1.5 border-theme-primary bg-theme-primary/10 text-theme-secondary font-bold'
-                                : 'flex items-center gap-1.5'
-                        }
+                        className="gap-1.5"
                         data-testid="toggle-marketplace-options-button"
                         title={t('marketplace.optionsTitle', 'Marktplatz-Optionen & Reichweite')}
                         aria-label={t('marketplace.optionsTitle', 'Marktplatz-Optionen & Reichweite')}
                     >
-                        <SlidersHorizontal size={15} />
+                        <SlidersHorizontal size={16} />
                         <span>{t('marketplace.optionsBtn', 'Optionen')}</span>
                         {view.isOptionsOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                     </Button>
-                    {view.activeTab !== 'mine' && (
-                        <Button
-                            size="sm"
-                            onClick={view.handleCreateAdClick}
-                            className="flex items-center gap-1.5 shadow-sm"
-                        >
-                            <Plus size={15} />
-                            <span>{t('marketplace.createAdBtn', 'Inserat aufgeben')}</span>
-                        </Button>
-                    )}
-                </div>
+                </>
             }
+            menuBusy={view.isSyncing}
+            menuActive={view.isOptionsOpen}
         >
             <div className="space-y-6">
                 {view.error && (
@@ -242,22 +243,31 @@ export function MarketplaceView({
                             },
                         ]}
                     />
-                    {view.lastSyncAt && (
-                        <span
-                            className="text-[11px] text-theme-light self-center sm:self-auto"
-                            data-testid="marketplace-last-sync"
-                        >
-                            {t('common.lastUpdatedPrefix', 'Zuletzt aktualisiert:')}{' '}
-                            {formatLastSyncLabel(view.lastSyncAt, t)}
-                        </span>
-                    )}
+                    <div className="flex flex-wrap items-center justify-center sm:justify-end gap-2.5">
+                        {view.lastSyncAt && (
+                            <span
+                                className="text-[11px] text-theme-light"
+                                data-testid="marketplace-last-sync"
+                            >
+                                {t('common.lastUpdatedPrefix', 'Zuletzt aktualisiert:')}{' '}
+                                {formatLastSyncLabel(view.lastSyncAt, t)}
+                            </span>
+                        )}
+                        <WotNetworkPill
+                            wotSummary={view.wotSummary}
+                            contactsCount={view.wotSummary?.ratedContactsCount ?? 0}
+                            isOpen={isNetworkOpen}
+                            onToggle={() => setIsNetworkOpen((prev) => !prev)}
+                        />
+                    </div>
                 </div>
 
-                <WotTrustCircleCard
-                    wotSummary={view.wotSummary}
-                    contactsCount={view.wotSummary?.ratedContactsCount ?? 0}
-                    compact
-                />
+                {isNetworkOpen && (
+                    <WotTrustCircleDetails
+                        wotSummary={view.wotSummary}
+                        contactsCount={view.wotSummary?.ratedContactsCount ?? 0}
+                    />
+                )}
 
                 {/* Tab content */}
                 <div>
@@ -281,7 +291,6 @@ export function MarketplaceView({
                             }
                             onInquire={view.handleBoardInquire}
                             onPay={view.handleBoardPay}
-                            onMutePerson={requestMutePerson}
                             onOwnerClick={(ownerDid, isOwn) => {
                                 if (
                                     isOwn ||
@@ -310,7 +319,7 @@ export function MarketplaceView({
                             maxDistanceKm={view.maxDistanceKm}
                             onMaxDistanceChange={view.setMaxDistanceKm}
                             onSelectPerson={(person) =>
-                                view.setSelectedPersonDid(person.recipientDid || person.did)
+                                view.setSelectedPersonDid(person.did)
                             }
                         />
                     )}
@@ -373,7 +382,6 @@ export function MarketplaceView({
                 }}
                 onConfirmPublishAndAd={view.handleConfirmPublishAndAd}
             />
-            {muteConfirmationModal}
         </PageLayout>
     );
 }

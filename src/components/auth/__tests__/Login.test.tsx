@@ -634,4 +634,34 @@ describe('Login Component', () => {
     });
     expect(screen.getByTestId('rename-profile-input')).toBeInTheDocument();
   });
+
+  it('clips decorative auth background and renders compact upward language dropdown below the card', async () => {
+    render(
+      <Login
+        onLoginSuccess={mockOnLoginSuccess}
+        onSwitchToCreate={mockOnSwitchToCreate}
+        onSwitchToRestoreBackup={mockOnSwitchToRestoreBackup}
+        onSwitchToReset={mockOnSwitchToReset}
+      />
+    );
+
+    const bgDecor = await screen.findByTestId('auth-bg-decor');
+    expect(bgDecor.className).toContain('overflow-hidden');
+
+    const langTrigger = screen.getByTestId('language-selector-compact');
+    expect(langTrigger).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('language-selector-menu')).not.toBeInTheDocument();
+
+    fireEvent.click(langTrigger);
+    expect(langTrigger).toHaveAttribute('aria-expanded', 'true');
+    const menu = screen.getByTestId('language-selector-menu');
+    expect(menu.className).toContain('bottom-full');
+    const options = menu.querySelectorAll('[role="option"]');
+    expect(options.length).toBe(5);
+    expect(Array.from(options).some((opt) => opt.getAttribute('aria-selected') === 'true')).toBe(true);
+
+    // Escape closes the language dropdown
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('language-selector-menu')).not.toBeInTheDocument();
+  });
 });

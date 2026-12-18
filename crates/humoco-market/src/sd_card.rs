@@ -4,7 +4,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use ed25519_dalek::{Signature, SigningKey};
 use human_money_core::crypto::{
-    create_user_id, get_prefix_from_user_id, get_pubkey_from_user_id, sign_ed25519, verify_ed25519,
+    create_user_id, get_pubkey_from_user_id, sign_ed25519, verify_ed25519,
 };
 use human_money_core::models::profile::PublicProfile;
 use human_money_core::models::voucher::Address;
@@ -41,8 +41,6 @@ pub struct CardJwsHeader {
 #[serde(deny_unknown_fields)]
 pub struct CardPayload {
     pub did: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recipient_did: Option<String>,
     pub v: u64,
     pub valid_until: u64,
     pub max_hops: u8,
@@ -51,15 +49,38 @@ pub struct CardPayload {
     pub allow_inquiries: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drops: Vec<DropDescriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cosigner_veto_pub: Option<String>,
     pub _sd: Vec<Digest128>,
 }
 
-impl CardPayload {
-    /// Returns the exact account ID to address payments and PoST transfers to
-    /// (preserving any subaccount prefix, or falling back to the root `did`).
-    pub fn recipient_id(&self) -> &str {
-        self.recipient_did.as_deref().unwrap_or(&self.did)
+fn validate_optional_cosigner_veto_pub(pub_hex: Option<&str>) -> Result<(), MarketError> {
+    let Some(hex_str) = pub_hex else {
+        return Ok(());
+    };
+    if hex_str.len() != 64
+        || !hex_str
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(MarketError::Validation(
+            "cosigner_veto_pub must be 64 lowercase hex characters".to_string(),
+        ));
     }
+    let decoded = hex::decode(hex_str)
+        .map_err(|e| MarketError::Validation(format!("Invalid cosigner_veto_pub hex: {e}")))?;
+    let bytes: [u8; 32] = decoded
+        .try_into()
+        .map_err(|_| MarketError::Validation("cosigner_veto_pub must decode to 32 bytes".into()))?;
+    if bytes == [0u8; 32] {
+        return Err(MarketError::Validation(
+            "cosigner_veto_pub must not be all-zero".to_string(),
+        ));
+    }
+    ed25519_dalek::VerifyingKey::from_bytes(&bytes).map_err(|e| {
+        MarketError::Validation(format!("cosigner_veto_pub is not a valid Ed25519 key: {e}"))
+    })?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,7 +302,7 @@ fn validate_drops(drops: &[DropDescriptor]) -> Result<(), MarketError> {
             .map_err(|e| MarketError::Validation(format!("drop[{}] drop_pub error: {}", i, e)))?;
 
         if let Some(ref slot_id) = drop.slot_id {
-            crate::sync_access::parse_slot_id(slot_id).map_err(|e| {
+            crate::sync_access::parse_ed25519_pubkey_hex64(slot_id).map_err(|e| {
                 MarketError::Validation(format!("drop[{}] slot_id error: {}", i, e))
             })?;
         }
@@ -669,16 +690,15 @@ fn decode_disclosure_envelope(raw_b64: &str) -> Result<DecodedDisclosure, Market
         ));
     }
 
-    let item = if is_known_card_item_kind(kind) {
-        Some(
-            serde_json::from_value::<CardItem>(item_val).map_err(|e| {
+    let item =
+        if is_known_card_item_kind(kind) {
+            Some(serde_json::from_value::<CardItem>(item_val).map_err(|e| {
                 MarketError::Validation(format!("Disclosure JSON parse failed: {e}"))
-            })?,
-        )
-    } else {
-        // Unknown v1.x disclosure kind: keep opaque raw token intact for forwarding/filtering.
-        None
-    };
+            })?)
+        } else {
+            // Unknown v1.x disclosure kind: keep opaque raw token intact for forwarding/filtering.
+            None
+        };
 
     Ok(DecodedDisclosure {
         salt_b64,
@@ -840,10 +860,9 @@ pub fn sign_sd_card(
     signing_key: &SigningKey,
 ) -> Result<SdCard, MarketError> {
     let vk = signing_key.verifying_key();
-    let root_did = create_user_id(&vk, None)
+    let root_did = create_user_id(&vk)
         .map_err(|e| MarketError::Identity(format!("Failed to create root did: {}", e)))?;
 
-    let mut recipient_did: Option<String> = None;
     if !payload_base.did.trim().is_empty() {
         let trimmed_did = payload_base.did.trim();
         let pk = get_pubkey_from_user_id(trimmed_did)
@@ -853,16 +872,11 @@ pub fn sign_sd_card(
                 "Signing key does not match card DID public key".to_string(),
             ));
         }
-        if let Some(prefix) = get_prefix_from_user_id(trimmed_did) {
-            let full_id = create_user_id(&pk, Some(prefix))
-                .map_err(|e| MarketError::Identity(format!("Invalid prefixed card did: {}", e)))?;
-            if trimmed_did != full_id {
-                return Err(MarketError::Identity(format!(
-                    "Card recipient DID must be canonical (expected {}, got {})",
-                    full_id, trimmed_did
-                )));
-            }
-            recipient_did = Some(full_id);
+        if trimmed_did != root_did {
+            return Err(MarketError::Identity(format!(
+                "Card DID must be canonical (expected {}, got {})",
+                root_did, trimmed_did
+            )));
         }
     }
 
@@ -872,6 +886,7 @@ pub fn sign_sd_card(
             payload_base.max_hops
         )));
     }
+    validate_optional_cosigner_veto_pub(payload_base.cosigner_veto_pub.as_deref())?;
 
     if items.len() > CARD_SD_PADDED_LEN {
         return Err(MarketError::Validation(format!(
@@ -928,13 +943,13 @@ pub fn sign_sd_card(
 
     let payload = CardPayload {
         did: root_did,
-        recipient_did,
         v: payload_base.v,
         valid_until: payload_base.valid_until,
         max_hops: payload_base.max_hops,
         ad_count: payload_base.ad_count,
         allow_inquiries: payload_base.allow_inquiries,
         drops: payload_base.drops,
+        cosigner_veto_pub: payload_base.cosigner_veto_pub,
         _sd: sd_digests,
     };
 
@@ -1035,7 +1050,10 @@ pub fn verify_sd_card(wire: &str) -> Result<SdCard, MarketError> {
     }
     if header.typ == SD_CARD_TYP
         && header.alg != SD_CARD_ALG
-        && !matches!(header.alg.as_str(), "" | "none" | "HS256" | "HS384" | "HS512")
+        && !matches!(
+            header.alg.as_str(),
+            "" | "none" | "HS256" | "HS384" | "HS512"
+        )
     {
         return Err(MarketError::UnsupportedFutureFormat {
             component: "SdCardAlg".to_string(),
@@ -1056,39 +1074,18 @@ pub fn verify_sd_card(wire: &str) -> Result<SdCard, MarketError> {
 
     let payload: CardPayload = serde_json::from_slice(&payload_bytes)
         .map_err(|e| MarketError::Serialization(format!("Failed to parse CardPayload: {}", e)))?;
+    validate_optional_cosigner_veto_pub(payload.cosigner_veto_pub.as_deref())?;
 
     let pk = get_pubkey_from_user_id(&payload.did)
         .map_err(|e| MarketError::Identity(format!("Invalid card DID: {}", e)))?;
-    let root_did = create_user_id(&pk, None)
+    let root_did = create_user_id(&pk)
         .map_err(|e| MarketError::Identity(format!("Failed to recreate root DID: {}", e)))?;
 
     if payload.did != root_did {
         return Err(MarketError::Identity(format!(
-            "Card DID must be canonical root prefix-free did:key, got {}",
+            "Card DID must be canonical prefix-free did:key, got {}",
             payload.did
         )));
-    }
-    if let Some(ref rec_did) = payload.recipient_did {
-        let rec_pk = get_pubkey_from_user_id(rec_did)
-            .map_err(|e| MarketError::Identity(format!("Invalid card recipient_did: {}", e)))?;
-        if rec_pk != pk {
-            return Err(MarketError::Identity(
-                "Card recipient_did public key does not match payload.did".to_string(),
-            ));
-        }
-        let rec_prefix = get_prefix_from_user_id(rec_did).ok_or_else(|| {
-            MarketError::Identity(
-                "Card recipient_did must only be set for prefixed subaccount IDs".to_string(),
-            )
-        })?;
-        let canonical_rec = create_user_id(&rec_pk, Some(rec_prefix))
-            .map_err(|e| MarketError::Identity(format!("Invalid card recipient_did: {}", e)))?;
-        if rec_did != &canonical_rec {
-            return Err(MarketError::Identity(format!(
-                "Card recipient_did must be canonical (expected {}, got {})",
-                canonical_rec, rec_did
-            )));
-        }
     }
 
     let sig_bytes = URL_SAFE_NO_PAD

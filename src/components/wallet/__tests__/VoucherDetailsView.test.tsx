@@ -46,6 +46,7 @@ vi.mock('../../../services/voucherService', () => ({
         checkReputation: vi.fn(),
         getProofId: vi.fn(),
         createGuarantorClaimBundle: vi.fn(),
+        confirmRestoredVoucherUnspent: vi.fn(),
     },
 }));
 
@@ -53,6 +54,7 @@ vi.mock('../../../services/settingsService', () => ({
     settingsService: {
         getConfig: vi.fn(),
         checkVoucherL2Status: vi.fn(),
+        abandonDeadQuorumL2Intent: vi.fn(),
     },
 }));
 
@@ -418,6 +420,7 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
             isExpired: true,
             expiredDays: 12,
             pastL2Retention: true,
+            canCourtesyRedeem: true,
             voucher: {
                 ...mockAnchoredDetails.voucher,
                 validUntil: '2025-01-01T00:00:00Z',
@@ -437,7 +440,6 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
             people: [
                 {
                     did: 'did:key:zIssuer',
-                    recipientDid: 'did:key:zIssuer',
                     profile: { id: 'did:key:zIssuer', firstName: 'Alice', lastName: 'Issuer' },
                     skills: [],
                     activeAds: [{ id: 'ad-1', kind: 'offer', title: 'Bread', publishedAt: 1000, expiresAt: 9999999999, allowInquiries: true }],
@@ -555,6 +557,7 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
             ...mockAnchoredDetails,
             status: 'expired',
             isExpired: true,
+            canCourtesyRedeem: true,
         });
         render(
             <UiModeProvider initialMode="simple">
@@ -568,8 +571,8 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
         ).toBeInTheDocument();
     });
 
-    it('treats prefixed ownUserId and bare root creator.id as own voucher across actions and market banner', async () => {
-        vi.mocked(profileService.getUserId).mockResolvedValue('privat:abc@did:key:zSelfRoot');
+    it('treats own bare root creator.id as own voucher across actions and market banner', async () => {
+        vi.mocked(profileService.getUserId).mockResolvedValue('did:key:zSelfRoot');
         vi.mocked(voucherService.getDetails).mockResolvedValue({
             ...mockAnchoredDetails,
             status: 'expired',
@@ -599,7 +602,6 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
             people: [
                 {
                     did: 'did:key:zSelfRoot',
-                    recipientDid: 'did:key:zSelfRoot',
                     profile: { id: 'did:key:zSelfRoot', firstName: 'Self', lastName: 'Creator' },
                     skills: [],
                     activeAds: [
@@ -646,8 +648,8 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
         expect(screen.queryByTestId('claim-at-guarantor-btn')).not.toBeInTheDocument();
     });
 
-    it('excludes own guarantor signature across prefix forms when checking claim eligibility', async () => {
-        vi.mocked(profileService.getUserId).mockResolvedValue('privat:abc@did:key:zSelfGuarantor');
+    it('excludes own guarantor signature when checking claim eligibility', async () => {
+        vi.mocked(profileService.getUserId).mockResolvedValue('did:key:zSelfGuarantor');
         vi.mocked(voucherService.getDetails).mockResolvedValue({
             ...mockAnchoredDetails,
             status: 'active',
@@ -945,6 +947,192 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
         await waitFor(() => {
             expect(voucherService.getDetails).toHaveBeenCalledTimes(3);
             expect(screen.getByTestId('view-conflict-proof-btn')).toBeInTheDocument();
+        });
+    });
+
+    it('renders pending reconciliation banner, hides redeem CTA even when expired, and invokes confirmRestoredVoucherUnspent', async () => {
+        vi.mocked(voucherService.getDetails)
+            .mockResolvedValueOnce({
+                ...mockAnchoredDetails,
+                status: 'pending_reconciliation',
+                isExpired: true,
+            })
+            .mockResolvedValueOnce({
+                ...mockAnchoredDetails,
+                status: 'active',
+                isExpired: true,
+                canCourtesyRedeem: true,
+            });
+        vi.mocked(voucherService.confirmRestoredVoucherUnspent).mockResolvedValueOnce('active');
+
+        render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+
+        const banner = await screen.findByTestId('voucher-pending-reconciliation-banner');
+        expect(banner).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Redeem at Issuer|Beim Aussteller einlösen/i })).not.toBeInTheDocument();
+
+        const btn = screen.getByTestId('confirm-restored-unspent-btn');
+        fireEvent.click(btn);
+
+        await waitFor(() => {
+            expect(voucherService.confirmRestoredVoucherUnspent).toHaveBeenCalledWith(
+                mockAnchoredDetails.localInstanceId,
+                'pw',
+            );
+            expect(screen.getByText(/^Active$/i)).toBeInTheDocument();
+        });
+        expect(screen.getByRole('button', { name: /Redeem at Issuer|Beim Aussteller einlösen/i })).toBeInTheDocument();
+    });
+
+    it('updates UI cleanly when confirmRestoredVoucherUnspent resolves to expired or incomplete', async () => {
+        vi.mocked(voucherService.getDetails)
+            .mockResolvedValueOnce({
+                ...mockAnchoredDetails,
+                status: 'pending_reconciliation',
+                isExpired: true,
+            })
+            .mockResolvedValueOnce({
+                ...mockAnchoredDetails,
+                status: 'expired',
+                isExpired: true,
+                canCourtesyRedeem: true,
+            })
+            .mockResolvedValueOnce({
+                ...mockAnchoredDetails,
+                status: 'pending_reconciliation',
+                isExpired: false,
+            })
+            .mockResolvedValueOnce({
+                ...mockAnchoredDetails,
+                status: 'incomplete',
+                isExpired: false,
+            });
+        vi.mocked(voucherService.confirmRestoredVoucherUnspent)
+            .mockResolvedValueOnce('expired')
+            .mockResolvedValueOnce('incomplete');
+
+        const { unmount } = render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+        fireEvent.click(await screen.findByTestId('confirm-restored-unspent-btn'));
+        await waitFor(() => {
+            expect(voucherService.confirmRestoredVoucherUnspent).toHaveBeenCalledWith(
+                mockAnchoredDetails.localInstanceId,
+                'pw',
+            );
+            expect(screen.queryByTestId('voucher-pending-reconciliation-banner')).not.toBeInTheDocument();
+            expect(screen.getByText(/^Expired$/i)).toBeInTheDocument();
+        });
+        expect(screen.getByRole('button', { name: /Redeem at Issuer|Beim Aussteller einlösen/i })).toBeInTheDocument();
+        unmount();
+
+        render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+        fireEvent.click(await screen.findByTestId('confirm-restored-unspent-btn'));
+        await waitFor(() => {
+            expect(voucherService.confirmRestoredVoucherUnspent).toHaveBeenCalledTimes(2);
+            expect(screen.queryByTestId('voucher-pending-reconciliation-banner')).not.toBeInTheDocument();
+            expect(screen.getByText(/Incomplete/i)).toBeInTheDocument();
+        });
+        expect(screen.queryByRole('button', { name: /Redeem at Issuer|Beim Aussteller einlösen/i })).not.toBeInTheDocument();
+    });
+
+    it('hides redeem-at-issuer CTA and courtesy banner and shows grace-ended banner when expired >180d (canCourtesyRedeem=false)', async () => {
+        vi.mocked(voucherService.getDetails).mockResolvedValue({
+            ...mockAnchoredDetails,
+            status: 'expired',
+            isExpired: true,
+            expiredDays: 185,
+            pastL2Retention: true,
+            canCourtesyRedeem: false,
+        });
+
+        render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+
+        expect(await screen.findByTestId('voucher-expired-grace-ended-banner')).toBeInTheDocument();
+        expect(screen.queryByTestId('voucher-expired-courtesy-banner')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Redeem at Issuer|Beim Aussteller einlösen/i })).not.toBeInTheDocument();
+    });
+
+    it('hides grace-ended banner on expired pending_reconciliation, archived, or zero-balance vouchers inside grace', async () => {
+        vi.mocked(voucherService.getDetails).mockResolvedValueOnce({
+            ...mockAnchoredDetails,
+            status: 'pending_reconciliation',
+            isExpired: true,
+            expiredDays: 5,
+            canCourtesyRedeem: false,
+        });
+        const firstRender = render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+        expect(await screen.findByTestId('voucher-pending-reconciliation-banner')).toBeInTheDocument();
+        expect(screen.queryByTestId('voucher-expired-grace-ended-banner')).not.toBeInTheDocument();
+        firstRender.unmount();
+
+        vi.mocked(voucherService.getDetails).mockResolvedValueOnce({
+            ...mockAnchoredDetails,
+            status: 'archived',
+            currentAmount: '0',
+            isExpired: true,
+            expiredDays: 5,
+            canCourtesyRedeem: false,
+        });
+        render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+        expect(await screen.findByText(/^Archived$/i)).toBeInTheDocument();
+        expect(screen.queryByTestId('voucher-expired-grace-ended-banner')).not.toBeInTheDocument();
+    });
+
+    it('renders blocking L2 intent banner and abandons dead-quorum parent intent when clicked', async () => {
+        vi.mocked(voucherService.getDetails)
+            .mockResolvedValueOnce({
+                ...mockAnchoredDetails,
+                blockingParentIntentLocalId: 'parent-intent-42',
+            })
+            .mockResolvedValueOnce({
+                ...mockAnchoredDetails,
+                blockingParentIntentLocalId: null,
+            });
+        vi.mocked(settingsService.abandonDeadQuorumL2Intent).mockResolvedValue('abandoned_by_user');
+
+        render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+
+        const banner = await screen.findByTestId('voucher-blocking-l2-intent-banner');
+        expect(banner).toBeInTheDocument();
+
+        const abandonBtn = screen.getByTestId('abandon-dead-quorum-intent-btn');
+        fireEvent.click(abandonBtn);
+
+        await waitFor(() => {
+            expect(settingsService.abandonDeadQuorumL2Intent).toHaveBeenCalledWith(
+                'parent-intent-42',
+                'pw',
+            );
+        });
+        await waitFor(() => {
+            expect(screen.queryByTestId('voucher-blocking-l2-intent-banner')).not.toBeInTheDocument();
         });
     });
 });

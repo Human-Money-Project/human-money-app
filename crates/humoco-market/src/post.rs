@@ -1077,9 +1077,8 @@ mod payment_request_tests {
     #[test]
     fn payment_request_post_payload_validation_enforces_geo_and_jwt_bounds() {
         let sk = SigningKey::from_bytes(&[7u8; 32]);
-        let did =
-            human_money_core::services::crypto::create_user_id(&sk.verifying_key(), Some("pr"))
-                .expect("create did");
+        let did = human_money_core::services::crypto::create_user_id(&sk.verifying_key())
+            .expect("create did");
 
         let valid = PaymentRequestPostPayload {
             request_id: "req-1".to_string(),

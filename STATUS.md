@@ -1,12 +1,48 @@
 ---
 project: human-money-app
-version: "0.6.2"
+version: "0.7.3"
 phase: "beta"
 health: "green"
-last_updated: "2026-11-30"
+last_updated: "2026-12-08"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "APP-087"
+    title: "v1.0 Core Stabilization Packages 1–3 Integration & 480-Round Live Chaos Gate (`chaos_e2e_multi_seed`)"
+    status: "completed"
+    priority: "critical"
+    depends_on: ["APP-086", "CORE-031", "SYNC-018"]
+    description: "Completed v1.0 Core Stabilization integration across `src-tauri` and React UI (`75e4804`, `4b373d5`, `7187315`, `66a413b`, `04ed5a4`, `56ff784`): 1) Law 1 (`ForkKey`/`FinalizedHopEntry` finality alignment, removal of legacy `L2QuorumBadge` node remnants `provisional`/`shardId`/`bftQuorum`); 2) Laws 2 & 3 / B1–B3 (per-voucher trust in multi-voucher checkout, full-chain precommit & Tier-1 B1 conflict handling, guarantor-first co-signer sorting helper, complete removal of voucher standby/`HolderStandby` paths); 3) Law 4 (unified `balance_service`, `BackgroundInboxOnlyIncomplete` in `post_service`, `clockDriftDetected` UI warning across 5 locales); 4) Extended `chaos_e2e_multi_seed` (`8 × 60 = 480` live PHP+Rust rounds covering evil 2-of-3 creators, B1 poison attempts, poison AEAD, stale manifests, B3 2-step rotation, clock skew, aborted restore, and Ein-Topf gossip — 0 transfer/invariant errors)."
+  - id: "APP-086"
+    title: "Phase 4B Cloud Backup Slot AEAD Confidentiality (`M5b`), Atomic Companion CAS Rollover (`H6`), Per-Channel Base/Delta Limits (`H5`), and Pre-PUT Seal Pinning (`M1`)"
+    status: "completed"
+    priority: "critical"
+    depends_on: ["APP-085", "SYNC-017"]
+    description: "Completed Phase 4B cloud backup hardening in `crates/humoco-market` and `src-tauri`: 1) (`M5b` + `H5`) Replaced unencrypted `pad_backup_slot_bytes`/`unpad_backup_slot_bytes` with authenticated `seal_backup_slot_bytes`/`open_backup_slot_bytes` (HKDF-SHA256 + XChaCha20-Poly1305 binding `HMBKP002`, channel, ciphertext len, padded len) and added `DROP_BACKUP_DELTA_MAX_BYTES = 512 KiB`, keeping `HMBKP003+` -> `MarketError::UnsupportedFutureFormat`; 2) (`H6`) Added `put_slot_with_companion` + `companion_cleared` in `sync_client`, wired `X-If-Companion-Match` across `backup` rollover & `backup_delta` uploads (removing separate non-atomic `DELETE backup_delta`), and failed closed on `HEAD backup_delta` / `GET backup_delta` errors with SHA-256 ETag pinning; 3) (`H5`) Enforced independent `effective_base_max_bytes` / `effective_delta_max_bytes` limits, heterogeneous mirror convergence, and exact `upload_channel` quota-exceeded tagging; 4) (`M1`) Pinned `seal.enc` via `pin_current_seal_for_backup` before creating/uploading payloads; 5) (`Fail-Closed != Deadlock`) Handled legacy unencrypted/corrupt own `backup`/`backup_delta` slots by forcing clean CAS base overwrite without merging, while hard-stopping on `HMBKP003+` and transient HTTP errors. Verified with `cargo fmt --check`, `cargo clippy --all-targets --offline -- -D warnings`, targeted `nextest` (`humoco-market`, `backup_service`, `sync_client`, `recovery_service`, `sync_zip`), `scan_test_slop.py --diff HEAD`, `cargo mutants` on `open_backup_slot_bytes` (`16/17` caught), Revert-Red on `sync_upload.rs`, full `./run-tests.sh --quiet`, and `npm run build`."
+  - id: "APP-085"
+    title: "Phase 3B Systemic Hardening: Authenticated WoT Self-Sync (`K1`), Signer/Channel Unification (`H7+M5a`), PoST Trust-Tiering (`H8`, `M4a/b`), and ADR-09 Fork Wiring (`M5c`)"
+    status: "completed"
+    priority: "critical"
+    depends_on: ["APP-084", "WOT-019"]
+    description: "Completed Phase 3B hardening in `human-money-app`: 1) (`M5c`) Mapped `WotError::SuccessorForkDetected` to `error.wot.equivocation` (`models/error.rs`) and refused forked key successor chains in `l2_lifecycle/offenders.rs::resolve_current_did`; 2) (`H7+M5a`) Unified `STANDARD_SLOT_CHANNELS` (6 channels incl. `\"wot\"`) & `AUTH_CAPABILITY_CHANNELS` in `services/common.rs`, removed manual `is_public` boolean on `DropChannelSigner`, migrated all stealth/public/wot callers (`admin.rs`, `card_sync.rs`, `media_sync.rs`, `wot_sync.rs`, `channel_reader.rs`, `post_service`, `backup_service`), updated `remove_public_sync_impl` to delete `\"wot\"` too, and stopped dropping cached `wot` ETag/fingerprint after self-sync PUTs; 3) (`K1`) Added domain-separated signed `SignedWotSelfSyncWire` + private `VerifiedWotSelfSnapshot` (`wot_sync.rs`), blocked foreign/index slots from feeding `decoded_wot_self_snapshots`, enforced `If-Match: none` cold-upload guard, and implemented 4-state own-slot handling (hard-stop on `hmc_wot_self_sync_v2+`, non-merging CAS overwrite on legacy unsigned/corrupt `hmc_wot_self_sync_v1`); 4) (`H8+M4a/b`) Replaced global `.sort()` polling in `inbox_poller.rs` with tiered `tier1_own` -> `tier2_trusted` -> `tier3_untrusted_cards` (capped at 64 targets/slots, sorted by hops/recency) and isolated Tier-3 incomplete/RetryLater errors from trusted `poll_cache`, added cryptographic `VoucherForSigning` + `creator_profile.id` + per-sender cap 4 validation (`handlers.rs`), added `pending_payment_requests` 3-way merge + struct exhaustiveness guards (`post_service/mod.rs`), and captured immediate baseline in `outbox.rs`. Verified with `cargo fmt --check`, `cargo clippy --all-targets --offline -- -D warnings`, targeted `nextest`, `m4a_*`, Vitest (`131/131` files, `1390/1390` tests), `scan_test_slop.py` (0 new CRIT/HIGH/MED), and Revert-Red proofs on K1 & H8."
+  - id: "APP-084"
+    title: "Phase 2B Atomic Multi-Voucher Checkout (`K2`), Hop-Scoped Quarantine (`H1`), Intent Manifest Convergence (`H2`), `checkout/dispatch.rs`, and PoST Pool-2 Green Finality"
+    status: "completed"
+    priority: "critical"
+    depends_on: ["APP-083", "CORE-030"]
+    description: "Completed the 3-commit Phase 2B hardening in `human-money-app`: 1) (`c90855e`) Updated all `VoucherStatus::Quarantined` call sites/DTOs for `conflict_tx_id`, filtered stale-revision L2 receipts out of `verify_and_filter_intent_receipts` (`H2`), and upgraded `checkout_bundle` to atomic 1..=N multi-voucher Pool-2 checkout via Core `begin_multi_checkout_purchase` / `complete_multi_checkout_purchase_with_companions` while preserving `Yellow:MultiVoucherManualApproval` on mixed `[410, active]` or offline+anchored bundles (`K2`); 2) (`3589f15`) Extracted `src-tauri/src/checkout/dispatch.rs` from `checkout/execute.rs`; 3) Extended `PrecommitL2Verification::CleanQuorum` & `StoredPrecommitL2Evidence` with `OwnedGreenCheckout` (`green_checkouts`) and wired `commit_post_transaction_bundle` (`post_service/handlers.rs`) to populate `profile.l2_finalized_hops` atomically on PoST voucher receipt. Verified with `cargo fmt --check`, `cargo clippy --all-targets --offline -- -D warnings`, targeted `cargo nextest`, `npm test -- --run` (131 files / 1390 tests), `npm run build`, `scan_test_slop.py --diff HEAD`, and Revert-Red proofs."
+  - id: "APP-083"
+    title: "Phase 1 L2 Rotation Client Hardening (`K3`, `K4`/`T-K4-4`, `H3` Provenance)"
+    status: "completed"
+    priority: "critical"
+    depends_on: ["APP-082", "SYNC-016", "PROTO-008"]
+    description: "Aligned `sync_client` and `l2_lifecycle` with stateless `?lock_import`, `SignCommit` state-hash locking, and self-contained `Finalize`: 1) Added `LockFreezeStatusDto.committed_state_hash` and `LockCommitSignOutcome` (`Signed` / `StateHashConflict` parsing HTTP 409 `commit_state_hash_conflict`); 2) Extended `post_lock_commit_finalize` and `StoredRotationPhase::Imported` to carry `import_snapshots` and `import_quorum_certificates`; 3) Updated `DecodedConflictGroup` for `humoco_proto::ConflictProvenance`; 4) Added `select_convergent_snapshot_subset` + `StateHashConflict` convergence in `drive_imported_rotation_phase` and finalized `next_manifest.servers` before retired committee members (`T-K4-4`). Verified with `cargo fmt --check`, `cargo clippy --all-targets --offline -- -D warnings` (0 warnings), `cargo nextest run l2_lifecycle`, `scan_test_slop.py` (0 new CRIT/HIGH/MED), and Revert-Red on `T-K4-4`."
+  - id: "APP-082"
+    title: "Complete Removal of Subaccount Prefix System (`v0.7.0` / `humoco-market v0.3.0`) & Fixed Delta Sync Channels"
+    status: "completed"
+    priority: "critical"
+    depends_on: ["APP-081", "WOT-018", "SYNC-015", "CORE-029"]
+    description: "Executed the clean-break KISS & `zero-compat` removal of `<prefix>:<checksum>@` subaccounts and `@` prefix slots across `crates/humoco-market v0.3.0`, `src-tauri v0.7.0` (`package.json`, `tauri.conf.json`, Android `tauri.properties` `0.7.0`/`7000`, `Cargo.lock`), React 19 UI/TS, and all 5 locales (`de`/`en`/`es`/`fr`/`it`, `3030` keys): 1) Migrated `sync_client`, `profileService`, `backup_service`, `market_service`, `post_service`, `recovery_service`, and `sync_engine` to bare `did:key:z...` identities and fixed 6-line `HUMOCO-DROP-REQ-V1` / `HUMOCO-SLOT-ACK-V1` auth without `X-Drop-Prefix`, replacing dynamic delta slot prefixes with fixed `card_delta` and `backup_delta` channels (including `backup_delta` `index.json` exclusion and `PUT ?members` pruning tests); 2) Adopted the prefix-free re-signed `minuto_v1` & `freetaler_v1` standards; 3) Removed `PrefixInfoModal`, subaccount profile creation/inheritance UI, sibling-prefix dedup, and legacy `@` URI acceptance (`humocoUri.ts` fails closed on `@` DIDs)."
   - id: "APP-081"
     title: "v0.6.0 End-to-End Frontend UI/UX Polish, Bugfix Sweep, 5-Locale Glossary Cleanup & Tour Sync"
     status: "completed"
@@ -607,13 +643,13 @@ priority_tasks:
 
 ## Current Focus
 
-Tauri v2 Desktop/Mobile wallet (`v0.5.16` Beta). Launch Sync-Lock double-spend protection (`APP-070`–`APP-072`), 4-channel `humoco-sync` comfort sync (`card`, `wot`, `backup`, `post` + `media` + revocation), GF(256) Shamir Social Recovery + Quick-PIN/Cashier `AccessMode` (`APP-065`–`APP-069`), Simple/Expert `uiMode` + `UX_GLOSSARY.md` (`APP-UX-01`–`APP-UX-11`), Offline-First `humoco-wot` (`BinaryFuse64` seals, Drop-Sync subpackages, `ServerOffenderList`), and full Universal Audit Loop consolidation (`APP-076`, `21/21` slices `🟢 Clean`) are completed across all 5 locales (`en`, `de`, `es`, `fr`, `it`).
+Tauri v2 Desktop/Mobile wallet (`v0.7.0` Beta). Subaccount prefix removal & fixed delta channels (`APP-082`, `humoco-market v0.3.0`), `v0.6.0` UI/UX polish (`APP-081`), `v1.0` update handling & Android readiness (`APP-080`), Launch Sync-Lock double-spend protection (`APP-070`–`APP-079`), `humoco-sync` channels (`card`, `card_delta`, `wot`, `backup`, `backup_delta`, `post`, `media`, `lock` + revocation), GF(256) Shamir Social Recovery + Quick-PIN/Cashier `AccessMode` (`APP-065`–`APP-069`), Simple/Expert `uiMode` + `UX_GLOSSARY.md` (`APP-UX-01`–`APP-UX-11`), and Offline-First `humoco-wot` (`BinaryFuse64` seals, Drop-Sync subpackages, `ServerOffenderList`) are completed across all 5 locales (`en`, `de`, `es`, `fr`, `it`).
 
 ## Architecture
 
-- **Frontend (`src/`)**: React 19 + TypeScript + Tailwind CSS v4 (`@tailwindcss/vite`), 3 contexts (`SessionContext`, `NavigationContext`, `UiModeContext`), typed `src/services/` + `commandPolicy.ts`, 15 component subdirectories, and 5 locales (`2501` keys).
-- **Host Bridge (`src-tauri/src/`)**: Thin Tauri v2 adapter across 17 command modules (`auth`, `backup`, `contacts`, `integrity`, `l2`, `market`, `post`, `profile`, `queries`, `recovery`, `settings_cmd`, `standards`, `sync`, `transfers`, `utils`, `vouchers`, `wot`), 14 `camelCase` DTO modules in `models/`, `services/` (incl. `sync_engine/`, `post_service/`), modular `state/`, `l2_lifecycle.rs`, `sync_client.rs`, and `sync_zip.rs`.
-- **Rust Libraries**: `human_money_core` (L1 vouchers, SST V4, `FileStorage`), `humoco-wot` (subjective WoT), and local `#![forbid(unsafe_code)]` crate `crates/humoco-market` (SD-Cards, QR SVG, Shamir Social Recovery, `HMSLOT02`, PoST). Sibling `path` / `[patch]` overrides in `Cargo.toml` support local multi-repo development and must be converted to release tags/versions before tagged GitHub builds.
+- **Frontend (`src/`)**: React 19 + TypeScript + Tailwind CSS v4 (`@tailwindcss/vite`), 3 contexts (`SessionContext`, `NavigationContext`, `UiModeContext`), typed `src/services/` + `commandPolicy.ts`, 15 component subdirectories, and 5 locales (`3030` keys).
+- **Host Bridge (`src-tauri/src/`)**: Thin Tauri v2 adapter across 18 command modules (`auth`, `backup`, `contacts`, `integrity`, `l2`, `market`, `post`, `profile`, `queries`, `recovery`, `settings_cmd`, `standards`, `sync`, `transfers`, `update`, `utils`, `vouchers`, `wot`), 14 `camelCase` DTO modules in `models/`, `services/` (incl. `sync_engine/`, `post_service/`), modular `state/`, `checkout/`, `l2_lifecycle/`, `sync_client/`, and `sync_zip.rs`.
+- **Rust Libraries**: `human_money_core` (L1 vouchers, SST V5, `FileStorage`), `humoco-wot` (subjective WoT), and local `#![forbid(unsafe_code)]` crate `crates/humoco-market` (SD-Cards, QR SVG, Shamir Social Recovery, `HMSLOT02`, PoST). Sibling `path` / `[patch]` overrides in `Cargo.toml` support local multi-repo development and must be converted to release tags/versions before tagged GitHub builds.
 
 ## Known Issues
 
@@ -731,7 +767,7 @@ Tauri v2 Desktop/Mobile wallet (`v0.5.16` Beta). Launch Sync-Lock double-spend p
 - [ ] **Real-World Everyday Testing (v1.0 Readiness):** Desktop + Mobile field testing across real PHP shared hosters (`humoco-sync`), offline payments, backups, and social recovery.
 - [ ] **Post-MVP (`APP-003`, `APP-004`):** Optional BLE/NFC stranger discovery and extended production-scale L2 sync hardening.
 
-*(Historical MVP milestones `APP-041`–`APP-076` are tracked in YAML `priority_tasks` above and summarized in `../MASTER_OVERVIEW.md`.)*
+*(Historical MVP milestones `APP-041`–`APP-087` are tracked in YAML `priority_tasks` above and summarized in `../MASTER_OVERVIEW.md`.)*
 
 ### 2026-10-30 — v0.3.0: Encrypted Backups, Serverless-Ready L2 UX & Session Stabilization
 

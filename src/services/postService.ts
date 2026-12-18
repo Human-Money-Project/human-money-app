@@ -13,7 +13,7 @@ import {
 import { afterWalletMutation, triggerAutoBackup } from "../sync/syncBridge";
 import { APP_EVENTS, emitAppEvent } from "../utils/appEvents";
 import { detectIsWifiConnection } from "../utils/networkStatus";
-import { notifyAppNoticesUpdated } from "../utils/syncEvents";
+import { dispatchPostSyncEvents, notifyAppNoticesUpdated } from "../utils/syncEvents";
 
 export function notifyPostInboxUpdated(): void {
     emitAppEvent(APP_EVENTS.POST_INBOX_UPDATED);
@@ -61,6 +61,7 @@ export const postService = {
             password: password || undefined,
         });
         notifyPostInboxUpdated();
+        notifyAppNoticesUpdated();
         return res;
     },
 
@@ -83,6 +84,7 @@ export const postService = {
             wotUpdated: true,
         });
         notifyPostInboxUpdated();
+        notifyAppNoticesUpdated();
         return res;
     },
 
@@ -115,6 +117,7 @@ export const postService = {
             password: password || undefined,
         });
         notifyPostInboxUpdated();
+        notifyAppNoticesUpdated();
         return res;
     },
 
@@ -127,6 +130,7 @@ export const postService = {
             password: password || undefined,
         });
         notifyPostInboxUpdated();
+        notifyAppNoticesUpdated();
     },
 
     dismissMessageThread: async (
@@ -138,6 +142,7 @@ export const postService = {
             password: password || undefined,
         });
         notifyPostInboxUpdated();
+        notifyAppNoticesUpdated();
     },
 
     dismissPendingPostItem: async (
@@ -151,6 +156,7 @@ export const postService = {
             password: password || undefined,
         });
         notifyPostInboxUpdated();
+        notifyAppNoticesUpdated();
     },
 
     sendPaymentRequestViaPost: async (args: {
@@ -217,32 +223,9 @@ export const postService = {
         if (!res) {
             return res;
         }
-        const hasBackupChanges =
-            res.uploadedTo > 0 ||
-            res.importedPayments > 0 ||
-            res.importedReceipts > 0 ||
-            res.importedSignatures > 0 ||
-            res.newSignRequests > 0 ||
-            res.newWotHandshakes > 0 ||
-            (res.newPaymentRequests ?? 0) > 0 ||
-            (res.importedWotLists ?? 0) > 0 ||
-            res.newMessageThreads > 0 ||
-            res.newThreadMessages > 0 ||
-            (res.newTolerancePayments ?? 0) > 0;
-        const hasInboxChanges = hasBackupChanges || res.prunedBoxes > 0;
-
+        const { hasBackupChanges } = dispatchPostSyncEvents(res);
         if (hasBackupChanges) {
             triggerAutoBackup();
-        }
-        if (hasInboxChanges) {
-            notifyPostInboxUpdated();
-            emitAppEvent(APP_EVENTS.SYNC_COMPLETED, { source: 'post' });
-        }
-        if (res.newWotHandshakes > 0 || (res.importedWotLists ?? 0) > 0) {
-            emitAppEvent(APP_EVENTS.WOT_UPDATED);
-        }
-        if (hasInboxChanges || res.polledSyncs > 0) {
-            notifyAppNoticesUpdated();
         }
         return res;
     },

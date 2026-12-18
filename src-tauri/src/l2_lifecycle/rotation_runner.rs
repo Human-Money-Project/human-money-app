@@ -4,10 +4,10 @@ use super::discovery::{
 use super::rotation_policy::{
     apply_rotation_step_outcome, compute_proposal_phase, compute_quorum_creator_activity_secs,
     evaluate_imported_commit_transition, evaluate_polled_proposals_for_veto,
-    evaluate_proposed_phase_transition, is_proposal_timelock_elapsed, record_guarantor_veto_sent,
-    select_auto_growth_proposal, select_rotation_proposal, validate_in_place_delegation_refresh,
-    verify_collected_import_acks, verify_single_import_ack, CommitPhaseDecision,
-    ProposedPhaseDecision, RotationStepOutcome, VetoDecision,
+    evaluate_proposed_phase_transition, is_proposal_timelock_elapsed, record_cosigner_veto_sent,
+    select_auto_growth_proposal, select_convergent_snapshot_subset, select_rotation_proposal,
+    validate_in_place_delegation_refresh, verify_collected_import_acks, verify_single_import_ack,
+    CommitPhaseDecision, ProposedPhaseDecision, RotationStepOutcome, VetoDecision,
 };
 use super::*;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -29,43 +29,127 @@ use crate::services::common::{
 };
 use crate::settings::{InternalLifecycleState, SecurityPolicy};
 use crate::state::AppState;
-use crate::sync_client::{self, FrontendLockServerProbeResult};
+use crate::sync_client::{self, FrontendLockServerProbeResult, LockCommitSignOutcome};
 
-type GuarantorRoleEntry = (String, AnchorManifest, u8, Vec<u8>);
-type GuarantorVetoScanData = (
-    Vec<GuarantorRoleEntry>,
-    BTreeMap<String, FrontendLockServerProbeResult>,
-);
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_signed_veto_to_committee(
+    state: &AppState,
+    session: &crate::session::SessionToken,
+    client: &reqwest::Client,
+    manifest: &AnchorManifest,
+    probe_cache: &BTreeMap<String, FrontendLockServerProbeResult>,
+    veto: human_money_core::humoco_proto::MigrationVeto,
+    reason: &str,
+    password: Option<&str>,
+) -> Result<(), FrontendError> {
+    let body = serde_json::json!({
+        "action": "veto",
+        "veto": veto,
+    });
+    let mut sent_any = false;
+    for srv in &manifest.servers {
+        let (write_url, _) = resolve_server_locator(srv, probe_cache);
+        if sync_client::post_lock_freeze_action(client, &write_url, &body)
+            .await
+            .is_ok()
+        {
+            sent_any = true;
+        }
+    }
+    if sent_any {
+        state.with_session_required(
+            session,
+            "Wallet session changed after dispatching veto",
+            |service| {
+                let mut lc = load_lifecycle_state(service, password)?;
+                record_cosigner_veto_sent(&mut lc, reason);
+                save_lifecycle_state(service, &lc, password)
+            },
+        )?;
+    }
+    Ok(())
+}
 
-async fn check_guarantor_vetoes(
+pub(super) async fn check_cosigner_vetoes(
     state: &AppState,
     session: &crate::session::SessionToken,
     client: &reqwest::Client,
     now_secs: u64,
     password: Option<&str>,
 ) -> Result<(), FrontendError> {
-    let (roles_and_manifests, probe_cache): GuarantorVetoScanData = state.with_session_required(
+    type CosignerVetoEntry = (String, AnchorManifest, u8, Vec<u8>);
+    let (roles_and_manifests, probe_cache): (
+        Vec<CosignerVetoEntry>,
+        BTreeMap<String, FrontendLockServerProbeResult>,
+    ) = state.with_session_required(
         session,
-        "Wallet session changed during guarantor veto scan",
+        "Wallet session changed during cosigner veto scan",
         |service| {
             let lc = load_lifecycle_state(service, password)?;
             let probe_cache = state
                 .get_or_load_internal_lifecycle(service, password)
                 .map(|ilc| ilc.l2_probe_cache)
                 .unwrap_or_default();
-            let roles = service
+            let mut entries: Vec<(String, AnchorManifest, u8, Vec<u8>)> = Vec::new();
+            let mut seen_pairs: BTreeSet<(String, u8)> = BTreeSet::new();
+
+            // Build pubkey -> context_nonce map across active + non-expired archived veto keys
+            let mut nonce_by_pub_hex: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+            if let (Some(ref pub_h), Some(ref nonce_h)) = (
+                &lc.active_cosigner_veto_pub_hex,
+                &lc.active_cosigner_veto_key_nonce,
+            ) {
+                if let Ok(nb) = hex::decode(nonce_h.trim()) {
+                    nonce_by_pub_hex.insert(pub_h.clone(), nb);
+                }
+            }
+            for archived in &lc.archived_cosigner_veto_key_nonces {
+                if archived.expires_at_secs.is_some_and(|exp| now_secs > exp) {
+                    continue;
+                }
+                if let Ok(nb) = hex::decode(archived.context_nonce_hex.trim()) {
+                    nonce_by_pub_hex
+                        .entry(archived.pub_hex.clone())
+                        .or_insert(nb);
+                }
+            }
+
+            service
                 .with_wallet(|w| {
-                    lc.guarantor_roles
-                        .values()
-                        .filter_map(|r| {
-                            let m = w.profile.l2_anchor_manifests.get(&r.anchor_id)?.clone();
-                            let nonce = hex::decode(&r.context_nonce_hex).ok()?;
-                            Some((r.anchor_id.clone(), m, r.guarantor_index, nonce))
-                        })
-                        .collect::<Vec<_>>()
+                    // 1. Explicit StoredCosignerRole entries
+                    for r in lc.cosigner_roles.values() {
+                        let Some(m) = w.profile.l2_anchor_manifests.get(&r.anchor_id) else {
+                            continue;
+                        };
+                        let Ok(nonce) = hex::decode(&r.context_nonce_hex) else {
+                            continue;
+                        };
+                        if seen_pairs.insert((r.anchor_id.clone(), r.cosigner_index)) {
+                            entries.push((r.anchor_id.clone(), m.clone(), r.cosigner_index, nonce));
+                        }
+                    }
+                    // 2. Scan all tracked manifests matching any active or archived veto pubkey
+                    if !nonce_by_pub_hex.is_empty() {
+                        for (aid_hex, m) in &w.profile.l2_anchor_manifests {
+                            for (idx, pk) in m.authority.cosigner_mig_pubs.iter().enumerate() {
+                                let pk_hex = hex::encode(pk);
+                                if let Some(nb) = nonce_by_pub_hex.get(&pk_hex) {
+                                    let c_idx = u8::try_from(idx).unwrap_or(0);
+                                    if seen_pairs.insert((aid_hex.clone(), c_idx)) {
+                                        entries.push((
+                                            aid_hex.clone(),
+                                            m.clone(),
+                                            c_idx,
+                                            nb.clone(),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
                 })
                 .map_err(FrontendError::from)?;
-            Ok((roles, probe_cache))
+            Ok((entries, probe_cache))
         },
     )?;
 
@@ -74,6 +158,7 @@ async fn check_guarantor_vetoes(
             continue;
         };
 
+        let mut seen_hashes: HashSet<[u8; 32]> = HashSet::new();
         let mut polled_proposals: Vec<MigrationProposal> = Vec::new();
         for srv in &manifest.servers {
             let (write_url, _) = resolve_server_locator(srv, &probe_cache);
@@ -81,19 +166,27 @@ async fn check_guarantor_vetoes(
                 sync_client::get_lock_freeze_status(client, &write_url, &anchor_hex).await
             {
                 if let Some(prop) = status.voted_proposal {
-                    polled_proposals.push(prop);
+                    if prop.anchor_id == anchor_id && prop.from_rev == manifest.revision {
+                        if let Ok(ph) = prop.core_digest() {
+                            if seen_hashes.insert(ph) {
+                                polled_proposals.push(prop);
+                            }
+                        }
+                    }
                 }
             }
         }
 
+        let decisions = evaluate_polled_proposals_for_veto(&manifest, &polled_proposals, g_idx);
+
         for VetoDecision {
             proposal_hash: prop_hash,
             reason,
-        } in evaluate_polled_proposals_for_veto(&manifest, &polled_proposals, g_idx)
+        } in decisions
         {
             let veto_res = state.with_session_required(
                 session,
-                "Wallet session changed while signing guarantor veto",
+                "Wallet session changed while signing cosigner veto",
                 |service| {
                     service
                         .with_authorized_identity(
@@ -101,7 +194,7 @@ async fn check_guarantor_vetoes(
                             password,
                             |_, id| {
                                 let g_sk =
-                                    l2_rotation::derive_guarantor_mig_signing_key(id, &ctx_nonce)?;
+                                    l2_rotation::derive_cosigner_mig_signing_key(id, &ctx_nonce)?;
                                 l2_rotation::sign_migration_veto(
                                     &g_sk,
                                     anchor_id,
@@ -115,33 +208,18 @@ async fn check_guarantor_vetoes(
                 },
             )?;
 
-            let Ok(veto) = veto_res else {
-                continue;
-            };
-            let body = serde_json::json!({
-                "action": "veto",
-                "veto": veto,
-            });
-            let mut sent_any = false;
-            for srv in &manifest.servers {
-                let (write_url, _) = resolve_server_locator(srv, &probe_cache);
-                if sync_client::post_lock_freeze_action(client, &write_url, &body)
-                    .await
-                    .is_ok()
-                {
-                    sent_any = true;
-                }
-            }
-            if sent_any {
-                state.with_session_required(
+            if let Ok(veto) = veto_res {
+                dispatch_signed_veto_to_committee(
+                    state,
                     session,
-                    "Wallet session changed after dispatching guarantor veto",
-                    |service| {
-                        let mut lc = load_lifecycle_state(service, password)?;
-                        record_guarantor_veto_sent(&mut lc, reason);
-                        save_lifecycle_state(service, &lc, password)
-                    },
-                )?;
+                    client,
+                    &manifest,
+                    &probe_cache,
+                    veto,
+                    reason,
+                    password,
+                )
+                .await?;
             }
         }
     }
@@ -149,7 +227,133 @@ async fn check_guarantor_vetoes(
     Ok(())
 }
 
-type ImportedStatePair = ([u8; 32], Vec<ImportAck>);
+/// Automatically vetoes unwarranted `Cosigner` takeover proposals while the creator is active.
+pub(super) async fn check_creator_vetoes(
+    state: &AppState,
+    session: &crate::session::SessionToken,
+    client: &reqwest::Client,
+    now_secs: u64,
+    password: Option<&str>,
+) -> Result<(), FrontendError> {
+    type CreatorVetoEntry = (String, AnchorManifest, Vec<u8>);
+    let (creator_anchors, probe_cache): (
+        Vec<CreatorVetoEntry>,
+        BTreeMap<String, FrontendLockServerProbeResult>,
+    ) = state.with_session_required(
+        session,
+        "Wallet session changed during creator veto scan",
+        |service| {
+            let probe_cache = state
+                .get_or_load_internal_lifecycle(service, password)
+                .map(|ilc| ilc.l2_probe_cache)
+                .unwrap_or_default();
+            let anchors = service
+                .with_wallet(|w| {
+                    w.profile
+                        .l2_anchor_nonces
+                        .iter()
+                        .filter_map(|(aid_hex, nonce_hex)| {
+                            let m = w.profile.l2_anchor_manifests.get(aid_hex)?;
+                            let nb = hex::decode(nonce_hex.trim()).ok()?;
+                            Some((aid_hex.clone(), m.clone(), nb))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .map_err(FrontendError::from)?;
+            Ok((anchors, probe_cache))
+        },
+    )?;
+
+    for (anchor_hex, manifest, creator_nonce) in creator_anchors {
+        let Ok(anchor_id) = decode_hex_fixed::<32>(&anchor_hex) else {
+            continue;
+        };
+
+        let mut seen_hashes: HashSet<[u8; 32]> = HashSet::new();
+        let mut veto_candidates: Vec<(MigrationProposal, [u8; 32])> = Vec::new();
+        for srv in &manifest.servers {
+            let (write_url, _) = resolve_server_locator(srv, &probe_cache);
+            if let Ok(Some(status)) =
+                sync_client::get_lock_freeze_status(client, &write_url, &anchor_hex).await
+            {
+                if let Some(prop) = status.voted_proposal {
+                    if prop.anchor_id == anchor_id
+                        && prop.from_rev == manifest.revision
+                        && matches!(
+                            prop.initiator,
+                            human_money_core::humoco_proto::ProposalInitiator::Cosigner { .. }
+                        )
+                    {
+                        if let Ok(ph) = prop.core_digest() {
+                            if seen_hashes.insert(ph) {
+                                veto_candidates.push((prop, ph));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (prop, prop_hash) in veto_candidates {
+            let veto_reason: Option<&'static str> = match prop.initiator {
+                human_money_core::humoco_proto::ProposalInitiator::Creator => None,
+                human_money_core::humoco_proto::ProposalInitiator::Cosigner { .. } => {
+                    Some("unwarranted_cosigner_takeover_while_creator_active")
+                }
+            };
+            let Some(reason) = veto_reason else {
+                continue;
+            };
+
+            let veto_res = state.with_session_required(
+                session,
+                "Wallet session changed while signing creator takeover veto",
+                |service| {
+                    service
+                        .with_authorized_identity(
+                            human_money_core::AccessMode::DailyPay,
+                            password,
+                            |_, id| {
+                                let c_sk =
+                                    l2_gateway::derive_anchor_mig_signing_key(id, &creator_nonce)?;
+                                l2_rotation::sign_migration_veto(
+                                    &c_sk,
+                                    anchor_id,
+                                    manifest.revision,
+                                    prop_hash,
+                                    now_secs.max(1),
+                                )
+                            },
+                        )
+                        .map_err(FrontendError::from)
+                },
+            )?;
+
+            if let Ok(veto) = veto_res {
+                dispatch_signed_veto_to_committee(
+                    state,
+                    session,
+                    client,
+                    &manifest,
+                    &probe_cache,
+                    veto,
+                    reason,
+                    password,
+                )
+                .await?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+struct ImportedStateBundle {
+    imported_state_hash: [u8; 32],
+    import_acks: Vec<ImportAck>,
+    import_snapshots: Vec<SnapshotExport>,
+    import_quorum_certificates: Vec<QuorumCertificate>,
+}
 
 #[derive(Clone, Copy)]
 struct RotationEnv<'a> {
@@ -171,7 +375,7 @@ fn phase_proposal_revs(phase: &StoredRotationPhase) -> (u64, u64) {
 
 enum ProposedStepResult {
     EarlyOutcome(RotationStepOutcome),
-    ReadyToCommit(Box<MigrationProposal>, ImportedStatePair),
+    ReadyToCommit(Box<MigrationProposal>, ImportedStateBundle),
 }
 
 async fn resolve_rotation_precheck_outcome(
@@ -451,8 +655,129 @@ async fn drive_proposed_rotation_phase(
 
     Ok(ProposedStepResult::ReadyToCommit(
         Box::new(proposal),
-        (expected_state_hash, import_acks),
+        ImportedStateBundle {
+            imported_state_hash: expected_state_hash,
+            import_acks,
+            import_snapshots: exports,
+            import_quorum_certificates: qcs,
+        },
     ))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_stateless_imports_for_hash(
+    client: &reqwest::Client,
+    lifecycle: &InternalLifecycleState,
+    anchor_id: &[u8; 32],
+    manifest: &AnchorManifest,
+    proposal: &MigrationProposal,
+    exports: &[SnapshotExport],
+    qcs: &[QuorumCertificate],
+    target_hash: &[u8; 32],
+) -> Result<Vec<ImportAck>, FrontendError> {
+    let mut import_acks: Vec<ImportAck> = Vec::with_capacity(proposal.new_servers.len());
+    for new_srv in &proposal.new_servers {
+        let (write_url, _) = resolve_server_locator(new_srv, &lifecycle.l2_probe_cache);
+        let ack = sync_client::post_lock_import(
+            client, &write_url, anchor_id, manifest, proposal, exports, qcs,
+        )
+        .await
+        .map_err(|e| lifecycle_err(e.to_string()))?;
+        verify_single_import_ack(&ack, &new_srv.lock_pub, anchor_id, proposal, target_hash)?;
+        import_acks.push(ack);
+    }
+    verify_collected_import_acks(&import_acks, anchor_id, proposal, target_hash)?;
+    Ok(import_acks)
+}
+
+pub(super) async fn collect_commit_sigs_or_conflicts(
+    client: &reqwest::Client,
+    lifecycle: &InternalLifecycleState,
+    manifest: &AnchorManifest,
+    anchor_id: &[u8; 32],
+    proposal: &MigrationProposal,
+    imported_state_hash: &[u8; 32],
+    import_acks: &[ImportAck],
+) -> (Vec<CommitteeSignature>, BTreeMap<[u8; 32], usize>) {
+    let Ok(prop_hash) = proposal.core_digest() else {
+        return (Vec::new(), BTreeMap::new());
+    };
+    let commit_digest =
+        MigrationCert::commit_digest(anchor_id, &prop_hash, proposal.to_rev, imported_state_hash);
+    let mut commit_sigs: Vec<CommitteeSignature> = Vec::new();
+    let mut conflict_hashes: BTreeMap<[u8; 32], usize> = BTreeMap::new();
+    for old_srv in &manifest.servers {
+        let (write_url, _) = resolve_server_locator(old_srv, &lifecycle.l2_probe_cache);
+        match sync_client::post_lock_commit_sign(
+            client,
+            &write_url,
+            anchor_id,
+            proposal,
+            imported_state_hash,
+            import_acks,
+        )
+        .await
+        {
+            Ok(LockCommitSignOutcome::Signed(cs)) => {
+                if cs.lock_pub == old_srv.lock_pub
+                    && cs.committed_at > 0
+                    && verify_ed25519_strict(&cs.lock_pub, &commit_digest, &cs.sig)
+                    && !commit_sigs
+                        .iter()
+                        .any(|existing| existing.lock_pub == cs.lock_pub)
+                {
+                    commit_sigs.push(cs);
+                }
+            }
+            Ok(LockCommitSignOutcome::StateHashConflict {
+                committed_state_hash,
+            }) => {
+                *conflict_hashes.entry(committed_state_hash).or_insert(0) += 1;
+            }
+            Err(_) => {}
+        }
+        // #1 (CommitSigGreenRule / RotationTrustChain.tla): Do NOT stop collecting commit_sigs
+        // early at `threshold`: honest committees must gather all reachable predecessor signatures
+        // so downstream verifiers meet `needed_trusted = N - Q + 1` even on partial trust overlap.
+    }
+    (commit_sigs, conflict_hashes)
+}
+
+async fn fetch_fresh_committee_exports(
+    client: &reqwest::Client,
+    lifecycle: &InternalLifecycleState,
+    manifest: &AnchorManifest,
+    anchor_hex: &str,
+) -> Vec<SnapshotExport> {
+    let mut fetched: Vec<SnapshotExport> = Vec::new();
+    for srv in &manifest.servers {
+        let (write_url, _) = resolve_server_locator(srv, &lifecycle.l2_probe_cache);
+        if let Ok(Some(st)) =
+            sync_client::get_lock_freeze_status(client, &write_url, anchor_hex).await
+        {
+            if let Some(exp) = st.snapshot_export {
+                if exp.snapshot.lock_pub == srv.lock_pub {
+                    fetched.push(exp);
+                    continue;
+                }
+            }
+        }
+        let fetch_body = serde_json::json!({
+            "action": "fetch_snapshot",
+            "anchor_id": anchor_hex,
+        });
+        if let Ok(val) = sync_client::post_lock_freeze_action(client, &write_url, &fetch_body).await
+        {
+            if let Some(exp_val) = val.get("snapshot_export").cloned() {
+                if let Ok(exp) = serde_json::from_value::<SnapshotExport>(exp_val) {
+                    if exp.snapshot.lock_pub == srv.lock_pub {
+                        fetched.push(exp);
+                    }
+                }
+            }
+        }
+    }
+    fetched
 }
 
 async fn drive_imported_rotation_phase(
@@ -461,8 +786,7 @@ async fn drive_imported_rotation_phase(
     anchor_hex: &str,
     manifest: AnchorManifest,
     proposal: MigrationProposal,
-    imported_state_hash: [u8; 32],
-    import_acks: Vec<ImportAck>,
+    mut imported: ImportedStateBundle,
 ) -> Result<RotationStepOutcome, FrontendError> {
     let RotationEnv {
         state,
@@ -474,41 +798,71 @@ async fn drive_imported_rotation_phase(
         password,
     } = env;
 
-    // Phase 3: Collect >= Q_old verified commit signatures
-    let prop_hash = proposal
-        .core_digest()
-        .map_err(|e| lifecycle_err(format!("Invalid migration proposal: {}", e)))?;
-    let commit_digest = MigrationCert::commit_digest(
+    let (mut commit_sigs, conflict_hashes) = collect_commit_sigs_or_conflicts(
+        client,
+        lifecycle,
+        &manifest,
         &anchor_id,
-        &prop_hash,
-        proposal.to_rev,
-        &imported_state_hash,
-    );
-    let mut commit_sigs: Vec<CommitteeSignature> = Vec::new();
-    for old_srv in &manifest.servers {
-        let (write_url, _) = resolve_server_locator(old_srv, &lifecycle.l2_probe_cache);
-        if let Ok(cs) = sync_client::post_lock_commit_sign(
-            client,
-            &write_url,
-            &anchor_id,
-            &proposal,
-            &imported_state_hash,
-            &import_acks,
-        )
-        .await
-        {
-            if cs.lock_pub == old_srv.lock_pub
-                && cs.committed_at > 0
-                && verify_ed25519_strict(&cs.lock_pub, &commit_digest, &cs.sig)
-                && !commit_sigs
-                    .iter()
-                    .any(|existing| existing.lock_pub == cs.lock_pub)
+        &proposal,
+        &imported.imported_state_hash,
+        &imported.import_acks,
+    )
+    .await;
+
+    // T-K4-4: Converge onto an already-committed state hash if threshold not yet met.
+    if commit_sigs.len() < usize::from(manifest.threshold) && !conflict_hashes.is_empty() {
+        let mut candidates: Vec<([u8; 32], usize)> = conflict_hashes.into_iter().collect();
+        candidates.sort_by(|(h1, c1), (h2, c2)| c2.cmp(c1).then_with(|| h1.cmp(h2)));
+        let mut combined =
+            fetch_fresh_committee_exports(client, lifecycle, &manifest, anchor_hex).await;
+        combined.extend(imported.import_snapshots.iter().cloned());
+        for (target_hash, _) in candidates {
+            let Some((conv_snaps, conv_qcs)) = select_convergent_snapshot_subset(
+                &anchor_id,
+                &manifest,
+                &proposal,
+                &combined,
+                &imported.import_quorum_certificates,
+                DEFAULT_LOCK_POW_BASE_BITS,
+                target_hash,
+            ) else {
+                continue;
+            };
+            if let Ok(conv_acks) = run_stateless_imports_for_hash(
+                client,
+                lifecycle,
+                &anchor_id,
+                &manifest,
+                &proposal,
+                &conv_snaps,
+                &conv_qcs,
+                &target_hash,
+            )
+            .await
             {
-                commit_sigs.push(cs);
+                let (conv_sigs, _) = collect_commit_sigs_or_conflicts(
+                    client,
+                    lifecycle,
+                    &manifest,
+                    &anchor_id,
+                    &proposal,
+                    &target_hash,
+                    &conv_acks,
+                )
+                .await;
+                if conv_sigs.len() >= usize::from(manifest.threshold)
+                    || conv_sigs.len() > commit_sigs.len()
+                {
+                    imported.imported_state_hash = target_hash;
+                    imported.import_acks = conv_acks;
+                    imported.import_snapshots = conv_snaps;
+                    imported.import_quorum_certificates = conv_qcs;
+                    commit_sigs = conv_sigs;
+                }
+                if commit_sigs.len() >= usize::from(manifest.threshold) {
+                    break;
+                }
             }
-        }
-        if commit_sigs.len() >= usize::from(manifest.threshold) {
-            break;
         }
     }
 
@@ -516,8 +870,10 @@ async fn drive_imported_rotation_phase(
         &manifest,
         &anchor_id,
         proposal,
-        imported_state_hash,
-        import_acks,
+        imported.imported_state_hash,
+        imported.import_acks,
+        imported.import_snapshots.clone(),
+        imported.import_quorum_certificates.clone(),
         commit_sigs,
     )? {
         CommitPhaseDecision::AwaitCommitSigs(phase) => {
@@ -526,14 +882,35 @@ async fn drive_imported_rotation_phase(
         CommitPhaseDecision::Finalized(m) => m,
     };
 
-    let mut final_urls = HashSet::new();
-    for srv in manifest.servers.iter().chain(next_manifest.servers.iter()) {
+    // Finalize new committee targets first with full import snapshots/QCs, then retire old servers.
+    let mut finalized_urls = HashSet::new();
+    for srv in &next_manifest.servers {
         let (write_url, _) = resolve_server_locator(srv, &lifecycle.l2_probe_cache);
-        final_urls.insert(write_url);
+        if finalized_urls.insert(write_url.clone()) {
+            let _ = sync_client::post_lock_commit_finalize(
+                client,
+                &write_url,
+                &anchor_id,
+                &next_manifest,
+                &imported.import_snapshots,
+                &imported.import_quorum_certificates,
+            )
+            .await;
+        }
     }
-    for url in final_urls {
-        let _ =
-            sync_client::post_lock_commit_finalize(client, &url, &anchor_id, &next_manifest).await;
+    for srv in &manifest.servers {
+        let (write_url, _) = resolve_server_locator(srv, &lifecycle.l2_probe_cache);
+        if finalized_urls.insert(write_url.clone()) {
+            let _ = sync_client::post_lock_commit_finalize(
+                client,
+                &write_url,
+                &anchor_id,
+                &next_manifest,
+                &[],
+                &[],
+            )
+            .await;
+        }
     }
 
     let new_rev = next_manifest.revision;
@@ -602,7 +979,7 @@ async fn drive_active_rotation(
         return Ok(outcome);
     }
 
-    let (proposal, (imported_state_hash, import_acks)) = match phase {
+    let (proposal, imported_bundle) = match phase {
         StoredRotationPhase::Proposed {
             proposal,
             effective_at_secs,
@@ -625,6 +1002,8 @@ async fn drive_active_rotation(
             proposal,
             imported_state_hash_hex,
             import_acks,
+            import_snapshots,
+            import_quorum_certificates,
         } => {
             let imported_state_hash =
                 decode_hex_fixed::<32>(&imported_state_hash_hex).map_err(lifecycle_err)?;
@@ -634,7 +1013,15 @@ async fn drive_active_rotation(
                 &proposal,
                 &imported_state_hash,
             )?;
-            (proposal, (imported_state_hash, import_acks))
+            (
+                proposal,
+                ImportedStateBundle {
+                    imported_state_hash,
+                    import_acks,
+                    import_snapshots,
+                    import_quorum_certificates,
+                },
+            )
         }
     };
 
@@ -644,8 +1031,7 @@ async fn drive_active_rotation(
         &anchor_hex,
         manifest,
         proposal,
-        imported_state_hash,
-        import_acks,
+        imported_bundle,
     )
     .await
 }
@@ -747,7 +1133,7 @@ async fn initiate_rotation_proposal(
 }
 
 struct TickScanContext {
-    anchors_to_check: Vec<(String, AnchorManifest, Option<StoredGuarantorRole>, bool)>,
+    anchors_to_check: Vec<(String, AnchorManifest, Option<StoredCosignerRole>, bool)>,
     offenders: ServerOffenderList,
     known_source_prio_by_url: BTreeMap<String, u8>,
     own_write_url_norm: Option<String>,
@@ -791,14 +1177,14 @@ fn collect_lifecycle_tick_anchors(
                 .save_internal_lifecycle(service, internal_lc, password)
                 .map_err(FrontendError::from)?;
             let lc = load_lifecycle_state(service, password)?;
-            let anchors: Vec<(String, AnchorManifest, Option<StoredGuarantorRole>, bool)> = service
+            let anchors: Vec<(String, AnchorManifest, Option<StoredCosignerRole>, bool)> = service
                 .with_wallet(|w| {
                     w.profile
                         .l2_anchor_manifests
                         .iter()
                         .map(|(aid, m)| {
                             let has_creator = w.profile.l2_anchor_nonces.contains_key(aid);
-                            let g_role = lc.guarantor_roles.get(aid).cloned();
+                            let g_role = lc.cosigner_roles.get(aid).cloned();
                             (aid.clone(), m.clone(), g_role, has_creator)
                         })
                         .collect()
@@ -945,7 +1331,13 @@ async fn probe_anchor_committee_health(
                             resolve_server_locator(srv, &internal_lc.l2_probe_cache).0;
                         is_healthy_now = true;
                     } else {
-                        match classify_server_probe_info(&info, &lock_hex, &admin_hex, now_secs) {
+                        match classify_server_probe_info(
+                            &info,
+                            &lock_hex,
+                            &admin_hex,
+                            &active_write_url,
+                            now_secs,
+                        ) {
                             ServerProbeOutcome::Healthy => {
                                 is_healthy_now = true;
                             }
@@ -958,7 +1350,13 @@ async fn probe_anchor_committee_health(
                         }
                     }
                 } else {
-                    match classify_server_probe_info(&info, &lock_hex, &admin_hex, now_secs) {
+                    match classify_server_probe_info(
+                        &info,
+                        &lock_hex,
+                        &admin_hex,
+                        &active_write_url,
+                        now_secs,
+                    ) {
                         ServerProbeOutcome::Healthy => {
                             is_healthy_now = true;
                             if let Some(ref lock_info) = info.lock {
@@ -1030,7 +1428,9 @@ async fn probe_anchor_committee_health(
     }
 
     let last_creator_activity_secs = compute_quorum_creator_activity_secs(
-        manifest.issued_at_ms / 1_000,
+        manifest
+            .latest_creator_activity_secs()
+            .unwrap_or(manifest.issued_at_ms / 1_000),
         &reported_creator_activities,
         manifest.threshold,
         now_secs,
@@ -1060,7 +1460,7 @@ fn derive_anchor_authority_keys(
     session: &crate::session::SessionToken,
     anchor_hex: &str,
     has_creator: bool,
-    g_role_opt: Option<&StoredGuarantorRole>,
+    g_role_opt: Option<&StoredCosignerRole>,
     password: Option<&str>,
 ) -> Result<AnchorAuthorityKeys, FrontendError> {
     state.with_session_required(
@@ -1085,8 +1485,8 @@ fn derive_anchor_authority_keys(
                         };
                         let g_sk = g_role_opt.and_then(|r| {
                             let nb = hex::decode(&r.context_nonce_hex).ok()?;
-                            let sk = l2_rotation::derive_guarantor_mig_signing_key(id, &nb).ok()?;
-                            Some((r.guarantor_index, sk))
+                            let sk = l2_rotation::derive_cosigner_mig_signing_key(id, &nb).ok()?;
+                            Some((r.cosigner_index, sk))
                         });
                         (c_sk, g_sk)
                     },
@@ -1109,7 +1509,7 @@ async fn evaluate_and_initiate_anchor_rotation(
     ctx: &TickScanContext,
 ) -> Result<(), FrontendError> {
     if failed_lock_pubs.is_empty() {
-        if manifest.authority.guarantor_mig_pubs.is_empty() && manifest.servers.len() < 3 {
+        if manifest.authority.cosigner_mig_pubs.is_empty() && manifest.servers.len() < 3 {
             if let Some(ref c_sk) = creator_sk_opt {
                 if let Some(growth_prop) = select_auto_growth_proposal(
                     anchor_id,
@@ -1175,8 +1575,9 @@ pub(crate) async fn run_lifecycle_tick_core(
         },
     )?;
 
-    // 1. Online Guarantor Automatic Veto check (§5.4)
-    check_guarantor_vetoes(state, session, client, now_secs, password).await?;
+    // 1. Online Co-Signer & Creator Automatic Veto checks (§5.4 / PLAN-03)
+    check_cosigner_vetoes(state, session, client, now_secs, password).await?;
+    check_creator_vetoes(state, session, client, now_secs, password).await?;
 
     // 2. Collect tracked anchors
     let Some(ctx) = collect_lifecycle_tick_anchors(
@@ -1373,7 +1774,7 @@ pub(crate) fn build_status_dto(
                         anchor_id: aid.clone(),
                         revision: m.revision,
                         reduced_guarantor_protection: m
-                            .has_reduced_guarantor_protection()
+                            .has_reduced_cosigner_protection()
                             .unwrap_or(false),
                         unhealthy_servers: health
                             .map(|h| h.unhealthy_since_by_lock_pub.keys().cloned().collect())
@@ -1398,7 +1799,7 @@ pub(crate) fn build_status_dto(
     Ok(FrontendL2LifecycleStatusDto {
         last_tick_secs: internal_lc.l2_last_tick_secs,
         tracked_anchors_count: anchors.len(),
-        guarantor_roles_count: lc.guarantor_roles.len(),
+        guarantor_roles_count: lc.cosigner_roles.len(),
         server_offenders_count: offenders.records.len(),
         auto_vetoes_sent: lc.auto_vetoes_sent,
         last_veto_reason: lc.last_veto_reason.clone(),

@@ -1,6 +1,7 @@
 import { FileSignature, History, CheckCircle2, Trash2, MapPin, Building2, ExternalLink } from 'lucide-react';
 import { Card } from '../ui/Card';
 import { HelpIcon } from '../ui/HelpIcon';
+import { ExternalContactLink } from '../ui/ExternalContactLink';
 import { Advanced } from '../ui/Advanced';
 import { TechId } from '../ui/TechId';
 import { useTranslation } from 'react-i18next';
@@ -14,6 +15,7 @@ interface TimelineSectionProps {
   displayCurrency: string;
   onRemoveSignature: (id: string) => void;
   voucherStatus: VoucherStatus;
+  isOwnVoucher?: boolean;
 }
 
 export function TimelineSection({
@@ -21,7 +23,8 @@ export function TimelineSection({
   transactions,
   displayCurrency,
   onRemoveSignature,
-  voucherStatus
+  voucherStatus,
+  isOwnVoucher = false,
 }: TimelineSectionProps) {
   const { t } = useTranslation();
   const formatDateTime = (iso?: string) => iso ? new Date(iso).toLocaleString() : t('common.na');
@@ -30,6 +33,11 @@ export function TimelineSection({
       ? voucherStatus
       : Object.keys(voucherStatus || {})[0] || ''
   ).toLowerCase();
+  const isUnspentCreatorDraft =
+    Boolean(isOwnVoucher) &&
+    normalizedStatus === 'active' &&
+    transactions.length === 1 &&
+    transactions[0]?.tType === 'init';
 
   return (
     <div className="space-y-6">
@@ -109,15 +117,14 @@ export function TimelineSection({
                         )}
                         {sig.details?.url?.trim() &&
                           (safeUrl ? (
-                            <a
-                              href={safeUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-0.5 text-theme-primary hover:underline"
+                            <ExternalContactLink
+                              kind="url"
+                              value={sig.details.url.trim()}
+                              className="inline-flex items-center gap-0.5 text-theme-primary hover:underline cursor-pointer"
                             >
                               <ExternalLink size={10} />
                               <span>{safeUrl}</span>
-                            </a>
+                            </ExternalContactLink>
                           ) : (
                             <span>{sig.details.url.trim()}</span>
                           ))}
@@ -136,7 +143,7 @@ export function TimelineSection({
                   </div>
                   <div className="flex items-center gap-3 shrink-0">
                     <span className="text-[10px] font-bold text-theme-light opacity-60">{formatDateTime(sig.signatureTime)}</span>
-                    {normalizedStatus === "incomplete" && !isCreator && (
+                    {(normalizedStatus === "incomplete" || isUnspentCreatorDraft) && !isCreator && (
                       <button 
                         type="button"
                         className="p-1.5 rounded-lg opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-rose-50 text-rose-500 transition-all"
@@ -177,7 +184,7 @@ export function TimelineSection({
                   <div className="text-[9px] text-theme-light flex items-center justify-between gap-2 flex-wrap">
                     <span className="inline-flex items-center gap-1.5">
                       <span>{t('transfer.from')}:</span>
-                      {tItem.senderId ? <TechId value={tItem.senderId} kind="did" /> : <span>SYSTEM</span>}
+                      {tItem.senderId ? <TechId value={tItem.senderId} kind="did" /> : <span>{t('voucher.timelineSystem').toUpperCase()}</span>}
                     </span>
                     <span>{formatDateTime(tItem.tTime).split(',')[0]}</span>
                   </div>

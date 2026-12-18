@@ -187,6 +187,7 @@ fn complete_local_password_reset(
                 new_password,
                 lang,
                 local_instance_id,
+                Some(master_payload.target_did.as_str()),
             )
             .map_err(FrontendError::from)?;
 
@@ -366,7 +367,6 @@ async fn complete_found_sync_backup(
     let credentials = BackupRestoreCredentials::Mnemonic {
         phrase,
         passphrase: normalized_bip39_passphrase,
-        prefix: master_payload.user_prefix.as_deref(),
         language: lang,
     };
     let standards_dir = app_data_dir.join("voucher_standards");
@@ -478,7 +478,6 @@ async fn resolve_new_device_sync_phase(
             sync_inputs,
             phrase.to_string(),
             normalized_bip39_passphrase.map(str::to_string),
-            master_payload.user_prefix.clone(),
             Some(fe_lang),
             wallet_data_dir,
             tmp_restore_dir,
@@ -678,11 +677,11 @@ async fn create_seed_only_recovered_profile(
                 &final_name,
                 phrase,
                 normalized_bip39_passphrase,
-                master_payload.user_prefix.as_deref(),
                 &new_password,
                 lang,
                 local_instance_id,
                 true,
+                human_money_core::ProfileCreationOrigin::SeedOnlyRecovery,
             )
             .map_err(FrontendError::from)?;
 
@@ -856,7 +855,6 @@ pub async fn complete_social_recovery_impl(
     let (_, derived_identity) = human_money_core::Wallet::new_from_mnemonic(
         &phrase,
         normalized_bip39_passphrase,
-        master_payload.user_prefix.as_deref(),
         lang,
         "social_check".to_string(),
         false,

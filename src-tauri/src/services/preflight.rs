@@ -1,20 +1,12 @@
-use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use human_money_core::app_service::l2_intents::L2SendIntent;
 use human_money_core::app_service::AppService;
-use human_money_core::humoco_proto::{
-    causal::LockEntry,
-    crypto::DEFAULT_LOCK_POW_BASE_BITS,
-    manifest::AnchorManifest,
-    types::{LockPubKey, LockReceiptKind},
-};
+use human_money_core::humoco_proto::manifest::AnchorManifest;
 use rand::RngCore;
 
-use crate::gateway_resolver::{
-    dispatch_lock_committee_batches, summarize_intent_dispatch, IntentDispatchObservation,
-};
-use crate::l2_lifecycle::{is_server_key_revoked, record_equivocation_and_refresh_cache};
+use crate::gateway_resolver::{summarize_intent_dispatch, IntentDispatchObservation};
+use crate::l2_lifecycle::is_server_key_revoked;
 use crate::models::FrontendError;
 use crate::services::common::ensure_restore_l2_reconciled;
 use crate::state::AppState;
@@ -116,6 +108,113 @@ pub fn run_value_outflow_preflight(
     Ok(())
 }
 
+/// Builds a full hop-0 catch-up `entries` list and verified heal QCs from `intent.entries`
+/// (and optional wallet profile `l2_quorum_certificates`) when `intent.entries` already starts at
+/// hop 0 and a lagging server returned HTTP `422` (`missing_parent`).
+pub(crate) fn build_hop0_catchup_for_intent(
+    intent: &L2SendIntent,
+    pow_base_bits: u32,
+    profile_qcs: Option<
+        &std::collections::BTreeMap<
+            String,
+            Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+        >,
+    >,
+) -> Option<(
+    Vec<String>,
+    Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+)> {
+    if intent.entries.first().map(|e| e.depth) != Some(0) {
+        return None;
+    }
+    let mut entries = intent.entries.clone();
+    if pow_base_bits > 0 {
+        for entry in &mut entries {
+            let req_bits = human_money_core::humoco_proto::crypto::required_lock_pow_bits(
+                pow_base_bits,
+                entry.depth,
+            );
+            if !human_money_core::humoco_proto::crypto::verify_lock_pow(
+                &entry.slot,
+                &entry.child_lock,
+                entry.depth,
+                entry.pow_nonce,
+                req_bits,
+            ) {
+                entry.pow_nonce = human_money_core::humoco_proto::crypto::solve_lock_pow(
+                    &entry.slot,
+                    &entry.child_lock,
+                    entry.depth,
+                    req_bits,
+                    entry.pow_nonce,
+                    1u64 << 24,
+                )?;
+            }
+        }
+    }
+    let mut entries_hex = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let wire = entry.to_wire_bytes().ok()?;
+        entries_hex.push(hex::encode(wire));
+    }
+    let empty_qcs = std::collections::BTreeMap::new();
+    let qcs = human_money_core::services::l2_gateway::collect_verified_intent_heal_qcs(
+        intent,
+        profile_qcs.unwrap_or(&empty_qcs),
+    );
+    Some((entries_hex, qcs))
+}
+
+/// Lazily loads profile `l2_quorum_certificates` from the unlocked wallet session (if still
+/// active) and builds a hop-0 catch-up payload for `intent`.
+pub(crate) fn build_hop0_catchup_from_session(
+    state: &AppState,
+    session: &crate::session::SessionToken,
+    intent: &L2SendIntent,
+    pow_base_bits: u32,
+) -> Option<(
+    Vec<String>,
+    Vec<human_money_core::humoco_proto::types::QuorumCertificate>,
+)> {
+    if intent.entries.first().map(|e| e.depth) != Some(0) {
+        return None;
+    }
+    state
+        .with_session(session, |service| {
+            service
+                .with_wallet(|w| {
+                    build_hop0_catchup_for_intent(
+                        intent,
+                        pow_base_bits,
+                        Some(&w.profile.l2_quorum_certificates),
+                    )
+                })
+                .map_err(FrontendError::from)
+        })
+        .ok()
+        .flatten()
+        .flatten()
+        .or_else(|| build_hop0_catchup_for_intent(intent, pow_base_bits, None))
+}
+
+/// Checks whether a dispatch observed `507 bucket_entry_limit_reached` or series anchor usage,
+/// updating sealed `STORE_L2_LIFECYCLE` rollover tracking accordingly.
+pub(crate) fn record_series_dispatch_feedback(
+    service: &mut human_money_core::app_service::AppService,
+    intent: &L2SendIntent,
+    dispatch: &crate::gateway_resolver::CommitteeDispatchResult,
+    password: Option<&str>,
+) {
+    let anchor_hex = hex::encode(intent.anchor_id);
+    let hit_limit = dispatch
+        .rejected_errors
+        .iter()
+        .any(|(_, status, err)| *status == 507 && err == "bucket_entry_limit_reached");
+    if hit_limit {
+        crate::l2_lifecycle::mark_series_anchor_full(service, &anchor_hex, password);
+    }
+}
+
 /// Dispatches staged durable `L2SendIntent`s to their committee servers, handles `409 epoch_frozen`
 /// manifest upgrades and `410 revoked` relocations via the shared upgrade path, verifies competing
 /// entries resiliently, persists server equivocation proofs with delegation cache lookups, and
@@ -134,12 +233,15 @@ pub async fn dispatch_l2_send_intents(
     let client = crate::sync_client::create_sync_http_client();
     let now_ms = u64::try_from(chrono::Utc::now().timestamp_millis())
         .map_err(|_| FrontendError::from("Invalid verification time".to_string()))?;
-    let now_secs = now_ms / 1000;
     let mut l2_dispatch = Vec::with_capacity(intents.len());
 
     for intent in intents {
         let local_id = &intent.local_instance_id;
-        let (mut active_nonce, reqs_res, mut lifecycle, creator_id, guarantor_dids) = state
+        crate::intent_reconciliation::ensure_missing_cosigner_genesis_tickets_for_intent(
+            state, session, &client, local_id, password,
+        )
+        .await;
+        let (active_nonce, reqs_res, mut lifecycle, creator_id, guarantor_dids) = state
             .with_session_required(
                 session,
                 "Wallet session changed during L2 dispatch",
@@ -150,6 +252,7 @@ pub async fn dispatch_l2_send_intents(
                         &intent.anchor_id,
                         password,
                     )?;
+                    let offenders = state.get_or_load_server_offender_list(service, password)?;
                     let lifecycle = match state.get_or_load_internal_lifecycle(service, password) {
                         Ok(lc) => lc,
                         Err(err) => {
@@ -162,15 +265,27 @@ pub async fn dispatch_l2_send_intents(
                         }
                     };
                     let reqs_res = service
-                        .build_intent_committee_requests(local_id, &nonce, &known_heads, true)
+                        .build_intent_committee_request_chunks(
+                            local_id,
+                            &nonce,
+                            &known_heads,
+                            true,
+                            pow_base_bits,
+                        )
+                        .map(|mut reqs| {
+                            crate::intent_reconciliation::filter_offender_servers_from_chunks(
+                                &mut reqs,
+                                &offenders,
+                            );
+                            reqs
+                        })
                         .map_err(FrontendError::from);
                     let (creator_id, guarantor_dids) = service
                         .with_wallet(|w| {
-                            w.get_voucher_instance(local_id)
-                                .map(|inst| {
-                                    let creator = inst.voucher.creator_profile.id.clone();
-                                    let guarantors = inst
-                                        .voucher
+                            crate::intent_reconciliation::resolve_voucher_for_intent(w, intent)
+                                .map(|v| {
+                                    let creator = v.creator_profile.id.clone();
+                                    let guarantors = v
                                         .signatures
                                         .iter()
                                         .filter(|s| s.role.eq_ignore_ascii_case("guarantor"))
@@ -185,7 +300,7 @@ pub async fn dispatch_l2_send_intents(
                 },
             )?;
 
-        let requests = match reqs_res {
+        let request_chunks = match reqs_res {
             Ok(reqs) => reqs,
             Err(err) => {
                 log::warn!(
@@ -202,385 +317,66 @@ pub async fn dispatch_l2_send_intents(
             }
         };
 
-        let mut dispatch = dispatch_lock_committee_batches(
-            &client,
-            &requests,
-            Duration::from_secs(4),
-            &lifecycle.l2_probe_cache,
-        )
-        .await;
-        let mut all_competing_entries = dispatch.competing_entries.clone();
-        let mut all_receipts_for_equiv = dispatch.receipts.clone();
-        let mut all_equiv_proofs = dispatch.equivocation_proofs.clone();
-
-        // Handle `409 epoch_frozen` manifest upgrades and `410 revoked` relocations via shared path.
-        let upgrade = crate::checkout::resolve_manifest_upgrade_after_dispatch(
+        let Some(outcome) = crate::intent_reconciliation::dispatch_intent_waves_with_upgrade(
             state,
             session,
             &client,
-            &intent.anchor_id,
+            &mut lifecycle,
+            intent,
+            active_nonce,
+            &request_chunks,
             creator_id.as_deref(),
             &guarantor_dids,
-            &lifecycle,
-            &intent.manifest,
-            &dispatch,
+            pow_base_bits,
+            Duration::from_secs(4),
             password,
         )
-        .await?;
-
-        if upgrade.upgraded_manifest.is_some() || upgrade.relocated {
-            if let Some((newer_manifest, _)) = upgrade.upgraded_manifest {
-                let next_nonce = random_non_zero_nonce();
-                let (fresh_lc, next_reqs_opt) = state.with_session_required(
-                    session,
-                    "Wallet session changed during L2 manifest upgrade retry",
-                    |service| {
-                        let updated_reqs = match service
-                            .update_l2_anchor_manifest(newer_manifest.clone(), password)
-                        {
-                            Ok(_) => {
-                                let known_heads =
-                                    crate::state::load_known_head_receipts_for_anchor(
-                                        service,
-                                        &intent.anchor_id,
-                                        password,
-                                    )?;
-                                match service.build_intent_committee_requests(
-                                    local_id,
-                                    &next_nonce,
-                                    &known_heads,
-                                    true,
-                                ) {
-                                    Ok(reqs) => Some(reqs),
-                                    Err(err) => {
-                                        log::warn!(
-                                            "Rebuilding L2 intent requests after manifest upgrade failed for {}: {}",
-                                            local_id,
-                                            err
-                                        );
-                                        None
-                                    }
-                                }
-                            }
-                            Err(err) => {
-                                log::warn!(
-                                    "Persisting upgraded L2 anchor manifest failed for {}: {}",
-                                    local_id,
-                                    err
-                                );
-                                None
-                            }
-                        };
-                        let fresh_lc = state
-                            .get_or_load_internal_lifecycle(service, password)
-                            .map_err(FrontendError::from)?;
-                        Ok((fresh_lc, updated_reqs))
-                    },
-                )?;
-                lifecycle = fresh_lc;
-                if let Some(next_reqs) = next_reqs_opt {
-                    active_nonce = next_nonce;
-                    if !next_reqs.is_empty() {
-                        let dispatch2 = dispatch_lock_committee_batches(
-                            &client,
-                            &next_reqs,
-                            Duration::from_secs(4),
-                            &lifecycle.l2_probe_cache,
-                        )
-                        .await;
-                        all_competing_entries.extend(dispatch2.competing_entries.iter().cloned());
-                        all_receipts_for_equiv.extend(dispatch2.receipts.iter().cloned());
-                        all_equiv_proofs.extend(dispatch2.equivocation_proofs.iter().cloned());
-                        dispatch = dispatch2;
-                    } else {
-                        dispatch = crate::gateway_resolver::CommitteeDispatchResult::default();
-                    }
-                }
-            } else {
-                lifecycle = state.with_session_required(
-                    session,
-                    "Wallet session changed during L2 relocation retry",
-                    |service| {
-                        state
-                            .get_or_load_internal_lifecycle(service, password)
-                            .map_err(FrontendError::from)
-                    },
-                )?;
-                let pending_retry_pubs: HashSet<LockPubKey> = dispatch
-                    .pending_retries
-                    .iter()
-                    .map(|(s, _)| s.lock_pub)
-                    .collect();
-                let retry_reqs: Vec<_> = requests
-                    .iter()
-                    .filter(|(s, _)| {
-                        upgrade.relocated_lock_pubs.contains(&s.lock_pub)
-                            || pending_retry_pubs.contains(&s.lock_pub)
-                    })
-                    .cloned()
-                    .collect();
-                if !retry_reqs.is_empty() {
-                    let dispatch2 = dispatch_lock_committee_batches(
-                        &client,
-                        &retry_reqs,
-                        Duration::from_secs(4),
-                        &lifecycle.l2_probe_cache,
-                    )
-                    .await;
-                    all_competing_entries.extend(dispatch2.competing_entries.iter().cloned());
-                    all_receipts_for_equiv.extend(dispatch2.receipts.iter().cloned());
-                    all_equiv_proofs.extend(dispatch2.equivocation_proofs.iter().cloned());
-                    crate::checkout::merge_receipts_dedup(
-                        &mut dispatch.receipts,
-                        dispatch2.receipts,
-                    );
-                }
-            }
-        }
-
-        let (receipts_recorded_ok, has_verified_ok, has_verified_conflict) = if !dispatch
-            .receipts
-            .is_empty()
-            || !all_competing_entries.is_empty()
-            || !all_receipts_for_equiv.is_empty()
-            || !all_equiv_proofs.is_empty()
-        {
-            state.with_session_required(
-                session,
-                "Wallet session changed before L2 intent receipts could be persisted",
-                |service| {
-                    crate::state::record_known_head_receipts(
-                        service,
-                        &intent.anchor_id,
-                        &all_receipts_for_equiv,
-                        password,
-                    )?;
-
-                    if let Some(proof) =
-                        human_money_core::services::l2_gateway::detect_equivocation(
-                            &all_receipts_for_equiv,
-                        )
-                    {
-                        all_equiv_proofs.push(proof);
-                    }
-                    for proof in &all_equiv_proofs {
-                        if let Err(err) = record_equivocation_and_refresh_cache(
-                            state,
-                            service,
-                            &lifecycle.l2_probe_cache,
-                            proof,
-                            now_secs.max(1),
-                            password,
-                        ) {
-                            log::warn!(
-                                "Failed to persist server equivocation proof: {}",
-                                err.message
-                            );
-                        }
-                    }
-
-                    let offenders = state.get_or_load_server_offender_list(service, password)?;
-                    let current_intent = match service.pending_l2_send_intent(local_id) {
-                        Ok(ci) => ci,
-                        Err(err) => {
-                            log::warn!(
-                                "Pending L2 send intent {} missing when recording receipts: {}",
-                                local_id,
-                                err
-                            );
-                            return Ok((false, false, false));
-                        }
-                    };
-
-                    let valid_slots: HashSet<[u8; 32]> =
-                        current_intent.entries.iter().map(|e| e.slot).collect();
-                    let voucher_opt = service
-                        .with_wallet(|w| {
-                            let mut v_opt = current_intent
-                                .created_change_local_id
-                                .as_deref()
-                                .and_then(|cid| w.get_voucher_instance(cid))
-                                .or_else(|| w.get_voucher_instance(local_id))
-                                .map(|i| i.voucher.clone());
-                            if let (Some(ref mut v), Ok(intent_tx)) = (
-                                &mut v_opt,
-                                serde_json::from_slice::<
-                                    human_money_core::models::voucher::Transaction,
-                                >(
-                                    &current_intent.transaction_bytes
-                                ),
-                            ) {
-                                if !v.transactions.iter().any(|t| t.t_id == intent_tx.t_id) {
-                                    v.transactions.push(intent_tx);
-                                }
-                            }
-                            v_opt
-                        })
-                        .map_err(FrontendError::from)?;
-
-                    type CompetingEntryKey = ([u8; 32], [u8; 32], [u8; 32]);
-                    let mut verified_competing_by_key: HashMap<CompetingEntryKey, LockEntry> =
-                        HashMap::new();
-                    if let Some(ref voucher) = voucher_opt {
-                        for ce in all_competing_entries
-                            .iter()
-                            .filter(|ce| valid_slots.contains(&ce.slot))
-                        {
-                            let Ok(ce_hash) = ce.entry_hash() else {
-                                continue;
-                            };
-                            let valid = voucher.transactions.iter().rev().any(|hop_tx| {
-                                let Ok(ds_tag) =
-                                    human_money_core::services::l2_gateway::derive_challenge_tag_bytes(
-                                        hop_tx,
-                                    )
-                                else {
-                                    return false;
-                                };
-                                if human_money_core::humoco_proto::derive_slot(
-                                    &intent.anchor_id,
-                                    &ds_tag,
-                                ) != ce.slot
-                                {
-                                    return false;
-                                }
-                                let Ok(local_t_id) =
-                                    human_money_core::crypto::decode_bs58_fixed::<32>(
-                                        &hop_tx.t_id,
-                                        "hop.t_id",
-                                    )
-                                else {
-                                    return false;
-                                };
-                                if ce.child_lock == local_t_id {
-                                    return false;
-                                }
-                                human_money_core::services::l2_gateway::verify_competing_entry_and_build_fingerprint(
-                                    &intent.anchor_id,
-                                    &ds_tag,
-                                    ce,
-                                    voucher,
-                                    Some(&current_intent.manifest.authority.creator_mig_pub),
-                                    DEFAULT_LOCK_POW_BASE_BITS,
-                                )
-                                .is_ok()
-                            });
-                            if valid {
-                                verified_competing_by_key
-                                    .entry((ce.slot, ce.child_lock, ce_hash))
-                                    .or_insert_with(|| ce.clone());
-                            }
-                        }
-                    }
-
-                    let Ok(committee) = current_intent.manifest.committee() else {
-                        return Ok((false, false, false));
-                    };
-                    let admin_by_lock: HashMap<LockPubKey, [u8; 32]> = current_intent
-                        .manifest
-                        .servers
-                        .iter()
-                        .map(|s| (s.lock_pub, s.admin_pub))
-                        .collect();
-
-                    let mut filtered_receipts = Vec::new();
-                    let mut chosen_competing: Option<LockEntry> = None;
-                    for r in &dispatch.receipts {
-                        let Some(matched_entry) =
-                            current_intent.entries.iter().find(|e| e.slot == r.slot)
-                        else {
-                            continue;
-                        };
-                        let Ok(matched_entry_hash) = matched_entry.entry_hash() else {
-                            continue;
-                        };
-                        if !committee.contains(&r.lock_pub)
-                            || is_server_key_revoked(
-                                &offenders,
-                                &r.lock_pub,
-                                admin_by_lock.get(&r.lock_pub),
-                            )
-                            || r.bucket
-                                != human_money_core::humoco_proto::derive_bucket(
-                                    &intent.anchor_id,
-                                    &r.lock_pub,
-                                )
-                            || r.recipient_nonce != active_nonce
-                            || r.write_seq == 0
-                            || r.retain_until_quarter
-                                != current_intent.manifest.retain_until_quarter
-                            || !r.verify_signature()
-                        {
-                            continue;
-                        }
-                        let is_conflict = r.kind == LockReceiptKind::ConflictSeen
-                            || r.child_lock != matched_entry.child_lock
-                            || (r.kind == LockReceiptKind::FirstWrite
-                                && r.entry_hash != matched_entry_hash);
-                        if is_conflict {
-                            let Some(verified_ce) =
-                                verified_competing_by_key.get(&(r.slot, r.child_lock, r.entry_hash))
-                            else {
-                                continue;
-                            };
-                            if chosen_competing.is_none() {
-                                chosen_competing = Some(verified_ce.clone());
-                            }
-                        }
-                        filtered_receipts.push(r.clone());
-                    }
-
-                    if filtered_receipts.is_empty() {
-                        let nothing_expected =
-                            dispatch.receipts.is_empty() && all_competing_entries.is_empty();
-                        return Ok((nothing_expected, false, false));
-                    }
-
-                    let verified_conflict = chosen_competing.is_some();
-                    match service.record_intent_server_receipts(
-                        local_id,
-                        &active_nonce,
-                        &filtered_receipts,
-                        chosen_competing.as_ref(),
-                        pow_base_bits,
-                        now_ms,
-                        password,
-                    ) {
-                        Ok((_, Some(equiv_proof))) => {
-                            if let Err(err) = record_equivocation_and_refresh_cache(
-                                state,
-                                service,
-                                &lifecycle.l2_probe_cache,
-                                &equiv_proof,
-                                now_secs.max(1),
-                                password,
-                            ) {
-                                log::warn!(
-                                    "Failed to persist server equivocation proof: {}",
-                                    err.message
-                                );
-                            }
-                            Ok((true, true, verified_conflict))
-                        }
-                        Ok((_, None)) => Ok((true, true, verified_conflict)),
-                        Err(err) => {
-                            log::warn!("Recording L2 send intent receipts failed: {}", err);
-                            Ok((false, false, false))
-                        }
-                    }
-                },
-            )?
-        } else {
-            (true, false, false)
+        .await?
+        else {
+            return Err(FrontendError::from(
+                "Wallet session changed during L2 dispatch".to_string(),
+            ));
         };
 
-        let mut obs = summarize_intent_dispatch(local_id, &dispatch);
-        if !receipts_recorded_ok {
+        let record_out = match crate::intent_reconciliation::record_intent_dispatch_outcome(
+            state,
+            session,
+            &client,
+            &lifecycle,
+            intent,
+            &outcome.active_nonce,
+            &outcome.effective_manifest,
+            &outcome.evidence,
+            now_ms,
+            password,
+        )
+        .await
+        {
+            Ok(Some(rec)) => rec,
+            Ok(None) => {
+                return Err(FrontendError::from(
+                    "Wallet session changed before L2 intent receipts could be persisted"
+                        .to_string(),
+                ));
+            }
+            Err(err) => {
+                log::warn!("Recording L2 send intent receipts failed: {}", err.message);
+                crate::intent_reconciliation::IntentRecordOutcome {
+                    receipts_recorded_ok: false,
+                    has_verified_ok: false,
+                    has_verified_conflict: false,
+                    expired_by_retention: false,
+                }
+            }
+        };
+
+        let mut obs = summarize_intent_dispatch(local_id, &outcome.evidence.dispatch);
+        if !record_out.receipts_recorded_ok {
             obs.status = "pending".to_string();
-        } else if has_verified_conflict {
+        } else if record_out.has_verified_conflict {
             obs.status = "conflict".to_string();
         } else if obs.status == "conflict" {
-            obs.status = if has_verified_ok {
+            obs.status = if record_out.has_verified_ok {
                 "confirmed".to_string()
             } else {
                 "pending".to_string()
@@ -612,6 +408,7 @@ mod tests {
         test_utils::{self, ACTORS},
         NewVoucherData,
     };
+    use std::collections::HashMap;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -619,13 +416,13 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn make_creator_server_entry(addr: std::net::SocketAddr, sk: &SigningKey) -> ServerEntry {
-        ServerEntry {
-            write_url: format!("http://{addr}/sync.php"),
-            read_url: format!("http://{addr}/d"),
-            admin_pub: sk.verifying_key().to_bytes(),
-            lock_pub: sk.verifying_key().to_bytes(),
-            nominated_by: NominatedBy::Creator,
-        }
+        crate::sync_client::signed_server_entry_for_test(
+            format!("http://{addr}/sync.php"),
+            format!("http://{addr}/d"),
+            sk,
+            sk.verifying_key().to_bytes(),
+            NominatedBy::Creator,
+        )
     }
 
     fn register_anchored_voucher(
@@ -646,10 +443,9 @@ mod tests {
             revision: 1,
             threshold: 1,
             servers: vec![make_creator_server_entry(addr, sk)],
-            successors: vec![],
             authority: AnchorAuthority {
                 creator_mig_pub: mig_sk.verifying_key().to_bytes(),
-                guarantor_mig_pubs: vec![],
+                cosigner_mig_pubs: vec![],
             },
             migration_chain: vec![],
             issued_at_ms: 1_760_000_000_000,
@@ -662,6 +458,7 @@ mod tests {
             issued_at: 1_760_000_000,
             lock_pub: sk.verifying_key().to_bytes(),
             sig: [0u8; 64],
+            bound_root_slot: None,
         };
         ticket.sig = sk.sign(&ticket.digest()).to_bytes();
         service
@@ -696,7 +493,7 @@ mod tests {
             )
             .unwrap();
         let local_id = service
-            .with_wallet_and_identity(|w, id| w.list_vouchers(Some(id), None, None, None))
+            .with_wallet_and_identity(|w, id| w.list_vouchers(id, None, None, None))
             .unwrap()[0]
             .local_instance_id
             .clone();
@@ -717,7 +514,6 @@ mod tests {
             manifest_rev1,
             1,
             vec![make_creator_server_entry(addr2, sk2)],
-            Vec::new(),
             1_760_000_050,
             creator_mig_sk,
         )
@@ -725,6 +521,7 @@ mod tests {
         let state_hash = human_money_core::humoco_proto::compute_import_union_state_hash(
             &anchor_id,
             2,
+            None,
             &std::collections::BTreeMap::new(),
         )
         .unwrap();
@@ -902,6 +699,7 @@ mod tests {
             write_seq: 0,
             bucket_head: [0u8; 32],
             retain_until_quarter: retain_q,
+            manifest_revision: 1,
             sig: [0u8; 64],
         };
         let s2_hits = Arc::new(AtomicUsize::new(0));
@@ -965,23 +763,24 @@ mod tests {
         s3_sk: &SigningKey,
         threshold: u8,
     ) -> AnchorManifest {
-        let mk = |n: u8, sk: &SigningKey| ServerEntry {
-            write_url: format!("https://s{n}.example/sync.php"),
-            read_url: format!("https://s{n}.example/d"),
-            admin_pub: sk.verifying_key().to_bytes(),
-            lock_pub: sk.verifying_key().to_bytes(),
-            nominated_by: NominatedBy::Creator,
+        let mk = |n: u8, sk: &SigningKey| {
+            crate::sync_client::signed_server_entry_for_test(
+                format!("https://s{n}.example/sync.php"),
+                format!("https://s{n}.example/d"),
+                sk,
+                sk.verifying_key().to_bytes(),
+                NominatedBy::Creator,
+            )
         };
         AnchorManifest {
             revision: 1,
             threshold,
             servers: vec![mk(1, s1_sk), mk(2, s2_sk), mk(3, s3_sk)],
-            successors: vec![],
             authority: AnchorAuthority {
                 creator_mig_pub: SigningKey::from_bytes(&[41u8; 32])
                     .verifying_key()
                     .to_bytes(),
-                guarantor_mig_pubs: vec![],
+                cosigner_mig_pubs: vec![],
             },
             migration_chain: vec![],
             issued_at_ms: 1_760_000_000_000,
@@ -1052,11 +851,11 @@ mod tests {
                 proof: ProofOfDoubleSpend {
                     proof_id: "proof-h5-pre".to_string(),
                     offender_id: bob_did.to_string(),
-                    suspected_identity: None,
                     fork_point_prev_hash: "00".repeat(32),
+                    ds_tag: "11".repeat(32),
                     conflicting_transactions: Vec::new(),
                     fingerprints: Vec::new(),
-                    victim_witnesses: Vec::new(),
+                    relay_evidence: None,
                     deletable_at: "2099-01-01T00:00:00Z".to_string(),
                     reporter_id: alice_did,
                     report_timestamp: "2026-01-01T00:00:00Z".to_string(),
@@ -1069,6 +868,7 @@ mod tests {
                 local_override: false,
                 local_note: None,
                 conflict_role: ConflictRole::default(),
+                origin: Default::default(),
             },
         );
         let offender_err = run_value_outflow_preflight(
@@ -1191,5 +991,216 @@ mod tests {
         )
         .expect_err("1 healthy / threshold 2 must return anchorQuorumUnhealthy");
         assert_eq!(unhealthy_err.code, "error.l2.anchorQuorumUnhealthy");
+    }
+
+    #[test]
+    fn plan04_hop0_catchup_finds_voucher_via_target_child_fallback_on_non_split() {
+        let dir_guard = TempDirGuard(crate::test_support::temp_test_dir(
+            "preflight_catchup_fallback",
+        ));
+        let bob_guard = TempDirGuard(crate::test_support::temp_test_dir(
+            "preflight_catchup_fallback_bob",
+        ));
+        let pw = "pw-catchup-fallback";
+        let (mut alice, _) =
+            test_utils::setup_service_with_profile(&dir_guard.0, &ACTORS.alice, "Alice", pw);
+        let (bob, _) = test_utils::setup_service_with_profile(&bob_guard.0, &ACTORS.bob, "Bob", pw);
+        alice.unlock_session(pw, 600).unwrap();
+
+        let s1_sk = SigningKey::from_bytes(&[71u8; 32]);
+        let s2_sk = SigningKey::from_bytes(&[72u8; 32]);
+        let s3_sk = SigningKey::from_bytes(&[73u8; 32]);
+        let mut manifest = make_three_server_manifest(&s1_sk, &s2_sk, &s3_sk, 2);
+        let retain_q = human_money_core::humoco_proto::encode_quarter(2035, 4).unwrap();
+        manifest.retain_until_quarter = retain_q;
+        let anchor_nonce = [9u8; 32];
+        let creator_mig_sk = alice
+            .with_wallet_and_identity(|_, id| {
+                human_money_core::services::l2_gateway::derive_anchor_mig_signing_key(
+                    id,
+                    &anchor_nonce,
+                )
+            })
+            .unwrap()
+            .unwrap();
+        manifest.authority.creator_mig_pub = creator_mig_sk.verifying_key().to_bytes();
+        let aid = manifest.rev1_anchor_id().unwrap();
+        let tickets: Vec<human_money_core::humoco_proto::GenesisTicket> = [&s1_sk, &s2_sk, &s3_sk]
+            .iter()
+            .map(|sk| {
+                let mut t = human_money_core::humoco_proto::GenesisTicket {
+                    anchor_id: aid,
+                    retain_until_quarter: retain_q,
+                    issued_at: 1_760_000_000,
+                    lock_pub: sk.verifying_key().to_bytes(),
+                    bound_root_slot: None,
+                    sig: [0u8; 64],
+                };
+                t.sig = sk.sign(&t.digest()).to_bytes();
+                t
+            })
+            .collect();
+        alice
+            .register_l2_anchor_template_with_nonce(
+                manifest.clone(),
+                tickets,
+                Some(&anchor_nonce),
+                Some(pw),
+            )
+            .unwrap();
+
+        let toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+        let mut stds = HashMap::new();
+        stds.insert(
+            human_money_core::test_utils::REGULAR_TEST_STANDARD
+                .0
+                .immutable
+                .identity
+                .uuid
+                .clone(),
+            toml.clone(),
+        );
+        let alice_id = alice.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let bob_id = bob.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let v = alice
+            .create_new_voucher(
+                &toml,
+                human_money_core::models::voucher::NewVoucherData {
+                    creator_profile: human_money_core::models::profile::PublicProfile {
+                        id: Some(alice_id),
+                        ..Default::default()
+                    },
+                    nominal_value: human_money_core::models::voucher::ValueDefinition {
+                        amount: "50".into(),
+                        ..Default::default()
+                    },
+                    validity_duration: Some("P2Y".into()),
+                    layer2_anchor: Some(aid),
+                    ..Default::default()
+                },
+                Some(pw),
+            )
+            .unwrap();
+        let init = &v.transactions[0];
+        let ds_tag =
+            human_money_core::services::l2_gateway::derive_challenge_tag_bytes(init).unwrap();
+        let root_slot = human_money_core::humoco_proto::derive_slot(&aid, &ds_tag);
+        let gen_pub = human_money_core::crypto::decode_bs58_fixed::<32>(
+            init.sender_ephemeral_pub.as_deref().unwrap(),
+            "gen_pub",
+        )
+        .unwrap();
+        let root_mig_sig = human_money_core::services::l2_gateway::sign_root_mig_auth(
+            &creator_mig_sk,
+            &aid,
+            &root_slot,
+            &gen_pub,
+        );
+        alice
+            .register_l2_root_mig_sig(&init.t_id, root_mig_sig, Some(pw))
+            .unwrap();
+        let orig_lid = alice
+            .with_wallet(|w| {
+                w.voucher_store
+                    .vouchers
+                    .iter()
+                    .find(|(_, inst)| inst.voucher.voucher_id == v.voucher_id)
+                    .map(|(k, _)| k.clone())
+                    .unwrap()
+            })
+            .unwrap();
+        alice
+            .create_transfer_bundle_with_l2_intents(
+                human_money_core::wallet::types::MultiTransferRequest {
+                    recipient_id: bob_id,
+                    sources: vec![human_money_core::wallet::types::SourceTransfer {
+                        local_instance_id: orig_lid.clone(),
+                        amount_to_send: "20".into(),
+                    }],
+                    notes: None,
+                    sender_profile_name: None,
+                    use_privacy_mode: Some(false),
+                    wot_sync_json: None,
+                    contact_card_json: None,
+                },
+                &stds,
+                None,
+                Some(pw),
+                0,
+            )
+            .unwrap();
+
+        let mut intent = alice.pending_l2_send_intent(&orig_lid).unwrap();
+        // Force stored voucher lookup IDs to miss, proving hop-0 catchup depends purely on `intent.entries`
+        // and re-mines `pow_nonce` in-place when `pow_base_bits` increases.
+        intent.created_change_local_id = Some("non-existent-change-id".into());
+        intent.local_instance_id = "non-existent-orig-id".into();
+        let (entries, _) = build_hop0_catchup_for_intent(&intent, 8, None)
+            .expect("hop-0 intent catchup must succeed purely from intent.entries");
+        assert!(entries.len() >= 2);
+        for hex_entry in &entries {
+            let wire = hex::decode(hex_entry).unwrap();
+            let entry = human_money_core::humoco_proto::LockEntry::from_wire_bytes(&wire).unwrap();
+            let req_bits =
+                human_money_core::humoco_proto::crypto::required_lock_pow_bits(8, entry.depth);
+            assert!(
+                human_money_core::humoco_proto::crypto::verify_lock_pow(
+                    &entry.slot,
+                    &entry.child_lock,
+                    entry.depth,
+                    entry.pow_nonce,
+                    req_bits,
+                ),
+                "re-mined catchup entry at depth {} must satisfy >= {req_bits} bits PoW",
+                entry.depth
+            );
+        }
+        // Negative boundary: catchup starting at depth > 0 must return None.
+        let mut non_hop0 = intent.clone();
+        non_hop0.entries[0].depth = 1;
+        assert!(
+            build_hop0_catchup_for_intent(&non_hop0, 0, None).is_none(),
+            "depth > 0 intent entries must not produce a hop-0 catchup batch"
+        );
+
+        // Positive + Negative QC filtering: verified hop-0 QC from profile_qcs MUST be preserved,
+        // while a forged-signature QC MUST be dropped.
+        let e0 = &intent.entries[0];
+        let e0_hash = e0.entry_hash().unwrap();
+        let make_qc_receipt = |sk: &SigningKey, sig_override: Option<[u8; 64]>| {
+            let lp = sk.verifying_key().to_bytes();
+            let mut r = human_money_core::humoco_proto::types::LockReceipt {
+                kind: human_money_core::humoco_proto::types::LockReceiptKind::FirstWrite,
+                lock_pub: lp,
+                bucket: human_money_core::humoco_proto::derive_bucket(&aid, &lp),
+                slot: e0.slot,
+                child_lock: e0.child_lock,
+                entry_hash: e0_hash,
+                retain_until_quarter: retain_q,
+                manifest_revision: manifest.revision,
+                write_seq: 1,
+                bucket_head: [7u8; 32],
+                recipient_nonce: [8u8; 32],
+                sig: [0u8; 64],
+            };
+            r.sig = sig_override.unwrap_or_else(|| sk.sign(&r.digest()).to_bytes());
+            r
+        };
+        let valid_qc = human_money_core::humoco_proto::types::QuorumCertificate {
+            slot: e0.slot,
+            child_lock: e0.child_lock,
+            receipts: vec![make_qc_receipt(&s1_sk, None), make_qc_receipt(&s2_sk, None)],
+        };
+        let mut forged_qc = valid_qc.clone();
+        forged_qc.child_lock = [0x99; 32];
+        let mut profile_qcs = std::collections::BTreeMap::new();
+        profile_qcs.insert(init.t_id.clone(), vec![forged_qc, valid_qc.clone()]);
+        let (_, returned_qcs) = build_hop0_catchup_for_intent(&intent, 8, Some(&profile_qcs))
+            .expect("hop-0 catchup with profile QCs must succeed");
+        assert_eq!(
+            returned_qcs,
+            vec![valid_qc],
+            "hop-0 catchup must preserve verified profile QC and filter forged QC"
+        );
     }
 }

@@ -6,7 +6,7 @@ use human_money_core::humoco_proto::{
     manifest::ServerEntry,
 };
 use human_money_core::models::layer2_api::{
-    LockEntry, ObservedSlotState, VoucherReconciliationResult,
+    AnchorManifest, LockEntry, ObservedSlotState, VoucherReconciliationResult,
 };
 use human_money_core::wallet::reconciliation::VoucherLockReadTarget;
 
@@ -19,12 +19,214 @@ use crate::{
 };
 
 #[derive(Debug, Clone)]
+pub(crate) enum OwnedOutgoingSlotObservation {
+    Entry(Box<LockEntry>),
+    ConfirmedEmpty {
+        responded_404: usize,
+        total_servers: usize,
+        threshold: u16,
+    },
+}
+
+impl OwnedOutgoingSlotObservation {
+    pub(crate) fn as_observed(&self) -> ObservedSlotState<'_> {
+        match self {
+            Self::Entry(entry) => ObservedSlotState::Entry(entry.as_ref()),
+            Self::ConfirmedEmpty {
+                responded_404,
+                total_servers,
+                threshold,
+            } => ObservedSlotState::ConfirmedEmpty {
+                responded_404: *responded_404,
+                total_servers: *total_servers,
+                threshold: *threshold,
+            },
+        }
+    }
+}
+
+/// Probes static `N` committee servers read-only for outgoing slot `k+1` of every anchored voucher
+/// in an incoming bundle prior to committing a recovery tolerance import (`force_accept = true`).
+pub(crate) async fn probe_incoming_bundle_outgoing_slots(
+    state: &AppState,
+    session: &crate::session::SessionToken,
+    bundle_data: &[u8],
+    password: Option<&str>,
+) -> Result<Vec<(String, OwnedOutgoingSlotObservation)>, FrontendError> {
+    let Some((mut probe_cache, offenders, targets)) = state.with_session(session, |service| {
+        let targets = service
+            .inspect_incoming_bundle_outgoing_targets(bundle_data)
+            .map_err(FrontendError::from)?;
+        if targets.is_empty() {
+            return Ok((
+                BTreeMap::new(),
+                humoco_wot::ServerOffenderList::default(),
+                Vec::new(),
+            ));
+        }
+        let lifecycle = state
+            .get_or_load_internal_lifecycle(service, password)
+            .map_err(FrontendError::from)?;
+        let offenders = state.get_or_load_server_offender_list(service, password)?;
+        Ok((lifecycle.l2_probe_cache, offenders, targets))
+    })?
+    else {
+        return Err(FrontendError::from(
+            "Wallet session changed before outgoing slot probe started".to_string(),
+        ));
+    };
+
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let client = sync_client::create_sync_probe_client();
+    let mut learned_probes = Vec::new();
+    let mut raw_results = Vec::with_capacity(targets.len());
+    for (local_id, target) in targets {
+        let probe = probe_voucher_static_lock(
+            &client,
+            &target,
+            &mut probe_cache,
+            &offenders,
+            &mut learned_probes,
+        )
+        .await;
+        raw_results.push((local_id, target, probe, false));
+    }
+
+    if !learned_probes.is_empty() {
+        let _ = state.mutate_internal_lifecycle_for_session(session, password, |lc| {
+            let mut changed = false;
+            for probe in std::mem::take(&mut learned_probes) {
+                if upsert_verified_locator_only(&mut lc.l2_probe_cache, probe) {
+                    changed = true;
+                }
+            }
+            changed
+        });
+    }
+
+    let mut discovered_by_anchor: BTreeMap<
+        [u8; 32],
+        Option<human_money_core::humoco_proto::manifest::AnchorManifest>,
+    > = BTreeMap::new();
+    for (local_id, target, probe, rotation_incomplete) in &mut raw_results {
+        if !probe.candidate_entries.is_empty() {
+            continue;
+        }
+        let discovered_opt = if let Some(cached) = discovered_by_anchor.get(&target.anchor_id) {
+            cached.clone()
+        } else {
+            let fetched = crate::l2_lifecycle::discover_anchor_manifest(
+                state,
+                session,
+                &client,
+                &target.anchor_id,
+                None,
+                &[],
+                password,
+            )
+            .await
+            .unwrap_or(None);
+            discovered_by_anchor.insert(target.anchor_id, fetched.clone());
+            fetched
+        };
+
+        let Some(discovered) = discovered_opt else {
+            continue;
+        };
+        let committee_changed = u16::from(discovered.threshold) != target.threshold
+            || discovered.servers.len() != target.server_paths.len()
+            || discovered
+                .servers
+                .iter()
+                .zip(target.server_paths.iter())
+                .any(|(a, (b, _))| a != b);
+        if !committee_changed {
+            continue;
+        }
+
+        let refreshed_target = state.with_session_required(
+            session,
+            "Wallet session changed during rotated outgoing slot target lookup",
+            |service| {
+                let updated_targets = service
+                    .inspect_incoming_bundle_outgoing_targets(bundle_data)
+                    .map_err(FrontendError::from)?;
+                Ok(updated_targets
+                    .into_iter()
+                    .find(|(id, _)| id == local_id)
+                    .map(|(_, t)| t))
+            },
+        )?;
+        if let Some(new_target) = refreshed_target {
+            *probe = probe_voucher_static_lock(
+                &client,
+                &new_target,
+                &mut probe_cache,
+                &offenders,
+                &mut learned_probes,
+            )
+            .await;
+            *target = new_target;
+        } else {
+            *rotation_incomplete = true;
+        }
+    }
+
+    if !learned_probes.is_empty() {
+        let _ = state.mutate_internal_lifecycle_for_session(session, password, |lc| {
+            let mut changed = false;
+            for probe in learned_probes {
+                if upsert_verified_locator_only(&mut lc.l2_probe_cache, probe) {
+                    changed = true;
+                }
+            }
+            changed
+        });
+    }
+
+    state.with_session_required(
+        session,
+        "Wallet session changed during outgoing slot probe verification",
+        |service| {
+            let mut observations = Vec::new();
+            for (voucher_id, _target, probe, rotation_incomplete) in raw_results {
+                let verified_entry = probe.candidate_entries.into_iter().find(|entry| {
+                    service
+                        .verify_incoming_bundle_outgoing_entry(bundle_data, &voucher_id, entry)
+                        .is_ok()
+                });
+                if let Some(entry) = verified_entry {
+                    observations.push((
+                        voucher_id,
+                        OwnedOutgoingSlotObservation::Entry(Box::new(entry)),
+                    ));
+                } else if !rotation_incomplete && probe.any_server_answered {
+                    observations.push((
+                        voucher_id,
+                        OwnedOutgoingSlotObservation::ConfirmedEmpty {
+                            responded_404: probe.responded_404,
+                            total_servers: probe.total_servers,
+                            threshold: probe.threshold,
+                        },
+                    ));
+                }
+            }
+            Ok(observations)
+        },
+    )
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct StaticReconcileSummary {
     pub active_anchored_count: usize,
     pub total_active_vouchers_count: usize,
     pub reconciled_spent_count: usize,
     pub all_resolved: bool,
     pub status: String, // "no_servers" | "no_anchored_vouchers" | "offline" | "partial" | "reconciled"
+    pub unspent_safe_proofs: Vec<(String, usize, usize, u16)>,
 }
 
 pub(super) struct StaticSlotProbeResult {
@@ -71,7 +273,7 @@ pub(super) async fn verify_and_cache_static_read_locator(
             }
         }
         let now_secs = sync_client::current_unix_timestamp();
-        if sync_client::verify_revocation_notice(rev, &admin_hex).is_ok()
+        if sync_client::verify_revocation_notice(rev, &admin_hex, &srv.write_url).is_ok()
             && rev.effective_at <= now_secs
         {
             return None;
@@ -114,6 +316,8 @@ pub(super) async fn verify_and_cache_static_read_locator(
         probed_at_secs: sync_client::current_unix_timestamp(),
         delegation: Some(del),
         error: None,
+        max_entries_per_bucket: None,
+        max_entries_per_bound_bucket: None,
     };
     upsert_verified_locator_only(probe_cache, probe.clone());
     learned_probes.push(probe);
@@ -210,11 +414,30 @@ pub(super) fn reconcile_static_probe_on_service(
         }
     }
 
-    match ObservedSlotState::verify_quorum_404_coverage(
-        probe.responded_404,
-        probe.total_servers,
-        probe.threshold,
-    ) {
+    let is_pending_reconciliation = service
+        .with_wallet(|wallet| {
+            wallet.get_voucher_instance(local_id).is_some_and(|inst| {
+                matches!(
+                    inst.status,
+                    human_money_core::wallet::instance::VoucherStatus::PendingReconciliation { .. }
+                )
+            })
+        })
+        .unwrap_or(true);
+    let coverage_res = if is_pending_reconciliation {
+        ObservedSlotState::verify_full_committee_404_coverage(
+            probe.responded_404,
+            probe.total_servers,
+            probe.threshold,
+        )
+    } else {
+        ObservedSlotState::verify_quorum_404_coverage(
+            probe.responded_404,
+            probe.total_servers,
+            probe.threshold,
+        )
+    };
+    match coverage_res {
         Ok(()) => {
             let observed = ObservedSlotState::ConfirmedEmpty {
                 responded_404: probe.responded_404,
@@ -307,7 +530,7 @@ pub(super) async fn probe_voucher_static_lock_with_discovery(
         {
             manifest_rev = Some(discovered.revision);
             reduced_protection = discovered
-                .has_reduced_guarantor_protection()
+                .has_reduced_cosigner_protection()
                 .unwrap_or(false);
             desc.target = rebuild_reconcile_read_target(state, session, &desc.local_id).await;
         }
@@ -340,7 +563,7 @@ pub(super) async fn probe_voucher_static_lock_with_discovery(
             if discovered.revision > current_rev {
                 manifest_rev = Some(discovered.revision);
                 reduced_protection = discovered
-                    .has_reduced_guarantor_protection()
+                    .has_reduced_cosigner_protection()
                     .unwrap_or(false);
                 if let Some(new_target) =
                     rebuild_reconcile_read_target(state, session, &desc.local_id).await
@@ -366,6 +589,36 @@ pub(super) async fn probe_voucher_static_lock_with_discovery(
     }
 }
 
+pub(crate) fn is_reconcilable_voucher_status(
+    status: &human_money_core::wallet::instance::VoucherStatus,
+) -> bool {
+    matches!(
+        status,
+        human_money_core::wallet::instance::VoucherStatus::Active
+            | human_money_core::wallet::instance::VoucherStatus::Expired
+            | human_money_core::wallet::instance::VoucherStatus::Incomplete { .. }
+            | human_money_core::wallet::instance::VoucherStatus::PendingReconciliation { .. }
+    )
+}
+
+pub(crate) fn has_pending_anchored_reconciliation_vouchers(
+    service: &human_money_core::app_service::AppService,
+) -> bool {
+    service
+        .with_wallet(|wallet| {
+            wallet.voucher_store.vouchers.values().any(|inst| {
+                matches!(
+                    inst.status,
+                    human_money_core::wallet::instance::VoucherStatus::PendingReconciliation {
+                        has_l2_anchor: true,
+                        ..
+                    }
+                )
+            })
+        })
+        .unwrap_or(true)
+}
+
 pub(crate) async fn reconcile_vouchers_via_static_locks(
     state: &AppState,
     session: &crate::session::SessionToken,
@@ -375,8 +628,8 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
     let filter_set: Option<HashSet<&str>> =
         filter_ids.map(|ids| ids.iter().map(|s| s.as_str()).collect());
 
-    let Some((mut probe_cache, offenders, descriptors, total_active_vouchers_count)) =
-        state.with_session(session, |service| {
+    let Some((mut probe_cache, mut offenders, descriptors, total_active_vouchers_count)) = state
+        .with_session(session, |service| {
             let lifecycle = state
                 .get_or_load_internal_lifecycle(service, password)
                 .map_err(FrontendError::from)?;
@@ -386,9 +639,7 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
                     let mut list = Vec::new();
                     let mut total_active = 0usize;
                     for (id, instance) in &wallet.voucher_store.vouchers {
-                        if instance.status
-                            != human_money_core::wallet::instance::VoucherStatus::Active
-                        {
+                        if !is_reconcilable_voucher_status(&instance.status) {
                             continue;
                         }
                         total_active += 1;
@@ -414,7 +665,7 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
                             .get(&hex::encode(anchor_id))
                             .map(|m| {
                                 (
-                                    m.has_reduced_guarantor_protection().unwrap_or(false),
+                                    m.has_reduced_cosigner_protection().unwrap_or(false),
                                     Some(m.revision),
                                 )
                             })
@@ -454,6 +705,7 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
             reconciled_spent_count: 0,
             all_resolved: true,
             status: "no_anchored_vouchers".to_string(),
+            unspent_safe_proofs: Vec::new(),
         });
     }
 
@@ -463,9 +715,52 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
     let mut inconclusive_count = 0usize;
     let mut any_committee_reachable = false;
     let mut learned_probes = Vec::new();
+    let mut unspent_safe_proofs = Vec::new();
 
-    for desc in descriptors {
+    for mut desc in descriptors {
         let local_id = desc.local_id.clone();
+        match confirm_voucher_chain_if_needed(
+            state,
+            session,
+            &client,
+            &mut desc,
+            &probe_cache,
+            &mut offenders,
+            false,
+            password,
+        )
+        .await
+        {
+            Ok(Some(dto)) => {
+                if !matches!(dto.status.as_str(), "offline" | "no_servers") {
+                    any_committee_reachable = true;
+                }
+                if dto.status == "conflict" {
+                    reconciled_spent_count += 1;
+                    continue;
+                }
+                if dto.status == "no_servers"
+                    || (dto.status == "offline" && desc.manifest_rev.is_none())
+                {
+                    unresolved_missing_count += 1;
+                }
+                inconclusive_count += 1;
+                continue;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                log::warn!(
+                    "Signed L2 chain confirmation failed for {}: {:?}",
+                    local_id,
+                    err
+                );
+                if !state.is_generation_current(session.generation) {
+                    break;
+                }
+                inconclusive_count += 1;
+                continue;
+            }
+        }
         let probe_res = probe_voucher_static_lock_with_discovery(
             state,
             session,
@@ -505,7 +800,14 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
                 | VoucherReconciliationResult::ConflictDetected { .. } => {
                     reconciled_spent_count += 1;
                 }
-                VoucherReconciliationResult::UnspentSafe => {}
+                VoucherReconciliationResult::UnspentSafe => {
+                    unspent_safe_proofs.push((
+                        local_id.clone(),
+                        probe.responded_404,
+                        probe.total_servers,
+                        probe.threshold,
+                    ));
+                }
                 VoucherReconciliationResult::Inconclusive { reason } => {
                     log::debug!(
                         "Static lock reconciliation inconclusive for {}: {}",
@@ -563,13 +865,14 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
         reconciled_spent_count,
         all_resolved,
         status,
+        unspent_safe_proofs,
     })
 }
 
 pub(crate) fn clear_fork_lock_for_service(
     service: &mut human_money_core::app_service::AppService,
     password: Option<&str>,
-) -> Result<(), FrontendError> {
+) -> Result<bool, FrontendError> {
     if matches!(
         service
             .get_seal_lock_reason(password)
@@ -579,8 +882,9 @@ pub(crate) fn clear_fork_lock_for_service(
         service
             .reconcile_rollback_with_diagnostics(&[], None, password)
             .map_err(FrontendError::from)?;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 pub(crate) fn has_fork_or_stale_alert_and_offline_vouchers(
@@ -600,8 +904,7 @@ pub(crate) fn has_fork_or_stale_alert_and_offline_vouchers(
     let has_active_offline_vouchers = service
         .with_wallet(|wallet| {
             wallet.voucher_store.vouchers.values().any(|inst| {
-                inst.status == human_money_core::wallet::instance::VoucherStatus::Active
-                    && inst.voucher.layer2_anchor.is_none()
+                is_reconcilable_voucher_status(&inst.status) && inst.voucher.layer2_anchor.is_none()
             })
         })
         .unwrap_or(true);
@@ -613,20 +916,58 @@ pub(crate) async fn reconcile_restored_wallet_if_pending(
     session: &crate::session::SessionToken,
     password: Option<&str>,
 ) -> Result<bool, FrontendError> {
-    let Some(is_pending) = state.with_session(session, |service| {
+    let Some((_is_pending, filter_ids_opt)) = state.with_session(session, |service| {
         let lifecycle = state
             .get_or_load_internal_lifecycle(service, password)
             .map_err(FrontendError::from)?;
-        Ok(lifecycle.pending_restore_l2_reconciliation)
+        let has_anchored_pending = has_pending_anchored_reconciliation_vouchers(service);
+        if !lifecycle.pending_restore_l2_reconciliation && !has_anchored_pending {
+            return Ok((false, None));
+        }
+        let (fork_or_stale_alert, _) =
+            has_fork_or_stale_alert_and_offline_vouchers(service, &lifecycle, password);
+        // Reconcile standalone anchored `PendingReconciliation` vouchers even when the global
+        // `pending_restore_l2_reconciliation` flag is false (#11).
+        let filter_ids = if lifecycle.pending_restore_l2_reconciliation && fork_or_stale_alert {
+            None
+        } else {
+            let pending_ids = service
+                .with_wallet(|wallet| {
+                    wallet
+                        .voucher_store
+                        .vouchers
+                        .iter()
+                        .filter(|(_, inst)| {
+                            inst.voucher.layer2_anchor.is_some()
+                                && matches!(
+                                    inst.status,
+                                    human_money_core::wallet::instance::VoucherStatus::PendingReconciliation {
+                                        has_l2_anchor: true,
+                                        ..
+                                    }
+                                )
+                        })
+                        .map(|(id, _)| id.clone())
+                        .collect::<Vec<_>>()
+                })
+                .map_err(FrontendError::from)?;
+            if !lifecycle.pending_restore_l2_reconciliation && pending_ids.is_empty() {
+                return Ok((false, None));
+            }
+            Some(pending_ids)
+        };
+        Ok((true, filter_ids))
     })?
     else {
         return Ok(false);
     };
-    if !is_pending {
+    if !_is_pending {
         return Ok(false);
     }
 
-    let summary = reconcile_vouchers_via_static_locks(state, session, None, password).await?;
+    let summary =
+        reconcile_vouchers_via_static_locks(state, session, filter_ids_opt.as_deref(), password)
+            .await?;
     if !(summary.all_resolved || summary.active_anchored_count == 0) {
         return Ok(false);
     }
@@ -642,7 +983,7 @@ pub(crate) async fn reconcile_restored_wallet_if_pending(
         }
         let (fork_or_stale_alert, _) =
             has_fork_or_stale_alert_and_offline_vouchers(service, &lc, password);
-        if fork_or_stale_alert {
+        if fork_or_stale_alert || has_pending_anchored_reconciliation_vouchers(service) {
             return Ok(false);
         }
         lc.pending_restore_l2_reconciliation = false;
@@ -685,7 +1026,7 @@ fn extract_voucher_static_probe_descriptor(
                 .get(&anchor_hex)
                 .map(|m| {
                     (
-                        m.has_reduced_guarantor_protection().unwrap_or(false),
+                        m.has_reduced_cosigner_protection().unwrap_or(false),
                         Some(m.revision),
                     )
                 })
@@ -803,6 +1144,453 @@ fn map_reconcile_outcome_to_status_dto(
     }
 }
 
+type UnfinalizedChainBatchChunks = (
+    human_money_core::Voucher,
+    human_money_core::humoco_proto::manifest::AnchorManifest,
+    [u8; 32],
+    Vec<
+        Vec<(
+            ServerEntry,
+            human_money_core::models::layer2_api::SyncLockBatchRequest,
+        )>,
+    >,
+    crate::settings::SecurityPolicy,
+    InternalLifecycleState,
+);
+
+fn extract_unfinalized_chain_batch(
+    state: &AppState,
+    service: &mut human_money_core::app_service::AppService,
+    local_id: &str,
+    pw: Option<&str>,
+) -> Result<Option<(bool, Option<UnfinalizedChainBatchChunks>)>, FrontendError> {
+    let (needs_chain_confirm, voucher_and_anchor) = service
+        .with_wallet_and_identity(|wallet, identity| -> Result<_, FrontendError> {
+            let Some(inst) = wallet.voucher_store.vouchers.get(local_id) else {
+                return Ok((false, None));
+            };
+            let is_offline_quarantined = matches!(
+                inst.status,
+                human_money_core::VoucherStatus::Quarantined {
+                    conflict_tx_id: Some(_),
+                    ..
+                }
+            );
+            let is_unfinalized_split_change = matches!(
+                inst.status,
+                human_money_core::VoucherStatus::PendingReconciliation {
+                    has_l2_anchor: true,
+                    ..
+                }
+            ) && wallet
+                .unfinalized_own_split_change_hop_index(identity, local_id)
+                .is_some();
+            let is_active_zombie = matches!(
+                inst.status,
+                human_money_core::VoucherStatus::Active | human_money_core::VoucherStatus::Expired
+            ) && inst.voucher.layer2_anchor.is_some()
+                && wallet.assert_no_upstream_conflict(&inst.voucher).is_err();
+            if !is_offline_quarantined && !is_unfinalized_split_change && !is_active_zombie {
+                return Ok((false, None));
+            }
+            let Some(anchor_id) = inst.voucher.layer2_anchor else {
+                return Ok((false, None));
+            };
+            let anchor_hex = hex::encode(anchor_id);
+            let manifest_opt = wallet.profile.l2_anchor_manifests.get(&anchor_hex).cloned();
+            let Some(manifest) = manifest_opt else {
+                return Ok((true, None));
+            };
+            let init_t_id = inst
+                .voucher
+                .transactions
+                .first()
+                .map(|t| t.t_id.as_str())
+                .unwrap_or_default();
+            let init_mig_sig = wallet
+                .profile
+                .l2_root_mig_sigs
+                .get(init_t_id)
+                .and_then(|h| {
+                    human_money_core::humoco_proto::types::decode_hex_fixed::<64>(h).ok()
+                });
+            let stored_tickets = wallet
+                .profile
+                .l2_genesis_tickets
+                .get(&anchor_hex)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
+            let genesis_tickets =
+                human_money_core::services::l2_gateway::filter_valid_genesis_tickets_for_voucher(
+                    stored_tickets,
+                    &inst.voucher,
+                    &anchor_id,
+                    &manifest,
+                );
+            let qcs = wallet
+                .profile
+                .l2_quorum_certificates
+                .get(init_t_id)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
+            Ok((
+                true,
+                Some((
+                    inst.voucher.clone(),
+                    manifest,
+                    anchor_id,
+                    wallet.profile.l2_causal_outputs.clone(),
+                    init_mig_sig,
+                    genesis_tickets,
+                    qcs.to_vec(),
+                )),
+            ))
+        })
+        .map_err(FrontendError::from)??;
+
+    if !needs_chain_confirm {
+        return Ok(None);
+    }
+    let Some((voucher, manifest, anchor_id, causal_outputs, init_mig_sig, genesis_tickets, qcs)) =
+        voucher_and_anchor
+    else {
+        return Ok(Some((true, None)));
+    };
+    let sp = state
+        .get_or_load_security_policy(service, pw)
+        .map_err(FrontendError::from)?;
+    let lc = state
+        .get_or_load_internal_lifecycle(service, pw)
+        .map_err(FrontendError::from)?;
+    let pow_bits = crate::services::common::max_pow_base_bits_for_servers(
+        &lc,
+        manifest.servers.iter().map(|s| s.lock_pub),
+    );
+    let entries = human_money_core::services::l2_gateway::build_voucher_lock_batch(
+        &voucher,
+        0,
+        &causal_outputs,
+        init_mig_sig,
+        pow_bits,
+    )
+    .map_err(FrontendError::from)?;
+    let known_heads = crate::state::load_known_head_receipts_for_anchor(service, &anchor_id, pw)?;
+    let nonce = crate::checkout::random_non_zero_nonce();
+    let request_chunks =
+        human_money_core::services::l2_gateway::build_per_server_chunked_batch_requests(
+            &anchor_id,
+            &manifest,
+            &genesis_tickets,
+            &entries,
+            &nonce,
+            &known_heads,
+            &qcs,
+            &[],
+            false,
+            0,
+        )
+        .map_err(FrontendError::from)?;
+    Ok(Some((
+        true,
+        Some((voucher, manifest, nonce, request_chunks, sp, lc)),
+    )))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn confirm_voucher_chain_if_needed(
+    state: &AppState,
+    session: &crate::session::SessionToken,
+    client: &reqwest::Client,
+    desc: &mut VoucherStaticProbeDescriptor,
+    probe_cache: &BTreeMap<String, FrontendLockServerProbeResult>,
+    offenders: &mut humoco_wot::ServerOffenderList,
+    is_currently_archived: bool,
+    pw: Option<&str>,
+) -> Result<Option<FrontendVoucherL2StatusDto>, FrontendError> {
+    let initial = state.with_session_required(
+        session,
+        "Wallet session changed before L2 chain confirmation",
+        |service| extract_unfinalized_chain_batch(state, service, &desc.local_id, pw),
+    )?;
+    let Some((_, mut batch_opt)) = initial else {
+        return Ok(None);
+    };
+
+    if batch_opt.is_none() {
+        if let Ok(Some(discovered)) = crate::l2_lifecycle::discover_anchor_manifest(
+            state,
+            session,
+            client,
+            &desc.anchor_id,
+            desc.creator_did.as_deref(),
+            &desc.guarantor_dids,
+            pw,
+        )
+        .await
+        {
+            desc.manifest_rev = Some(discovered.revision);
+            desc.reduced_protection = discovered
+                .has_reduced_cosigner_protection()
+                .unwrap_or(false);
+            batch_opt = state
+                .with_session_required(
+                    session,
+                    "Wallet session changed after discovering L2 manifest",
+                    |service| extract_unfinalized_chain_batch(state, service, &desc.local_id, pw),
+                )?
+                .and_then(|(_, opt)| opt);
+        }
+    }
+
+    let Some((
+        mut voucher,
+        mut manifest,
+        mut nonce,
+        mut request_chunks,
+        mut security_policy,
+        mut lifecycle,
+    )) = batch_opt
+    else {
+        return Ok(Some(FrontendVoucherL2StatusDto {
+            status: "no_servers".to_string(),
+            archived: is_currently_archived,
+            successor_t_id: None,
+            reduced_guarantor_protection: desc.reduced_protection,
+            manifest_revision: desc.manifest_rev,
+        }));
+    };
+
+    for attempt in 0..2 {
+        crate::intent_reconciliation::filter_offender_servers_from_chunks(
+            &mut request_chunks,
+            offenders,
+        );
+        if request_chunks.is_empty() {
+            return Ok(Some(FrontendVoucherL2StatusDto {
+                status: "no_servers".to_string(),
+                archived: is_currently_archived,
+                successor_t_id: None,
+                reduced_guarantor_protection: desc.reduced_protection,
+                manifest_revision: Some(manifest.revision),
+            }));
+        }
+
+        let trusted_guarantor_ids =
+            crate::checkout::trusted_keys::resolve_trusted_guarantor_ids(state, session, &voucher)?;
+        let (mut base_trusted_keys, mut independently_pinned_creator_keys) =
+            crate::checkout::trusted_keys::resolve_trusted_lock_keys(
+                state,
+                session,
+                &security_policy,
+                &lifecycle,
+                client,
+                voucher.creator_profile.id.as_deref(),
+                Some(&manifest),
+                pw,
+            )
+            .await?;
+
+        let dispatch = crate::gateway_resolver::dispatch_lock_committee_wave_chunks(
+            client,
+            &request_chunks,
+            Duration::from_secs(10),
+            probe_cache,
+        )
+        .await;
+
+        let has_non_success_server = dispatch
+            .http_statuses
+            .iter()
+            .any(|(_, s)| !matches!(s, Some(200 | 201)));
+        if attempt == 0
+            && (dispatch.had_epoch_frozen
+                || !dispatch.epoch_frozen_manifests.is_empty()
+                || has_non_success_server)
+        {
+            let mut best_upgraded: Option<AnchorManifest> = None;
+            for m in &dispatch.epoch_frozen_manifests {
+                if m.revision > manifest.revision
+                    && m.verify_anchor_id(&desc.anchor_id).is_ok()
+                    && best_upgraded
+                        .as_ref()
+                        .map(|b| m.revision > b.revision)
+                        .unwrap_or(true)
+                {
+                    best_upgraded = Some(m.clone());
+                }
+            }
+            let upgraded = if let Some(m) = best_upgraded {
+                state
+                    .with_session_required(
+                        session,
+                        "Wallet session changed before updating upgraded L2 manifest",
+                        |service| {
+                            service
+                                .update_l2_anchor_manifest(m.clone(), pw)
+                                .map_err(FrontendError::from)
+                        },
+                    )
+                    .ok()
+                    .map(|_| m)
+            } else {
+                crate::l2_lifecycle::discover_anchor_manifest(
+                    state,
+                    session,
+                    client,
+                    &desc.anchor_id,
+                    desc.creator_did.as_deref(),
+                    &desc.guarantor_dids,
+                    pw,
+                )
+                .await
+                .ok()
+                .flatten()
+                .filter(|m| m.revision > manifest.revision)
+            };
+
+            if let Some(new_m) = upgraded {
+                desc.manifest_rev = Some(new_m.revision);
+                desc.reduced_protection = new_m.has_reduced_cosigner_protection().unwrap_or(false);
+                if let Some((v2, m2, n2, rc2, sp2, lc2)) = state
+                    .with_session_required(
+                        session,
+                        "Wallet session changed while rebuilding upgraded L2 batch",
+                        |service| {
+                            extract_unfinalized_chain_batch(state, service, &desc.local_id, pw)
+                        },
+                    )?
+                    .and_then(|(_, opt)| opt)
+                {
+                    voucher = v2;
+                    manifest = m2;
+                    nonce = n2;
+                    request_chunks = rc2;
+                    security_policy = sp2;
+                    lifecycle = lc2;
+                    continue;
+                }
+            }
+        }
+
+        let now_secs = sync_client::current_unix_timestamp();
+        let any_reachable = dispatch.http_statuses.iter().any(|(_, st)| st.is_some());
+        let init_t_id = voucher
+            .transactions
+            .first()
+            .map(|t| t.t_id.as_str())
+            .unwrap_or_default()
+            .to_string();
+
+        let (outcome, refreshed_offenders) = state.with_session_required(
+            session,
+            "Wallet session changed while recording L2 chain confirmation",
+            |service| {
+                let mut combined_receipts = dispatch.receipts.clone();
+                if let Ok(stored_qcs) = service.with_wallet(|w| {
+                    w.profile
+                        .l2_quorum_certificates
+                        .get(&init_t_id)
+                        .cloned()
+                        .unwrap_or_default()
+                }) {
+                    for qc in stored_qcs {
+                        combined_receipts.extend(qc.receipts);
+                    }
+                }
+                let (_recorded_proofs, offending_locks, current_offenders) =
+                    crate::l2_lifecycle::collect_and_record_equivocations(
+                        state,
+                        service,
+                        probe_cache,
+                        &dispatch.equivocation_proofs,
+                        &combined_receipts,
+                        now_secs,
+                        pw,
+                    )?;
+                crate::l2_lifecycle::strip_revoked_for_manifest(
+                    &current_offenders,
+                    &offending_locks,
+                    &manifest,
+                    &mut base_trusted_keys,
+                    &mut independently_pinned_creator_keys,
+                );
+                let admin_by_lock = crate::l2_lifecycle::manifest_admin_by_lock(&manifest);
+                let mut extra_excluded_set: std::collections::HashSet<
+                    human_money_core::humoco_proto::LockPubKey,
+                > = offending_locks.iter().copied().collect();
+                for (lp, admin_pub) in &admin_by_lock {
+                    if crate::l2_lifecycle::is_server_key_revoked(
+                        &current_offenders,
+                        lp,
+                        Some(admin_pub),
+                    ) {
+                        extra_excluded_set.insert(*lp);
+                    }
+                }
+                let extra_excluded_pubs: Vec<_> = extra_excluded_set.into_iter().collect();
+
+                // Pass raw `dispatch.receipts` + `extra_excluded_pubs` so Core can still detect
+                // cross-revision competing QCs on equivocating servers without trusting them (#2).
+                let outcome = service
+                    .confirm_voucher_chain_l2(
+                        &desc.local_id,
+                        &manifest,
+                        &nonce,
+                        &dispatch.receipts,
+                        &dispatch.competing_entries,
+                        &base_trusted_keys,
+                        &independently_pinned_creator_keys,
+                        &trusted_guarantor_ids,
+                        &extra_excluded_pubs,
+                        pw,
+                    )
+                    .map_err(FrontendError::from)?;
+                Ok((outcome, current_offenders))
+            },
+        )?;
+        *offenders = refreshed_offenders;
+
+        match outcome {
+            human_money_core::L2ProcessingOutcome::Confirmed { .. } => {
+                desc.target = rebuild_reconcile_read_target(state, session, &desc.local_id).await;
+                return Ok(None);
+            }
+            human_money_core::L2ProcessingOutcome::Quarantined { .. } => {
+                return Ok(Some(FrontendVoucherL2StatusDto {
+                    status: "conflict".to_string(),
+                    archived: is_currently_archived,
+                    successor_t_id: None,
+                    reduced_guarantor_protection: desc.reduced_protection,
+                    manifest_revision: Some(manifest.revision),
+                }));
+            }
+            human_money_core::L2ProcessingOutcome::Yellow { .. }
+            | human_money_core::L2ProcessingOutcome::OfflineOnly => {
+                return Ok(Some(FrontendVoucherL2StatusDto {
+                    status: if any_reachable {
+                        "inconclusive"
+                    } else {
+                        "offline"
+                    }
+                    .to_string(),
+                    archived: is_currently_archived,
+                    successor_t_id: None,
+                    reduced_guarantor_protection: desc.reduced_protection,
+                    manifest_revision: Some(manifest.revision),
+                }));
+            }
+        }
+    }
+
+    Ok(Some(FrontendVoucherL2StatusDto {
+        status: "inconclusive".to_string(),
+        archived: is_currently_archived,
+        successor_t_id: None,
+        reduced_guarantor_protection: desc.reduced_protection,
+        manifest_revision: Some(manifest.revision),
+    }))
+}
+
 pub(crate) async fn check_voucher_l2_status_impl(
     local_instance_id: String,
     password: Option<String>,
@@ -814,7 +1602,7 @@ pub(crate) async fn check_voucher_l2_status_impl(
     )?;
     let pw = resolved_pw.as_deref().map(String::as_str);
 
-    let (desc_opt, mut probe_cache, offenders, is_currently_archived) = state
+    let (desc_opt, mut probe_cache, mut offenders, is_currently_archived) = state
         .with_session_required(
             &session,
             "Wallet session changed before checking voucher L2 status",
@@ -840,8 +1628,23 @@ pub(crate) async fn check_voucher_l2_status_impl(
         });
     };
 
+    let mut desc = desc;
     let client = sync_client::create_sync_probe_client();
     let mut learned_probes = Vec::new();
+    if let Some(early_dto) = confirm_voucher_chain_if_needed(
+        state,
+        &session,
+        &client,
+        &mut desc,
+        &probe_cache,
+        &mut offenders,
+        is_currently_archived,
+        pw,
+    )
+    .await?
+    {
+        return Ok(early_dto);
+    }
     let probe_res = probe_voucher_static_lock_with_discovery(
         state,
         &session,

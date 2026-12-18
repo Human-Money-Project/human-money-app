@@ -130,7 +130,6 @@ export type FrontendTrustTier = 'trusted' | 'unknown' | 'hidden';
 
 export interface FrontendBoardItem {
     ownerDid: string;
-    recipientDid?: string;
     ownerName: string;
     trust: FrontendTrustTier;
     ad: Ad;
@@ -168,6 +167,7 @@ export interface FrontendSyncReplacementTarget {
 
 export interface SyncRevocationNotice {
     dropPub: string;
+    writeUrl: string;
     issuedAt: number;
     effectiveAt: number;
     reason?: string | null;
@@ -192,7 +192,6 @@ export interface FrontendSyncDescriptor {
 
 export interface FrontendMarketPerson {
     did: string;
-    recipientDid?: string;
     profile: FrontendUserProfile;
     skills: FrontendMarketSkill[];
     activeAds: Ad[];
@@ -252,6 +251,7 @@ export interface FrontendMemberPolicyDto {
 
 export interface FrontendSyncSetupDraft {
     descriptor: FrontendSyncDescriptor;
+    syncIndex: number;
     dataDir: string;
     adminPubkey: string;
     maxMembers: number;
@@ -296,6 +296,9 @@ export interface FrontendPublicSyncInfo {
     registerUrl?: string | null;
     accessPubkey: string;
     authorizedChannels: string[];
+    isStarterSync?: boolean;
+    registrationMode?: string | null;
+    backupTtlDays?: number | null;
 }
 
 export interface FrontendSyncOverviewStatus {
@@ -307,6 +310,32 @@ export interface FrontendSyncOverviewStatus {
     lastSyncAt?: number | null;
     pendingAuthCount?: number;
     failingCount?: number;
+    isStarterOnly?: boolean;
+    quotaExceededHosts?: string[];
+    starterBackupTtlDays?: number | null;
+}
+
+export type FrontendProbeSyncOrListResult =
+    | {
+        kind: 'server';
+        probe: FrontendPublicSyncInfo;
+    }
+    | {
+        kind: 'list';
+        listUrl: string;
+        title?: string | null;
+        serverCount: number;
+        servers: string[];
+        verifiedManifest: boolean;
+    };
+
+export interface FrontendSyncConnectProgressEvent {
+    phase: string;
+    serverHost?: string | null;
+    difficultyBits?: number | null;
+    attempt: number;
+    total: number;
+    highLoadFallback: boolean;
 }
 
 export interface StoredPublicSync {
@@ -321,6 +350,9 @@ export interface StoredPublicSync {
     sunsetAt?: number | null;
     revocationReason?: string | null;
     replacement?: FrontendSyncReplacementTarget | null;
+    isStarterSync?: boolean;
+    registrationMode?: string | null;
+    backupTtlDays?: number | null;
 }
 
 export interface FrontendSyncConnectionTestResult {
@@ -345,6 +377,10 @@ export interface FrontendDiscoveredSync {
     registerUrl?: string | null;
     accessPubkey?: string | null;
     authorizedChannels?: string[];
+    isStarterSync?: boolean;
+    registrationMode?: string | null;
+    backupTtlDays?: number | null;
+    quotaExceeded?: boolean;
 }
 
 export type MarketSyncStatus =
@@ -458,6 +494,7 @@ export interface FrontendResolvedCardRecipient {
     recipientId: string;
     did: string;
     displayName?: string | null;
+    pictureUrl?: string | null;
 }
 
 export interface FrontendUnsupportedPostItem {
@@ -473,7 +510,13 @@ export interface FrontendPendingTolerancePayment {
     senderDid: string;
     senderName?: string | null;
     createdAt: number;
-    zone: 'soft' | 'critical';
+    zone:
+        | 'soft'
+        | 'critical'
+        | 'past_l2_retention'
+        | 'delayed_validity'
+        | 'delayed_creator_redeem'
+        | 'delayed_guarantor_claim';
     errorMessage: string;
     hasConflict: boolean;
 }

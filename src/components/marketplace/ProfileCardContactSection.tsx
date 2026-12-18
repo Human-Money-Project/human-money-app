@@ -176,7 +176,7 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
                         <div className="flex flex-col sm:flex-row gap-2">
                             <div className="flex-1">
                                 <Input
-                                    placeholder="z. B. 48.14, 11.58"
+                                    placeholder="48.14, 11.58"
                                     value={profile.coordinates || ''}
                                     maxLength={60}
                                     onChange={(e) =>
@@ -315,7 +315,7 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
                     </div>
                     <Input
                         type="email"
-                        placeholder="name@beispiel.de"
+                        placeholder="name@example.org"
                         value={profile.email || ''}
                         maxLength={100}
                         onChange={(e) => onProfileChange({ ...profile, email: e.target.value })}

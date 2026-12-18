@@ -21,10 +21,13 @@ import { ToleranceConfirmationModal } from "./receive/ToleranceConfirmationModal
 import {
     classifyToleranceError,
     commitPendingReceiveBundle,
+    formatDelayedRejectFeedback,
+    isDelayedValidityError,
 } from "./receive/receiveImportService";
 import { logger } from '../../utils/log';
 import { stringifyError, translateError } from '../../utils/errorHelper';
 import { profileService } from "../../services/profileService";
+import { transferService } from "../../services/transferService";
 import { voucherService } from "../../services/voucherService";
 import { useOptionalSession } from "../../context/SessionContext";
 import { useTranslation } from "react-i18next";
@@ -64,6 +67,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
     const [toleranceModal, setToleranceModal] = useState<ToleranceReceiveConfirmation | null>(null);
     const [confirmText, setConfirmText] = useState('');
     const [showLeavePendingConfirm, setShowLeavePendingConfirm] = useState(false);
+    const [delayedRejectFeedback, setDelayedRejectFeedback] = useState<string | null>(null);
 
     const rootRef = useRef<HTMLDivElement | null>(null);
 
@@ -72,6 +76,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
         setApprovalError(null);
         setToleranceModal(null);
         setConfirmText('');
+        setDelayedRejectFeedback(null);
     }, [payload]);
 
     useEffect(() => {
@@ -184,6 +189,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                 setToleranceModal({
                     type: toleranceZone,
                     message: translateError(err, t),
+                    isDelayedValidity: isDelayedValidityError(err),
                     pendingCommit: {
                         ...pendingCommit,
                         forceAcceptToleranceBundle: true,
@@ -225,6 +231,49 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
         }
     };
 
+    const rejectDelayedToleranceCommit = async () => {
+        const modal = toleranceModal;
+        if (!modal || !modal.isDelayedValidity || approveInFlightRef.current || isApprovingOnTrust) {
+            return;
+        }
+        approveInFlightRef.current = true;
+        setApprovalError(null);
+        setIsApprovingOnTrust(true);
+        try {
+            const runReject = async (pwd: string | null) =>
+                await transferService.rejectAndReturnDelayedBundle({
+                    bundleData: modal.pendingCommit.bundleData,
+                    standardDefinitionsToml: modal.pendingCommit.standardDefinitionsToml,
+                    depositToPost: true,
+                    password: pwd || modal.pendingCommit.bundlePassword || undefined,
+                });
+            const res = session?.protectAction
+                ? await session.protectAction(runReject, { requireFullAccess: true })
+                : await runReject(null);
+            if (res) {
+                if (launchItem) {
+                    onFinishLaunchItem?.(launchItem);
+                }
+                const deliveredOnline =
+                    res.outcome === 'returned' &&
+                    !res.returnBundle?.postDepositError &&
+                    (res.returnBundle?.postDeposit?.recipientDepositedTo ?? 0) > 0;
+                if (deliveredOnline) {
+                    onDone();
+                } else {
+                    setDelayedRejectFeedback(formatDelayedRejectFeedback(res, t));
+                }
+            }
+        } catch (err) {
+            setApprovalError(translateError(err, t));
+        } finally {
+            approveInFlightRef.current = false;
+            setIsApprovingOnTrust(false);
+            setToleranceModal(null);
+            setConfirmText('');
+        }
+    };
+
     const hasVictimSummary = Boolean(
         activePayload.conflictSummaries?.some((c) => c.conflictRole === 'victim' && !c.localOverride),
     );
@@ -251,12 +300,6 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
         checkoutVerdict?.canReleaseGoodsAutomatically === true &&
         outcome === 'Confirmed';
     const isConfirmed = isLiveConfirmed && !isReplay && !isQuarantined;
-    const isProvisional =
-        outcome === 'Provisional' &&
-        checkoutVerdict?.isGoodsReleaseAuthorized === true &&
-        checkoutVerdict?.canReleaseGoodsAutomatically === true &&
-        !isReplay &&
-        !isQuarantined;
     const isOfflineOnly = outcome === 'OfflineOnly';
     const isYellow = Boolean(outcome && outcome.startsWith('Yellow'));
     const isMultiVoucherYellow = outcome === 'Yellow:MultiVoucherManualApproval';
@@ -309,13 +352,11 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                   activeNodesCount: activePayload.l2Quorum?.activeNodesCount,
                   details: t('transfer.l2.finalHint'),
               }
-            : isProvisional
-                ? { status: 'provisional', details: t('transfer.l2.provisionalHint') }
-                : isYellow
-                    ? { status: 'yellow', details: localizeMerchantWarning(checkoutVerdict?.merchantWarning, t('transfer.l2.yellowHint')) }
-                    : isOfflineOnly
-                        ? { status: 'offline_only', details: localizeMerchantWarning(checkoutVerdict?.merchantWarning, t('transfer.l2.offlineOnlyHint')) }
-                        : { status: 'unverified' };
+            : isYellow
+                ? { status: 'yellow', details: localizeMerchantWarning(checkoutVerdict?.merchantWarning, t('transfer.l2.yellowHint')) }
+                : isOfflineOnly
+                    ? { status: 'offline_only', details: localizeMerchantWarning(checkoutVerdict?.merchantWarning, t('transfer.l2.offlineOnlyHint')) }
+                    : { status: 'unverified' };
 
     return (
         <div ref={rootRef} className="flex flex-col items-center justify-center min-h-[80vh] py-12 px-4 animate-in fade-in zoom-in-95 duration-500">
@@ -503,7 +544,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                                                     : 'text-emerald-950'
                                             }`}
                                         >
-                                            {isConfirmed || isProvisional
+                                            {isConfirmed
                                                 ? t('transfer.receiveSuccess.simpleVerifiedTitle', 'Gutscheine geprüft & geschützt')
                                                 : t('transfer.receiveSuccess.simpleOfflineTitle', 'Gutscheine echt & sicher erfasst')}
                                         </p>
@@ -514,7 +555,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                                                     : 'text-emerald-800'
                                             }`}
                                         >
-                                            {isConfirmed || isProvisional
+                                            {isConfirmed
                                                 ? t('transfer.receiveSuccess.simpleVerifiedDesc', 'Online gegen Doppelausgabe bestätigt und im Profil gespeichert.')
                                                 : t('transfer.receiveSuccess.simpleOfflineDesc', 'Mathematisch geprüft und vollständig in dein Profil übernommen.')}
                                         </p>
@@ -548,17 +589,17 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                                 <div className="min-w-0">
                                     <div className="flex items-center gap-2 flex-wrap">
                                         <span className="text-xs font-bold uppercase tracking-wider text-theme-secondary">
-                                            {t('transfer.pillars.l1Title', '1. Gutschein-Echtheit (L1)')}
+                                            {t('transfer.pillars.l1Title')}
                                         </span>
                                         <span className="inline-flex items-center gap-1 rounded-full text-[10px] px-2 py-0.5 font-bold uppercase tracking-wider bg-emerald-600 text-white">
                                             <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-                                            {isVictim ? t('transfer.pillars.l1FormatOnly', 'Format intakt') : t('transfer.pillars.l1Valid', 'Echt & gültig')}
+                                            {isVictim ? t('transfer.pillars.l1FormatOnly') : t('transfer.pillars.l1Valid')}
                                         </span>
                                     </div>
                                     <p className="text-[11px] font-medium text-emerald-800 leading-relaxed break-words">
                                         {isVictim
-                                            ? t('transfer.pillars.l1DescVictim', 'Schein-Format mathematisch intakt (aber im Netzwerk als Doppelausgabe blockiert)')
-                                            : t('transfer.pillars.l1Desc', 'Schein mathematisch echt & unverfälscht (100 % offline geprüft)')}
+                                            ? t('transfer.pillars.l1DescVictim')
+                                            : t('transfer.pillars.l1Desc')}
                                     </p>
                                 </div>
                             </div>
@@ -567,11 +608,11 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                             </div>
                         </div>
 
-                        {/* Säule 2: Netzwerkschutz (L2) */}
+                        {/* Säule 2: Online-Schutz */}
                         <L2QuorumBadge
                             quorum={l2Quorum}
-                            isVerifiedCheckout={Boolean(isLiveConfirmed || isProvisional)}
-                            pillarLabel={t('transfer.pillars.l2Prefix', '2. Netzwerkschutz (L2)')}
+                            isVerifiedCheckout={Boolean(isLiveConfirmed)}
+                            pillarLabel={t('transfer.pillars.l2Prefix')}
                             reducedGuarantorProtection={checkoutVerdict?.reducedGuarantorProtection}
                         />
                     </div>
@@ -625,8 +666,8 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                                     </div>
                                     <p className="text-xs text-amber-900 font-medium mt-1 leading-relaxed break-words">
                                         {isMultiVoucherYellow
-                                            ? t('transfer.checkout.multiVoucherWarning', 'Dieses Bündel enthält mehrere Gutscheine. Bitte prüfe vor Warenherausgabe jeden Schein kurz manuell auf Vertrauen.')
-                                            : localizeMerchantWarning(checkoutVerdict?.merchantWarning, t('transfer.l2.yellowHint', 'Server-Netzwerk eingeschränkt erreichbar.'))}
+                                            ? t('transfer.checkout.multiVoucherWarning')
+                                            : localizeMerchantWarning(checkoutVerdict?.merchantWarning, t('transfer.l2.yellowHint'))}
                                     </p>
                                 </div>
                             </div>
@@ -720,43 +761,39 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                                             {t('transfer.checkout.level2Tag', 'Stufe 2')}
                                         </span>
                                     </div>
-                                ) : isProvisional ? (
-                                    <div data-testid="goods-release-card" className="p-5 bg-emerald-50/80 border-2 border-emerald-200 rounded-[28px] flex items-center justify-between gap-3 shadow-sm">
-                                        <div className="flex items-center gap-3">
-                                            <CheckCircle2 className="text-emerald-600 shrink-0" size={28} />
-                                            <div>
-                                                <h3 className="text-sm font-black text-emerald-950 uppercase tracking-wider">
-                                                    {t('transfer.checkout.goodsReleasedProvisional', 'Ware freigegeben')}
-                                                </h3>
-                                                <p className="text-xs text-emerald-800 font-medium leading-relaxed break-words">
-                                                    {t('transfer.checkout.goodsReleasedProvisionalDesc', 'Zahlung durch deine Online-Schutzdienste gegen Doppelausgabe gesichert.')}
-                                                </p>
-                                            </div>
-                                        </div>
-                                        <span className="text-[11px] font-mono font-bold bg-emerald-200/50 text-emerald-900 px-3 py-1.5 rounded-full uppercase tracking-wider shrink-0 flex items-center gap-1.5">
-                                            <span className="text-emerald-600 font-mono">●○</span>
-                                            {t('transfer.checkout.level1Tag', 'Stufe 1')}
-                                        </span>
-                                    </div>
                                 ) : null}
                             </div>
                         </Advanced>
                     )
                 )}
 
-                {activePayload.hasExpiredRedeem && (
+                {(activePayload.hasExpiredRedeem || activePayload.anyPastL2Retention) && (
                     <div
                         data-testid="expired-redeem-courtesy-notice"
-                        className="p-4 bg-sky-50 border border-sky-200 rounded-2xl flex items-start gap-3 shadow-sm"
+                        className={
+                            activePayload.hasExpiredRedeem
+                                ? 'p-4 bg-sky-50 border border-sky-200 rounded-2xl flex items-start gap-3 shadow-sm'
+                                : 'p-4 bg-amber-50 border border-amber-200 rounded-2xl flex items-start gap-3 shadow-sm'
+                        }
                     >
-                        <Info className="text-sky-600 shrink-0 mt-0.5" size={18} />
-                        <div className="space-y-1 text-xs text-sky-900">
-                            <p className="font-bold">
-                                {t('transfer.receiveSuccess.expiredRedeemTitle', {
-                                    days: activePayload.maxExpiredDays ?? 0,
-                                    defaultValue: 'Abgelaufener Gutschein aus Kulanz angenommen ({{days}} Tage nach Ablauf)',
-                                })}
-                            </p>
+                        {activePayload.hasExpiredRedeem ? (
+                            <Info className="text-sky-600 shrink-0 mt-0.5" size={18} />
+                        ) : (
+                            <AlertTriangle className="text-amber-600 shrink-0 mt-0.5" size={18} />
+                        )}
+                        <div
+                            className={`space-y-1 text-xs ${
+                                activePayload.hasExpiredRedeem ? 'text-sky-900' : 'text-amber-900'
+                            }`}
+                        >
+                            {activePayload.hasExpiredRedeem && (
+                                <p className="font-bold">
+                                    {t('transfer.receiveSuccess.expiredRedeemTitle', {
+                                        days: activePayload.maxExpiredDays ?? 0,
+                                        defaultValue: 'Abgelaufener Gutschein aus Kulanz angenommen ({{days}} Tage nach Ablauf)',
+                                    })}
+                                </p>
+                            )}
                             {activePayload.anyPastL2Retention && (
                                 <p className="text-amber-800 font-medium">
                                     {t(
@@ -789,11 +826,16 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
 
                 {/* Footer Actions */}
                 <div className="flex flex-col items-center gap-3">
+                    {delayedRejectFeedback && (
+                        <div data-testid="delayed-reject-feedback" className="w-full max-w-sm">
+                            <AlertBanner variant="info">{delayedRejectFeedback}</AlertBanner>
+                        </div>
+                    )}
                     <Button
-                        size={isPendingCommit ? "md" : "lg"}
-                        variant={isPendingCommit ? "outline" : "primary"}
+                        size={isPendingCommit && !delayedRejectFeedback ? "md" : "lg"}
+                        variant={isPendingCommit && !delayedRejectFeedback ? "outline" : "primary"}
                         onClick={() => {
-                            if (isPendingCommit) {
+                            if (isPendingCommit && !delayedRejectFeedback) {
                                 setShowLeavePendingConfirm(true);
                                 return;
                             }
@@ -803,17 +845,17 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                             onDone();
                         }}
                         className={
-                            isPendingCommit
+                            isPendingCommit && !delayedRejectFeedback
                                 ? "w-full max-w-sm py-3 rounded-2xl text-sm gap-2 cursor-pointer"
                                 : "w-full max-w-sm py-4 rounded-3xl shadow-premium-lg text-lg gap-2 cursor-pointer"
                         }
                     >
-                        {isPendingCommit
+                        {isPendingCommit && !delayedRejectFeedback
                             ? t('transfer.receiveSuccess.leaveWithoutBooking', 'Ohne Annahme verlassen')
                             : t('transfer.receiveSuccess.backToDashboard')}
-                        <ArrowRight size={isPendingCommit ? 16 : 20} />
+                        <ArrowRight size={isPendingCommit && !delayedRejectFeedback ? 16 : 20} />
                     </Button>
-                    {isPendingCommit ? (
+                    {isPendingCommit && !delayedRejectFeedback ? (
                         <p
                             data-testid="pending-commit-leave-warning"
                             className="text-xs font-medium text-amber-800 text-center max-w-sm"
@@ -856,6 +898,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                 isOpen={toleranceModal !== null}
                 zone={toleranceModal?.type ?? 'Soft'}
                 message={toleranceModal?.message ?? ''}
+                isDelayedValidity={Boolean(toleranceModal?.isDelayedValidity)}
                 hasConflict={
                     Boolean(
                         activePayload.verifiableConflicts &&
@@ -869,6 +912,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                 confirmText={confirmText}
                 onConfirmTextChange={setConfirmText}
                 onConfirm={() => void confirmToleranceCommit()}
+                onRejectAndReturn={() => void rejectDelayedToleranceCommit()}
                 onCancel={() => {
                     if (!isApprovingOnTrust) {
                         setToleranceModal(null);

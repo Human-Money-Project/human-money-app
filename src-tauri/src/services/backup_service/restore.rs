@@ -7,18 +7,13 @@ use crate::{
     services::fs_helpers::{
         is_canonical_child_of, record_profile_metadata_in_dir,
         remove_profile_metadata_entry_in_dir, restore_custom_standards_to_dir, write_file_atomic,
-        TempDirGuard,
     },
     AppState,
 };
 use human_money_core::{
     app_service::{AppService, ProfileInfo},
-    models::{
-        backup::EncryptedBackupManifest,
-        seal::{LocalSealRecord, SyncStatus, WalletSeal},
-    },
-    storage::{seal_service::SealService, WalletLockGuard},
-    AuthMethod, FileStorage, UserIdentity, Wallet,
+    models::backup::EncryptedBackupManifest,
+    AuthMethod, FileStorage, UserIdentity,
 };
 
 pub(crate) fn restore_backup_impl(
@@ -35,7 +30,8 @@ pub(crate) fn restore_backup_impl(
     ),
     FrontendError,
 > {
-    let parts = read_backup_parts(source_path)?;
+    let resolved_path = resolve_backup_dir_for_restore(source_path, service, &credentials)?;
+    let parts = read_backup_parts(&resolved_path)?;
 
     let outcome = service
         .restore_backup(
@@ -82,18 +78,27 @@ pub(crate) fn probe_wallet_backup_impl(
             container.custom_standards.len(),
         )
     } else if path_meta.file_type().is_dir() {
-        let manifest_path = path.join("manifest.enc");
-        if fs::symlink_metadata(&manifest_path).is_err() {
-            return Err(FrontendError::from(format!(
-                "Directory does not contain a valid backup: manifest.enc missing at {}",
-                manifest_path.display()
-            )));
-        }
+        let direct_manifest = path.join("manifest.enc");
+        let probed_dir = if fs::symlink_metadata(&direct_manifest)
+            .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+        {
+            path.to_path_buf()
+        } else {
+            let mut candidates = list_backup_subdir_candidates(path);
+            if candidates.is_empty() {
+                return Err(FrontendError::from(format!(
+                    "Directory does not contain a valid backup: manifest.enc missing at {}",
+                    direct_manifest.display()
+                )));
+            }
+            candidates.remove(0)
+        };
+        let manifest_path = probed_dir.join("manifest.enc");
         let manifest_bytes = read_regular_file_bounded(&manifest_path, MAX_DROPPED_BACKUP_BYTES)?;
-        let blob_count = fs::read_dir(path.join("blobs"))
+        let blob_count = fs::read_dir(probed_dir.join("blobs"))
             .map(|d| d.flatten().filter(|e| e.path().is_file()).count())
             .unwrap_or(0);
-        let custom_standard_count = fs::read_dir(path.join("standards"))
+        let custom_standard_count = fs::read_dir(probed_dir.join("standards"))
             .map(|d| d.flatten().filter(|e| e.path().is_file()).count())
             .unwrap_or(0);
         ("folder", manifest_bytes, blob_count, custom_standard_count)
@@ -144,20 +149,38 @@ pub(super) fn replace_local_profile_with_restored(
                 old_folder, e
             ))
         })?;
-    let seal_matches = old_storage
+    let recorded_uid_opt = user_ids_from_metadata_dir(wallet_data_dir)
+        .get(old_folder)
+        .and_then(|u| u.clone());
+    if recorded_uid_opt
+        .as_deref()
+        .is_some_and(|uid| uid != restored_identity.user_id)
+    {
+        return Err(FrontendError::from(format!(
+            "Refusing to replace folder '{}' because recorded user_id belongs to a different subaccount",
+            old_folder
+        )));
+    }
+    let old_seal_opt = old_storage
         .load_seal(&AuthMethod::RecoveryIdentity(restored_identity))
         .ok()
+        .flatten();
+    if old_seal_opt
+        .as_ref()
+        .is_some_and(|rec| rec.seal.payload.user_id != restored_identity.user_id)
+    {
+        return Err(FrontendError::from(format!(
+            "Refusing to replace folder '{}' because its sealed user_id belongs to a different profile",
+            old_folder
+        )));
+    }
+    let seal_matches =
+        old_seal_opt.is_some_and(|rec| rec.seal.payload.user_id == restored_identity.user_id);
+    let integrity_matches = old_storage
+        .load_integrity()
+        .ok()
         .flatten()
-        .is_some_and(|rec| rec.seal.payload.user_id == restored_identity.user_id);
-    let integrity_matches =
-        human_money_core::crypto::get_prefix_from_user_id(&restored_identity.user_id).is_none()
-            && old_storage
-                .load_integrity()
-                .ok()
-                .flatten()
-                .is_some_and(|ir| {
-                    verify_integrity_record_signature(&ir, &restored_identity.user_id)
-                });
+        .is_some_and(|ir| verify_integrity_record_signature(&ir, &restored_identity.user_id));
 
     if !(seal_matches || integrity_matches) {
         return Err(FrontendError::from(format!(
@@ -335,8 +358,9 @@ pub(crate) async fn finalize_restored_wallet_and_reconcile_l2(
                 || service
                     .with_wallet(|w| {
                         w.voucher_store.vouchers.values().any(|inst| {
-                            inst.status == human_money_core::wallet::instance::VoucherStatus::Active
-                                && inst.voucher.layer2_anchor.is_some()
+                            crate::services::l2_anchor_service::is_reconcilable_voucher_status(
+                                &inst.status,
+                            ) && inst.voucher.layer2_anchor.is_some()
                         })
                     })
                     .unwrap_or(true);
@@ -390,26 +414,41 @@ pub(crate) async fn finalize_restored_wallet_and_reconcile_l2(
 
     let active_voucher_queries_count = summary.active_anchored_count;
     let reconciled_spent_count = summary.reconciled_spent_count;
-    let l2_reconciliation_status = summary.status;
+    let mut l2_reconciliation_status = summary.status;
 
-    // Mandatory SST-V4 offline-spend lock (§5): only clear after reconciliation resolves all active anchored vouchers.
+    // Mandatory SST-V4 offline-spend lock (§5): only clear after reconciliation resolves ALL
+    // reconcilable anchored vouchers, including pre-existing PendingReconciliation { has_l2_anchor: true }.
     if active_voucher_queries_count == 0 || summary.all_resolved {
-        let updated_lc = state.mutate_internal_lifecycle_for_session(
+        let kept_pending = state.with_session_required(
             &restored_session,
-            Some(new_password),
-            |lc| {
-                if lc.pending_restore_l2_reconciliation {
-                    lc.pending_restore_l2_reconciliation = false;
-                    true
+            "Restored wallet session changed before saving L2 reconciliation state",
+            |service| {
+                let mut lc = state
+                    .get_or_load_internal_lifecycle(service, Some(new_password))
+                    .map_err(FrontendError::from)?;
+                if crate::services::l2_anchor_service::has_pending_anchored_reconciliation_vouchers(
+                    service,
+                ) {
+                    if !lc.pending_restore_l2_reconciliation {
+                        lc.pending_restore_l2_reconciliation = true;
+                        state
+                            .save_internal_lifecycle(service, lc, Some(new_password))
+                            .map_err(FrontendError::from)?;
+                    }
+                    Ok(true)
                 } else {
-                    false
+                    if lc.pending_restore_l2_reconciliation {
+                        lc.pending_restore_l2_reconciliation = false;
+                        state
+                            .save_internal_lifecycle(service, lc, Some(new_password))
+                            .map_err(FrontendError::from)?;
+                    }
+                    Ok(false)
                 }
             },
         )?;
-        if updated_lc.is_none() {
-            return Err(FrontendError::from(
-                "Restored wallet session changed before saving L2 reconciliation state".to_string(),
-            ));
+        if kept_pending {
+            l2_reconciliation_status = "partial".to_string();
         }
     }
 
@@ -447,7 +486,6 @@ pub(crate) async fn restore_wallet_backup_impl(
     backup_password: Option<&str>,
     mnemonic: Option<&str>,
     passphrase: Option<&str>,
-    user_prefix: Option<&str>,
     language: Option<MnemonicLanguage>,
     new_password: &str,
     local_instance_id: String,
@@ -466,13 +504,11 @@ pub(crate) async fn restore_wallet_backup_impl(
         ));
     }
 
-    let cleaned_prefix = user_prefix.map(str::trim).filter(|s| !s.is_empty());
     let credentials = parse_credentials(
         credential_mode,
         backup_password,
         mnemonic,
         passphrase,
-        cleaned_prefix,
         language,
     )?;
 
@@ -498,29 +534,16 @@ pub(crate) async fn restore_wallet_backup_impl(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn recover_local_profile_with_mnemonic(
+fn finalize_local_password_reset_session(
     target_folder_name: &str,
-    phrase: &str,
-    passphrase: Option<&str>,
     new_password: &str,
-    core_lang: human_money_core::MnemonicLanguage,
-    local_instance_id: String,
     wallet_data_dir: &Path,
     state: &AppState,
     app_opt: Option<&tauri::AppHandle>,
+    pending_lock: crate::state::PendingProfileLock,
+    mut service: std::sync::MutexGuard<'_, AppService>,
+    preserved_lock_reason: Option<human_money_core::models::seal::SealLockReason>,
 ) -> Result<crate::session::SessionToken, FrontendError> {
-    let pending_lock = state.acquire_profile_lock(target_folder_name)?;
-    let mut service = state.lock_service()?;
-    let preserved_lock_reason = service
-        .reset_local_password_with_mnemonic(
-            target_folder_name,
-            phrase,
-            passphrase,
-            new_password,
-            core_lang,
-            local_instance_id,
-        )
-        .map_err(FrontendError::from)?;
     if let Some(app) = app_opt {
         if let Ok(config_dir) = app.path().app_config_dir() {
             let _ = crate::pin_keystore::remove_entry(&config_dir, target_folder_name);
@@ -556,6 +579,44 @@ pub(super) fn recover_local_profile_with_mnemonic(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(super) fn recover_local_profile_with_mnemonic(
+    target_folder_name: &str,
+    phrase: &str,
+    passphrase: Option<&str>,
+    new_password: &str,
+    core_lang: human_money_core::MnemonicLanguage,
+    local_instance_id: String,
+    wallet_data_dir: &Path,
+    state: &AppState,
+    app_opt: Option<&tauri::AppHandle>,
+    expected_user_id: Option<&str>,
+) -> Result<crate::session::SessionToken, FrontendError> {
+    let pending_lock = state.acquire_profile_lock(target_folder_name)?;
+    let mut service = state.lock_service()?;
+    let preserved_lock_reason = service
+        .reset_local_password_with_mnemonic(
+            target_folder_name,
+            phrase,
+            passphrase,
+            new_password,
+            core_lang,
+            local_instance_id,
+            expected_user_id,
+        )
+        .map_err(FrontendError::from)?;
+    finalize_local_password_reset_session(
+        target_folder_name,
+        new_password,
+        wallet_data_dir,
+        state,
+        app_opt,
+        pending_lock,
+        service,
+        preserved_lock_reason,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn reset_local_password_via_backup_impl(
     target_folder_name: &str,
     source_path: &Path,
@@ -567,7 +628,7 @@ pub(crate) fn reset_local_password_via_backup_impl(
     new_password: &str,
     local_instance_id: String,
     wallet_data_dir: &Path,
-    tmp_restore_dir: &Path,
+    _tmp_restore_dir: &Path,
     state: &AppState,
     app_opt: Option<&tauri::AppHandle>,
 ) -> Result<(), FrontendError> {
@@ -605,206 +666,50 @@ pub(crate) fn reset_local_password_via_backup_impl(
             wallet_data_dir,
             state,
             app_opt,
+            None,
         )?
     } else if credential_mode == "password" {
         let pwd = backup_password
             .filter(|s| !s.is_empty())
             .ok_or_else(|| FrontendError::from("Missing backup password".to_string()))?;
+        let creds = BackupRestoreCredentials::BackupPassword(pwd);
 
-        fs::create_dir_all(tmp_restore_dir).map_err(|e| FrontendError::from(e.to_string()))?;
-        let temp_dir = tmp_restore_dir.join(format!("pwreset_{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&temp_dir).map_err(|e| FrontendError::from(e.to_string()))?;
-        let _guard_dir = TempDirGuard(temp_dir.clone());
-
-        let parts = read_backup_parts(source_path)?;
-        let temp_local_pw = format!("tmp_{}", uuid::Uuid::new_v4());
-        let mut temp_service = AppService::new(&temp_dir).map_err(FrontendError::from)?;
-        temp_service
-            .restore_backup(
-                &parts.manifest_bytes,
-                &parts.blobs,
-                BackupRestoreCredentials::BackupPassword(pwd),
-                &temp_local_pw,
-                local_instance_id.clone(),
-            )
-            .map_err(FrontendError::from)?;
-
-        let backup_identity = temp_service
-            .with_wallet_and_identity(|_, id| id.clone())
-            .map_err(FrontendError::from)?;
-        let exported_mnemonic = temp_service.export_mnemonic(&temp_local_pw).ok().flatten();
-        temp_service.logout();
-
-        if let Some((phrase, core_lang, false)) = exported_mnemonic {
-            recover_local_profile_with_mnemonic(
-                target_folder_name,
-                &phrase,
-                None,
-                new_password,
-                core_lang,
-                local_instance_id,
-                wallet_data_dir,
-                state,
-                app_opt,
-            )?
-        } else {
-            let local_dir = wallet_data_dir.join(target_folder_name);
-            if !local_dir.exists() {
-                return Err(FrontendError::from(
-                    "Local profile directory not found".to_string(),
-                ));
-            }
-            if local_dir.join(".wallet.undo.enc").exists() {
-                return Err(FrontendError::from(
-                    "Ein unterbrochener lokaler Schreibvorgang verhindert das Passwort-Zurücksetzen per Backup-Passwort. Bitte nutze die Wiederherstellungswörter oder ersetze das Profil durch die Sicherung.".to_string(),
-                ));
-            }
-
-            let mut pending_lock = state.acquire_profile_lock(target_folder_name)?;
-            let mut service = state.lock_service()?;
-            let was_already_held =
-                matches!(pending_lock, crate::state::PendingProfileLock::AlreadyHeld);
-            state.rollback_failed_session(&mut service);
-            if was_already_held {
-                pending_lock = state.acquire_profile_lock(target_folder_name)?;
-            }
-
-            let mut local_storage = FileStorage::new(local_dir);
-            let lock_guard = WalletLockGuard::new(&local_storage)
-                .map_err(|e| FrontendError::from(e.to_string()))?;
-            let auth_rec = AuthMethod::RecoveryIdentity(&backup_identity);
-            let existing_seal = local_storage
-                .load_seal(&auth_rec)
-                .map_err(|e| FrontendError::from(e.to_string()))?;
-            if let Some(ref seal_rec) = existing_seal {
-                if seal_rec.seal.payload.user_id != backup_identity.user_id {
-                    return Err(FrontendError::from(
-                        "Backup identity does not match target local profile".to_string(),
-                    ));
-                }
-            }
-
-            let (mut local_wallet, local_identity) =
-                Wallet::load(&local_storage, &auth_rec, local_instance_id.clone())
-                    .map_err(FrontendError::from)?;
-            if local_identity.user_id != backup_identity.user_id {
-                return Err(FrontendError::from(
-                    "Backup identity does not match target local profile".to_string(),
-                ));
-            }
-            if !local_wallet.pending_events.is_empty() {
-                local_wallet
-                    .save(&mut local_storage, &local_identity, &auth_rec)
-                    .map_err(|e| FrontendError::from(e.to_string()))?;
-            }
-
-            let reset_identity = if local_identity.mnemonic_entropy.is_none()
-                && backup_identity.mnemonic_entropy.is_some()
-            {
-                &backup_identity
-            } else {
-                &local_identity
-            };
-            Wallet::reset_password(&mut local_storage, reset_identity, new_password)
-                .map_err(|e| FrontendError::from(e.to_string()))?;
-
-            let merkle_root = human_money_core::models::seal::calculate_voucher_merkle_root(
-                &local_wallet.voucher_store.vouchers,
-            );
-            let own_fp_hash = SealService::calculate_state_hash(&local_wallet.own_fingerprints)
-                .map_err(FrontendError::from)?;
-            let next_epoch = existing_seal
-                .as_ref()
-                .map_or(1, |r| (r.seal.payload.epoch as u64) + 1);
-            let comp_hash = SealService::calculate_comprehensive_state_hash(
-                next_epoch,
-                0,
-                &merkle_root,
-                &own_fp_hash,
-            );
-            let recovered_seal = WalletSeal::recover_epoch(
-                existing_seal.as_ref().map(|r| &r.seal),
-                &local_identity.user_id,
-                &local_identity,
-                &comp_hash,
-                &local_instance_id,
-            )
-            .map_err(FrontendError::from)?;
-
-            let mut recent_seals = existing_seal
-                .as_ref()
-                .map(|r| r.recent_seals.clone())
-                .unwrap_or_default();
-            let preserved_lock_reason = existing_seal.as_ref().and_then(|r| r.lock_reason.clone());
-            let mut new_record = LocalSealRecord {
-                seal: recovered_seal.clone(),
-                sync_status: SyncStatus::PendingUpload,
-                lock_reason: preserved_lock_reason.clone(),
-                recent_seals: Vec::new(),
-            };
-            new_record.recent_seals = std::mem::take(&mut recent_seals);
-            if let Some(prev) = existing_seal.as_ref() {
-                new_record.push_seal(prev.seal.clone());
-            }
-            new_record.push_seal(recovered_seal.clone());
-            let auth_new_pw = AuthMethod::Password(new_password);
-            local_storage
-                .save_seal(&auth_new_pw, &new_record)
-                .map_err(|e| FrontendError::from(e.to_string()))?;
-
-            let item_hashes = local_storage
-                .get_all_item_hashes()
-                .map_err(|e| FrontendError::from(e.to_string()))?;
-            let integrity_record = StorageIntegrityRecord::create_record(
-                &local_identity,
-                &new_record.seal,
-                item_hashes,
-            )
-            .map_err(FrontendError::from)?;
-            local_storage
-                .save_integrity(&integrity_record)
-                .map_err(|e| FrontendError::from(e.to_string()))?;
-
-            drop(lock_guard);
-
-            service
-                .login(target_folder_name, new_password, false, local_instance_id)
-                .map_err(FrontendError::from)?;
-            if let Some(app) = app_opt {
-                if let Ok(config_dir) = app.path().app_config_dir() {
-                    let _ = crate::pin_keystore::remove_entry(&config_dir, target_folder_name);
-                }
-            }
-            let _ = record_profile_metadata_in_dir(
-                wallet_data_dir,
-                target_folder_name,
-                Some(local_identity.user_id.clone()),
-            );
-            let session_res = (|| -> Result<crate::session::SessionToken, FrontendError> {
-                state
-                    .initialize_profile_session(&mut service, new_password)
-                    .map_err(FrontendError::from)?;
-                if preserved_lock_reason.is_some() {
-                    state
-                        .mutate_internal_lifecycle(&mut service, Some(new_password), |lc| {
-                            lc.pending_restore_l2_reconciliation = true;
-                        })
-                        .map_err(FrontendError::from)?;
-                }
-                state.session_token_for_service(&service)
-            })();
-            match session_res {
-                Ok(session) => {
-                    state.commit_profile_lock(pending_lock);
-                    drop(service);
-                    session
-                }
-                Err(err) => {
-                    state.rollback_failed_session(&mut service);
-                    return Err(err);
-                }
-            }
+        let mut pending_lock = state.acquire_profile_lock(target_folder_name)?;
+        let mut service = state.lock_service()?;
+        let was_already_held =
+            matches!(pending_lock, crate::state::PendingProfileLock::AlreadyHeld);
+        state.rollback_failed_session(&mut service);
+        if was_already_held {
+            pending_lock = state.acquire_profile_lock(target_folder_name)?;
         }
+
+        let resolved_path = resolve_backup_dir_for_restore(source_path, &service, &creds)?;
+        let parts = read_backup_parts(&resolved_path)?;
+        let preserved_lock_reason = match service.reset_local_password_with_backup(
+            target_folder_name,
+            &parts.manifest_bytes,
+            &parts.blobs,
+            &creds,
+            new_password,
+            local_instance_id,
+            None,
+        ) {
+            Ok(reason) => reason,
+            Err(err) => {
+                state.rollback_failed_session(&mut service);
+                return Err(FrontendError::from(err));
+            }
+        };
+        finalize_local_password_reset_session(
+            target_folder_name,
+            new_password,
+            wallet_data_dir,
+            state,
+            app_opt,
+            pending_lock,
+            service,
+            preserved_lock_reason,
+        )?
     } else {
         return Err(FrontendError::from(format!(
             "Invalid credential mode: {}",
@@ -863,30 +768,48 @@ pub(crate) async fn reconcile_restored_wallet_l2_impl(
     state: &AppState,
 ) -> Result<FrontendRestoreReconcileResultDto, FrontendError> {
     let (session, resolved_pw) = state.authorize_and_begin_session_secret(
-        crate::state::RequiredAccess::DailyPay,
+        crate::state::RequiredAccess::Full,
         password.as_deref(),
     )?;
     let _backup_guard = state.backup_op_lock.lock().await;
     let pw = resolved_pw.as_deref().map(String::as_str);
 
-    let reconciled_ids_vec: Vec<String> = state.with_session_required(
+    let (reconciled_ids_vec, initial_fork_or_stale): (Vec<String>, bool) = state.with_session_required(
         &session,
         "Active wallet session changed before restore reconciliation",
         |service| {
-            service
+            let lc = state
+                .get_or_load_internal_lifecycle(service, pw)
+                .map_err(FrontendError::from)?;
+            let (fork_or_stale_alert, _) =
+                crate::services::l2_anchor_service::has_fork_or_stale_alert_and_offline_vouchers(
+                    service, &lc, pw,
+                );
+            let ids = service
                 .with_wallet(|wallet| {
                     wallet
                         .voucher_store
                         .vouchers
                         .iter()
                         .filter(|(_, inst)| {
-                            inst.status == human_money_core::wallet::instance::VoucherStatus::Active
-                                && inst.voucher.layer2_anchor.is_some()
+                            inst.voucher.layer2_anchor.is_some()
+                                && if fork_or_stale_alert {
+                                    crate::services::l2_anchor_service::is_reconcilable_voucher_status(&inst.status)
+                                } else {
+                                    matches!(
+                                        inst.status,
+                                        human_money_core::wallet::instance::VoucherStatus::PendingReconciliation {
+                                            has_l2_anchor: true,
+                                            ..
+                                        }
+                                    )
+                                }
                         })
                         .map(|(id, _)| id.clone())
                         .collect()
                 })
-                .map_err(FrontendError::from)
+                .map_err(FrontendError::from)?;
+            Ok((ids, fork_or_stale_alert))
         },
     )?;
     let reconciled_ids: std::collections::HashSet<String> =
@@ -916,12 +839,23 @@ pub(crate) async fn reconcile_restored_wallet_l2_impl(
                 crate::services::l2_anchor_service::has_fork_or_stale_alert_and_offline_vouchers(
                     service, &lc, pw,
                 );
+                let probe_all_reconcilable = initial_fork_or_stale || fork_or_stale_alert;
                 let has_new_unreconciled_anchored = service
                     .with_wallet(|wallet| {
                         wallet.voucher_store.vouchers.iter().any(|(id, inst)| {
-                            inst.status == human_money_core::wallet::instance::VoucherStatus::Active
-                                && inst.voucher.layer2_anchor.is_some()
+                            inst.voucher.layer2_anchor.is_some()
                                 && !reconciled_ids.contains(id)
+                                && if probe_all_reconcilable {
+                                    crate::services::l2_anchor_service::is_reconcilable_voucher_status(&inst.status)
+                                } else {
+                                    matches!(
+                                        inst.status,
+                                        human_money_core::wallet::instance::VoucherStatus::PendingReconciliation {
+                                            has_l2_anchor: true,
+                                            ..
+                                        }
+                                    )
+                                }
                         })
                     })
                     .unwrap_or(true);
@@ -929,27 +863,69 @@ pub(crate) async fn reconcile_restored_wallet_l2_impl(
                     && (active_voucher_queries_count == 0 || summary.all_resolved)
                     && !has_new_unreconciled_anchored;
                 if can_clear {
-                    crate::services::l2_anchor_service::clear_fork_lock_for_service(service, pw)?;
-                    lc.pending_restore_l2_reconciliation = false;
-                    if lc.wallet_sync_alert.as_ref().is_some_and(|a| {
-                        a.kind == "stale_local_backup" || a.kind == "fork_detected"
-                    }) {
-                        lc.wallet_sync_alert = None;
+                    let cleared_fork =
+                        crate::services::l2_anchor_service::clear_fork_lock_for_service(
+                            service, pw,
+                        )?;
+                    let mut all_unlocked = true;
+                    if cleared_fork {
+                        for (local_id, responded_404, total_servers, threshold) in
+                            &summary.unspent_safe_proofs
+                        {
+                            let rec = service
+                                .reconcile_voucher_state(
+                                    local_id,
+                                    human_money_core::models::layer2_api::ObservedSlotState::ConfirmedEmpty {
+                                        responded_404: *responded_404,
+                                        total_servers: *total_servers,
+                                        threshold: *threshold,
+                                    },
+                                    None,
+                                    human_money_core::humoco_proto::crypto::DEFAULT_LOCK_POW_BASE_BITS,
+                                    pw,
+                                )
+                                .map_err(FrontendError::from)?;
+                            if matches!(
+                                rec,
+                                human_money_core::VoucherReconciliationResult::Inconclusive { .. }
+                            ) {
+                                all_unlocked = false;
+                            }
+                        }
                     }
-                    state
-                        .save_internal_lifecycle(service, lc, pw)
-                        .map_err(FrontendError::from)?;
-                    Ok(false)
+                    let any_pending_anchored =
+                        crate::services::l2_anchor_service::has_pending_anchored_reconciliation_vouchers(
+                            service,
+                        );
+                    if all_unlocked && !any_pending_anchored {
+                        lc.pending_restore_l2_reconciliation = false;
+                        if lc.wallet_sync_alert.as_ref().is_some_and(|a| {
+                            a.kind == "stale_local_backup" || a.kind == "fork_detected"
+                        }) {
+                            lc.wallet_sync_alert = None;
+                        }
+                        state
+                            .save_internal_lifecycle(service, lc, pw)
+                            .map_err(FrontendError::from)?;
+                        Ok((false, None))
+                    } else {
+                        lc.pending_restore_l2_reconciliation = true;
+                        state
+                            .save_internal_lifecycle(service, lc, pw)
+                            .map_err(FrontendError::from)?;
+                        Ok((true, Some("partial".to_string())))
+                    }
                 } else {
-                    Ok(lc.pending_restore_l2_reconciliation)
+                    Ok((lc.pending_restore_l2_reconciliation, None))
                 }
             },
         )?;
 
+    let (pending_restore_l2, status_override) = pending_restore_l2;
     Ok(FrontendRestoreReconcileResultDto {
         active_voucher_queries_count,
         reconciled_spent_count,
-        l2_reconciliation_status,
+        l2_reconciliation_status: status_override.unwrap_or(l2_reconciliation_status),
         pending_restore_l2_reconciliation: pending_restore_l2,
     })
 }

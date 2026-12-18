@@ -23,7 +23,7 @@ pub const CARD_AUTO_RENEW_THRESHOLD_SECS: u64 = 30 * 86_400;
 pub const CARD_SD_PADDED_LEN: usize = 32;
 
 pub const MAX_CARD_WIRE_BYTES: usize = 16_384;
-pub const MAX_BUNDLE_CARD_WIRE_BYTES: usize = 7_168;
+pub const MAX_BUNDLE_CARD_WIRE_BYTES: usize = 8_000;
 /// Practical screen-to-screen smartphone QR byte limit (ECC Level M, <= v18).
 pub const MAX_SCREEN_QR_BYTES: usize = 550;
 /// Larger QR byte limit for A4 printed Emergency Kits (ECC Level M, <= v23).
@@ -31,7 +31,6 @@ pub const MAX_PRINT_QR_BYTES: usize = 850;
 
 pub const DEFAULT_MAX_HOPS: u8 = 2;
 pub const MAX_CARD_DROPS: usize = 3;
-pub const MAX_CARDS_PER_PUBKEY: usize = 3;
 pub const MAX_SLOT_RECIPIENTS: usize = 256;
 
 pub fn is_false(v: &bool) -> bool {
@@ -122,6 +121,7 @@ pub struct CardPayloadInput {
     pub ad_count: u8,
     pub allow_inquiries: bool,
     pub drops: Vec<DropDescriptor>,
+    pub cosigner_veto_pub: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,46 +149,10 @@ pub struct StoredCard {
     pub received_at: u64,
 }
 
-pub mod hex_key_map {
-    use serde::{de::Deserializer, ser::Serializer, Deserialize, Serialize};
-    use std::collections::BTreeMap;
-
-    pub fn serialize<S, V>(map: &BTreeMap<[u8; 32], V>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-        V: Serialize,
-    {
-        use serde::ser::SerializeMap;
-        let mut ser_map = serializer.serialize_map(Some(map.len()))?;
-        for (k, v) in map {
-            ser_map.serialize_entry(&hex::encode(k), v)?;
-        }
-        ser_map.end()
-    }
-
-    pub fn deserialize<'de, D, V>(deserializer: D) -> Result<BTreeMap<[u8; 32], V>, D::Error>
-    where
-        D: Deserializer<'de>,
-        V: Deserialize<'de>,
-    {
-        let str_map = BTreeMap::<String, V>::deserialize(deserializer)?;
-        let mut result = BTreeMap::new();
-        for (k_str, v) in str_map {
-            let bytes = hex::decode(&k_str).map_err(serde::de::Error::custom)?;
-            let arr: [u8; 32] = bytes
-                .try_into()
-                .map_err(|_| serde::de::Error::custom("expected 32 bytes for hex key"))?;
-            result.insert(arr, v);
-        }
-        Ok(result)
-    }
-}
-
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct CardStore {
     pub cards: BTreeMap<String, StoredCard>,
-    #[serde(with = "hex_key_map")]
-    pub sent_log: BTreeMap<[u8; 32], u64>,
+    pub sent_log: BTreeMap<String, u64>,
     pub deleted_card_versions: BTreeMap<String, u64>,
 }
 

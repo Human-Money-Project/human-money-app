@@ -6,11 +6,11 @@ export interface CreateProfileArgs {
     profileName: string;
     mnemonic: string;
     passphrase?: string;
-    userPrefix?: string;
     password: string;
     localInstanceId: string;
     language: string;
     retainMnemonic?: boolean;
+    isSeedRecovery?: boolean;
     initialReachPreset?: ReachPresetId;
     initialSyncTargets?: ResolvedSyncTargetDto[];
 }
@@ -22,6 +22,7 @@ export interface RecoverWalletArgs {
     newPassword: string;
     localInstanceId: string;
     language: string;
+    expectedUserId?: string;
 }
 
 export const profileService = {
@@ -66,11 +67,11 @@ export const profileService = {
             profileName: args.profileName,
             mnemonic: args.mnemonic,
             passphrase: args.passphrase,
-            userPrefix: args.userPrefix,
             password: args.password,
             localInstanceId: args.localInstanceId,
             language: args.language,
             retainMnemonic: args.retainMnemonic ?? true,
+            isSeedRecovery: Boolean(args.isSeedRecovery),
             initialReachPreset: args.initialReachPreset,
             initialSyncTargets: args.initialSyncTargets ?? null,
         });
@@ -91,7 +92,8 @@ export const profileService = {
             passphrase: args.passphrase,
             newPassword: args.newPassword,
             localInstanceId: args.localInstanceId,
-            language: args.language
+            language: args.language,
+            expectedUserId: args.expectedUserId,
         });
     },
 

@@ -266,6 +266,8 @@ pub async fn probe_lock_server(
         inode_warning: false,
         used_inodes: 0,
         max_inodes: 0,
+        max_entries_per_bucket: None,
+        max_entries_per_bound_bucket: None,
         probed_at_secs: now_secs,
         delegation: None,
         error: None,
@@ -316,7 +318,7 @@ pub async fn probe_lock_server(
             })
             .unwrap_or_else(|| failed.drop_pub.clone());
         if !rev_admin.is_empty()
-            && verify_revocation_notice(rev, &rev_admin).is_ok()
+            && verify_revocation_notice(rev, &rev_admin, &clean_write_url).is_ok()
             && rev.effective_at <= now_secs
         {
             failed.admin_pub = rev_admin;
@@ -346,6 +348,8 @@ pub async fn probe_lock_server(
     failed.inode_warning = lock_info.inode_warning;
     failed.used_inodes = lock_info.used_inodes;
     failed.max_inodes = lock_info.max_inodes;
+    failed.max_entries_per_bucket = lock_info.max_entries_per_bucket;
+    failed.max_entries_per_bound_bucket = lock_info.max_entries_per_bound_bucket;
 
     let norm_probe_write = crate::services::common::normalize_sync_url(&clean_write_url);
     let norm_probe_read = crate::services::common::normalize_sync_url(&failed.read_url);
@@ -414,6 +418,27 @@ pub async fn request_genesis_ticket(
     retain_until_quarter: u16,
     auth: LockTicketAuth,
 ) -> Result<GenesisTicket, SyncClientError> {
+    request_genesis_ticket_with_slot(
+        client,
+        write_url,
+        expected_lock_pub,
+        anchor_id,
+        retain_until_quarter,
+        auth,
+        None,
+    )
+    .await
+}
+
+pub async fn request_genesis_ticket_with_slot(
+    client: &reqwest::Client,
+    write_url: &str,
+    expected_lock_pub: [u8; 32],
+    anchor_id: &[u8; 32],
+    retain_until_quarter: u16,
+    auth: LockTicketAuth,
+    bound_root_slot: Option<[u8; 32]>,
+) -> Result<GenesisTicket, SyncClientError> {
     let url = append_sync_query(write_url, "lock_ticket")?;
     let now_secs = current_unix_timestamp();
 
@@ -430,19 +455,15 @@ pub async fn request_genesis_ticket(
             let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let _cancel_guard = CancelFlagDropGuard(cancel.clone());
             let start_nonce = next_pow_start_nonce();
-            let max_total = if bits <= 18 {
-                2_000_000u64
-            } else {
-                8_000_000u64
-            };
+            const MAX_TICKET_POW_ITERS: u64 = 2_000_000;
             let found = tokio::task::spawn_blocking(move || {
                 let mut offset = 0u64;
                 let chunk = 50_000u64;
-                while offset < max_total {
+                while offset < MAX_TICKET_POW_ITERS {
                     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                         return None;
                     }
-                    let step = (max_total - offset).min(chunk);
+                    let step = (MAX_TICKET_POW_ITERS - offset).min(chunk);
                     if let Some(nonce) = solve_ticket_pow(
                         &aid,
                         retain_until_quarter,
@@ -470,12 +491,34 @@ pub async fn request_genesis_ticket(
         LockTicketAuth::Direct(_) | LockTicketAuth::Stealth { .. } => (None, None),
     };
 
-    let req_body = serde_json::json!({
-        "anchor_id": hex::encode(anchor_id),
-        "retain_until_quarter": retain_until_quarter,
-        "pow_timestamp": pow_ts,
-        "pow_nonce": pow_nonce,
-    });
+    let mut req_map = serde_json::Map::new();
+    req_map.insert(
+        "anchor_id".to_string(),
+        serde_json::Value::String(hex::encode(anchor_id)),
+    );
+    req_map.insert(
+        "retain_until_quarter".to_string(),
+        serde_json::Value::Number(serde_json::Number::from(retain_until_quarter)),
+    );
+    if let Some(ts) = pow_ts {
+        req_map.insert(
+            "pow_timestamp".to_string(),
+            serde_json::Value::Number(serde_json::Number::from(ts)),
+        );
+    }
+    if let Some(nonce) = pow_nonce {
+        req_map.insert(
+            "pow_nonce".to_string(),
+            serde_json::Value::Number(serde_json::Number::from(nonce)),
+        );
+    }
+    if let Some(root_slot) = bound_root_slot {
+        req_map.insert(
+            "bound_root_slot".to_string(),
+            serde_json::Value::String(hex::encode(root_slot)),
+        );
+    }
+    let req_body = serde_json::Value::Object(req_map);
     let raw_bytes = serde_json::to_vec(&req_body).map_err(|e| {
         SyncClientError::LocalValidation(format!("Failed to encode lock_ticket request: {}", e))
     })?;
@@ -491,7 +534,6 @@ pub async fn request_genesis_ticket(
                 sk,
                 "POST",
                 "lock_ticket",
-                None,
                 now_secs,
                 &nonce,
                 &raw_bytes,
@@ -502,7 +544,7 @@ pub async fn request_genesis_ticket(
                     e
                 ))
             })?;
-            req = apply_signed_headers(req, &signed, false);
+            req = apply_signed_headers(req, &signed);
         }
         LockTicketAuth::Stealth {
             wallet_ed_sk,
@@ -514,7 +556,6 @@ pub async fn request_genesis_ticket(
                 drop_pub_hex,
                 "POST",
                 "lock_ticket",
-                None,
                 now_secs,
                 &nonce,
                 &raw_bytes,
@@ -525,7 +566,7 @@ pub async fn request_genesis_ticket(
                     e
                 ))
             })?;
-            req = apply_signed_headers(req, &signed, false);
+            req = apply_signed_headers(req, &signed);
         }
         LockTicketAuth::Pow { .. } => {}
     }
@@ -547,9 +588,11 @@ pub async fn request_genesis_ticket(
         || parsed.ticket.lock_pub != expected_lock_pub
         || parsed.ticket.anchor_id != *anchor_id
         || parsed.ticket.retain_until_quarter != retain_until_quarter
+        || parsed.ticket.bound_root_slot != bound_root_slot
     {
         return Err(SyncClientError::InvalidPayload(
-            "Returned GenesisTicket failed verification or lock_pub/anchor binding".to_string(),
+            "Returned GenesisTicket failed verification or lock_pub/anchor/slot binding"
+                .to_string(),
         ));
     }
     Ok(parsed.ticket)
@@ -584,6 +627,13 @@ pub async fn post_lock_batch(
             &format!("reading lock batch response from {}", write_url),
         )
         .await?;
+        if human_money_core::models::layer2_api::is_retention_expired_response(status_code, &bytes)
+        {
+            return Ok(SyncLockBatchOutcome::RetentionExpired {
+                status_code,
+                error: "retention_expired".to_string(),
+            });
+        }
         let notice = serde_json::from_slice::<serde_json::Value>(&bytes)
             .ok()
             .and_then(|v| v.get("revocation").cloned())
@@ -594,47 +644,67 @@ pub async fn post_lock_batch(
         });
     }
 
-    if status_code == 200 || status_code == 201 || status_code == 409 {
+    if matches!(status_code, 200 | 201 | 409 | 422 | 507) {
         let bytes = read_response_bytes_bounded(
             resp,
             MAX_LOCK_BATCH_BODY_BYTES,
             &format!("reading lock batch response from {}", write_url),
         )
         .await?;
-        let val: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
-            SyncClientError::InvalidPayload(format!(
-                "Invalid JSON in lock batch response (HTTP {}): {}",
-                status_code, e
-            ))
-        })?;
-        if val.get("receipts").is_some() {
-            let body: SyncLockBatchResponse = serde_json::from_value(val).map_err(|e| {
+        if matches!(status_code, 200 | 201 | 409) {
+            let val = serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|e| {
                 SyncClientError::InvalidPayload(format!(
-                    "Invalid SyncLockBatchResponse JSON: {}",
+                    "Non-JSON lock batch response (HTTP {}) from {}: {} ({})",
+                    status_code,
+                    write_url,
+                    sanitize_error_snippet(&bytes),
                     e
                 ))
             })?;
-            return Ok(SyncLockBatchOutcome::Response {
-                status_code,
-                body: Box::new(body),
-            });
-        }
-        let err_msg = val
-            .get("error")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| sanitize_error_snippet(&bytes));
-        if status_code == 409 && err_msg == "epoch_frozen" {
-            let latest_manifest = val
-                .get("latest_manifest")
-                .cloned()
-                .and_then(|m| serde_json::from_value::<AnchorManifest>(m).ok());
-            return Ok(SyncLockBatchOutcome::EpochFrozen {
+            if val.get("receipts").is_some() {
+                let body: SyncLockBatchResponse = serde_json::from_value(val).map_err(|e| {
+                    SyncClientError::InvalidPayload(format!(
+                        "Invalid SyncLockBatchResponse JSON: {}",
+                        e
+                    ))
+                })?;
+                return Ok(SyncLockBatchOutcome::Response {
+                    status_code,
+                    body: Box::new(body),
+                });
+            }
+            let err_msg = val
+                .get("error")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| sanitize_error_snippet(&bytes));
+            if status_code == 409 && err_msg == "epoch_frozen" {
+                let latest_manifest = val
+                    .get("latest_manifest")
+                    .cloned()
+                    .and_then(|m| serde_json::from_value::<AnchorManifest>(m).ok());
+                return Ok(SyncLockBatchOutcome::EpochFrozen {
+                    status_code,
+                    error: err_msg,
+                    latest_manifest: latest_manifest.map(Box::new),
+                });
+            }
+            return Ok(SyncLockBatchOutcome::Rejected {
                 status_code,
                 error: err_msg,
-                latest_manifest: latest_manifest.map(Box::new),
             });
         }
+        let err_msg = if human_money_core::models::layer2_api::is_bucket_entry_limit_response(
+            status_code,
+            &bytes,
+        ) {
+            "bucket_entry_limit_reached".to_string()
+        } else {
+            serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+                .unwrap_or_else(|| sanitize_error_snippet(&bytes))
+        };
         return Ok(SyncLockBatchOutcome::Rejected {
             status_code,
             error: err_msg,
@@ -770,7 +840,7 @@ pub async fn post_lock_commit_sign(
     proposal: &MigrationProposal,
     imported_state_hash: &[u8; 32],
     import_acks: &[ImportAck],
-) -> Result<CommitteeSignature, SyncClientError> {
+) -> Result<LockCommitSignOutcome, SyncClientError> {
     let payload = serde_json::json!({
         "action": "sign_commit",
         "anchor_id": hex::encode(anchor_id),
@@ -778,14 +848,35 @@ pub async fn post_lock_commit_sign(
         "imported_state_hash": hex::encode(imported_state_hash),
         "import_acks": import_acks,
     });
-    let resp = post_sync_json(
-        client,
-        write_url,
-        "lock_commit",
-        &payload,
-        &format!("posting ?lock_commit sign_commit to {}", write_url),
-    )
-    .await?;
+    let url = append_sync_query(write_url, "lock_commit")?;
+    let op = format!("posting ?lock_commit sign_commit to {}", write_url);
+    let resp = client
+        .post(&url)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| SyncClientError::Transport(format!("Network error {}: {}", op, e)))?;
+    if resp.status().as_u16() == 409 {
+        let bytes = read_response_bytes_bounded(resp, MAX_JSON_META_BODY_BYTES, &op).await?;
+        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            if val.get("error").and_then(|v| v.as_str()) == Some("commit_state_hash_conflict") {
+                if let Some(hash_hex) = val.get("committed_state_hash").and_then(|v| v.as_str()) {
+                    if let Ok(committed_state_hash) = decode_hex_fixed::<32>(hash_hex.trim()) {
+                        return Ok(LockCommitSignOutcome::StateHashConflict {
+                            committed_state_hash,
+                        });
+                    }
+                }
+            }
+        }
+        return Err(SyncClientError::HttpStatus {
+            status: 409,
+            retry_after_secs: None,
+            context: op,
+            snippet: sanitize_error_snippet(&bytes),
+        });
+    }
+    let resp = map_unexpected_status(resp, &op).await?;
     let parsed: LockCommitSignResponseDto = read_response_json_bounded(
         resp,
         MAX_JSON_META_BODY_BYTES,
@@ -807,7 +898,7 @@ pub async fn post_lock_commit_sign(
             "Returned CommitteeSignature failed verification".to_string(),
         ));
     }
-    Ok(parsed.committee_signature)
+    Ok(LockCommitSignOutcome::Signed(parsed.committee_signature))
 }
 
 pub async fn post_lock_commit_finalize(
@@ -815,11 +906,15 @@ pub async fn post_lock_commit_finalize(
     write_url: &str,
     anchor_id: &[u8; 32],
     new_manifest: &AnchorManifest,
+    import_snapshots: &[SnapshotExport],
+    import_quorum_certificates: &[QuorumCertificate],
 ) -> Result<(), SyncClientError> {
     let payload = serde_json::json!({
         "action": "finalize",
         "anchor_id": hex::encode(anchor_id),
         "new_manifest": new_manifest,
+        "import_snapshots": import_snapshots,
+        "import_quorum_certificates": import_quorum_certificates,
     });
     post_sync_json(
         client,

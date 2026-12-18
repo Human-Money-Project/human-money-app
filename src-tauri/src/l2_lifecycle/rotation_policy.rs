@@ -7,8 +7,8 @@ use human_money_core::humoco_proto::{
     crypto::verify_ed25519_strict,
     decode_hex_fixed, resolve_import_union,
     types::{LockPubKey, QuorumCertificate},
-    AnchorManifest, CommitteeSignature, ImportAck, LockEntry, MigrationCert, MigrationProposal,
-    NominatedBy, ServerEntry, SnapshotExport,
+    AnchorManifest, CommitteeSignature, ConflictProvenance, ImportAck, LockEntry, MigrationCert,
+    MigrationProposal, NominatedBy, ServerEntry, SnapshotExport,
 };
 use human_money_core::services::l2_rotation;
 use humoco_wot::ServerOffenderList;
@@ -35,26 +35,7 @@ pub(crate) fn select_rotation_proposal(
         return None;
     }
 
-    // 1. Try authority-free HolderStandby promotion if standby pool covers all failed seats
-    // and every promoted standby successor is non-revoked and locally trusted.
-    let existing_pubs: HashSet<LockPubKey> = manifest.servers.iter().map(|s| s.lock_pub).collect();
-    let failed_vec: Vec<LockPubKey> = failed_lock_pubs.iter().copied().collect();
-    if let Ok(prop) =
-        l2_rotation::build_holder_standby_proposal(anchor_id, manifest, &failed_vec, now_secs)
-    {
-        let promoted_ok = prop.new_servers.iter().all(|s| {
-            existing_pubs.contains(&s.lock_pub)
-                || (!is_server_key_revoked(offenders, &s.lock_pub, Some(&s.admin_pub))
-                    && is_lock_admin_trusted(security_policy, &hex::encode(s.admin_pub)))
-        });
-        if promoted_ok {
-            return Some(prop);
-        }
-    }
-
-    // Preserve all declared successors initially so non-signing nominators' FIFO standby lists
-    // remain intact for `humoco-proto::verify_nomination_binding`.
-    let mut remaining_successors: Vec<ServerEntry> = manifest.successors.clone();
+    // Law 3 / B3: Only Creator and active Cosigners may mutate committees (zero HolderStandby/successors).
     let mut new_servers: Vec<ServerEntry> = Vec::with_capacity(manifest.servers.len());
     let mut used_lock_pubs: HashSet<LockPubKey> = manifest
         .servers
@@ -78,17 +59,10 @@ pub(crate) fn select_rotation_proposal(
         })
         .collect();
 
-    let is_role_signed = |role: NominatedBy| match role {
-        NominatedBy::Creator => creator_mig_sk.is_some(),
-        NominatedBy::Guarantor(g_idx) => guarantor_auth
-            .as_ref()
-            .is_some_and(|(auth_idx, _, _)| *auth_idx == g_idx),
-    };
-    let is_successor_eligible = |s: &ServerEntry, used: &HashSet<LockPubKey>| {
-        !used.contains(&s.lock_pub)
-            && !failed_lock_pubs.contains(&s.lock_pub)
-            && !is_server_key_revoked(offenders, &s.lock_pub, Some(&s.admin_pub))
-            && is_lock_admin_trusted(security_policy, &hex::encode(s.admin_pub))
+    let cosigner_takeover_idx: Option<u8> = if creator_mig_sk.is_none() {
+        guarantor_auth.as_ref().map(|(g_idx, _, _)| *g_idx)
+    } else {
+        None
     };
 
     for srv in &manifest.servers {
@@ -96,33 +70,23 @@ pub(crate) fn select_rotation_proposal(
             new_servers.push(srv.clone());
             continue;
         }
-        let can_pick_probe = is_role_signed(srv.nominated_by);
-        let promoted_pos = if can_pick_probe {
-            remaining_successors.iter().position(|c| {
-                c.nominated_by == srv.nominated_by && is_successor_eligible(c, &used_lock_pubs)
-            })
-        } else {
-            // Non-signing nominator: strictly respect FIFO head without dropping/skipping successors.
-            remaining_successors
-                .iter()
-                .position(|c| c.nominated_by == srv.nominated_by)
-                .filter(|&pos| is_successor_eligible(&remaining_successors[pos], &used_lock_pubs))
+        // Creator can replace its own failed seats; during 30d cosigner takeover, an active cosigner
+        // can replace both its own seats AND dead Creator seats as NominatedBy::Cosigner(g_idx)
+        // to preserve 2-of-3 reserve (Law 3 / B3).
+        let replacement_role: Option<NominatedBy> = match srv.nominated_by {
+            NominatedBy::Creator if creator_mig_sk.is_some() => Some(NominatedBy::Creator),
+            NominatedBy::Creator => cosigner_takeover_idx.map(NominatedBy::Cosigner),
+            NominatedBy::Cosigner(g_idx)
+                if guarantor_auth
+                    .as_ref()
+                    .is_some_and(|(auth_idx, _, _)| *auth_idx == g_idx) =>
+            {
+                Some(NominatedBy::Cosigner(g_idx))
+            }
+            NominatedBy::Cosigner(_) => None,
         };
-        if let Some(pos) = promoted_pos {
-            let succ = remaining_successors.remove(pos);
-            let (resolved_w, _) = resolve_server_locator(&succ, &lifecycle.l2_probe_cache);
-            used_lock_pubs.insert(succ.lock_pub);
-            sybil_existing.push(SybilServerCandidate {
-                write_url: resolved_w,
-                lock_pub: succ.lock_pub,
-                admin_pub: Some(succ.admin_pub),
-                asn: None,
-            });
-            new_servers.push(succ);
-            continue;
-        }
 
-        if can_pick_probe {
+        if let Some(target_role) = replacement_role {
             let mut picked: Option<ServerEntry> = None;
             for probe in lifecycle.l2_probe_cache.values() {
                 if !probe.passed
@@ -143,8 +107,11 @@ pub(crate) fn select_rotation_proposal(
                 {
                     continue;
                 }
+                let Some(rep_srv) = probe.to_server_entry(target_role) else {
+                    continue;
+                };
                 let cand = SybilServerCandidate {
-                    write_url: probe.write_url.clone(),
+                    write_url: rep_srv.write_url.clone(),
                     lock_pub,
                     admin_pub: Some(admin_pub),
                     asn: None,
@@ -154,13 +121,7 @@ pub(crate) fn select_rotation_proposal(
                 if sybil_fold_committee(&trial).len() == trial.len() {
                     used_lock_pubs.insert(lock_pub);
                     sybil_existing.push(cand);
-                    picked = Some(ServerEntry {
-                        write_url: probe.write_url.clone(),
-                        read_url: probe.read_url.clone(),
-                        admin_pub,
-                        lock_pub,
-                        nominated_by: srv.nominated_by,
-                    });
+                    picked = Some(rep_srv);
                     break;
                 }
             }
@@ -169,7 +130,7 @@ pub(crate) fn select_rotation_proposal(
                 continue;
             }
         }
-        // Otherwise shrink dead slot cleanly (Concept §5.4: never fill a guarantor seat with creator server).
+        // Otherwise shrink dead slot cleanly (Law 3: never fill a cosigner seat with creator server).
     }
 
     let same_committee = new_servers.len() == manifest.servers.len()
@@ -184,10 +145,7 @@ pub(crate) fn select_rotation_proposal(
     let n = new_servers.len() as u8;
     let min_q = (n / 2) + 1;
     let new_threshold = manifest.threshold.min(n).max(min_q);
-    if manifest.authority.guarantor_mig_pubs.is_empty()
-        && manifest.threshold >= 2
-        && new_threshold < 2
-    {
+    if new_threshold < manifest.threshold {
         return None;
     }
 
@@ -197,7 +155,6 @@ pub(crate) fn select_rotation_proposal(
             manifest,
             new_threshold,
             new_servers.clone(),
-            remaining_successors.clone(),
             now_secs,
             c_sk,
         ) {
@@ -206,12 +163,11 @@ pub(crate) fn select_rotation_proposal(
     }
 
     if let Some((g_idx, g_sk, last_creator_secs)) = guarantor_auth {
-        if let Ok(prop) = l2_rotation::build_guarantor_takeover_proposal(
+        if let Ok(prop) = l2_rotation::build_cosigner_takeover_proposal(
             anchor_id,
             manifest,
             new_threshold,
             new_servers,
-            remaining_successors,
             now_secs,
             g_idx,
             g_sk,
@@ -226,7 +182,7 @@ pub(crate) fn select_rotation_proposal(
 }
 
 /// Phase 5 Safe Auto-Growth: safely expands healthy `creator`-only committees with empty
-/// `guarantor_mig_pubs` (`N < 3`) up to `N = 3` (`threshold = 2`), or `1 -> 2` (`threshold = 2`)
+/// `cosigner_mig_pubs` (`N < 3`) up to `N = 3` (`threshold = 2`), or `1 -> 2` (`threshold = 2`)
 /// when a trusted friend/circle server (`market_selected_syncs` with `slot_id == None`, not own)
 /// is added as the 2nd server. Preserved across ALL vouchers (`Incomplete` + `Active`).
 #[allow(clippy::too_many_arguments)]
@@ -241,7 +197,7 @@ pub(crate) fn select_auto_growth_proposal(
     own_write_url_norm: Option<&str>,
     now_secs: u64,
 ) -> Option<MigrationProposal> {
-    if !manifest.authority.guarantor_mig_pubs.is_empty()
+    if !manifest.authority.cosigner_mig_pubs.is_empty()
         || manifest.servers.is_empty()
         || manifest.servers.len() >= 3
     {
@@ -313,8 +269,11 @@ pub(crate) fn select_auto_growth_proposal(
 
     let mut available_extra: Vec<ServerEntry> = Vec::new();
     for (_, _, probe, lock_pub, admin_pub) in ranked_probes {
+        let Some(extra_srv) = probe.to_server_entry(NominatedBy::Creator) else {
+            continue;
+        };
         let cand = SybilServerCandidate {
-            write_url: probe.write_url.clone(),
+            write_url: extra_srv.write_url.clone(),
             lock_pub,
             admin_pub: Some(admin_pub),
             asn: None,
@@ -324,13 +283,7 @@ pub(crate) fn select_auto_growth_proposal(
         if sybil_fold_committee(&trial).len() == trial.len() {
             used_lock_pubs.insert(lock_pub);
             sybil_existing.push(cand);
-            available_extra.push(ServerEntry {
-                write_url: probe.write_url.clone(),
-                read_url: probe.read_url.clone(),
-                admin_pub,
-                lock_pub,
-                nominated_by: NominatedBy::Creator,
-            });
+            available_extra.push(extra_srv);
         }
     }
 
@@ -349,7 +302,6 @@ pub(crate) fn select_auto_growth_proposal(
         manifest,
         2,
         new_servers,
-        manifest.successors.clone(),
         now_secs,
         creator_mig_sk,
     )
@@ -363,11 +315,11 @@ pub(crate) struct VetoDecision {
 }
 
 /// Pure decision helper deduplicating polled migration proposals and returning those requiring an
-/// automatic guarantor veto for `guarantor_index`.
+/// automatic guarantor veto for `cosigner_index`.
 pub(crate) fn evaluate_polled_proposals_for_veto(
     manifest: &AnchorManifest,
     polled_proposals: &[MigrationProposal],
-    guarantor_index: u8,
+    cosigner_index: u8,
 ) -> Vec<VetoDecision> {
     let mut seen_hashes: HashSet<[u8; 32]> = HashSet::new();
     let mut decisions = Vec::new();
@@ -379,7 +331,7 @@ pub(crate) fn evaluate_polled_proposals_for_veto(
             continue;
         }
         if let Some(reason) =
-            l2_rotation::evaluate_guarantor_veto_reason(manifest, prop, guarantor_index)
+            l2_rotation::evaluate_cosigner_veto_reason(manifest, prop, cosigner_index)
         {
             decisions.push(VetoDecision {
                 proposal_hash: prop_hash,
@@ -391,7 +343,7 @@ pub(crate) fn evaluate_polled_proposals_for_veto(
 }
 
 /// Pure state transition updating lifecycle veto counters after dispatching a veto.
-pub(crate) fn record_guarantor_veto_sent(lc: &mut StoredL2LifecycleState, reason: &str) {
+pub(crate) fn record_cosigner_veto_sent(lc: &mut StoredL2LifecycleState, reason: &str) {
     lc.auto_vetoes_sent = lc.auto_vetoes_sent.saturating_add(1);
     lc.last_veto_reason = Some(reason.to_string());
 }
@@ -439,7 +391,8 @@ pub(crate) fn compute_quorum_creator_activity_secs(
     let q = usize::from(threshold).max(1);
     if activities.len() >= q {
         activities.sort_unstable();
-        activities[q - 1].max(baseline)
+        let safe_baseline = if baseline > now_secs { 0 } else { baseline };
+        activities[q - 1].max(safe_baseline)
     } else {
         activities
             .into_iter()
@@ -512,9 +465,15 @@ pub(crate) fn compute_proposal_phase(
         return None;
     }
     let default_timelock = if matches!(proposal.initiator, humoco_proto::ProposalInitiator::Creator)
-        && manifest.authority.guarantor_mig_pubs.is_empty()
-        && human_money_core::humoco_proto::is_pure_committee_growth(manifest, &proposal)
-    {
+        && ((manifest.authority.cosigner_mig_pubs.is_empty()
+            && human_money_core::humoco_proto::is_pure_committee_growth(manifest, &proposal))
+            || (!manifest.authority.cosigner_mig_pubs.is_empty()
+                && (0..manifest.authority.cosigner_mig_pubs.len()).all(|idx| {
+                    proposal
+                        .cosigner_cosigs
+                        .iter()
+                        .any(|c| usize::from(c.cosigner_index) == idx)
+                }))) {
         0
     } else {
         humoco_proto::PROPOSAL_TIMELOCK_SECS
@@ -537,13 +496,16 @@ pub(crate) fn compute_proposal_phase(
     })
 }
 
+type DecodedConflictGroup = (u64, ConflictProvenance, Vec<LockEntry>);
+type DecodedSnapshotExport = (Vec<LockEntry>, Vec<DecodedConflictGroup>);
+
 fn decode_and_verify_snapshot_export(
     exp: &SnapshotExport,
     anchor_id: &[u8; 32],
     manifest: &AnchorManifest,
     committee: &humoco_proto::LockCommittee,
     prop_hash: &[u8; 32],
-) -> Option<(Vec<LockEntry>, Vec<Vec<LockEntry>>)> {
+) -> Option<DecodedSnapshotExport> {
     let snap = &exp.snapshot;
     if !committee.contains(&snap.lock_pub)
         || snap.anchor_id != *anchor_id
@@ -560,11 +522,11 @@ fn decode_and_verify_snapshot_export(
     }
     let mut decoded_conflicts = Vec::with_capacity(exp.conflicts.len());
     for group in &exp.conflicts {
-        let mut decoded_group = Vec::with_capacity(group.len());
-        for hex_s in group {
+        let mut decoded_group = Vec::with_capacity(group.entries.len());
+        for hex_s in &group.entries {
             decoded_group.push(LockEntry::from_wire_hex(hex_s).ok()?);
         }
-        decoded_conflicts.push(decoded_group);
+        decoded_conflicts.push((group.origin_rev, group.provenance, decoded_group));
     }
     snap.verify_with_entries(&decoded_entries, &decoded_conflicts)
         .ok()?;
@@ -575,13 +537,13 @@ fn is_decoded_export_causally_valid(
     anchor_id: &[u8; 32],
     creator_mig_pub: &[u8; 32],
     entries: &[LockEntry],
-    conflicts: &[Vec<LockEntry>],
+    conflicts: &[DecodedConflictGroup],
     pow_base_bits: u32,
 ) -> bool {
     let mut by_slot: BTreeMap<[u8; 32], BTreeMap<[u8; 32], LockEntry>> = BTreeMap::new();
     for entry in entries
         .iter()
-        .chain(conflicts.iter().flat_map(|g| g.iter()))
+        .chain(conflicts.iter().flat_map(|(_, _, g)| g.iter()))
     {
         let Ok(eh) = entry.entry_hash() else {
             return false;
@@ -673,8 +635,11 @@ pub(crate) fn evaluate_proposed_phase_transition(
         .committee()
         .map_err(|e| lifecycle_err(format!("Invalid manifest committee: {}", e)))?;
 
-    let mut verified_with_decoded: Vec<(SnapshotExport, Vec<LockEntry>, Vec<Vec<LockEntry>>)> =
-        Vec::new();
+    let mut verified_with_decoded: Vec<(
+        SnapshotExport,
+        Vec<LockEntry>,
+        Vec<DecodedConflictGroup>,
+    )> = Vec::new();
     let mut seen_pubs: HashSet<LockPubKey> = HashSet::new();
     for exp in candidate_exports {
         if seen_pubs.contains(&exp.snapshot.lock_pub) {
@@ -817,12 +782,15 @@ pub(crate) fn verify_collected_import_acks(
 /// Pure `Imported` -> `Finalized` evaluator: validates old-committee membership, `committed_at > 0`,
 /// and strict Ed25519 signature over `MigrationCert::commit_digest` before deduplicating and
 /// counting `>= manifest.threshold`, then assembles the next manifest.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn evaluate_imported_commit_transition(
     manifest: &AnchorManifest,
     anchor_id: &[u8; 32],
     proposal: MigrationProposal,
     imported_state_hash: [u8; 32],
     import_acks: Vec<ImportAck>,
+    import_snapshots: Vec<SnapshotExport>,
+    import_quorum_certificates: Vec<QuorumCertificate>,
     commit_sigs: Vec<CommitteeSignature>,
 ) -> Result<CommitPhaseDecision, FrontendError> {
     let committee = manifest
@@ -854,6 +822,8 @@ pub(crate) fn evaluate_imported_commit_transition(
                 proposal,
                 imported_state_hash_hex: hex::encode(imported_state_hash),
                 import_acks,
+                import_snapshots,
+                import_quorum_certificates,
             },
         ));
     }
@@ -869,6 +839,67 @@ pub(crate) fn evaluate_imported_commit_transition(
     .map_err(FrontendError::from)?;
 
     Ok(CommitPhaseDecision::Finalized(next_manifest))
+}
+
+/// Enumerates deduplicated verified snapshot subsets (`len >= manifest.threshold`) against `qcs`
+/// and `&[]` to recover the exact snapshot/QC bundle producing `target_state_hash` (`T-K4-4`).
+pub(crate) fn select_convergent_snapshot_subset(
+    anchor_id: &[u8; 32],
+    manifest: &AnchorManifest,
+    proposal: &MigrationProposal,
+    candidate_exports: &[SnapshotExport],
+    qcs: &[QuorumCertificate],
+    pow_base_bits: u32,
+    target_state_hash: [u8; 32],
+) -> Option<(Vec<SnapshotExport>, Vec<QuorumCertificate>)> {
+    let prop_hash = proposal.core_digest().ok()?;
+    let committee = manifest.committee().ok()?;
+    let threshold = usize::from(manifest.threshold);
+    let mut verified: Vec<SnapshotExport> = Vec::new();
+    let mut seen_pubs: HashSet<LockPubKey> = HashSet::new();
+    for exp in candidate_exports {
+        if seen_pubs.contains(&exp.snapshot.lock_pub) {
+            continue;
+        }
+        if decode_and_verify_snapshot_export(exp, anchor_id, manifest, &committee, &prop_hash)
+            .is_some()
+        {
+            seen_pubs.insert(exp.snapshot.lock_pub);
+            verified.push(exp.clone());
+        }
+    }
+    let n = verified.len();
+    if n < threshold || n > 16 {
+        return None;
+    }
+    for subset_size in threshold..=n {
+        for mask in 1u32..(1u32 << n) {
+            if mask.count_ones() as usize != subset_size {
+                continue;
+            }
+            let subset: Vec<SnapshotExport> = (0..n)
+                .filter(|idx| (mask & (1u32 << idx)) != 0)
+                .map(|idx| verified[idx].clone())
+                .collect();
+            if let Ok(res) =
+                resolve_import_union(anchor_id, manifest, proposal, &subset, qcs, pow_base_bits)
+            {
+                if res.imported_state_hash == target_state_hash {
+                    return Some((subset, qcs.to_vec()));
+                }
+            }
+            if !qcs.is_empty() {
+                if let Ok(res) =
+                    resolve_import_union(anchor_id, manifest, proposal, &subset, &[], pow_base_bits)
+                {
+                    if res.imported_state_hash == target_state_hash {
+                        return Some((subset, Vec::new()));
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Pure state transition updating `StoredAnchorHealth` from the result of a rotation step.

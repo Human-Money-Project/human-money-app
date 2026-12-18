@@ -49,6 +49,7 @@ fn to_wot_receipt(r: &human_money_core::humoco_proto::types::LockReceipt) -> Wot
         child_lock: r.child_lock,
         entry_hash: r.entry_hash,
         retain_until_quarter: r.retain_until_quarter,
+        manifest_revision: r.manifest_revision,
         write_seq: r.write_seq,
         bucket_head: r.bucket_head,
         recipient_nonce: r.recipient_nonce,
@@ -63,6 +64,33 @@ pub fn is_server_key_revoked(
 ) -> bool {
     offenders.is_lock_pub_revoked(lock_pub)
         || admin_pub.is_some_and(|a| offenders.is_admin_pub_revoked(a))
+}
+
+/// Collects one cryptographic `EquivocationProof` for every distinct equivocating server in
+/// `receipts`, delegating to `l2_gateway::collect_equivocation_proofs` (#2).
+pub fn collect_all_equivocation_proofs(
+    receipts: &[human_money_core::humoco_proto::types::LockReceipt],
+) -> Vec<EquivocationProof> {
+    human_money_core::services::l2_gateway::collect_equivocation_proofs(receipts)
+}
+
+#[cfg(test)]
+pub(crate) fn apply_equivocation_proof_to_list(
+    list: &mut ServerOffenderList,
+    proof: &EquivocationProof,
+    now_secs: u64,
+) {
+    let wot_proof = WotEquivocationProof {
+        receipt_a: to_wot_receipt(&proof.receipt_a),
+        receipt_b: to_wot_receipt(&proof.receipt_b),
+    };
+    let record = ServerOffenderRecord {
+        proof: wot_proof,
+        delegation: None,
+        recorded_at: now_secs.max(1),
+    };
+    list.insert_verified(record, now_secs.max(1))
+        .expect("valid EquivocationProof must insert into ServerOffenderList");
 }
 
 fn record_equivocation_proof_inner(
@@ -171,6 +199,99 @@ pub fn record_equivocation_and_refresh_cache(
     Ok(newly_recorded)
 }
 
+/// Knot B shared post-processing helper: combines pre-detected `EquivocationProof`s with any
+/// additional proofs discovered across `receipts`, records every proof into `ServerOffenderList` +
+/// state cache, and returns `(all_proofs, offending_lock_pubs, latest_offenders)`.
+pub(crate) fn collect_and_record_equivocations(
+    state: &AppState,
+    service: &mut human_money_core::app_service::AppService,
+    probe_cache: &BTreeMap<String, FrontendLockServerProbeResult>,
+    pre_detected: &[EquivocationProof],
+    receipts: &[human_money_core::humoco_proto::LockReceipt],
+    now_secs: u64,
+    password: Option<&str>,
+) -> Result<
+    (
+        Vec<EquivocationProof>,
+        std::collections::HashSet<human_money_core::humoco_proto::types::LockPubKey>,
+        ServerOffenderList,
+    ),
+    FrontendError,
+> {
+    let mut all_proofs = pre_detected.to_vec();
+    for proof in collect_all_equivocation_proofs(receipts) {
+        if !all_proofs
+            .iter()
+            .any(|p| p.receipt_a.lock_pub == proof.receipt_a.lock_pub)
+        {
+            all_proofs.push(proof);
+        }
+    }
+    let mut offending_locks: std::collections::HashSet<
+        human_money_core::humoco_proto::types::LockPubKey,
+    > = all_proofs.iter().map(|p| p.receipt_a.lock_pub).collect();
+    if !all_proofs.is_empty() {
+        for eq in &all_proofs {
+            if let Err(err) = record_equivocation_and_refresh_cache(
+                state,
+                service,
+                probe_cache,
+                eq,
+                now_secs.max(1),
+                password,
+            ) {
+                log::warn!(
+                    "Failed to record server equivocation proof: {}",
+                    err.message
+                );
+            }
+        }
+    }
+    let offenders = state.get_or_load_server_offender_list(service, password)?;
+    for s in &offenders.revoked_lock_pubs {
+        offending_locks.insert(*s);
+    }
+    Ok((all_proofs, offending_locks, offenders))
+}
+
+/// Builds a lock_pub -> admin_pub map across all active and historical revisions of `manifest`
+/// so operator-level (`revoked_admin_pubs`) bans apply to historical `commit_sigs` signers too.
+pub(crate) fn manifest_admin_by_lock(
+    manifest: &human_money_core::humoco_proto::manifest::AnchorManifest,
+) -> std::collections::HashMap<human_money_core::humoco_proto::types::LockPubKey, [u8; 32]> {
+    let mut admin_by_lock = std::collections::HashMap::new();
+    for rev in 1..=manifest.revision {
+        if let Ok(srvs) = manifest.servers_for_revision(rev) {
+            for s in srvs {
+                admin_by_lock.entry(s.lock_pub).or_insert(s.admin_pub);
+            }
+        }
+    }
+    if admin_by_lock.is_empty() {
+        for s in &manifest.servers {
+            admin_by_lock.entry(s.lock_pub).or_insert(s.admin_pub);
+        }
+    }
+    admin_by_lock
+}
+
+/// Knot B shared helper: removes any lock keys revoked via `offenders` (including `admin_pub` bans)
+/// or present in `extra_revoked` from `base_trusted` and `pinned_creator` for `manifest`.
+pub(crate) fn strip_revoked_for_manifest(
+    offenders: &ServerOffenderList,
+    extra_revoked: &std::collections::HashSet<human_money_core::humoco_proto::types::LockPubKey>,
+    manifest: &human_money_core::humoco_proto::manifest::AnchorManifest,
+    base_trusted: &mut Vec<human_money_core::humoco_proto::types::LockPubKey>,
+    pinned_creator: &mut Vec<human_money_core::humoco_proto::types::LockPubKey>,
+) {
+    let admin_by_lock = manifest_admin_by_lock(manifest);
+    let keep_key = |pk: &human_money_core::humoco_proto::types::LockPubKey| {
+        !extra_revoked.contains(pk) && !is_server_key_revoked(offenders, pk, admin_by_lock.get(pk))
+    };
+    base_trusted.retain(keep_key);
+    pinned_creator.retain(keep_key);
+}
+
 pub fn load_key_successor_attestations(
     service: &mut human_money_core::app_service::AppService,
     password: Option<&str>,
@@ -203,5 +324,52 @@ pub fn resolve_current_did(
     let attestations = load_key_successor_attestations(service, password)?;
     let canonical = crate::state::canonicalize_did(did)
         .map_err(|e| FrontendError::from(format!("Invalid DID '{}': {}", did.trim(), e)))?;
-    Ok(resolve_successor_chain(&canonical, &attestations, now_secs).unwrap_or(canonical))
+    match resolve_successor_chain(&canonical, &attestations, now_secs) {
+        Ok(resolved) => Ok(resolved),
+        Err(e) => {
+            log::warn!(
+                "Refusing forked/invalid KeySuccessorAttestation chain for {}: {}",
+                canonical,
+                e
+            );
+            Ok(canonical)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::fs_helpers::TempDirGuard;
+    use humoco_wot::{Ed25519WotSigner, KeyRotationReason, WotSigner};
+
+    #[test]
+    fn m5c_resolve_current_did_refuses_forked_attestations() {
+        let dir = TempDirGuard(crate::test_support::temp_test_dir("m5c_fork_app"));
+        let mut svc = crate::test_support::setup_test_app(
+            &dir.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            "pw",
+        );
+        let a = Ed25519WotSigner::new(ed25519_dalek::SigningKey::from_bytes(&[71u8; 32])).unwrap();
+        let b = Ed25519WotSigner::new(ed25519_dalek::SigningKey::from_bytes(&[72u8; 32])).unwrap();
+        let c = Ed25519WotSigner::new(ed25519_dalek::SigningKey::from_bytes(&[73u8; 32])).unwrap();
+        let now = 1_795_000_000u64;
+        let att_ab =
+            KeySuccessorAttestation::sign_dual(&a, &b, KeyRotationReason::Routine, None, now)
+                .unwrap();
+        let att_ac = KeySuccessorAttestation::sign_dual(
+            &a,
+            &c,
+            KeyRotationReason::Compromise,
+            None,
+            now + 10,
+        )
+        .unwrap();
+        save_key_successor_attestations(&mut svc, &[att_ab, att_ac], Some("pw")).unwrap();
+
+        let resolved = resolve_current_did(&mut svc, a.did(), now + 20, Some("pw")).unwrap();
+        assert_eq!(resolved, a.did());
+    }
 }

@@ -24,22 +24,22 @@ pub async fn save_contact(
     crate::services::sync_endpoints::validate_contact_sync_descriptors(&contact.syncs)?;
     let contact_did = contact.did.clone();
     let trust_level = contact.trust_level;
+    let sync_write_urls: Vec<String> = contact
+        .syncs
+        .iter()
+        .map(|d| d.write_url.clone())
+        .filter(|u| !u.trim().is_empty())
+        .collect();
     let needs_sync_probe = contact
         .syncs
         .iter()
         .any(|d| d.drop_pub.trim().is_empty() || d.read_url.trim().is_empty());
     info!("Saving contact for DID: {}", contact_did);
-    let (session, is_own_root, resolved_pw) = {
+    let (session, resolved_pw) = {
         let (mut service, resolved_pw) =
             state.authorize_and_lock_secret(RequiredAccess::DailyPay, password.as_deref())?;
         let session = state.session_token_for_service(&service)?;
         let pw = resolved_pw.as_deref().map(String::as_str);
-        let own_can = service
-            .with_wallet(|w| crate::state::canonicalize_did(w.get_user_id()).ok())
-            .ok()
-            .flatten();
-        let contact_can = crate::state::canonicalize_did(&contact.did).ok();
-        let same_root = own_can.is_some() && own_can == contact_can;
         state
             .save_contact_with_options(
                 &mut service,
@@ -48,12 +48,15 @@ pub async fn save_contact(
                 preserve_manual_card.unwrap_or(false),
             )
             .map_err(FrontendError::from)?;
-        (session, same_root, resolved_pw)
+        for write_url in &sync_write_urls {
+            state.clear_write_unauthorized_origin(write_url);
+        }
+        (session, resolved_pw)
     };
     let follow_pw = resolved_pw.as_deref().map(String::as_str);
 
-    // Probe unverified contact syncs if needed, then send initial WoT handshake (never to own root).
-    if !is_own_root && state.is_generation_current(session.generation) {
+    // Probe unverified contact syncs if needed, then send initial WoT handshake.
+    if state.is_generation_current(session.generation) {
         if needs_sync_probe {
             let _ = crate::services::sync_engine::probe_contact_syncs_with_session(
                 &session, false, follow_pw, &state,
@@ -294,6 +297,7 @@ mod tests {
                 has_peer_list: false,
                 peer_list_updated_at: None,
                 syncs: vec![],
+                cosigner_veto_pub: None,
             },
         );
         book.contacts.insert(
@@ -314,6 +318,7 @@ mod tests {
                 has_peer_list: false,
                 peer_list_updated_at: None,
                 syncs: vec![],
+                cosigner_veto_pub: None,
             },
         );
 
@@ -393,6 +398,7 @@ mod tests {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![sync1.clone()],
+            cosigner_veto_pub: None,
         };
 
         state
@@ -421,6 +427,7 @@ mod tests {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![], // Empty!
+            cosigner_veto_pub: None,
         };
 
         state
@@ -642,6 +649,7 @@ mod tests {
             has_peer_list: false,
             peer_list_updated_at: None,
             syncs: vec![],
+            cosigner_veto_pub: None,
         };
 
         state

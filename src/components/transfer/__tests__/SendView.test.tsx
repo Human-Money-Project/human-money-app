@@ -1,7 +1,8 @@
 import { Buffer } from 'node:buffer';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi, Mock } from 'vitest';
 import { SendView } from '../SendView';
+import { SendConfirmPanel } from '../SendConfirmPanel';
 import { sendReducer, initialSendState } from '../sendTransferHelpers';
 import { evaluateWalletSyncAlert } from '../../../utils/walletSyncAlert';
 import { invalidateContactResolverCache } from '../../../hooks/useContactResolver';
@@ -784,7 +785,7 @@ amount_decimal_places = 4`,
     fireEvent.click(confirmBtn);
 
     await waitFor(() => {
-      expect(screen.getByText(/awaiting Layer 2 confirmation/i)).toBeInTheDocument();
+      expect(screen.getByText(/awaiting online confirmation/i)).toBeInTheDocument();
     });
     expect(screen.queryByText(/Validation failed\./i)).not.toBeInTheDocument();
   });
@@ -960,7 +961,7 @@ amount_decimal_places = 4`,
     });
     expect(recipientInput).toHaveValue(contactDid);
 
-    const cardDid = 'shop:9ab@did:key:z6MkwCardUser22222222222222222222';
+    const cardDid = 'did:key:z6MkwCardUser22222222222222222222';
     const cardWirePayload = Buffer.from(JSON.stringify({ did: cardDid }), 'utf8').toString('base64url');
     const cardB64 = Buffer.from(JSON.stringify({ card_wire: `header.${cardWirePayload}.sig` }), 'utf8')
       .toString('base64url');
@@ -1346,10 +1347,11 @@ amount_decimal_places = 4`,
         return Promise.resolve({
           localInstanceId: expiredId,
           status: 'expired',
-          currentAmount: '0',
+          currentAmount: '50',
           isExpired: true,
           expiredDays: 10,
           pastL2Retention: false,
+          canCourtesyRedeem: true,
           displayCurrency: 'Taler',
           displayStandardName: 'FreeTaler',
           isTestVoucher: false,
@@ -2067,6 +2069,245 @@ amount_decimal_places = 4`,
       spy.mockRestore();
       expect(Number.prototype.toLocaleString).toBe(originalToLocaleString);
     }
+  });
+
+  it('uses positive details.currentAmount over lastTx.amount for expired stealth split-change courtesy redeem', async () => {
+    const expiredChangeId = 'expired-split-change-60';
+    const creatorDid = 'did:key:z6MkuCreator11111111111111111111';
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'get_voucher_summaries') {
+        return Promise.resolve([
+          {
+            ...mockVouchers[0],
+            localInstanceId: expiredChangeId,
+            status: 'expired',
+            currentAmount: '60',
+            creatorId: creatorDid,
+          },
+        ]);
+      }
+      if (cmd === 'get_voucher_details') {
+        return Promise.resolve({
+          localInstanceId: expiredChangeId,
+          status: 'expired',
+          currentAmount: '60',
+          isExpired: true,
+          expiredDays: 5,
+          pastL2Retention: false,
+          canCourtesyRedeem: true,
+          displayCurrency: 'Taler',
+          displayStandardName: 'FreeTaler',
+          isTestVoucher: false,
+          voucher: {
+            voucherStandard: {
+              name: 'FreeTaler',
+              uuid: 'a1b2c3d4-e5f6-4789-8012-3456789abcde',
+              standardDefinitionHash: 'h',
+            },
+            voucherId: 'vid-exp-split-change',
+            voucherNonce: 'n-split',
+            creationDate: '2024-01-01T00:00:00Z',
+            validUntil: '2025-01-01T00:00:00Z',
+            nonRedeemableTestVoucher: false,
+            nominalValue: { amount: '100', unit: 'Taler' },
+            creator: { id: creatorDid, firstName: 'Alice' },
+            signatures: [],
+            transactions: [
+              {
+                tId: 't-split',
+                tType: 'split',
+                tTime: '2024-02-01T00:00:00Z',
+                recipientId: 'did:key:zOther',
+                amount: '40',
+                senderRemainingAmount: '60',
+              },
+            ],
+          },
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <SendView initialRecipientId={creatorDid} initialVoucherId={expiredChangeId} />
+      </UiModeProvider>,
+    );
+
+    expect(await screen.findByTestId('courtesy-redeem-banner')).toBeInTheDocument();
+    const amountInput = (await screen.findByPlaceholderText('0.00')) as HTMLInputElement;
+    await waitFor(() => {
+      expect(amountInput.value).toBe('60');
+    });
+  });
+
+  it('does not offer courtesy redeem when details.currentAmount is 0', async () => {
+    const redeemedId = 'expired-redeemed-0';
+    const creatorDid = 'did:key:z6MkuCreator11111111111111111111';
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'get_voucher_summaries') {
+        return Promise.resolve([
+          {
+            ...mockVouchers[0],
+            localInstanceId: redeemedId,
+            status: 'expired',
+            currentAmount: '0',
+            creatorId: creatorDid,
+          },
+        ]);
+      }
+      if (cmd === 'get_voucher_details') {
+        return Promise.resolve({
+          localInstanceId: redeemedId,
+          status: 'expired',
+          currentAmount: '0',
+          isExpired: true,
+          expiredDays: 5,
+          pastL2Retention: false,
+          displayCurrency: 'Taler',
+          displayStandardName: 'FreeTaler',
+          isTestVoucher: false,
+          voucher: {
+            voucherStandard: {
+              name: 'FreeTaler',
+              uuid: 'a1b2c3d4-e5f6-4789-8012-3456789abcde',
+              standardDefinitionHash: 'h',
+            },
+            voucherId: 'vid-exp-redeemed-0',
+            voucherNonce: 'n-redeemed',
+            creationDate: '2024-01-01T00:00:00Z',
+            validUntil: '2025-01-01T00:00:00Z',
+            nonRedeemableTestVoucher: false,
+            nominalValue: { amount: '100', unit: 'Taler' },
+            creator: { id: creatorDid, firstName: 'Alice' },
+            signatures: [],
+            transactions: [
+              {
+                tId: 't-xfer',
+                tType: 'transfer',
+                tTime: '2024-02-01T00:00:00Z',
+                recipientId: creatorDid,
+                amount: '100',
+              },
+            ],
+          },
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <SendView initialRecipientId={creatorDid} initialVoucherId={redeemedId} />
+      </UiModeProvider>,
+    );
+
+    await screen.findByTestId('recipient-search-input');
+    expect(screen.queryByTestId('courtesy-redeem-banner')).not.toBeInTheDocument();
+  });
+
+  it('does not show courtesy redeem banner or inject voucher when expired >180d (canCourtesyRedeem=false)', async () => {
+    const expiredId = 'expired-past-grace-v1';
+    const creatorDid = 'did:key:z6MkuCreator11111111111111111111';
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'get_voucher_summaries') {
+        return Promise.resolve([
+          {
+            ...mockVouchers[0],
+            localInstanceId: expiredId,
+            status: 'expired',
+            currentAmount: '50',
+            creatorId: creatorDid,
+          },
+        ]);
+      }
+      if (cmd === 'get_voucher_details') {
+        return Promise.resolve({
+          localInstanceId: expiredId,
+          status: 'expired',
+          currentAmount: '50',
+          isExpired: true,
+          expiredDays: 185,
+          pastL2Retention: true,
+          canCourtesyRedeem: false,
+          displayCurrency: 'Taler',
+          displayStandardName: 'FreeTaler',
+          isTestVoucher: false,
+          voucher: {
+            voucherStandard: {
+              name: 'FreeTaler',
+              uuid: 'a1b2c3d4-e5f6-4789-8012-3456789abcde',
+              standardDefinitionHash: 'h',
+            },
+            voucherId: 'vid-exp-past-grace-1',
+            voucherNonce: 'n-past-grace',
+            creationDate: '2024-01-01T00:00:00Z',
+            validUntil: '2025-01-01T00:00:00Z',
+            nonRedeemableTestVoucher: false,
+            nominalValue: { amount: '100', unit: 'Taler' },
+            creator: { id: creatorDid, firstName: 'Alice' },
+            signatures: [],
+            transactions: [],
+          },
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <SendView initialRecipientId={creatorDid} initialVoucherId={expiredId} />
+      </UiModeProvider>,
+    );
+
+    await screen.findByTestId('recipient-search-input');
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('get_voucher_details', { localId: expiredId });
+    });
+    expect(screen.queryByTestId('courtesy-redeem-banner')).not.toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalledWith('prepare_transfer_plan', expect.anything());
+  });
+
+  it('disables confirmation modal Execute button while SendConfirmPanel isProcessing is true', () => {
+    const recipientDid = 'did:key:z6MkuRecipient1111111111111111';
+    render(
+      <UiModeProvider initialMode="simple">
+        <SendConfirmPanel
+          recipientId={recipientDid}
+          contacts={[]}
+          selectedMap={new Map([['inst-1', '10']])}
+          selectionStats={{ Minuto: { totalExact: '10', count: 1 } }}
+          availableVouchers={[]}
+          uuidToPrecisionMap={new Map()}
+          privacyMode="public"
+          isProcessing={true}
+          isPreviewPending={false}
+          showConfirm={true}
+          confirmedSnapshot={{
+            draftKey: 'draft-1',
+            recipientId: recipientDid,
+            selectedMap: new Map([['inst-1', '10']]),
+            selectionStats: { Minuto: { totalExact: '10', count: 1 } },
+            notes: '',
+            sendProfileName: true,
+            customSenderName: 'Alice',
+            privacyMode: 'public',
+            sendCardOverride: null,
+            roundUpSummary: null,
+          }}
+          onPrepareTransfer={vi.fn()}
+          onConfirmExecute={vi.fn()}
+          onCancelConfirm={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    const dialog = screen.getByRole('dialog');
+    const confirmBtn = within(dialog).getByRole('button', { name: /Processing|Wird verarbeitet/i });
+    expect(confirmBtn).toBeDisabled();
   });
 });
 

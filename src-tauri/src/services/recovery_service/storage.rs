@@ -189,6 +189,10 @@ pub(super) fn enqueue_recovery_container_to_outbox(
     reply_drops: &[DropDescriptor],
 ) -> Result<(), FrontendError> {
     let msg_id = uuid::Uuid::new_v4().to_string();
+    let validated_recipient = ValidatedUserId::parse(recipient_did)
+        .map_err(|e| FrontendError::from(format!("Invalid guardian DID: {}", e)))?;
+    let recipient_did = validated_recipient.as_str();
+    let recipient_pk = validated_recipient.public_key();
     let envelope = PostEnvelope::new(
         msg_id.clone(),
         my_user_id,
@@ -196,10 +200,6 @@ pub(super) fn enqueue_recovery_container_to_outbox(
         reply_drops.to_vec(),
         container_bytes,
     );
-    let validated_recipient = ValidatedUserId::parse(recipient_did)
-        .map_err(|e| FrontendError::from(format!("Invalid guardian DID: {}", e)))?;
-    let recipient_did = validated_recipient.as_str();
-    let recipient_pk = validated_recipient.public_key();
     let box_entry =
         seal_post_box(my_signing_key, recipient_pk, &envelope).map_err(FrontendError::from)?;
 
@@ -295,14 +295,11 @@ pub async fn enqueue_guardian_locator_updates_if_configured(
     else {
         return Ok(0);
     };
-    let reply_drops: Vec<DropDescriptor> = collect_own_reply_syncs_with_own(
-        &security_policy,
-        own_sync_fe.as_ref(),
-        human_money_core::crypto::get_prefix_from_user_id(&my_identity.user_id),
-    )
-    .into_iter()
-    .map(Into::into)
-    .collect();
+    let reply_drops: Vec<DropDescriptor> =
+        collect_own_reply_syncs_with_own(&security_policy, own_sync_fe.as_ref())
+            .into_iter()
+            .map(Into::into)
+            .collect();
 
     let owner_account_id =
         canonicalize_owner_account_id(&my_identity.user_id).map_err(FrontendError::from)?;

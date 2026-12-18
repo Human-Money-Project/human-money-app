@@ -27,7 +27,6 @@ describe('EmergencyKitModal Component', () => {
     const mockKitData = {
         phrase: 'apple banana cherry date elderberry fig grape honey iris jasmine kiwi lemon',
         languageCode: 0,
-        userPrefix: 'al1',
         hasBip39Passphrase: false,
         kitUri: 'humoco://kit?did=did:key:z6Mku&words=12',
         qrSvg: '<svg viewBox="0 0 10 10"><rect width="99" height="99"/></svg>',
@@ -127,7 +126,6 @@ describe('EmergencyKitModal Component', () => {
         vi.mocked(recoveryService.exportProfileMnemonic).mockResolvedValue({
             phrase: phrase24,
             languageCode: 0,
-            userPrefix: 'al1',
             hasBip39Passphrase: true,
             kitUri: 'humoco://kit?v=1&words=24',
             qrSvg: '<svg></svg>',
@@ -221,7 +219,7 @@ describe('EmergencyKitModal Component', () => {
         }
         const html = new TextDecoder().decode(savedBytes);
         expect(html).toContain('lang="en"');
-        expect(html).toContain('HuMoCo Profile Recovery (Emergency Kit)');
+        expect(html).toContain('Human Money Profile Recovery (Emergency Kit)');
         expect(html).toContain('<svg');
         expect(html).not.toContain('Wiederherstellungswörter');
         expect(html).not.toContain('Anleitung für den Ernstfall');

@@ -231,17 +231,10 @@ export function useTransactionHistory() {
                 const recipientCount = res.recipientDepositedTo ?? 0;
                 const parts: string[] = [];
                 if (recipientCount > 0) {
-                    parts.push(
-                        t('history.redepositSuccess', 'In {{count}} Ablage(n) hinterlegt', {
-                            count: recipientCount,
-                        }),
-                    );
+                    parts.push(t('history.redepositSuccess'));
                 } else if (res.depositedTo > 0) {
                     parts.push(
-                        t(
-                            'history.redepositOwnCopyOnly',
-                            'Nur als eigene Kopie gesichert – Empfänger hat keinen aktiven Sync-Dienst.',
-                        ),
+                        t('history.redepositOwnCopyOnly'),
                     );
                 }
                 if (res.errors.length > 0) {

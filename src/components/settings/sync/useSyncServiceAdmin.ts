@@ -18,11 +18,15 @@ import { runSyncBackupPass } from '../../../sync/syncBridge';
 import { notifySyncStatusUpdated, SYNC_STATUS_UPDATED_EVENT } from '../../../utils/syncEvents';
 import { translateError } from '../../../utils/errorHelper';
 import { useRateLimitCooldown } from '../../../hooks/useRateLimitCooldown';
+import { isSyncListJsonUrl } from '../../../utils/syncUrl';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import type { SyncListConnectTarget } from './StarterSyncConfirmModal';
 import {
     ChannelSettingsState,
     CONSUMER_SYNC_DRAFT_KEY,
     HOST_SYNC_DRAFT_KEY,
     HostQuotasState,
+    isSafeExternalSyncUrl,
     SyncFeedback,
     SyncProbeResult,
     buildChannelSettings,
@@ -54,12 +58,14 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
     const [isProbing, setIsProbing] = useState(false);
     const [isProbingContacts, setIsProbingContacts] = useState(false);
     const [probeResult, setProbeResult] = useState<SyncProbeResult | null>(null);
+    const [pendingListConnect, setPendingListConnect] = useState<SyncListConnectTarget | null>(null);
     const { cooldownSeconds, isCoolingDown, checkAndTriggerCooldown } = useRateLimitCooldown();
 
     const [channelSettings, setChannelSettings] = useState<ChannelSettingsState>(() =>
         buildChannelSettings(config?.uiPreferences)
     );
     const [isDeletingPublicDrop, setIsDeletingPublicDrop] = useState(false);
+    const [isDeletingPublicAccount, setIsDeletingPublicAccount] = useState(false);
     const [deletePublicDropError, setDeletePublicDropError] = useState<string | null>(null);
     const [checkingPublicUrl, setCheckingPublicUrl] = useState<string | null>(null);
 
@@ -308,12 +314,30 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         return { info, hasAuth };
     };
 
+    const handleStarterOrListConnected = async () => {
+        await Promise.all([refreshPublicSyncSettings(), refreshDiscoveredDrops()]);
+        setInputUrl('');
+        setProbeResult({ status: 'success', message: t('settings.syncProbeSuccess') });
+    };
+
     const handleProbeAndAdd = async () => {
         const targetUrl = resolveNormalizedSyncUrl(inputUrl, setInputUrl);
         if (!targetUrl) return;
         setIsProbing(true);
         setProbeResult(null);
         try {
+            if (isSyncListJsonUrl(targetUrl)) {
+                const probeRes = await marketService.probeSyncOrList(targetUrl);
+                if (probeRes?.kind === 'list') {
+                    setPendingListConnect({
+                        listUrl: probeRes.listUrl,
+                        title: probeRes.title,
+                        serverCount: probeRes.serverCount,
+                        verifiedManifest: probeRes.verifiedManifest,
+                    });
+                    return;
+                }
+            }
             const res = await protectAction(async (pwd) => {
                 return await probeAndSavePublicSync(targetUrl, undefined, pwd || undefined);
             }, protectCommandOptions('save_public_sync'));
@@ -341,6 +365,38 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
             });
         } finally {
             setIsProbing(false);
+        }
+    };
+
+    const handleActivateDiscoveredSync = async (writeUrl: string, registerUrl?: string | null) => {
+        setFeedback(null);
+        setCheckingPublicUrl(writeUrl);
+        try {
+            const res = await protectAction(
+                async (pwd) => await probeAndSavePublicSync(writeUrl, registerUrl, pwd || undefined),
+                protectCommandOptions('save_public_sync'),
+            );
+            if (!res) return;
+            if (res.hasAuth) {
+                setFeedback({ type: 'success', message: t('settings.syncProbeSuccess') });
+                if (res.info.authorizedChannels.includes('backup')) {
+                    scheduleBackupPass();
+                }
+                return;
+            }
+            const targetRegUrl = res.info.registerUrl ?? registerUrl;
+            const accessPubkey = (res.info.accessPubkey || '').trim();
+            if (isSafeExternalSyncUrl(targetRegUrl) && accessPubkey) {
+                const sep = targetRegUrl.includes('?') ? '&' : '?';
+                await openUrl(`${targetRegUrl}${sep}key=${encodeURIComponent(accessPubkey)}`);
+                setFeedback({ type: 'info', message: t('settings.syncProbeUnauthorizedPublic') });
+            } else {
+                setFeedback({ type: 'info', message: t('settings.syncProbeUnauthorized') });
+            }
+        } catch (err) {
+            setFeedback({ type: 'error', message: translateError(err, t) });
+        } finally {
+            setCheckingPublicUrl((prev) => (prev === writeUrl ? null : prev));
         }
     };
 
@@ -379,6 +435,63 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
             return false;
         } finally {
             setIsDeletingPublicDrop(false);
+        }
+    };
+
+    const handleDeletePublicSyncAccount = async (writeUrl: string) => {
+        setDeletePublicDropError(null);
+        setIsDeletingPublicAccount(true);
+        setFeedback(null);
+        try {
+            let completed = false;
+            await protectAction(async (pwd) => {
+                await marketService.deletePublicSyncAccount(writeUrl, pwd || undefined);
+                await Promise.all([refreshPublicSyncSettings(), refreshDiscoveredDrops()]);
+                setFeedback({
+                    type: 'success',
+                    message: t('settings.syncPublicAccountDeletedSuccess'),
+                });
+                completed = true;
+            }, protectCommandOptions('delete_public_sync_account'));
+            return completed;
+        } catch (err) {
+            const msg = translateError(err, t);
+            setDeletePublicDropError(msg);
+            setFeedback({ type: 'error', message: msg });
+            return false;
+        } finally {
+            setIsDeletingPublicAccount(false);
+        }
+    };
+
+    const handleConnectAsMemberFromHost = async (targetUrl: string) => {
+        setIsProbing(true);
+        setFeedback(null);
+        try {
+            const res = await protectAction(async (pwd) => {
+                return await probeAndSavePublicSync(targetUrl, undefined, pwd || undefined);
+            }, protectCommandOptions('save_public_sync'));
+            if (res) {
+                setFeedback({
+                    type: res.hasAuth ? 'success' : 'info',
+                    message: res.hasAuth
+                        ? t('settings.syncProbeSuccess')
+                        : res.info?.registerUrl
+                          ? t('settings.syncProbeUnauthorizedPublic')
+                          : t('settings.syncProbeUnauthorized'),
+                });
+                return true;
+            }
+            return false;
+        } catch (err) {
+            checkAndTriggerCooldown(err);
+            setFeedback({
+                type: 'error',
+                message: `${t('settings.syncProbeError')}: ${translateError(err, t)}`,
+            });
+            return false;
+        } finally {
+            setIsProbing(false);
         }
     };
 
@@ -592,12 +705,12 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         await handleToggleSyncPause(discovered);
     };
 
-    const handleCopyRustConfig = (useWizardPolicy: boolean) =>
+    const handleCopyRustConfig = (useWizardPolicy: boolean, syncIndex = 0) =>
         runProtected(setIsCopyingRustConfig, async (pwd) => {
             let toml = '';
             if (useWizardPolicy) {
                 const draft = await marketService.prepareSyncSetup(
-                    { policy: hostPolicy, ...normalizeHostQuotas(hostQuotas) },
+                    { policy: hostPolicy, syncIndex, ...normalizeHostQuotas(hostQuotas) },
                     pwd
                 );
                 toml = draft?.rustConfigToml || '';
@@ -663,15 +776,17 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         isLoading, feedback, setFeedback,
         discoveredDrops, configuredPublicDrops, unifiedSyncs, hasCustomPriority,
         inputUrl, setInputUrl, isProbing, isProbingContacts, probeResult,
+        pendingListConnect, setPendingListConnect, handleStarterOrListConnected,
         cooldownSeconds, isCoolingDown,
         channelSettings, updateChannelSetting,
-        isDeletingPublicDrop, deletePublicDropError, clearDeletePublicDropError: () => setDeletePublicDropError(null),
+        isDeletingPublicDrop, isDeletingPublicAccount, deletePublicDropError, clearDeletePublicDropError: () => setDeletePublicDropError(null),
         checkingPublicUrl,
         adminStatus, setAdminStatus,
         hostPolicy, setHostPolicy: setHostPolicyDraft, hostQuotas, setHostQuotas: setHostQuotasDraft,
         hostWebspaceUrl, setHostWebspaceUrl,
         isCopyingRustConfig, isUpdatingPolicy, isDeletingAdmin, isRevokingServer,
-        handleProbeAndAdd, handleTogglePublicDrop, handleRemovePublicSync, handleAdoptReplacementUrl,
+        handleProbeAndAdd, handleActivateDiscoveredSync, handleTogglePublicDrop, handleRemovePublicSync, handleDeletePublicSyncAccount,
+        handleConnectAsMemberFromHost, handleAdoptReplacementUrl,
         handleCheckPublicDropAuth, handleProbeContactSyncs, handleToggleDiscoveredDrop,
         handleMoveSync, handleToggleSyncPause, handleResetSyncPriority,
         handleCopyRustConfig, handleUpdateHostPolicy, handleDeleteHost, handleRevokeServer,

@@ -311,19 +311,26 @@ describe('AddressBook Component', () => {
 
     // In compact mode, expanded options should not be visible initially
     expect(screen.queryByTestId('expanded-network-options')).not.toBeInTheDocument();
+    // Expert mode must stay compact behind the more-actions menu without inline button flood
+    expect(screen.queryByTestId('toggle-network-options-button')).not.toBeInTheDocument();
 
-    // Toggle button should be present
+    // Open header more menu and check toggle button
+    fireEvent.click(screen.getByTestId('page-header-more-actions'));
     const toggleBtn = screen.getByTestId('toggle-network-options-button');
     expect(toggleBtn).toBeInTheDocument();
     expect(toggleBtn).toHaveTextContent(/Netzwerk & Reichweite|Network & Reach|Netzwerk-Optionen anpassen|Customize Network Options/i);
+    // Duplicate guardian buttons must no longer clutter the Contacts header menu
+    expect(screen.queryByTestId('manage-guardians-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('open-guardian-release-btn')).not.toBeInTheDocument();
 
     // Expand options
     fireEvent.click(toggleBtn);
     expect(screen.getByTestId('expanded-network-options')).toBeInTheDocument();
     expect(screen.getByTestId('preset-option-medium')).toBeInTheDocument();
 
-    // Collapse options again
-    fireEvent.click(toggleBtn);
+    // Collapse options again via header menu
+    fireEvent.click(screen.getByTestId('page-header-more-actions'));
+    fireEvent.click(screen.getByTestId('toggle-network-options-button'));
     expect(screen.queryByTestId('expanded-network-options')).not.toBeInTheDocument();
   });
 
@@ -387,7 +394,8 @@ describe('AddressBook Component', () => {
       expect(screen.getByText(/John Doe/i)).toBeInTheDocument();
     });
 
-    // Open network options panel
+    // Open network options panel via header menu
+    fireEvent.click(screen.getByTestId('page-header-more-actions'));
     const toggleBtn = screen.getByTestId('toggle-network-options-button');
     fireEvent.click(toggleBtn);
 
@@ -430,7 +438,8 @@ describe('AddressBook Component', () => {
       expect(screen.getByText(/John Doe/i)).toBeInTheDocument();
     });
 
-    // Open options panel
+    // Open options panel via header menu
+    fireEvent.click(screen.getByTestId('page-header-more-actions'));
     const toggleBtn = screen.getByTestId('toggle-network-options-button');
     fireEvent.click(toggleBtn);
 
@@ -515,15 +524,19 @@ describe('AddressBook Component', () => {
       expect(screen.getByText(/John Doe/i)).toBeInTheDocument();
     });
 
+    fireEvent.click(screen.getByTestId('page-header-more-actions'));
     const syncBtn = screen.getByRole('button', { name: /contacts\.syncServicesButton|Sync via drops|Über Sync-Dienste synchronisieren|Sync via sync services/i });
     fireEvent.click(syncBtn);
 
     await waitFor(() => {
       expect(screen.getByText(/Rate-Limit erreicht \(HTTP 429\)/i)).toBeInTheDocument();
-      expect(syncBtn).toBeDisabled();
-      expect(syncBtn).toHaveAttribute('aria-label', expect.stringMatching(/warten|wait/i));
-      expect(syncBtn).toHaveTextContent(/60s/);
     });
+
+    fireEvent.click(screen.getByTestId('page-header-more-actions'));
+    const cooledSyncBtn = screen.getByTestId('sync-services-button');
+    expect(cooledSyncBtn).toBeDisabled();
+    expect(cooledSyncBtn).toHaveAttribute('aria-label', expect.stringMatching(/warten|wait/i));
+    expect(cooledSyncBtn).toHaveTextContent(/60s/);
   });
 
   it('displays warning feedback when syncing with no sync services configured', async () => {
@@ -577,6 +590,7 @@ describe('AddressBook Component', () => {
       expect(screen.getByText(/John Doe/i)).toBeInTheDocument();
     });
 
+    fireEvent.click(screen.getByTestId('page-header-more-actions'));
     const syncBtn = screen.getByRole('button', { name: /contacts\.syncServicesButton|Sync via drops|Über Sync-Dienste synchronisieren|Sync via sync services/i });
     fireEvent.click(syncBtn);
 
@@ -732,6 +746,7 @@ describe('AddressBook Component', () => {
       expect(screen.getByText(/John Doe/i)).toBeInTheDocument();
     });
 
+    fireEvent.click(screen.getByTestId('page-header-more-actions'));
     const toggleBtn = screen.getByTestId('toggle-network-options-button');
     fireEvent.click(toggleBtn);
 
@@ -890,6 +905,7 @@ describe('AddressBook Component', () => {
         expect(screen.getByText(/John Doe/i)).toBeInTheDocument();
       });
 
+      fireEvent.click(screen.getByTestId('page-header-more-actions'));
       const syncBtn = screen.getByRole('button', {
         name: /contacts\.syncServicesButton|Sync via drops|Über Sync-Dienste synchronisieren|Sync via sync services/i,
       });
@@ -963,8 +979,18 @@ describe('AddressBook Component', () => {
     render(<AddressBook onBack={mockOnBack} />);
 
     expect(await screen.findByTestId('wot-trust-circle-card')).toBeInTheDocument();
-    expect(screen.getByTestId('wot-mini-graphic')).toBeInTheDocument();
     expect(screen.getByTestId('wot-trust-circle-total')).toHaveTextContent(/7/);
+    // Collapsed by default: breakdown pills & orbit SVG are hidden until toggled
+    expect(screen.queryByTestId('wot-mini-graphic')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('wot-trust-circle-direct')).not.toBeInTheDocument();
+
+    const toggle = screen.getByTestId('wot-trust-circle-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).toHaveAttribute('title', expect.stringMatching(/2.*\+5/));
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('wot-mini-graphic')).toBeInTheDocument();
     expect(screen.getByTestId('wot-trust-circle-direct')).toHaveTextContent(/2/);
     expect(screen.getByTestId('wot-trust-circle-extended')).toHaveTextContent(/\+5/);
   });
@@ -996,6 +1022,9 @@ describe('AddressBook Component', () => {
 
     expect(await screen.findByTestId('wot-trust-circle-card')).toBeInTheDocument();
     expect(screen.getByTestId('wot-trust-circle-total')).toHaveTextContent(/14/);
+    expect(screen.queryByTestId('wot-trust-circle-direct')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('wot-trust-circle-toggle'));
     expect(screen.getByTestId('wot-trust-circle-direct')).toHaveTextContent(/3/);
     expect(screen.getByTestId('wot-trust-circle-hop2')).toHaveTextContent(/\+7/);
     expect(screen.getByTestId('wot-trust-circle-hop3')).toHaveTextContent(/\+4/);
@@ -1009,7 +1038,7 @@ describe('AddressBook Component', () => {
       if (cmd === 'get_known_card_names') {
         return Promise.resolve([
           {
-            did: 'shop:ab12@did:key:z123',
+            did: 'did:key:z123',
             canonicalDid: 'did:key:z123',
             displayName: 'John Card',
             pictureUrl: null,
@@ -1028,27 +1057,17 @@ describe('AddressBook Component', () => {
 
     expect(mockNavigate).toHaveBeenCalledWith({
       view: 'marketplace',
-      selectedDid: 'shop:ab12@did:key:z123',
+      selectedDid: 'did:key:z123',
     });
   });
 
-  it('shows clickable unrated warning indicators for unrated external contacts, omits them for own subaccounts and rated contacts, and keeps pending handshakes expanded', async () => {
+  it('shows clickable unrated warning indicators for unrated external contacts, omits them for rated contacts, and keeps pending handshakes expanded', async () => {
     (invoke as Mock).mockImplementation((cmd: string) => {
-      if (cmd === 'get_user_id') {
-        return Promise.resolve('did:key:zOwnRoot123');
-      }
       if (cmd === 'get_contacts') {
         return Promise.resolve([
           {
             did: 'did:key:zExternalUnrated',
             profile: { id: 'did:key:zExternalUnrated', firstName: 'Unrated', lastName: 'Person' },
-            tags: [],
-            addedAt: '2026-01-01',
-            trustLevel: null,
-          },
-          {
-            did: 'shop:sub1@did:key:zOwnRoot123',
-            profile: { id: 'shop:sub1@did:key:zOwnRoot123', firstName: 'Own', lastName: 'Shop' },
             tags: [],
             addedAt: '2026-01-01',
             trustLevel: null,

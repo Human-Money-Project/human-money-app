@@ -14,14 +14,17 @@ import { postService } from '../../../services/postService';
 import { APP_EVENTS } from '../../../utils/appEvents';
 import {
     MY_PROFILE_UPDATED_EVENT,
+    SYNC_STATUS_UPDATED_EVENT,
     notifySyncStatusUpdated,
 } from '../../../utils/syncEvents';
 import { deriveHasVoucher, hasRatedContacts } from '../../../utils/setupChecklist';
 import { isVoucherExpiringSoon } from '../../../utils/walletEvents';
 import { useNavigation } from '../../../context/NavigationContext';
 import { useSession } from '../../../context/SessionContext';
+import { formatDelayedRejectFeedback } from '../../transfer/receive/receiveImportService';
+import { protectCommandOptions } from '../../../services/commandPolicy';
 import { logger } from '../../../utils/log';
-import { stringifyError, translateError } from '../../../utils/errorHelper';
+import { isBackendError, stringifyError, translateError } from '../../../utils/errorHelper';
 import type {
     AggregatedBalance,
     AppConfigDto,
@@ -79,12 +82,15 @@ export function useDashboardData() {
     const [hasQuickPin, setHasQuickPin] = useState(false);
     const [hasVoucher, setHasVoucher] = useState(false);
     const [syncConnectedCount, setSyncConnectedCount] = useState(0);
+    const [syncOverview, setSyncOverview] = useState<import('../../../types/market').FrontendSyncOverviewStatus | null>(null);
     const [balanceViewMode, setBalanceViewMode] = useState<'spendable' | 'net'>('spendable');
     const mountedRef = useRef(true);
     const fetchSeqRef = useRef(0);
+    const syncOverviewSeqRef = useRef(0);
 
     const fetchData = useCallback(async () => {
         const seq = ++fetchSeqRef.current;
+        const syncSeq = ++syncOverviewSeqRef.current;
         try {
             const [
                 id,
@@ -128,7 +134,10 @@ export function useDashboardData() {
             setContactsCount(safeContacts.length);
             setHasRatedContact(hasRatedContacts(safeContacts));
             setProtectionStatus(recoveryProtection);
-            setSyncConnectedCount(syncOverview?.connectedCount || 0);
+            if (syncSeq === syncOverviewSeqRef.current) {
+                setSyncConnectedCount(syncOverview?.connectedCount || 0);
+                setSyncOverview(syncOverview ?? null);
+            }
 
             const allSummaries = voucherSummaries || [];
             const activeVoucherList = allSummaries
@@ -244,16 +253,29 @@ export function useDashboardData() {
         const handleExternalDataUpdated = () => {
             void fetchData();
         };
+        const handleSyncStatusUpdated = () => {
+            const syncSeq = ++syncOverviewSeqRef.current;
+            marketService
+                .getSyncOverviewStatus()
+                .then((overview) => {
+                    if (!mountedRef.current || syncSeq !== syncOverviewSeqRef.current) return;
+                    setSyncConnectedCount(overview?.connectedCount || 0);
+                    setSyncOverview(overview ?? null);
+                })
+                .catch(() => {});
+        };
 
         loadPostInbox();
         postService.syncPostChannels(undefined, undefined, { respectCooldown: true }).catch(() => {});
         window.addEventListener(APP_EVENTS.POST_INBOX_UPDATED, handlePostInboxUpdated);
         window.addEventListener(MY_PROFILE_UPDATED_EVENT, handleExternalDataUpdated);
+        window.addEventListener(SYNC_STATUS_UPDATED_EVENT, handleSyncStatusUpdated);
         window.addEventListener(APP_EVENTS.BACKUP_UPDATED, handleExternalDataUpdated);
         return () => {
             mountedRef.current = false;
             window.removeEventListener(APP_EVENTS.POST_INBOX_UPDATED, handlePostInboxUpdated);
             window.removeEventListener(MY_PROFILE_UPDATED_EVENT, handleExternalDataUpdated);
+            window.removeEventListener(SYNC_STATUS_UPDATED_EVENT, handleSyncStatusUpdated);
             window.removeEventListener(APP_EVENTS.BACKUP_UPDATED, handleExternalDataUpdated);
         };
     }, [fetchData]);
@@ -318,13 +340,22 @@ export function useDashboardData() {
             try {
                 const payload = await protectAction(async (pwd) => {
                     return await postService.confirmPendingPostPayment(msgId, pwd || undefined);
-                });
+                }, protectCommandOptions('confirm_pending_post_payment'));
                 if (!payload || !mountedRef.current) return false;
                 setPendingTolerancePayments((prev) => prev.filter((p) => p.msgId !== msgId));
                 await fetchData();
                 return true;
             } catch (e) {
                 if (!mountedRef.current) return false;
+                if (
+                    isBackendError(e) &&
+                    (e.code === 'error.transfer.bundleAlreadySpentOnL2' ||
+                        e.code === 'error.transfer.bundleTooOld' ||
+                        e.code === 'error.transfer.bundleAlreadyProcessed')
+                ) {
+                    setPendingTolerancePayments((prev) => prev.filter((p) => p.msgId !== msgId));
+                    void fetchData();
+                }
                 logger.error(`Failed to confirm pending tolerance payment: ${stringifyError(e)}`);
                 setFeedbackMsg(translateError(e, t));
                 return false;
@@ -346,6 +377,31 @@ export function useDashboardData() {
             }
         },
         [protectAction, t],
+    );
+
+    const handleRejectDelayedTolerancePayment = useCallback(
+        async (msgId: string): Promise<boolean> => {
+            try {
+                const res = await protectAction(async (pwd) => {
+                    return await transferService.rejectAndReturnDelayedBundle({
+                        pendingMsgId: msgId,
+                        depositToPost: true,
+                        password: pwd || undefined,
+                    });
+                }, protectCommandOptions('reject_and_return_delayed_bundle'));
+                if (!res || !mountedRef.current) return false;
+                setPendingTolerancePayments((prev) => prev.filter((p) => p.msgId !== msgId));
+                setFeedbackMsg(formatDelayedRejectFeedback(res, t));
+                await fetchData();
+                return true;
+            } catch (e) {
+                if (!mountedRef.current) return false;
+                logger.error(`Failed to reject & return delayed payment: ${stringifyError(e)}`);
+                setFeedbackMsg(translateError(e, t));
+                return false;
+            }
+        },
+        [fetchData, protectAction, t],
     );
 
     const handleViewModeChange = useCallback(
@@ -399,7 +455,7 @@ export function useDashboardData() {
                         ),
                     );
                 }
-            });
+            }, protectCommandOptions('reconcile_restored_wallet_l2'));
         } catch (err) {
             setFeedbackMsg(translateError(err, t));
         } finally {
@@ -473,11 +529,13 @@ export function useDashboardData() {
         hasQuickPin,
         hasVoucher,
         syncConnectedCount,
+        syncOverview,
         balanceViewMode,
         handleViewModeChange,
         handleOpenSignRequest,
         handleDismissSignRequest,
         handleConfirmTolerancePayment,
+        handleRejectDelayedTolerancePayment,
         handleDismissTolerancePayment,
         handleDismissUnsupportedPost,
         handleProtectedNavigate,

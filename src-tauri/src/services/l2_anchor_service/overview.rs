@@ -195,7 +195,7 @@ fn resolve_expected_committee_preview(
     let now_secs = sync_client::current_unix_timestamp();
     let preview_deletable_ms = estimate_deletable_ms(now_secs, standard_toml, validity_duration);
     let reusable_offline =
-        find_reusable_offline_anchor(service, policy, offenders, preview_deletable_ms);
+        find_reusable_offline_anchor(service, policy, offenders, preview_deletable_ms, password);
     let has_offline_cached_anchor = reusable_offline.is_some();
     let preview_quarter = required_retention_quarter(preview_deletable_ms).ok();
     let live_expected = if let Some(req_q) = preview_quarter {
@@ -206,13 +206,31 @@ fn resolve_expected_committee_preview(
         Vec::new()
     };
     let (expected_lock_pubs, expected_threshold, expected_source) = if !live_expected.is_empty() {
-        let mut pks: Vec<String> = live_expected
-            .iter()
-            .map(|(s, _)| hex::encode(s.lock_pub))
-            .collect();
-        pks.sort();
-        let thr = ((pks.len() / 2) + 1) as u8;
-        (pks, thr, "live".to_string())
+        let min_active = tiered_committee_size_and_threshold(live_expected.len())
+            .map(|(n, _)| n)
+            .unwrap_or(0);
+        if let Some((_, m)) = find_reusable_online_series_anchor(
+            service,
+            policy,
+            lifecycle,
+            offenders,
+            preview_deletable_ms,
+            min_active,
+            password,
+        ) {
+            let mut pks: Vec<String> = m.servers.iter().map(|s| hex::encode(s.lock_pub)).collect();
+            pks.sort();
+            (pks, m.threshold, "live".to_string())
+        } else if let Some((active, thr)) = select_active_committee(live_expected) {
+            let mut pks: Vec<String> = active
+                .iter()
+                .map(|(s, _)| hex::encode(s.lock_pub))
+                .collect();
+            pks.sort();
+            (pks, thr, "live".to_string())
+        } else {
+            (Vec::new(), 0, "none".to_string())
+        }
     } else if let Some((_, manifest)) = reusable_offline {
         let mut pks: Vec<String> = manifest
             .servers
@@ -471,6 +489,9 @@ pub(crate) async fn refresh_lock_servers_with_session(
     let client = sync_client::create_sync_probe_client();
     probe_known_sync_sources_into_cache(state, session, &client, &sources, password).await?;
     prewarm_offline_anchor_if_missing(state, session, &client, password).await;
+    let _ =
+        crate::intent_reconciliation::reconcile_due_intents_with_password(state, password, true)
+            .await;
 
     state.with_session_required(
         session,

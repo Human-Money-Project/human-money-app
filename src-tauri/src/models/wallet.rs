@@ -121,6 +121,7 @@ impl From<human_money_core::wallet::types::TransferSummary> for FrontendTransfer
 pub struct FrontendInvolvedVoucherInfo {
     pub local_instance_id: String,
     pub voucher_id: String,
+    pub standard_uuid: String,
     pub standard_name: String,
     pub unit: String,
     pub amount: String,
@@ -137,6 +138,7 @@ impl From<human_money_core::wallet::types::InvolvedVoucherInfo> for FrontendInvo
         Self {
             local_instance_id: i.local_instance_id,
             voucher_id: i.voucher_id,
+            standard_uuid: i.standard_uuid,
             standard_name: i.standard_name,
             unit: i.unit,
             amount: i.amount,
@@ -246,11 +248,16 @@ pub struct FrontendTransactionFingerprint {
     pub layer2_signature: String,
     pub sender_ephemeral_pub: String,
     pub deletable_at: String,
-    pub trap_r: String,
-    pub trap_s: String,
+    pub commitment_c: String,
+    pub trap_p: String,
+    pub sigma_c: String,
+    pub sigma_z_x: String,
+    pub sigma_z_h: String,
     pub layer2_voucher_id: String,
     pub privacy_guard_hash: String,
     pub created_at_ms: u64,
+    #[serde(default)]
+    pub non_redeemable_test_voucher: bool,
 }
 
 impl From<human_money_core::models::conflict::TransactionFingerprint>
@@ -264,11 +271,15 @@ impl From<human_money_core::models::conflict::TransactionFingerprint>
             layer2_signature: fp.layer2_signature,
             sender_ephemeral_pub: fp.sender_ephemeral_pub,
             deletable_at: fp.deletable_at,
-            trap_r: fp.trap_r,
-            trap_s: fp.trap_s,
+            commitment_c: fp.commitment_c,
+            trap_p: fp.trap_p,
+            sigma_c: fp.sigma_c,
+            sigma_z_x: fp.sigma_z_x,
+            sigma_z_h: fp.sigma_z_h,
             layer2_voucher_id: fp.layer2_voucher_id,
             privacy_guard_hash: fp.privacy_guard_hash,
             created_at_ms: fp.created_at_ms,
+            non_redeemable_test_voucher: fp.non_redeemable_test_voucher,
         }
     }
 }
@@ -319,6 +330,16 @@ pub struct CreateBundleResult {
     pub post_deposit: Option<crate::models::FrontendPostDepositResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_deposit_error: Option<String>,
+    #[serde(default)]
+    pub skipped_l2_past_retention: bool,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RejectDelayedBundleResult {
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_bundle: Option<CreateBundleResult>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -339,7 +360,7 @@ mod tests {
     use human_money_core::models::conflict::TransactionFingerprint;
 
     #[test]
-    fn frontend_transaction_fingerprint_serializes_v4_camel_case_without_legacy_fields() {
+    fn frontend_transaction_fingerprint_serializes_v5_camel_case_without_legacy_fields() {
         let core_fp = TransactionFingerprint {
             ds_tag: "ds-1".to_string(),
             t_id: "tx-1".to_string(),
@@ -347,11 +368,15 @@ mod tests {
             layer2_signature: "sig-1".to_string(),
             sender_ephemeral_pub: "eph-1".to_string(),
             deletable_at: "2028-01-01T00:00:00Z".to_string(),
-            trap_r: "trap-r-1".to_string(),
-            trap_s: "trap-s-1".to_string(),
+            commitment_c: "commit-c-1".to_string(),
+            trap_p: "trap-p-1".to_string(),
+            sigma_c: "sigma-c-1".to_string(),
+            sigma_z_x: "sigma-zx-1".to_string(),
+            sigma_z_h: "sigma-zh-1".to_string(),
             layer2_voucher_id: "l2-vid-1".to_string(),
             privacy_guard_hash: "pg-hash-1".to_string(),
             created_at_ms: 1_760_000_000_123,
+            non_redeemable_test_voucher: true,
         };
 
         let dto = FrontendTransactionFingerprint::from(core_fp);
@@ -376,8 +401,23 @@ mod tests {
             obj.get("deletableAt").and_then(|v| v.as_str()),
             Some("2028-01-01T00:00:00Z")
         );
-        assert_eq!(obj.get("trapR").and_then(|v| v.as_str()), Some("trap-r-1"));
-        assert_eq!(obj.get("trapS").and_then(|v| v.as_str()), Some("trap-s-1"));
+        assert_eq!(
+            obj.get("commitmentC").and_then(|v| v.as_str()),
+            Some("commit-c-1")
+        );
+        assert_eq!(obj.get("trapP").and_then(|v| v.as_str()), Some("trap-p-1"));
+        assert_eq!(
+            obj.get("sigmaC").and_then(|v| v.as_str()),
+            Some("sigma-c-1")
+        );
+        assert_eq!(
+            obj.get("sigmaZX").and_then(|v| v.as_str()),
+            Some("sigma-zx-1")
+        );
+        assert_eq!(
+            obj.get("sigmaZH").and_then(|v| v.as_str()),
+            Some("sigma-zh-1")
+        );
         assert_eq!(
             obj.get("layer2VoucherId").and_then(|v| v.as_str()),
             Some("l2-vid-1")
@@ -389,6 +429,11 @@ mod tests {
         assert_eq!(
             obj.get("createdAtMs").and_then(|v| v.as_u64()),
             Some(1_760_000_000_123)
+        );
+        assert_eq!(
+            obj.get("nonRedeemableTestVoucher")
+                .and_then(|v| v.as_bool()),
+            Some(true)
         );
         assert!(!obj.contains_key("u"));
         assert!(!obj.contains_key("blindedId"));
@@ -466,6 +511,7 @@ mod tests {
         let info = FrontendInvolvedVoucherInfo::from(InvolvedVoucherInfo {
             local_instance_id: "loc-1".into(),
             voucher_id: "vid-1".into(),
+            standard_uuid: "MINUTO-V1-2025-09".into(),
             standard_name: "Minuto".into(),
             unit: "Minutos".into(),
             amount: "25".into(),

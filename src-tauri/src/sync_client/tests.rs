@@ -173,39 +173,21 @@ async fn test_get_media_blob_id_validation() {
 }
 
 #[test]
-fn test_sync_index_entry_serde_prefix() {
-    // Without prefix
-    let entry_no_prefix = SyncIndexEntry {
+fn test_sync_index_entry_serde() {
+    let entry = SyncIndexEntry {
         id: "abc".to_string(),
-        prefix: None,
-        channel: "card".to_string(),
+        channel: "card_delta".to_string(),
         mtime: 1234,
         size: 56,
         etag: Some("tag1".to_string()),
     };
-    let json_no_pfx = serde_json::to_string(&entry_no_prefix).unwrap();
-    assert!(!json_no_pfx.contains("\"prefix\""));
-    let de_no_pfx: SyncIndexEntry = serde_json::from_str(&json_no_pfx).unwrap();
-    assert_eq!(entry_no_prefix, de_no_pfx);
+    let json_str = serde_json::to_string(&entry).unwrap();
+    assert!(!json_str.contains("\"prefix\""));
+    let de: SyncIndexEntry = serde_json::from_str(&json_str).unwrap();
+    assert_eq!(entry, de);
 
-    // With prefix
-    let entry_with_prefix = SyncIndexEntry {
-        id: "abc".to_string(),
-        prefix: Some("alice".to_string()),
-        channel: "card".to_string(),
-        mtime: 1234,
-        size: 56,
-        etag: None,
-    };
-    let json_with_pfx = serde_json::to_string(&entry_with_prefix).unwrap();
-    assert!(json_with_pfx.contains("\"prefix\":\"alice\""));
-    let de_with_pfx: SyncIndexEntry = serde_json::from_str(&json_with_pfx).unwrap();
-    assert_eq!(entry_with_prefix, de_with_pfx);
-
-    // Deserializing JSON without prefix field defaults to None
     let raw_json = r#"{"id":"pub123","channel":"post","mtime":999,"size":100}"#;
     let de_raw: SyncIndexEntry = serde_json::from_str(raw_json).unwrap();
-    assert_eq!(de_raw.prefix, None);
     assert_eq!(de_raw.etag, None);
 }
 
@@ -223,8 +205,10 @@ fn test_sign_and_verify_revocation_notice() {
         read_url: "https://new.example.org/d-1234567890abcdef".to_string(),
         drop_pub: rep_drop_pub.clone(),
     };
+    let old_write = "https://old.example.org/sync.php";
     let notice = sign_revocation_notice(
         &sk,
+        old_write,
         1_700_000_000,
         1_700_864_000,
         Some("Serverumzug".to_string()),
@@ -232,7 +216,7 @@ fn test_sign_and_verify_revocation_notice() {
     )
     .unwrap();
 
-    assert!(verify_revocation_notice(&notice, &drop_pub).is_ok());
+    assert!(verify_revocation_notice(&notice, &drop_pub, old_write).is_ok());
 
     // Wrong expected drop_pub (valid Ed25519 point from distinct key)
     let wrong_pub = hex::encode(
@@ -241,9 +225,16 @@ fn test_sign_and_verify_revocation_notice() {
             .as_bytes(),
     );
     assert_invalid_payload_contains(
-        verify_revocation_notice(&notice, &wrong_pub),
+        verify_revocation_notice(&notice, &wrong_pub, old_write),
         "drop_pub mismatch",
         "wrong expected_drop_pub",
+    );
+
+    // Wrong expected write_url rejected (replay protection across domains)
+    assert_invalid_payload_contains(
+        verify_revocation_notice(&notice, &drop_pub, "https://other.example.org/sync.php"),
+        "write_url mismatch",
+        "wrong expected_write_url",
     );
 
     // Tampered replacement URL breaks Ed25519 signature
@@ -251,7 +242,7 @@ fn test_sign_and_verify_revocation_notice() {
     tampered.replacement.as_mut().unwrap().write_url =
         "https://evil.example.org/sync.php".to_string();
     assert_invalid_payload_contains(
-        verify_revocation_notice(&tampered, &drop_pub),
+        verify_revocation_notice(&tampered, &drop_pub, old_write),
         "Invalid revocation notice Ed25519 signature",
         "tampered replacement URL",
     );
@@ -263,14 +254,33 @@ fn test_sign_and_verify_revocation_notice() {
         drop_pub: rep_drop_pub,
     };
     assert_local_validation_contains(
-        sign_revocation_notice(&sk, 100, 200, None, Some(bad_rep)),
+        sign_revocation_notice(&sk, old_write, 100, 200, None, Some(bad_rep)),
         "must use HTTPS",
         "http:// replacement write_url",
     );
 
+    // Self-redirect replacement URL rejected
+    let self_rep = SyncReplacementTarget {
+        write_url: old_write.to_string(),
+        read_url: "https://old.example.org/d-1234".to_string(),
+        drop_pub: drop_pub.clone(),
+    };
+    assert_local_validation_contains(
+        sign_revocation_notice(&sk, old_write, 100, 200, None, Some(self_rep)),
+        "self",
+        "self-redirect replacement write_url",
+    );
+
     // Newline injection in reason rejected
     assert_local_validation_contains(
-        sign_revocation_notice(&sk, 100, 200, Some("bad\nline".to_string()), None),
+        sign_revocation_notice(
+            &sk,
+            old_write,
+            100,
+            200,
+            Some("bad\nline".to_string()),
+            None,
+        ),
         "Invalid revocation reason",
         "newline in reason",
     );
@@ -332,7 +342,7 @@ async fn test_get_slot_etag_304_not_modified() {
     let read_url = format!("http://127.0.0.1:{}/d-test", addr.port());
 
     // 1. Cold fetch without cached ETag -> 200 Modified with ETag
-    let first = get_slot(&client, &read_url, &alice_id, None, "card", None)
+    let first = get_slot(&client, &read_url, &alice_id, "card", None)
         .await
         .unwrap();
     assert_eq!(
@@ -344,14 +354,14 @@ async fn test_get_slot_etag_304_not_modified() {
     );
 
     // 2. Conditional fetch with cached ETag -> 304 NotModified
-    let second = get_slot(&client, &read_url, &alice_id, None, "card", Some("slot-v1"))
+    let second = get_slot(&client, &read_url, &alice_id, "card", Some("slot-v1"))
         .await
         .unwrap();
     assert_eq!(second, SlotFetchResult::NotModified);
     assert_eq!(seen_if_none_match.load(Ordering::SeqCst), 1);
 
     // 3. Missing slot -> NotFound
-    let third = get_slot(&client, &read_url, &missing_id, None, "card", None)
+    let third = get_slot(&client, &read_url, &missing_id, "card", None)
         .await
         .unwrap();
     assert_eq!(third, SlotFetchResult::NotFound);
@@ -551,7 +561,7 @@ async fn test_fetch_static_lock_entry_404_and_200() {
         change_pubkey_hash: None,
         causal_sig: [5u8; 64],
         root_mig_sig: Some([6u8; 64]),
-        encrypted_payload: [7u8; 265],
+        encrypted_payload: [7u8; human_money_core::humoco_proto::causal::HOP_ENCRYPTED_PAYLOAD_LEN],
         pow_nonce: 1,
     };
     let wire = entry.to_wire_bytes().unwrap();
@@ -648,35 +658,19 @@ fn test_rate_limit_error_and_header_helpers() {
     let client = create_sync_http_client();
     let signed = SignedDropHeaders {
         pubkey_hex: "aa".repeat(32),
-        prefix: Some("delta".to_string()),
         timestamp: 1_700_000_000,
         nonce_hex: "bb".repeat(16),
         signature_hex: "cc".repeat(64),
     };
-    let req_with_pfx = apply_signed_headers(
-        client.put("https://sync.example.com/api.php"),
-        &signed,
-        true,
-    )
-    .build()
-    .unwrap();
+    let req_with_hdrs =
+        apply_signed_headers(client.put("https://sync.example.com/api.php"), &signed)
+            .build()
+            .unwrap();
+    assert!(req_with_hdrs.headers().get("X-Drop-Prefix").is_none());
     assert_eq!(
-        req_with_pfx.headers().get("X-Drop-Prefix").unwrap(),
-        "delta"
-    );
-    assert_eq!(
-        req_with_pfx.headers().get("X-Drop-Timestamp").unwrap(),
+        req_with_hdrs.headers().get("X-Drop-Timestamp").unwrap(),
         "1700000000"
     );
-
-    let req_without_pfx = apply_signed_headers(
-        client.put("https://sync.example.com/api.php"),
-        &signed,
-        false,
-    )
-    .build()
-    .unwrap();
-    assert!(req_without_pfx.headers().get("X-Drop-Prefix").is_none());
 
     let admin_sk = SigningKey::from_bytes(&[33u8; 32]);
     let admin_req = apply_admin_headers(
@@ -727,7 +721,6 @@ async fn test_put_slot_special_status_codes() {
     let write_url = format!("http://127.0.0.1:{}/sync.php", addr.port());
     let signed = SignedDropHeaders {
         pubkey_hex: "aa".repeat(32),
-        prefix: None,
         timestamp: 1_700_000_000,
         nonce_hex: "bb".repeat(16),
         signature_hex: "cc".repeat(64),
@@ -770,6 +763,7 @@ async fn test_put_slot_special_status_codes() {
         PutSlotOutcome::Saved {
             etag: Some("saved-v3".to_string()),
             slot_ack: None,
+            companion_cleared: false,
         }
     );
 
@@ -919,7 +913,6 @@ async fn test_request_genesis_ticket_direct_and_stealth_vs_pow_rejected() {
                 let msg = humoco_market::format_member_request_message(
                     "POST",
                     "lock_ticket",
-                    None,
                     ts,
                     &hdr_nonce,
                     body.as_bytes(),
@@ -938,6 +931,7 @@ async fn test_request_genesis_ticket_direct_and_stealth_vs_pow_rejected() {
                     issued_at: 1_760_000_000,
                     lock_pub,
                     sig: [0u8; 64],
+                    bound_root_slot: None,
                 };
                 ticket.sig = lock_sk.sign(&ticket.digest()).to_bytes();
                 (
@@ -1170,20 +1164,20 @@ async fn test_s08_f1_bounded_http_body_and_sanitized_error_body() {
     let addr = listener.local_addr().unwrap();
 
     let server = tokio::spawn(async move {
-        // 1. Static lock with Content-Length: 606 (> 605)
+        // 1. Static lock with Content-Length: 702 (> 701)
         {
             let (mut stream, _) = listener.accept().await.unwrap();
             let req = read_request_non_empty(&mut stream).await;
             assert!(req.starts_with("GET "));
-            let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 606\r\n\r\n";
+            let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 702\r\n\r\n";
             stream.write_all(resp.as_bytes()).await.unwrap();
         }
-        // 2. Static lock with chunked streaming > 605 bytes (no Content-Length)
+        // 2. Static lock with chunked streaming > 701 bytes (no Content-Length)
         {
             let (mut stream, _) = listener.accept().await.unwrap();
             let req = read_request_non_empty(&mut stream).await;
             assert!(req.starts_with("GET "));
-            let chunk = vec![b'A'; 700];
+            let chunk = vec![b'A'; 800];
             let chunk_hdr = format!("{:x}\r\n", chunk.len());
             if write_allow_early_close(
                 &mut stream,
@@ -1232,7 +1226,7 @@ async fn test_s08_f1_bounded_http_body_and_sanitized_error_body() {
     let read_url = format!("http://127.0.0.1:{}/d-test", addr.port());
     let write_url = format!("http://127.0.0.1:{}/sync.php", addr.port());
 
-    // 1. Content-Length 606 rejected upfront
+    // 1. Content-Length 702 rejected upfront
     let err1 = fetch_static_lock_entry(&client, &read_url, "2027-Q4/aa/oversized.lock")
         .await
         .unwrap_err();
@@ -1245,11 +1239,11 @@ async fn test_s08_f1_bounded_http_body_and_sanitized_error_body() {
     ));
     assert!(
         err1.to_string().contains("exceeds maximum allowed size"),
-        "unexpected error for Content-Length 606: {}",
+        "unexpected error for Content-Length 702: {}",
         err1
     );
 
-    // 2. Chunked stream > 605 rejected
+    // 2. Chunked stream > 701 rejected
     let err2 = fetch_static_lock_entry(&client, &read_url, "2027-Q4/aa/chunked.lock")
         .await
         .unwrap_err();
@@ -1262,7 +1256,7 @@ async fn test_s08_f1_bounded_http_body_and_sanitized_error_body() {
     ));
     assert!(
         err2.to_string().contains("exceeds maximum allowed size"),
-        "unexpected error for chunked > 605: {}",
+        "unexpected error for chunked > 701: {}",
         err2
     );
 
@@ -1314,7 +1308,6 @@ async fn test_s08_f2_path_traversal_query_and_read_url_guards() {
     let admin_sk = SigningKey::from_bytes(&[77u8; 32]);
     let signed = SignedDropHeaders {
         pubkey_hex: valid_id.clone(),
-        prefix: None,
         timestamp: 1_700_000_000,
         nonce_hex: "bb".repeat(16),
         signature_hex: "cc".repeat(64),
@@ -1330,17 +1323,13 @@ async fn test_s08_f2_path_traversal_query_and_read_url_guards() {
         );
     }
 
-    // get_slot rejects path traversal, invalid id, invalid prefix, invalid channel, and query in read_url
+    // get_slot rejects path traversal, invalid id, invalid channel, and query in read_url
     assert_validation_err(
-        get_slot(&client, read_url, "../../etc?x=#", None, "card", None).await,
+        get_slot(&client, read_url, "../../etc?x=#", "card", None).await,
         "get_slot traversal id",
     );
     assert_validation_err(
-        get_slot(&client, read_url, &valid_id, Some("../foo"), "card", None).await,
-        "get_slot invalid prefix",
-    );
-    assert_validation_err(
-        get_slot(&client, read_url, &valid_id, None, "card?x=1", None).await,
+        get_slot(&client, read_url, &valid_id, "card?x=1", None).await,
         "get_slot invalid channel",
     );
     assert_validation_err(
@@ -1348,7 +1337,6 @@ async fn test_s08_f2_path_traversal_query_and_read_url_guards() {
             &client,
             "https://sync.example.org/d-test?q=1",
             &valid_id,
-            None,
             "card",
             None,
         )
@@ -1445,7 +1433,6 @@ async fn test_s08_f4_etag_normalization_and_list_index_conditional_statuses() {
     let addr = listener.local_addr().unwrap();
     let ok_json = serde_json::to_string(&vec![SyncIndexEntry {
         id: "aa".repeat(32),
-        prefix: None,
         channel: "card".to_string(),
         mtime: 1_700_000_000,
         size: 128,
@@ -1534,42 +1521,40 @@ fn test_s08_f4_slot_ack_receipt_verification_invariants() {
     let slot_pk = "aa".repeat(32);
 
     let zero_ts_msg = format!(
-        "HUMOCO-SLOT-ACK-V1\n{}\n{}\n\nbackup\netag1\n0",
+        "HUMOCO-SLOT-ACK-V1\n{}\n{}\nbackup\netag1\n0",
         lock_pub, slot_pk
     );
     let zero_ts_ack = SlotAckReceipt {
         lock_pub: lock_pub.clone(),
         pubkey: slot_pk.clone(),
-        prefix: None,
         channel: "backup".to_string(),
         etag: "etag1".to_string(),
         timestamp: 0,
         sig: hex::encode(lock_sk.sign(zero_ts_msg.as_bytes()).to_bytes()),
     };
-    assert!(!zero_ts_ack.verify(&lock_pub, &slot_pk, None, "backup", "etag1"));
+    assert!(!zero_ts_ack.verify(&lock_pub, &slot_pk, "backup", "etag1"));
 
     let valid_ack_msg = format!(
-        "HUMOCO-SLOT-ACK-V1\n{}\n{}\nwork\nbackup\netag1\n1700000000",
+        "HUMOCO-SLOT-ACK-V1\n{}\n{}\nbackup_delta\netag1\n1700000000",
         lock_pub, slot_pk
     );
     let valid_ack = SlotAckReceipt {
         lock_pub: lock_pub.clone(),
         pubkey: slot_pk.clone(),
-        prefix: Some("work".to_string()),
-        channel: "backup".to_string(),
+        channel: "backup_delta".to_string(),
         etag: "etag1".to_string(),
         timestamp: 1_700_000_000,
         sig: hex::encode(lock_sk.sign(valid_ack_msg.as_bytes()).to_bytes()),
     };
-    assert!(valid_ack.verify(&lock_pub, &slot_pk, Some("work"), "backup", "etag1"));
-    assert!(!valid_ack.verify(&other_lock_pub, &slot_pk, Some("work"), "backup", "etag1"));
-    assert!(!valid_ack.verify(&lock_pub, &slot_pk, Some("work"), "backup", "etag2"));
-    assert!(!valid_ack.verify(&lock_pub, &slot_pk, Some("other"), "backup", "etag1"));
-    assert!(!valid_ack.verify(&lock_pub, &slot_pk, Some("work"), "post", "etag1"));
+    assert!(valid_ack.verify(&lock_pub, &slot_pk, "backup_delta", "etag1"));
+    assert!(!valid_ack.verify(&other_lock_pub, &slot_pk, "backup_delta", "etag1"));
+    assert!(!valid_ack.verify(&lock_pub, &slot_pk, "backup_delta", "etag2"));
+    assert!(!valid_ack.verify(&lock_pub, &slot_pk, "backup", "etag1"));
+    assert!(!valid_ack.verify(&lock_pub, &slot_pk, "post", "etag1"));
 
     let mut ws_lock_ack = valid_ack;
     ws_lock_ack.lock_pub = format!(" {}", lock_pub);
-    assert!(!ws_lock_ack.verify(&lock_pub, &slot_pk, Some("work"), "backup", "etag1"));
+    assert!(!ws_lock_ack.verify(&lock_pub, &slot_pk, "backup_delta", "etag1"));
 }
 
 #[test]
@@ -1579,8 +1564,10 @@ fn test_s08_f5_revocation_notice_strict_signing_and_verification() {
     let rep_sk = SigningKey::from_bytes(&[17u8; 32]);
     let rep_pub = hex::encode(rep_sk.verifying_key().as_bytes());
 
+    let old_write = "https://old.example.org/sync.php";
     let valid_notice = sign_revocation_notice(
         &admin_sk,
+        old_write,
         100,
         200,
         Some("server migration".to_string()),
@@ -1591,48 +1578,62 @@ fn test_s08_f5_revocation_notice_strict_signing_and_verification() {
         }),
     )
     .expect("valid revocation notice must sign");
-    verify_revocation_notice(&valid_notice, &admin_pub)
+    verify_revocation_notice(&valid_notice, &admin_pub, old_write)
         .expect("valid revocation notice must verify");
     assert_eq!(valid_notice.drop_pub, admin_pub);
     assert_eq!(valid_notice.reason.as_deref(), Some("server migration"));
 
     // Blank reason normalizes to None; 200-char reason succeeds on both sign & verify; 201 fails both
-    let blank_reason_notice =
-        sign_revocation_notice(&admin_sk, 100, 200, Some("   ".to_string()), None)
-            .expect("whitespace reason must normalize cleanly");
+    let blank_reason_notice = sign_revocation_notice(
+        &admin_sk,
+        old_write,
+        100,
+        200,
+        Some("   ".to_string()),
+        None,
+    )
+    .expect("whitespace reason must normalize cleanly");
     assert_eq!(blank_reason_notice.reason, None);
-    verify_revocation_notice(&blank_reason_notice, &admin_pub).unwrap();
+    verify_revocation_notice(&blank_reason_notice, &admin_pub, old_write).unwrap();
 
     let max_reason_notice =
-        sign_revocation_notice(&admin_sk, 100, 200, Some("r".repeat(200)), None)
+        sign_revocation_notice(&admin_sk, old_write, 100, 200, Some("r".repeat(200)), None)
             .expect("200-char reason must succeed on sign");
-    verify_revocation_notice(&max_reason_notice, &admin_pub)
+    verify_revocation_notice(&max_reason_notice, &admin_pub, old_write)
         .expect("200-char reason must succeed on verify");
 
     assert_local_validation_contains(
-        sign_revocation_notice(&admin_sk, 100, 200, Some("r".repeat(201)), None),
+        sign_revocation_notice(&admin_sk, old_write, 100, 200, Some("r".repeat(201)), None),
         "Invalid revocation reason",
         "201-char reason on sign",
     );
 
     assert_local_validation_contains(
-        sign_revocation_notice(&admin_sk, 100, 0, None, None),
+        sign_revocation_notice(&admin_sk, old_write, 100, 0, None, None),
         "non-zero issued_at and effective_at",
         "effective_at == 0",
     );
     assert_local_validation_contains(
-        sign_revocation_notice(&admin_sk, 0, 100, None, None),
+        sign_revocation_notice(&admin_sk, old_write, 0, 100, None, None),
         "non-zero issued_at and effective_at",
         "issued_at == 0",
     );
     assert_local_validation_contains(
-        sign_revocation_notice(&admin_sk, 100, 200, Some("bad\tctrl".to_string()), None),
+        sign_revocation_notice(
+            &admin_sk,
+            old_write,
+            100,
+            200,
+            Some("bad\tctrl".to_string()),
+            None,
+        ),
         "Invalid revocation reason",
         "control char in reason",
     );
     assert_local_validation_contains(
         sign_revocation_notice(
             &admin_sk,
+            old_write,
             100,
             200,
             None,
@@ -1653,6 +1654,7 @@ fn test_s08_f5_revocation_notice_strict_signing_and_verification() {
     assert_local_validation_contains(
         sign_revocation_notice(
             &admin_sk,
+            old_write,
             100,
             200,
             None,
@@ -1673,15 +1675,16 @@ fn test_s08_f5_revocation_notice_verification_gates() {
     let admin_pub = hex::encode(admin_sk.verifying_key().as_bytes());
     let rep_sk = SigningKey::from_bytes(&[17u8; 32]);
     let rep_pub = hex::encode(rep_sk.verifying_key().as_bytes());
+    let old_write = "https://old.example.org/sync.php";
     let max_reason_notice =
-        sign_revocation_notice(&admin_sk, 100, 200, Some("r".repeat(200)), None)
+        sign_revocation_notice(&admin_sk, old_write, 100, 200, Some("r".repeat(200)), None)
             .expect("200-char reason must sign cleanly");
     assert_eq!(max_reason_notice.drop_pub, admin_pub);
 
     let mut bad_drop_ws = max_reason_notice.clone();
     bad_drop_ws.drop_pub = format!("{} ", admin_pub);
     assert_invalid_payload_contains(
-        verify_revocation_notice(&bad_drop_ws, &admin_pub),
+        verify_revocation_notice(&bad_drop_ws, &admin_pub, old_write),
         "invalid whitespace or control chars",
         "outer ws on drop_pub",
     );
@@ -1689,7 +1692,7 @@ fn test_s08_f5_revocation_notice_verification_gates() {
     let mut bad_sig_ws = max_reason_notice.clone();
     bad_sig_ws.signature = format!(" {}", bad_sig_ws.signature);
     assert_invalid_payload_contains(
-        verify_revocation_notice(&bad_sig_ws, &admin_pub),
+        verify_revocation_notice(&bad_sig_ws, &admin_pub, old_write),
         "invalid whitespace or control chars",
         "outer ws on signature",
     );
@@ -1701,7 +1704,7 @@ fn test_s08_f5_revocation_notice_verification_gates() {
         zero_ts.issued_at = issued_at;
         zero_ts.effective_at = effective_at;
         assert_invalid_payload_contains(
-            verify_revocation_notice(&zero_ts, &admin_pub),
+            verify_revocation_notice(&zero_ts, &admin_pub, old_write),
             "missing timestamps",
             label,
         );
@@ -1711,7 +1714,7 @@ fn test_s08_f5_revocation_notice_verification_gates() {
         let mut bad_r_notice = max_reason_notice.clone();
         bad_r_notice.reason = Some(bad_reason);
         assert_invalid_payload_contains(
-            verify_revocation_notice(&bad_r_notice, &admin_pub),
+            verify_revocation_notice(&bad_r_notice, &admin_pub, old_write),
             "invalid reason",
             "verify invalid reason",
         );
@@ -1745,9 +1748,10 @@ fn test_s08_f5_revocation_notice_verification_gates() {
         ),
     ] {
         let padded_msg =
-            canonical_revocation_message(&admin_pub, 100, 200, Some(&padded_rep), None);
+            canonical_revocation_message(&admin_pub, old_write, 100, 200, Some(&padded_rep), None);
         let padded_notice = SyncRevocationNotice {
             drop_pub: admin_pub.clone(),
+            write_url: old_write.to_string(),
             issued_at: 100,
             effective_at: 200,
             reason: None,
@@ -1755,7 +1759,7 @@ fn test_s08_f5_revocation_notice_verification_gates() {
             signature: hex::encode(admin_sk.sign(padded_msg.as_bytes()).to_bytes()),
         };
         assert_invalid_payload_contains(
-            verify_revocation_notice(&padded_notice, &admin_pub),
+            verify_revocation_notice(&padded_notice, &admin_pub, old_write),
             "invalid whitespace or control chars",
             label,
         );
@@ -1924,6 +1928,7 @@ async fn test_s08_f10_post_lock_batch_status_outcomes() {
     let admin_sk = SigningKey::from_bytes(&[81u8; 32]);
     let valid_rev = sign_revocation_notice(
         &admin_sk,
+        "https://lock.example.org/sync.php",
         1_700_000_000,
         1_700_000_100,
         Some("eol".to_string()),
@@ -1980,10 +1985,11 @@ async fn test_s08_f10_post_lock_batch_status_outcomes() {
         anchor_id: [0x22u8; 32],
         bucket: [0x11u8; 32],
         recipient_nonce: [0x33u8; 32],
-        entries: vec!["00".repeat(605)],
+        entries: vec!["00".repeat(LOCK_ENTRY_WIRE_LEN)],
         manifest: None,
         genesis_ticket: None,
         known_head_receipt: None,
+        quorum_certificates: Vec::new(),
     };
 
     assert!(matches!(
@@ -2039,8 +2045,13 @@ async fn test_s08_f10_post_lock_batch_status_outcomes() {
 async fn test_s08_f10_revocation_fetch_and_delete_account_paths() {
     let admin_sk = SigningKey::from_bytes(&[81u8; 32]);
     let admin_pub = hex::encode(admin_sk.verifying_key().as_bytes());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let write_url = format!("http://127.0.0.1:{}/sync.php", addr.port());
+    let read_url = format!("http://127.0.0.1:{}/d-test", addr.port());
     let valid_rev = sign_revocation_notice(
         &admin_sk,
+        &write_url,
         1_700_000_000,
         1_700_000_100,
         Some("eol".to_string()),
@@ -2052,8 +2063,6 @@ async fn test_s08_f10_revocation_fetch_and_delete_account_paths() {
     let valid_rev_json = serde_json::to_string(&valid_rev).unwrap();
     let forged_rev_json = serde_json::to_string(&forged_rev).unwrap();
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         use tokio::io::AsyncWriteExt;
         let responses = [
@@ -2083,15 +2092,15 @@ async fn test_s08_f10_revocation_fetch_and_delete_account_paths() {
     });
 
     let client = create_sync_http_client();
-    let write_url = format!("http://127.0.0.1:{}/sync.php", addr.port());
-    let read_url = format!("http://127.0.0.1:{}/d-test", addr.port());
 
-    assert!(fetch_revocation_notice(&client, &read_url, &admin_pub)
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        fetch_revocation_notice(&client, &read_url, &admin_pub, &write_url)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
-        fetch_revocation_notice(&client, &read_url, &admin_pub)
+        fetch_revocation_notice(&client, &read_url, &admin_pub, &write_url)
             .await
             .unwrap()
             .unwrap()
@@ -2099,14 +2108,13 @@ async fn test_s08_f10_revocation_fetch_and_delete_account_paths() {
         admin_pub
     );
     assert_invalid_payload_contains(
-        fetch_revocation_notice(&client, &read_url, &admin_pub).await,
+        fetch_revocation_notice(&client, &read_url, &admin_pub, &write_url).await,
         "Invalid revocation notice Ed25519 signature",
         "forged revocation.json signature",
     );
 
     let signed = SignedDropHeaders {
         pubkey_hex: admin_pub,
-        prefix: None,
         timestamp: 1_700_000_000,
         nonce_hex: "aa".repeat(16),
         signature_hex: "bb".repeat(64),
@@ -2173,6 +2181,7 @@ async fn test_s08_f6_pow_start_nonce_and_genesis_ticket_pow_within_i64() {
             issued_at: 1_760_000_000,
             lock_pub,
             sig: [0u8; 64],
+            bound_root_slot: None,
         };
         ticket.sig = lock_sk.sign(&ticket.digest()).to_bytes();
         let resp_body = serde_json::json!({ "ticket": ticket }).to_string();
@@ -2355,7 +2364,7 @@ async fn s11_x4_get_media_blob_aborts_oversized_chunked_response() {
 #[test]
 fn s11_x4_worst_case_sealed_media_fits_within_media_slot_limit() {
     let sk = SigningKey::from_bytes(&[91u8; 32]);
-    let owner_did = human_money_core::crypto::create_user_id(&sk.verifying_key(), None).unwrap();
+    let owner_did = human_money_core::crypto::create_user_id(&sk.verifying_key()).unwrap();
     let mut max_png = vec![0u8; humoco_market::MAX_AD_MEDIA_BYTES];
     // Minimal valid 1x1 PNG header + IHDR chunk (33 bytes) padded to MAX_AD_MEDIA_BYTES.
     max_png[0..8].copy_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
@@ -2484,13 +2493,14 @@ async fn test_weak_small_order_ed25519_keys_rejected_in_revocation_and_delegatio
     };
     let valid_notice = sign_revocation_notice(
         &admin_sk,
+        write_url,
         1_700_000_000,
         1_700_000_100,
         None,
         Some(valid_rep),
     )
     .expect("valid replacement drop_pub must succeed");
-    verify_revocation_notice(&valid_notice, &admin_pub)
+    verify_revocation_notice(&valid_notice, &admin_pub, write_url)
         .expect("valid revocation notice must verify");
     assert_eq!(valid_notice.drop_pub, admin_pub);
 
@@ -2519,6 +2529,7 @@ async fn test_weak_small_order_ed25519_keys_rejected_in_revocation_and_delegatio
         assert_local_validation_contains(
             sign_revocation_notice(
                 &admin_sk,
+                write_url,
                 1_700_000_000,
                 1_700_000_100,
                 None,
@@ -2539,6 +2550,7 @@ async fn test_weak_small_order_ed25519_keys_rejected_in_revocation_and_delegatio
         };
         let weak_msg = canonical_revocation_message(
             &admin_pub,
+            write_url,
             1_700_000_000,
             1_700_000_100,
             Some(&weak_rep),
@@ -2546,6 +2558,7 @@ async fn test_weak_small_order_ed25519_keys_rejected_in_revocation_and_delegatio
         );
         let weak_notice = SyncRevocationNotice {
             drop_pub: admin_pub.clone(),
+            write_url: write_url.to_string(),
             issued_at: 1_700_000_000,
             effective_at: 1_700_000_100,
             reason: None,
@@ -2553,7 +2566,7 @@ async fn test_weak_small_order_ed25519_keys_rejected_in_revocation_and_delegatio
             signature: hex::encode(admin_sk.sign(weak_msg.as_bytes()).to_bytes()),
         };
         assert_invalid_payload_contains(
-            verify_revocation_notice(&weak_notice, &admin_pub),
+            verify_revocation_notice(&weak_notice, &admin_pub, write_url),
             "invalid replacement drop_pub",
             "verify_revocation_notice with weak drop_pub",
         );
@@ -2785,6 +2798,317 @@ async fn test_fetch_sync_info_and_admin_status_protocol_version_over_http() {
         fetch_admin_status(&client, &write_url, &admin_sk).await,
         "protocol_version",
         "fetch_admin_status protocol_version=0",
+    );
+
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_post_lock_batch_maps_non_json_200_and_409_to_retryable_invalid_payload() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        for status_line in ["200 OK", "409 Conflict"] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 4096];
+            let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut req_buf)
+                .await
+                .unwrap();
+            let html = "<html><body>502 proxy HTML error page</body></html>";
+            let http = format!(
+                "HTTP/1.1 {status_line}\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{html}",
+                html.len()
+            );
+            tokio::io::AsyncWriteExt::write_all(&mut stream, http.as_bytes())
+                .await
+                .unwrap();
+        }
+    });
+
+    let client = create_sync_http_client();
+    let write_url = format!("http://127.0.0.1:{}/sync.php", addr.port());
+    let req = human_money_core::models::layer2_api::SyncLockBatchRequest {
+        anchor_id: [0x11; 32],
+        bucket: [0x22; 32],
+        recipient_nonce: [0x33; 32],
+        entries: vec![],
+        manifest: None,
+        genesis_ticket: None,
+        known_head_receipt: None,
+        quorum_certificates: Vec::new(),
+    };
+
+    for label in ["HTTP 200 HTML", "HTTP 409 HTML"] {
+        let err = post_lock_batch(&client, &write_url, &req).await.expect_err(
+            "non-JSON lock batch response must return Err(InvalidPayload), not Rejected",
+        );
+        assert!(
+            matches!(err, SyncClientError::InvalidPayload(ref msg) if msg.contains("Non-JSON lock batch response")),
+            "{label}: expected InvalidPayload, got {err:?}"
+        );
+    }
+
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_delta_channels_index_exclusion_ack_and_member_pruning() {
+    let admin_sk = SigningKey::from_bytes(&[0x51u8; 32]);
+    let admin_pub = hex::encode(admin_sk.verifying_key().as_bytes());
+    let server = crate::test_support::MockSyncServer::start("d-delta".to_string(), admin_pub).await;
+
+    let member_sk = SigningKey::from_bytes(&[0x52u8; 32]);
+    let member_pub = hex::encode(member_sk.verifying_key().as_bytes());
+    server.members.lock().unwrap().push(member_pub.clone());
+
+    let client = create_sync_http_client();
+    let write_url = format!("{}/sync.php", server.base_url);
+    let read_url = format!("{}/d-delta", server.base_url);
+    let info = fetch_sync_info(&client, &write_url).await.unwrap();
+    let lock_pub = info.lock.expect("mock server exposes lock info").lock_pub;
+    let ts = current_unix_timestamp();
+
+    // 1. Upload card, card_delta, backup, and backup_delta; verify 6-line ACK and GET roundtrips
+    for (idx, (ch, payload)) in [
+        ("card", b"card-base-blob".as_slice()),
+        ("card_delta", b"card-delta-blob".as_slice()),
+        ("backup", b"backup-base-blob".as_slice()),
+        ("backup_delta", b"backup-delta-blob".as_slice()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let nonce = format!("{:032x}", idx + 1);
+        let headers =
+            humoco_market::sign_member_request_direct(&member_sk, "PUT", ch, ts, &nonce, payload)
+                .unwrap();
+        let outcome = put_slot(&client, &write_url, &headers, ch, payload, None)
+            .await
+            .unwrap();
+        let PutSlotOutcome::Saved {
+            etag,
+            slot_ack,
+            companion_cleared,
+        } = outcome
+        else {
+            panic!("{ch}: expected Saved outcome, got {outcome:?}");
+        };
+        assert!(!companion_cleared);
+        let ack = slot_ack.unwrap_or_else(|| panic!("{ch}: missing 6-line slot_ack"));
+        let expected_etag = etag.unwrap();
+        assert!(
+            ack.verify(&lock_pub, &member_pub, ch, &expected_etag),
+            "{ch}: 6-line ACK signature must verify cleanly"
+        );
+        assert!(
+            !ack.verify(&lock_pub, &member_pub, ch, "tampered-etag"),
+            "{ch}: tampered etag must fail ACK verification"
+        );
+
+        let fetched = get_slot(&client, &read_url, &member_pub, ch, None)
+            .await
+            .unwrap();
+        match fetched {
+            SlotFetchResult::Modified { bytes, .. } => assert_eq!(bytes, payload),
+            other => panic!("{ch}: expected Modified slot, got {other:?}"),
+        }
+    }
+
+    // 2. index.json must expose card + card_delta, and strictly exclude backup + backup_delta
+    let IndexFetchResult::Modified { entries, .. } =
+        list_index(&client, &read_url, None, None).await.unwrap()
+    else {
+        panic!("expected Modified index.json");
+    };
+    let listed_channels: Vec<(&str, &str)> = entries
+        .iter()
+        .map(|e| (e.id.as_str(), e.channel.as_str()))
+        .collect();
+    assert!(listed_channels.contains(&(member_pub.as_str(), "card")));
+    assert!(listed_channels.contains(&(member_pub.as_str(), "card_delta")));
+    assert!(!listed_channels.contains(&(member_pub.as_str(), "backup")));
+    assert!(!listed_channels.contains(&(member_pub.as_str(), "backup_delta")));
+
+    // 3. PUT ?members revoking member on card and backup must prune card_delta and backup_delta
+    push_members(&client, &write_url, &admin_sk, "card", &[])
+        .await
+        .unwrap();
+    push_members(&client, &write_url, &admin_sk, "backup", &[])
+        .await
+        .unwrap();
+
+    for ch in ["card", "card_delta", "backup", "backup_delta"] {
+        assert_eq!(
+            get_slot(&client, &read_url, &member_pub, ch, None)
+                .await
+                .unwrap(),
+            SlotFetchResult::NotFound,
+            "{ch}: expected slot to be pruned after parent channel membership revocation"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_put_slot_with_companion_sends_header_and_parses_companion_cleared() {
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen_headers: Arc<tokio::sync::Mutex<Vec<HashMap<String, String>>>> =
+        Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let seen_clone = Arc::clone(&seen_headers);
+
+    let srv = tokio::spawn(async move {
+        for idx in 0..2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut req_buf = vec![0u8; 4096];
+            let n = stream.read(&mut req_buf).await.unwrap();
+            let req_text = String::from_utf8_lossy(&req_buf[..n]).to_string();
+            let mut req_lines = req_text.lines();
+            let req_line = req_lines.next().unwrap();
+            assert!(
+                req_line.starts_with("PUT "),
+                "unexpected request line: {req_line}"
+            );
+            let hdrs = parse_http_headers(req_lines);
+            seen_clone.lock().await.push(hdrs);
+
+            let resp = if idx == 0 {
+                let body = r#"{"status":"ok","channel":"backup","bytes":4,"etag":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","companion_cleared":true}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"{}\"\r\nContent-Length: {}\r\n\r\n{}",
+                    "aa".repeat(32),
+                    body.len(),
+                    body
+                )
+            } else {
+                let body = r#"{"status":"ok","channel":"backup_delta","bytes":4,"etag":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","companion_cleared":false}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"{}\"\r\nContent-Length: {}\r\n\r\n{}",
+                    "bb".repeat(32),
+                    body.len(),
+                    body
+                )
+            };
+            stream.write_all(resp.as_bytes()).await.unwrap();
+        }
+    });
+
+    let client = create_sync_http_client();
+    let write_url = format!("http://{}/sync.php", addr);
+    let signed = humoco_market::SignedDropHeaders {
+        pubkey_hex: "11".repeat(32),
+        timestamp: 1_700_000_000,
+        nonce_hex: "22".repeat(16),
+        signature_hex: "33".repeat(64),
+    };
+
+    let delta_etag = "cc".repeat(32);
+    let out1 = put_slot_with_companion(
+        &client,
+        &write_url,
+        &signed,
+        "backup",
+        b"base",
+        Some("none"),
+        Some(&delta_etag),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        out1,
+        PutSlotOutcome::Saved {
+            etag: Some("aa".repeat(32)),
+            slot_ack: None,
+            companion_cleared: true,
+        }
+    );
+
+    let out2 = put_slot_with_companion(
+        &client,
+        &write_url,
+        &signed,
+        "backup_delta",
+        b"delt",
+        Some("none"),
+        Some("none"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        out2,
+        PutSlotOutcome::Saved {
+            etag: Some("bb".repeat(32)),
+            slot_ack: None,
+            companion_cleared: false,
+        }
+    );
+
+    srv.await.unwrap();
+    let recorded = seen_headers.lock().await;
+    assert_eq!(
+        recorded[0].get("x-if-companion-match").map(String::as_str),
+        Some(format!("\"{}\"", delta_etag).as_str())
+    );
+    assert_eq!(
+        recorded[1].get("x-if-companion-match").map(String::as_str),
+        Some("none")
+    );
+}
+
+#[tokio::test]
+async fn test_put_slot_prefers_json_body_etag_over_mod_deflate_header_etag() {
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let clean_sha = "ab".repeat(32);
+    let body = serde_json::json!({
+        "status": "ok",
+        "channel": "wot",
+        "bytes": 3,
+        "etag": clean_sha,
+    })
+    .to_string();
+    let raw_resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: W/\"{}-gzip\"\r\nContent-Length: {}\r\n\r\n{}",
+        clean_sha,
+        body.len(),
+        body
+    );
+
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let req = read_request_non_empty(&mut stream).await;
+        assert!(
+            req.starts_with("PUT /sync.php "),
+            "unexpected PUT request line: {}",
+            req.lines().next().unwrap_or("")
+        );
+        stream.write_all(raw_resp.as_bytes()).await.unwrap();
+    });
+
+    let client = create_sync_http_client();
+    let write_url = format!("http://127.0.0.1:{}/sync.php", addr.port());
+    let signed = SignedDropHeaders {
+        pubkey_hex: "11".repeat(32),
+        timestamp: 1_700_000_000,
+        nonce_hex: "22".repeat(16),
+        signature_hex: "33".repeat(64),
+    };
+
+    let outcome = put_slot(&client, &write_url, &signed, "wot", b"abc", Some("none"))
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        PutSlotOutcome::Saved {
+            etag: Some(clean_sha),
+            slot_ack: None,
+            companion_cleared: false,
+        }
     );
 
     server.await.unwrap();

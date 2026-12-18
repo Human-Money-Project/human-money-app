@@ -191,6 +191,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
       )}
 
       <aside
+        role={isSidebarOpen ? 'dialog' : undefined}
+        aria-modal={isSidebarOpen ? 'true' : undefined}
+        aria-label={t('sidebar.navigationLabel', 'Navigation')}
         className={`fixed inset-y-0 left-0 z-50 w-72 md:w-64 lg:w-72 transform bg-white shadow-2xl transition-all duration-300 ease-in-out will-change-transform md:relative ${
           isSidebarOpen ? "translate-x-0" : "max-md:-translate-x-full"
         } md:translate-x-0 flex flex-col border-r border-theme-subtle pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]`}
@@ -237,8 +240,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
               className="ring-2 ring-theme-primary/25 shadow-sm"
             />
             <div className="flex flex-col min-w-0 flex-1">
-              <h2 className="text-sm font-bold text-theme-secondary truncate flex items-center gap-1.5">
-                {(displayProfileName || profileName) || (hasCachedSession ? t('auth.loggedIn') : t('auth.sessionLocked'))}
+              <h2
+                title={(displayProfileName || profileName) || (hasCachedSession ? t('auth.loggedIn') : t('auth.sessionLocked'))}
+                className="text-sm font-bold text-theme-secondary flex items-center gap-1.5 min-w-0"
+              >
+                <span className="truncate">
+                  {(displayProfileName || profileName) || (hasCachedSession ? t('auth.loggedIn') : t('auth.sessionLocked'))}
+                </span>
                 {!hasCachedSession && (displayProfileName || profileName) && (
                   <svg className="w-3.5 h-3.5 text-theme-warning shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
@@ -518,11 +526,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
             <span className="text-sm">{t('auth.logout')}</span>
           </button>
 
-          <div className="pt-1.5 flex flex-col items-center gap-1.5">
-            <UiModeToggle variant="compact" />
-            <span className="text-[10px] font-medium text-theme-placeholder bg-theme-subtle/30 px-2 py-1 rounded-full">
+          <div className="pt-1.5 px-1 flex items-center justify-between gap-2">
+            <span className="text-[10px] font-medium text-theme-placeholder bg-theme-subtle/30 px-2 py-1 rounded-full truncate">
               {t('common.version', { version: appVersion })}
             </span>
+            <UiModeToggle variant="compact" />
           </div>
         </div>
       </aside>

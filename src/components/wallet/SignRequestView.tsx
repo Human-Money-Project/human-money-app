@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { voucherService } from '../../services/voucherService';
 import { postService } from '../../services/postService';
 import { settingsService } from '../../services/settingsService';
@@ -11,7 +11,7 @@ import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { logger } from '../../utils/log';
 import { translateError, stringifyError } from '../../utils/errorHelper';
 import { translateRuleMessage, translateGentleHint, getRequiredSignatureProgress, getRoleMeta } from '../../utils/signatureHints';
-import { isSameRootIdentity } from '../../utils/userIdHelper';
+import { isExactSameUserId } from '../../utils/userIdHelper';
 import {
     clearSignerFields,
     createEmptyIdentity,
@@ -30,6 +30,7 @@ import { Input } from '../ui/Input';
 import { Disclosure } from '../ui/Disclosure';
 import { HelpIcon } from '../ui/HelpIcon';
 import { PageLayout } from '../ui/PageLayout';
+import { SignConfirmModal, SignConfirmMode, SignConfirmSnapshot } from './SignConfirmModal';
 import { AlertBanner } from '../ui/AlertBanner';
 import { TrustBadge } from '../ui/TrustBadge';
 import { Advanced } from '../ui/Advanced';
@@ -98,6 +99,8 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
     const [guarantorCheckError, setGuarantorCheckError] = useState<string | null>(null);
     const [isTrustingServers, setIsTrustingServers] = useState(false);
     const [discoveredManifestJson, setDiscoveredManifestJson] = useState<string | null>(null);
+    const [signConfirmSnapshot, setSignConfirmSnapshot] = useState<SignConfirmSnapshot | null>(null);
+    const signInFlightRef = useRef(false);
 
     const effectiveManifestJson =
         anchorManifestJson ?? voucherData.anchorManifestJson ?? discoveredManifestJson;
@@ -212,7 +215,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
         const myDid = ownUserId || userProfile?.id || '';
         if (!myDid) return false;
         return (voucherData.voucher.signatures || []).some(
-            (sig) => sig.signerId && isSameRootIdentity(sig.signerId, myDid),
+            (sig) => sig.signerId && isExactSameUserId(sig.signerId, myDid),
         );
     }, [ownUserId, userProfile?.id, voucherData.voucher.signatures]);
 
@@ -319,7 +322,8 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
             return;
         }
 
-        if (selectedRole.toLowerCase() === 'guarantor') {
+        const shouldCheckCosignerAnchor = Boolean(selectedRole.trim());
+        if (shouldCheckCosignerAnchor) {
             setGuarantorCheck(null);
             setGuarantorCheckError(null);
             setIsGuarantorCheckLoading(true);
@@ -349,7 +353,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                     setGuarantorCheck(res);
                 } else {
                     setGuarantorCheck(null);
-                    setGuarantorCheckError(t('voucher.signRequest.guarantorAnchorCheckFailed', 'L2-Anker-Prüfung konnte nicht ausgewertet werden.'));
+                    setGuarantorCheckError(t('voucher.signRequest.guarantorAnchorCheckFailed'));
                 }
             };
             runAnchorCheck()
@@ -358,7 +362,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                         setGuarantorCheck(null);
                         setGuarantorCheckError(
                             translateError(err, t) ||
-                            t('voucher.signRequest.guarantorAnchorCheckFailed', 'L2-Anker-Prüfung fehlgeschlagen.')
+                            t('voucher.signRequest.guarantorAnchorCheckFailed')
                         );
                     }
                 })
@@ -374,8 +378,9 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
         return () => { active = false; };
     }, [selectedRole, standardContent, voucherData, effectiveManifestJson, effectiveDelegationsJson, t]);
 
+    const shouldCheckCosignerAnchor = Boolean(selectedRole.trim());
     const isGuarantorAnchorBlocked =
-        selectedRole.toLowerCase() === 'guarantor' &&
+        shouldCheckCosignerAnchor &&
         (isGuarantorCheckLoading ||
             Boolean(guarantorCheckError) ||
             (Boolean(standardContent) && !guarantorCheck) ||
@@ -529,6 +534,97 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
     }
 
     const formatDateTime = (iso?: string) => iso ? new Date(iso).toLocaleString() : t('common.na');
+
+    const openSignConfirm = (mode: SignConfirmMode) => {
+        if (signInFlightRef.current || isSigning || isTrustingServers || !selectedRole) {
+            return;
+        }
+        const untrustedCount =
+            mode === 'trustAndSign'
+                ? (guarantorCheck?.servers.filter((s) => !s.trusted).length ?? 0)
+                : 0;
+        if (mode === 'trustAndSign' && untrustedCount === 0) {
+            return;
+        }
+        const roleMeta = getRoleMeta(selectedRole);
+        const roleLabel = t(`voucher.role.${selectedRole}`, { defaultValue: selectedRole });
+        const creatorParts = [
+            voucherData.voucher.creator.firstName,
+            voucherData.voucher.creator.lastName,
+        ]
+            .filter(Boolean)
+            .join(' ')
+            .trim();
+        const creatorName =
+            creatorParts ||
+            voucherData.voucher.creator.organization ||
+            t('common.na');
+        const decimalPlaces =
+            parsedStandard?.immutable?.features?.amountDecimalPlaces ??
+            getDecimalFractionLength(voucherData.voucher.nominalValue.amount, false);
+        const formattedAmount = formatAmount(
+            voucherData.voucher.nominalValue.amount,
+            decimalPlaces,
+        );
+        const validUntilLabel = voucherData.voucher.validUntil
+            ? formatDateTime(voucherData.voucher.validUntil)
+            : null;
+
+        setSignConfirmSnapshot({
+            mode,
+            roleLabel,
+            carriesLiability: roleMeta.carriesLiability,
+            creatorName,
+            formattedAmount,
+            currency: voucherData.displayCurrency,
+            validUntilLabel,
+            untrustedServicesCount: untrustedCount,
+        });
+    };
+
+    const handleConfirmSign = async () => {
+        const snapshot = signConfirmSnapshot;
+        if (!snapshot || signInFlightRef.current) return;
+
+        // Close confirmation modal BEFORE protectAction / file-save dialogs can appear
+        signInFlightRef.current = true;
+        setSignConfirmSnapshot(null);
+
+        try {
+            if (snapshot.mode === 'trustAndSign') {
+                const untrusted = guarantorCheck?.servers.filter((s) => !s.trusted) ?? [];
+                if (untrusted.length === 0) return;
+                setIsTrustingServers(true);
+                const succeededAdminPubs = new Set<string>();
+                try {
+                    await handleSign(untrusted, (adminPub) => {
+                        succeededAdminPubs.add(adminPub);
+                    });
+                } finally {
+                    if (succeededAdminPubs.size > 0) {
+                        setGuarantorCheck((prev) => {
+                            if (!prev) return prev;
+                            const updatedServers = prev.servers.map((s) =>
+                                succeededAdminPubs.has(s.adminPub)
+                                    ? { ...s, trusted: true }
+                                    : s
+                            );
+                            return {
+                                ...prev,
+                                untrustedServersCount: updatedServers.filter((s) => !s.trusted).length,
+                                servers: updatedServers,
+                            };
+                        });
+                    }
+                    setIsTrustingServers(false);
+                }
+            } else {
+                await handleSign();
+            }
+        } finally {
+            signInFlightRef.current = false;
+        }
+    };
 
     if (postSentSuccess) {
         return (
@@ -1287,7 +1383,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                 </div>
                             )}
 
-                            {selectedRole.toLowerCase() === 'guarantor' && isGuarantorCheckLoading && (
+                            {shouldCheckCosignerAnchor && isGuarantorCheckLoading && (
                                 <div
                                     data-testid="guarantor-anchor-check-loading"
                                     className="p-4 rounded-2xl border border-theme-subtle bg-theme-subtle/10 flex items-center gap-2.5 text-xs font-semibold text-theme-secondary"
@@ -1295,15 +1391,15 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                     <ShieldCheck size={16} className="text-theme-primary animate-pulse shrink-0" />
                                     <Advanced
                                         fallback={
-                                            <span>{t('voucher.signRequest.guarantorAnchorCheckingSimple', 'Online-Schutz wird geprüft…')}</span>
+                                            <span>{t('voucher.signRequest.guarantorAnchorCheckingSimple')}</span>
                                         }
                                     >
-                                        <span>{t('voucher.signRequest.guarantorAnchorChecking', 'L2-Anker-Prüfung läuft…')}</span>
+                                        <span>{t('voucher.signRequest.guarantorAnchorChecking')}</span>
                                     </Advanced>
                                 </div>
                             )}
 
-                            {selectedRole.toLowerCase() === 'guarantor' && !isGuarantorCheckLoading && guarantorCheckError && (
+                            {shouldCheckCosignerAnchor && !isGuarantorCheckLoading && guarantorCheckError && (
                                 <div
                                     data-testid="guarantor-anchor-check-error"
                                     className="p-4 rounded-2xl border border-rose-200 bg-rose-50 text-rose-900 flex items-start gap-2.5 text-xs font-semibold"
@@ -1311,7 +1407,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                     <ShieldAlert size={16} className="text-rose-600 shrink-0 mt-0.5" />
                                     <Advanced
                                         fallback={
-                                            <span>{t('voucher.signRequest.guarantorAnchorCheckFailedSimple', 'Online-Schutz-Prüfung fehlgeschlagen. Signieren vorerst gesperrt.')}</span>
+                                            <span>{t('voucher.signRequest.guarantorAnchorCheckFailedSimple')}</span>
                                         }
                                     >
                                         <span>{guarantorCheckError}</span>
@@ -1319,7 +1415,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                 </div>
                             )}
 
-                            {selectedRole.toLowerCase() === 'guarantor' && guarantorCheck?.required && (
+                            {shouldCheckCosignerAnchor && guarantorCheck?.required && (
                                 <div
                                     data-testid="guarantor-anchor-check"
                                     className={`p-4 rounded-2xl border space-y-2 ${
@@ -1336,9 +1432,9 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                                 <ShieldAlert size={16} className="text-rose-600" />
                                             )}
                                             <Advanced
-                                                fallback={t('voucher.signRequest.guarantorAnchorTitleSimple', 'Online protection check')}
+                                                fallback={t('voucher.signRequest.guarantorAnchorTitleSimple')}
                                             >
-                                                {t('voucher.signRequest.guarantorAnchorTitle', 'L2 Anchor Verification')}
+                                                {t('voucher.signRequest.guarantorAnchorTitle')}
                                             </Advanced>
                                         </span>
                                         <Advanced>
@@ -1401,39 +1497,17 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                                 disabled={
                                                     isTrustingServers ||
                                                     isSigning ||
+                                                    alreadySignedBySelf ||
                                                     !selectedRole ||
                                                     isGuarantorAnchorBlocked ||
                                                     isImpactLoading ||
-                                                    (impact !== null && (!impact.isAllowedRole || impact.fatalConflicts.length > 0))
+                                                    (impact !== null &&
+                                                        (!impact.isAllowedRole ||
+                                                            Boolean(impact.alreadySigned) ||
+                                                            Boolean(impact.maxSignaturesReached) ||
+                                                            impact.fatalConflicts.length > 0))
                                                 }
-                                                onClick={async () => {
-                                                    const untrusted = guarantorCheck.servers.filter((s) => !s.trusted);
-                                                    if (untrusted.length === 0) return;
-                                                    setIsTrustingServers(true);
-                                                    const succeededAdminPubs = new Set<string>();
-                                                    try {
-                                                        await handleSign(untrusted, (adminPub) => {
-                                                            succeededAdminPubs.add(adminPub);
-                                                        });
-                                                    } finally {
-                                                        if (succeededAdminPubs.size > 0) {
-                                                            setGuarantorCheck((prev) => {
-                                                                if (!prev) return prev;
-                                                                const updatedServers = prev.servers.map((s) =>
-                                                                    succeededAdminPubs.has(s.adminPub)
-                                                                        ? { ...s, trusted: true }
-                                                                        : s
-                                                                );
-                                                                return {
-                                                                    ...prev,
-                                                                    untrustedServersCount: updatedServers.filter((s) => !s.trusted).length,
-                                                                    servers: updatedServers,
-                                                                };
-                                                            });
-                                                        }
-                                                        setIsTrustingServers(false);
-                                                    }
-                                                }}
+                                                onClick={() => openSignConfirm('trustAndSign')}
                                             >
                                                 {t(
                                                     'voucher.signRequest.trustAndSignBtn',
@@ -1546,12 +1620,11 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                 <div className="flex flex-col gap-4">
                     <Button
                         size="lg"
-                        onClick={() => {
-                            void handleSign();
-                        }}
+                        onClick={() => openSignConfirm('sign')}
                         disabled={
                             !selectedRole ||
                             isSigning ||
+                            isTrustingServers ||
                             alreadySignedBySelf ||
                             isGuarantorAnchorBlocked ||
                             (impact !== null &&
@@ -1571,6 +1644,13 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                     </p>
                 </div>
             </div>
+            <SignConfirmModal
+                snapshot={signConfirmSnapshot}
+                onConfirm={() => {
+                    void handleConfirmSign();
+                }}
+                onCancel={() => setSignConfirmSnapshot(null)}
+            />
         </PageLayout>
     );
 }

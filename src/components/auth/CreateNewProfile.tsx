@@ -72,11 +72,8 @@ export function CreateNewProfile({
     const [confirmPassphrase, setConfirmPassphrase] = useState<string>('');
     const [showPassphraseAccordion, setShowPassphraseAccordion] = useState(false);
     const [profileName, setProfileName] = useState('');
-    const [userPrefix, setUserPrefix] = useState('');
-    const [isSubAccount, setIsSubAccount] = useState(false);
     const [password, setPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');
-    const [showPrefixInfo, setShowPrefixInfo] = useState(false);
     const passwordInputRef = useRef<HTMLInputElement>(null);
     const confirmTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const createTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -221,12 +218,11 @@ export function CreateNewProfile({
                     profileName: trimmedName,
                     mnemonic,
                     passphrase: isExpertMode ? passphrase || undefined : undefined,
-                    userPrefix:
-                        isExpertMode && isSubAccount ? userPrefix || undefined : undefined,
                     password,
                     localInstanceId,
                     language: selectedLanguage,
                     retainMnemonic: isExpertMode ? retainMnemonic : true,
+                    isSeedRecovery: false,
                     initialReachPreset: 'medium',
                 });
                 const listed = await authService.listProfiles().catch(() => []);
@@ -345,18 +341,8 @@ export function CreateNewProfile({
                             />
 
                             <ExpertDeviceSettingsCard
-                                isSubAccount={isSubAccount}
-                                userPrefix={userPrefix}
                                 retainMnemonic={retainMnemonic}
-                                showPrefixInfo={showPrefixInfo}
-                                onSubAccountChange={(checked) => {
-                                    setIsSubAccount(checked);
-                                    if (!checked) setUserPrefix('');
-                                }}
-                                onUserPrefixChange={setUserPrefix}
                                 onRetainMnemonicChange={setRetainMnemonic}
-                                onOpenPrefixInfo={() => setShowPrefixInfo(true)}
-                                onClosePrefixInfo={() => setShowPrefixInfo(false)}
                             />
                         </div>
 

@@ -31,7 +31,10 @@ const DEFAULT_MANIFEST_URL: &str = match option_env!("HUMOCO_UPDATE_MANIFEST_URL
     _ => "https://github.com/minutogit/human-money-app/releases/latest/download/humoco-release-manifest.json",
 };
 
-const FALLBACK_MANIFEST_URLS: &[&str] = &[];
+const FALLBACK_MANIFEST_URLS: &[&str] = &["https://manifest.menschlich-miteinander.org"];
+
+pub const EMERGENCY_STARTER_SYNC_URLS: &[&str] = &["https://sync.menschlich-miteinander.org"];
+pub const MAX_STARTER_SYNC_LIST_URLS: usize = 20;
 
 const MANIFEST_DOMAIN_PREFIX: &[u8] = b"HUMOCO-RELEASE-MANIFEST-V1\n";
 const MAX_MANIFEST_BYTES: usize = 64 * 1024;
@@ -90,6 +93,8 @@ pub struct ReleaseManifestPayload {
     pub published_at: String,
     pub app: ReleaseAppSection,
     pub sync: ReleaseSyncSection,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starter_sync_urls: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -393,6 +398,122 @@ pub fn save_update_state_in_dir(
     write_file_atomic(&config_dir.join(UPDATE_STATE_FILE), &bytes)
 }
 
+pub fn is_json_list_url(raw_url: &str) -> bool {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Ok(parsed) = reqwest::Url::parse(trimmed) {
+        return parsed.path().to_ascii_lowercase().ends_with(".json");
+    }
+    trimmed
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .ends_with(".json")
+}
+
+/// Filters and canonicalizes HTTPS sync endpoint URLs from a signed manifest / public starter list.
+/// Rejects empty, non-HTTPS, whitespace/control-character, private/loopback SSRF hosts, or
+/// recursive `.json` list URLs, deduplicates while preserving order, and caps at
+/// `MAX_STARTER_SYNC_LIST_URLS`.
+pub fn validate_https_sync_list_urls(raw_urls: &[String]) -> Vec<String> {
+    filter_sync_list_urls(raw_urls, true)
+}
+
+/// Client-side list validator allowing debug/test loopback URLs while still rejecting
+/// private LAN/link-local hosts, recursive `.json` URLs, and invalid sync endpoints.
+pub fn validate_sync_list_urls_for_client(raw_urls: &[String]) -> Vec<String> {
+    filter_sync_list_urls(raw_urls, false)
+}
+
+fn filter_sync_list_urls(raw_urls: &[String], strict_https_public: bool) -> Vec<String> {
+    let ssrf_check = |url: &str| {
+        if strict_https_public {
+            crate::sync_client::validate_sync_url_strict(url, false)
+        } else {
+            crate::sync_client::validate_sync_url(url)
+        }
+    };
+    let mut out = Vec::new();
+    for raw in raw_urls {
+        let trimmed = raw.trim();
+        if is_json_list_url(trimmed) || ssrf_check(trimmed).is_err() {
+            continue;
+        }
+        let Ok(canonical) = humoco_market::canonicalize_write_url(trimmed) else {
+            continue;
+        };
+        if ssrf_check(&canonical).is_err() {
+            continue;
+        }
+        if !out.contains(&canonical) {
+            out.push(canonical);
+            if out.len() >= MAX_STARTER_SYNC_LIST_URLS {
+                break;
+            }
+        }
+    }
+    out
+}
+
+pub fn parse_and_verify_manifest_envelope_default(
+    raw_bytes: &[u8],
+) -> Result<ReleaseManifestPayload, FrontendError> {
+    parse_and_verify_manifest_envelope(
+        raw_bytes,
+        ACTIVE_RELEASE_PUBKEY_HEX,
+        BACKUP_RELEASE_PUBKEY_HEX,
+    )
+}
+
+/// Explicitly user-triggered starter-sync discovery via the signed release manifest
+/// (`DEFAULT_MANIFEST_URL` + `FALLBACK_MANIFEST_URLS`), falling back to the last verified
+/// local payload and finally to `EMERGENCY_STARTER_SYNC_URLS`. Never runs in the background.
+pub(crate) async fn fetch_verified_starter_sync_urls(app: &tauri::AppHandle) -> Vec<String> {
+    let config_dir = app.path().app_config_dir().ok();
+    let mut state = config_dir
+        .as_deref()
+        .and_then(|dir| load_update_state_in_dir(dir).ok())
+        .unwrap_or_default();
+
+    if let Ok(client) = build_update_http_client() {
+        let mut endpoints = Vec::with_capacity(1 + FALLBACK_MANIFEST_URLS.len());
+        endpoints.push(DEFAULT_MANIFEST_URL);
+        endpoints.extend_from_slice(FALLBACK_MANIFEST_URLS);
+        if let Ok(payload) = fetch_verified_manifest_from_endpoints(
+            &client,
+            &endpoints,
+            state.last_seen_manifest_seq,
+        )
+        .await
+        {
+            let urls = validate_https_sync_list_urls(&payload.starter_sync_urls);
+            state.last_seen_manifest_seq = payload.manifest_seq;
+            state.last_verified_payload = Some(payload);
+            if let Some(dir) = config_dir.as_deref() {
+                let _ = save_update_state_in_dir(dir, &state);
+            }
+            if !urls.is_empty() {
+                return urls;
+            }
+        }
+    }
+
+    if let Some(cached) = state.last_verified_payload.as_ref() {
+        let cached_urls = validate_https_sync_list_urls(&cached.starter_sync_urls);
+        if !cached_urls.is_empty() {
+            return cached_urls;
+        }
+    }
+
+    EMERGENCY_STARTER_SYNC_URLS
+        .iter()
+        .filter_map(|u| humoco_market::canonicalize_write_url(u).ok())
+        .collect()
+}
+
 pub fn validate_https_download_url(raw_url: &str) -> Result<reqwest::Url, FrontendError> {
     let parsed = reqwest::Url::parse(raw_url.trim()).map_err(|e| {
         FrontendError::with_code(
@@ -582,10 +703,11 @@ pub fn set_update_auto_check_impl(
     get_update_settings_impl(app)
 }
 
-async fn fetch_manifest_bytes_from_endpoints(
+async fn fetch_verified_manifest_from_endpoints(
     client: &reqwest::Client,
     endpoints: &[&str],
-) -> Result<Vec<u8>, FrontendError> {
+    last_seen_seq: u64,
+) -> Result<ReleaseManifestPayload, FrontendError> {
     let mut last_err = FrontendError::with_code(
         "error.update.networkFailed",
         "No update manifest endpoints configured.",
@@ -601,27 +723,48 @@ async fn fetch_manifest_bytes_from_endpoints(
         match client.get(parsed).send().await {
             Ok(mut resp) if resp.status().is_success() => {
                 let mut buf = Vec::new();
-                let mut oversized = false;
-                while let Some(chunk) = resp.chunk().await.map_err(|e| {
-                    FrontendError::with_code(
-                        "error.update.networkFailed",
-                        format!("Failed reading release manifest response: {e}"),
-                    )
-                })? {
-                    if buf.len().saturating_add(chunk.len()) > MAX_MANIFEST_BYTES {
-                        oversized = true;
-                        break;
+                let mut read_err: Option<FrontendError> = None;
+                loop {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) => {
+                            if buf.len().saturating_add(chunk.len()) > MAX_MANIFEST_BYTES {
+                                read_err = Some(FrontendError::with_code(
+                                    "error.update.invalidManifest",
+                                    "Remote release manifest exceeded 64 KiB limit.",
+                                ));
+                                break;
+                            }
+                            buf.extend_from_slice(&chunk);
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            read_err = Some(FrontendError::with_code(
+                                "error.update.networkFailed",
+                                format!("Failed reading release manifest response: {e}"),
+                            ));
+                            break;
+                        }
                     }
-                    buf.extend_from_slice(&chunk);
                 }
-                if oversized {
-                    last_err = FrontendError::with_code(
-                        "error.update.invalidManifest",
-                        "Remote release manifest exceeded 64 KiB limit.",
-                    );
+                if let Some(err) = read_err {
+                    last_err = err;
                     continue;
                 }
-                return Ok(buf);
+                match parse_and_verify_manifest_envelope(
+                    &buf,
+                    ACTIVE_RELEASE_PUBKEY_HEX,
+                    BACKUP_RELEASE_PUBKEY_HEX,
+                )
+                .and_then(|payload| {
+                    verify_manifest_sequence(&payload, last_seen_seq)?;
+                    Ok(payload)
+                }) {
+                    Ok(payload) => return Ok(payload),
+                    Err(e) => {
+                        last_err = e;
+                        continue;
+                    }
+                }
             }
             Ok(resp) => {
                 last_err = FrontendError::with_code(
@@ -666,13 +809,12 @@ pub async fn check_for_updates_impl(
     endpoints.push(DEFAULT_MANIFEST_URL);
     endpoints.extend_from_slice(FALLBACK_MANIFEST_URLS);
 
-    let raw_bytes = fetch_manifest_bytes_from_endpoints(&client, &endpoints).await?;
-    let payload = parse_and_verify_manifest_envelope(
-        &raw_bytes,
-        ACTIVE_RELEASE_PUBKEY_HEX,
-        BACKUP_RELEASE_PUBKEY_HEX,
-    )?;
-    verify_manifest_sequence(&payload, update_state.last_seen_manifest_seq)?;
+    let payload = fetch_verified_manifest_from_endpoints(
+        &client,
+        &endpoints,
+        update_state.last_seen_manifest_seq,
+    )
+    .await?;
 
     update_state.last_seen_manifest_seq = payload.manifest_seq;
     update_state.last_checked_at = Some(now_secs);
@@ -1041,6 +1183,7 @@ mod tests {
                 release_url: "https://github.com/minutogit/humoco-sync/releases/tag/v0.1.6"
                     .to_string(),
             },
+            starter_sync_urls: Vec::new(),
         }
     }
 
@@ -1420,5 +1563,36 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code, "error.update.invalidManifest");
         assert!(err.message.contains("exceeds maximum size"));
+    }
+
+    #[test]
+    fn validate_https_sync_list_urls_filters_unsafe_and_recursive_entries() {
+        assert!(is_json_list_url(
+            "https://verein.example/sync-list.JSON?v=1"
+        ));
+        assert!(!is_json_list_url("https://sync.example/sync.php"));
+
+        let mut inputs = vec![
+            "".to_string(),
+            "https://sync1.example.org".to_string(),
+            "https://sync1.example.org/sync.php".to_string(), // duplicate after canonicalize
+            "http://insecure.example.org/sync.php".to_string(),
+            "https://127.0.0.1/sync.php".to_string(),
+            "https://192.168.1.10/sync.php".to_string(),
+            "https://nested.example.org/other-list.json".to_string(),
+            "https://bad\nline.example.org".to_string(),
+            "https://bad.example.org/my path".to_string(),
+            "https://club.example.org/community".to_string(),
+        ];
+        for i in 0..25 {
+            inputs.push(format!("https://extra{i}.example.org"));
+        }
+        let filtered = validate_https_sync_list_urls(&inputs);
+        assert_eq!(filtered.len(), MAX_STARTER_SYNC_LIST_URLS);
+        assert_eq!(filtered[0], "https://sync1.example.org/sync.php");
+        assert_eq!(filtered[1], "https://club.example.org/community/sync.php");
+        assert!(filtered
+            .iter()
+            .all(|u| u.starts_with("https://") && !is_json_list_url(u)));
     }
 }

@@ -59,6 +59,7 @@ vi.mock('../services/recoveryService', () => ({
 vi.mock('../context/SessionContext', () => ({
   SessionProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   useSession: () => mockSessionState,
+  useOptionalSession: () => mockSessionState,
 }));
 
 vi.mock('../context/UiModeContext', () => ({
@@ -372,7 +373,7 @@ describe('App FIFO launch queue with deferred ack (H9)', () => {
     await waitFor(() => {
       expect(acked).toEqual([cardUri]);
       expect(screen.getByTestId('deeplink-feedback-banner')).toHaveTextContent(
-        /Known Offender|böswilliger Akteur|malicious actor/i,
+        /double-spend attempt|Betrugsversuchs/i,
       );
     });
     expect(mockNavigate).not.toHaveBeenCalled();

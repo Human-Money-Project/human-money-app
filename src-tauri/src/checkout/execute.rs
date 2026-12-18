@@ -1,46 +1,23 @@
-use super::trusted_keys::{build_receive_payload_and_record, resolve_trusted_lock_keys};
+use super::dispatch::{
+    dispatch_checkout_with_upgrade_and_equivocation, CommitteeCheckoutDispatch,
+    PreparedCheckoutContext, PreparedVoucherContext,
+};
+use super::trusted_keys::build_receive_payload_and_record;
 use super::*;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use human_money_core::humoco_proto::{
-    crypto::DEFAULT_LOCK_POW_BASE_BITS, manifest::AnchorManifest, types::LockPubKey,
+    crypto::DEFAULT_LOCK_POW_BASE_BITS, manifest::AnchorManifest,
 };
 use human_money_core::models::layer2_api::{CheckoutReleaseVerdict, L2ProcessingOutcome};
 use human_money_core::services::{bundle_processor, l2_gateway};
 
-use crate::{models::FrontendError, settings::InternalLifecycleState, sync_client, AppState};
-
-struct PreparedCheckoutContext {
-    opened_bundle: human_money_core::models::profile::TransactionBundle,
-    voucher: human_money_core::Voucher,
-    anchor_id: [u8; 32],
-    merchant_id: String,
-    guarantor_dids: Vec<String>,
-    security_policy: crate::settings::SecurityPolicy,
-    active_lifecycle: InternalLifecycleState,
-    client: reqwest::Client,
-    pow_base_bits: u32,
-    context: human_money_core::app_service::checkout::CheckoutChallengeContext,
-    requests: Vec<(
-        human_money_core::humoco_proto::ServerEntry,
-        human_money_core::models::layer2_api::SyncLockBatchRequest,
-    )>,
-}
+use crate::{models::FrontendError, sync_client, AppState};
 
 enum PreDispatchCheckoutOutcome {
     Early(Box<PurchaseCompletion>),
     Prepared(Box<PreparedCheckoutContext>),
-}
-
-struct CommitteeCheckoutDispatch {
-    context: human_money_core::app_service::checkout::CheckoutChallengeContext,
-    active_lifecycle: InternalLifecycleState,
-    dispatch: crate::gateway_resolver::CommitteeDispatchResult,
-    base_trusted_keys: Vec<LockPubKey>,
-    independently_pinned_creator_keys: Vec<LockPubKey>,
-    all_competing_entries: Vec<human_money_core::models::layer2_api::LockEntry>,
-    all_receipts_for_equiv: Vec<human_money_core::humoco_proto::types::LockReceipt>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -51,6 +28,7 @@ fn build_uncommitted_receive_completion(
     bundle: &[u8],
     standards: &HashMap<String, String>,
     is_replay: bool,
+    force_past_l2_retention: bool,
     verdict_fe: crate::models::FrontendCheckoutReleaseVerdict,
     password: Option<&str>,
 ) -> PurchaseCompletion {
@@ -64,6 +42,7 @@ fn build_uncommitted_receive_completion(
         is_replay,
         verdict_fe.clone(),
         None,
+        force_past_l2_retention,
         password,
     )
     .map(|(p, _)| p)
@@ -105,7 +84,7 @@ fn try_replay_completed_purchase(
             let _ = service.with_wallet(|w| {
                 if let Some(m) = w.profile.l2_anchor_manifests.get(&ahex) {
                     verdict_fe.reduced_guarantor_protection =
-                        m.has_reduced_guarantor_protection().unwrap_or(false);
+                        m.has_reduced_cosigner_protection().unwrap_or(false);
                     verdict_fe.manifest_revision = Some(m.revision);
                 }
             });
@@ -141,6 +120,7 @@ fn try_replay_completed_purchase(
         true,
         verdict_fe.clone(),
         replay_l2_quorum,
+        false,
         password,
     )
     .map(|(payload, rec)| (Some(payload), rec))
@@ -252,6 +232,7 @@ async fn prepare_checkout_bundle_requests(
                     bundle,
                     standards,
                     true,
+                    false,
                     verdict_fe,
                     password,
                 ))
@@ -281,6 +262,7 @@ async fn prepare_checkout_bundle_requests(
                     bundle,
                     standards,
                     false,
+                    false,
                     verdict_fe,
                     password,
                 ))
@@ -289,7 +271,11 @@ async fn prepare_checkout_bundle_requests(
         return Ok(PreDispatchCheckoutOutcome::Early(Box::new(completion)));
     }
 
-    if opened_bundle.vouchers.len() != 1 {
+    if opened_bundle
+        .vouchers
+        .iter()
+        .any(|v| v.layer2_anchor.is_none())
+    {
         let verdict_fe: crate::models::FrontendCheckoutReleaseVerdict =
             CheckoutReleaseVerdict::new(
                 L2ProcessingOutcome::Yellow {
@@ -309,6 +295,7 @@ async fn prepare_checkout_bundle_requests(
                     bundle,
                     standards,
                     false,
+                    false,
                     verdict_fe,
                     password,
                 ))
@@ -317,16 +304,6 @@ async fn prepare_checkout_bundle_requests(
         return Ok(PreDispatchCheckoutOutcome::Early(Box::new(completion)));
     }
 
-    let voucher = opened_bundle.vouchers[0].clone();
-    let anchor_id = voucher
-        .layer2_anchor
-        .ok_or_else(|| fail("Anchored voucher missing layer2_anchor"))?;
-    let guarantor_dids: Vec<String> = voucher
-        .signatures
-        .iter()
-        .filter(|s| s.role.eq_ignore_ascii_case("guarantor"))
-        .map(|s| s.signer_id.clone())
-        .collect();
     let (security_policy, active_lifecycle) = state.with_session_required(
         session,
         "Wallet session changed during checkout",
@@ -341,82 +318,214 @@ async fn prepare_checkout_bundle_requests(
         },
     )?;
     let client = sync_client::create_sync_http_client();
-    let mut pow_base_bits = opened_bundle
-        .anchor_manifest_for(&anchor_id)
-        .map(|m| {
-            crate::services::common::max_pow_base_bits_for_servers(
-                &active_lifecycle,
-                m.servers.iter().map(|s| s.lock_pub),
-            )
-        })
-        .unwrap_or(DEFAULT_LOCK_POW_BASE_BITS);
 
-    // 3. Prepare durable challenge context + per-server SyncLockBatchRequests (running Discovery if local manifest missing).
-    // Fail closed immediately if the local anti-rollback sidecar is corrupted BEFORE any discovery fallback.
-    let first_prepare = state.with_session_required(
+    // 3. Phase-B creator courtesy `redeem` check BEFORE opening L2 checkout / server roundtrip.
+    // Mixed [410, active] creator redeem bundles return `Yellow:MultiVoucherManualApproval`;
+    // all-past-retention bundles return `Yellow:PastL2RetentionNeedsManualApproval`.
+    let past_retention_reason = state.with_session_required(
         session,
         "Wallet session changed during checkout",
         |service| {
-            let known_heads =
-                crate::state::load_known_head_receipts_for_anchor(service, &anchor_id, password)?;
-            Ok(service.prepare_checkout_requests(
+            let current_ms = now()?;
+            let mut past_count = 0usize;
+            for voucher in &opened_bundle.vouchers {
+                let anchor_id = voucher
+                    .layer2_anchor
+                    .ok_or_else(|| fail("Anchored voucher missing layer2_anchor"))?;
+                let anchor_hex = hex::encode(anchor_id);
+                let stored_manifest = service
+                    .with_wallet(|w| w.profile.l2_anchor_manifests.get(&anchor_hex).cloned())
+                    .map_err(FrontendError::from)?;
+                let manifest_opt = AnchorManifest::merge_verified_pair(
+                    &anchor_id,
+                    opened_bundle.anchor_manifest_for(&anchor_id),
+                    stored_manifest.as_ref(),
+                )
+                .map_err(|e| FrontendError::from(e.to_string()))?;
+                let is_post_expiry_settlement =
+                    l2_gateway::is_post_expiry_settlement_eligible_for_recipient(
+                        voucher,
+                        &merchant_id,
+                    );
+                if is_post_expiry_settlement && voucher.is_past_courtesy_redeem_grace(None) {
+                    return Err(FrontendError::from(human_money_core::Error::Validation(
+                        human_money_core::error::ValidationError::VoucherExpired {
+                            valid_until: voucher.valid_until.clone(),
+                            tx_time: voucher
+                                .transactions
+                                .last()
+                                .map(|t| t.t_time.clone())
+                                .unwrap_or_default(),
+                        },
+                    )));
+                }
+                if is_post_expiry_settlement
+                    && l2_gateway::is_past_l2_retention_ms(
+                        voucher,
+                        manifest_opt.as_ref(),
+                        current_ms,
+                    )
+                    .unwrap_or(true)
+                {
+                    past_count += 1;
+                }
+            }
+            if past_count == 0 {
+                return Ok(None);
+            }
+            let reason = if past_count == opened_bundle.vouchers.len() {
+                "PastL2RetentionNeedsManualApproval"
+            } else {
+                "MultiVoucherManualApproval"
+            };
+            let verdict_fe: crate::models::FrontendCheckoutReleaseVerdict =
+                CheckoutReleaseVerdict::new(
+                    L2ProcessingOutcome::Yellow {
+                        reason: reason.to_string(),
+                    },
+                    false,
+                )
+                .into();
+            Ok(Some(build_uncommitted_receive_completion(
+                state,
+                service,
                 purchase_id,
                 bundle,
-                pow_base_bits,
-                now()?,
-                &known_heads,
+                standards,
+                false,
+                true,
+                verdict_fe,
                 password,
+            )))
+        },
+    )?;
+    if let Some(early_completion) = past_retention_reason {
+        return Ok(PreDispatchCheckoutOutcome::Early(Box::new(
+            early_completion,
+        )));
+    }
+
+    let load_heads_and_pow = |service: &mut human_money_core::app_service::AppService| {
+        let mut heads_by_anchor = HashMap::new();
+        let mut pow_by_anchor = HashMap::new();
+        for voucher in &opened_bundle.vouchers {
+            let aid = voucher
+                .layer2_anchor
+                .ok_or_else(|| fail("Anchored voucher missing layer2_anchor"))?;
+            if let std::collections::hash_map::Entry::Vacant(e) = heads_by_anchor.entry(aid) {
+                e.insert(crate::state::load_known_head_receipts_for_anchor(
+                    service, &aid, password,
+                )?);
+            }
+            pow_by_anchor.entry(aid).or_insert_with(|| {
+                opened_bundle
+                    .anchor_manifest_for(&aid)
+                    .map(|m| {
+                        crate::services::common::max_pow_base_bits_for_servers(
+                            &active_lifecycle,
+                            m.servers.iter().map(|s| s.lock_pub),
+                        )
+                    })
+                    .unwrap_or(DEFAULT_LOCK_POW_BASE_BITS)
+            });
+        }
+        Ok::<_, FrontendError>((heads_by_anchor, pow_by_anchor))
+    };
+
+    let (first_prepare, mut pow_by_anchor) = state.with_session_required(
+        session,
+        "Wallet session changed during checkout",
+        |service| {
+            let (heads_by_anchor, pow_by_anchor) = load_heads_and_pow(service)?;
+            let max_pow = pow_by_anchor
+                .values()
+                .copied()
+                .max()
+                .unwrap_or(DEFAULT_LOCK_POW_BASE_BITS);
+            Ok((
+                service.prepare_multi_checkout_request_chunks(
+                    purchase_id,
+                    bundle,
+                    max_pow,
+                    now()?,
+                    &heads_by_anchor,
+                    password,
+                ),
+                pow_by_anchor,
             ))
         },
     )?;
-    let (context, requests) = match first_prepare {
-        Ok(pair) => pair,
+
+    let prepared_pairs = match first_prepare {
+        Ok(pairs) => pairs,
         Err(_) => {
-            let discovered = crate::l2_lifecycle::discover_anchor_manifest(
-                state,
-                session,
-                &client,
-                &anchor_id,
-                voucher.creator_profile.id.as_deref(),
-                &guarantor_dids,
-                password,
-            )
-            .await?;
-            if let Some(ref m) = discovered {
-                pow_base_bits =
-                    pow_base_bits.max(crate::services::common::max_pow_base_bits_for_servers(
+            let mut discovered_anchors = HashSet::new();
+            for voucher in &opened_bundle.vouchers {
+                let anchor_id = voucher.layer2_anchor.expect("checked anchored");
+                if !discovered_anchors.insert(anchor_id) {
+                    continue;
+                }
+                let guarantor_dids: Vec<String> = voucher
+                    .signatures
+                    .iter()
+                    .filter(|s| s.role.eq_ignore_ascii_case("guarantor"))
+                    .map(|s| s.signer_id.clone())
+                    .collect();
+                if let Some(m) = crate::l2_lifecycle::discover_anchor_manifest(
+                    state,
+                    session,
+                    &client,
+                    &anchor_id,
+                    voucher.creator_profile.id.as_deref(),
+                    &guarantor_dids,
+                    password,
+                )
+                .await?
+                {
+                    let extra_pow = crate::services::common::max_pow_base_bits_for_servers(
                         &active_lifecycle,
                         m.servers.iter().map(|s| s.lock_pub),
-                    ));
+                    );
+                    let cur = pow_by_anchor
+                        .entry(anchor_id)
+                        .or_insert(DEFAULT_LOCK_POW_BASE_BITS);
+                    *cur = (*cur).max(extra_pow);
+                }
             }
-            let anchor_hex = hex::encode(anchor_id);
+            let max_pow = pow_by_anchor
+                .values()
+                .copied()
+                .max()
+                .unwrap_or(DEFAULT_LOCK_POW_BASE_BITS);
             let retry_res = state.with_session_required(
                 session,
                 "Wallet changed during checkout",
                 |service| {
-                    let known_heads = crate::state::load_known_head_receipts_for_anchor(
-                        service, &anchor_id, password,
-                    )?;
-                    let has_manifest = service
-                        .with_wallet(|w| w.profile.l2_anchor_manifests.contains_key(&anchor_hex))
-                        .unwrap_or(false)
-                        || opened_bundle.anchor_manifest_for(&anchor_id).is_some();
-                    match service.prepare_checkout_requests(
+                    let (heads_by_anchor, _) = load_heads_and_pow(service)?;
+                    let all_have_manifest = opened_bundle.vouchers.iter().all(|v| {
+                        let aid = v.layer2_anchor.expect("checked anchored");
+                        let ahex = hex::encode(aid);
+                        service
+                            .with_wallet(|w| w.profile.l2_anchor_manifests.contains_key(&ahex))
+                            .unwrap_or(false)
+                            || opened_bundle.anchor_manifest_for(&aid).is_some()
+                    });
+                    match service.prepare_multi_checkout_request_chunks(
                         purchase_id,
                         bundle,
-                        pow_base_bits,
+                        max_pow,
                         now()?,
-                        &known_heads,
+                        &heads_by_anchor,
                         password,
                     ) {
-                        Ok(pair) => Ok(Ok(pair)),
-                        Err(e) if !has_manifest => Ok(Err(e)),
+                        Ok(pairs) => Ok(Ok(pairs)),
+                        Err(e) if !all_have_manifest => Ok(Err(e)),
                         Err(e) => Err(FrontendError::from(e)),
                     }
                 },
             )?;
             match retry_res {
-                Ok(pair) => pair,
+                Ok(pairs) => pairs,
                 Err(prep_err) => {
                     log::warn!(
                         "Checkout manifest unavailable after discovery (offline/unreachable): {}",
@@ -441,6 +550,7 @@ async fn prepare_checkout_bundle_requests(
                                 bundle,
                                 standards,
                                 false,
+                                false,
                                 verdict_fe,
                                 password,
                             ))
@@ -452,237 +562,55 @@ async fn prepare_checkout_bundle_requests(
         }
     };
 
+    let vouchers = opened_bundle
+        .vouchers
+        .iter()
+        .zip(prepared_pairs.into_iter())
+        .map(|(voucher, (context, request_chunks))| {
+            let anchor_id = context.anchor_id;
+            let guarantor_dids: Vec<String> = voucher
+                .signatures
+                .iter()
+                .filter(|s| s.role.eq_ignore_ascii_case("guarantor"))
+                .map(|s| s.signer_id.clone())
+                .collect();
+            let pow_base_bits = pow_by_anchor
+                .get(&anchor_id)
+                .copied()
+                .unwrap_or(DEFAULT_LOCK_POW_BASE_BITS);
+            PreparedVoucherContext {
+                voucher: voucher.clone(),
+                anchor_id,
+                guarantor_dids,
+                pow_base_bits,
+                context,
+                request_chunks,
+            }
+        })
+        .collect();
+
     Ok(PreDispatchCheckoutOutcome::Prepared(Box::new(
         PreparedCheckoutContext {
             opened_bundle,
-            voucher,
-            anchor_id,
             merchant_id,
-            guarantor_dids,
             security_policy,
             active_lifecycle,
             client,
-            pow_base_bits,
-            context,
-            requests,
+            vouchers,
         },
     )))
-}
-
-async fn dispatch_checkout_with_upgrade_and_equivocation(
-    state: &AppState,
-    session: &crate::session::SessionToken,
-    purchase_id: &str,
-    bundle: &[u8],
-    prep: PreparedCheckoutContext,
-    password: Option<&str>,
-) -> Result<CommitteeCheckoutDispatch, FrontendError> {
-    let PreparedCheckoutContext {
-        opened_bundle,
-        voucher,
-        anchor_id,
-        guarantor_dids,
-        security_policy,
-        mut active_lifecycle,
-        client,
-        mut pow_base_bits,
-        mut context,
-        mut requests,
-        ..
-    } = prep;
-
-    // 4. Resolve trusted LockPubKeys & fan out committee batches in parallel
-    let (mut base_trusted_keys, mut independently_pinned_creator_keys) = resolve_trusted_lock_keys(
-        state,
-        session,
-        &security_policy,
-        &active_lifecycle,
-        &client,
-        voucher.creator_profile.id.as_deref(),
-        Some(&context.manifest),
-        password,
-    )
-    .await?;
-
-    let mut dispatch = crate::gateway_resolver::dispatch_lock_committee_batches(
-        &client,
-        &requests,
-        CHECKOUT_BATCH_TIMEOUT,
-        &active_lifecycle.l2_probe_cache,
-    )
-    .await;
-    let mut all_competing_entries = dispatch.competing_entries.clone();
-    let mut all_receipts_for_equiv = dispatch.receipts.clone();
-    let mut all_equiv_proofs = dispatch.equivocation_proofs.clone();
-    for qc in &opened_bundle.quorum_certificates {
-        all_receipts_for_equiv.extend(qc.receipts.iter().cloned());
-    }
-
-    // 4b. Handle `409 epoch_frozen`, `410 revoked`, or total NXDOMAIN committee failure via Discovery Cascade
-    let upgrade = resolve_manifest_upgrade_after_dispatch(
-        state,
-        session,
-        &client,
-        &anchor_id,
-        voucher.creator_profile.id.as_deref(),
-        &guarantor_dids,
-        &active_lifecycle,
-        &context.manifest,
-        &dispatch,
-        password,
-    )
-    .await?;
-    if upgrade.upgraded_manifest.is_some() || upgrade.relocated {
-        let upgraded = upgrade.upgraded_manifest.is_some();
-        let fresh_lifecycle =
-            state.with_session_required(session, "Wallet changed during checkout", |service| {
-                if let Some((newer_manifest, upgraded_pow_bits)) = upgrade.upgraded_manifest {
-                    pow_base_bits = pow_base_bits.max(upgraded_pow_bits);
-                    service
-                        .update_l2_anchor_manifest(newer_manifest, password)
-                        .map_err(FrontendError::from)?;
-                    let known_heads = crate::state::load_known_head_receipts_for_anchor(
-                        service, &anchor_id, password,
-                    )?;
-                    let pair = service
-                        .prepare_checkout_requests(
-                            purchase_id,
-                            bundle,
-                            pow_base_bits,
-                            now()?,
-                            &known_heads,
-                            password,
-                        )
-                        .map_err(FrontendError::from)?;
-                    context = pair.0;
-                    requests = pair.1;
-                }
-                state
-                    .get_or_load_internal_lifecycle(service, password)
-                    .map_err(FrontendError::from)
-            })?;
-        active_lifecycle = fresh_lifecycle;
-        let keys = resolve_trusted_lock_keys(
-            state,
-            session,
-            &security_policy,
-            &active_lifecycle,
-            &client,
-            voucher.creator_profile.id.as_deref(),
-            Some(&context.manifest),
-            password,
-        )
-        .await?;
-        base_trusted_keys = keys.0;
-        independently_pinned_creator_keys = keys.1;
-        if upgraded {
-            let dispatch2 = crate::gateway_resolver::dispatch_lock_committee_batches(
-                &client,
-                &requests,
-                CHECKOUT_BATCH_TIMEOUT,
-                &active_lifecycle.l2_probe_cache,
-            )
-            .await;
-            all_competing_entries.extend(dispatch2.competing_entries.iter().cloned());
-            all_receipts_for_equiv.extend(dispatch2.receipts.iter().cloned());
-            all_equiv_proofs.extend(dispatch2.equivocation_proofs.iter().cloned());
-            dispatch = dispatch2;
-        } else {
-            let pending_retry_pubs: HashSet<LockPubKey> = dispatch
-                .pending_retries
-                .iter()
-                .map(|(s, _)| s.lock_pub)
-                .collect();
-            let retry_requests: Vec<_> = requests
-                .iter()
-                .filter(|(s, _)| {
-                    upgrade.relocated_lock_pubs.contains(&s.lock_pub)
-                        || pending_retry_pubs.contains(&s.lock_pub)
-                })
-                .cloned()
-                .collect();
-            if !retry_requests.is_empty() {
-                let dispatch2 = crate::gateway_resolver::dispatch_lock_committee_batches(
-                    &client,
-                    &retry_requests,
-                    CHECKOUT_BATCH_TIMEOUT,
-                    &active_lifecycle.l2_probe_cache,
-                )
-                .await;
-                all_competing_entries.extend(dispatch2.competing_entries.iter().cloned());
-                all_receipts_for_equiv.extend(dispatch2.receipts.iter().cloned());
-                all_equiv_proofs.extend(dispatch2.equivocation_proofs.iter().cloned());
-                merge_receipts_dedup(&mut dispatch.receipts, dispatch2.receipts);
-                dispatch.pending_retries = dispatch2.pending_retries;
-            }
-        }
-    }
-
-    if let Some(equiv_proof) = l2_gateway::detect_equivocation(&all_receipts_for_equiv) {
-        all_equiv_proofs.push(equiv_proof);
-    }
-    if !all_equiv_proofs.is_empty() {
-        let updated_offenders = state
-            .with_session(session, |service| {
-                let now_secs = sync_client::current_unix_timestamp().max(1);
-                for equiv_proof in &all_equiv_proofs {
-                    if let Err(e) = crate::l2_lifecycle::record_equivocation_and_refresh_cache(
-                        state,
-                        service,
-                        &active_lifecycle.l2_probe_cache,
-                        equiv_proof,
-                        now_secs,
-                        password,
-                    ) {
-                        log::warn!("Failed to record server equivocation proof: {}", e.message);
-                    }
-                }
-                state.get_or_load_server_offender_list(service, password)
-            })
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let offending_locks: HashSet<LockPubKey> = all_equiv_proofs
-            .iter()
-            .map(|p| p.receipt_a.lock_pub)
-            .collect();
-        let admin_by_lock: HashMap<LockPubKey, [u8; 32]> = context
-            .manifest
-            .servers
-            .iter()
-            .map(|s| (s.lock_pub, s.admin_pub))
-            .collect();
-        let keep_key = |pk: &LockPubKey| {
-            !offending_locks.contains(pk)
-                && !crate::l2_lifecycle::is_server_key_revoked(
-                    &updated_offenders,
-                    pk,
-                    admin_by_lock.get(pk),
-                )
-        };
-        base_trusted_keys.retain(keep_key);
-        independently_pinned_creator_keys.retain(keep_key);
-    }
-
-    Ok(CommitteeCheckoutDispatch {
-        context,
-        active_lifecycle,
-        dispatch,
-        base_trusted_keys,
-        independently_pinned_creator_keys,
-        all_competing_entries,
-        all_receipts_for_equiv,
-    })
 }
 
 #[allow(clippy::too_many_arguments)]
 fn commit_confirmed_checkout(
     state: &AppState,
+    session: &crate::session::SessionToken,
     mut service: std::sync::MutexGuard<'_, human_money_core::app_service::AppService>,
     purchase_id: &str,
     bundle: &[u8],
     standards: &HashMap<String, String>,
     force_accept_tolerance_bundle: bool,
+    outgoing_slot_states: &[(String, human_money_core::ObservedSlotState<'_>)],
     client: &reqwest::Client,
     commit_ctx: CommitteeCheckoutDispatch,
     quorum_certificates: &[human_money_core::humoco_proto::types::QuorumCertificate],
@@ -690,11 +618,12 @@ fn commit_confirmed_checkout(
     manifest_revision: Option<u64>,
     password: Option<&str>,
 ) -> Result<PurchaseCompletion, FrontendError> {
+    let first_manifest = commit_ctx.vouchers.first().map(|v| &v.context.manifest);
     let signer_count = quorum_certificates
         .last()
         .map(|qc| qc.receipts.len())
-        .or(Some(commit_ctx.context.manifest.threshold as usize));
-    let active_nodes_count = Some(commit_ctx.context.manifest.servers.len());
+        .or_else(|| first_manifest.map(|m| m.threshold as usize));
+    let active_nodes_count = first_manifest.map(|m| m.servers.len());
     let l2_quorum = Some(crate::models::FrontendL2QuorumDto {
         status: "final".to_string(),
         signer_count,
@@ -706,16 +635,29 @@ fn commit_confirmed_checkout(
         .load_history_from_disk(&mut service, password)
         .map_err(FrontendError::from)?;
     let next_history_cell = std::cell::RefCell::new(None::<Vec<crate::models::TransactionRecord>>);
+    let trust_policies: Vec<human_money_core::app_service::VoucherCheckoutTrustPolicy<'_>> =
+        commit_ctx
+            .vouchers
+            .iter()
+            .map(
+                |v| human_money_core::app_service::VoucherCheckoutTrustPolicy {
+                    base_trusted_servers: &v.base_trusted_keys,
+                    independently_pinned_creator_keys: &v.independently_pinned_creator_keys,
+                    trusted_guarantor_ids: &v.trusted_guarantor_ids,
+                },
+            )
+            .collect();
     let completion = service
-        .complete_checkout_purchase_with_companions(
+        .complete_multi_checkout_purchase_with_companions(
             purchase_id,
             bundle,
-            &commit_ctx.dispatch.receipts,
-            &commit_ctx.base_trusted_keys,
-            &commit_ctx.independently_pinned_creator_keys,
+            &commit_ctx.all_receipts,
+            &commit_ctx.all_competing_entries,
+            &trust_policies,
             standards,
             now()?,
             force_accept_tolerance_bundle,
+            outgoing_slot_states,
             password,
             |res, wallet| {
                 let involved_vouchers_ids: Vec<String> = res
@@ -790,22 +732,75 @@ fn commit_confirmed_checkout(
         is_replay,
         verdict_fe.clone(),
         l2_quorum,
+        false,
         password,
     )?;
 
     // Catch-up background completion for any committee servers that timed out during Green checkout
-    if !commit_ctx.dispatch.pending_retries.is_empty() {
-        let retries = commit_ctx.dispatch.pending_retries;
+    let offenders = if commit_ctx
+        .vouchers
+        .iter()
+        .any(|v| !v.pending_retries.is_empty())
+    {
+        Some(
+            state
+                .get_or_load_server_offender_list(&mut service, password)
+                .unwrap_or_default(),
+        )
+    } else {
+        None
+    };
+    for v_res in commit_ctx.vouchers {
+        if v_res.pending_retries.is_empty() {
+            continue;
+        }
+        let offenders_ref = offenders.as_ref().expect("loaded above");
+        let retries: Vec<_> = v_res
+            .pending_retries
+            .into_iter()
+            .filter(|(s, _)| {
+                !crate::l2_lifecycle::is_server_key_revoked(
+                    offenders_ref,
+                    &s.lock_pub,
+                    Some(&s.admin_pub),
+                )
+            })
+            .collect();
+        if retries.is_empty() {
+            continue;
+        }
         let retry_client = client.clone();
-        let retry_probe_cache = commit_ctx.active_lifecycle.l2_probe_cache;
+        let retry_probe_cache = commit_ctx.active_lifecycle.l2_probe_cache.clone();
+        let catchup_queue = std::sync::Arc::clone(&state.pending_checkout_catchups);
+        let wake = std::sync::Arc::clone(&state.intent_reconciliation_wake);
+        let session_generation = session.generation;
+        let bg_anchor_id = v_res.anchor_id;
+        let bg_manifest = v_res.context.manifest;
+        let bg_init_t_id = v_res.voucher.transactions.first().map(|t| t.t_id.clone());
         tokio::spawn(async move {
-            let _ = crate::gateway_resolver::dispatch_lock_committee_batches(
+            let bg_res = crate::gateway_resolver::dispatch_lock_committee_batches(
                 &retry_client,
                 &retries,
                 Duration::from_secs(4),
                 &retry_probe_cache,
             )
             .await;
+            if bg_res.receipts.is_empty() && bg_res.equivocation_proofs.is_empty() {
+                return;
+            }
+            if let Ok(mut guard) = catchup_queue.lock() {
+                if guard.len() < 64 {
+                    guard.push(crate::state::PendingCheckoutCatchup {
+                        session_generation,
+                        anchor_id: bg_anchor_id,
+                        manifest: bg_manifest,
+                        init_t_id: bg_init_t_id,
+                        probe_cache: retry_probe_cache,
+                        dispatch: bg_res,
+                    });
+                }
+            }
+            wake.notify_one();
         });
     }
 
@@ -823,9 +818,9 @@ fn commit_confirmed_checkout(
 /// Sync-Lock committee checkout orchestration.
 ///
 /// - `N = 0` (`layer2_anchor == None`): Returns `OfflineOnly` verdict requiring manual trust approval.
-/// - `N >= 1`: Prepares Leap-Lock `m..=k` `SyncLockBatchRequest` payloads, fans them out in parallel
-///   across the voucher's `AnchorManifest` committee, records any returned `ConflictSeen` evidence,
-///   and evaluates Green / Yellow / Red via `l2_gateway::evaluate_bundle_checkout`.
+/// - `N >= 1`: Prepares Leap-Lock `m..=k` `SyncLockBatchRequest` payloads across `1..=N` anchored
+///   vouchers, fans them out in parallel across each committee, records `ConflictSeen` evidence,
+///   and evaluates Green / Yellow / Red atomically.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn checkout_bundle(
     state: &AppState,
@@ -843,7 +838,7 @@ pub(crate) async fn checkout_bundle(
         return Ok(completion);
     }
 
-    // 2 & 3. Decrypt bundle, handle N = 0 / replay / multi-voucher gates, and prepare requests
+    // 2 & 3. Decrypt bundle, handle N = 0 / replay / mixed-bundle gates, and prepare requests
     let prep = match prepare_checkout_bundle_requests(
         state,
         session,
@@ -858,10 +853,9 @@ pub(crate) async fn checkout_bundle(
         PreDispatchCheckoutOutcome::Prepared(boxed) => *boxed,
     };
 
-    let voucher = prep.voucher.clone();
-    let anchor_id = prep.anchor_id;
     let merchant_id = prep.merchant_id.clone();
     let client = prep.client.clone();
+    let opened_bundle = prep.opened_bundle.clone();
 
     // 4. Resolve trusted LockPubKeys, dispatch committee batches, handle 409/410 & equivocation
     let commit_ctx = dispatch_checkout_with_upgrade_and_equivocation(
@@ -874,25 +868,222 @@ pub(crate) async fn checkout_bundle(
     )
     .await?;
 
-    // 5. Evaluate outcome under Green-Rule & LÜCKE-03 isolation
-    let outcome = l2_gateway::evaluate_bundle_checkout(
-        &voucher,
-        &commit_ctx.context.manifest,
-        &commit_ctx.context.target_slot,
-        &commit_ctx.context.target_child_lock,
-        &commit_ctx.context.recipient_nonce,
-        &commit_ctx.dispatch.receipts,
-        &merchant_id,
-        &commit_ctx.base_trusted_keys,
-        &commit_ctx.independently_pinned_creator_keys,
-    );
+    // 5. Evaluate outcome per voucher under Green-Rule & LÜCKE-03 isolation,
+    // computing bucket-scoped equivocation exclusions across all vouchers in commit_ctx (#2a/b).
+    let mut prepared_vouchers = Vec::with_capacity(commit_ctx.vouchers.len());
+    let mut bucket_receipts: HashMap<[u8; 32], Vec<human_money_core::humoco_proto::LockReceipt>> =
+        HashMap::new();
+    for v_res in &commit_ctx.vouchers {
+        let init_tid = v_res
+            .voucher
+            .transactions
+            .first()
+            .map(|t| t.t_id.as_str())
+            .unwrap_or("");
+        let (sidecars, finalized_hops) = state
+            .with_session(session, |service| {
+                service
+                    .with_wallet(|w| {
+                        let sc = l2_gateway::merge_verified_voucher_l2_sidecars(
+                            &v_res.voucher,
+                            &v_res.anchor_id,
+                            &v_res.context.manifest,
+                            &opened_bundle,
+                            Some(&w.profile),
+                        );
+                        let fin = w.profile.l2_finalized_hops.get(init_tid).cloned();
+                        (sc, fin)
+                    })
+                    .map_err(FrontendError::from)
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| {
+                (
+                    l2_gateway::merge_verified_voucher_l2_sidecars(
+                        &v_res.voucher,
+                        &v_res.anchor_id,
+                        &v_res.context.manifest,
+                        &opened_bundle,
+                        None,
+                    ),
+                    None,
+                )
+            });
 
-    let reduced_guarantor_protection = commit_ctx
-        .context
-        .manifest
-        .has_reduced_guarantor_protection()
-        .unwrap_or(false);
-    let manifest_revision = Some(commit_ctx.context.manifest.revision);
+        let bucket = bucket_receipts.entry(v_res.anchor_id).or_default();
+        bucket.extend(v_res.receipts.iter().cloned());
+        bucket.extend(sidecars.all_slot_receipts.iter().cloned());
+        for qc in &sidecars.quorum_certificates {
+            bucket.extend(qc.receipts.iter().cloned());
+        }
+        prepared_vouchers.push((v_res, sidecars, finalized_hops));
+    }
+
+    let mut bucket_equiv_proofs = Vec::new();
+    let mut excluded_by_anchor: HashMap<
+        [u8; 32],
+        std::collections::HashSet<human_money_core::humoco_proto::LockPubKey>,
+    > = bucket_receipts
+        .into_iter()
+        .map(|(aid, rcpts)| {
+            let proofs = l2_gateway::collect_equivocation_proofs_for_anchor(&aid, &rcpts);
+            let locks: std::collections::HashSet<_> =
+                proofs.iter().map(|p| p.receipt_a.lock_pub).collect();
+            bucket_equiv_proofs.extend(proofs);
+            (aid, locks)
+        })
+        .collect();
+    let mut extra_revoked: Option<(
+        std::collections::HashSet<human_money_core::humoco_proto::LockPubKey>,
+        humoco_wot::ServerOffenderList,
+    )> = None;
+    if !bucket_equiv_proofs.is_empty() {
+        let now_secs = sync_client::current_unix_timestamp().max(1);
+        let probe_cache = &commit_ctx.active_lifecycle.l2_probe_cache;
+        let _ = state.with_session(session, |service| {
+            let (_proofs, offending_locks, offenders) =
+                crate::l2_lifecycle::collect_and_record_equivocations(
+                    state,
+                    service,
+                    probe_cache,
+                    &bucket_equiv_proofs,
+                    &[],
+                    now_secs,
+                    password,
+                )?;
+            for locks in excluded_by_anchor.values_mut() {
+                locks.extend(offending_locks.iter().copied());
+            }
+            extra_revoked = Some((offending_locks, offenders));
+            Ok(())
+        });
+    }
+
+    let mut combined_qcs = Vec::new();
+    let mut final_outcome: Option<L2ProcessingOutcome> = None;
+    let mut force_past_l2_retention = false;
+    for (v_res, sidecars, finalized_hops) in prepared_vouchers {
+        let mut combined_receipts = v_res.receipts.clone();
+        for qc in &sidecars.quorum_certificates {
+            if qc.slot != v_res.context.target_slot {
+                combined_receipts.extend(qc.receipts.iter().cloned());
+            }
+        }
+
+        let mut base_trusted_keys = v_res.base_trusted_keys.clone();
+        let mut independently_pinned_creator_keys = v_res.independently_pinned_creator_keys.clone();
+        if let Some((ref offending_locks, ref offenders)) = extra_revoked {
+            crate::l2_lifecycle::strip_revoked_for_manifest(
+                offenders,
+                offending_locks,
+                &v_res.context.manifest,
+                &mut base_trusted_keys,
+                &mut independently_pinned_creator_keys,
+            );
+        }
+
+        let excluded_for_anchor = excluded_by_anchor.get(&v_res.anchor_id);
+        let mut v_outcome = match l2_gateway::compute_voucher_expected_hop_locks(
+            &v_res.voucher,
+            &sidecars.causal_outputs,
+            sidecars.init_mig_sig,
+        ) {
+            Ok(expected_hops) => l2_gateway::evaluate_voucher_chain_checkout_with_excluded(
+                &v_res.voucher,
+                &v_res.context.manifest,
+                &expected_hops,
+                finalized_hops.as_ref(),
+                &v_res.context.recipient_nonce,
+                &combined_receipts,
+                &commit_ctx.all_competing_entries,
+                l2_gateway::CheckoutTrustPolicy {
+                    merchant_id: &merchant_id,
+                    base_trusted_keys: &base_trusted_keys,
+                    independently_pinned_creator_keys: &independently_pinned_creator_keys,
+                    trusted_guarantor_ids: &v_res.trusted_guarantor_ids,
+                },
+                excluded_for_anchor,
+            ),
+            Err(err) => L2ProcessingOutcome::Quarantined {
+                reason: format!("missing or invalid causal outputs for chain checkout: {err}"),
+            },
+        };
+        if v_res.had_retention_expired
+            && commit_ctx.all_competing_entries.is_empty()
+            && l2_gateway::is_post_expiry_settlement_eligible_for_recipient(
+                &v_res.voucher,
+                &merchant_id,
+            )
+            && !v_res.voucher.is_past_courtesy_redeem_grace(None)
+            && matches!(v_outcome, L2ProcessingOutcome::Yellow { .. })
+        {
+            v_outcome = L2ProcessingOutcome::Yellow {
+                reason: "L2ServerRetentionExpiredNeedsManualApproval".to_string(),
+            };
+            force_past_l2_retention = true;
+        }
+        match v_outcome {
+            L2ProcessingOutcome::Confirmed {
+                quorum_certificates,
+            } => {
+                combined_qcs.extend(quorum_certificates);
+            }
+            L2ProcessingOutcome::Quarantined { .. } => {
+                final_outcome = Some(v_outcome);
+                break;
+            }
+            L2ProcessingOutcome::Yellow { .. } => {
+                if final_outcome.is_none() {
+                    final_outcome = Some(v_outcome);
+                }
+            }
+            L2ProcessingOutcome::OfflineOnly => unreachable!("handled prior to anchored prepare"),
+        }
+    }
+    let outcome = match final_outcome {
+        Some(o @ L2ProcessingOutcome::Quarantined { .. }) => o,
+        Some(_)
+            if commit_ctx.vouchers.len() > 1
+                && force_past_l2_retention
+                && commit_ctx.vouchers.iter().any(|v| !v.had_retention_expired) =>
+        {
+            L2ProcessingOutcome::Yellow {
+                reason: "MultiVoucherManualApproval".to_string(),
+            }
+        }
+        Some(o) => o,
+        None => L2ProcessingOutcome::Confirmed {
+            quorum_certificates: combined_qcs,
+        },
+    };
+
+    let owned_outgoing_states = if force_accept_tolerance_bundle
+        && matches!(outcome, L2ProcessingOutcome::Confirmed { .. })
+    {
+        crate::services::l2_anchor_service::probe_incoming_bundle_outgoing_slots(
+            state, session, bundle, password,
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
+    let borrowed_outgoing_states: Vec<(String, human_money_core::ObservedSlotState<'_>)> =
+        owned_outgoing_states
+            .iter()
+            .map(|(vid, obs)| (vid.clone(), obs.as_observed()))
+            .collect();
+
+    let reduced_guarantor_protection = commit_ctx.vouchers.iter().any(|v| {
+        v.context
+            .manifest
+            .has_reduced_cosigner_protection()
+            .unwrap_or(false)
+    });
+    let manifest_revision = commit_ctx
+        .vouchers
+        .first()
+        .map(|v| v.context.manifest.revision);
 
     let mut service = state.lock_service()?;
     if !state.is_session_current(session, &service) {
@@ -910,23 +1101,30 @@ pub(crate) async fn checkout_bundle(
         }
     }
 
-    crate::state::record_known_head_receipts(
-        &mut service,
-        &anchor_id,
-        &commit_ctx.all_receipts_for_equiv,
-        password,
-    )?;
+    let mut recorded_anchors = HashSet::new();
+    for v_res in &commit_ctx.vouchers {
+        if recorded_anchors.insert(v_res.anchor_id) {
+            crate::state::record_known_head_receipts(
+                &mut service,
+                &v_res.anchor_id,
+                &commit_ctx.all_receipts_for_equiv,
+                password,
+            )?;
+        }
+    }
 
     match outcome {
         L2ProcessingOutcome::Confirmed {
             ref quorum_certificates,
         } => commit_confirmed_checkout(
             state,
+            session,
             service,
             purchase_id,
             bundle,
             standards,
             force_accept_tolerance_bundle,
+            &borrowed_outgoing_states,
             &client,
             commit_ctx,
             quorum_certificates,
@@ -946,6 +1144,7 @@ pub(crate) async fn checkout_bundle(
                 bundle,
                 standards,
                 false,
+                force_past_l2_retention,
                 verdict_fe,
                 password,
             ))
@@ -963,138 +1162,11 @@ pub(crate) async fn checkout_bundle(
                 bundle,
                 standards,
                 false,
+                false,
                 verdict_fe,
                 password,
             ))
         }
         L2ProcessingOutcome::OfflineOnly => unreachable!("handled prior to anchored prepare"),
     }
-}
-
-pub(crate) struct DispatchUpgradeResult {
-    pub upgraded_manifest: Option<(AnchorManifest, u32)>,
-    pub relocated: bool,
-    pub relocated_lock_pubs: HashSet<LockPubKey>,
-}
-
-/// Records `410 revoked` notices and resolves any verified newer `AnchorManifest` from
-/// `409 epoch_frozen` responses or manifest discovery (H7/H10 shared path for checkout, PoST & intents).
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn resolve_manifest_upgrade_after_dispatch(
-    state: &AppState,
-    session: &crate::session::SessionToken,
-    client: &reqwest::Client,
-    anchor_id: &[u8; 32],
-    creator_id: Option<&str>,
-    guarantor_dids: &[String],
-    lifecycle: &InternalLifecycleState,
-    current_manifest: &AnchorManifest,
-    dispatch: &crate::gateway_resolver::CommitteeDispatchResult,
-    password: Option<&str>,
-) -> Result<DispatchUpgradeResult, FrontendError> {
-    let now_secs = sync_client::current_unix_timestamp();
-    let mut relocated = false;
-    let mut relocated_lock_pubs: HashSet<LockPubKey> = HashSet::new();
-    if !dispatch.revoked_notices.is_empty() {
-        let mut scratch_cache = lifecycle.l2_probe_cache.clone();
-        let mut probe_cache_deltas = Vec::new();
-        for (lock_pub, notice) in &dispatch.revoked_notices {
-            if notice.replacement.is_some() {
-                if let Some(expected_srv) = current_manifest
-                    .servers
-                    .iter()
-                    .find(|s| s.lock_pub == *lock_pub)
-                {
-                    if let Some(probe) = crate::l2_lifecycle::try_follow_relocation_notice(
-                        client,
-                        &mut scratch_cache,
-                        expected_srv,
-                        notice,
-                    )
-                    .await
-                    {
-                        relocated_lock_pubs.insert(*lock_pub);
-                        probe_cache_deltas.push(probe);
-                    }
-                }
-            }
-        }
-        if !probe_cache_deltas.is_empty() {
-            relocated = true;
-            let _ = state.mutate_internal_lifecycle_for_session(session, password, |lc| {
-                let mut changed = false;
-                for probe in probe_cache_deltas {
-                    changed |= crate::services::common::upsert_verified_lock_probe(
-                        &mut lc.l2_probe_cache,
-                        probe,
-                    );
-                }
-                changed
-            });
-        }
-        let _ = state.with_session(session, |service| {
-            let _ = crate::l2_lifecycle::record_revoked_servers(
-                service,
-                anchor_id,
-                &dispatch.revoked_notices,
-                &current_manifest.servers,
-                &relocated_lock_pubs,
-                now_secs,
-                password,
-            );
-            Ok(())
-        });
-    }
-
-    let mut best_upgraded: Option<AnchorManifest> = None;
-    for m in &dispatch.epoch_frozen_manifests {
-        if m.revision > current_manifest.revision
-            && m.verify_anchor_id(anchor_id).is_ok()
-            && best_upgraded
-                .as_ref()
-                .map(|b| m.revision > b.revision)
-                .unwrap_or(true)
-        {
-            best_upgraded = Some(m.clone());
-        }
-    }
-
-    let all_unreachable = dispatch.receipts.is_empty()
-        && dispatch.competing_entries.is_empty()
-        && (!dispatch.transport_errors.is_empty() || !dispatch.rejected_errors.is_empty());
-    if best_upgraded.is_none()
-        && (all_unreachable
-            || dispatch.had_epoch_frozen
-            || !dispatch.epoch_frozen_manifests.is_empty())
-    {
-        if let Ok(Some(discovered)) = crate::l2_lifecycle::discover_anchor_manifest(
-            state,
-            session,
-            client,
-            anchor_id,
-            creator_id,
-            guarantor_dids,
-            password,
-        )
-        .await
-        {
-            if discovered.revision > current_manifest.revision
-                && discovered.verify_anchor_id(anchor_id).is_ok()
-            {
-                best_upgraded = Some(discovered);
-            }
-        }
-    }
-
-    Ok(DispatchUpgradeResult {
-        upgraded_manifest: best_upgraded.map(|m| {
-            let pow_bits = crate::services::common::max_pow_base_bits_for_servers(
-                lifecycle,
-                m.servers.iter().map(|s| s.lock_pub),
-            );
-            (m, pow_bits)
-        }),
-        relocated,
-        relocated_lock_pubs,
-    })
 }

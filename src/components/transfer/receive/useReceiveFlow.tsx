@@ -24,6 +24,7 @@ import {
     buildStandardDefinitionsToml,
     classifyToleranceError,
     executeReceiveImport,
+    isDelayedValidityError,
 } from './receiveImportService';
 import { useReceiveWotImport } from './useReceiveWotImport';
 import { useReceiveModals } from './useReceiveModals';
@@ -268,6 +269,7 @@ export function useReceiveFlow({ onBack, onReceiveSuccess, droppedFile, onFinish
                     modalsRef.current?.setToleranceModal({
                         type: toleranceZone,
                         message: translateError(e, t),
+                        isDelayedValidity: isDelayedValidityError(e),
                         pendingCommit: {
                             bundleData: fileData,
                             standardDefinitionsToml,

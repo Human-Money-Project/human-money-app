@@ -28,6 +28,10 @@ pub const SLOT_MULTI_MAGIC: &[u8; 8] = b"HMSLOTM2";
 pub const BACKUP_SLOT_MAGIC: &[u8; 8] = b"HMBKP002";
 pub const BACKUP_PAD_BLOCK_BYTES: usize = 65_536; // 64 KB
 pub const DROP_BACKUP_MAX_BYTES: usize = 5 * 1024 * 1024; // 5 MB, §2
+pub const DROP_BACKUP_DELTA_MAX_BYTES: usize = 512 * 1024; // 512 KiB, §2
+const BACKUP_SLOT_AEAD_DOMAIN: &[u8] = b"HUMOCO-BACKUP-SLOT-AEAD-V1";
+const BACKUP_SLOT_HEADER_AND_NONCE_BYTES: usize = 8 + 4 + 24;
+const BACKUP_SLOT_TAG_BYTES: usize = 16;
 pub const MAX_DECOMPRESSED_SLOT_BYTES: usize = 8 * 1024 * 1024; // 8 MiB zip-bomb cap
 pub const MAX_DECOMPRESSED_BACKUP_BYTES: usize = 16 * 1024 * 1024; // 16 MiB zip-bomb cap
 pub const CARD_BUNDLE_WRITER_SIG_DOMAIN: &[u8] = b"HUMOCO-CARD-BUNDLE-WRITER-V1\n";
@@ -305,12 +309,7 @@ pub fn build_card_bundle(
             .then_with(|| t2.cmp(&t1))
             .then_with(|| r1.cmp(r2))
             .then_with(|| s2.card.payload.v.cmp(&s1.card.payload.v))
-            .then_with(|| {
-                s1.card
-                    .payload
-                    .recipient_id()
-                    .cmp(s2.card.payload.recipient_id())
-            })
+            .then_with(|| s1.card.payload.did.cmp(&s2.card.payload.did))
     };
 
     hop1.sort_by(cmp_candidates);
@@ -674,9 +673,9 @@ pub fn seal_multi_class_slot_blob(
     classes: &[(&[u8], &[VerifyingKey])],
     max_total_bytes: usize,
 ) -> Result<Vec<u8>, MarketError> {
-    if classes.is_empty() || classes.len() > 4 {
+    if classes.is_empty() || classes.len() > 5 {
         return Err(MarketError::Validation(format!(
-            "Classes count must be between 1 and 4, got {}",
+            "Classes count must be between 1 and 5, got {}",
             classes.len()
         )));
     }
@@ -719,15 +718,7 @@ pub fn seal_multi_class_slot_blob(
     Ok(encoded)
 }
 
-/// Opens a multi-class `SlotBlob` and returns the first subpackage decrypted by `my_x25519_secret`.
-///
-/// Returns `Ok(Some(plaintext))` on the first decrypted class payload, or `Ok(None)` if no class
-/// payload was decryptable by this secret. Returns `Err(MarketError::Slot(...))` on invalid magic
-/// or truncated/malformed buffers without panicking.
-pub fn open_multi_class_slot_blob(
-    blob: &[u8],
-    my_x25519_secret: &StaticSecret,
-) -> Result<Option<Vec<u8>>, MarketError> {
+fn parse_multi_class_sub_blobs(blob: &[u8]) -> Result<Vec<&[u8]>, MarketError> {
     if blob.len() < 9 {
         return Err(MarketError::Slot(
             "Multi-class SlotBlob too short".to_string(),
@@ -742,7 +733,7 @@ pub fn open_multi_class_slot_blob(
     }
 
     let count = blob[8] as usize;
-    if !(1..=4).contains(&count) {
+    if !(1..=5).contains(&count) {
         return Err(MarketError::Slot(format!(
             "Invalid multi-class count: {}",
             count
@@ -787,6 +778,19 @@ pub fn open_multi_class_slot_blob(
         ));
     }
 
+    Ok(sub_blobs)
+}
+
+/// Opens a multi-class `SlotBlob` and returns the first subpackage decrypted by `my_x25519_secret`.
+///
+/// Returns `Ok(Some(plaintext))` on the first decrypted class payload, or `Ok(None)` if no class
+/// payload was decryptable by this secret. Returns `Err(MarketError::Slot(...))` on invalid magic
+/// or truncated/malformed buffers without panicking.
+pub fn open_multi_class_slot_blob(
+    blob: &[u8],
+    my_x25519_secret: &StaticSecret,
+) -> Result<Option<Vec<u8>>, MarketError> {
+    let sub_blobs = parse_multi_class_sub_blobs(blob)?;
     for sub_blob in sub_blobs {
         if let Some(plaintext) = open_single_class_slot_payload(sub_blob, my_x25519_secret)? {
             return Ok(Some(plaintext));
@@ -796,14 +800,70 @@ pub fn open_multi_class_slot_blob(
     Ok(None)
 }
 
-/// Deflate-compresses and pads encrypted backup container bytes into a fixed-block multiple (64 KB) backup slot blob.
+/// Opens a multi-class `SlotBlob` (or falls back to single-class) and returns all subpackages decryptable by `my_x25519_secret`.
+pub fn open_all_multi_class_slot_blobs(
+    blob: &[u8],
+    my_x25519_secret: &StaticSecret,
+) -> Result<Vec<Vec<u8>>, MarketError> {
+    if blob.len() >= 8 && &blob[0..8] != SLOT_MULTI_MAGIC {
+        if blob.len() < 10 {
+            return Err(MarketError::Slot("SlotBlob too short".to_string()));
+        }
+        return Ok(open_single_class_slot_payload(blob, my_x25519_secret)?
+            .into_iter()
+            .collect());
+    }
+    let sub_blobs = parse_multi_class_sub_blobs(blob)?;
+    let mut results = Vec::new();
+    for sub_blob in sub_blobs {
+        if let Some(plaintext) = open_single_class_slot_payload(sub_blob, my_x25519_secret)? {
+            results.push(plaintext);
+        }
+    }
+    Ok(results)
+}
+
+fn validate_backup_channel(channel: &str) -> Result<(), MarketError> {
+    if matches!(channel, "backup" | "backup_delta") {
+        Ok(())
+    } else {
+        Err(MarketError::Validation(format!(
+            "Invalid backup slot channel '{}' (expected 'backup' or 'backup_delta')",
+            channel
+        )))
+    }
+}
+
+fn derive_backup_slot_key(master_seed: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>, MarketError> {
+    let hk = Hkdf::<Sha256>::new(None, master_seed);
+    let mut key = Zeroizing::new([0u8; 32]);
+    hk.expand(BACKUP_SLOT_AEAD_DOMAIN, key.as_mut())
+        .map_err(|_| MarketError::Crypto("HKDF failed for backup slot key".to_string()))?;
+    Ok(key)
+}
+
+fn build_backup_slot_aad(channel: &str, ct_len: u32, padded_len: u32) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(8 + channel.len() + 1 + 4 + 4);
+    aad.extend_from_slice(BACKUP_SLOT_MAGIC);
+    aad.extend_from_slice(channel.as_bytes());
+    aad.push(0x00);
+    aad.extend_from_slice(&ct_len.to_be_bytes());
+    aad.extend_from_slice(&padded_len.to_be_bytes());
+    aad
+}
+
+/// Deflate-compresses, XChaCha20-Poly1305 encrypts (with key derived from `master_seed`),
+/// and pads backup container bytes into a fixed 64 KB-multiple slot blob.
 ///
-/// Output format: `[b"HMBKP002" (8B) || (compressed_len as u32_be) (4B) || deflate_raw(inner_bytes) || CSPRNG padding]`
-/// rounded UP to an exact multiple of 65,536 bytes (minimum 65,536 bytes).
-pub fn pad_backup_slot_bytes(
+/// Output format:
+/// `[b"HMBKP002" (8B) || ct_len: u32_be (4B) || XNonce (24B) || ciphertext+tag (ct_len B) || CSPRNG pad]`
+pub fn seal_backup_slot_bytes(
     hmcbackup_bytes: &[u8],
     max_bytes: usize,
+    master_seed: &[u8; 32],
+    channel: &str,
 ) -> Result<Vec<u8>, MarketError> {
+    validate_backup_channel(channel)?;
     if hmcbackup_bytes.is_empty() {
         return Err(MarketError::Validation(
             "Backup payload cannot be empty".to_string(),
@@ -817,15 +877,17 @@ pub fn pad_backup_slot_bytes(
         )));
     }
     let compressed = deflate_compress(hmcbackup_bytes)?;
-    let inner_len = compressed.len();
-    if inner_len > u32::MAX as usize {
-        return Err(MarketError::PayloadTooLarge(format!(
-            "Compressed backup payload length {} exceeds 32-bit limit",
-            inner_len
-        )));
-    }
+    let ct_len = compressed
+        .len()
+        .checked_add(BACKUP_SLOT_TAG_BYTES)
+        .filter(|&len| len <= u32::MAX as usize)
+        .ok_or_else(|| {
+            MarketError::PayloadTooLarge(
+                "Encrypted backup payload exceeds 32-bit limit".to_string(),
+            )
+        })?;
 
-    let unpadded_len = 12 + inner_len;
+    let unpadded_len = BACKUP_SLOT_HEADER_AND_NONCE_BYTES + ct_len;
     let remainder = unpadded_len % BACKUP_PAD_BLOCK_BYTES;
     let padded_len = if remainder == 0 {
         unpadded_len
@@ -839,11 +901,36 @@ pub fn pad_backup_slot_bytes(
             padded_len, max_bytes
         )));
     }
+    let padded_len_u32 = u32::try_from(padded_len).map_err(|_| {
+        MarketError::PayloadTooLarge("Padded backup slot size exceeds 32-bit limit".to_string())
+    })?;
+    let ct_len_u32 = ct_len as u32;
+
+    let key = derive_backup_slot_key(master_seed)?;
+    let cipher = XChaCha20Poly1305::new(key.as_ref().into());
+    let mut nonce_bytes = [0u8; 24];
+    OsRng.fill_bytes(&mut nonce_bytes);
+    let aad = build_backup_slot_aad(channel, ct_len_u32, padded_len_u32);
+    let ciphertext = cipher
+        .encrypt(
+            XNonce::from_slice(&nonce_bytes),
+            chacha20poly1305::aead::Payload {
+                msg: &compressed,
+                aad: &aad,
+            },
+        )
+        .map_err(|e| MarketError::Crypto(format!("Backup slot AEAD encryption failed: {}", e)))?;
+    if ciphertext.len() != ct_len {
+        return Err(MarketError::Crypto(
+            "Unexpected backup ciphertext length".to_string(),
+        ));
+    }
 
     let mut out = Vec::with_capacity(padded_len);
     out.extend_from_slice(BACKUP_SLOT_MAGIC);
-    out.extend_from_slice(&(inner_len as u32).to_be_bytes());
-    out.extend_from_slice(&compressed);
+    out.extend_from_slice(&ct_len_u32.to_be_bytes());
+    out.extend_from_slice(&nonce_bytes);
+    out.extend_from_slice(&ciphertext);
 
     let pad_len = padded_len - out.len();
     if pad_len > 0 {
@@ -855,11 +942,17 @@ pub fn pad_backup_slot_bytes(
     Ok(out)
 }
 
-/// Unpads and decompresses a 64-KB-multiple `HMBKP002` backup slot blob, returning the original container bytes.
-pub fn unpad_backup_slot_bytes(slot_bytes: &[u8]) -> Result<Vec<u8>, MarketError> {
+/// Verifies format/version, decrypts XChaCha20-Poly1305 (`master_seed`, `channel`),
+/// and bounded-decompresses an encrypted `HMBKP002` backup slot blob.
+pub fn open_backup_slot_bytes(
+    slot_bytes: &[u8],
+    master_seed: &[u8; 32],
+    channel: &str,
+) -> Result<Vec<u8>, MarketError> {
     if slot_bytes.len() >= 8 {
         check_future_magic_2digit(&slot_bytes[0..8], b"HMBKP0", 2, "BackupSlot")?;
     }
+    validate_backup_channel(channel)?;
     if slot_bytes.len() < BACKUP_PAD_BLOCK_BYTES
         || !slot_bytes.len().is_multiple_of(BACKUP_PAD_BLOCK_BYTES)
     {
@@ -876,23 +969,40 @@ pub fn unpad_backup_slot_bytes(slot_bytes: &[u8]) -> Result<Vec<u8>, MarketError
         ));
     }
 
-    let inner_len =
+    let ct_len =
         u32::from_be_bytes([slot_bytes[8], slot_bytes[9], slot_bytes[10], slot_bytes[11]]) as usize;
+    let padded_len_u32 = u32::try_from(slot_bytes.len())
+        .map_err(|_| MarketError::Slot("Backup slot exceeds 32-bit length".to_string()))?;
 
-    if inner_len == 0
-        || 12usize
-            .checked_add(inner_len)
+    if ct_len <= BACKUP_SLOT_TAG_BYTES
+        || BACKUP_SLOT_HEADER_AND_NONCE_BYTES
+            .checked_add(ct_len)
             .is_none_or(|end| end > slot_bytes.len())
     {
         return Err(MarketError::Slot(format!(
             "Invalid inner backup payload length: {} in slot size {}",
-            inner_len,
+            ct_len,
             slot_bytes.len()
         )));
     }
 
-    deflate_decompress_bounded(
-        &slot_bytes[12..12 + inner_len],
-        MAX_DECOMPRESSED_BACKUP_BYTES,
-    )
+    let key = derive_backup_slot_key(master_seed)?;
+    let cipher = XChaCha20Poly1305::new(key.as_ref().into());
+    let nonce = XNonce::from_slice(&slot_bytes[12..BACKUP_SLOT_HEADER_AND_NONCE_BYTES]);
+    let ciphertext = &slot_bytes
+        [BACKUP_SLOT_HEADER_AND_NONCE_BYTES..BACKUP_SLOT_HEADER_AND_NONCE_BYTES + ct_len];
+    let aad = build_backup_slot_aad(channel, ct_len as u32, padded_len_u32);
+    let compressed = cipher
+        .decrypt(
+            nonce,
+            chacha20poly1305::aead::Payload {
+                msg: ciphertext,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| {
+            MarketError::Crypto("Backup slot AEAD decryption failed or wrong seed".to_string())
+        })?;
+
+    deflate_decompress_bounded(&compressed, MAX_DECOMPRESSED_BACKUP_BYTES)
 }

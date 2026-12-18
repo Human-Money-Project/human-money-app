@@ -16,7 +16,7 @@ const payload: ReceiveSuccessPayload = {
 };
 
 describe('ReceiveSuccessView payment evidence', () => {
-  it.each([undefined, { status: 'final', signerCount: 15, activeNodesCount: 20, shardId: 1 }])(
+  it.each([undefined, { status: 'final', signerCount: 15, activeNodesCount: 20 }])(
     'does not confirm payment from bundle import or a claimed quorum', (l2Quorum) => {
       render(
         <UiModeProvider initialMode="expert">
@@ -26,7 +26,7 @@ describe('ReceiveSuccessView payment evidence', () => {
       expect(screen.getByTestId('l2-status-pill')).toHaveTextContent(/Unverified|Ungeprüft/i);
       expect(screen.queryByTestId('l2-quorum-count')).not.toBeInTheDocument();
       fireEvent.click(screen.getByTestId('l2-toggle-details'));
-      expect(screen.getByText(/Keine Server-Verbindung|No server connection/)).toBeInTheDocument();
+      expect(screen.getByText(/Keine Verbindung zu einem Sync-Dienst|No sync service connection/)).toBeInTheDocument();
     },
   );
 
@@ -65,33 +65,7 @@ describe('ReceiveSuccessView payment evidence', () => {
     expect(screen.getByTestId('l2-status-pill')).toHaveTextContent('●●');
     const goodsCard = screen.getByTestId('goods-release-card');
     expect(goodsCard).toHaveTextContent(/Ware sicher herausgeben|Safely hand over goods/i);
-    expect(goodsCard).toHaveTextContent(/Stufe 2|Level 2/i);
-    expect(screen.queryByTestId('merchant-approve-btn')).not.toBeInTheDocument();
-  });
-
-  it('releases goods automatically on Provisional checkout (Level 1 green) without requiring a warning click', () => {
-    render(
-      <UiModeProvider initialMode="expert">
-        <ReceiveSuccessView
-          payload={{
-            ...payload,
-            checkoutVerdict: {
-              outcome: 'Provisional',
-              canReleaseGoodsAutomatically: true,
-              requiresMerchantApproval: false,
-              isGoodsReleaseAuthorized: true,
-              merchantWarning: 'Provisional quorum registered',
-            },
-          }}
-          onDone={vi.fn()}
-        />
-      </UiModeProvider>,
-    );
-    expect(screen.getByTestId('l2-status-pill')).toHaveTextContent(/Pending|Vorläufig/i);
-    expect(screen.getByTestId('l2-status-pill')).toHaveTextContent('●○');
-    const goodsCard = screen.getByTestId('goods-release-card');
-    expect(goodsCard).toHaveTextContent(/Ware freigegeben|Goods released/i);
-    expect(goodsCard).toHaveTextContent(/Stufe 1|Level 1/i);
+    expect(goodsCard).toHaveTextContent(/Verified online|Online bestätigt/i);
     expect(screen.queryByTestId('merchant-approve-btn')).not.toBeInTheDocument();
   });
 
@@ -708,7 +682,7 @@ describe('ReceiveSuccessView payment evidence', () => {
     );
 
     expect(screen.queryByText(/Offline-only voucher \(N = 0\)/)).not.toBeInTheDocument();
-    expect(screen.getByTestId('goods-release-card')).toHaveTextContent(/No server connection\.|Keine Server-Verbindung vorhanden/i);
+    expect(screen.getByTestId('goods-release-card')).toHaveTextContent(/No sync service connection|Keine Verbindung zu einem Sync-Dienst/i);
   });
 
   it('never shows yellow witness reassurance together with red quarantined/victim warning when both witness summary and quarantine verdict exist', () => {
@@ -831,5 +805,25 @@ describe('ReceiveSuccessView payment evidence', () => {
 
     expect(mainEl.scrollTop).toBe(0);
     expect(screen.queryByText(/Profil aktualisiert|Wallet updated/i)).not.toBeInTheDocument();
+  });
+
+  it('ws7: renders amber past-retention warning independently without expired-redeem title', () => {
+    render(
+      <UiModeProvider initialMode="simple">
+        <ReceiveSuccessView
+          payload={{
+            ...payload,
+            hasExpiredRedeem: false,
+            anyPastL2Retention: true,
+          }}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    const notice = screen.getByTestId('expired-redeem-courtesy-notice');
+    expect(notice).toHaveClass('bg-amber-50');
+    expect(notice).toHaveTextContent(/Online-Prüffenster|online verification window/i);
+    expect(screen.queryByText(/Abgelaufener Gutschein|Expired voucher/i)).not.toBeInTheDocument();
   });
 });

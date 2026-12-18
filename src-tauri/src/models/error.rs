@@ -109,7 +109,8 @@ impl From<humoco_wot::WotError> for FrontendError {
             humoco_wot::WotError::InvalidHopLimit(_) => "error.wot.invalidHopLimit",
             humoco_wot::WotError::SelfTrustForbidden => "error.wot.selfTrustForbidden",
             humoco_wot::WotError::FutureTimestamp { .. } => "error.wot.futureTimestamp",
-            humoco_wot::WotError::EquivocationDetected { .. } => "error.wot.equivocation",
+            humoco_wot::WotError::EquivocationDetected { .. }
+            | humoco_wot::WotError::SuccessorForkDetected { .. } => "error.wot.equivocation",
             humoco_wot::WotError::LimitExceeded(_) => "error.wot.limitExceeded",
             humoco_wot::WotError::Serialization(_) => "error.wot.serialization",
             humoco_wot::WotError::UnsupportedFutureFormat { .. } => {
@@ -214,6 +215,14 @@ impl From<human_money_core::app_service::AppFacadeError> for FrontendError {
             human_money_core::app_service::AppFacadeError::WalletConcurrentCloneDetected => {
                 "error.security.concurrentCloneDetected".to_string()
             }
+            human_money_core::app_service::AppFacadeError::BundleAlreadySpentOnL2 {
+                voucher_id,
+                successor_t_id,
+            } => {
+                details.insert("voucherId".to_string(), voucher_id.clone());
+                details.insert("successorTId".to_string(), successor_t_id.clone());
+                "error.transfer.bundleAlreadySpentOnL2".to_string()
+            }
             human_money_core::app_service::AppFacadeError::App(
                 human_money_core::error::AppError::InsufficientAccessMode { required, current },
             ) => {
@@ -270,19 +279,40 @@ impl From<human_money_core::app_service::AppFacadeError> for FrontendError {
                     human_money_core::wallet::instance::VoucherStatus::Quarantined { .. }
                 ) {
                     "error.conflict.voucherQuarantined".to_string()
+                } else if matches!(
+                    status,
+                    human_money_core::wallet::instance::VoucherStatus::PendingReconciliation { .. }
+                ) {
+                    "error.validation.voucherPendingReconciliation".to_string()
                 } else {
                     "error.validation.voucherNotActive".to_string()
                 }
             }
-            human_money_core::app_service::AppFacadeError::InvalidPayloadType => {
-                "error.validation.unsupportedPayloadType".to_string()
-            }
+            human_money_core::app_service::AppFacadeError::InvalidPayloadType
+            | human_money_core::app_service::AppFacadeError::App(
+                human_money_core::error::AppError::InvalidPayloadTypeVoucherForSigning,
+            ) => "error.validation.unsupportedPayloadType".to_string(),
             human_money_core::app_service::AppFacadeError::NotAnIntendedRecipient => {
                 "error.container.notIntendedRecipient".to_string()
             }
             human_money_core::app_service::AppFacadeError::Storage(
                 human_money_core::StorageError::AuthenticationFailed,
             ) => "error.auth.invalidPassword".to_string(),
+            human_money_core::app_service::AppFacadeError::Storage(
+                human_money_core::StorageError::EmptyPassword,
+            ) => "error.auth.passwordRequired".to_string(),
+            human_money_core::app_service::AppFacadeError::UncertainOutcome { .. } => {
+                "error.storage.uncertainOutcome".to_string()
+            }
+            human_money_core::app_service::AppFacadeError::ValidationFailed(msg) => {
+                if msg.contains("must differ from current password") {
+                    "error.auth.newPasswordSameAsCurrent".to_string()
+                } else {
+                    let (c, d) = classify_error(msg);
+                    details = d;
+                    c
+                }
+            }
             human_money_core::app_service::AppFacadeError::Json(msg) => {
                 if msg.starts_with("Failed to parse ") || msg.starts_with("Failed to serialize ") {
                     "error.internal.unknown".to_string()
@@ -310,13 +340,38 @@ impl From<human_money_core::app_service::AppFacadeError> for FrontendError {
                 details.insert("maxSupported".to_string(), max_supported.to_string());
                 "error.storage.unsupportedFutureFormat".to_string()
             }
+            human_money_core::app_service::AppFacadeError::Wallet(
+                human_money_core::error::WalletError::SelfTransferNotAllowed,
+            ) => "error.transfer.selfTransferNotAllowed".to_string(),
             human_money_core::app_service::AppFacadeError::Validation(val_err) => {
-                let msg = val_err.to_string();
-                if let Some((c, d)) = classify_validation_message(&msg) {
-                    details = d;
-                    c
+                if matches!(
+                    val_err,
+                    human_money_core::error::ValidationError::VoucherExpired { .. }
+                ) {
+                    "error.validation.voucherExpired".to_string()
+                } else if matches!(
+                    val_err,
+                    human_money_core::error::ValidationError::IssuanceMinimumValidityViolated { .. }
+                ) {
+                    "error.transfer.bundleDelayedValidity".to_string()
+                } else if matches!(
+                    val_err,
+                    human_money_core::error::ValidationError::RedeemRequiredForExpiredIssuance { .. }
+                ) {
+                    "error.transfer.bundleDelayedCreatorRedeem".to_string()
+                } else if matches!(
+                    val_err,
+                    human_money_core::error::ValidationError::DelayedGuarantorClaimPastExpiry { .. }
+                ) {
+                    "error.transfer.bundleDelayedGuarantorClaim".to_string()
                 } else {
-                    "error.validation.generic".to_string()
+                    let msg = val_err.to_string();
+                    if let Some((c, d)) = classify_validation_message(&msg) {
+                        details = d;
+                        c
+                    } else {
+                        "error.validation.generic".to_string()
+                    }
                 }
             }
             _ => {
@@ -409,7 +464,10 @@ fn classify_error(msg: &str) -> (String, HashMap<String, String>) {
     {
         return ("error.storage.backupCorrupted".into(), details);
     }
-    if msg.contains("Wallet is locked") || msg.contains("AppService is locked") {
+    if msg.contains("Wallet is locked")
+        || msg.contains("Wallet session locked")
+        || msg.contains("AppService is locked")
+    {
         return ("error.wallet.locked".into(), details);
     }
     if msg.starts_with("Session timed out") {
@@ -450,6 +508,9 @@ fn classify_error(msg: &str) -> (String, HashMap<String, String>) {
     }
     if let Some(hit) = classify_crypto_or_auth_message(msg) {
         return hit;
+    }
+    if msg.contains("was already spent on Layer-2") {
+        return ("error.transfer.bundleAlreadySpentOnL2".into(), details);
     }
     if msg.starts_with("Transaction Rejected:") {
         return ("error.transfer.bundleTooOld".into(), details);
@@ -720,6 +781,13 @@ mod tests {
                 "error.wot.equivocation",
             ),
             (
+                WotError::SuccessorForkDetected {
+                    old_did: "did:key:z1".into(),
+                    successors: vec!["did:key:z2".into(), "did:key:z3".into()],
+                },
+                "error.wot.equivocation",
+            ),
+            (
                 WotError::LimitExceeded("max".into()),
                 "error.wot.limitExceeded",
             ),
@@ -881,10 +949,22 @@ mod tests {
             FrontendError::from(AppFacadeError::VoucherNotActive(
                 VoucherStatus::Quarantined {
                     reason: "fork".into(),
+                    conflict_tx_id: None,
                 }
             ))
             .code,
             "error.conflict.voucherQuarantined"
+        );
+        assert_eq!(
+            FrontendError::from(AppFacadeError::VoucherNotActive(
+                VoucherStatus::PendingReconciliation {
+                    has_l2_anchor: true,
+                    restore_status:
+                        human_money_core::wallet::instance::PendingRestoreStatus::Active,
+                }
+            ))
+            .code,
+            "error.validation.voucherPendingReconciliation"
         );
         assert_eq!(
             FrontendError::from(AppFacadeError::VoucherNotActive(VoucherStatus::Active)).code,
@@ -1069,10 +1149,13 @@ mod tests {
         assert_eq!(from_str.code, "error.wallet.locked");
         assert_eq!(from_str.message, "Wallet is locked.");
 
+        let from_session_locked = FrontendError::from("Wallet session locked".to_string());
+        assert_eq!(from_session_locked.code, "error.wallet.locked");
+
         let pubkey_err =
-            FrontendError::from(human_money_core::crypto::GetPubkeyError::InvalidPrefix);
+            FrontendError::from(human_money_core::crypto::GetPubkeyError::InvalidDidFormat);
         assert_eq!(pubkey_err.code, "error.internal.unknown");
-        assert!(pubkey_err.message.contains("Invalid prefix"));
+        assert!(pubkey_err.message.contains("Invalid"));
     }
 
     #[test]
@@ -1131,10 +1214,25 @@ mod tests {
         let not_rec = FrontendError::from(AppFacadeError::NotAnIntendedRecipient);
         assert_eq!(not_rec.code, "error.container.notIntendedRecipient");
 
+        let self_xfer = FrontendError::from(AppFacadeError::Wallet(
+            human_money_core::error::WalletError::SelfTransferNotAllowed,
+        ));
+        assert_eq!(self_xfer.code, "error.transfer.selfTransferNotAllowed");
+
         let auth_err = FrontendError::from(AppFacadeError::Storage(
             human_money_core::StorageError::AuthenticationFailed,
         ));
         assert_eq!(auth_err.code, "error.auth.invalidPassword");
+
+        let empty_pw_err = FrontendError::from(AppFacadeError::Storage(
+            human_money_core::StorageError::EmptyPassword,
+        ));
+        assert_eq!(empty_pw_err.code, "error.auth.passwordRequired");
+
+        let same_pw_err = FrontendError::from(AppFacadeError::ValidationFailed(
+            "New password must differ from current password.".into(),
+        ));
+        assert_eq!(same_pw_err.code, "error.auth.newPasswordSameAsCurrent");
 
         let login_wrap = FrontendError::from(AppFacadeError::Crypto(
             "Login failed (check password): Storage Error: Authentication failed".into(),
@@ -1237,5 +1335,75 @@ mod tests {
         // Ordering guard: "Wallet is locked" must still resolve to error.wallet.locked, not walletInUse.
         let locked = FrontendError::from("Wallet is locked".to_string());
         assert_eq!(locked.code, "error.wallet.locked");
+    }
+
+    #[test]
+    fn test_bundle_already_spent_on_l2_error_mapping() {
+        let facade_err = AppFacadeError::BundleAlreadySpentOnL2 {
+            voucher_id: "v-123".to_string(),
+            successor_t_id: "tx-succ-456".to_string(),
+        };
+        let mapped = FrontendError::from(facade_err);
+        assert_eq!(mapped.code, "error.transfer.bundleAlreadySpentOnL2");
+        assert_eq!(
+            mapped.details.get("voucherId").map(String::as_str),
+            Some("v-123")
+        );
+        assert_eq!(
+            mapped.details.get("successorTId").map(String::as_str),
+            Some("tx-succ-456")
+        );
+
+        let fallback = FrontendError::from(
+            "Bundle rejected: Voucher 'v-999' was already spent on Layer-2 (successor lock: tx-1)."
+                .to_string(),
+        );
+        assert_eq!(fallback.code, "error.transfer.bundleAlreadySpentOnL2");
+    }
+
+    #[test]
+    fn test_delayed_validity_error_mapping() {
+        let delayed_a = FrontendError::from(AppFacadeError::Validation(
+            human_money_core::error::ValidationError::IssuanceMinimumValidityViolated {
+                valid_until: "2028-06-01T12:00:00Z".into(),
+                min_required: "2028-06-01T14:00:00Z".into(),
+            },
+        ));
+        assert_eq!(delayed_a.code, "error.transfer.bundleDelayedValidity");
+
+        let delayed_b = FrontendError::from(AppFacadeError::Validation(
+            human_money_core::error::ValidationError::RedeemRequiredForExpiredIssuance {
+                valid_until: "2028-06-01T12:00:00Z".into(),
+                min_required: "2028-06-01T14:00:00Z".into(),
+            },
+        ));
+        assert_eq!(delayed_b.code, "error.transfer.bundleDelayedCreatorRedeem");
+
+        let delayed_c = FrontendError::from(AppFacadeError::Validation(
+            human_money_core::error::ValidationError::DelayedGuarantorClaimPastExpiry {
+                valid_until: "2028-06-01T12:00:00Z".into(),
+                tx_time: "2028-05-31T12:00:00Z".into(),
+            },
+        ));
+        assert_eq!(delayed_c.code, "error.transfer.bundleDelayedGuarantorClaim");
+
+        let expired = FrontendError::from(AppFacadeError::Validation(
+            human_money_core::error::ValidationError::VoucherExpired {
+                valid_until: "2020-01-01T00:00:00Z".into(),
+                tx_time: "2020-01-02T00:00:00Z".into(),
+            },
+        ));
+        assert_eq!(expired.code, "error.validation.voucherExpired");
+    }
+
+    #[test]
+    fn test_invalid_payload_type_voucher_for_signing_maps_to_unsupported_payload_type() {
+        let sign_req_err = FrontendError::from(AppFacadeError::App(
+            human_money_core::error::AppError::InvalidPayloadTypeVoucherForSigning,
+        ));
+        assert_eq!(sign_req_err.code, "error.validation.unsupportedPayloadType");
+
+        let generic_err = FrontendError::from(AppFacadeError::InvalidPayloadType);
+        assert_eq!(generic_err.code, "error.validation.unsupportedPayloadType");
     }
 }

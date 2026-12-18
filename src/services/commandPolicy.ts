@@ -108,6 +108,8 @@ export const COMMAND_ACCESS_POLICY = {
     wake_sync_coordinator: "unlocked",
     preview_contact_trust_change: "unlocked",
     probe_public_sync: "unlocked",
+    probe_sync_or_list: "unlocked",
+    cancel_sync_connect: "unlocked",
     get_sync_overview_status: "unlocked",
     get_post_inbox_summary: "unlocked",
     sync_post_channels: "unlocked",
@@ -130,8 +132,11 @@ export const COMMAND_ACCESS_POLICY = {
     export_wallet_backup_file: "full",
     mark_wallet_backup_exported: "full",
     sync_wallet_backup_folder: "full",
+    abandon_dead_quorum_l2_intent: "full",
+    reject_and_return_delayed_bundle: "full",
     sync_backup: "dailyPay",
-    reconcile_restored_wallet_l2: "dailyPay",
+    reconcile_restored_wallet_l2: "full",
+    confirm_restored_voucher_unspent: "full",
     dismiss_wallet_sync_alert: "dailyPay",
     set_wot_max_hops: "dailyPay",
     export_voucher_standard: "dailyPay",
@@ -158,13 +163,14 @@ export const COMMAND_ACCESS_POLICY = {
     mark_message_thread_read: "dailyPay",
     dismiss_message_thread: "dailyPay",
     dismiss_pending_post_item: "dailyPay",
-    confirm_pending_post_payment: "dailyPay",
+    confirm_pending_post_payment: "full",
     verify_recovery_rehearsal: "dailyPay",
     snooze_recovery_rehearsal: "dailyPay",
 
     // Full (requires master password or elevated Full session)
     enable_profile_pin: "full",
     disable_profile_pin: "full",
+    change_profile_password: "full",
     delete_profile: "full",
     create_new_voucher: "full",
     patch_security_policy: "full",
@@ -185,7 +191,10 @@ export const COMMAND_ACCESS_POLICY = {
     revoke_own_sync_server: "full",
     set_selected_upload_syncs: "full",
     save_public_sync: "full",
+    connect_starter_sync: "full",
+    connect_sync_from_list: "full",
     remove_public_sync: "full",
+    delete_public_sync_account: "full",
     reply_detached_signature_via_post: "full",
     export_profile_mnemonic: "full",
     confirm_emergency_sheet_saved: "full",
@@ -204,6 +213,7 @@ export type RegisteredTauriCommand = keyof typeof COMMAND_ACCESS_POLICY;
  */
 export const EXPLICIT_PASSWORD_REAUTH_COMMANDS: ReadonlySet<RegisteredTauriCommand> = new Set([
     "delete_profile",
+    "change_profile_password",
 ]);
 
 export function protectCommandOptions(

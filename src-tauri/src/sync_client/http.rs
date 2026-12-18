@@ -31,6 +31,11 @@ pub(crate) fn normalize_etag_token(raw: &str) -> Option<String> {
     Some(s.to_string())
 }
 
+pub fn slot_content_etag(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(bytes))
+}
+
 pub fn extract_etag(headers: &reqwest::header::HeaderMap) -> Option<String> {
     headers
         .get(reqwest::header::ETAG)
@@ -114,25 +119,15 @@ pub(super) fn append_sync_path(base_url: &str, path: &str) -> Result<String, Syn
     Ok(format!("{}/{}", clean, rel))
 }
 
-/// Attaches `X-Drop-*` authentication headers (and optionally `X-Drop-Prefix`) to `req`.
+/// Attaches `X-Drop-*` authentication headers to `req`.
 pub(super) fn apply_signed_headers(
     req: reqwest::RequestBuilder,
     headers: &SignedDropHeaders,
-    include_prefix: bool,
 ) -> reqwest::RequestBuilder {
-    let mut req = req
-        .header("X-Drop-Pubkey", &headers.pubkey_hex)
+    req.header("X-Drop-Pubkey", &headers.pubkey_hex)
         .header("X-Drop-Timestamp", headers.timestamp.to_string())
         .header("X-Drop-Nonce", &headers.nonce_hex)
-        .header("X-Drop-Signature", &headers.signature_hex);
-    if include_prefix {
-        if let Some(ref prefix) = headers.prefix {
-            if !prefix.is_empty() {
-                req = req.header("X-Drop-Prefix", prefix);
-            }
-        }
-    }
-    req
+        .header("X-Drop-Signature", &headers.signature_hex)
 }
 
 /// Signs an admin operation with a fresh timestamp/nonce and attaches `X-Drop-*` headers.
@@ -147,7 +142,7 @@ pub(super) fn apply_admin_headers(
     let nonce = generate_sync_nonce();
     let signed =
         humoco_market::sign_admin_request(admin_sk, action, channel, timestamp, &nonce, body);
-    apply_signed_headers(req, &signed, false)
+    apply_signed_headers(req, &signed)
 }
 
 /// Parses a trimmed ASCII header value into `T`, returning `None` if missing or invalid.
@@ -328,9 +323,14 @@ pub(super) async fn handle_put_slot_response(
                 .as_ref()
                 .and_then(|v| v.get("slot_ack"))
                 .and_then(|ack| serde_json::from_value::<SlotAckReceipt>(ack.clone()).ok());
+            let companion_cleared = parsed_json
+                .as_ref()
+                .and_then(|v| v.get("companion_cleared").and_then(|b| b.as_bool()))
+                .unwrap_or(false);
             Ok(PutSlotOutcome::Saved {
-                etag: header_etag.or(body_etag),
+                etag: body_etag.or(header_etag),
                 slot_ack,
+                companion_cleared,
             })
         }
         412 => Ok(PutSlotOutcome::PreconditionFailed {

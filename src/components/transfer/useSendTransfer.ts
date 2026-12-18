@@ -5,6 +5,7 @@ import { voucherService } from '../../services/voucherService';
 import { settingsService } from '../../services/settingsService';
 import { backupService } from '../../services/backupService';
 import { marketService } from '../../services/marketService';
+import { protectCommandOptions } from '../../services/commandPolicy';
 import { useSession } from '../../context/SessionContext';
 import { useNavigation } from '../../context/NavigationContext';
 import { useVoucherSelection, parseStrictPositiveDecimal } from '../../hooks/useVoucherSelection';
@@ -862,6 +863,16 @@ export function useSendTransfer({
             (document.getElementById('recipientId') || document.querySelector<HTMLElement>('[data-testid="recipient-search-input"]'))?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
             return;
         }
+        if (ownUserId && isExactSameUserId(state.recipientId, ownUserId)) {
+            dispatch({
+                type: 'SET_FEEDBACK',
+                msg: t(
+                    'error.transfer.selfTransferNotAllowed',
+                    'Übertragungen an genau deine eigene Benutzer-ID sind nicht erlaubt.',
+                ),
+            });
+            return;
+        }
         if (courtesyRedeemMeta && !isExactSameUserId(state.recipientId, courtesyRedeemMeta.creatorId)) {
             dispatch({
                 type: 'SET_FEEDBACK',
@@ -1096,7 +1107,7 @@ export function useSendTransfer({
                         ),
                     });
                 }
-            });
+            }, protectCommandOptions('reconcile_restored_wallet_l2'));
         } catch (err) {
             if (!isMountedRef.current) return;
             logger.error(`Reconcile failed: ${stringifyError(err)}`);

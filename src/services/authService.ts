@@ -10,6 +10,7 @@ export interface SessionStatusDto {
     accessMode: SessionAccessMode | 'locked';
     baseAccessMode: SessionAccessMode | 'locked';
     oneShotGrant?: string | null;
+    clockDriftDetected?: boolean;
 }
 
 export interface ProfilePinStatusDto {
@@ -38,6 +39,11 @@ export interface HandoverArgs {
     folderName: string;
     password?: string;
     targetInstanceId: string;
+}
+
+export interface ChangePasswordResultDto {
+    sessionStatus: SessionStatusDto;
+    pinWasReset: boolean;
 }
 
 export const authService = {
@@ -152,6 +158,18 @@ export const authService = {
     elevateSessionWithPassword: async (masterPassword: string): Promise<SessionStatusDto> => {
         return await invoke<SessionStatusDto>("elevate_session_with_password", {
             masterPassword,
+        });
+    },
+
+    changeProfilePassword: async (
+        oldPassword: string,
+        newPassword: string,
+        folderName?: string
+    ): Promise<ChangePasswordResultDto> => {
+        return await invoke<ChangePasswordResultDto>("change_profile_password", {
+            oldPassword,
+            newPassword,
+            folderName: folderName ?? null,
         });
     },
 };

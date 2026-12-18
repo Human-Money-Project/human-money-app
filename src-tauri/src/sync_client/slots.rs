@@ -43,7 +43,6 @@ pub async fn head_slot_capability(
     client: &reqwest::Client,
     write_url: &str,
     pubkey_hex64: &str,
-    prefix: Option<&str>,
     channel: &str,
 ) -> Result<SyncCapabilityResult, SyncClientError> {
     let clean_url = validated_sync_url(write_url)?;
@@ -53,17 +52,11 @@ pub async fn head_slot_capability(
             channel
         )));
     }
-    let clean_prefix = humoco_market::validate_sync_prefix(prefix)
-        .map_err(|e| SyncClientError::LocalValidation(format!("Invalid slot prefix: {}", e)))?;
 
-    let mut req = client
+    let req = client
         .head(clean_url)
         .header("X-Drop-Pubkey", pubkey_hex64)
         .header("X-Channel", channel);
-
-    if let Some(p) = clean_prefix.as_deref() {
-        req = req.header("X-Drop-Prefix", p);
-    }
 
     let resp = req.send().await.map_err(|e| {
         SyncClientError::Transport(format!(
@@ -112,6 +105,27 @@ pub async fn put_slot(
     blob_bytes: &[u8],
     if_match: Option<&str>,
 ) -> Result<PutSlotOutcome, SyncClientError> {
+    put_slot_with_companion(
+        client,
+        write_url,
+        signed_headers,
+        channel,
+        blob_bytes,
+        if_match,
+        None,
+    )
+    .await
+}
+
+pub async fn put_slot_with_companion(
+    client: &reqwest::Client,
+    write_url: &str,
+    signed_headers: &SignedDropHeaders,
+    channel: &str,
+    blob_bytes: &[u8],
+    if_match: Option<&str>,
+    if_companion_match: Option<&str>,
+) -> Result<PutSlotOutcome, SyncClientError> {
     let clean_url = validated_sync_url(write_url)?;
     if !is_valid_sync_channel(channel) {
         return Err(SyncClientError::LocalValidation(format!(
@@ -119,7 +133,7 @@ pub async fn put_slot(
             channel
         )));
     }
-    let mut req = apply_signed_headers(client.put(clean_url), signed_headers, true)
+    let mut req = apply_signed_headers(client.put(clean_url), signed_headers)
         .header("X-Channel", channel)
         .header("Content-Type", "application/octet-stream");
 
@@ -131,6 +145,17 @@ pub async fn put_slot(
                 SyncClientError::LocalValidation("Invalid If-Match ETag".to_string())
             })?;
             req = req.header("If-Match", format!("\"{}\"", clean));
+        }
+    }
+
+    if let Some(icm) = if_companion_match {
+        if icm == "none" {
+            req = req.header("X-If-Companion-Match", "none");
+        } else {
+            let clean = normalize_etag_token(icm).ok_or_else(|| {
+                SyncClientError::LocalValidation("Invalid X-If-Companion-Match ETag".to_string())
+            })?;
+            req = req.header("X-If-Companion-Match", format!("\"{}\"", clean));
         }
     }
 
@@ -155,8 +180,8 @@ pub async fn delete_slot(
             channel
         )));
     }
-    let req = apply_signed_headers(client.delete(clean_url), signed_headers, true)
-        .header("X-Channel", channel);
+    let req =
+        apply_signed_headers(client.delete(clean_url), signed_headers).header("X-Channel", channel);
     send_delete_request(req, "deleting slot").await
 }
 
@@ -166,7 +191,7 @@ pub async fn delete_account(
     signed_headers: &SignedDropHeaders,
 ) -> Result<(), SyncClientError> {
     let url = append_sync_query(write_url, "account")?;
-    let req = apply_signed_headers(client.delete(&url), signed_headers, false);
+    let req = apply_signed_headers(client.delete(&url), signed_headers);
     send_delete_request(req, "deleting account").await
 }
 
@@ -184,7 +209,7 @@ pub async fn put_media_blob(
             blob_id
         )));
     }
-    let resp = apply_signed_headers(client.put(clean_url), signed_headers, false)
+    let resp = apply_signed_headers(client.put(clean_url), signed_headers)
         .header("X-Channel", "media")
         .header("X-Media-Id", blob_id)
         .header("Content-Type", "application/octet-stream")
@@ -213,8 +238,8 @@ pub async fn delete_media_blob(
             )));
         }
     }
-    let mut req = apply_signed_headers(client.delete(clean_url), signed_headers, false)
-        .header("X-Channel", "media");
+    let mut req =
+        apply_signed_headers(client.delete(clean_url), signed_headers).header("X-Channel", "media");
     if let Some(id) = blob_id {
         req = req.header("X-Media-Id", id);
     }
@@ -375,7 +400,6 @@ pub async fn get_slot_bounded(
     client: &reqwest::Client,
     read_url: &str,
     id: &str,
-    prefix: Option<&str>,
     channel: &str,
     cached_etag: Option<&str>,
     max_bytes: usize,
@@ -386,19 +410,13 @@ pub async fn get_slot_bounded(
             id
         )));
     }
-    let clean_prefix = humoco_market::validate_sync_prefix(prefix)
-        .map_err(|e| SyncClientError::LocalValidation(format!("Invalid slot prefix: {}", e)))?;
     if !is_valid_sync_channel(channel) {
         return Err(SyncClientError::LocalValidation(format!(
             "Invalid sync channel '{}'",
             channel
         )));
     }
-    let slot_key = match clean_prefix.as_deref() {
-        Some(p) => format!("{}_{}", id, p),
-        None => id.to_string(),
-    };
-    let url = append_sync_path(read_url, &format!("{}.{}.bin", slot_key, channel))?;
+    let url = append_sync_path(read_url, &format!("{}.{}.bin", id, channel))?;
 
     let mut req = client.get(&url);
     if let Some(etag) = cached_etag.and_then(normalize_etag_token) {
@@ -427,7 +445,6 @@ pub async fn get_slot(
     client: &reqwest::Client,
     read_url: &str,
     id: &str,
-    prefix: Option<&str>,
     channel: &str,
     cached_etag: Option<&str>,
 ) -> Result<SlotFetchResult, SyncClientError> {
@@ -435,7 +452,6 @@ pub async fn get_slot(
         client,
         read_url,
         id,
-        prefix,
         channel,
         cached_etag,
         MAX_SLOT_BLOB_BODY_BYTES,
@@ -458,7 +474,6 @@ pub async fn get_media_blob(
         client,
         read_url,
         blob_id,
-        None,
         "media",
         None,
         MAX_MEDIA_BLOB_BODY_BYTES,
@@ -486,4 +501,84 @@ pub async fn fetch_text_bounded(
     let bytes = read_response_bytes_bounded(resp, max_bytes, context).await?;
     String::from_utf8(bytes)
         .map_err(|e| SyncClientError::InvalidPayload(format!("Invalid UTF-8 {}: {}", context, e)))
+}
+
+fn validate_pubkey_hex64(pubkey_hex64: &str) -> Result<String, SyncClientError> {
+    let lower = pubkey_hex64.trim().to_ascii_lowercase();
+    if !is_lower_hex_exact(&lower, 64) {
+        return Err(SyncClientError::LocalValidation(
+            "Invalid drop pubkey hex for PoW registration".to_string(),
+        ));
+    }
+    Ok(lower)
+}
+
+pub async fn request_pow_challenge(
+    client: &reqwest::Client,
+    register_url: &str,
+    pubkey_hex64: &str,
+) -> Result<PowChallengeResponse, SyncClientError> {
+    let clean_base = validated_sync_url(register_url)?;
+    let pubkey = validate_pubkey_hex64(pubkey_hex64)?;
+    let url = format!("{}/pow/challenge", clean_base.trim_end_matches('/'));
+    validated_sync_url(&url)?;
+
+    let body = serde_json::json!({ "pubkey": pubkey });
+    let resp = send_sync_request(
+        client.post(&url).json(&body),
+        &format!("requesting PoW challenge from {}", register_url),
+    )
+    .await?;
+
+    read_response_json_bounded(
+        resp,
+        MAX_JSON_META_BODY_BYTES,
+        "parsing PoW challenge response",
+        "Failed to parse PoW challenge JSON",
+    )
+    .await
+}
+
+pub async fn submit_pow_registration(
+    client: &reqwest::Client,
+    register_url: &str,
+    pubkey_hex64: &str,
+    challenge: &str,
+    nonce: &str,
+    signature_hex: &str,
+) -> Result<PowSubmitResponse, SyncClientError> {
+    let clean_base = validated_sync_url(register_url)?;
+    let pubkey = validate_pubkey_hex64(pubkey_hex64)?;
+    let url = format!("{}/pow/submit", clean_base.trim_end_matches('/'));
+    validated_sync_url(&url)?;
+
+    let body = serde_json::json!({
+        "pubkey": pubkey,
+        "challenge": challenge.trim(),
+        "nonce": nonce.trim(),
+        "signature": signature_hex.trim(),
+    });
+    let resp = send_sync_request(
+        client.post(&url).json(&body),
+        &format!("submitting PoW registration to {}", register_url),
+    )
+    .await?;
+
+    read_response_json_bounded(
+        resp,
+        MAX_JSON_META_BODY_BYTES,
+        "parsing PoW submit response",
+        "Failed to parse PoW submit JSON",
+    )
+    .await
+}
+
+pub async fn fetch_bounded_json_list_bytes(
+    client: &reqwest::Client,
+    list_url: &str,
+) -> Result<Vec<u8>, SyncClientError> {
+    let clean_url = validated_sync_url(list_url)?;
+    let context = format!("fetching sync list from {}", clean_url);
+    let resp = send_sync_request(client.get(clean_url), &context).await?;
+    read_response_bytes_bounded(resp, MAX_SYNC_LIST_JSON_BYTES, &context).await
 }

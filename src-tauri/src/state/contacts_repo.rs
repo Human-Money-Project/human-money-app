@@ -21,25 +21,26 @@ impl AppState {
         service: &mut AppService,
         password: Option<&str>,
     ) -> Result<Vec<FrontendContact>, AppFacadeError> {
-        let address_book = if let Some(cached) =
-            self.read_cache_slot_for_service(service, |c| &c.contacts)
-        {
-            cached
-        } else {
-            info!("Fetching all contacts from address book from disk...");
-            let loaded: FrontendAddressBook =
-                load_store_or_default(service, STORE_ADDRESS_BOOK, password).map_err(|e| {
-                    error!("Failed to load address book: {:?}", e);
-                    e
-                })?;
-            self.set_cached_contacts_for_service(service, Some(loaded.clone()));
-            loaded
-        };
+        let address_book =
+            if let Some(cached) = self.read_cache_slot_for_service(service, |c| &c.contacts) {
+                cached
+            } else {
+                info!("Fetching all contacts from address book from disk...");
+                let loaded: FrontendAddressBook =
+                    load_store_or_default(service, STORE_ADDRESS_BOOK, password).map_err(|e| {
+                        error!("Failed to load address book: {:?}", e);
+                        e
+                    })?;
+                self.set_cached_contacts_for_service(service, Some(loaded.clone()));
+                loaded
+            };
 
         let wot_opt = self.cache_wot();
+        let card_store_opt = self.load_card_store_or_cached(service, password).ok();
         let mut contacts: Vec<FrontendContact> = address_book.contacts.into_values().collect();
         for c in contacts.iter_mut() {
             enrich_contact_with_wot(c, wot_opt.as_ref());
+            enrich_contact_with_card(c, card_store_opt.as_ref());
             c.syncs.truncate(humoco_market::MAX_CARD_DROPS);
         }
         contacts.sort_by(|a, b| {
@@ -98,36 +99,19 @@ impl AppState {
         let can_did = canonicalize_did(&contact.did)
             .map_err(|e| AppFacadeError::ValidationFailed(format!("Invalid contact DID: {}", e)))?;
 
-        let own_ids: Option<(String, String)> = service
-            .with_wallet(|w| {
-                let uid = w.get_user_id().trim().to_string();
-                let can = canonicalize_did(&uid).unwrap_or_else(|_| uid.clone());
-                (uid, can)
-            })
+        let own_uid: Option<String> = service
+            .with_wallet(|w| w.get_user_id().trim().to_string())
             .ok();
 
-        if own_ids
+        if own_uid
             .as_ref()
-            .is_some_and(|(own_uid, _)| contact.did == *own_uid)
+            .is_some_and(|uid| contact.did == *uid || can_did == *uid)
         {
             return Err(AppFacadeError::ValidationFailed(
                 "Cannot add your own active profile as a contact".to_string(),
             ));
         }
 
-        let is_own_root = own_ids
-            .as_ref()
-            .is_some_and(|(_, own_can)| *own_can == can_did);
-
-        if is_own_root && contact.trust_level.is_some() {
-            return Err(AppFacadeError::ValidationFailed(
-                "Self trust forbidden: cannot assign a trust level to your own subaccount"
-                    .to_string(),
-            ));
-        }
-
-        // Keep distinct prefixes separate for both own subaccounts and external contacts;
-        // each prefix can carry its own sync endpoints while sharing root WoT trust.
         let keys_to_remove: Vec<String> = address_book
             .contacts
             .keys()
@@ -148,6 +132,11 @@ impl AppState {
             .contacts
             .get(&contact.did)
             .map(|c| c.profile.clone());
+
+        let mut existing_cosigner_veto_pub: Option<String> = address_book
+            .contacts
+            .get(&contact.did)
+            .and_then(|c| c.cosigner_veto_pub.clone());
 
         if let Some(old) = address_book.contacts.get(&contact.did) {
             if contact.added_at.is_empty() {
@@ -175,6 +164,9 @@ impl AppState {
                 }
                 if existing_profile.is_none() {
                     existing_profile = Some(old.profile);
+                }
+                if existing_cosigner_veto_pub.is_none() {
+                    existing_cosigner_veto_pub = old.cosigner_veto_pub;
                 }
             }
         }
@@ -221,48 +213,78 @@ impl AppState {
             }
         }
 
-        // Authoritative sync endpoints:
+        // Authoritative sync endpoints & preserved internal keys:
         // For existing contacts, contact.syncs passed from caller/UI is authoritative.
         // We do NOT revive old sync endpoints.
-        // For new contacts, if contact.syncs is empty, populate from CardStore if a card exists.
+        // Preserve internal cryptographic cosigner_veto_pub unless explicitly supplied.
+        // For new contacts, if contact.syncs / cosigner_veto_pub is empty, populate from CardStore if a card exists.
         if is_existing {
             contact.syncs = merge_contact_syncs(&[], &contact.syncs);
             contact.syncs.truncate(humoco_market::MAX_CARD_DROPS);
+            if contact.cosigner_veto_pub.is_none() {
+                contact.cosigner_veto_pub = existing_cosigner_veto_pub;
+            }
         } else {
-            let card_syncs: Vec<crate::models::FrontendSyncDescriptor> =
-                match self.load_card_store_or_cached(service, password) {
-                    Ok(store) => find_card_in_store(&store, &contact.did)
+            let (card_syncs, card_veto_pub): (
+                Vec<crate::models::FrontendSyncDescriptor>,
+                Option<String>,
+            ) = match self.load_card_store_or_cached(service, password) {
+                Ok(store) => {
+                    enrich_contact_with_card(&mut contact, Some(&store));
+                    find_card_in_store(&store, &contact.did)
                         .map(|sc| {
-                            sanitize_untrusted_sync_descriptors(
-                                &sc.card.payload.drops,
-                                humoco_market::MAX_CARD_DROPS,
+                            let veto_pub = if sc.card.disclosures.is_empty() {
+                                None
+                            } else {
+                                sc.card.payload.cosigner_veto_pub.clone()
+                            };
+                            (
+                                sanitize_untrusted_sync_descriptors(
+                                    &sc.card.payload.drops,
+                                    humoco_market::MAX_CARD_DROPS,
+                                ),
+                                veto_pub,
                             )
                         })
-                        .unwrap_or_default(),
-                    Err(e) => {
-                        log::warn!("Failed to load CardStore during save_contact: {}", e);
-                        Vec::new()
-                    }
-                };
+                        .unwrap_or_default()
+                }
+                Err(e) => {
+                    log::warn!("Failed to load CardStore during save_contact: {}", e);
+                    (Vec::new(), None)
+                }
+            };
 
             let mut all_syncs = Vec::new();
             all_syncs.extend(contact.syncs);
             all_syncs.extend(card_syncs);
             contact.syncs = merge_contact_syncs(&[], &all_syncs);
             contact.syncs.truncate(humoco_market::MAX_CARD_DROPS);
+            if contact.cosigner_veto_pub.is_none() {
+                contact.cosigner_veto_pub = card_veto_pub;
+            }
         }
 
-        // Synchronize TrustRegister if wallet is unlocked (skip for own subaccounts: self-trust is forbidden)
+        // Synchronize TrustRegister if wallet is unlocked
         let mut updated_wot_reg: Option<humoco_wot::TrustRegister> = None;
-        if is_own_root {
-            contact.trust_level = None;
-            contact.desired_hops = None;
-        } else if service.with_wallet(|_| ()).is_ok() {
+        let mut updated_sync_state: Option<super::StoredSyncState> = None;
+        if service.with_wallet(|_| ()).is_ok() {
             let mut reg = self.get_or_load_wot_register(service, password)?;
+            let mut sync_state: super::StoredSyncState =
+                load_store_or_default(service, super::STORE_MARKET_SYNC, password)?;
+            let mut sync_state_dirty = false;
             let now_secs = Utc::now().timestamp().max(0) as u64;
-            let prev_level = reg.own_contacts.get(&can_did).map(|e| e.level).unwrap_or(0);
+            let prev_entry = reg.own_contacts.get(&can_did).cloned();
+            let prev_level = prev_entry.as_ref().map(|e| e.level).unwrap_or(0);
+            let prev_ts = prev_entry.as_ref().map(|e| e.updated_at).unwrap_or(0).max(
+                sync_state
+                    .wot_self_tombstones
+                    .get(&can_did)
+                    .copied()
+                    .unwrap_or(0),
+            );
+            let lamport_ts = now_secs.max(prev_ts.saturating_add(1));
             if !is_existing && contact.trust_level.is_none() {
-                if let Some(existing_entry) = reg.own_contacts.get(&can_did) {
+                if let Some(ref existing_entry) = prev_entry {
                     contact.trust_level = Some(existing_entry.level);
                     contact.desired_hops = Some(existing_entry.desired_hops);
                 }
@@ -282,8 +304,11 @@ impl AppState {
                 } else {
                     reg.policy.own_list_max_hops
                 };
-                reg.set_contact_trust(&can_did, level, hops, now_secs)
+                reg.set_contact_trust(&can_did, level, hops, lamport_ts)
                     .map_err(|e| AppFacadeError::ValidationFailed(e.to_string()))?;
+                if sync_state.clear_wot_self_tombstone(&can_did) {
+                    sync_state_dirty = true;
+                }
                 if level == 0 {
                     self.prune_local_data_on_trust_withdrawal(
                         service,
@@ -303,6 +328,8 @@ impl AppState {
                     .remove_contact_trust(&can_did)
                     .map_err(|e| AppFacadeError::ValidationFailed(e.to_string()))?;
                 if removed {
+                    sync_state.record_wot_self_tombstone(can_did.clone(), lamport_ts);
+                    sync_state_dirty = true;
                     self.prune_local_data_on_trust_withdrawal(
                         service,
                         &mut reg,
@@ -321,6 +348,9 @@ impl AppState {
             }
             if wot_modified {
                 updated_wot_reg = Some(reg);
+            }
+            if sync_state_dirty {
+                updated_sync_state = Some(sync_state);
             }
         }
 
@@ -346,20 +376,14 @@ impl AppState {
             })
             .collect();
 
-        if !is_own_root {
-            for sibling in address_book.contacts.values_mut() {
-                if canonicalize_did(&sibling.did).ok().as_deref() == Some(can_did.as_str()) {
-                    sibling.trust_level = contact.trust_level;
-                    sibling.desired_hops = contact.desired_hops;
-                }
-            }
-        }
-
         address_book.contacts.insert(contact.did.clone(), contact);
 
         batch.contacts(address_book.clone());
         if let Some(reg) = updated_wot_reg {
             batch.wot(reg);
+        }
+        if let Some(sync_state) = updated_sync_state {
+            batch.sync_state(sync_state);
         }
         batch.commit(self, service, password)?;
 
@@ -397,7 +421,7 @@ impl AppState {
             .with_wallet(|w| canonicalize_did(w.get_user_id()).ok())
             .ok()
             .flatten();
-        let is_own_root = can_target.is_some() && own_can_did == can_target;
+        let is_own = can_target.is_some() && own_can_did == can_target;
 
         let keys_to_remove: Vec<String> = address_book
             .contacts
@@ -415,25 +439,27 @@ impl AppState {
             }
         }
 
-        let has_remaining_sibling = can_target.as_ref().is_some_and(|ct| {
-            address_book
-                .contacts
-                .keys()
-                .any(|k| canonicalize_did(k).ok().as_ref() == Some(ct))
-        });
-
-        if !is_own_root && !has_remaining_sibling && service.with_wallet(|_| ()).is_ok() {
+        if !is_own && service.with_wallet(|_| ()).is_ok() {
             let mut reg = self.get_or_load_wot_register(service, password)?;
             let target_key = can_target.as_deref().unwrap_or(did);
-            let prev_level = reg
-                .own_contacts
-                .get(target_key)
-                .map(|e| e.level)
-                .unwrap_or(0);
+            let prev_entry = reg.own_contacts.get(target_key).cloned();
+            let prev_level = prev_entry.as_ref().map(|e| e.level).unwrap_or(0);
             let removed = reg
                 .remove_contact_trust(target_key)
                 .map_err(|e| AppFacadeError::ValidationFailed(e.to_string()))?;
             if removed {
+                let mut sync_state: super::StoredSyncState =
+                    load_store_or_default(service, super::STORE_MARKET_SYNC, password)?;
+                let now_secs = Utc::now().timestamp().max(0) as u64;
+                let prev_ts = prev_entry.as_ref().map(|e| e.updated_at).unwrap_or(0).max(
+                    sync_state
+                        .wot_self_tombstones
+                        .get(target_key)
+                        .copied()
+                        .unwrap_or(0),
+                );
+                let lamport_ts = now_secs.max(prev_ts.saturating_add(1));
+                sync_state.record_wot_self_tombstone(target_key.to_string(), lamport_ts);
                 self.prune_local_data_on_trust_withdrawal(
                     service,
                     &mut reg,
@@ -444,7 +470,9 @@ impl AppState {
                 if reg.own_list_dirty {
                     self.ensure_wot_list_signed(service, &mut reg)?;
                 }
-                self.save_wot_register(service, &reg, password)?;
+                let mut batch = ProfileBatchCommit::new();
+                batch.wot(reg).sync_state(sync_state);
+                batch.commit(self, service, password)?;
                 if prev_level >= 1 {
                     crate::services::market_service::bump_own_card_version_for_eviction(
                         self, service, password,
@@ -564,6 +592,7 @@ impl AppState {
                         );
                         let card_profile = humoco_market::extract_public_profile(&stored.card);
                         let card_coords = humoco_market::extract_card_coordinates(&stored.card);
+                        let card_veto_pub = stored.card.payload.cosigner_veto_pub.clone();
                         let mut changed = self
                             .update_contact_from_card(
                                 service,
@@ -580,13 +609,23 @@ impl AppState {
                                 );
                                 false
                             });
-                        if let Some(ref c) = card_coords {
+                        if card_coords.is_some() || card_veto_pub.is_some() {
                             if let Ok(mut book) = load_store_or_default::<FrontendAddressBook>(
                                 service,
                                 STORE_ADDRESS_BOOK,
                                 password,
                             ) {
-                                if apply_card_coordinates_to_contact(&mut book, &did, Some(c)) {
+                                let coords_changed = card_coords.as_deref().is_some_and(|c| {
+                                    apply_card_coordinates_to_contact(&mut book, &did, Some(c))
+                                });
+                                let veto_changed = card_veto_pub.as_deref().is_some_and(|v| {
+                                    apply_card_cosigner_veto_pub_to_contact(
+                                        &mut book,
+                                        &did,
+                                        Some(v),
+                                    )
+                                });
+                                if coords_changed || veto_changed {
                                     if save_store(service, STORE_ADDRESS_BOOK, &book, password)
                                         .is_ok()
                                     {
@@ -597,6 +636,16 @@ impl AppState {
                             }
                         }
                         let _ = changed;
+                    } else if let Ok(mut book) = load_store_or_default::<FrontendAddressBook>(
+                        service,
+                        STORE_ADDRESS_BOOK,
+                        password,
+                    ) {
+                        if clear_contact_picture_on_card_tombstone(&mut book, &did)
+                            && save_store(service, STORE_ADDRESS_BOOK, &book, password).is_ok()
+                        {
+                            self.set_cached_contacts_for_service(service, Some(book));
+                        }
                     }
                 }
             }
@@ -927,6 +976,7 @@ pub(crate) fn find_card_in_store<'a>(
                 && canonicalize_did(&sc.card.payload.did).ok().as_ref() == Some(&can_target)
         })
         .max_by_key(|sc| sc.card.payload.v)
+        .or_else(|| store.cards.get(&can_target))
         .or_else(|| store.cards.get(trimmed))
 }
 
@@ -1044,6 +1094,39 @@ pub fn apply_card_profile_to_contact(
     changed
 }
 
+fn apply_to_matching_contacts(
+    address_book: &mut FrontendAddressBook,
+    card_did: &str,
+    mut apply_fn: impl FnMut(&mut FrontendContact) -> bool,
+) -> bool {
+    let trimmed_card_did = card_did.trim();
+    if trimmed_card_did.is_empty() {
+        return false;
+    }
+    let mut updated = false;
+    let mut exact_matched = false;
+    for (k, contact) in address_book.contacts.iter_mut() {
+        if k.trim() == trimmed_card_did {
+            exact_matched = true;
+            if apply_fn(contact) {
+                updated = true;
+            }
+        }
+    }
+    if !exact_matched {
+        if let Ok(can_card) = canonicalize_did(trimmed_card_did) {
+            for contact in address_book.contacts.values_mut() {
+                if canonicalize_did(&contact.did).ok().as_ref() == Some(&can_card)
+                    && apply_fn(contact)
+                {
+                    updated = true;
+                }
+            }
+        }
+    }
+    updated
+}
+
 /// Applies ~1 km comfort coordinates extracted from an SdCard onto a contact if non-empty.
 pub(crate) fn apply_card_coordinates_to_contact(
     address_book: &mut FrontendAddressBook,
@@ -1053,31 +1136,78 @@ pub(crate) fn apply_card_coordinates_to_contact(
     let Some(trimmed) = coords.map(str::trim).filter(|s| !s.is_empty()) else {
         return false;
     };
-    let trimmed_card_did = card_did.trim();
-    let mut updated = false;
-    let apply = |contact: &mut FrontendContact, updated: &mut bool| {
+    apply_to_matching_contacts(address_book, card_did, |contact| {
         if contact.profile.coordinates.as_deref() != Some(trimmed) {
             contact.profile.coordinates = Some(trimmed.to_string());
-            *updated = true;
+            true
+        } else {
+            false
         }
+    })
+}
+
+/// Applies the pseudonymous co-signer veto public key extracted from an SdCard onto a contact.
+pub(crate) fn apply_card_cosigner_veto_pub_to_contact(
+    address_book: &mut FrontendAddressBook,
+    card_did: &str,
+    cosigner_veto_pub: Option<&str>,
+) -> bool {
+    let Some(trimmed) = cosigner_veto_pub.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
     };
-    let mut exact_matched = false;
-    for (k, contact) in address_book.contacts.iter_mut() {
-        if k.trim() == trimmed_card_did {
-            exact_matched = true;
-            apply(contact, &mut updated);
+    apply_to_matching_contacts(address_book, card_did, |contact| {
+        if contact.cosigner_veto_pub.as_deref() != Some(trimmed) {
+            contact.cosigner_veto_pub = Some(trimmed.to_string());
+            true
+        } else {
+            false
         }
+    })
+}
+
+/// Enriches an address-book contact's `picture_url` from a known published `CardStore` entry
+/// when the stored contact lacks an avatar. Never applies pictures from empty tombstone cards.
+pub(crate) fn enrich_contact_with_card(
+    contact: &mut FrontendContact,
+    card_store_opt: Option<&humoco_market::CardStore>,
+) {
+    let has_pic = contact
+        .profile
+        .picture_url
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    if has_pic {
+        return;
     }
-    if !exact_matched {
-        if let Ok(can_card) = canonicalize_did(trimmed_card_did) {
-            for contact in address_book.contacts.values_mut() {
-                if canonicalize_did(&contact.did).ok().as_ref() == Some(&can_card) {
-                    apply(contact, &mut updated);
-                }
-            }
-        }
+    let Some(store) = card_store_opt else {
+        return;
+    };
+    let Some(stored) = find_card_in_store(store, &contact.did) else {
+        return;
+    };
+    if stored.card.disclosures.is_empty() {
+        return;
     }
-    updated
+    let card_profile = humoco_market::extract_public_profile(&stored.card);
+    if let Some(pic) = card_profile
+        .picture_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        contact.profile.picture_url = Some(pic.to_string());
+    }
+}
+
+/// Clears cached `picture_url` on matching address-book contacts when a card tombstone arrives.
+pub(crate) fn clear_contact_picture_on_card_tombstone(
+    address_book: &mut FrontendAddressBook,
+    card_did: &str,
+) -> bool {
+    apply_to_matching_contacts(address_book, card_did, |contact| {
+        contact.profile.picture_url.take().is_some()
+    })
 }
 
 pub(crate) fn apply_contact_update_from_card(
@@ -1086,14 +1216,13 @@ pub(crate) fn apply_contact_update_from_card(
     card_syncs: &[crate::models::FrontendSyncDescriptor],
     card_profile: Option<&human_money_core::models::profile::PublicProfile>,
 ) -> bool {
-    let trimmed_card_did = card_did.trim();
     let sanitized_syncs =
         sanitize_untrusted_frontend_sync_descriptors(card_syncs, humoco_market::MAX_CARD_DROPS);
-    if (sanitized_syncs.is_empty() && card_profile.is_none()) || trimmed_card_did.is_empty() {
+    if sanitized_syncs.is_empty() && card_profile.is_none() {
         return false;
     }
-    let mut updated = false;
-    let mut apply_to_contact = |contact: &mut FrontendContact| {
+    apply_to_matching_contacts(address_book, card_did, |contact| {
+        let mut updated = false;
         if !sanitized_syncs.is_empty() {
             let merged = merge_contact_syncs(&contact.syncs, &sanitized_syncs);
             if contact.syncs != merged {
@@ -1106,25 +1235,8 @@ pub(crate) fn apply_contact_update_from_card(
                 updated = true;
             }
         }
-    };
-
-    let mut exact_matched = false;
-    for (k, contact) in address_book.contacts.iter_mut() {
-        if k.trim() == trimmed_card_did {
-            exact_matched = true;
-            apply_to_contact(contact);
-        }
-    }
-    if !exact_matched {
-        if let Ok(can_card) = canonicalize_did(trimmed_card_did) {
-            for contact in address_book.contacts.values_mut() {
-                if canonicalize_did(&contact.did).ok().as_ref() == Some(&can_card) {
-                    apply_to_contact(contact);
-                }
-            }
-        }
-    }
-    updated
+        updated
+    })
 }
 
 pub(crate) fn apply_contact_sync_health_batch(

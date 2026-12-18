@@ -3,14 +3,12 @@ import React, { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { 
     AlertTriangle,
-    Check,
     CheckCheck,
     ShieldAlert, 
     WifiOff, 
     Info, 
     ChevronDown, 
-    ChevronUp,
-    ShieldCheck
+    ChevronUp
 } from "lucide-react";
 import { L2QuorumInfo, L2VerdictState } from "../../types";
 
@@ -19,7 +17,6 @@ export interface L2QuorumBadgeProps {
     status?: L2VerdictState;
     signerCount?: number;
     activeNodesCount?: number;
-    shardId?: number;
     details?: string;
     size?: 'sm' | 'md' | 'lg';
     showDetails?: boolean;
@@ -31,11 +28,8 @@ export interface L2QuorumBadgeProps {
 
 interface StatusConfig {
     labelKey: string;
-    defaultLabel: string;
     sublabelKey: string;
-    defaultSublabel: string;
     merchantHintKey: string;
-    defaultMerchantHint: string;
     badgeStyle: string;
     pillStyle: string;
     borderStyle: string;
@@ -48,11 +42,8 @@ interface StatusConfig {
 const STATUS_CONFIGS: Record<L2VerdictState, StatusConfig> = {
     final: {
         labelKey: "transfer.l2.finalTitle",
-        defaultLabel: "Quorum bestätigt",
         sublabelKey: "transfer.l2.finalSub",
-        defaultSublabel: "Sync-Lock-Komitee",
         merchantHintKey: "transfer.l2.finalHint",
-        defaultMerchantHint: "Vertraute Lock-Server haben den Transfer nach der Grün-Regel abgesichert. Die Ware kann sicher herausgegeben werden.",
         badgeStyle: "bg-emerald-50 border-emerald-200 text-emerald-950 shadow-emerald-500/10",
         pillStyle: "bg-emerald-600 text-white",
         borderStyle: "border-emerald-300",
@@ -61,28 +52,10 @@ const STATUS_CONFIGS: Record<L2VerdictState, StatusConfig> = {
         levelDots: "●●",
         Icon: CheckCheck,
     },
-    provisional: {
-        labelKey: "transfer.l2.provisionalTitle",
-        defaultLabel: "Hohe Sicherheit",
-        sublabelKey: "transfer.l2.provisionalSub",
-        defaultSublabel: "Sync-Lock-Quorum",
-        merchantHintKey: "transfer.l2.provisionalHint",
-        defaultMerchantHint: "Lock-Server haben den Transfer vorläufig abgesichert.",
-        badgeStyle: "bg-emerald-50/70 border-emerald-200/90 text-emerald-900 shadow-emerald-500/5",
-        pillStyle: "bg-emerald-500 text-white",
-        borderStyle: "border-emerald-200",
-        textStyle: "text-emerald-700",
-        iconStyle: "text-emerald-500",
-        levelDots: "●○",
-        Icon: Check,
-    },
     yellow: {
         labelKey: "transfer.l2.yellowTitle",
-        defaultLabel: "Eingeschränkt (Gelb)",
         sublabelKey: "transfer.l2.yellowSub",
-        defaultSublabel: "Unvollständiges Lock-Quorum",
         merchantHintKey: "transfer.l2.yellowHint",
-        defaultMerchantHint: "Es liegen nicht genug Quittungen vertrauter Lock-Server für eine automatische Grün-Freigabe vor. Prüfe die Umstände vor einer Annahme.",
         badgeStyle: "bg-amber-50 border-amber-200 text-amber-950 shadow-amber-500/10",
         pillStyle: "bg-amber-600 text-white",
         borderStyle: "border-amber-300",
@@ -93,11 +66,8 @@ const STATUS_CONFIGS: Record<L2VerdictState, StatusConfig> = {
     },
     conflict: {
         labelKey: "transfer.l2.conflictTitle",
-        defaultLabel: "Doppelausgabe erkannt!",
         sublabelKey: "transfer.l2.conflictSub",
-        defaultSublabel: "Zahlung abgelehnt",
         merchantHintKey: "transfer.l2.conflictHint",
-        defaultMerchantHint: "Alarm: Doppelausgabe! Dieser Gutschein wurde bereits früher oder an einem anderen Ort ausgegeben. Ware keinesfalls herausgeben!",
         badgeStyle: "bg-rose-50 border-rose-200 text-rose-900 shadow-rose-500/10 animate-pulse-subtle",
         pillStyle: "bg-rose-600 text-white",
         borderStyle: "border-rose-300",
@@ -108,11 +78,8 @@ const STATUS_CONFIGS: Record<L2VerdictState, StatusConfig> = {
     },
     offline: {
         labelKey: "transfer.l2.offlineTitle",
-        defaultLabel: "Offline-Zahlung",
         sublabelKey: "transfer.l2.offlineSub",
-        defaultSublabel: "Direktübertragung (ohne Netzabgleich)",
         merchantHintKey: "transfer.l2.offlineHint",
-        defaultMerchantHint: "Keine Server-Verbindung. Die Zahlung wurde direkt von Gerät zu Gerät übertragen. Empfohlen bei persönlichem Vertrauen (z. B. Stammkunden, Kleinstbeträge).",
         badgeStyle: "bg-slate-50 border-slate-200 text-slate-800 shadow-slate-500/10",
         pillStyle: "bg-slate-500 text-white",
         borderStyle: "border-slate-300",
@@ -123,11 +90,8 @@ const STATUS_CONFIGS: Record<L2VerdictState, StatusConfig> = {
     },
     offline_only: {
         labelKey: "transfer.l2.offlineOnlyTitle",
-        defaultLabel: "Nur Offline (N = 0)",
         sublabelKey: "transfer.l2.offlineOnlySub",
-        defaultSublabel: "Kein Lock-Komitee konfiguriert",
         merchantHintKey: "transfer.l2.offlineOnlyHint",
-        defaultMerchantHint: "Dieser Gutschein hat kein Lock-Server-Komitee (N = 0) und wird rein lokal über Layer-1/Vertrauen abgesichert.",
         badgeStyle: "bg-slate-50 border-slate-200 text-slate-800 shadow-slate-500/10",
         pillStyle: "bg-slate-600 text-white",
         borderStyle: "border-slate-300",
@@ -138,11 +102,8 @@ const STATUS_CONFIGS: Record<L2VerdictState, StatusConfig> = {
     },
     unverified: {
         labelKey: "transfer.l2.unverifiedTitle",
-        defaultLabel: "Offline-Zahlung",
         sublabelKey: "transfer.l2.unverifiedSub",
-        defaultSublabel: "Nicht im Netzwerk geprüft",
         merchantHintKey: "transfer.l2.unverifiedHint",
-        defaultMerchantHint: "Keine Server-Verbindung. Die Zahlung wurde direkt von Gerät zu Gerät übertragen. Empfohlen bei persönlichem Vertrauen (z. B. Stammkunden, Kleinstbeträge).",
         badgeStyle: "bg-slate-50 border-slate-200 text-slate-700 shadow-slate-500/10",
         pillStyle: "bg-slate-500 text-white",
         borderStyle: "border-slate-300",
@@ -158,7 +119,6 @@ export const L2QuorumBadge: React.FC<L2QuorumBadgeProps> = ({
     status,
     signerCount,
     activeNodesCount,
-    shardId,
     details,
     size = "md",
     showDetails = false,
@@ -173,21 +133,20 @@ export const L2QuorumBadge: React.FC<L2QuorumBadgeProps> = ({
 
     // These public props are presentation data, not a verifier result. Only when
     // verified checkout integration supplies a trusted boundary (isVerifiedCheckout),
-    // confirmation claims may produce final/provisional badges.
+    // confirmation claims may produce a final badge.
     const claimedStatus = quorum?.status ?? status ?? "unverified";
-    const unsupportedConfirmation = !isVerifiedCheckout && (claimedStatus === 'final' || claimedStatus === 'provisional');
+    const unsupportedConfirmation = !isVerifiedCheckout && claimedStatus === 'final';
     const effectiveStatus: L2VerdictState = unsupportedConfirmation ? 'unverified' : claimedStatus;
     const effectiveSignerCount = unsupportedConfirmation ? undefined : quorum?.signerCount ?? signerCount;
     const effectiveActiveNodes = unsupportedConfirmation ? undefined : quorum?.activeNodesCount ?? activeNodesCount;
-    const effectiveShardId = unsupportedConfirmation ? undefined : quorum?.shardId ?? shardId;
     const effectiveDetails = unsupportedConfirmation ? undefined : quorum?.details ?? details;
 
     const config = STATUS_CONFIGS[effectiveStatus] || STATUS_CONFIGS.unverified;
     const IconComponent = config.Icon;
 
-    const label = t(config.labelKey, config.defaultLabel);
-    const sublabel = t(config.sublabelKey, config.defaultSublabel);
-    const merchantHint = t(config.merchantHintKey, config.defaultMerchantHint);
+    const label = t(config.labelKey);
+    const sublabel = t(config.sublabelKey);
+    const merchantHint = t(config.merchantHintKey);
 
     const sizeClasses = {
         sm: {
@@ -209,11 +168,10 @@ export const L2QuorumBadge: React.FC<L2QuorumBadgeProps> = ({
 
     const statusLabels: Record<L2VerdictState, string> = {
         final: t('transfer.l2.statusFinal'),
-        provisional: t('transfer.l2.statusProvisional'),
-        yellow: t('transfer.l2.statusYellow', 'Eingeschränkt'),
+        yellow: t('transfer.l2.statusYellow'),
         conflict: t('transfer.l2.statusConflict'),
         offline: t('transfer.l2.statusOffline'),
-        offline_only: t('transfer.l2.statusOfflineOnly', 'Offline (N=0)'),
+        offline_only: t('transfer.l2.statusOfflineOnly'),
         unverified: t('transfer.l2.statusUnverified'),
     };
 
@@ -222,9 +180,10 @@ export const L2QuorumBadge: React.FC<L2QuorumBadgeProps> = ({
         ? currentStatusLabel
         : effectiveStatus;
 
-    const quorumRatioText = effectiveSignerCount !== undefined
-        ? t('transfer.l2.serverConfirmations', `${effectiveSignerCount}${effectiveActiveNodes !== undefined ? `/${effectiveActiveNodes}` : ''} Server`, { count: effectiveSignerCount, total: effectiveActiveNodes })
-        : null;
+    const quorumRatioText =
+        effectiveSignerCount !== undefined && effectiveActiveNodes !== undefined
+            ? t('transfer.l2.serverConfirmations', { count: effectiveSignerCount, total: effectiveActiveNodes })
+            : null;
 
     const percentage = (effectiveSignerCount !== undefined && effectiveActiveNodes !== undefined && effectiveActiveNodes > 0)
         ? Math.round((effectiveSignerCount / effectiveActiveNodes) * 100)
@@ -294,10 +253,10 @@ export const L2QuorumBadge: React.FC<L2QuorumBadgeProps> = ({
                         type="button"
                         onClick={() => setIsExpanded(!isExpanded)}
                         aria-expanded={isExpanded}
-                        aria-label={t("transfer.l2.showDetails", "Show Layer 2 details")}
+                        aria-label={t("transfer.l2.showDetails")}
                         data-testid="l2-toggle-details"
                         className="p-1.5 rounded-xl hover:bg-white/80 active:bg-white text-theme-secondary transition-colors cursor-pointer flex items-center gap-1"
-                        title={t("transfer.l2.infoTooltip", "Informationen zum Netzwerkschutz")}
+                        title={t("transfer.l2.infoTooltip")}
                     >
                         <Info size={16} />
                         {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
@@ -316,7 +275,7 @@ export const L2QuorumBadge: React.FC<L2QuorumBadgeProps> = ({
                         <Info size={14} className="shrink-0 mt-0.5 opacity-75" />
                         <div className="space-y-0.5">
                             <p className="font-bold text-[10px] uppercase tracking-wider opacity-90">
-                                {t("transfer.l2.merchantGuidance", "Empfangs-Hinweis")}
+                                {t("transfer.l2.merchantGuidance")}
                             </p>
                             <p className="text-[11px] leading-relaxed font-medium">
                                 {merchantHint}
@@ -325,7 +284,7 @@ export const L2QuorumBadge: React.FC<L2QuorumBadgeProps> = ({
                     </div>
 
                     {/* Collapsible Technical Details: "Technische Diagnose" */}
-                    {(effectiveSignerCount !== undefined || effectiveShardId !== undefined || effectiveDetails) && (
+                    {(effectiveSignerCount !== undefined || effectiveDetails) && (
                         <div className="pt-1">
                             <button
                                 type="button"
@@ -334,7 +293,7 @@ export const L2QuorumBadge: React.FC<L2QuorumBadgeProps> = ({
                                 data-testid="l2-toggle-tech-diagnostics"
                             >
                                 {showTechDetails ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-                                <span>{t("transfer.l2.technicalDiagnostics", "Technische Diagnose")}</span>
+                                <span>{t("transfer.l2.technicalDiagnostics")}</span>
                             </button>
 
                             {showTechDetails && (
@@ -342,7 +301,7 @@ export const L2QuorumBadge: React.FC<L2QuorumBadgeProps> = ({
                                     {percentage !== null && (
                                         <div className="space-y-1">
                                             <div className="flex justify-between font-bold text-theme-secondary">
-                                                <span>{t("transfer.l2.shardConfirmation", "Shard Confirmation")}</span>
+                                                <span>{t("transfer.l2.shardConfirmation")}</span>
                                                 <span className="font-mono">{effectiveSignerCount}/{effectiveActiveNodes} ({percentage}%)</span>
                                             </div>
                                             <div className="w-full bg-black/10 rounded-full h-1.5 overflow-hidden">
@@ -355,18 +314,6 @@ export const L2QuorumBadge: React.FC<L2QuorumBadgeProps> = ({
                                             </div>
                                         </div>
                                     )}
-
-                                    <div className="flex items-center gap-3 font-medium opacity-85">
-                                        {effectiveShardId !== undefined && (
-                                            <span className="bg-white/70 px-2 py-0.5 rounded-md border border-current/10 font-mono">
-                                                {t('transfer.l2.partitionLabel', `Shard #${effectiveShardId}`, { id: effectiveShardId })}
-                                            </span>
-                                        )}
-                                        <span className="flex items-center gap-1">
-                                            <ShieldCheck size={12} />
-                                            {t("transfer.l2.bftQuorum", "Sync-Lock Quorum")}
-                                        </span>
-                                    </div>
 
                                     {effectiveDetails && (
                                         <p className="font-mono opacity-75 italic">

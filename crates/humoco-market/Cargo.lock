@@ -88,9 +88,9 @@ dependencies = [
 
 [[package]]
 name = "antlr4rust"
-version = "0.3.0-rc2"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d240d49ee89063f90fa0cb18aead41a5893cd544a1785983dc3bf5c3d5faa58b"
+checksum = "093d520274bfff7278d776f7ea12981a0a0a6f96db90964658e0f38fc6e9a6a6"
 dependencies = [
  "better_any",
  "bit-set",
@@ -338,28 +338,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "cel-interpreter"
-version = "0.10.0"
+name = "cel"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a76c07820046cc8239526fceec6df147a979ae48644dbad274fc3ce38ab0973b"
+checksum = "ca1e5eda1b0f8476181bed1bfc9232a91d62ff0b9f1bc0e48afff3cbcb5b0b5c"
 dependencies = [
- "cel-parser",
+ "antlr4rust",
  "chrono",
+ "lazy_static",
  "nom",
  "paste",
  "regex",
  "serde",
  "thiserror 1.0.69",
-]
-
-[[package]]
-name = "cel-parser"
-version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "546fb134998490c5c47fc7a29c7535e725d2e403f172040e8f263d0b318bff5f"
-dependencies = [
- "antlr4rust",
- "lazy_static",
 ]
 
 [[package]]
@@ -998,7 +989,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "human_money_core"
-version = "0.5.7"
+version = "0.7.5"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1007,8 +998,7 @@ dependencies = [
  "bip39",
  "blake3",
  "bs58",
- "cel-interpreter",
- "cel-parser",
+ "cel",
  "chacha20poly1305",
  "chrono",
  "clap",
@@ -1046,7 +1036,7 @@ dependencies = [
 
 [[package]]
 name = "humoco-market"
-version = "0.2.6"
+version = "0.4.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -1078,7 +1068,7 @@ dependencies = [
 
 [[package]]
 name = "humoco-proto"
-version = "0.1.2"
+version = "0.2.4"
 dependencies = [
  "bincode",
  "blake3",

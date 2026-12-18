@@ -1,4 +1,3 @@
-use crate::AppState;
 use crate::models::FrontendError;
 use crate::services::balance_service::{
     check_reputation_impl, get_active_asset_classes_impl, get_creator_balances_impl,
@@ -7,12 +6,14 @@ use crate::services::balance_service::{
     get_total_balance_by_currency_impl, get_user_id_impl, get_user_profile_impl,
     get_voucher_details_impl, get_voucher_summaries_impl,
 };
+use crate::AppState;
 
 #[tauri::command]
 pub fn get_active_asset_classes(
+    app: tauri::AppHandle,
     state: tauri::State<AppState>,
 ) -> Result<Vec<crate::models::FrontendAssetClassSummary>, FrontendError> {
-    get_active_asset_classes_impl(&state)
+    get_active_asset_classes_impl(Some(&app), &state)
 }
 
 #[tauri::command]
@@ -29,9 +30,10 @@ pub fn get_user_id(state: tauri::State<AppState>) -> Result<String, FrontendErro
 
 #[tauri::command]
 pub fn get_total_balance_by_currency(
+    app: tauri::AppHandle,
     state: tauri::State<AppState>,
 ) -> Result<Vec<crate::models::FrontendAggregatedBalance>, FrontendError> {
-    get_total_balance_by_currency_impl(&state)
+    get_total_balance_by_currency_impl(Some(&app), &state)
 }
 
 #[tauri::command]

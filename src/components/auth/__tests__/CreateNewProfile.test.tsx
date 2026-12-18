@@ -598,11 +598,11 @@ describe('CreateNewProfile Component', () => {
           profileName: 'Alice',
           mnemonic: mockSeed12,
           passphrase: undefined,
-          userPrefix: undefined,
           password: 'password123',
           localInstanceId: 'test-instance-id',
           language: 'english',
           retainMnemonic: true,
+          isSeedRecovery: false,
           initialReachPreset: 'medium',
           initialSyncTargets: null,
         });

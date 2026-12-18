@@ -261,7 +261,6 @@ fn collect_flush_context(
                 let own_targets = super::collect_post_upload_targets_with_own(
                     &security_policy,
                     own_sync_fe.as_ref(),
-                    id_ctx.my_prefix.as_deref(),
                 );
                 let own_target_by_norm: std::collections::HashMap<String, DropDescriptor> =
                     own_targets
@@ -712,22 +711,10 @@ async fn upload_single_post_target(
     max_slot_bytes: usize,
     now_secs: u64,
 ) -> Result<UploadSlotResult, PostUploadTargetError> {
-    let signer = DropChannelSigner {
-        is_public: sync_desc.slot_id.is_some(),
-        master_seed: &id_ctx.master_seed,
-        my_ed_sk: &id_ctx.my_ed_sk,
-        drop_desc: sync_desc,
-    };
+    let signer = DropChannelSigner::from_identity(id_ctx, sync_desc);
     let id = signer.derive_slot_pubkey()?;
     let nonce = sync_client::generate_sync_nonce();
-    let signed = signer.sign_request(
-        "PUT",
-        "post",
-        id_ctx.my_prefix.as_deref(),
-        now_secs,
-        &nonce,
-        &packed.blob,
-    )?;
+    let signed = signer.sign_request("PUT", "post", now_secs, &nonce, &packed.blob)?;
 
     match sync_client::put_slot(
         client,
@@ -739,29 +726,34 @@ async fn upload_single_post_target(
     )
     .await
     {
-        Ok(PutSlotOutcome::Saved { etag, .. }) => Ok((
-            etag,
+        Ok(PutSlotOutcome::Saved { .. }) => Ok((
+            Some(sync_client::slot_content_etag(&packed.blob)),
             packed.included_tags,
             packed.deferred_tags,
             packed.oversized_tags,
         )),
-        Ok(PutSlotOutcome::PreconditionFailed { current_etag }) => {
+        Ok(PutSlotOutcome::PreconditionFailed { .. }) => {
             // Multi-device conflict: fetch remote slot, priority-merge local additions, and retry once.
-            let (remote_bytes, fetched_etag) = match sync_client::get_slot(
+            let (remote_bytes, retry_if_match_val) = match sync_client::get_slot(
                 client,
                 &sync_desc.read_url,
                 &id,
-                id_ctx.my_prefix.as_deref(),
                 "post",
                 None,
             )
             .await
             {
-                Ok(sync_client::SlotFetchResult::Modified { bytes, etag }) => (Some(bytes), etag),
-                Ok(
-                    sync_client::SlotFetchResult::NotFound
-                    | sync_client::SlotFetchResult::NotModified,
-                ) => (None, None),
+                Ok(sync_client::SlotFetchResult::Modified { bytes, .. }) => {
+                    let content_etag = sync_client::slot_content_etag(&bytes);
+                    (Some(bytes), content_etag)
+                }
+                Ok(sync_client::SlotFetchResult::NotFound) => (None, "none".to_string()),
+                Ok(sync_client::SlotFetchResult::NotModified) => {
+                    return Err(PostUploadTargetError::from(format!(
+                            "Unexpected 304 Not Modified fetching remote post slot for 412 merge from {}",
+                            sync_desc.read_url
+                        )));
+                }
                 Err(e) => {
                     return Err(PostUploadTargetError {
                         message: format!(
@@ -785,15 +777,8 @@ async fn upload_single_post_target(
             })?;
 
             let retry_nonce = sync_client::generate_sync_nonce();
-            let retry_signed = signer.sign_request(
-                "PUT",
-                "post",
-                id_ctx.my_prefix.as_deref(),
-                now_secs,
-                &retry_nonce,
-                &merged.blob,
-            )?;
-            let retry_if_match = fetched_etag.as_deref().or(current_etag.as_deref());
+            let retry_signed =
+                signer.sign_request("PUT", "post", now_secs, &retry_nonce, &merged.blob)?;
 
             match sync_client::put_slot(
                 client,
@@ -801,12 +786,12 @@ async fn upload_single_post_target(
                 &retry_signed,
                 "post",
                 &merged.blob,
-                retry_if_match,
+                Some(retry_if_match_val.as_str()),
             )
             .await
             {
-                Ok(PutSlotOutcome::Saved { etag, .. }) => Ok((
-                    etag,
+                Ok(PutSlotOutcome::Saved { .. }) => Ok((
+                    Some(sync_client::slot_content_etag(&merged.blob)),
                     merged.included_tags,
                     merged.deferred_tags,
                     merged.oversized_tags,
@@ -992,6 +977,18 @@ async fn flush_post_slots_with_scope(
             errors.push("error.sync.rateLimitedDeposit".to_string());
             continue;
         }
+        if state.is_origin_channel_write_unauthorized(
+            &sync_desc.write_url,
+            "post",
+            std::time::Instant::now(),
+        ) {
+            log::debug!(
+                "PoST deposit upload to {} skipped: post channel recently returned HTTP 403",
+                sync_desc.write_url
+            );
+            errors.push("error.sync.unauthorized".to_string());
+            continue;
+        }
 
         let mut effective_post_max_bytes =
             crate::services::sync_engine::channel_reader::ensure_cached_channel_max_bytes(
@@ -999,7 +996,6 @@ async fn flush_post_slots_with_scope(
                 &mut flush_ctx.sync_state,
                 &flush_ctx.id_ctx,
                 sync_desc,
-                flush_ctx.id_ctx.my_prefix.as_deref(),
                 "post",
                 DROP_POST_MAX_BYTES,
             )
@@ -1097,6 +1093,8 @@ async fn flush_post_slots_with_scope(
                         all_deferred_tags.insert(t);
                     }
                     health_updates.push((sync_desc.write_url.clone(), true));
+                    state.clear_write_unauthorized_channel(&sync_desc.write_url, "post");
+                    state.update_sync_quota_exceeded(&sync_desc.write_url, "post", false);
                     if let Some(et) = etag {
                         flush_ctx
                             .slot_etags_by_write_url
@@ -1119,7 +1117,11 @@ async fn flush_post_slots_with_scope(
                         .and_then(|sync_err| sync_err.http_status())
                         == Some(413);
                     if let Some(ref sync_err) = err.sync_error {
-                        state.record_origin_cooldown_for_sync_error(&sync_desc.write_url, sync_err);
+                        state.record_origin_cooldown_for_channel_error(
+                            &sync_desc.write_url,
+                            "post",
+                            sync_err,
+                        );
                         if let Some(secs) = sync_err.retry_after_secs() {
                             max_retry_after_secs =
                                 Some(max_retry_after_secs.map_or(secs, |prev| prev.max(secs)));
@@ -1148,7 +1150,6 @@ async fn flush_post_slots_with_scope(
                                     &mut flush_ctx.sync_state,
                                     &flush_ctx.id_ctx,
                                     sync_desc,
-                                    flush_ctx.id_ctx.my_prefix.as_deref(),
                                     "post",
                                     DROP_POST_MAX_BYTES,
                                 )
@@ -1643,6 +1644,15 @@ pub async fn reply_detached_signature_via_post_impl(
     }
 
     merge_and_save_post_state(state, &session, &mid_baseline, &mut post_state, pw)?;
+    let _ = state.with_session(&session, |service| {
+        if let Err(e) = state.reconcile_app_notices_with_post_state(service, &post_state, pw) {
+            warn!(
+                "Failed to reconcile app notices after signature reply: {}",
+                e.message
+            );
+        }
+        Ok(())
+    });
 
     Ok(FrontendPostDepositResult {
         deposited_to: target_deposited_to,
@@ -1756,11 +1766,8 @@ pub(crate) async fn send_wot_handshake_via_post_with_session(
                         }
                         fe
                     });
-                let reply_syncs = super::collect_own_reply_syncs_with_own(
-                    &security_policy,
-                    own_sync_fe.as_ref(),
-                    human_money_core::crypto::get_prefix_from_user_id(&my_did),
-                );
+                let reply_syncs =
+                    super::collect_own_reply_syncs_with_own(&security_policy, own_sync_fe.as_ref());
                 let now_secs = sync_client::current_unix_timestamp();
 
                 let assertion = WotHandshakeAssertion {
@@ -1882,6 +1889,7 @@ pub async fn accept_wot_handshake_impl(
                         has_peer_list: false,
                         peer_list_updated_at: None,
                         syncs: vec![],
+                        cosigner_veto_pub: None,
                     });
                 contact.trust_level = Some(trust_level);
 
@@ -1926,6 +1934,9 @@ pub async fn accept_wot_handshake_impl(
                     )
                     .map_err(FrontendError::from)?;
 
+                if let Ok(latest_post) = load_post_state_with_service(service, pw) {
+                    let _ = state.reconcile_app_notices_with_post_state(service, &latest_post, pw);
+                }
                 Ok(sender_did)
             },
         )?
@@ -2273,6 +2284,10 @@ async fn send_thread_reply_locked(
 
     let mut updated_thread = thread.clone();
     merge_and_save_post_state(state, session, &baseline, &mut post_state, pw)?;
+    let _ = state.with_session(session, |service| {
+        let _ = state.reconcile_app_notices_with_post_state(service, &post_state, pw);
+        Ok(())
+    });
 
     let own_baseline = post_state.clone();
     let _own_outcome = flush_post_slots_with_scope(
@@ -2337,6 +2352,7 @@ pub async fn send_payment_request_via_post_impl(
 
     let _post_guard = state.post_op_lock.lock().await;
     let mut post_state = load_post_state_for_session(state, &session, pw)?;
+    let baseline = post_state.clone();
     let signing_ctx = load_post_signing_context_for_session(state, &session, pw)?;
 
     let (sender_name, sender_geo, own_wot_list_sd_jwt) = state.with_session_required(
@@ -2457,7 +2473,6 @@ pub async fn send_payment_request_via_post_impl(
         .find(|e| e.msg_id == msg_id)
         .map(|e| e.entry.tag16);
 
-    let baseline = load_post_state_for_session(state, &session, pw)?;
     merge_and_save_post_state(state, &session, &baseline, &mut post_state, pw)?;
 
     let post_flush_baseline = post_state.clone();

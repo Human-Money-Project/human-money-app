@@ -138,14 +138,14 @@ fn sample_envelope(msg_id: &str, byte_len: usize) -> PostEnvelope {
 fn test_post_tag16_and_box_sealing_unauthorized_isolation() {
     let alice_sk = make_key(1);
     let alice_vk = alice_sk.verifying_key();
-    let alice_did = create_user_id(&alice_vk, None).unwrap();
+    let alice_did = create_user_id(&alice_vk).unwrap();
 
     let bob_sk = make_key(2);
     let bob_vk = bob_sk.verifying_key();
 
     let charlie_sk = make_key(3);
     let charlie_vk = charlie_sk.verifying_key();
-    let charlie_did = create_user_id(&charlie_vk, None).unwrap();
+    let charlie_did = create_user_id(&charlie_vk).unwrap();
 
     let envelope = sample_envelope("msg-001", 120);
 
@@ -564,7 +564,7 @@ fn test_auxiliary_payload_validations() {
     );
 
     let alice_sk = make_key(1);
-    let alice_did = create_user_id(&alice_sk.verifying_key(), None).unwrap();
+    let alice_did = create_user_id(&alice_sk.verifying_key()).unwrap();
 
     let handshake = WotHandshakeAssertion {
         sender_did: alice_did.clone(),
