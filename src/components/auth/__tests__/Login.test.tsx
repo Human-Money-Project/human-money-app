@@ -682,6 +682,24 @@ describe('Login Component', () => {
             : [{ profileName: 'Solo Alice', folderName: 'solo_folder', userId: 'did:key:zSolo' }]
         );
       }
+      if (cmd === 'get_active_recovery_session') {
+        return Promise.resolve({
+          sasCode: '123456',
+          createdAt: 1700000000,
+          nameHint: 'Solo Alice',
+          requestUri: 'humoco://recovery-req?x=1',
+          sessionMode: 'reset_local_password',
+          targetFolderName: 'solo_folder',
+          ownerDid: 'did:key:zSolo',
+          ownerDisplayName: 'Solo Alice',
+          rotationEpoch: 1,
+          thresholdM: 2,
+          totalN: 3,
+          collectedCount: 0,
+          questionIds: null,
+          hasEnoughShares: false,
+        });
+      }
       if (cmd === 'get_profile_pin_status') {
         return Promise.resolve({
           enabled: true,
@@ -718,6 +736,7 @@ describe('Login Component', () => {
     const trashButton = await screen.findByTitle(/Delete Profile/i);
     await waitFor(() => {
       expect(screen.getByTestId('login-pin-input')).toBeInTheDocument();
+      expect(screen.getByTestId('login-resume-social-banner')).toBeInTheDocument();
     });
     const listCallsBeforeDelete = listCalls;
 
@@ -747,6 +766,7 @@ describe('Login Component', () => {
       expect(screen.getByText('Open / Restore Existing Profile')).toBeInTheDocument();
     });
     expect(screen.queryByText('Protocol Alert')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('login-resume-social-banner')).not.toBeInTheDocument();
     expect(mockOnSwitchToCreate).not.toHaveBeenCalled();
     expect(listCalls - listCallsBeforeDelete).toBe(1);
     expect(localStorage.getItem('humoco_first_steps_dismissed_did:key:zSolo')).toBeNull();
@@ -803,6 +823,7 @@ describe('Login Component', () => {
       expect(screen.getByLabelText(/Select Profile/i)).toHaveValue('profile2');
     });
     expect(screen.queryByText('Protocol Alert')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('login-resume-social-banner')).not.toBeInTheDocument();
     expect(mockOnSwitchToCreate).not.toHaveBeenCalled();
   });
 });

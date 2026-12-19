@@ -34,10 +34,11 @@ export const DangerZoneCard: React.FC = () => {
         setDeleteError('');
         try {
             const profiles = await authService.listProfiles();
+            let ownUserId: string | null = null;
             let active = folderName ? profiles.find((p) => p.folderName === folderName) : undefined;
             if (!active) {
                 try {
-                    const ownUserId = await profileService.getUserId();
+                    ownUserId = await profileService.getUserId();
                     if (ownUserId) {
                         active = profiles.find((p) => p.userId && p.userId === ownUserId);
                     }
@@ -55,7 +56,7 @@ export const DangerZoneCard: React.FC = () => {
                 folderName: active.folderName,
                 password: deletePassword,
             });
-            clearFirstStepsDismissed(active.userId);
+            clearFirstStepsDismissed(active.userId ?? ownUserId);
             clearFirstStepsDismissed(active.folderName);
             setIsDeleteModalOpen(false);
             setDeletePassword('');

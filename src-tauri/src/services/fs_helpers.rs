@@ -331,6 +331,7 @@ pub(crate) fn resolve_or_create_fallback_instance_id_in_dir(
     }
 
     create_dir_all_restricted(app_config_dir).map_err(|e| e.to_string())?;
+    exclude_path_from_os_backup(app_config_dir);
     let new_id = uuid::Uuid::new_v4().to_string();
 
     let mut opts = OpenOptions::new();

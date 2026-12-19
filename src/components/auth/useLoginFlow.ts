@@ -374,6 +374,9 @@ export function useLoginFlow({
             setShowSupersededUI(false);
             setShowCloneUI(false);
             setReclaimError('');
+            setActiveSocialSession((prev) =>
+                prev?.targetFolderName === targetFolder ? null : prev
+            );
             setFeedback(t('profile.deletedSuccess'), 'success');
             try {
                 const availableProfiles = await authService.listProfiles();
@@ -381,11 +384,9 @@ export function useLoginFlow({
                 setSelectedProfile(availableProfiles[0]?.folderName ?? '');
             } catch (listErr) {
                 logger.warn(`Failed to refresh profiles after delete: ${stringifyError(listErr)}`);
-                setProfiles((prev) => {
-                    const remaining = prev.filter((p) => p.folderName !== targetFolder);
-                    setSelectedProfile(remaining[0]?.folderName ?? '');
-                    return remaining;
-                });
+                const remaining = profiles.filter((p) => p.folderName !== targetFolder);
+                setProfiles(remaining);
+                setSelectedProfile(remaining[0]?.folderName ?? '');
             }
         } catch (e) {
             const errorMsg = `${t('profile.purgeFailure')}: ${translateError(e, t)}`;
