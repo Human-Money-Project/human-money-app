@@ -19,7 +19,14 @@ import {
     notifySyncStatusUpdated,
 } from '../../utils/syncEvents';
 import { tourBridge } from '../../utils/tourBridge';
-import type { SecurityLockdownKind } from './types';
+import type { SecurityLockdownDetails, SecurityLockdownKind } from './types';
+
+interface SecurityLockdownEventPayload {
+    reason: 'handover' | 'clone' | 'fork';
+    targetEpoch?: number;
+    isSeedRecovery?: boolean;
+    mirrorUrl?: string;
+}
 
 interface UseSessionEventBridgeParams {
     isAuthenticated: boolean;
@@ -34,6 +41,7 @@ interface UseSessionEventBridgeParams {
     setProfileName: Dispatch<SetStateAction<string>>;
     setDisplayProfileName: Dispatch<SetStateAction<string>>;
     setUserAvatarUrl: Dispatch<SetStateAction<string | null>>;
+    triggerSecurityLockdown: (kind: SecurityLockdownKind, details?: SecurityLockdownDetails) => void;
 }
 
 export function useSessionEventBridge({
@@ -49,6 +57,7 @@ export function useSessionEventBridge({
     setProfileName,
     setDisplayProfileName,
     setUserAvatarUrl,
+    triggerSecurityLockdown,
 }: UseSessionEventBridgeParams) {
     const syncNetworkStatusNow = useCallback(() => {
         if (typeof navigator === 'undefined') return;
@@ -157,6 +166,26 @@ export function useSessionEventBridge({
                 register<unknown>('humoco://conflicts-updated', () => {
                     emitAppEvent(APP_EVENTS.CONFLICTS_UPDATED);
                 }),
+                register<SecurityLockdownEventPayload | null>(
+                    'humoco://security-lockdown',
+                    (payload) => {
+                        if (
+                            !payload ||
+                            (payload.reason !== 'handover' &&
+                                payload.reason !== 'clone' &&
+                                payload.reason !== 'fork')
+                        ) {
+                            return;
+                        }
+                        hasCachedSessionRef.current = false;
+                        setHasCachedSession(false);
+                        emitAppEvent(APP_EVENTS.SESSION_LOCKED);
+                        triggerSecurityLockdown(payload.reason, {
+                            targetEpoch: payload.targetEpoch,
+                            isSeedRecovery: payload.isSeedRecovery,
+                        });
+                    },
+                ),
             ]);
         };
 
@@ -167,7 +196,7 @@ export function useSessionEventBridge({
                 unlisten();
             }
         };
-    }, []);
+    }, [hasCachedSessionRef, setHasCachedSession, triggerSecurityLockdown]);
 
     useEffect(() => {
         let active = true;

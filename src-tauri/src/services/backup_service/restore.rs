@@ -319,6 +319,12 @@ pub(crate) async fn finalize_restored_wallet_and_reconcile_l2(
         );
     }
 
+    state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+        seal: true,
+        seal_net_immediate: true,
+        ..Default::default()
+    });
+
     Ok((
         FrontendRestoreOutcomeDto {
             folder_name: outcome.folder_name,

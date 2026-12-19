@@ -871,11 +871,18 @@ pub async fn complete_social_recovery_impl(
     )
     .await?
     {
-        SyncRestoreOutcome::Completed(dto) => return Ok(*dto),
+        SyncRestoreOutcome::Completed(dto) => {
+            state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+                seal: true,
+                seal_net_immediate: true,
+                ..Default::default()
+            });
+            return Ok(*dto);
+        }
         SyncRestoreOutcome::ProceedSeedOnly { resolved_targets } => resolved_targets,
     };
 
-    create_seed_only_recovered_profile(
+    let dto = create_seed_only_recovered_profile(
         profile_name,
         &phrase,
         normalized_bip39_passphrase,
@@ -891,5 +898,11 @@ pub async fn complete_social_recovery_impl(
         wallet_data_dir,
         state,
     )
-    .await
+    .await?;
+    state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+        seal: true,
+        seal_net_immediate: true,
+        ..Default::default()
+    });
+    Ok(dto)
 }

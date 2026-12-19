@@ -11,11 +11,21 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
 use crate::models::MarketSyncStatus;
-use crate::services::{backup_service, l2_anchor_service, post_service, sync_engine};
+use crate::services::{
+    backup_service, hmnn_service, l2_anchor_service, post_service, seal_sync, sync_engine,
+};
 use crate::state::{AppState, SyncWakeRequest};
 
 pub const SEAL_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 pub const SEAL_INITIAL_DELAY: Duration = Duration::from_secs(1);
+
+pub const SEAL_NET_INITIAL_DELAY: Duration = Duration::from_secs(2);
+pub const SEAL_NET_POLL_INTERVAL: Duration = Duration::from_secs(75);
+pub const SEAL_NET_VISIBILITY_COOLDOWN: Duration = Duration::from_secs(15);
+pub const SEAL_UPLOAD_DEBOUNCE: Duration = Duration::from_secs(4);
+
+pub const HMNN_ANCHOR_INITIAL_DELAY: Duration = Duration::from_secs(4);
+pub const HMNN_ANCHOR_POLL_INTERVAL: Duration = Duration::from_secs(90);
 
 pub const LOCAL_BACKUP_INITIAL_DELAY: Duration = Duration::from_secs(3);
 pub const LOCAL_BACKUP_PERIODIC_INTERVAL: Duration = Duration::from_secs(60);
@@ -67,6 +77,11 @@ fn should_throttle_sync_backup(
 pub(crate) struct CoordinatorSchedule {
     pub active_generation: u64,
     pub next_seal_at: Option<Instant>,
+    pub next_seal_net_at: Option<Instant>,
+    pub last_seal_net_at: Option<Instant>,
+    pub seal_net_force_upload: bool,
+    pub next_hmnn_anchor_at: Option<Instant>,
+    pub last_hmnn_anchor_at: Option<Instant>,
     pub next_local_backup_at: Option<Instant>,
     pub next_sync_backup_at: Option<Instant>,
     pub next_sync_backup_forced: bool,
@@ -92,6 +107,11 @@ impl CoordinatorSchedule {
     pub fn reset_for_session(&mut self, generation: u64, now: Instant) {
         self.active_generation = generation;
         self.next_seal_at = Some(now + SEAL_INITIAL_DELAY);
+        self.next_seal_net_at = Some(now + SEAL_NET_INITIAL_DELAY);
+        self.last_seal_net_at = None;
+        self.seal_net_force_upload = false;
+        self.next_hmnn_anchor_at = Some(now + HMNN_ANCHOR_INITIAL_DELAY);
+        self.last_hmnn_anchor_at = None;
         self.next_local_backup_at = Some(now + LOCAL_BACKUP_INITIAL_DELAY);
         self.next_sync_backup_at = Some(now + SYNC_BACKUP_INITIAL_DELAY);
         self.next_sync_backup_forced = false;
@@ -116,6 +136,11 @@ impl CoordinatorSchedule {
     pub fn clear(&mut self) {
         self.active_generation = 0;
         self.next_seal_at = None;
+        self.next_seal_net_at = None;
+        self.last_seal_net_at = None;
+        self.seal_net_force_upload = false;
+        self.next_hmnn_anchor_at = None;
+        self.last_hmnn_anchor_at = None;
         self.next_local_backup_at = None;
         self.next_sync_backup_at = None;
         self.next_sync_backup_forced = false;
@@ -221,6 +246,18 @@ impl CoordinatorSchedule {
             self.post_idle_rounds = 0;
             self.post_respect_cooldown = true;
             self.next_post_at = Some(now);
+            if self
+                .last_seal_net_at
+                .is_none_or(|t| now.saturating_duration_since(t) >= SEAL_NET_VISIBILITY_COOLDOWN)
+            {
+                self.next_seal_net_at = Some(now);
+            }
+            if self
+                .last_hmnn_anchor_at
+                .is_none_or(|t| now.saturating_duration_since(t) >= SEAL_NET_VISIBILITY_COOLDOWN)
+            {
+                self.next_hmnn_anchor_at = Some(now);
+            }
             if let Some(last_m) = self.last_market_at {
                 let desired = (last_m + MARKET_PERIODIC_INTERVAL).max(now);
                 if self.next_market_at.is_none_or(|prev| prev > desired) {
@@ -257,6 +294,20 @@ impl CoordinatorSchedule {
     pub fn apply_wake(&mut self, wake: SyncWakeRequest, now: Instant) {
         if wake.seal {
             self.next_seal_at = Some(now);
+            let target = now + SEAL_UPLOAD_DEBOUNCE;
+            self.next_seal_net_at = Some(
+                self.next_seal_net_at
+                    .map_or(target, |prev| prev.min(target)),
+            );
+            self.next_hmnn_anchor_at = Some(
+                self.next_hmnn_anchor_at
+                    .map_or(target, |prev| prev.min(target)),
+            );
+        }
+        if wake.seal_net_immediate {
+            self.seal_net_force_upload = true;
+            self.next_seal_net_at = Some(now);
+            self.next_hmnn_anchor_at = Some(now);
         }
         if wake.local_backup {
             let target = now + LOCAL_BACKUP_DEBOUNCE;
@@ -310,6 +361,12 @@ impl CoordinatorSchedule {
         }
 
         if is_online {
+            if let Some(at) = self.next_seal_net_at {
+                earliest = Some(earliest.map_or(at, |e| e.min(at)));
+            }
+            if let Some(at) = self.next_hmnn_anchor_at {
+                earliest = Some(earliest.map_or(at, |e| e.min(at)));
+            }
             if let Some(at) = self.next_post_at {
                 earliest = Some(earliest.map_or(at, |e| e.min(at)));
             }
@@ -455,6 +512,17 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                 Ok(status) if status == "PendingUpload" => {
                     log::debug!("Seal check detected PendingUpload; scheduling backup");
                     schedule.next_local_backup_at = Some(now);
+                    let debounced = now + SEAL_UPLOAD_DEBOUNCE;
+                    schedule.next_seal_net_at = Some(
+                        schedule
+                            .next_seal_net_at
+                            .map_or(debounced, |prev| prev.min(debounced)),
+                    );
+                    schedule.next_hmnn_anchor_at = Some(
+                        schedule
+                            .next_hmnn_anchor_at
+                            .map_or(debounced, |prev| prev.min(debounced)),
+                    );
                     if !schedule.sync_backup_deferred_for_wifi
                         && !schedule.sync_backup_no_targets
                         && schedule.sync_backup_consecutive_failures == 0
@@ -468,6 +536,71 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                     log::warn!("Seal status check failed [{}]: {}", e.code, e.message);
                 }
             }
+        }
+
+        // 1b. Lightweight 16 KiB Postbox `seal` live check (independent of backup & wifi_only)
+        let ctrl = state.sync_control_snapshot();
+        let now_seal_net = Instant::now();
+        if ctrl.is_online
+            && schedule.next_seal_net_at.is_some_and(|t| now_seal_net >= t)
+            && is_session_active_for_generation(&state, generation)
+        {
+            let force_upload = std::mem::take(&mut schedule.seal_net_force_upload);
+            schedule.last_seal_net_at = Some(now_seal_net);
+            schedule.next_seal_net_at =
+                Some(now_seal_net + jitter_duration(SEAL_NET_POLL_INTERVAL, SYNC_JITTER_FACTOR_BP));
+            match seal_sync::poll_and_sync_seal_impl(&state, Some(&app), None, force_upload).await {
+                Ok(res) if res.locked_down => {
+                    schedule.clear();
+                    continue;
+                }
+                Ok(res) if !res.errors.is_empty() => {
+                    log::debug!(
+                        "Seal channel sync finished with {} error(s)",
+                        res.errors.len()
+                    );
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    log::warn!("Seal channel sync failed [{}]: {}", e.code, e.message);
+                }
+            }
+        }
+
+        if !is_session_active_for_generation(&state, generation) {
+            continue;
+        }
+
+        // 1c. HMNN virtual-voucher wallet state anchor check & 0-stamp hop update
+        let ctrl = state.sync_control_snapshot();
+        let now_hmnn = Instant::now();
+        if ctrl.is_online
+            && schedule.next_hmnn_anchor_at.is_some_and(|t| now_hmnn >= t)
+            && is_session_active_for_generation(&state, generation)
+        {
+            schedule.last_hmnn_anchor_at = Some(now_hmnn);
+            schedule.next_hmnn_anchor_at =
+                Some(now_hmnn + jitter_duration(HMNN_ANCHOR_POLL_INTERVAL, SYNC_JITTER_FACTOR_BP));
+            match hmnn_service::sync_hmnn_wallet_state_anchor_impl(&state, Some(&app), None).await {
+                Ok(res) if res.locked_down => {
+                    schedule.clear();
+                    continue;
+                }
+                Ok(res) if !res.errors.is_empty() => {
+                    log::debug!(
+                        "HMNN state anchor sync finished with {} error(s)",
+                        res.errors.len()
+                    );
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    log::warn!("HMNN state anchor sync failed [{}]: {}", e.code, e.message);
+                }
+            }
+        }
+
+        if !is_session_active_for_generation(&state, generation) {
+            continue;
         }
 
         // 2. Local folder Auto-Backup (runs offline as well, executes sync I/O on blocking pool)
@@ -791,6 +924,8 @@ mod tests {
 
         // Online includes both remote and local jobs, picking whichever is earliest
         sched.next_seal_at = Some(t0 + Duration::from_secs(120));
+        sched.next_seal_net_at = Some(t0 + Duration::from_secs(120));
+        sched.next_hmnn_anchor_at = Some(t0 + Duration::from_secs(120));
         sched.next_local_backup_at = Some(t0 + Duration::from_secs(5));
         assert_eq!(sched.earliest_due(true), Some(t0 + POST_INITIAL_DELAY));
         sched.next_post_at = Some(t0 + Duration::from_secs(120));

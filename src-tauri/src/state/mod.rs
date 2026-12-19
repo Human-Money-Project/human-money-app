@@ -40,9 +40,9 @@ pub use storage::{
     prepare_outgoing_history_and_bundle_companions, prepare_receive_history_companion,
     record_known_head_receipts, BackupMirrorState, CachedPeerPostSalt, CompanionBlobBatch,
     KnownLockHeadsState, OutboxMessageClass, OutgoingCompanionBatch, PostOutboxEntry,
-    StoredBackupSyncState, StoredClubSlotHint, StoredPendingNonContactPayment,
+    SealMirrorState, StoredBackupSyncState, StoredClubSlotHint, StoredPendingNonContactPayment,
     StoredPendingTolerancePayment, StoredPostPollCache, StoredPostState, StoredPrecommitL2Evidence,
-    StoredSyncAdmin, StoredSyncRelocationState, StoredSyncState,
+    StoredSealSyncState, StoredSyncAdmin, StoredSyncRelocationState, StoredSyncState,
 };
 pub use store_registry::*;
 pub use wot_repo::{canonicalize_did, DidWotSigner};
@@ -64,6 +64,8 @@ pub struct SyncWakeRequest {
     #[serde(default)]
     pub seal: bool,
     #[serde(default)]
+    pub seal_net_immediate: bool,
+    #[serde(default)]
     pub local_backup: bool,
     #[serde(default)]
     pub sync_backup: bool,
@@ -82,6 +84,7 @@ pub struct SyncWakeRequest {
 impl SyncWakeRequest {
     pub fn merge(&mut self, other: Self) {
         self.seal |= other.seal;
+        self.seal_net_immediate |= other.seal_net_immediate;
         self.local_backup |= other.local_backup;
         self.sync_backup |= other.sync_backup;
         self.sync_backup_force |= other.sync_backup_force;
@@ -93,6 +96,7 @@ impl SyncWakeRequest {
 
     pub fn is_empty(&self) -> bool {
         !(self.seal
+            || self.seal_net_immediate
             || self.local_backup
             || self.sync_backup
             || self.sync_backup_force

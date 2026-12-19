@@ -2492,6 +2492,10 @@ fn test_sync_wake_request_is_empty_and_merge_each_flag() {
             ..Default::default()
         },
         super::SyncWakeRequest {
+            seal_net_immediate: true,
+            ..Default::default()
+        },
+        super::SyncWakeRequest {
             sync_members: true,
             ..Default::default()
         },
@@ -2520,6 +2524,7 @@ fn test_sync_wake_request_is_empty_and_merge_each_flag() {
         combined,
         super::SyncWakeRequest {
             seal: true,
+            seal_net_immediate: true,
             local_backup: true,
             sync_backup: true,
             sync_backup_force: true,

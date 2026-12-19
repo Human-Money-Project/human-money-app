@@ -81,8 +81,14 @@ pub const STORE_KNOWN_LOCK_HEADS: StoreSpec<crate::state::KnownLockHeadsState> =
     StoreSpec::new(StorageTier::DeviceState, "known_lock_heads");
 pub const STORE_INTERNAL_LIFECYCLE: StoreSpec<crate::settings::InternalLifecycleState> =
     StoreSpec::new(StorageTier::DeviceState, "internal_lifecycle_state");
-pub const STORE_HMNN_CELL_STATE: StoreSpec<human_money_core::services::hmnn_client::HmnnDeviceState> =
-    StoreSpec::new(StorageTier::DeviceState, "hmnn_cell_state");
+pub const STORE_HMNN_CELL_STATE: StoreSpec<
+    human_money_core::services::hmnn_client::HmnnDeviceState,
+> = StoreSpec::new(StorageTier::DeviceState, "hmnn_cell_state");
+pub const STORE_SEAL_SYNC_STATE: StoreSpec<crate::state::StoredSealSyncState> =
+    StoreSpec::new(StorageTier::DeviceState, "seal_sync_state");
+pub const STORE_HMNN_STATE_ANCHOR: StoreSpec<
+    human_money_core::services::wallet_state_anchor::WalletStateAnchorState,
+> = StoreSpec::new(StorageTier::DeviceState, "hmnn_state_anchor");
 
 // =============================================================================
 // StorageTier::Cache (5 encrypted local caches, excluded from backup, clearable)

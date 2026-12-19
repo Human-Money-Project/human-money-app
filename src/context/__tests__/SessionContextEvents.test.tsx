@@ -1,6 +1,6 @@
 import { render, act, waitFor } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { SessionProvider } from '../SessionContext';
+import { SessionProvider, useSession } from '../SessionContext';
 import { rateLimitManager } from '../../sync/rateLimitManager';
 import { dispatchBackupUpdated } from '../../sync/syncBridge';
 import { APP_EVENTS } from '../../utils/appEvents';
@@ -371,10 +371,71 @@ describe('SessionContext Tauri event bridge', () => {
     );
 
     await waitFor(() => {
-      expect(eventListeners.size).toBe(5);
+      expect(eventListeners.size).toBe(6);
     });
 
     unmount();
     expect(eventListeners.size).toBe(0);
+  });
+
+  it('triggers immediate security lockdown and SESSION_LOCKED on humoco://security-lockdown for handover, clone, and fork', async () => {
+    let latestSession: ReturnType<typeof useSession> | null = null;
+    function Observer() {
+      latestSession = useSession();
+      return null;
+    }
+
+    render(
+      <SessionProvider>
+        <Observer />
+      </SessionProvider>
+    );
+
+    await waitFor(() => {
+      expect(eventListeners.has('humoco://security-lockdown')).toBe(true);
+    });
+
+    const lockedEvents: number[] = [];
+    const onLocked = () => lockedEvents.push(lockedEvents.length + 1);
+    window.addEventListener(APP_EVENTS.SESSION_LOCKED, onLocked);
+
+    try {
+      await act(async () => {
+        eventListeners.get('humoco://security-lockdown')!({
+          payload: { reason: 'unknown_reason' },
+        });
+      });
+      expect(latestSession!.isForkLocked).toBe(false);
+      expect(latestSession!.lockdownKind).toBeNull();
+      expect(lockedEvents.length).toBe(0);
+
+      await act(async () => {
+        eventListeners.get('humoco://security-lockdown')!({
+          payload: { reason: 'handover', targetEpoch: 4, isSeedRecovery: true },
+        });
+      });
+      expect(latestSession!.isForkLocked).toBe(true);
+      expect(latestSession!.lockdownKind).toBe('handover');
+      expect(latestSession!.lockdownDetails).toEqual({ targetEpoch: 4, isSeedRecovery: true });
+      expect(lockedEvents.length).toBe(1);
+
+      await act(async () => {
+        eventListeners.get('humoco://security-lockdown')!({
+          payload: { reason: 'clone' },
+        });
+      });
+      expect(latestSession!.lockdownKind).toBe('clone');
+      expect(lockedEvents.length).toBe(2);
+
+      await act(async () => {
+        eventListeners.get('humoco://security-lockdown')!({
+          payload: { reason: 'fork' },
+        });
+      });
+      expect(latestSession!.lockdownKind).toBe('fork');
+      expect(lockedEvents.length).toBe(3);
+    } finally {
+      window.removeEventListener(APP_EVENTS.SESSION_LOCKED, onLocked);
+    }
   });
 });

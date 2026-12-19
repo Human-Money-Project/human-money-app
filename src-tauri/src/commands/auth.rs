@@ -315,6 +315,12 @@ pub fn login(
             state.commit_profile_lock(pending_lock);
             drop(service);
 
+            state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+                seal: true,
+                seal_net_immediate: true,
+                ..Default::default()
+            });
+
             if integrity_valid {
                 crate::services::common::spawn_pending_l2_reconciliation(&app, session, &password);
             }
@@ -527,6 +533,12 @@ pub(crate) fn handover_to_this_device_impl(
             );
             state.commit_profile_lock(pending_lock);
             drop(service);
+
+            state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+                seal: true,
+                seal_net_immediate: true,
+                ..Default::default()
+            });
 
             if integrity_valid {
                 if let Some(app_handle) = app {

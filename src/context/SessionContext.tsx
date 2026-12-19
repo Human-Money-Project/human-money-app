@@ -125,6 +125,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setProfileName,
         setDisplayProfileName,
         setUserAvatarUrl,
+        triggerSecurityLockdown,
     });
 
     const applySessionStatus = useCallback(

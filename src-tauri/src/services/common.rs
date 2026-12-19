@@ -255,7 +255,7 @@ pub(crate) fn load_standard_selection_rules(
     standard_rules
 }
 
-fn own_sync_to_frontend_descriptor(
+pub(crate) fn own_sync_to_frontend_descriptor(
     d: &humoco_market::DropDescriptor,
     own_sunset_at: Option<u64>,
 ) -> Option<crate::models::FrontendSyncDescriptor> {

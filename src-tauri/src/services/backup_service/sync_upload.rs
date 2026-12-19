@@ -196,28 +196,33 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
         state.authorize_and_begin_session_secret(crate::state::RequiredAccess::DailyPay, None)?;
     let pw = resolved_pw.as_deref().map(String::as_str);
     let all_sync_targets_unauthorized = state.is_sync_backup_all_targets_unauthorized();
-    let (security_policy, mut lifecycle, has_own_sync, mut seal_pending_upload, mut current_seal_hash) = state
-        .with_session_required(
-            &session,
-            "Active wallet session changed before auto-backup sync",
-            |service| {
-                let sp = state
-                    .get_or_load_security_policy(service, pw)
-                    .map_err(FrontendError::from)?;
-                let lc = state
-                    .get_or_load_internal_lifecycle(service, pw)
-                    .map_err(FrontendError::from)?;
-                let has_own = state
-                    .get_or_load_own_sync_descriptor(service, pw)?
-                    .is_some_and(|d| !d.write_url.trim().is_empty());
-                let pending = matches!(
-                    service.get_seal_sync_status(),
-                    Ok(human_money_core::SyncStatus::PendingUpload)
-                );
-                let cur_hash = super::local_io::current_seal_hash(service);
-                Ok((sp, lc, has_own, pending, cur_hash))
-            },
-        )?;
+    let (
+        security_policy,
+        mut lifecycle,
+        has_own_sync,
+        mut seal_pending_upload,
+        mut current_seal_hash,
+    ) = state.with_session_required(
+        &session,
+        "Active wallet session changed before auto-backup sync",
+        |service| {
+            let sp = state
+                .get_or_load_security_policy(service, pw)
+                .map_err(FrontendError::from)?;
+            let lc = state
+                .get_or_load_internal_lifecycle(service, pw)
+                .map_err(FrontendError::from)?;
+            let has_own = state
+                .get_or_load_own_sync_descriptor(service, pw)?
+                .is_some_and(|d| !d.write_url.trim().is_empty());
+            let pending = matches!(
+                service.get_seal_sync_status(),
+                Ok(human_money_core::SyncStatus::PendingUpload)
+            );
+            let cur_hash = super::local_io::current_seal_hash(service);
+            Ok((sp, lc, has_own, pending, cur_hash))
+        },
+    )?;
 
     let folder_str = match &security_policy.backup_sync_folder {
         Some(f) if !f.trim().is_empty() => f.clone(),
@@ -733,7 +738,8 @@ pub async fn sync_backup_impl(
     app: &tauri::AppHandle,
 ) -> Result<FrontendBackupSyncResult, FrontendError> {
     let custom_standards = collect_custom_standards(app);
-    sync_backup_with_standards_impl(password, is_wifi, custom_standards, state).await
+    sync_backup_with_standards_and_app_impl(password, is_wifi, custom_standards, Some(app), state)
+        .await
 }
 
 struct BackupSyncReady {
@@ -1173,6 +1179,7 @@ fn load_preflight_backup_context(
 #[allow(clippy::too_many_arguments)]
 async fn inspect_remote_mirrors_for_anomalies(
     state: &AppState,
+    app: Option<&tauri::AppHandle>,
     session: &crate::session::SessionToken,
     pw: Option<&str>,
     probe_client: &reqwest::Client,
@@ -1271,11 +1278,16 @@ async fn inspect_remote_mirrors_for_anomalies(
                 continue;
             };
 
-            let inspect_res = state.with_session_required(
+            let (local_instance_id, inspect_res) = state.with_session_required(
                 session,
                 "Active wallet session changed during backup inspection",
                 |service| {
-                    Ok(service.inspect_mnemonic_backup_with_unlocked_identity(&manifest_bytes, pw))
+                    let inst = service
+                        .with_wallet(|w| w.local_instance_id.clone())
+                        .map_err(FrontendError::from)?;
+                    let res =
+                        service.inspect_mnemonic_backup_with_unlocked_identity(&manifest_bytes, pw);
+                    Ok((inst, res))
                 },
             )?;
             let report = match inspect_res {
@@ -1291,63 +1303,59 @@ async fn inspect_remote_mirrors_for_anomalies(
             };
 
             match report.sync_state {
-                Some(human_money_core::SealSyncState::RemoteIsNewer)
-                | Some(human_money_core::SealSyncState::ForkDetected) => {
-                    let is_fork = matches!(
-                        report.sync_state,
-                        Some(human_money_core::SealSyncState::ForkDetected)
+                Some(sync_state @ human_money_core::SealSyncState::RemoteIsNewer)
+                | Some(sync_state @ human_money_core::SealSyncState::ForkDetected) => {
+                    let classification = crate::services::seal_sync::classify_remote_backup_seal(
+                        &local_instance_id,
+                        preflight_epoch,
+                        &report.manifest.seal,
+                        sync_state,
                     );
-                    let alert = crate::settings::WalletSyncAlert {
-                        kind: if is_fork {
-                            "fork_detected".to_string()
-                        } else {
-                            "stale_local_backup".to_string()
-                        },
-                        mirror_write_url: target.desc.write_url.clone(),
-                        remote_epoch: Some(report.manifest.seal.payload.epoch),
-                        remote_tx_nonce: Some(report.manifest.seal.payload.tx_nonce),
-                        local_epoch: preflight_epoch,
-                        local_tx_nonce: preflight_tx_nonce,
-                        detected_at: Utc::now().to_rfc3339(),
-                        has_signed_ack_proof: mirror_opt
-                            .as_ref()
-                            .and_then(|m| m.last_slot_ack.as_ref())
-                            .is_some(),
-                    };
-                    if is_fork {
-                        state.with_session_required(
+                    let has_signed_ack_proof = mirror_opt
+                        .as_ref()
+                        .and_then(|m| m.last_slot_ack.as_ref())
+                        .is_some();
+                    let _locked_down =
+                        crate::services::seal_sync::apply_remote_seal_classification(
+                            state,
+                            app,
                             session,
-                            "Active wallet session changed while persisting fork lock",
-                            |service| {
-                                service
-                                    .persist_seal_lock_reason(
-                                        human_money_core::models::seal::SealLockReason::ForkDetected,
-                                        pw,
-                                    )
-                                    .map_err(|err| {
-                                        log::error!(
-                                            "Failed to persist ForkDetected seal lock reason during backup sync: {}",
-                                            err
-                                        );
-                                        FrontendError::from(err)
-                                    })
-                            },
+                            pw,
+                            &classification,
+                            &target.desc.write_url,
+                            Some(report.manifest.seal.payload.epoch),
+                            Some(report.manifest.seal.payload.tx_nonce),
+                            preflight_epoch,
+                            preflight_tx_nonce,
+                            has_signed_ack_proof,
                         )?;
-                    }
-                    let alert_clone = alert.clone();
-                    if let Err(err) =
-                        state.mutate_internal_lifecycle_for_session(session, pw, |lc| {
-                            lc.pending_restore_l2_reconciliation = true;
-                            lc.wallet_sync_alert = Some(alert_clone);
-                            true
-                        })
-                    {
-                        log::error!(
-                            "Failed to persist wallet sync fork/stale alert: {}",
-                            err.message
-                        );
-                        return Err(err);
-                    }
+                    let err_msg = match classification {
+                        human_money_core::models::seal::RemoteSealClassification::SupersededByHandover {
+                            target_epoch,
+                            ..
+                        } => format!(
+                            "SUPERSEDED_BY_HANDOVER: Wallet superseded by epoch {} on {}",
+                            target_epoch, target.desc.write_url
+                        ),
+                        human_money_core::models::seal::RemoteSealClassification::ConcurrentCloneDetected => {
+                            format!(
+                                "CONCURRENT_CLONE_DETECTED: Another device uses this wallet epoch on {}",
+                                target.desc.write_url
+                            )
+                        }
+                        human_money_core::models::seal::RemoteSealClassification::ForkDetected => {
+                            format!(
+                                "FORK_DETECTED: Conflicting wallet state detected on {}",
+                                target.desc.write_url
+                            )
+                        }
+                        _ => format!(
+                            "STALE_LOCAL_BACKUP: Newer backup state (epoch {}, nonce {}) exists on {}",
+                            report.manifest.seal.payload.epoch,
+                            report.manifest.seal.payload.tx_nonce,
+                            target.desc.write_url
+                        ),
+                    };
                     return Ok(MirrorInspectionOutcome {
                         errors,
                         skip_urls,
@@ -1359,19 +1367,7 @@ async fn inspect_remote_mirrors_for_anomalies(
                             authorized_targets: authorized_targets.len(),
                             padded_bytes: 0,
                             timestamp: None,
-                            errors: vec![if is_fork {
-                                format!(
-                                    "FORK_DETECTED: Conflicting wallet state detected on {}",
-                                    target.desc.write_url
-                                )
-                            } else {
-                                format!(
-                                    "STALE_LOCAL_BACKUP: Newer backup state (epoch {}, nonce {}) exists on {}",
-                                    report.manifest.seal.payload.epoch,
-                                    report.manifest.seal.payload.tx_nonce,
-                                    target.desc.write_url
-                                )
-                            }],
+                            errors: vec![err_msg],
                             retry_after_secs: None,
                             skipped_wifi_only: false,
                         }),
@@ -1993,10 +1989,21 @@ async fn retire_unpinned_starter_syncs(
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn sync_backup_with_standards_impl(
     password: Option<String>,
     is_wifi: Option<bool>,
     custom_standards: HashMap<String, String>,
+    state: &AppState,
+) -> Result<FrontendBackupSyncResult, FrontendError> {
+    sync_backup_with_standards_and_app_impl(password, is_wifi, custom_standards, None, state).await
+}
+
+pub(crate) async fn sync_backup_with_standards_and_app_impl(
+    password: Option<String>,
+    is_wifi: Option<bool>,
+    custom_standards: HashMap<String, String>,
+    app: Option<&tauri::AppHandle>,
     state: &AppState,
 ) -> Result<FrontendBackupSyncResult, FrontendError> {
     let (session, resolved_pw) = state.authorize_and_begin_session_secret(
@@ -2101,6 +2108,7 @@ pub(crate) async fn sync_backup_with_standards_impl(
         let mut preflight = load_preflight_backup_context(state, &session, pw)?;
         let mut inspection = inspect_remote_mirrors_for_anomalies(
             state,
+            app,
             &session,
             pw,
             &probe_client,

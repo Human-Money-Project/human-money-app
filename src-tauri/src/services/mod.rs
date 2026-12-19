@@ -13,6 +13,7 @@ pub mod post_service;
 pub mod preflight;
 pub mod recovery_service;
 pub mod release_keys;
+pub mod seal_sync;
 pub mod settings_service;
 pub mod sync_coordinator;
 pub mod sync_endpoints;

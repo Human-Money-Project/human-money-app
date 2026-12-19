@@ -469,6 +469,28 @@ pub struct StoredBackupSyncState {
     pub mirrors_by_write_url: std::collections::BTreeMap<String, BackupMirrorState>,
 }
 
+/// Per-mirror state for the lightweight `16 KiB` Postbox `seal` channel (`DeviceState`).
+/// Strictly separate from `StoredBackupSyncState` so backup status & `PendingUpload` stay decoupled.
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct SealMirrorState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seal_etag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sealed_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_slot_ack: Option<crate::sync_client::SlotAckReceipt>,
+    #[serde(default)]
+    pub last_synced_epoch: u32,
+    #[serde(default)]
+    pub last_synced_tx_nonce: u64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoredSealSyncState {
+    #[serde(default)]
+    pub mirrors_by_write_url: std::collections::BTreeMap<String, SealMirrorState>,
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct KnownLockHeadsState {
     #[serde(default)]
