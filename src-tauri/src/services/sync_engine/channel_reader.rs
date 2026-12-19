@@ -1810,11 +1810,15 @@ pub async fn probe_public_sync_impl(
         None
     };
 
+    let safe_register_url = info
+        .register_url
+        .filter(|u| sync_client::validate_sync_url(u).is_ok());
+
     Ok(FrontendPublicSyncInfo {
         write_url: canonical_url,
         read_url: norm_read_url,
         drop_pub: clean_drop_pub,
-        register_url: info.register_url,
+        register_url: safe_register_url,
         access_pubkey,
         authorized_channels,
         is_starter_sync: false,
@@ -1827,7 +1831,7 @@ pub async fn probe_public_sync_impl(
 
 #[derive(Debug, Clone, Default)]
 pub struct PublicSyncSaveMetadata {
-    pub is_starter_sync: bool,
+    pub is_starter_sync: Option<bool>,
     pub registration_mode: Option<String>,
     pub backup_ttl_days: Option<u32>,
 }
@@ -2217,18 +2221,23 @@ pub async fn save_public_sync_with_metadata_for_generation_impl(
                         } else {
                             "pending_auth".to_string()
                         },
-                        is_starter_sync: metadata.as_ref().is_some_and(|m| m.is_starter_sync),
+                        is_starter_sync: metadata
+                            .as_ref()
+                            .and_then(|m| m.is_starter_sync)
+                            .unwrap_or(false),
                         registration_mode: metadata
                             .as_ref()
                             .and_then(|m| m.registration_mode.clone())
                             .or_else(|| {
                                 info_opt.as_ref().and_then(|info| {
-                                    info.registration.as_ref().and_then(|r| {
-                                        r.gates
-                                            .iter()
-                                            .any(|g| g == "pow")
-                                            .then(|| "pow".to_string())
-                                    })
+                                    let (gates, _) = usable_registration_gates(info);
+                                    if gates.iter().any(|g| g == "pow") {
+                                        Some("pow".to_string())
+                                    } else if gates.iter().any(|g| g == "email") {
+                                        Some("email".to_string())
+                                    } else {
+                                        None
+                                    }
                                 })
                             }),
                         backup_ttl_days: metadata.as_ref().and_then(|m| m.backup_ttl_days),
@@ -2244,14 +2253,19 @@ pub async fn save_public_sync_with_metadata_for_generation_impl(
 
                     if let Some(pos) = existing_public_pos {
                         let existing = &mut policy.public_syncs[pos];
-                        if metadata.is_none() {
+                        if metadata.as_ref().and_then(|m| m.is_starter_sync).is_none() {
                             stored.is_starter_sync = existing.is_starter_sync;
-                            if existing.registration_mode.is_some() {
-                                stored.registration_mode = existing.registration_mode.clone();
-                            }
-                            if stored.backup_ttl_days.is_none() {
-                                stored.backup_ttl_days = existing.backup_ttl_days;
-                            }
+                        }
+                        if metadata
+                            .as_ref()
+                            .and_then(|m| m.registration_mode.as_ref())
+                            .is_none()
+                            && existing.registration_mode.is_some()
+                        {
+                            stored.registration_mode = existing.registration_mode.clone();
+                        }
+                        if stored.backup_ttl_days.is_none() {
+                            stored.backup_ttl_days = existing.backup_ttl_days;
                         }
                         if crate::state::is_revocation_effective(existing, now_secs) {
                             stored.status = "revoked".to_string();
@@ -2428,10 +2442,10 @@ pub async fn recheck_pending_public_syncs_impl(
         };
         let pubkey = if !ps.access_pubkey.trim().is_empty() {
             ps.access_pubkey.trim().to_ascii_lowercase()
-        } else if let Ok(stealth_pk) =
-            humoco_market::derive_member_stealth_pubkey(&id_ctx.my_ed_sk, &clean_drop_pub)
+        } else if let Ok((_sk, _vk, derived_ap)) =
+            humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &clean_drop_pub)
         {
-            stealth_pk
+            derived_ap
         } else {
             continue;
         };
@@ -2459,6 +2473,11 @@ pub async fn recheck_pending_public_syncs_impl(
         if !is_now_authorized || !state.is_generation_current(expected_generation) {
             continue;
         }
+
+        state.clear_write_unauthorized_origin(&canonical_url);
+        let info_opt = sync_client::fetch_sync_info(&client, &canonical_url)
+            .await
+            .ok();
 
         let authorized_channels = probe_public_sync_capabilities(
             &client,
@@ -2506,9 +2525,15 @@ pub async fn recheck_pending_public_syncs_impl(
                     registration_gates: Vec::new(),
                     pow_difficulty_bits: None,
                 };
+                let updated_profile = super::admin::build_resigned_own_card_profile_for_policy(
+                    state, service, &policy, None,
+                );
                 let policy_for_reachability = policy.clone();
                 let mut batch = ProfileBatchCommit::new();
                 batch.security_policy(policy);
+                if let Some(prof) = updated_profile {
+                    batch.own_market_profile(prof);
+                }
                 batch
                     .commit(state, service, None)
                     .map_err(FrontendError::from)?;
@@ -2521,11 +2546,29 @@ pub async fn recheck_pending_public_syncs_impl(
             },
         )?;
         if let Some(saved) = updated_opt {
+            if info_opt.as_ref().is_some_and(|i| i.lock.is_some())
+                && state.is_generation_current(expected_generation)
+            {
+                let lock_probe =
+                    sync_client::probe_lock_server(&client, &canonical_url, Some(&clean_drop_pub))
+                        .await;
+                if !lock_probe.lock_pub.trim().is_empty()
+                    && state.is_generation_current(expected_generation)
+                {
+                    let _ = state.mutate_internal_lifecycle_for_session(&auth.token, None, |lc| {
+                        crate::services::common::upsert_verified_lock_probe(
+                            &mut lc.l2_probe_cache,
+                            lock_probe.clone(),
+                        )
+                    });
+                }
+            }
             activated.push(saved);
         }
     }
 
     if !activated.is_empty() && state.is_generation_current(expected_generation) {
+        let _ = enqueue_guardian_locator_updates_if_configured(state, &auth.token, None).await;
         state.wake_sync_coordinator(crate::state::SyncWakeRequest {
             market: true,
             post: true,
@@ -5096,5 +5139,119 @@ mod tests {
 
         tx.send(()).unwrap();
         srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn recheck_pending_public_syncs_activates_in_unlocked_mode_and_preserves_metadata() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = TempDirGuard(crate::test_support::temp_test_dir("recheck_pending_public_syncs"));
+        let pw = "test-pw-recheck";
+        let (mut svc, _) = human_money_core::test_utils::setup_service_with_profile(
+            &dir.0,
+            &human_money_core::test_utils::ACTORS.alice,
+            "Alice",
+            pw,
+        );
+        svc.unlock_session(pw, 600).unwrap();
+        let state = crate::test_support::create_test_state(svc);
+        let drop_pub = "11".repeat(32);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let write_url = format!("http://127.0.0.1:{}/sync.php", addr.port());
+        let read_url = format!("http://127.0.0.1:{}/d", addr.port());
+        let drop_pub_srv = drop_pub.clone();
+        let read_url_srv = read_url.clone();
+
+        let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
+        let srv = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = &mut rx => break,
+                    accept = listener.accept() => {
+                        let Ok((mut stream, _)) = accept else { break; };
+                        let mut buf = [0u8; 4096];
+                        let n = stream.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let first_line = req.lines().next().unwrap_or("");
+                        let (status, body) = if first_line.contains("?info") {
+                            (
+                                "200 OK",
+                                serde_json::json!({
+                                    "protocol_version": 1,
+                                    "drop_pub": drop_pub_srv,
+                                    "read_url": read_url_srv,
+                                    "channels": ["post", "card"]
+                                }).to_string(),
+                            )
+                        } else if first_line.starts_with("HEAD ") {
+                            let lower_req = req.to_ascii_lowercase();
+                            let is_post = lower_req.contains("x-channel: post");
+                            let is_card = lower_req.contains("x-channel: card");
+                            if is_post || is_card {
+                                let resp = "HTTP/1.1 200 OK\r\nX-Drop-Authorized: true\r\nX-Channel-Max-Bytes: 262144\r\nContent-Length: 0\r\n\r\n";
+                                stream.write_all(resp.as_bytes()).await.unwrap();
+                                continue;
+                            }
+                            let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
+                            stream.write_all(resp.as_bytes()).await.unwrap();
+                            continue;
+                        } else {
+                            ("404 Not Found", "{}".to_string())
+                        };
+                        let resp = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                        stream.write_all(resp.as_bytes()).await.unwrap();
+                    }
+                }
+            }
+        });
+
+        let master_seed = {
+            let mut s = state.lock_service().unwrap();
+            let id_ctx = SyncIdentityContext::from_service(&s, Some(pw)).unwrap();
+            let mut policy = state.get_or_load_security_policy(&mut s, Some(pw)).unwrap();
+            let (_, _, ap) =
+                humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &drop_pub).unwrap();
+            policy.public_syncs.push(StoredPublicSync {
+                write_url: write_url.clone(),
+                read_url: read_url.clone(),
+                drop_pub: drop_pub.clone(),
+                register_url: Some(format!("http://127.0.0.1:{}/register", addr.port())),
+                access_pubkey: String::new(), // forces derive_public_drop_keypair fallback
+                enabled: false,
+                authorized_channels: Vec::new(),
+                status: "pending_auth".to_string(),
+                is_starter_sync: true,
+                registration_mode: Some("email".to_string()),
+                backup_ttl_days: Some(90),
+                ..Default::default()
+            });
+            state
+                .save_security_policy(&mut s, policy, Some(pw))
+                .unwrap();
+            ap
+        };
+
+        // Call with NO password (Unlocked session only)
+        let activated = recheck_pending_public_syncs_impl(&state, None)
+            .await
+            .expect("Unlocked recheck should succeed");
+        tx.send(()).unwrap();
+        srv.await.unwrap();
+
+        assert_eq!(activated.len(), 1);
+        assert_eq!(activated[0].access_pubkey, master_seed);
+        assert!(activated[0].is_starter_sync);
+        assert_eq!(activated[0].registration_mode.as_deref(), Some("email"));
+        assert_eq!(activated[0].backup_ttl_days, Some(90));
+        assert!(activated[0].authorized_channels.contains(&"post".to_string()));
+        assert!(activated[0].authorized_channels.contains(&"card".to_string()));
+
+        let mut s = state.lock_service().unwrap();
+        let policy = state.get_or_load_security_policy(&mut s, Some(pw)).unwrap();
+        assert_eq!(policy.public_syncs[0].status, "active");
+        assert!(policy.public_syncs[0].enabled);
+        assert_eq!(policy.public_syncs[0].access_pubkey, master_seed);
     }
 }

@@ -12,18 +12,37 @@ import type { VoucherStandardDefinition } from '../../types';
 function makeStandard(overrides: {
     range?: string[];
     minIssuance?: string;
+    roundUpValidityTo?: string;
     defaultDuration?: string;
 }): VoucherStandardDefinition {
     return {
         immutable: {
-            identity: { uuid: 'std-1', name: 'TestStd' },
-            issuance: {
-                validityDurationRange: overrides.range,
-                issuanceMinimumValidityDuration: overrides.minIssuance,
-                defaultValidityDuration: overrides.defaultDuration,
+            identity: { uuid: 'std-1', name: 'TestStd', issuerId: '0:is@did:key:zTest' },
+            blueprint: { unit: 'Taler', abbreviation: 'T', collateralType: 'personal_guarantee' },
+            features: {
+                allowPartialTransfers: true,
+                balancesAreSummable: true,
+                testOnly: false,
+                amountDecimalPlaces: 2,
+                privacyMode: 'public',
+                allowedTTypes: [],
             },
+            issuance: {
+                validityDurationRange: overrides.range ?? [],
+                issuanceMinimumValidityDuration: overrides.minIssuance ?? '',
+                roundUpValidityTo: overrides.roundUpValidityTo,
+                additionalSignaturesRange: [],
+                allowedSignatureRoles: [],
+            },
+            customRules: {},
         },
-    } as unknown as VoucherStandardDefinition;
+        mutable: {
+            revision: 1,
+            metadata: { issuerName: 'Test', keywords: [] },
+            appConfig: { defaultValidityDuration: overrides.defaultDuration },
+            i18n: {},
+        },
+    };
 }
 
 describe('validityDuration helpers', () => {
@@ -51,45 +70,78 @@ describe('validityDuration helpers', () => {
         expect(plusOneDay.toISOString()).toBe('2026-02-01T12:00:00.000Z');
     });
 
-    it('validates exact inclusive min/max boundaries and rejects <= 0', () => {
-        const bounds = getValidityDurationBounds(
+    it('enforces strict greater-than on issuanceMinimumValidityDuration when roundUpValidityTo is unset, and inclusive when set', () => {
+        const strictBounds = getValidityDurationBounds(
             makeStandard({ range: ['P6M', 'P3Y'], minIssuance: 'P1Y' }),
             fixedNow,
         );
-        expect(bounds.min).toEqual({ value: 1, unit: 'Y', raw: 'P1Y' });
-        expect(bounds.max).toEqual({ value: 3, unit: 'Y', raw: 'P3Y' });
+        expect(strictBounds.min).toEqual({ value: 1, unit: 'Y', raw: 'P1Y' });
+        expect(strictBounds.minExclusive).toBe(true);
+        expect(strictBounds.max).toEqual({ value: 3, unit: 'Y', raw: 'P3Y' });
 
-        expect(validateValidityDuration(0, 'M', bounds, fixedNow)).toEqual({
+        // Without rounding, core rejects exact P1Y / P12M (must be strictly > minIssuance)
+        expect(validateValidityDuration(1, 'Y', strictBounds, fixedNow)).toEqual({
             valid: false,
             reason: 'too_short',
         });
-        expect(validateValidityDuration(11, 'M', bounds, fixedNow)).toEqual({
+        expect(validateValidityDuration(12, 'M', strictBounds, fixedNow)).toEqual({
             valid: false,
             reason: 'too_short',
         });
-        expect(validateValidityDuration(1, 'Y', bounds, fixedNow)).toEqual({ valid: true });
-        expect(validateValidityDuration(12, 'M', bounds, fixedNow)).toEqual({ valid: true });
-        expect(validateValidityDuration(3, 'Y', bounds, fixedNow)).toEqual({ valid: true });
-        expect(validateValidityDuration(37, 'M', bounds, fixedNow)).toEqual({
+        expect(validateValidityDuration(13, 'M', strictBounds, fixedNow)).toEqual({ valid: true });
+        expect(validateValidityDuration(2, 'Y', strictBounds, fixedNow)).toEqual({ valid: true });
+        expect(validateValidityDuration(3, 'Y', strictBounds, fixedNow)).toEqual({ valid: true });
+        expect(validateValidityDuration(37, 'M', strictBounds, fixedNow)).toEqual({
             valid: false,
             reason: 'too_long',
         });
+
+        // With roundUpValidityTo set, exact min is accepted by the UI bound
+        const roundedBounds = getValidityDurationBounds(
+            makeStandard({ range: ['P6M', 'P3Y'], minIssuance: 'P1Y', roundUpValidityTo: 'P1Y' }),
+            fixedNow,
+        );
+        expect(roundedBounds.minExclusive).toBe(false);
+        expect(validateValidityDuration(1, 'Y', roundedBounds, fixedNow)).toEqual({ valid: true });
     });
 
-    it('computes unit input bounds without returning max < min', () => {
+    it('never returns max < min on cross-unit input bounds', () => {
         const shortBounds = getValidityDurationBounds(makeStandard({ range: ['P1M', 'P6M'] }), fixedNow);
         expect(getUnitInputBounds('M', shortBounds, fixedNow)).toEqual({ min: 1, max: 6 });
         expect(getUnitInputBounds('Y', shortBounds, fixedNow)).toEqual({ min: 1, max: undefined });
+
+        // Cross-unit trap: min=P14M -> 2Y, max=P20M -> 1Y; must omit max instead of returning { min: 2, max: 1 }
+        const crossBounds = getValidityDurationBounds(makeStandard({ range: ['P14M', 'P20M'] }), fixedNow);
+        expect(getUnitInputBounds('Y', crossBounds, fixedNow)).toEqual({ min: 2, max: undefined });
+        expect(getUnitInputBounds('M', crossBounds, fixedNow)).toEqual({ min: 14, max: 20 });
     });
 
-    it('clamps out-of-range standard defaults into allowed bounds', () => {
-        const std = makeStandard({ range: ['P1Y', 'P5Y'], defaultDuration: 'P1M' });
-        expect(resolveDefaultValidityForStandard(std, 1, 'M', fixedNow)).toEqual({
+    it('parses mutable.appConfig.defaultValidityDuration and clamps out-of-range defaults strictly into bounds', () => {
+        // Distinct fallback (3, 'Y') proves mutable.appConfig.defaultValidityDuration ('P1M') is actually parsed
+        const tooShortWithRounding = makeStandard({
+            range: ['P1Y', 'P5Y'],
+            roundUpValidityTo: 'P1Y',
+            defaultDuration: 'P1M',
+        });
+        expect(resolveDefaultValidityForStandard(tooShortWithRounding, 3, 'Y', fixedNow)).toEqual({
             value: 1,
             unit: 'Y',
         });
+
+        // Without rounding, clamping against issuanceMinimumValidityDuration bumps strictly past P1Y -> P2Y
+        const tooShortStrict = makeStandard({
+            range: ['P6M', 'P5Y'],
+            minIssuance: 'P1Y',
+            defaultDuration: 'P1M',
+        });
+        expect(resolveDefaultValidityForStandard(tooShortStrict, 3, 'Y', fixedNow)).toEqual({
+            value: 2,
+            unit: 'Y',
+        });
+
+        // Distinct fallback (2, 'M') proves defaultDuration ('P2Y') is parsed and clamped down to P6M
         const tooLongStd = makeStandard({ range: ['P1M', 'P6M'], defaultDuration: 'P2Y' });
-        expect(resolveDefaultValidityForStandard(tooLongStd, 2, 'Y', fixedNow)).toEqual({
+        expect(resolveDefaultValidityForStandard(tooLongStd, 2, 'M', fixedNow)).toEqual({
             value: 6,
             unit: 'M',
         });

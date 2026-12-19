@@ -438,4 +438,71 @@ describe('SessionContext Tauri event bridge', () => {
       window.removeEventListener(APP_EVENTS.SESSION_LOCKED, onLocked);
     }
   });
+
+  it('dispatches sync-status-updated and translated toasts on terminal humoco://sync-connect-progress events', async () => {
+    const toasts: Array<{ message: string; subtitle?: string; variant?: string }> = [];
+    let statusUpdatedCount = 0;
+    const onToast = (e: Event) => {
+      toasts.push((e as CustomEvent<{ message: string; subtitle?: string; variant?: string }>).detail);
+    };
+    const onStatusUpdated = () => {
+      statusUpdatedCount += 1;
+    };
+    window.addEventListener('humoco:transient-sync-toast', onToast);
+    window.addEventListener('humoco:sync-status-updated', onStatusUpdated);
+
+    try {
+      render(
+        <SessionProvider>
+          <div />
+        </SessionProvider>
+      );
+
+      await waitFor(() => {
+        expect(eventListeners.has('humoco://sync-connect-progress')).toBe(true);
+      });
+      const emitProgress = eventListeners.get('humoco://sync-connect-progress')!;
+
+      await act(async () => {
+        emitProgress({
+          payload: {
+            jobId: 10,
+            phase: 'succeeded',
+            serverHost: 'ok.example.org',
+            attempt: 1,
+            total: 1,
+            highLoadFallback: false,
+            isStarterSync: true,
+          },
+        });
+      });
+
+      expect(statusUpdatedCount).toBe(1);
+      expect(toasts).toHaveLength(1);
+      expect(toasts[0].variant).toBe('success');
+
+      await act(async () => {
+        emitProgress({
+          payload: {
+            jobId: 11,
+            phase: 'failed',
+            serverHost: 'pow.example.org',
+            attempt: 1,
+            total: 1,
+            highLoadFallback: true,
+            isStarterSync: true,
+            errorCode: 'error.sync.powChallengeExpired',
+            errorMessage: 'raw english fallback',
+          },
+        });
+      });
+
+      expect(toasts).toHaveLength(2);
+      expect(toasts[1].variant).toBe('error');
+      expect(toasts[1].subtitle).not.toBe('raw english fallback');
+    } finally {
+      window.removeEventListener('humoco:transient-sync-toast', onToast);
+      window.removeEventListener('humoco:sync-status-updated', onStatusUpdated);
+    }
+  });
 });

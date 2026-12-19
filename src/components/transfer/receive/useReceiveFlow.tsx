@@ -443,7 +443,7 @@ export function useReceiveFlow({ onBack, onReceiveSuccess, droppedFile, onFinish
                     finishPendingLaunchItem();
                 });
         }
-    }, [clearSelection, droppedFile, finishPendingLaunchItem, processIncomingFile, t]);
+    }, [clearSelection, droppedFile, finishPendingLaunchItem, isProcessing, processIncomingFile, t]);
 
     useEffect(() => {
         const preventGlobalDefaults = (e: Event) => e.preventDefault();

@@ -71,7 +71,14 @@ describe('StarterSyncConfirmModal', () => {
         openUrlMock.mockReset();
         protectActionMock.mockReset();
 
-        getSyncConnectStatusMock.mockResolvedValue({ active: false, phase: 'idle' });
+        getSyncConnectStatusMock.mockResolvedValue({
+            jobId: 0,
+            phase: 'idle',
+            attempt: 0,
+            total: 0,
+            highLoadFallback: false,
+            isStarterSync: false,
+        });
         protectActionMock.mockImplementation(async (cb: (pwd: string | null) => Promise<unknown>) => cb('secret'));
         openUrlMock.mockResolvedValue(undefined);
         probeSyncConnectCandidateMock.mockResolvedValue({
@@ -84,11 +91,14 @@ describe('StarterSyncConfirmModal', () => {
             registrationMode: 'email',
         });
         startBackgroundPowConnectMock.mockResolvedValue({
-            active: true,
+            jobId: 1,
             phase: 'solving_pow',
             serverHost: 'starter.example.org',
             difficultyBits: 25,
+            attempt: 1,
+            total: 1,
             highLoadFallback: true,
+            isStarterSync: true,
         });
     });
 
@@ -212,9 +222,13 @@ describe('StarterSyncConfirmModal', () => {
 
     it('renders generic browser registration fallback for code/open gates and warns if background setup is already active', async () => {
         getSyncConnectStatusMock.mockResolvedValue({
-            active: true,
+            jobId: 9,
             phase: 'solving_pow',
             serverHost: 'busy.example.org',
+            attempt: 1,
+            total: 1,
+            highLoadFallback: false,
+            isStarterSync: true,
         });
 
         render(
@@ -294,5 +308,64 @@ describe('StarterSyncConfirmModal', () => {
         expect(screen.queryByTestId('sync-connect-choose-step')).not.toBeInTheDocument();
         expect(openUrlMock).not.toHaveBeenCalled();
         expect(startBackgroundPowConnectMock).not.toHaveBeenCalled();
+    });
+
+    it('re-enables with enabled=true when browser method discovers already-authorized channels', async () => {
+        const onConnected = vi.fn();
+        const onClose = vi.fn();
+        savePublicSyncMock
+            .mockResolvedValueOnce({
+                ...dualGateCandidate,
+                authorizedChannels: ['post', 'card'],
+            })
+            .mockResolvedValueOnce({
+                ...dualGateCandidate,
+                authorizedChannels: ['post', 'card'],
+            });
+
+        render(
+            <StarterSyncConfirmModal
+                isOpen={true}
+                onClose={onClose}
+                onConnected={onConnected}
+                singleTarget={dualGateCandidate}
+            />,
+        );
+
+        fireEvent.click(screen.getByTestId('sync-connect-method-email'));
+
+        await waitFor(() => {
+            expect(savePublicSyncMock).toHaveBeenCalledTimes(2);
+            expect(savePublicSyncMock).toHaveBeenNthCalledWith(
+                2,
+                expect.objectContaining({ enabled: true }),
+                'secret',
+            );
+            expect(openUrlMock).not.toHaveBeenCalled();
+            expect(onConnected).toHaveBeenCalledTimes(1);
+            expect(onClose).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    it('preserves hash fragments and replaces duplicate key query param when building email registerUrl', async () => {
+        render(
+            <StarterSyncConfirmModal
+                isOpen={true}
+                onClose={vi.fn()}
+                singleTarget={{
+                    ...dualGateCandidate,
+                    registerUrl: 'https://community.example.org/register?key=old&lang=de#email',
+                    registrationGates: ['email'],
+                }}
+            />,
+        );
+
+        fireEvent.click(screen.getByTestId('sync-connect-method-email'));
+
+        await waitFor(() => {
+            expect(openUrlMock).toHaveBeenCalledWith(
+                `https://community.example.org/register?key=${'cc'.repeat(32)}&lang=de#email`,
+            );
+        });
     });
 });

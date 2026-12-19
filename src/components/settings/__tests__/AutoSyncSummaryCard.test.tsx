@@ -14,7 +14,14 @@ vi.mock('../../../services/marketService', () => ({
     savePublicSync: vi.fn(),
     probeSyncConnectCandidate: vi.fn(),
     startBackgroundPowConnect: vi.fn(),
-    getSyncConnectStatus: vi.fn().mockResolvedValue({ active: false, phase: 'idle' }),
+    getSyncConnectStatus: vi.fn().mockResolvedValue({
+      jobId: 0,
+      phase: 'idle',
+      attempt: 0,
+      total: 0,
+      highLoadFallback: false,
+      isStarterSync: false,
+    }),
     cancelSyncConnect: vi.fn(),
   },
 }));

@@ -13,6 +13,7 @@ import {
     FrontendSyncConnectStatus,
 } from '../../types';
 import { APP_EVENTS, emitAppEvent } from '../../utils/appEvents';
+import { translateError } from '../../utils/errorHelper';
 import { detectIsWifiConnection } from '../../utils/networkStatus';
 import { formatSyncHostLabel } from '../../utils/syncUrl';
 import {
@@ -258,7 +259,15 @@ export function useSessionEventBridge({
                                     message: t('settings.syncConnectBgFailedTitle', { host }),
                                     subtitle: hasEmailFallback
                                         ? t('settings.syncConnectBgFailedTryEmail')
-                                        : status.errorMessage || undefined,
+                                        : status.errorCode || status.errorMessage
+                                          ? translateError(
+                                                {
+                                                    code: status.errorCode ?? undefined,
+                                                    message: status.errorMessage ?? '',
+                                                },
+                                                t,
+                                            )
+                                          : undefined,
                                     variant: 'error',
                                     target: { view: 'settings', initialSection: 'sync' },
                                 });

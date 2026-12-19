@@ -363,7 +363,7 @@ pub async fn probe_sync_or_list_impl(
     Ok(FrontendProbeSyncOrListResult::Server { probe })
 }
 
-fn emit_sync_connect_status_event(
+pub(crate) fn emit_sync_connect_status_event(
     app: Option<&tauri::AppHandle>,
     status: FrontendSyncConnectStatus,
 ) {
@@ -540,11 +540,14 @@ pub async fn probe_sync_connect_candidate_impl(
             None
         };
 
+        let safe_register_url = info
+            .register_url
+            .filter(|u| sync_client::validate_sync_url(u).is_ok());
         let primary = FrontendPublicSyncInfo {
             write_url: canonical_url.clone(),
             read_url: norm_read_url,
             drop_pub: clean_drop_pub,
-            register_url: info.register_url,
+            register_url: safe_register_url,
             access_pubkey,
             authorized_channels,
             is_starter_sync: is_starter,
@@ -733,7 +736,7 @@ async fn complete_pow_registration_on_server(
             .map_err(|e| FrontendError::from(e.to_string()))?;
 
     let metadata = PublicSyncSaveMetadata {
-        is_starter_sync,
+        is_starter_sync: Some(is_starter_sync),
         registration_mode: Some("pow".to_string()),
         backup_ttl_days: is_starter_sync.then_some(STARTER_BACKUP_DEFAULT_TTL_DAYS),
     };
@@ -881,6 +884,12 @@ async fn complete_pow_registration_on_server(
     if !submit_res.registered {
         return Err(FrontendError::from(
             "Sync server rejected PoW registration".to_string(),
+        ));
+    }
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Err(FrontendError::with_code(
+            "error.sync.cancelled",
+            "Sync connection cancelled",
         ));
     }
 
@@ -1072,7 +1081,7 @@ async fn connect_sync_candidates_ordered(
         let supports_pow = info
             .registration
             .as_ref()
-            .is_some_and(|r| r.gates.iter().any(|g| g == "pow"));
+            .is_some_and(|r| r.gates.iter().any(|g| g.trim().eq_ignore_ascii_case("pow")));
         if !supports_pow {
             continue;
         }

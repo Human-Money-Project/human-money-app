@@ -181,8 +181,8 @@ export const StarterSyncConfirmModal: React.FC<StarterSyncConfirmModalProps> = (
         setIsSubmitting(true);
 
         try {
-            const saveAction = async (pwd?: string | null) =>
-                marketService.savePublicSync(
+            const saveAction = async (pwd?: string | null) => {
+                const firstSaved = await marketService.savePublicSync(
                     {
                         writeUrl: candidate.writeUrl,
                         readUrl: candidate.readUrl,
@@ -194,6 +194,23 @@ export const StarterSyncConfirmModal: React.FC<StarterSyncConfirmModalProps> = (
                     },
                     pwd || undefined,
                 );
+                if (firstSaved && (firstSaved.authorizedChannels || []).length > 0) {
+                    return await marketService.savePublicSync(
+                        {
+                            writeUrl: firstSaved.writeUrl,
+                            readUrl: firstSaved.readUrl,
+                            dropPub: firstSaved.dropPub,
+                            registerUrl: firstSaved.registerUrl,
+                            enabled: true,
+                            isStarterSync: isStarterTarget,
+                            registrationMode:
+                                mode === 'email' ? 'email' : candidate.registrationMode,
+                        },
+                        pwd || undefined,
+                    );
+                }
+                return firstSaved;
+            };
             const saved = session?.protectAction
                 ? await session.protectAction(saveAction, { requireFullAccess: true })
                 : await saveAction();
@@ -212,10 +229,17 @@ export const StarterSyncConfirmModal: React.FC<StarterSyncConfirmModalProps> = (
             }
 
             const accessPubkey = (saved.accessPubkey || '').trim();
-            const sep = candidate.registerUrl.includes('?') ? '&' : '?';
-            const fullUrl = accessPubkey
-                ? `${candidate.registerUrl}${sep}key=${encodeURIComponent(accessPubkey)}`
-                : candidate.registerUrl;
+            let fullUrl = candidate.registerUrl;
+            if (accessPubkey) {
+                try {
+                    const parsedUrl = new URL(candidate.registerUrl);
+                    parsedUrl.searchParams.set('key', accessPubkey);
+                    fullUrl = parsedUrl.toString();
+                } catch {
+                    const sep = candidate.registerUrl.includes('?') ? '&' : '?';
+                    fullUrl = `${candidate.registerUrl}${sep}key=${encodeURIComponent(accessPubkey)}`;
+                }
+            }
             await openUrl(fullUrl);
 
             const host = formatSyncHostLabel(candidate.writeUrl) || candidate.writeUrl;
@@ -476,6 +500,16 @@ export const StarterSyncConfirmModal: React.FC<StarterSyncConfirmModalProps> = (
                                     </p>
                                 </div>
                             </button>
+                        )}
+
+                        {!hasEmailGate && !hasPowGate && !hasWebFallbackGate && (
+                            <div
+                                className="p-3 rounded-xl border border-rose-200 bg-rose-50 text-rose-800 text-xs flex items-start gap-2"
+                                data-testid="starter-sync-error-box"
+                            >
+                                <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+                                <span>{t('error.sync.powDifficultyTooHigh')}</span>
+                            </div>
                         )}
                     </div>
                 )}

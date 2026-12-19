@@ -12,6 +12,7 @@ export interface ParsedIsoDuration {
 export interface ValidityBounds {
     min: ParsedIsoDuration | null;
     max: ParsedIsoDuration | null;
+    minExclusive?: boolean;
 }
 
 export type ValidityCheckResult =
@@ -88,18 +89,26 @@ export function getValidityDurationBounds(
     const minRange = parseIsoDuration(range[0]);
     const max = parseIsoDuration(range[1]);
 
+    const hasRounding = Boolean(issuance.roundUpValidityTo);
     let min: ParsedIsoDuration | null = null;
+    let minExclusive = false;
     if (minIssuance && minRange) {
-        min =
-            addIsoDurationUtc(now, minIssuance).getTime() >=
-            addIsoDurationUtc(now, minRange).getTime()
-                ? minIssuance
-                : minRange;
+        const minIssuanceMs = addIsoDurationUtc(now, minIssuance).getTime();
+        const minRangeMs = addIsoDurationUtc(now, minRange).getTime();
+        if (minIssuanceMs >= minRangeMs) {
+            min = minIssuance;
+            minExclusive = !hasRounding;
+        } else {
+            min = minRange;
+        }
+    } else if (minIssuance) {
+        min = minIssuance;
+        minExclusive = !hasRounding;
     } else {
-        min = minIssuance ?? minRange;
+        min = minRange;
     }
 
-    return { min, max };
+    return { min, max, minExclusive };
 }
 
 /**
@@ -122,8 +131,11 @@ export function validateValidityDuration(
         unit,
         raw: `P${value}${unit}`,
     }).getTime();
-    if (bounds.min && candidateMs < addIsoDurationUtc(now, bounds.min).getTime()) {
-        return { valid: false, reason: 'too_short' };
+    if (bounds.min) {
+        const minMs = addIsoDurationUtc(now, bounds.min).getTime();
+        if (bounds.minExclusive ? candidateMs <= minMs : candidateMs < minMs) {
+            return { valid: false, reason: 'too_short' };
+        }
     }
     if (bounds.max && candidateMs > addIsoDurationUtc(now, bounds.max).getTime()) {
         return { valid: false, reason: 'too_long' };
@@ -155,15 +167,19 @@ export function getUnitInputBounds(
     let min = 1;
     if (bounds.min) {
         if (bounds.min.unit === unit) {
-            min = bounds.min.value;
+            min = bounds.minExclusive ? bounds.min.value + 1 : bounds.min.value;
         } else {
             const targetMs = addIsoDurationUtc(now, bounds.min).getTime();
             let est = Math.max(1, Math.floor(approxDays(bounds.min) / unitDays(unit)) - 2);
-            while (
-                est < MAX_VALIDITY_VALUE &&
-                addIsoDurationUtc(now, { value: est, unit, raw: `P${est}${unit}` }).getTime() <
-                    targetMs
-            ) {
+            while (est < MAX_VALIDITY_VALUE) {
+                const candidateMs = addIsoDurationUtc(now, {
+                    value: est,
+                    unit,
+                    raw: `P${est}${unit}`,
+                }).getTime();
+                if (bounds.minExclusive ? candidateMs > targetMs : candidateMs >= targetMs) {
+                    break;
+                }
                 est += 1;
             }
             min = est;
@@ -173,7 +189,7 @@ export function getUnitInputBounds(
     let max: number | undefined;
     if (bounds.max) {
         if (bounds.max.unit === unit) {
-            max = bounds.max.value;
+            max = bounds.max.value >= min ? bounds.max.value : undefined;
         } else {
             const targetMs = addIsoDurationUtc(now, bounds.max).getTime();
             let est = Math.max(0, Math.ceil(approxDays(bounds.max) / unitDays(unit)) + 2);
@@ -184,7 +200,7 @@ export function getUnitInputBounds(
             ) {
                 est -= 1;
             }
-            max = est >= 1 ? est : undefined;
+            max = est >= min ? est : undefined;
         }
     }
 
@@ -217,7 +233,14 @@ export function resolveDefaultValidityForStandard(
         return candidate;
     }
     if (check.reason === 'too_short' && bounds.min) {
-        return { value: bounds.min.value, unit: bounds.min.unit };
+        const bumped = bounds.minExclusive ? bounds.min.value + 1 : bounds.min.value;
+        const bumpedCheck = validateValidityDuration(bumped, bounds.min.unit, bounds, now);
+        if (bumpedCheck.valid) {
+            return { value: bumped, unit: bounds.min.unit };
+        }
+        // Fallback to days if bumping by 1 year/month overshoots max
+        const dayBounds = getUnitInputBounds('D', bounds, now);
+        return { value: dayBounds.min, unit: 'D' };
     }
     if (check.reason === 'too_long' && bounds.max) {
         return { value: bounds.max.value, unit: bounds.max.unit };

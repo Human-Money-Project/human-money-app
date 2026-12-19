@@ -108,7 +108,11 @@ pub(crate) fn classify_native_drop_paths(
     for path in paths.iter().take(MAX_NATIVE_DROP_PATHS) {
         if let Some(raw) = path.to_str() {
             let trimmed = raw.trim();
-            if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("humoco://") {
+            if trimmed
+                .as_bytes()
+                .get(..9)
+                .is_some_and(|p| p.eq_ignore_ascii_case(b"humoco://"))
+            {
                 return Some(NativeFileDropEvent::Drop {
                     path: None,
                     deep_link: Some(trimmed.to_string()),
@@ -1469,6 +1473,35 @@ mod launch_tests {
                 path: None,
                 deep_link: None,
                 rejection: Some("not_a_file"),
+            })
+        );
+
+        // UTF-8 multi-byte char straddling byte index 9 (e.g. "müller" -> 'ü' at bytes 8..10) must never panic
+        let umlaut_dir = dir.0.join("müller");
+        std::fs::create_dir_all(&umlaut_dir).unwrap();
+        let umlaut_file = umlaut_dir.join("ok.transfer");
+        std::fs::write(&umlaut_file, b"{}").unwrap();
+        assert_eq!(
+            super::classify_native_drop_paths(
+                std::slice::from_ref(&umlaut_file),
+                MAX_LAUNCH_FILE_BYTES
+            ),
+            Some(super::NativeFileDropEvent::Drop {
+                path: Some(umlaut_file.to_string_lossy().to_string()),
+                deep_link: None,
+                rejection: None,
+            })
+        );
+        let synthetic_umlaut = std::path::PathBuf::from("/Users/müller/ok.transfer");
+        assert_eq!(
+            super::classify_native_drop_paths(
+                std::slice::from_ref(&synthetic_umlaut),
+                MAX_LAUNCH_FILE_BYTES
+            ),
+            Some(super::NativeFileDropEvent::Drop {
+                path: None,
+                deep_link: None,
+                rejection: Some("unreadable"),
             })
         );
 

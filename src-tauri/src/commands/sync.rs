@@ -205,11 +205,11 @@ pub async fn save_public_sync(
     state: State<'_, AppState>,
 ) -> Result<FrontendPublicSyncInfo, FrontendError> {
     let metadata = if is_starter_sync.is_some() || registration_mode.is_some() {
-        let starter = is_starter_sync.unwrap_or(false);
         Some(sync_engine::PublicSyncSaveMetadata {
-            is_starter_sync: starter,
+            is_starter_sync,
             registration_mode,
-            backup_ttl_days: starter
+            backup_ttl_days: is_starter_sync
+                .unwrap_or(false)
                 .then_some(sync_engine::starter_sync::STARTER_BACKUP_DEFAULT_TTL_DAYS),
         })
     } else {

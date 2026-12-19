@@ -39,6 +39,25 @@ vi.mock('../../../services/backupService', () => ({
   },
 }));
 
+const mockNativeDropListeners = new Map<string, (ev: { payload: unknown }) => void>();
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn(async (eventName: string, handler: (ev: { payload: unknown }) => void) => {
+    mockNativeDropListeners.set(eventName, handler);
+    return () => {
+      mockNativeDropListeners.delete(eventName);
+    };
+  }),
+}));
+
+const mockReadTauriFileBounded = vi.fn();
+vi.mock('../../../utils/fileIo', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../utils/fileIo')>();
+  return {
+    ...actual,
+    readTauriFileBounded: (...args: unknown[]) => mockReadTauriFileBounded(...args),
+  };
+});
+
 const makeDropFile = (name: string, content: string): File => {
   const bytes = new TextEncoder().encode(content);
   return {
@@ -290,7 +309,7 @@ describe('GlobalFileDropZone', () => {
     expect(mockNavigate).not.toHaveBeenCalled();
   });
 
-  it('shows localized unsupportedFileDrop toast when HTML5 Files drop contains no readable File entries', async () => {
+  it('shows localized error.file.readFailed toast when HTML5 Files drop contains no readable File entries', async () => {
     render(
       <GlobalFileDropZone>
         <div data-testid="drop-child">content</div>
@@ -309,5 +328,68 @@ describe('GlobalFileDropZone', () => {
     await waitFor(() => {
       expect(screen.getByText(/Failed to read file|Datei konnte nicht gelesen werden/i)).toBeInTheDocument();
     });
+  });
+
+  it('handles humoco://native-file-drop enter/leave, deepLink, rejections, and valid file drop on receive_bundle', async () => {
+    mockNavView = 'receive_bundle';
+    mockNativeDropListeners.clear();
+    const transferBytes = Array.from(
+      new TextEncoder().encode(JSON.stringify({ c: 'TransactionBundle', payload: 'abc' })),
+    );
+    mockReadTauriFileBounded.mockResolvedValue(transferBytes);
+    const dispatchedLinks: string[] = [];
+    const onDeepLink = (e: Event) => dispatchedLinks.push((e as CustomEvent<string>).detail);
+    window.addEventListener('humoco:deeplink', onDeepLink);
+
+    try {
+      render(
+        <GlobalFileDropZone>
+          <div data-testid="drop-child">content</div>
+        </GlobalFileDropZone>
+      );
+
+      await waitFor(() => {
+        expect(mockNativeDropListeners.has('humoco://native-file-drop')).toBe(true);
+      });
+      const emitNative = mockNativeDropListeners.get('humoco://native-file-drop')!;
+
+      // Enter / Leave overlay toggle
+      fireEvent.blur(window);
+      await waitFor(() => {
+        emitNative({ payload: { kind: 'enter' } });
+        expect(screen.getByText(/Release File to Process|Datei hier loslassen zum Einlesen/i)).toBeInTheDocument();
+      });
+      emitNative({ payload: { kind: 'leave' } });
+      await waitFor(() => {
+        expect(screen.queryByText(/Release File to Process|Datei hier loslassen zum Einlesen/i)).not.toBeInTheDocument();
+      });
+
+      // Rejection: too_large
+      emitNative({ payload: { kind: 'drop', rejection: 'too_large' } });
+      expect(await screen.findByText(/64 MiB/i)).toBeInTheDocument();
+
+      // Rejection: not_a_file
+      emitNative({ payload: { kind: 'drop', rejection: 'not_a_file' } });
+      expect(await screen.findByText(/Unsupported file|Nicht unterstützte Datei/i)).toBeInTheDocument();
+
+      // Deep link URI forwarded
+      emitNative({ payload: { kind: 'drop', deepLink: 'humoco://pay?to=did:key:zBob' } });
+      expect(dispatchedLinks).toEqual(['humoco://pay?to=did:key:zBob']);
+
+      // Valid file dropped while already on receive_bundle sets pendingDroppedFile
+      emitNative({ payload: { kind: 'drop', path: '/home/basti/pay.transfer' } });
+      await waitFor(() => {
+        expect(mockReadTauriFileBounded).toHaveBeenCalledWith('/home/basti/pay.transfer');
+        expect(mockNavigate).toHaveBeenCalledWith({
+          view: 'receive_bundle',
+          droppedFile: {
+            name: 'pay.transfer',
+            bytes: transferBytes,
+          },
+        });
+      });
+    } finally {
+      window.removeEventListener('humoco:deeplink', onDeepLink);
+    }
   });
 });

@@ -722,12 +722,17 @@ pub fn unlock_session(
 }
 
 #[tauri::command]
-pub fn lock_session(state: tauri::State<AppState>) {
+pub fn lock_session(state: tauri::State<AppState>, app: tauri::AppHandle) {
     info!("Locking session manually.");
     let mut service = state.service.lock().unwrap();
     service.lock_session();
     state.clear_one_shot_pin_grant();
-    state.cancel_active_sync_connect();
+    if let Some(cancelled) = state.cancel_active_sync_connect() {
+        crate::services::sync_engine::starter_sync::emit_sync_connect_status_event(
+            Some(&app),
+            cancelled,
+        );
+    }
     state.stop_local_peer_host();
 }
 

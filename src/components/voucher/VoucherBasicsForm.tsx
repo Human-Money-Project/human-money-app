@@ -92,10 +92,16 @@ export function VoucherBasicsForm({
     const { t, i18n } = useTranslation();
     const [isLockPickerOpen, setIsLockPickerOpen] = useState(false);
     const [isValidityOpen, setIsValidityOpen] = useState(false);
+    const [hasRevealedValidity, setHasRevealedValidity] = useState(false);
+
+    useEffect(() => {
+        setHasRevealedValidity(false);
+    }, [selectedStandardId]);
 
     useEffect(() => {
         if (errors.validity) {
             setIsValidityOpen(true);
+            setHasRevealedValidity(true);
         }
     }, [errors.validity]);
 
@@ -768,7 +774,11 @@ export function VoucherBasicsForm({
                                 className={`font-bold text-sm ${errors.amount ? 'border-rose-500' : ''}`}
                             />
                         </div>
-                        {errors.validity ? validitySection : <Advanced>{validitySection}</Advanced>}
+                        {errors.validity || hasRevealedValidity ? (
+                            validitySection
+                        ) : (
+                            <Advanced>{validitySection}</Advanced>
+                        )}
                     </div>
                 </div>
                 

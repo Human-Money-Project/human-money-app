@@ -299,21 +299,41 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         password?: string,
         preProbedInfo?: FrontendPublicSyncInfo,
     ) => {
-        const info = preProbedInfo ?? (await marketService.probePublicSync(targetUrl, password));
+        const hasAuthenticatedProbe = Boolean(
+            preProbedInfo &&
+                (preProbedInfo.accessPubkey?.trim() ||
+                    (preProbedInfo.authorizedChannels?.length ?? 0) > 0),
+        );
+        const info = hasAuthenticatedProbe
+            ? preProbedInfo!
+            : await marketService.probePublicSync(targetUrl, password);
         if (!info) return null;
-        const hasAuth = (info.authorizedChannels || []).length > 0;
-        await marketService.savePublicSync(
+        const initialHasAuth = (info.authorizedChannels || []).length > 0;
+        let saved = await marketService.savePublicSync(
             {
                 writeUrl: info.writeUrl,
                 readUrl: info.readUrl,
                 dropPub: info.dropPub,
                 registerUrl: info.registerUrl ?? fallbackRegisterUrl,
-                enabled: hasAuth,
+                enabled: initialHasAuth,
             },
             password
         );
+        const hasAuth = (saved?.authorizedChannels?.length ?? info.authorizedChannels?.length ?? 0) > 0;
+        if (hasAuth && !initialHasAuth && saved) {
+            saved = await marketService.savePublicSync(
+                {
+                    writeUrl: saved.writeUrl,
+                    readUrl: saved.readUrl,
+                    dropPub: saved.dropPub,
+                    registerUrl: saved.registerUrl ?? fallbackRegisterUrl,
+                    enabled: true,
+                },
+                password
+            );
+        }
         await Promise.all([refreshPublicSyncSettings(), refreshDiscoveredDrops()]);
-        return { info, hasAuth };
+        return { info: saved ?? info, hasAuth };
     };
 
     const handleStarterOrListConnected = async () => {
@@ -343,6 +363,7 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
             const info = await marketService.probePublicSync(targetUrl);
             if (
                 info &&
+                Boolean(info.accessPubkey?.trim()) &&
                 (info.authorizedChannels || []).length === 0 &&
                 info.registerUrl &&
                 (info.registrationGates?.length ?? 0) > 0
