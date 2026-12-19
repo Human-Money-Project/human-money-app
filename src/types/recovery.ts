@@ -35,6 +35,11 @@ export interface ExportedMnemonicKitDto {
     guardianNames: string[];
 }
 
+export interface EmergencyControlWordCheck {
+    wordIndex: number;
+    word: string;
+}
+
 export interface ConfirmEmergencySheetResultDto {
     confirmedAt: number;
     backupSyncResult: unknown | null;

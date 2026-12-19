@@ -37,14 +37,46 @@ describe('SeedPhraseInput Component', () => {
         vi.mocked(profileService.validateMnemonic).mockResolvedValue(undefined);
     });
 
-    it('renders 12 word boxes by default and toggles to 24', async () => {
+    it('renders 12 word boxes in 2 vertical top-to-bottom columns and toggles to 24', async () => {
         render(<SeedPhraseInput onChange={onChange} idPrefix="test" />);
 
         expect(screen.getAllByTestId(/^test-word-/)).toHaveLength(12);
+        const col1 = screen.getByTestId('test-col-1');
+        const col2 = screen.getByTestId('test-col-2');
+        expect(col1).toHaveTextContent('1 – 6');
+        expect(col2).toHaveTextContent('7 – 12');
+        expect(
+            Array.from(col1.querySelectorAll('[data-testid^="test-word-"]')).map((el) =>
+                el.getAttribute('data-testid')
+            )
+        ).toEqual([
+            'test-word-0',
+            'test-word-1',
+            'test-word-2',
+            'test-word-3',
+            'test-word-4',
+            'test-word-5',
+        ]);
+        expect(
+            Array.from(col2.querySelectorAll('[data-testid^="test-word-"]')).map((el) =>
+                el.getAttribute('data-testid')
+            )
+        ).toEqual([
+            'test-word-6',
+            'test-word-7',
+            'test-word-8',
+            'test-word-9',
+            'test-word-10',
+            'test-word-11',
+        ]);
 
         fireEvent.click(screen.getByTestId('seed-word-count-24'));
 
         expect(screen.getAllByTestId(/^test-word-/)).toHaveLength(24);
+        expect(screen.getByTestId('test-col-1')).toHaveTextContent('1 – 12');
+        expect(screen.getByTestId('test-col-2')).toHaveTextContent('13 – 24');
+        expect(screen.getByTestId('test-col-1').querySelectorAll('[data-testid^="test-word-"]')).toHaveLength(12);
+        expect(screen.getByTestId('test-col-2').querySelectorAll('[data-testid^="test-word-"]')).toHaveLength(12);
     });
 
     it('auto-expands from 12 to 24 words when pasting a 24-word phrase into box 0', async () => {

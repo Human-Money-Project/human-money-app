@@ -3,6 +3,7 @@ import {
     ActiveRecoverySessionDto,
     ApproveGuardianRecoveryResultDto,
     ConfirmEmergencySheetResultDto,
+    EmergencyControlWordCheck,
     ExportedMnemonicKitDto,
     ExportedRecoveryPackageDto,
     GuardianRecoveryRequestInspectionDto,
@@ -48,13 +49,11 @@ export const recoveryService = {
 
     confirmEmergencySheetSaved: async (
         password: string,
-        wordIndex: number,
-        controlWord: string
+        checks: EmergencyControlWordCheck[]
     ): Promise<ConfirmEmergencySheetResultDto> => {
         return await invoke<ConfirmEmergencySheetResultDto>('confirm_emergency_sheet_saved', {
             password,
-            wordIndex,
-            controlWord,
+            checks,
         });
     },
 

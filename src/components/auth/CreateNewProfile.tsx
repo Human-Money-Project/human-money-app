@@ -9,7 +9,7 @@ import { recoveryService } from '../../services/recoveryService';
 import { ActiveRecoverySessionDto, MnemonicLanguage } from '../../types';
 import { translateError } from '../../utils/errorHelper';
 import { logger } from '../../utils/log';
-import { cleanSeedText } from '../../utils/seedUtils';
+import { cleanSeedText, pickControlWordIndices } from '../../utils/seedUtils';
 import { Button } from '../ui/Button';
 import { AuthLayout } from './AuthLayout';
 import {
@@ -135,10 +135,10 @@ export function CreateNewProfile({
     }, [bulkSeedInput, isBulkMode]);
 
     const prepareConfirmationStep = () => {
-        const shuffled = [...generatedSeed].map((word, index) => ({ word, index }));
-        shuffled.sort(() => 0.5 - Math.random());
-        const selected = shuffled.slice(0, 3).map((item) => ({ index: item.index, value: '' }));
-        selected.sort((a, b) => a.index - b.index);
+        const selected = pickControlWordIndices(generatedSeed.length).map((index) => ({
+            index,
+            value: '',
+        }));
         setConfirmationWords(selected);
         setUserConfirmationInput({});
         setBulkSeedInput('');

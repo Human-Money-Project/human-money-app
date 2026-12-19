@@ -94,6 +94,35 @@ describe('CreateNewProfile Component', () => {
           expect(screen.getByTestId(`word-display-${index}`)).toHaveTextContent(new RegExp(`${index + 1}\\s*${word}`));
         });
       });
+
+      const col1 = screen.getByTestId('seed-display-col-1');
+      const col2 = screen.getByTestId('seed-display-col-2');
+      expect(col1).toHaveTextContent('1 – 6');
+      expect(col2).toHaveTextContent('7 – 12');
+      expect(
+        Array.from(col1.querySelectorAll('[data-testid^="word-display-"]')).map((el) =>
+          el.getAttribute('data-testid')
+        )
+      ).toEqual([
+        'word-display-0',
+        'word-display-1',
+        'word-display-2',
+        'word-display-3',
+        'word-display-4',
+        'word-display-5',
+      ]);
+      expect(
+        Array.from(col2.querySelectorAll('[data-testid^="word-display-"]')).map((el) =>
+          el.getAttribute('data-testid')
+        )
+      ).toEqual([
+        'word-display-6',
+        'word-display-7',
+        'word-display-8',
+        'word-display-9',
+        'word-display-10',
+        'word-display-11',
+      ]);
     });
 
     it('regenerates seed when word count changes from 12 to 24', async () => {
@@ -227,9 +256,18 @@ describe('CreateNewProfile Component', () => {
 
       await waitFor(() => {
         expect(screen.getByText('Step 2: Confirm Your Recovery Words')).toBeInTheDocument();
-        // Should have 3 word input fields
+        // Should have 3 stratified word input fields (start, middle, end — never 0 or 11)
         const wordInputs = screen.getAllByTestId(/word-input-/);
         expect(wordInputs.length).toBe(3);
+        const indices = wordInputs.map((el) =>
+          parseInt((el.getAttribute('data-testid') || '').replace('word-input-', ''), 10)
+        );
+        expect(indices[0]).toBeGreaterThanOrEqual(1);
+        expect(indices[0]).toBeLessThanOrEqual(3);
+        expect(indices[1]).toBeGreaterThanOrEqual(4);
+        expect(indices[1]).toBeLessThanOrEqual(7);
+        expect(indices[2]).toBeGreaterThanOrEqual(8);
+        expect(indices[2]).toBeLessThanOrEqual(10);
       });
     });
 

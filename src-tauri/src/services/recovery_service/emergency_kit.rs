@@ -9,9 +9,9 @@ use humoco_market::{
 };
 
 use crate::models::{
-    ConfirmEmergencySheetResultDto, ExportedMnemonicKitDto, FrontendError,
-    GuardianAssignmentStatus, GuardianStatusDto, GuardianWardDto, InspectedEmergencyKitDto,
-    RecoveryProtectionStatusDto, RehearsalCheckResultDto,
+    ConfirmEmergencySheetResultDto, EmergencyControlWordCheck, ExportedMnemonicKitDto,
+    FrontendError, GuardianAssignmentStatus, GuardianStatusDto, GuardianWardDto,
+    InspectedEmergencyKitDto, RecoveryProtectionStatusDto, RehearsalCheckResultDto,
 };
 use crate::services::{
     backup_service::sync_backup_impl, common::collect_backup_sync_targets_with_service,
@@ -124,10 +124,11 @@ pub fn export_profile_mnemonic_impl(
     }))
 }
 
+pub const REQUIRED_EMERGENCY_CONTROL_WORDS: usize = 3;
+
 pub async fn confirm_emergency_sheet_saved_impl(
     password: String,
-    word_index: u8,
-    control_word: String,
+    checks: Vec<EmergencyControlWordCheck>,
     state: &AppState,
     app: Option<&tauri::AppHandle>,
 ) -> Result<ConfirmEmergencySheetResultDto, FrontendError> {
@@ -146,20 +147,35 @@ pub async fn confirm_emergency_sheet_saved_impl(
         (ph, session)
     };
 
-    let words: Vec<&str> = phrase.split_whitespace().collect();
-    if word_index < 1 || word_index as usize > words.len() {
-        return Err(FrontendError::from(format!(
-            "Ungültiger Wortindex {}: muss zwischen 1 und {} liegen",
-            word_index,
-            words.len()
-        )));
+    if checks.len() != REQUIRED_EMERGENCY_CONTROL_WORDS {
+        return Err(FrontendError::with_code(
+            "error.recovery.emergencyControlWordsIncomplete",
+            "Please enter all 3 control words from your emergency sheet.",
+        ));
     }
 
-    let expected = words[(word_index - 1) as usize];
-    if control_word.trim().to_lowercase() != expected.trim().to_lowercase() {
-        return Err(FrontendError::from(
-            "Das Kontrollwort stimmt nicht mit deinem Notfall-Blatt überein.".to_string(),
-        ));
+    let words: Vec<&str> = phrase.split_whitespace().collect();
+    let mut seen = std::collections::HashSet::with_capacity(checks.len());
+    for check in &checks {
+        if check.word_index < 1
+            || check.word_index as usize > words.len()
+            || !seen.insert(check.word_index)
+        {
+            return Err(FrontendError::with_code(
+                "error.recovery.emergencyControlWordsInvalid",
+                "Invalid control word selection. Please reopen the confirmation step and try again.",
+            ));
+        }
+    }
+
+    for check in &checks {
+        let expected = words[(check.word_index - 1) as usize];
+        if check.word.trim().to_lowercase() != expected.trim().to_lowercase() {
+            return Err(FrontendError::with_code(
+                "error.recovery.emergencyControlWordsMismatch",
+                "At least one control word does not match your emergency sheet.",
+            ));
+        }
     }
 
     let now_secs = crate::sync_client::current_unix_timestamp();

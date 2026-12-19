@@ -5,7 +5,7 @@ import { MnemonicLanguage } from '../../types';
 import { InspectedEmergencyKitDto } from '../../types/recovery';
 import { profileService } from '../../services/profileService';
 import { recoveryService } from '../../services/recoveryService';
-import { cleanSeedText } from '../../utils/seedUtils';
+import { cleanSeedText, splitSeedColumns } from '../../utils/seedUtils';
 import { translateError } from '../../utils/errorHelper';
 import { extractHumocoDeepLink } from '../../utils/humocoFileClassifier';
 import { useSensitiveScreenGuard } from '../../hooks/useSensitiveScreenGuard';
@@ -448,32 +448,68 @@ export const SeedPhraseInput: React.FC<SeedPhraseInputProps> = ({
                     </p>
                 )}
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
-                    {Array.from({ length: wordCount }).map((_, idx) => (
-                        <div key={idx} className="relative flex items-center">
-                            <span className="absolute left-2.5 text-[10px] font-mono text-slate-400 select-none pointer-events-none">
-                                {idx + 1}.
-                            </span>
-                            <input
-                                id={`${idPrefix}-word-${idx}`}
-                                data-testid={`${idPrefix}-word-${idx}`}
-                                type="text"
-                                value={words[idx] || ''}
-                                onFocus={() => {
-                                    cancelBlurClose();
-                                    setFocusedIndex(idx);
-                                }}
-                                onBlur={() => scheduleBlurClose(idx)}
-                                onChange={(e) => handleWordChange(idx, e.target.value)}
-                                placeholder={idx === 0 && allowKitUri ? t('backup.firstWordPlaceholder') : ''}
-                                className="w-full pl-7 pr-2 py-2 text-xs font-mono bg-slate-50 border border-slate-200 focus:bg-white focus:border-theme-primary rounded-xl outline-hidden transition-all text-theme-secondary"
-                                autoCapitalize="none"
-                                autoCorrect="off"
-                                autoComplete="off"
-                                spellCheck={false}
-                            />
-                        </div>
-                    ))}
+                <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3">
+                    {(() => {
+                        const { left, right } = splitSeedColumns(words.slice(0, wordCount));
+                        return [
+                            {
+                                testId: `${idPrefix}-col-1`,
+                                entries: left,
+                                start: 1,
+                                end: left.length,
+                            },
+                            {
+                                testId: `${idPrefix}-col-2`,
+                                entries: right,
+                                start: left.length + 1,
+                                end: wordCount,
+                            },
+                        ].map((col) => (
+                            <div
+                                key={col.testId}
+                                data-testid={col.testId}
+                                className="rounded-xl border border-slate-200 bg-slate-50/70 overflow-hidden"
+                            >
+                                <div className="px-3 py-1.5 bg-slate-100/90 border-b border-slate-200 text-[10px] font-black uppercase tracking-wider text-slate-500 flex items-center justify-between">
+                                    <span>
+                                        {col.start} – {col.end}
+                                    </span>
+                                    <span aria-hidden="true">↓</span>
+                                </div>
+                                <div className="p-2 space-y-1.5">
+                                    {col.entries.map(({ index: idx }) => (
+                                        <div key={idx} className="relative flex items-center">
+                                            <span className="absolute left-2.5 text-[11px] font-mono font-bold text-slate-500 tabular-nums select-none pointer-events-none">
+                                                {idx + 1}.
+                                            </span>
+                                            <input
+                                                id={`${idPrefix}-word-${idx}`}
+                                                data-testid={`${idPrefix}-word-${idx}`}
+                                                type="text"
+                                                value={words[idx] || ''}
+                                                onFocus={() => {
+                                                    cancelBlurClose();
+                                                    setFocusedIndex(idx);
+                                                }}
+                                                onBlur={() => scheduleBlurClose(idx)}
+                                                onChange={(e) => handleWordChange(idx, e.target.value)}
+                                                placeholder={
+                                                    idx === 0 && allowKitUri
+                                                        ? t('backup.firstWordPlaceholder')
+                                                        : ''
+                                                }
+                                                className="w-full pl-9 pr-2 py-2 text-xs font-mono bg-white border border-slate-200 focus:border-theme-primary rounded-lg outline-hidden transition-all text-theme-secondary"
+                                                autoCapitalize="none"
+                                                autoCorrect="off"
+                                                autoComplete="off"
+                                                spellCheck={false}
+                                            />
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        ));
+                    })()}
                 </div>
 
                 {/* BIP-39 Word Suggestions */}

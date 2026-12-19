@@ -61,6 +61,13 @@ pub struct ExportedMnemonicKitDto {
     pub guardian_names: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmergencyControlWordCheck {
+    pub word_index: u8,
+    pub word: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfirmEmergencySheetResultDto {

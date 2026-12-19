@@ -65,15 +65,44 @@ describe('EmergencyKitModal Component', () => {
             expect(screen.getByText('lemon')).toBeInTheDocument();
             expect(baseElement.querySelector('#emergency-sheet-printable svg rect[width="99"]')).not.toBeNull();
         });
+
+        const col1 = screen.getByTestId('emergency-words-col-1');
+        const col2 = screen.getByTestId('emergency-words-col-2');
+        expect(col1).toHaveTextContent('1 – 6');
+        expect(col2).toHaveTextContent('7 – 12');
+        expect(
+            Array.from(col1.querySelectorAll('[data-testid^="emergency-word-"]')).map((el) =>
+                el.getAttribute('data-testid')
+            )
+        ).toEqual([
+            'emergency-word-0',
+            'emergency-word-1',
+            'emergency-word-2',
+            'emergency-word-3',
+            'emergency-word-4',
+            'emergency-word-5',
+        ]);
+        expect(
+            Array.from(col2.querySelectorAll('[data-testid^="emergency-word-"]')).map((el) =>
+                el.getAttribute('data-testid')
+            )
+        ).toEqual([
+            'emergency-word-6',
+            'emergency-word-7',
+            'emergency-word-8',
+            'emergency-word-9',
+            'emergency-word-10',
+            'emergency-word-11',
+        ]);
     });
 
-    it('confirms control word and finishes emergency sheet setup', async () => {
+    it('confirms 3 stratified control words and finishes emergency sheet setup', async () => {
         vi.mocked(recoveryService.exportProfileMnemonic).mockResolvedValue(mockKitData);
         vi.mocked(recoveryService.confirmEmergencySheetSaved).mockResolvedValue({
             confirmedAt: Date.now() / 1000,
             backupSyncResult: null,
         });
-        const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.25);
+        const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
 
         try {
             render(
@@ -94,21 +123,34 @@ describe('EmergencyKitModal Component', () => {
             // Go to confirmation step
             fireEvent.click(screen.getByTestId('proceed-confirm-sheet-btn'));
 
-            // Word 4 is 'date' (0.25 * 12 + 1 = 4)
+            // Stratified 0-based [1, 4, 8] -> 1-based words #2 (banana), #5 (elderberry), #9 (iris)
             expect(
-                screen.getByText('To confirm, enter word #4 from your printout or handwritten note:')
+                screen.getByText('To confirm, enter these 3 words from your printout or handwritten note:')
             ).toBeInTheDocument();
 
-            const controlInput = await screen.findByTestId('control-word-input');
-            fireEvent.change(controlInput, { target: { value: '  date  ' } });
+            const input2 = await screen.findByTestId('control-word-input-2');
+            const input5 = screen.getByTestId('control-word-input-5');
+            const input9 = screen.getByTestId('control-word-input-9');
+            const submitBtn = screen.getByTestId('submit-confirm-word-btn');
 
-            fireEvent.click(screen.getByTestId('submit-confirm-word-btn'));
+            expect(submitBtn).toBeDisabled();
+            fireEvent.change(input2, { target: { value: '  banana  ' } });
+            expect(submitBtn).toBeDisabled();
+            fireEvent.change(input5, { target: { value: 'elderberry' } });
+            expect(submitBtn).toBeDisabled();
+            fireEvent.change(input9, { target: { value: '  iris ' } });
+            expect(submitBtn).not.toBeDisabled();
+
+            fireEvent.click(submitBtn);
 
             await waitFor(() => {
                 expect(recoveryService.confirmEmergencySheetSaved).toHaveBeenCalledWith(
                     'CorrectPassword123',
-                    4,
-                    'date'
+                    [
+                        { wordIndex: 2, word: 'banana' },
+                        { wordIndex: 5, word: 'elderberry' },
+                        { wordIndex: 9, word: 'iris' },
+                    ]
                 );
                 expect(
                     screen.getByText('Emergency sheet successfully confirmed and status updated!')
@@ -120,7 +162,7 @@ describe('EmergencyKitModal Component', () => {
         }
     });
 
-    it('supports 24-word profiles dynamically in display and control-word index bounds', async () => {
+    it('supports 24-word profiles dynamically in 2-column display and 3-word control bounds', async () => {
         const phrase24 =
             'apple banana cherry date elderberry fig grape honey iris jasmine kiwi lemon mango nut olive peach quince raspberry strawberry tangerine umbrella violet watermelon xylem';
         vi.mocked(recoveryService.exportProfileMnemonic).mockResolvedValue({
@@ -136,7 +178,7 @@ describe('EmergencyKitModal Component', () => {
             confirmedAt: Date.now() / 1000,
             backupSyncResult: null,
         });
-        const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.99);
+        const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.9999);
 
         try {
             render(
@@ -157,21 +199,35 @@ describe('EmergencyKitModal Component', () => {
                 expect(screen.getByText('xylem')).toBeInTheDocument();
             });
 
+            expect(screen.getByTestId('emergency-words-col-1')).toHaveTextContent('1 – 12');
+            expect(screen.getByTestId('emergency-words-col-2')).toHaveTextContent('13 – 24');
+
             fireEvent.click(screen.getByTestId('proceed-confirm-sheet-btn'));
 
+            // Stratified 0-based [7, 15, 22] -> 1-based words #8 (honey), #16 (peach), #23 (watermelon)
             expect(
-                screen.getByText('To confirm, enter word #24 from your printout or handwritten note:')
+                screen.getByText('To confirm, enter these 3 words from your printout or handwritten note:')
             ).toBeInTheDocument();
 
-            const controlInput = await screen.findByTestId('control-word-input');
-            fireEvent.change(controlInput, { target: { value: 'xylem' } });
+            fireEvent.change(await screen.findByTestId('control-word-input-8'), {
+                target: { value: 'honey' },
+            });
+            fireEvent.change(screen.getByTestId('control-word-input-16'), {
+                target: { value: 'peach' },
+            });
+            fireEvent.change(screen.getByTestId('control-word-input-23'), {
+                target: { value: 'watermelon' },
+            });
             fireEvent.click(screen.getByTestId('submit-confirm-word-btn'));
 
             await waitFor(() => {
                 expect(recoveryService.confirmEmergencySheetSaved).toHaveBeenCalledWith(
                     'CorrectPassword123',
-                    24,
-                    'xylem'
+                    [
+                        { wordIndex: 8, word: 'honey' },
+                        { wordIndex: 16, word: 'peach' },
+                        { wordIndex: 23, word: 'watermelon' },
+                    ]
                 );
                 expect(mockOnSuccess).toHaveBeenCalledTimes(1);
             });
@@ -221,6 +277,19 @@ describe('EmergencyKitModal Component', () => {
         expect(html).toContain('lang="en"');
         expect(html).toContain('Human Money Profile Recovery (Emergency Kit)');
         expect(html).toContain('<svg');
+        expect(html).toContain('1 – 6 ↓');
+        expect(html).toContain('7 – 12 ↓');
+        const col1Pos = html.indexOf('1 – 6 ↓');
+        const col2Pos = html.indexOf('7 – 12 ↓');
+        expect(col1Pos).toBeGreaterThan(-1);
+        expect(col2Pos).toBeGreaterThan(col1Pos);
+        const col1Html = html.slice(col1Pos, col2Pos);
+        const col2Html = html.slice(col2Pos);
+        expect(col1Html).toContain('>apple<');
+        expect(col1Html).toContain('>fig<');
+        expect(col1Html).not.toContain('>grape<');
+        expect(col2Html).toContain('>grape<');
+        expect(col2Html).toContain('>lemon<');
         expect(html).not.toContain('Wiederherstellungswörter');
         expect(html).not.toContain('Anleitung für den Ernstfall');
     });
@@ -439,7 +508,7 @@ describe('EmergencyKitModal Component', () => {
         vi.mocked(recoveryService.confirmEmergencySheetSaved).mockRejectedValue(
             new Error('Control word does not match')
         );
-        const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.25);
+        const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
 
         try {
             render(
@@ -457,7 +526,13 @@ describe('EmergencyKitModal Component', () => {
             await screen.findByText('apple');
 
             fireEvent.click(screen.getByTestId('proceed-confirm-sheet-btn'));
-            fireEvent.change(await screen.findByTestId('control-word-input'), {
+            fireEvent.change(await screen.findByTestId('control-word-input-2'), {
+                target: { value: 'banana' },
+            });
+            fireEvent.change(screen.getByTestId('control-word-input-5'), {
+                target: { value: 'elderberry' },
+            });
+            fireEvent.change(screen.getByTestId('control-word-input-9'), {
                 target: { value: 'wrongword' },
             });
             fireEvent.click(screen.getByTestId('submit-confirm-word-btn'));
@@ -465,13 +540,16 @@ describe('EmergencyKitModal Component', () => {
             await waitFor(() => {
                 expect(recoveryService.confirmEmergencySheetSaved).toHaveBeenCalledWith(
                     'CorrectPassword123',
-                    4,
-                    'wrongword'
+                    [
+                        { wordIndex: 2, word: 'banana' },
+                        { wordIndex: 5, word: 'elderberry' },
+                        { wordIndex: 9, word: 'wrongword' },
+                    ]
                 );
                 expect(screen.getByText('Control word does not match')).toBeInTheDocument();
             });
 
-            expect(screen.getByTestId('control-word-input')).toBeInTheDocument();
+            expect(screen.getByTestId('control-word-input-2')).toBeInTheDocument();
             expect(
                 screen.queryByText('Emergency sheet successfully confirmed and status updated!')
             ).toBeNull();

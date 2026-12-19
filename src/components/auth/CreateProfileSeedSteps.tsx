@@ -13,7 +13,7 @@ import {
     ShieldAlert,
 } from 'lucide-react';
 import { MnemonicLanguage } from '../../types';
-import { cleanSeedText } from '../../utils/seedUtils';
+import { cleanSeedText, splitSeedColumns } from '../../utils/seedUtils';
 import { Button } from '../ui/Button';
 import { HelpIcon } from '../ui/HelpIcon';
 import { Input } from '../ui/Input';
@@ -64,6 +64,7 @@ export const DisplaySeedStep: React.FC<DisplaySeedStepProps> = ({
 }) => {
     const { t } = useTranslation();
     useSensitiveScreenGuard(true);
+    const { left: leftWords, right: rightWords } = splitSeedColumns(generatedSeed);
 
     return (
         <div className="space-y-6 sm:space-y-8 animate-in fade-in duration-500">
@@ -96,22 +97,53 @@ export const DisplaySeedStep: React.FC<DisplaySeedStepProps> = ({
                 </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                {generatedSeed.map((word, index) => (
-                    <div
-                        key={index}
-                        data-testid={`word-display-${index}`}
-                        className="flex items-center gap-3 p-3 bg-theme-primary/5 border border-theme-primary/10 rounded-2xl shadow-inner-soft group hover:bg-white transition-all hover:shadow-md hover:scale-[1.02] duration-300"
-                    >
-                        <span className="text-[10px] font-black text-theme-primary/40 w-5">
-                            {index + 1}
-                        </span>
-                        <span className="text-sm font-mono font-bold text-theme-secondary tracking-tight">
-                            {word}
-                        </span>
-                    </div>
-                ))}
-            </div>
+            {generatedSeed.length > 0 && (
+                <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3 sm:gap-4">
+                    {[
+                        {
+                            testId: 'seed-display-col-1',
+                            entries: leftWords,
+                            start: 1,
+                            end: leftWords.length,
+                        },
+                        {
+                            testId: 'seed-display-col-2',
+                            entries: rightWords,
+                            start: leftWords.length + 1,
+                            end: generatedSeed.length,
+                        },
+                    ].map((col) => (
+                        <div
+                            key={col.testId}
+                            data-testid={col.testId}
+                            className="rounded-2xl border border-theme-primary/15 bg-theme-primary/5 overflow-hidden shadow-inner-soft"
+                        >
+                            <div className="px-3.5 py-2 bg-theme-primary/10 border-b border-theme-primary/15 text-[10px] font-black uppercase tracking-wider text-theme-primary/80 flex items-center justify-between">
+                                <span>
+                                    {col.start} – {col.end}
+                                </span>
+                                <span aria-hidden="true">↓</span>
+                            </div>
+                            <div className="divide-y divide-theme-primary/10">
+                                {col.entries.map(({ item, index }) => (
+                                    <div
+                                        key={index}
+                                        data-testid={`word-display-${index}`}
+                                        className="flex items-center gap-3 px-3.5 py-2.5 group hover:bg-white transition-colors duration-200"
+                                    >
+                                        <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-theme-primary/10 text-theme-primary text-xs font-mono font-black tabular-nums shrink-0">
+                                            {index + 1}
+                                        </span>
+                                        <span className="text-sm font-mono font-bold text-theme-secondary tracking-tight">
+                                            {item}
+                                        </span>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-2">

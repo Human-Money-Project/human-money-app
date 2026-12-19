@@ -7,10 +7,11 @@ import { Input } from '../ui/Input';
 import { AlertBanner } from '../ui/AlertBanner';
 import { QrCodeDisplay, sanitizeQrSvg } from '../ui/QrCodeDisplay';
 import { recoveryService } from '../../services/recoveryService';
-import { ExportedMnemonicKitDto } from '../../types';
+import { EmergencyControlWordCheck, ExportedMnemonicKitDto } from '../../types';
 import { stringifyError, translateError } from '../../utils/errorHelper';
 import { saveBytesToFile } from '../../utils/fileIo';
 import { isAndroidPlatform } from '../../utils/platform';
+import { pickControlWordIndices, splitSeedColumns } from '../../utils/seedUtils';
 import { useSensitiveScreenGuard } from '../../hooks/useSensitiveScreenGuard';
 import { logger } from '../../utils/log';
 import {
@@ -54,9 +55,9 @@ export const EmergencyKitModal: React.FC<EmergencyKitModalProps> = ({
     const [kitData, setKitData] = useState<ExportedMnemonicKitDto | null>(null);
     const [isNotRetained, setIsNotRetained] = useState<boolean>(false);
 
-    // Confirmation step state
-    const [controlWordIndex, setControlWordIndex] = useState<number>(4); // Word #4 (1-based index)
-    const [controlWordInput, setControlWordInput] = useState<string>('');
+    // Confirmation step state (3 stratified control words, 1-based indices)
+    const [controlWordIndices, setControlWordIndices] = useState<number[]>([]);
+    const [controlWordInputs, setControlWordInputs] = useState<Record<number, string>>({});
 
     const [isLoading, setIsLoading] = useState<boolean>(false);
     const [isSavingHtml, setIsSavingHtml] = useState<boolean>(false);
@@ -70,7 +71,8 @@ export const EmergencyKitModal: React.FC<EmergencyKitModalProps> = ({
             setPassword('');
             setKitData(null);
             setIsNotRetained(false);
-            setControlWordInput('');
+            setControlWordIndices([]);
+            setControlWordInputs({});
             setErrorMsg('');
             setIsLoading(false);
             setIsSavingHtml(false);
@@ -81,7 +83,8 @@ export const EmergencyKitModal: React.FC<EmergencyKitModalProps> = ({
         setPassword('');
         setKitData(null);
         setIsNotRetained(false);
-        setControlWordInput('');
+        setControlWordIndices([]);
+        setControlWordInputs({});
         setErrorMsg('');
         setIsLoading(false);
         setIsSavingHtml(false);
@@ -101,9 +104,9 @@ export const EmergencyKitModal: React.FC<EmergencyKitModalProps> = ({
             } else {
                 setKitData(dto);
                 const phraseWords = dto.phrase.trim().split(/\s+/).filter(Boolean);
-                const wordCount = Math.max(12, phraseWords.length);
-                const rndIndex = Math.floor(Math.random() * wordCount) + 1;
-                setControlWordIndex(rndIndex);
+                const indices = pickControlWordIndices(phraseWords.length).map((i) => i + 1);
+                setControlWordIndices(indices);
+                setControlWordInputs({});
                 setStep('view_sheet');
             }
         } catch (err) {
@@ -126,14 +129,17 @@ export const EmergencyKitModal: React.FC<EmergencyKitModalProps> = ({
 
     const handleDownloadHtml = async () => {
         if (!kitData || isSavingHtml) return;
-        const words = kitData.phrase.split(' ');
+        const words = kitData.phrase.trim().split(/\s+/).filter(Boolean);
         const wordNumber = formatPassphraseWordOrdinal(words.length, i18n.language);
-        const wordsHtml = words
-            .map(
-                (w, i) =>
-                    `<div style="display:inline-block;width:30%;margin:5px;padding:8px;border:1px solid #ccc;border-radius:6px;font-family:monospace;"><b>${i + 1}.</b> ${escapeHtml(w)}</div>`
-            )
-            .join('');
+        const { left, right } = splitSeedColumns(words);
+        const renderColumnHtml = (entries: Array<{ item: string; index: number }>, start: number, end: number) =>
+            `<div class="words-col"><div class="col-header">${start} – ${end} ↓</div>${entries
+                .map(
+                    ({ item, index }) =>
+                        `<div class="word-row"><span class="word-num">${index + 1}</span><span class="word-val">${escapeHtml(item)}</span></div>`
+                )
+                .join('')}</div>`;
+        const wordsHtml = `${renderColumnHtml(left, 1, left.length)}${renderColumnHtml(right, left.length + 1, words.length)}`;
 
         const syncsHtml =
             kitData.syncUrls && kitData.syncUrls.length > 0
@@ -165,7 +171,13 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-
 .alert { background: #fee2e2; border: 2px solid #ef4444; color: #991b1b; padding: 16px; border-radius: 8px; font-weight: bold; text-align: center; margin-bottom: 24px; }
 .warn { background: #fef3c7; border: 1px solid #f59e0b; color: #92400e; padding: 12px; border-radius: 8px; margin-bottom: 16px; font-size: 13px; }
 .section { margin-bottom: 24px; }
-.words-grid { margin: 16px 0; }
+.words-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 16px 0; }
+.words-col { border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden; }
+.col-header { background: #f1f5f9; padding: 6px 10px; font-size: 11px; font-weight: 700; color: #475569; border-bottom: 1px solid #cbd5e1; }
+.word-row { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-bottom: 1px solid #e2e8f0; font-family: monospace; font-size: 13px; }
+.word-row:last-child { border-bottom: none; }
+.word-num { display: inline-block; width: 24px; text-align: center; background: #e2e8f0; border-radius: 4px; font-size: 11px; font-weight: 700; color: #334155; padding: 1px 0; }
+.word-val { font-weight: 700; color: #0f172a; }
 .footer { font-size: 12px; color: #666; margin-top: 40px; border-top: 1px solid #eee; padding-top: 10px; word-break: break-all; }
 </style>
 </head>
@@ -177,7 +189,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-
 ${passphraseNote}
 <div class="section">
   <h3>${escapeHtml(t('backup.emergencyKitManualWordsTitle', { count: words.length }))}</h3>
-  <div class="words-grid">${wordsHtml}</div>
+  <div class="words-columns">${wordsHtml}</div>
 </div>
 ${qrHtml}
 <div class="section">
@@ -222,20 +234,24 @@ ${qrHtml}
 
     const handleConfirmWord = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!controlWordInput.trim() || isLoading) return;
+        const allFilled =
+            controlWordIndices.length === 3 &&
+            controlWordIndices.every((idx) => (controlWordInputs[idx] || '').trim().length > 0);
+        if (!allFilled || isLoading) return;
 
         setIsLoading(true);
         setErrorMsg('');
 
         try {
-            await recoveryService.confirmEmergencySheetSaved(
-                password,
-                controlWordIndex,
-                controlWordInput.trim()
-            );
+            const checks: EmergencyControlWordCheck[] = controlWordIndices.map((wordIndex) => ({
+                wordIndex,
+                word: (controlWordInputs[wordIndex] || '').trim(),
+            }));
+            await recoveryService.confirmEmergencySheetSaved(password, checks);
             setPassword('');
             setKitData(null);
-            setControlWordInput('');
+            setControlWordIndices([]);
+            setControlWordInputs({});
             setStep('success');
             onSuccess?.();
         } catch (err) {
@@ -247,7 +263,11 @@ ${qrHtml}
 
     if (!isOpen) return null;
 
-    const words = kitData?.phrase ? kitData.phrase.split(' ') : [];
+    const words = kitData?.phrase ? kitData.phrase.trim().split(/\s+/).filter(Boolean) : [];
+    const { left: leftWords, right: rightWords } = splitSeedColumns(words);
+    const allControlWordsFilled =
+        controlWordIndices.length === 3 &&
+        controlWordIndices.every((idx) => (controlWordInputs[idx] || '').trim().length > 0);
 
     return (
         <ModalShell
@@ -397,14 +417,48 @@ ${qrHtml}
                                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 block">
                                     {t('backup.emergencyKitManualWordsTitle', { count: words.length })}
                                 </span>
-                                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                                    {words.map((word, idx) => (
+                                <div className="grid grid-cols-1 min-[360px]:grid-cols-2 print:grid-cols-2 gap-3">
+                                    {[
+                                        {
+                                            testId: 'emergency-words-col-1',
+                                            entries: leftWords,
+                                            start: 1,
+                                            end: leftWords.length,
+                                        },
+                                        {
+                                            testId: 'emergency-words-col-2',
+                                            entries: rightWords,
+                                            start: leftWords.length + 1,
+                                            end: words.length,
+                                        },
+                                    ].map((col) => (
                                         <div
-                                            key={idx}
-                                            className="p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono font-bold flex items-center justify-between"
+                                            key={col.testId}
+                                            data-testid={col.testId}
+                                            className="rounded-xl border border-slate-200 bg-slate-50/70 overflow-hidden"
                                         >
-                                            <span className="text-slate-400 text-[10px]">#{idx + 1}</span>
-                                            <span className="text-slate-900">{word}</span>
+                                            <div className="px-3 py-1.5 bg-slate-100/90 border-b border-slate-200 text-[10px] font-black uppercase tracking-wider text-slate-500 flex items-center justify-between">
+                                                <span>
+                                                    {col.start} – {col.end}
+                                                </span>
+                                                <span aria-hidden="true">↓</span>
+                                            </div>
+                                            <div className="divide-y divide-slate-200/80">
+                                                {col.entries.map(({ item, index }) => (
+                                                    <div
+                                                        key={index}
+                                                        data-testid={`emergency-word-${index}`}
+                                                        className="px-2.5 py-1.5 flex items-center gap-2.5 bg-white/80"
+                                                    >
+                                                        <span className="inline-flex items-center justify-center w-6 h-5 rounded-md bg-slate-200/80 text-slate-700 text-[11px] font-mono font-black tabular-nums shrink-0">
+                                                            {index + 1}
+                                                        </span>
+                                                        <span className="text-xs font-mono font-bold text-slate-900 select-all">
+                                                            {item}
+                                                        </span>
+                                                    </div>
+                                                ))}
+                                            </div>
                                         </div>
                                     ))}
                                 </div>
@@ -492,29 +546,56 @@ ${qrHtml}
                     </div>
                 )}
 
-                {/* Step 3: Confirm 1 Word */}
+                {/* Step 3: Confirm 3 Control Words */}
                 {!isNotRetained && step === 'confirm_word' && (
                     <form onSubmit={handleConfirmWord} className="space-y-4 animate-in fade-in duration-300">
-                        <div className="p-4 bg-bg-app rounded-2xl border border-theme-subtle space-y-3">
-                            <label className="text-xs font-bold text-theme-secondary block">
-                                {t('backup.emergencyKitConfirmationPrompt', { index: controlWordIndex })}
-                            </label>
-                            <Input
-                                type="text"
-                                value={controlWordInput}
-                                onChange={(e) => setControlWordInput(e.target.value)}
-                                placeholder={t('backup.kitVerifyPlaceholder', 'z. B. Beispielwort')}
-                                data-testid="control-word-input"
-                                className="text-xs font-mono"
-                                autoFocus
-                            />
+                        <div className="p-4 bg-bg-app rounded-2xl border border-theme-subtle space-y-4">
+                            <p className="text-xs font-bold text-theme-secondary">
+                                {t('backup.emergencyKitConfirmationPrompt', {
+                                    count: controlWordIndices.length,
+                                })}
+                            </p>
+                            <div className="space-y-3">
+                                {controlWordIndices.map((wordIndex, idx) => (
+                                    <div key={wordIndex} className="space-y-1.5">
+                                        <label
+                                            htmlFor={`control-word-input-${wordIndex}`}
+                                            className="text-[11px] font-black text-theme-light uppercase tracking-wider block"
+                                        >
+                                            {t('profile.verifyWord', { number: wordIndex })}
+                                        </label>
+                                        <Input
+                                            id={`control-word-input-${wordIndex}`}
+                                            type="text"
+                                            value={controlWordInputs[wordIndex] || ''}
+                                            onChange={(e) =>
+                                                setControlWordInputs((prev) => ({
+                                                    ...prev,
+                                                    [wordIndex]: e.target.value,
+                                                }))
+                                            }
+                                            placeholder={t('backup.kitVerifyPlaceholder')}
+                                            data-testid={`control-word-input-${wordIndex}`}
+                                            className="text-xs font-mono"
+                                            autoFocus={idx === 0}
+                                            autoCapitalize="none"
+                                            autoCorrect="off"
+                                            autoComplete="off"
+                                            spellCheck={false}
+                                        />
+                                    </div>
+                                ))}
+                            </div>
                         </div>
 
                         <div className="flex justify-between items-center pt-2">
                             <Button
                                 type="button"
                                 variant="outline"
-                                onClick={() => setStep('view_sheet')}
+                                onClick={() => {
+                                    setErrorMsg('');
+                                    setStep('view_sheet');
+                                }}
                                 disabled={isLoading}
                             >
                                 {t('common.back')}
@@ -522,7 +603,7 @@ ${qrHtml}
                             <Button
                                 type="submit"
                                 variant="primary"
-                                disabled={!controlWordInput.trim() || isLoading}
+                                disabled={!allControlWordsFilled || isLoading}
                                 data-testid="submit-confirm-word-btn"
                                 className="flex items-center gap-2"
                             >

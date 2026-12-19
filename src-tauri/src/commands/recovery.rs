@@ -3,7 +3,7 @@ use tauri::{Manager, State};
 
 use crate::models::{
     ActiveRecoverySessionDto, ApproveGuardianRecoveryResultDto, ConfirmEmergencySheetResultDto,
-    ExportedMnemonicKitDto, ExportedRecoveryPackageDto, FrontendError,
+    EmergencyControlWordCheck, ExportedMnemonicKitDto, ExportedRecoveryPackageDto, FrontendError,
     GuardianRecoveryRequestInspectionDto, ImportedRecoveryPackageDto, InspectedEmergencyKitDto,
     RecoveryCompletionResultDto, RecoveryProtectionStatusDto, RehearsalCheckResultDto,
     RevokeSocialRecoveryResultDto, SetupSocialRecoveryResultDto,
@@ -27,19 +27,11 @@ pub fn export_profile_mnemonic(
 #[tauri::command]
 pub async fn confirm_emergency_sheet_saved(
     password: String,
-    word_index: u8,
-    control_word: String,
+    checks: Vec<EmergencyControlWordCheck>,
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<ConfirmEmergencySheetResultDto, FrontendError> {
-    recovery_service::confirm_emergency_sheet_saved_impl(
-        password,
-        word_index,
-        control_word,
-        &state,
-        Some(&app),
-    )
-    .await
+    recovery_service::confirm_emergency_sheet_saved_impl(password, checks, &state, Some(&app)).await
 }
 
 #[tauri::command]

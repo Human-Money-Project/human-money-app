@@ -2,8 +2,8 @@ use super::session::*;
 use super::storage::*;
 use super::*;
 use crate::models::{
-    FrontendContact, FrontendUserProfile, GuardianAssignmentRecord, GuardianAssignmentStatus,
-    RecoveryOwnerState,
+    EmergencyControlWordCheck, FrontendContact, FrontendUserProfile, GuardianAssignmentRecord,
+    GuardianAssignmentStatus, RecoveryOwnerState,
 };
 use crate::services::{
     backup_service::probe_sync_backup_impl, common::are_dids_equal, post_service::load_post_state,
@@ -316,42 +316,122 @@ async fn setup_3_of_5_approved_fixture(label: &str, password: &str) -> Approved3
 async fn test_emergency_sheet_confirmation_and_status() {
     let base_dir = TempDirGuard::new("emergency_sheet_test");
     let password = "TestPassword123!";
-    let (alice_state, _alice_did) = create_wallet_state(&base_dir, "Alice", ALICE_PHRASE, password);
+    // CHARLIE_PHRASE = "legal winner thank year wave sausage worth useful legal winner thank yellow"
+    let (charlie_state, _charlie_did) =
+        create_wallet_state(&base_dir, "Charlie", CHARLIE_PHRASE, password);
+
+    let check = |word_index: u8, word: &str| EmergencyControlWordCheck {
+        word_index,
+        word: word.to_string(),
+    };
 
     // 1. Initial status has no emergency confirmation
-    let initial_status = get_recovery_protection_status_impl(Some(password), &alice_state).unwrap();
+    let initial_status =
+        get_recovery_protection_status_impl(Some(password), &charlie_state).unwrap();
     assert!(initial_status.emergency_sheet_confirmed_at.is_none());
     assert!(!initial_status.has_identity_recovery);
 
-    // 2. Wrong control word is rejected
+    // 2. Fewer than 3 checks (1 or 2 valid words) are rejected
+    for incomplete in [
+        vec![check(2, "winner")],
+        vec![check(2, "winner"), check(6, "sausage")],
+    ] {
+        let res = confirm_emergency_sheet_saved_impl(
+            password.to_string(),
+            incomplete,
+            &charlie_state,
+            None,
+        )
+        .await;
+        assert_frontend_err(
+            res,
+            Some("error.recovery.emergencyControlWordsIncomplete"),
+            "Please enter all 3 control words",
+        );
+    }
+    assert!(get_recovery_protection_status_impl(Some(password), &charlie_state)
+        .unwrap()
+        .emergency_sheet_confirmed_at
+        .is_none());
+
+    // 3. Duplicate word indices (3x word #2) are rejected
+    let dup_res = confirm_emergency_sheet_saved_impl(
+        password.to_string(),
+        vec![
+            check(2, "winner"),
+            check(2, "winner"),
+            check(2, "winner"),
+        ],
+        &charlie_state,
+        None,
+    )
+    .await;
+    assert_frontend_err(
+        dup_res,
+        Some("error.recovery.emergencyControlWordsInvalid"),
+        "Invalid control word selection",
+    );
+
+    // 4. Out-of-bounds indices (0 and 13 on 12-word phrase) are rejected
+    for bad_index in [0u8, 13u8] {
+        let bounds_res = confirm_emergency_sheet_saved_impl(
+            password.to_string(),
+            vec![
+                check(bad_index, "winner"),
+                check(6, "sausage"),
+                check(11, "thank"),
+            ],
+            &charlie_state,
+            None,
+        )
+        .await;
+        assert_frontend_err(
+            bounds_res,
+            Some("error.recovery.emergencyControlWordsInvalid"),
+            "Invalid control word selection",
+        );
+    }
+
+    // 5. Two valid words + one wrong word is rejected
     let wrong_res = confirm_emergency_sheet_saved_impl(
         password.to_string(),
-        4,
-        "incorrect_word".to_string(),
-        &alice_state,
+        vec![
+            check(2, "winner"),
+            check(6, "sausage"),
+            check(11, "incorrect_word"),
+        ],
+        &charlie_state,
         None,
     )
     .await;
     assert_frontend_err(
         wrong_res,
-        None,
-        "Das Kontrollwort stimmt nicht mit deinem Notfall-Blatt überein.",
+        Some("error.recovery.emergencyControlWordsMismatch"),
+        "At least one control word does not match",
     );
+    assert!(get_recovery_protection_status_impl(Some(password), &charlie_state)
+        .unwrap()
+        .emergency_sheet_confirmed_at
+        .is_none());
 
-    // 3. Right control word succeeds (Word 4 of ALICE_PHRASE is "abandon")
+    // 6. Three distinct valid words (with whitespace and mixed case) succeed
     let confirm_res = confirm_emergency_sheet_saved_impl(
         password.to_string(),
-        4,
-        "abandon".to_string(),
-        &alice_state,
+        vec![
+            check(2, "  Winner "),
+            check(6, "sausage"),
+            check(11, "THANK"),
+        ],
+        &charlie_state,
         None,
     )
     .await
     .unwrap();
     assert!(confirm_res.confirmed_at > 0);
 
-    // 4. Protection status reflects confirmation with exact timestamp
-    let updated_status = get_recovery_protection_status_impl(Some(password), &alice_state).unwrap();
+    // 7. Protection status reflects confirmation with exact timestamp
+    let updated_status =
+        get_recovery_protection_status_impl(Some(password), &charlie_state).unwrap();
     assert_eq!(
         updated_status.emergency_sheet_confirmed_at,
         Some(confirm_res.confirmed_at)
