@@ -211,6 +211,21 @@ pub struct TransactionRecord {
     pub acknowledged_at: Option<u64>,
 }
 
+mod base64_bytes {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        STANDARD.decode(s).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Canonical persisted outgoing transfer bundle bytes keyed by `bundle_id`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -218,6 +233,7 @@ pub struct StoredOutgoingBundle {
     pub bundle_id: String,
     pub recipient_id: String,
     pub created_at: String,
+    #[serde(with = "base64_bytes")]
     pub bundle_bytes: Vec<u8>,
 }
 

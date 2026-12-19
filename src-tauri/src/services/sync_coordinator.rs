@@ -725,6 +725,7 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                         }
                     }
                     Err(e) if is_session_active_for_generation(&state, generation) => {
+                        state.set_last_sync_backup_error(Some(e.code.clone()));
                         schedule.sync_backup_consecutive_failures =
                             schedule.sync_backup_consecutive_failures.saturating_add(1);
                         let exp = schedule
@@ -740,6 +741,7 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                         );
                         schedule.next_sync_backup_at =
                             Some(Instant::now() + Duration::from_secs(backoff_secs));
+                        let _ = app.emit("humoco://backup-updated", serde_json::Value::Null);
                     }
                     _ => {}
                 }

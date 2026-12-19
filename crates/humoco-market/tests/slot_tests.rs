@@ -724,7 +724,8 @@ fn test_backup_slot_padding_exact_multiples_across_sizes() {
 fn test_backup_slot_padding_rejections_and_limits() {
     use rand::{rngs::OsRng, RngCore};
     let seed = [0x55u8; 32];
-    assert_eq!(DROP_BACKUP_DELTA_MAX_BYTES, 512 * 1024);
+    assert_eq!(DROP_BACKUP_MAX_BYTES, 8 * 1024 * 1024);
+    assert_eq!(DROP_BACKUP_DELTA_MAX_BYTES, 1024 * 1024);
 
     // Invalid channel rejected
     assert_validation_err(

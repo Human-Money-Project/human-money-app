@@ -7840,3 +7840,167 @@ async fn failed_single_post_ack_clears_cached_etag() {
         "failed best-effort single post_ack must evict cached inbox ETag"
     );
 }
+
+#[tokio::test]
+async fn handle_post_receipt_prunes_acked_bundle_from_outgoing_store() {
+    let dir_guard = TempDirGuard(temp_test_dir("receipt_prunes_outgoing_bundle"));
+    let password = "TestPassword123!";
+    let fix = setup_two_party_sync_fixture(&dir_guard.0, password, Some(1), true).await;
+    let alice_state = &fix.alice_state;
+    let signing_ctx = load_post_signing_context(alice_state, Some(password)).unwrap();
+    let alice_id = signing_ctx.identity;
+    let alice_sk = signing_ctx.sync_ctx.my_ed_sk;
+    let bob_did = fix.bob_did.clone();
+
+    let bundle_id = "bundle-ack-prune-1".to_string();
+    {
+        let mut s = alice_state.service.lock().unwrap();
+        let mut outgoing = crate::models::StoredOutgoingBundles::default();
+        outgoing.bundles.insert(
+            bundle_id.clone(),
+            crate::models::StoredOutgoingBundle {
+                bundle_id: bundle_id.clone(),
+                recipient_id: bob_did.clone(),
+                created_at: Utc::now().to_rfc3339(),
+                bundle_bytes: vec![0x5Au8; 512],
+            },
+        );
+        outgoing.bundles.insert(
+            "bundle-other-keep".to_string(),
+            crate::models::StoredOutgoingBundle {
+                bundle_id: "bundle-other-keep".to_string(),
+                recipient_id: bob_did.clone(),
+                created_at: Utc::now().to_rfc3339(),
+                bundle_bytes: vec![0x7Bu8; 128],
+            },
+        );
+        let mut batch = crate::state::ProfileBatchCommit::new();
+        batch.outgoing_bundles(outgoing);
+        batch.commit(alice_state, &mut s, Some(password)).unwrap();
+    }
+
+    let receipt = humoco_market::PostDeliveryReceipt {
+        acknowledged_msg_id: "msg-ack-1".to_string(),
+        acknowledged_tag16_hex: "00112233445566778899aabbccddeeff".to_string(),
+        bundle_id: Some(bundle_id.clone()),
+        received_at: 1_750_000_000,
+    };
+    let receipt_bytes = serde_json::to_vec(&receipt).unwrap();
+    let env = humoco_market::PostEnvelope {
+        msg_id: "rcpt-msg-1".to_string(),
+        sender_did: bob_did.clone(),
+        recipient_did: alice_id.user_id.clone(),
+        created_at: 1_750_000_000,
+        reply_drops: Vec::new(),
+        reply_open_token_b64: None,
+        container_bytes: receipt_bytes.clone(),
+        sender_sig_b64: String::new(),
+    };
+    let session = alice_state.begin_session_op().unwrap();
+    let tag16 = [0xEEu8; 16];
+    let ctx = super::handlers::PostEnvelopeContext {
+        state: alice_state,
+        session: &session,
+        app: None,
+        extra_standards: None,
+        password: Some(password),
+        my_identity: &alice_id,
+        my_ed_sk: &alice_sk,
+        own_reply_syncs: &[],
+        sender_did: &bob_did,
+        envelope: &env,
+        tag16: &tag16,
+        decrypted_bytes: &receipt_bytes,
+        now_secs: 1_750_000_005,
+    };
+    let mut post_state = crate::state::StoredPostState::default();
+    post_state.outbox_entries.push(crate::state::PostOutboxEntry {
+        msg_id: "msg-ack-1".to_string(),
+        recipient_did: bob_did.clone(),
+        tag16_hex: "00112233445566778899aabbccddeeff".to_string(),
+        bundle_id: Some(bundle_id.clone()),
+        message_class: crate::state::OutboxMessageClass::ValueTransfer,
+        entry: humoco_market::PostBoxEntry {
+            ephemeral_pk: [0x01; 32],
+            msg_nonce: [0x02; 24],
+            tag16: [0x03; 16],
+            ciphertext: vec![0x04; humoco_market::POST_BOX_TIERS[0]],
+        },
+        created_at: 1_750_000_000,
+        deposited_server_count: 1,
+        target_open_token_b64: None,
+        target_syncs: Vec::new(),
+    });
+    let mut stats = super::handlers::PostDispatchStats::default();
+    assert!(super::handlers::handle_post_receipt(
+        &ctx,
+        &mut post_state,
+        &mut stats
+    ));
+    assert!(stats.errors.is_empty(), "unexpected errors: {:?}", stats.errors);
+    assert!(post_state.outbox_entries.is_empty());
+
+    let remaining = {
+        let mut s = alice_state.service.lock().unwrap();
+        crate::state::load_outgoing_bundles(&mut s, Some(password)).unwrap()
+    };
+    assert!(!remaining.bundles.contains_key(&bundle_id));
+    assert!(remaining.bundles.contains_key("bundle-other-keep"));
+}
+
+#[tokio::test]
+async fn flush_post_slots_prunes_deposited_control_entry_and_records_tombstone() {
+    let dir_guard = TempDirGuard(temp_test_dir("flush_prunes_control_entry"));
+    let password = "TestPassword123!";
+    let fix = setup_two_party_sync_fixture(&dir_guard.0, password, Some(1), true).await;
+    let alice_state = &fix.alice_state;
+    let bob_pk = human_money_core::crypto::get_pubkey_from_user_id(&fix.bob_did).unwrap();
+
+    let signing_ctx = load_post_signing_context(alice_state, Some(password)).unwrap();
+    let mut post_state = load_post_state(alice_state, Some(password)).unwrap();
+    enqueue_post_envelope(
+        &mut post_state,
+        &signing_ctx.identity.user_id,
+        &signing_ctx.sync_ctx.my_ed_sk,
+        &fix.bob_did,
+        &bob_pk,
+        "msg-ctrl-prune".to_string(),
+        None,
+        crate::state::OutboxMessageClass::Control,
+        &signing_ctx.own_reply_syncs,
+        vec![0xAA; 64],
+        1_750_000_010,
+    )
+    .unwrap();
+    let ctrl_tag_hex = post_state
+        .outbox_entries
+        .iter()
+        .find(|e| e.msg_id == "msg-ctrl-prune")
+        .unwrap()
+        .tag16_hex
+        .clone();
+    save_post_state(alice_state, &post_state, Some(password)).unwrap();
+
+    let session = alice_state.begin_session_op().unwrap();
+    let outcome = flush_post_slots_impl(
+        alice_state,
+        &session,
+        &mut post_state,
+        None,
+        &[],
+        Some(password),
+    )
+    .await;
+    assert!(outcome.deposited_to >= 1, "control entry must deposit first");
+    assert!(
+        !post_state
+            .outbox_entries
+            .iter()
+            .any(|e| e.msg_id == "msg-ctrl-prune"),
+        "deposited Control entry must be pruned immediately"
+    );
+    assert!(
+        post_state.pruned_outbox_tag16s.contains(&ctrl_tag_hex),
+        "pruned Control entry must record its tag16 tombstone"
+    );
+}

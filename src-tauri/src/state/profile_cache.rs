@@ -665,6 +665,7 @@ fn apply_sealed_fields(
     if let Some(val) = security_policy {
         caches.security_policy = Some(val);
         caches.sync_backup_all_targets_unauthorized = false;
+        caches.last_sync_backup_error = None;
     }
     if let Some(val) = ui_preferences {
         caches.ui_preferences = Some(val);
@@ -677,6 +678,7 @@ fn apply_sealed_fields(
         caches.own_sync_sunset_at = Some(active_own_sync_sunset_at(val.as_ref()));
         caches.own_sync_unreachable_url = None;
         caches.sync_backup_all_targets_unauthorized = false;
+        caches.last_sync_backup_error = None;
     }
     if let Some(val) = wot {
         caches.wot = Some(val);
@@ -1155,6 +1157,31 @@ impl AppState {
         if let Some(ref mut caches) = *guard {
             if caches.generation == current_gen {
                 caches.sync_backup_all_targets_unauthorized = unauthorized;
+            }
+        }
+    }
+
+    pub fn last_sync_backup_error(&self) -> Option<String> {
+        let current_gen = self.current_session_generation();
+        let guard = self
+            .profile_caches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_ref()
+            .filter(|c| c.generation == current_gen)
+            .and_then(|c| c.last_sync_backup_error.clone())
+    }
+
+    pub fn set_last_sync_backup_error(&self, error_code: Option<String>) {
+        let current_gen = self.current_session_generation();
+        let mut guard = self
+            .profile_caches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(ref mut caches) = *guard {
+            if caches.generation == current_gen {
+                caches.last_sync_backup_error = error_code;
             }
         }
     }

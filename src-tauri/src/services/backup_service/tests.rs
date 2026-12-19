@@ -599,7 +599,9 @@ fn test_compute_backup_status_dto_combined() {
     let mut lifecycle = crate::settings::InternalLifecycleState::default();
 
     // 1. Not configured
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, Some("h1"));
+    let dto = super::compute_backup_status_dto(
+        &policy, &lifecycle, false, false, false, Some("h1"), None,
+    );
     assert_eq!(dto.status, "notConfigured");
     assert_eq!(dto.backup_mode, "none");
     assert!(!dto.has_unsaved_changes);
@@ -609,13 +611,15 @@ fn test_compute_backup_status_dto_combined() {
     policy.sync_backup_enabled = true;
     lifecycle.last_sync_backup_at = Some(chrono::Utc::now().to_rfc3339());
     lifecycle.backup_dirty = false;
-    let dto_ghost =
-        super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, Some("h1"));
+    let dto_ghost = super::compute_backup_status_dto(
+        &policy, &lifecycle, false, false, false, Some("h1"), None,
+    );
     assert!(!dto_ghost.has_authorized_sync_backup_target);
     assert_eq!(dto_ghost.backup_mode, "none");
     assert_eq!(dto_ghost.status, "notConfigured");
 
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, true, false, false, Some("h1"));
+    let dto =
+        super::compute_backup_status_dto(&policy, &lifecycle, true, false, false, Some("h1"), None);
     assert_eq!(dto.status, "ok");
     assert_eq!(dto.backup_mode, "onlinePostbox");
     assert!(!dto.has_unsaved_changes);
@@ -624,27 +628,54 @@ fn test_compute_backup_status_dto_combined() {
 
     // 2b. Sync backup pending seal upload overrides clean backup_dirty
     let dto_pending_seal =
-        super::compute_backup_status_dto(&policy, &lifecycle, true, true, false, Some("h1"));
+        super::compute_backup_status_dto(&policy, &lifecycle, true, true, false, Some("h1"), None);
     assert_eq!(dto_pending_seal.status, "pending");
     assert!(dto_pending_seal.has_unsaved_changes);
 
     // 3. Pending dirty changes
     lifecycle.backup_dirty = true;
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, true, false, false, Some("h1"));
+    let dto =
+        super::compute_backup_status_dto(&policy, &lifecycle, true, false, false, Some("h1"), None);
     assert_eq!(dto.status, "pending");
     assert!(dto.has_unsaved_changes);
+
+    // 3b. Cloud backup error overrides pending dirty changes
+    let dto_err = super::compute_backup_status_dto(
+        &policy,
+        &lifecycle,
+        true,
+        false,
+        false,
+        Some("h1"),
+        Some("error.backup.payloadTooLarge"),
+    );
+    assert_eq!(dto_err.status, "error");
+    assert_eq!(
+        dto_err.last_sync_error_code.as_deref(),
+        Some("error.backup.payloadTooLarge")
+    );
+
+    // 3c. Outdated (> 14 days) overrides pending dirty changes when no explicit error code is set
+    lifecycle.last_sync_backup_at = Some((chrono::Utc::now() - chrono::Duration::days(15)).to_rfc3339());
+    let dto_outdated_dirty =
+        super::compute_backup_status_dto(&policy, &lifecycle, true, false, false, Some("h1"), None);
+    assert_eq!(dto_outdated_dirty.status, "outdated");
+    assert!(dto_outdated_dirty.has_unsaved_changes);
 
     // 4. Outdated (> 14 days)
     lifecycle.backup_dirty = false;
     lifecycle.last_sync_backup_at = Some("2020-01-01T00:00:00Z".to_string());
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, true, false, false, Some("h1"));
+    let dto =
+        super::compute_backup_status_dto(&policy, &lifecycle, true, false, false, Some("h1"), None);
     assert_eq!(dto.status, "outdated");
     assert!(!dto.has_unsaved_changes);
 
     // 5. Local folder disconnected
     policy.backup_sync_folder = Some("/non/existent/path/for/humoco/test".to_string());
     policy.sync_backup_enabled = false;
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, Some("h1"));
+    let dto = super::compute_backup_status_dto(
+        &policy, &lifecycle, false, false, false, Some("h1"), None,
+    );
     assert_eq!(dto.status, "disconnected");
     assert_eq!(dto.backup_mode, "localFolder");
 
@@ -653,15 +684,17 @@ fn test_compute_backup_status_dto_combined() {
     policy.backup_sync_folder = Some(temp_dir.0.to_string_lossy().into_owned());
     lifecycle.last_backup_at = Some(chrono::Utc::now().to_rfc3339());
     lifecycle.last_local_backup_seal_hash = Some("h1".to_string());
-    let dto_local =
-        super::compute_backup_status_dto(&policy, &lifecycle, false, true, false, Some("h1"));
+    let dto_local = super::compute_backup_status_dto(
+        &policy, &lifecycle, false, true, false, Some("h1"), None,
+    );
     assert_eq!(dto_local.status, "ok");
     assert_eq!(dto_local.backup_mode, "localFolder");
     assert!(!dto_local.has_unsaved_changes);
 
     // 6b. Local folder becomes pending immediately after seal hash advances
-    let dto_local_dirty =
-        super::compute_backup_status_dto(&policy, &lifecycle, false, true, false, Some("h2"));
+    let dto_local_dirty = super::compute_backup_status_dto(
+        &policy, &lifecycle, false, true, false, Some("h2"), None,
+    );
     assert_eq!(dto_local_dirty.status, "pending");
     assert!(dto_local_dirty.has_unsaved_changes);
 }
@@ -694,7 +727,8 @@ fn test_s07_2_compute_backup_status_dto_excludes_revoked_sync_targets() {
         ..Default::default()
     };
 
-    let dto = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, None);
+    let dto =
+        super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, None, None);
     assert!(
         !dto.has_authorized_sync_backup_target,
         "S07-2: revoked friend/public syncs must not count as authorized backup targets"
@@ -712,13 +746,13 @@ fn test_s07_2_compute_backup_status_dto_excludes_revoked_sync_targets() {
         ..Default::default()
     });
     let dto_active =
-        super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, None);
+        super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, None, None);
     assert!(dto_active.has_authorized_sync_backup_target);
 
     // Public sync with known channels excluding "backup" must NOT count
     policy.public_syncs[1].authorized_channels = vec!["card".to_string(), "wot".to_string()];
     let dto_no_bkp =
-        super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, None);
+        super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, None, None);
     assert!(!dto_no_bkp.has_authorized_sync_backup_target);
     assert_eq!(dto_no_bkp.status, "notConfigured");
 
@@ -733,7 +767,7 @@ fn test_s07_2_compute_backup_status_dto_excludes_revoked_sync_targets() {
             ..Default::default()
         });
     let dto_pending =
-        super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, None);
+        super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, None, None);
     assert!(!dto_pending.has_authorized_sync_backup_target);
     assert_eq!(dto_pending.status, "notConfigured");
 
@@ -743,16 +777,17 @@ fn test_s07_2_compute_backup_status_dto_excludes_revoked_sync_targets() {
         .disabled_sync_urls
         .insert("https://pending-friend.example.org/sync.php".to_string());
     let dto_disabled =
-        super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, None);
+        super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, None, None);
     assert!(!dto_disabled.has_authorized_sync_backup_target);
     assert_eq!(dto_disabled.status, "notConfigured");
 
     // Re-enabling friend sync makes it authorized, until runtime probe reports all unauthorized
     policy.disabled_sync_urls.clear();
-    let dto_ok = super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, None);
+    let dto_ok =
+        super::compute_backup_status_dto(&policy, &lifecycle, false, false, false, None, None);
     assert!(dto_ok.has_authorized_sync_backup_target);
     let dto_runtime_unauth =
-        super::compute_backup_status_dto(&policy, &lifecycle, false, false, true, None);
+        super::compute_backup_status_dto(&policy, &lifecycle, false, false, true, None, None);
     assert!(!dto_runtime_unauth.has_authorized_sync_backup_target);
     assert_eq!(dto_runtime_unauth.status, "notConfigured");
 }
@@ -772,8 +807,15 @@ fn plan10_manual_only_status_tracks_seal_hash_age_and_fails_safe_without_hash() 
         last_local_backup_seal_hash: None,
         ..Default::default()
     };
-    let dto_no_hash =
-        super::compute_backup_status_dto(&policy, &lc_no_hash, false, false, false, Some("seal-1"));
+    let dto_no_hash = super::compute_backup_status_dto(
+        &policy,
+        &lc_no_hash,
+        false,
+        false,
+        false,
+        Some("seal-1"),
+        None,
+    );
     assert_eq!(dto_no_hash.backup_mode, "manualOnly");
     assert_eq!(dto_no_hash.status, "pending");
     assert!(dto_no_hash.has_unsaved_changes);
@@ -784,15 +826,29 @@ fn plan10_manual_only_status_tracks_seal_hash_age_and_fails_safe_without_hash() 
         last_local_backup_seal_hash: Some("seal-1".to_string()),
         ..Default::default()
     };
-    let dto_fresh =
-        super::compute_backup_status_dto(&policy, &lc_fresh, false, false, false, Some("seal-1"));
+    let dto_fresh = super::compute_backup_status_dto(
+        &policy,
+        &lc_fresh,
+        false,
+        false,
+        false,
+        Some("seal-1"),
+        None,
+    );
     assert_eq!(dto_fresh.backup_mode, "manualOnly");
     assert_eq!(dto_fresh.status, "ok");
     assert!(!dto_fresh.has_unsaved_changes);
 
     // After a transaction advances the seal hash -> immediately pending
-    let dto_after_tx =
-        super::compute_backup_status_dto(&policy, &lc_fresh, false, false, false, Some("seal-2"));
+    let dto_after_tx = super::compute_backup_status_dto(
+        &policy,
+        &lc_fresh,
+        false,
+        false,
+        false,
+        Some("seal-2"),
+        None,
+    );
     assert_eq!(dto_after_tx.backup_mode, "manualOnly");
     assert_eq!(dto_after_tx.status, "pending");
     assert!(dto_after_tx.has_unsaved_changes);
@@ -803,8 +859,15 @@ fn plan10_manual_only_status_tracks_seal_hash_age_and_fails_safe_without_hash() 
         last_local_backup_seal_hash: Some("seal-1".to_string()),
         ..Default::default()
     };
-    let dto_old =
-        super::compute_backup_status_dto(&policy, &lc_old, false, false, false, Some("seal-1"));
+    let dto_old = super::compute_backup_status_dto(
+        &policy,
+        &lc_old,
+        false,
+        false,
+        false,
+        Some("seal-1"),
+        None,
+    );
     assert_eq!(dto_old.backup_mode, "manualOnly");
     assert_eq!(dto_old.status, "outdated");
     assert!(!dto_old.has_unsaved_changes);
@@ -3404,8 +3467,14 @@ fn plan10_export_window_race_keeps_backup_pending_when_seal_advances() {
     let lc = state
         .get_or_load_internal_lifecycle(&mut s, Some(password))
         .unwrap();
-    assert_eq!(lc.last_local_backup_seal_hash.as_deref(), Some(exported_hash.as_str()));
-    assert!(lc.backup_dirty, "mutation during save dialog must leave backup dirty");
+    assert_eq!(
+        lc.last_local_backup_seal_hash.as_deref(),
+        Some(exported_hash.as_str())
+    );
+    assert!(
+        lc.backup_dirty,
+        "mutation during save dialog must leave backup dirty"
+    );
     drop(s);
 
     let status = super::get_backup_status_impl(&state).unwrap();
@@ -3432,7 +3501,10 @@ fn plan10_cosmetic_ui_pref_preserves_clean_manual_backup_without_masking_dirty_t
     )
     .unwrap();
     assert!(
-        exported.exported_seal_hash.as_deref().is_some_and(|h| !h.is_empty()),
+        exported
+            .exported_seal_hash
+            .as_deref()
+            .is_some_and(|h| !h.is_empty()),
         "exported_seal_hash must be non-empty"
     );
     mark_wallet_backup_exported_impl(

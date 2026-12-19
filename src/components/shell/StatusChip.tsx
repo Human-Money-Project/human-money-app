@@ -371,7 +371,8 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
 
     const backupIsCritical =
         backupStatus.status === "disconnected" ||
-        backupStatus.status === "folderDisconnected";
+        backupStatus.status === "folderDisconnected" ||
+        backupStatus.status === "error";
 
     const backupIsWarning =
         !backupIsCritical &&
@@ -394,11 +395,29 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
         if (backupStatus.status === "folderDisconnected") {
             return t("statusChip.backupFolderDisconnected", "Sicherungsordner ist nicht erreichbar.");
         }
+        if (backupStatus.status === "error") {
+            if (backupStatus.lastSyncErrorCode === "error.backup.payloadTooLarge") {
+                return t(
+                    "statusChip.backupSyncTooLarge",
+                    "Online-Sicherung ist zu groß für das aktuelle Postfach-Limit.",
+                );
+            }
+            return t(
+                "statusChip.backupSyncError",
+                "Online-Sicherung im Postfach ist fehlgeschlagen – bitte prüfen.",
+            );
+        }
         if (backupStatus.status === "disconnected") {
             return t("statusChip.backupFailed", "Sicherung fehlgeschlagen.");
         }
         if (backupMode === "none" || backupStatus.status === "notConfigured") {
             return t("statusChip.backupNone", "Noch keine Sicherung vorhanden.");
+        }
+        if (backupMode === "onlinePostbox" && backupStatus.status === "outdated") {
+            return t(
+                "statusChip.backupSyncOutdated",
+                "Online-Sicherung ist seit über 14 Tagen nicht aktualisiert worden.",
+            );
         }
         if (backupMode === "onlinePostbox" && backupIsWarning) {
             return t(

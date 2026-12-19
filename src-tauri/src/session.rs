@@ -125,6 +125,8 @@ pub struct ActiveProfileCaches {
     /// True when the latest backup sync probe checked >= 1 active sync target and all
     /// explicitly reported `authorized == false` for `"backup"` with no transport/probe errors.
     pub sync_backup_all_targets_unauthorized: bool,
+    /// Latest typed error code from an off-site sync backup attempt (cleared on success).
+    pub last_sync_backup_error: Option<String>,
     /// Keyed by `(blob_id, normalized_read_url)` storing unix expiration timestamp (`expires_at_secs`).
     pub media_negative_cache: std::collections::HashMap<(String, String), u64>,
     /// Dual-clock timestamp of the last recorded user activity in this session.

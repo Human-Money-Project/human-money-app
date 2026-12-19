@@ -599,8 +599,13 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
         ? new Date(effectiveBackupAt).toLocaleString()
         : t('settings.backupNever');
 
+    const isSyncBackupError =
+        backupStatus?.status === 'error' && derivedMode === 'onlinePostbox';
+    const isSyncBackupOutdated =
+        backupStatus?.status === 'outdated' && derivedMode === 'onlinePostbox';
     const isCriticalStatus =
         syncAlertEval.isCriticalLock ||
+        isSyncBackupError ||
         backupStatus?.status === 'disconnected' ||
         backupStatus?.status === 'folderDisconnected' ||
         derivedMode === 'none';
@@ -638,6 +643,17 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
         if (syncAlertEval.isCriticalLock) {
             return t('settings.syncBackupLockedStatus', 'Sicherheitssperre aktiv');
         }
+        if (isSyncBackupError) {
+            return backupStatus?.lastSyncErrorCode === 'error.backup.payloadTooLarge'
+                ? t(
+                      'statusChip.backupSyncTooLarge',
+                      'Online-Sicherung ist zu groß für das aktuelle Postfach-Limit.',
+                  )
+                : t(
+                      'statusChip.backupSyncError',
+                      'Online-Sicherung im Postfach ist fehlgeschlagen – bitte prüfen.',
+                  );
+        }
         if (
             backupStatus?.status === 'disconnected' ||
             backupStatus?.status === 'folderDisconnected'
@@ -649,10 +665,15 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
         }
         if (isWarningStatus) {
             if (derivedMode === 'onlinePostbox') {
-                return t(
-                    'statusChip.backupSyncPending',
-                    'Änderungen werden im Online-Postfach gesichert oder warten auf Verbindung.',
-                );
+                return isSyncBackupOutdated
+                    ? t(
+                          'statusChip.backupSyncOutdated',
+                          'Online-Sicherung ist seit über 14 Tagen nicht aktualisiert worden.',
+                      )
+                    : t(
+                          'statusChip.backupSyncPending',
+                          'Änderungen werden im Online-Postfach gesichert oder warten auf Verbindung.',
+                      );
             }
             if (derivedMode === 'manualOnly') {
                 return t(
@@ -767,20 +788,28 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                         <div
                             data-testid="sync-backup-status-row"
                             className={`p-3 rounded-xl border text-xs flex items-center justify-between ${
-                                syncAlertEval.isCriticalLock
+                                syncAlertEval.isCriticalLock || isSyncBackupError
                                     ? 'bg-rose-50/80 border-rose-200'
+                                    : isSyncBackupOutdated
+                                    ? 'bg-amber-50/80 border-amber-200'
                                     : 'bg-bg-app border-theme-subtle/70'
                             }`}
                         >
                             <span
                                 className={`font-medium flex items-center gap-1.5 ${
-                                    syncAlertEval.isCriticalLock ? 'text-rose-800' : 'text-theme-light'
+                                    syncAlertEval.isCriticalLock || isSyncBackupError
+                                        ? 'text-rose-800'
+                                        : isSyncBackupOutdated
+                                        ? 'text-amber-800'
+                                        : 'text-theme-light'
                                 }`}
                             >
                                 <span
                                     className={`w-2 h-2 rounded-full ${
-                                        syncAlertEval.isCriticalLock
+                                        syncAlertEval.isCriticalLock || isSyncBackupError
                                             ? 'bg-rose-500'
+                                            : isSyncBackupOutdated
+                                            ? 'bg-amber-500'
                                             : syncBackupEnabled && hasAuthorizedPostbox
                                             ? 'bg-emerald-500'
                                             : 'bg-slate-400'
@@ -790,11 +819,19 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                             </span>
                             <span
                                 className={`font-bold ${
-                                    syncAlertEval.isCriticalLock ? 'text-rose-700' : 'text-theme-primary'
+                                    syncAlertEval.isCriticalLock || isSyncBackupError
+                                        ? 'text-rose-700'
+                                        : isSyncBackupOutdated
+                                        ? 'text-amber-700'
+                                        : 'text-theme-primary'
                                 }`}
                             >
                                 {syncAlertEval.isCriticalLock
                                     ? t('settings.syncBackupLockedStatus', 'Sicherheitssperre aktiv')
+                                    : isSyncBackupError
+                                    ? t('settings.syncBackupErrorStatus', 'Sicherung fehlgeschlagen')
+                                    : isSyncBackupOutdated
+                                    ? t('settings.syncBackupOutdatedStatus', 'Sicherung veraltet')
                                     : !syncBackupEnabled
                                     ? t('settings.backupDisabled')
                                     : !hasAuthorizedPostbox
@@ -802,6 +839,26 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                                     : t('settings.syncBackupActive')}
                             </span>
                         </div>
+
+                        {!syncAlertEval.isCriticalLock && isSyncBackupError && (
+                            <div
+                                data-testid="sync-backup-error-banner"
+                                className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-950 flex items-start gap-2"
+                            >
+                                <AlertCircle size={15} className="text-rose-600 shrink-0 mt-0.5" />
+                                <p className="leading-relaxed">
+                                    {backupStatus?.lastSyncErrorCode === 'error.backup.payloadTooLarge'
+                                        ? t(
+                                              'statusChip.backupSyncTooLarge',
+                                              'Online-Sicherung ist zu groß für das aktuelle Postfach-Limit.',
+                                          )
+                                        : t(
+                                              'statusChip.backupSyncError',
+                                              'Online-Sicherung im Postfach ist fehlgeschlagen – bitte prüfen.',
+                                          )}
+                                </p>
+                            </div>
+                        )}
 
                         {syncAlertEval.isCriticalLock && (
                             <div

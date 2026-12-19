@@ -907,8 +907,6 @@ impl AppState {
             load_outgoing_bundles(service, preload_pw).map_err(|e| app_state_err(e.message)),
         ) {
             (Ok(mut history), Ok(mut outgoing)) => {
-                let retention_duration = Duration::days(BUNDLE_RETENTION_DAYS);
-
                 let mut history_changed = false;
                 for record in &mut history {
                     if !record.bundle_data.is_empty() {
@@ -916,17 +914,7 @@ impl AppState {
                         history_changed = true;
                     }
                 }
-                let prev_outgoing_len = outgoing.bundles.len();
-                if let Some(cleanup_now) = service.conservative_cleanup_now_utc() {
-                    outgoing.bundles.retain(|_, entry| {
-                        entry
-                            .created_at
-                            .parse::<chrono::DateTime<Utc>>()
-                            .map(|ts| cleanup_now.signed_duration_since(ts) <= retention_duration)
-                            .unwrap_or(true)
-                    });
-                }
-                let outgoing_changed = outgoing.bundles.len() != prev_outgoing_len;
+                let outgoing_changed = prune_expired_outgoing_bundles(service, &mut outgoing);
 
                 if history_changed || outgoing_changed {
                     info!("Saving pruned outgoing bundles / transaction history back to disk...");
@@ -1135,6 +1123,24 @@ impl AppState {
 
         Ok(())
     }
+}
+
+pub(crate) fn prune_expired_outgoing_bundles(
+    service: &mut human_money_core::app_service::AppService,
+    outgoing: &mut crate::models::StoredOutgoingBundles,
+) -> bool {
+    let retention_duration = Duration::days(BUNDLE_RETENTION_DAYS);
+    let prev_len = outgoing.bundles.len();
+    if let Some(cleanup_now) = service.conservative_cleanup_now_utc() {
+        outgoing.bundles.retain(|_, entry| {
+            entry
+                .created_at
+                .parse::<chrono::DateTime<Utc>>()
+                .map(|ts| cleanup_now.signed_duration_since(ts) <= retention_duration)
+                .unwrap_or(true)
+        });
+    }
+    outgoing.bundles.len() != prev_len
 }
 
 #[cfg(test)]

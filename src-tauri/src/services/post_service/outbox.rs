@@ -1044,6 +1044,21 @@ pub(crate) async fn flush_post_slots_impl(
         }
     }
 
+    // Control entries never receive delivery receipts; prune them immediately once deposited
+    // to prevent unbounded encrypted outbox bloat in backups.
+    let mut pruned_tags = std::mem::take(&mut post_state.pruned_outbox_tag16s);
+    post_state.outbox_entries.retain(|entry| {
+        if entry.message_class == crate::state::OutboxMessageClass::Control
+            && entry.deposited_server_count > 0
+        {
+            super::push_pruned_outbox_tag16(&mut pruned_tags, entry.tag16_hex.clone());
+            false
+        } else {
+            true
+        }
+    });
+    post_state.pruned_outbox_tag16s = pruned_tags;
+
     if !health_updates.is_empty() {
         let _ = state.with_session(session, |service| {
             state.record_contact_sync_health_batch(

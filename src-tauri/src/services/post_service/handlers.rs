@@ -1922,6 +1922,22 @@ pub(crate) fn handle_post_receipt(
                     )));
                 }
             }
+            if let Ok(mut outgoing) = crate::state::load_outgoing_bundles(service, ctx.password) {
+                let prev_len = outgoing.bundles.len();
+                for bid in &acked_bundle_ids {
+                    outgoing.bundles.remove(bid);
+                }
+                if outgoing.bundles.len() != prev_len {
+                    let mut batch = crate::state::ProfileBatchCommit::new();
+                    batch.outgoing_bundles(outgoing);
+                    if let Err(e) = batch.commit(ctx.state, service, ctx.password) {
+                        return Ok(Err(format!(
+                            "Failed to prune acknowledged outgoing bundles: {}",
+                            e
+                        )));
+                    }
+                }
+            }
             Ok(Ok(modified))
         }) {
             Ok(Some(Ok(modified))) => modified,

@@ -373,6 +373,21 @@ pub fn verify_post_envelope_signature(
     Ok(sender_pk)
 }
 
+mod base64_bytes {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        STANDARD.decode(s).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Wire entry inside an `HMPOST02` deposit/inbox frame (76-byte header + ciphertext).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostBoxEntry {
@@ -380,6 +395,7 @@ pub struct PostBoxEntry {
     pub msg_nonce: [u8; 24],
     pub tag16: [u8; 16],
     /// XChaCha20-Poly1305 ciphertext whose length is EXACTLY one of `POST_BOX_TIERS` (4096..=524202).
+    #[serde(with = "base64_bytes")]
     pub ciphertext: Vec<u8>,
 }
 
@@ -1219,5 +1235,31 @@ mod payment_request_tests {
             validate_payment_request_post_payload(&oversized_jwt).unwrap_err(),
             MarketError::Validation(_)
         ));
+    }
+
+    #[test]
+    fn post_box_entry_serializes_ciphertext_as_compact_base64_and_roundtrips() {
+        let raw_len = POST_BOX_TIERS[0];
+        let entry = PostBoxEntry {
+            ephemeral_pk: [0x11; 32],
+            msg_nonce: [0x22; 24],
+            tag16: [0x33; 16],
+            ciphertext: (0..raw_len).map(|i| (i % 251) as u8).collect(),
+        };
+        let json = serde_json::to_string(&entry).expect("serialize PostBoxEntry");
+        let parsed_val: serde_json::Value = serde_json::from_str(&json).expect("parse json");
+        assert!(
+            parsed_val["ciphertext"].is_string(),
+            "ciphertext must serialize as a base64 string, not an integer array"
+        );
+        // base64 adds ~33% overhead; integer arrays add ~257%.
+        assert!(
+            json.len() < raw_len * 2,
+            "encoded PostBoxEntry JSON must stay compact (< 2x raw tier), got {}",
+            json.len()
+        );
+        let decoded: PostBoxEntry =
+            serde_json::from_str(&json).expect("deserialize PostBoxEntry");
+        assert_eq!(decoded, entry);
     }
 }

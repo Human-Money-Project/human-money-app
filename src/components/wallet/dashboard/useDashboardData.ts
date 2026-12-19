@@ -225,6 +225,7 @@ export function useDashboardData() {
             setBackupStatus(fetchedBackupStatus ?? null);
             const backupNeedsAttention = fetchedBackupStatus
                 ? fetchedBackupStatus.status === 'outdated' ||
+                  fetchedBackupStatus.status === 'error' ||
                   fetchedBackupStatus.status === 'warning' ||
                   fetchedBackupStatus.status === 'disconnected' ||
                   fetchedBackupStatus.status === 'folderDisconnected' ||

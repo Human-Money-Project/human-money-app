@@ -143,7 +143,7 @@ pub struct FrontendRestoreOutcomeDto {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FrontendAutoBackupStatusDto {
-    pub status: String, // "ok" | "pending" | "outdated" | "warning" | "disconnected" | "notConfigured" | "locked"
+    pub status: String, // "ok" | "pending" | "error" | "outdated" | "warning" | "disconnected" | "notConfigured" | "locked"
     pub backup_mode: String, // "onlinePostbox" | "localFolder" | "manualOnly" | "none"
     pub has_unsaved_changes: bool,
     pub last_backup_at: Option<String>,
@@ -153,6 +153,8 @@ pub struct FrontendAutoBackupStatusDto {
     pub sync_backup_enabled: bool,
     pub last_sync_backup_at: Option<String>,
     pub has_authorized_sync_backup_target: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sync_error_code: Option<String>,
 }
 
 /// Result of an event-driven or manual sync backup run.

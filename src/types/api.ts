@@ -208,6 +208,7 @@ export interface StorageUsageDto {
 export type AutoBackupStatus =
     | 'ok'
     | 'pending'
+    | 'error'
     | 'warning'
     | 'disconnected'
     | 'notConfigured'
@@ -230,6 +231,7 @@ export interface FrontendAutoBackupStatusDto {
     syncBackupEnabled: boolean;
     lastSyncBackupAt?: string | null;
     hasAuthorizedSyncBackupTarget: boolean;
+    lastSyncErrorCode?: string | null;
 }
 
 export type IntegrityReport =

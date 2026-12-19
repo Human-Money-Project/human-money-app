@@ -81,8 +81,8 @@ return [
         'card'         => ['max_bytes' => 524288,  'ttl_days' => 30],
         'card_delta'   => ['max_bytes' => 131072,  'ttl_days' => 30],
         'wot'          => ['max_bytes' => 524288,  'ttl_days' => 30],
-        'backup'       => ['max_bytes' => 5242880, 'ttl_days' => 180],
-        'backup_delta' => ['max_bytes' => 524288,  'ttl_days' => 180],
+        'backup'       => ['max_bytes' => 8388608, 'ttl_days' => 180],
+        'backup_delta' => ['max_bytes' => 1048576, 'ttl_days' => 180],
         'post'         => ['max_bytes' => 524288,  'ttl_days' => 90],
         'media'        => [
             'max_bytes'      => 524288,
@@ -264,7 +264,7 @@ sendmail_path = "/usr/sbin/sendmail"
 
 [profiles.free]
 display_name = "Community Free"
-max_total_bytes = 1572864
+max_total_bytes = 4194304
 is_free_pool = true
 store_contact_email = false
 
@@ -281,11 +281,11 @@ max_bytes = 131072
 ttl_days = 90
 
 [profiles.free.channels.backup]
-max_bytes = 524288
+max_bytes = 2097152
 ttl_days = 180
 
 [profiles.free.channels.backup_delta]
-max_bytes = 262144
+max_bytes = 524288
 ttl_days = 180
 
 [profiles.free.channels.post]
@@ -317,11 +317,11 @@ max_bytes = 262144
 ttl_days = 0
 
 [profiles.friends.channels.backup]
-max_bytes = 4194304
+max_bytes = 8388608
 ttl_days = 0
 
 [profiles.friends.channels.backup_delta]
-max_bytes = 524288
+max_bytes = 1048576
 ttl_days = 0
 
 [profiles.friends.channels.post]
@@ -907,16 +907,21 @@ mod tests {
         assert!(toml_cfg.contains("pow_base_bits = 0"));
         assert!(toml_cfg.contains("max_entries_per_bucket = 1024"));
         assert!(toml_cfg.contains("max_entries_per_bound_bucket = 512"));
-        assert!(toml_cfg.contains("[profiles.free]"));
+        assert!(toml_cfg
+            .contains("[profiles.free]\ndisplay_name = \"Community Free\"\nmax_total_bytes = 4194304"));
         assert!(toml_cfg
             .contains("[profiles.free.channels.card_delta]\nmax_bytes = 131072\nttl_days = 90"));
         assert!(toml_cfg
-            .contains("[profiles.free.channels.backup_delta]\nmax_bytes = 262144\nttl_days = 180"));
+            .contains("[profiles.free.channels.backup]\nmax_bytes = 2097152\nttl_days = 180"));
+        assert!(toml_cfg
+            .contains("[profiles.free.channels.backup_delta]\nmax_bytes = 524288\nttl_days = 180"));
         assert!(toml_cfg.contains("[profiles.friends]"));
         assert!(toml_cfg
             .contains("[profiles.friends.channels.card_delta]\nmax_bytes = 262144\nttl_days = 0"));
+        assert!(toml_cfg
+            .contains("[profiles.friends.channels.backup]\nmax_bytes = 8388608\nttl_days = 0"));
         assert!(toml_cfg.contains(
-            "[profiles.friends.channels.backup_delta]\nmax_bytes = 524288\nttl_days = 0"
+            "[profiles.friends.channels.backup_delta]\nmax_bytes = 1048576\nttl_days = 0"
         ));
         assert!(toml_cfg
             .contains("[profiles.friends.channels.post]\nmax_bytes = 524288\nttl_days = 90"));

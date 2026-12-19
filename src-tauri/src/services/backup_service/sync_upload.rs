@@ -58,6 +58,7 @@ pub fn compute_backup_status_dto(
     seal_pending_upload: bool,
     all_sync_targets_unauthorized: bool,
     current_seal_hash: Option<&str>,
+    last_sync_backup_error: Option<&str>,
 ) -> FrontendAutoBackupStatusDto {
     let sync_backup_enabled = security_policy.sync_backup_enabled;
     let last_sync_backup_at = lifecycle.last_sync_backup_at.clone();
@@ -92,6 +93,14 @@ pub fn compute_backup_status_dto(
         "none"
     };
 
+    let last_sync_error_code = if backup_mode == "onlinePostbox" {
+        last_sync_backup_error
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    } else {
+        None
+    };
     let local_up_to_date = matches!(
         (
             current_seal_hash,
@@ -107,6 +116,7 @@ pub fn compute_backup_status_dto(
     let sync_current = has_sync_target
         && !lifecycle.backup_dirty
         && !seal_pending_upload
+        && last_sync_error_code.is_none()
         && last_sync_backup_at.is_some()
         && !is_older_than_14_days(&last_sync_backup_at);
     let manual_current = !local_configured
@@ -122,12 +132,23 @@ pub fn compute_backup_status_dto(
         _ => false,
     };
 
+    let is_outdated_14d = (backup_mode == "onlinePostbox"
+        && last_sync_backup_at.is_some()
+        && is_older_than_14_days(&last_sync_backup_at))
+        || (backup_mode != "onlinePostbox"
+            && lifecycle.last_backup_at.is_some()
+            && is_older_than_14_days(&lifecycle.last_backup_at));
+
     let status = if backup_mode == "none" {
         "notConfigured"
     } else if local_current || sync_current || manual_current {
         "ok"
     } else if local_configured && !local_connected && !sync_current {
         "disconnected"
+    } else if last_sync_error_code.is_some() {
+        "error"
+    } else if is_outdated_14d {
+        "outdated"
     } else if has_unsaved_changes {
         "pending"
     } else if (backup_mode == "onlinePostbox" && last_sync_backup_at.is_some())
@@ -149,6 +170,7 @@ pub fn compute_backup_status_dto(
         sync_backup_enabled,
         last_sync_backup_at,
         has_authorized_sync_backup_target,
+        last_sync_error_code,
     }
 }
 
@@ -171,6 +193,7 @@ pub(crate) fn get_backup_status_impl(
     );
     let current_seal_hash = super::local_io::current_seal_hash(&service);
     let all_sync_targets_unauthorized = state.is_sync_backup_all_targets_unauthorized();
+    let last_sync_backup_error = state.last_sync_backup_error();
     Ok(compute_backup_status_dto(
         &security_policy,
         &lifecycle,
@@ -178,6 +201,7 @@ pub(crate) fn get_backup_status_impl(
         seal_pending_upload,
         all_sync_targets_unauthorized,
         current_seal_hash.as_deref(),
+        last_sync_backup_error.as_deref(),
     ))
 }
 
@@ -196,6 +220,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
         state.authorize_and_begin_session_secret(crate::state::RequiredAccess::DailyPay, None)?;
     let pw = resolved_pw.as_deref().map(String::as_str);
     let all_sync_targets_unauthorized = state.is_sync_backup_all_targets_unauthorized();
+    let last_sync_backup_error = state.last_sync_backup_error();
     let (
         security_policy,
         mut lifecycle,
@@ -234,6 +259,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
                 seal_pending_upload,
                 all_sync_targets_unauthorized,
                 current_seal_hash.as_deref(),
+                last_sync_backup_error.as_deref(),
             ));
         }
     };
@@ -248,6 +274,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
             seal_pending_upload,
             all_sync_targets_unauthorized,
             current_seal_hash.as_deref(),
+            last_sync_backup_error.as_deref(),
         ));
     }
 
@@ -271,6 +298,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
             seal_pending_upload,
             all_sync_targets_unauthorized,
             current_seal_hash.as_deref(),
+            last_sync_backup_error.as_deref(),
         ));
     }
 
@@ -329,6 +357,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
             seal_pending_upload,
             all_sync_targets_unauthorized,
             current_seal_hash.as_deref(),
+            last_sync_backup_error.as_deref(),
         );
         dto.status = "locked".to_string();
         return Ok(dto);
@@ -348,6 +377,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
                 seal_pending_upload,
                 all_sync_targets_unauthorized,
                 current_seal_hash.as_deref(),
+                last_sync_backup_error.as_deref(),
             );
             dto.changed_blobs = Some(summary.changed_blobs);
             Ok(dto)
@@ -365,6 +395,7 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
                     seal_pending_upload,
                     all_sync_targets_unauthorized,
                     current_seal_hash.as_deref(),
+                    last_sync_backup_error.as_deref(),
                 );
                 dto.status = "locked".to_string();
                 Ok(dto)
@@ -1467,6 +1498,19 @@ fn prepare_backup_payloads(
         session,
         "Active wallet session changed before creating backup payload",
         |service| {
+            // Prune expired outgoing transfer bundles BEFORE pinning the backup seal hash (non-fatal)
+            if let Ok(mut outgoing) = crate::state::load_outgoing_bundles(service, pw) {
+                if crate::state::prune_expired_outgoing_bundles(service, &mut outgoing) {
+                    let mut batch = crate::state::ProfileBatchCommit::new();
+                    batch.outgoing_bundles(outgoing);
+                    if let Err(err) = batch.commit(state, service, pw) {
+                        log::warn!(
+                            "Non-fatal failure pruning expired outgoing bundles before backup: {}",
+                            err
+                        );
+                    }
+                }
+            }
             // Pin current seal hash BEFORE creating/uploading backup payloads (M1 crash safety)
             super::local_io::pin_current_seal_for_backup(service, pw)?;
             let current_seal = service.get_current_seal().map_err(FrontendError::from)?;
@@ -1583,7 +1627,12 @@ fn prepare_backup_payloads(
                         master_seed,
                         "backup",
                     )
-                    .map_err(|e| FrontendError::from(e.to_string()))?;
+                    .map_err(|e| match e {
+                        humoco_market::MarketError::PayloadTooLarge(msg) => {
+                            FrontendError::with_code("error.backup.payloadTooLarge", msg)
+                        }
+                        other => FrontendError::from(other.to_string()),
+                    })?;
                     let sha = sha256_hex(&diff.encrypted_manifest_bytes);
                     (Some(diff.encrypted_manifest_bytes), Some(sha), Some(padded))
                 } else {
@@ -2100,6 +2149,7 @@ pub(crate) async fn sync_backup_with_standards_and_app_impl(
         let authorized_count = authorized_targets.len();
         if authorized_targets.is_empty() {
             state.set_sync_backup_all_targets_unauthorized(probe_errors.is_empty());
+            state.set_last_sync_backup_error(probe_errors.first().cloned());
             return Ok(FrontendBackupSyncResult {
                 uploaded_to: 0,
                 authorized_targets: 0,
@@ -2174,7 +2224,7 @@ pub(crate) async fn sync_backup_with_standards_and_app_impl(
                 .max()
                 .unwrap_or(humoco_market::DROP_BACKUP_DELTA_MAX_BYTES);
 
-            let payloads = prepare_backup_payloads(
+            let payloads = match prepare_backup_payloads(
                 state,
                 &session,
                 pw,
@@ -2186,7 +2236,13 @@ pub(crate) async fn sync_backup_with_standards_and_app_impl(
                 preflight_now_secs,
                 max_base_bytes,
                 max_delta_bytes,
-            )?;
+            ) {
+                Ok(p) => p,
+                Err(e) => {
+                    state.set_last_sync_backup_error(Some(e.code.clone()));
+                    return Err(e);
+                }
+            };
 
             let mut stats = BackupUploadStats {
                 uploaded_to: 0,
@@ -2268,6 +2324,12 @@ pub(crate) async fn sync_backup_with_standards_and_app_impl(
 
         (result, retire_starters)
     };
+
+    if result.errors.is_empty() {
+        state.set_last_sync_backup_error(None);
+    } else {
+        state.set_last_sync_backup_error(Some(result.errors[0].clone()));
+    }
 
     if let Some(starters) = starters_to_retire {
         retire_unpinned_starter_syncs(state, &session, pw, starters).await;
@@ -2695,5 +2757,94 @@ mod tests {
         assert!(draining_class
             .unpinned_starter_urls
             .contains("https://starter.example/sync.php"));
+    }
+
+    #[test]
+    fn outgoing_bundles_and_control_entries_serialize_compact_under_512kib() {
+        let mut outgoing = crate::models::StoredOutgoingBundles::default();
+        let mut control_entries = Vec::new();
+        for i in 0..30u8 {
+            let bundle_bytes = (0..4096).map(|j| ((j + i as usize) % 251) as u8).collect::<Vec<_>>();
+            outgoing.bundles.insert(
+                format!("bundle-{}", i),
+                crate::models::StoredOutgoingBundle {
+                    bundle_id: format!("bundle-{}", i),
+                    recipient_id: "bob:test".to_string(),
+                    created_at: "2026-01-01T00:00:00Z".to_string(),
+                    bundle_bytes,
+                },
+            );
+            control_entries.push(humoco_market::PostBoxEntry {
+                ephemeral_pk: [i; 32],
+                msg_nonce: [i; 24],
+                tag16: [i; 16],
+                ciphertext: (0..humoco_market::POST_BOX_TIERS[0])
+                    .map(|j| ((j + i as usize) % 251) as u8)
+                    .collect(),
+            });
+        }
+        let outgoing_json = serde_json::to_vec(&outgoing).expect("serialize outgoing");
+        let control_json = serde_json::to_vec(&control_entries).expect("serialize control");
+        let combined = outgoing_json.len() + control_json.len();
+        assert!(
+            combined < 512 * 1024,
+            "30 outgoing bundles + 30 control entries must serialize < 512 KiB, got {} bytes",
+            combined
+        );
+        let decoded_out: crate::models::StoredOutgoingBundles =
+            serde_json::from_slice(&outgoing_json).expect("roundtrip outgoing");
+        assert_eq!(decoded_out, outgoing);
+        let decoded_ctrl: Vec<humoco_market::PostBoxEntry> =
+            serde_json::from_slice(&control_json).expect("roundtrip control");
+        assert_eq!(decoded_ctrl, control_entries);
+    }
+
+    #[test]
+    fn compute_backup_status_dto_error_overrides_clean_sync_current() {
+        let policy = crate::settings::SecurityPolicy {
+            sync_backup_enabled: true,
+            backup_sync_folder: None,
+            ..Default::default()
+        };
+        let lifecycle = crate::settings::InternalLifecycleState {
+            last_sync_backup_at: Some(Utc::now().to_rfc3339()),
+            backup_dirty: false,
+            ..Default::default()
+        };
+        let baseline =
+            compute_backup_status_dto(&policy, &lifecycle, true, false, false, Some("h1"), None);
+        assert_eq!(baseline.status, "ok");
+
+        let errored = compute_backup_status_dto(
+            &policy,
+            &lifecycle,
+            true,
+            false,
+            false,
+            Some("h1"),
+            Some("error.backup.payloadTooLarge"),
+        );
+        assert_eq!(errored.status, "error");
+        assert_eq!(
+            errored.last_sync_error_code.as_deref(),
+            Some("error.backup.payloadTooLarge")
+        );
+    }
+
+    #[test]
+    fn seal_backup_slot_payload_too_large_maps_to_typed_error_code() {
+        use rand::RngCore as _;
+        let mut big_payload = vec![0u8; 80_000];
+        rand::rngs::OsRng.fill_bytes(&mut big_payload);
+        let seed = [0x42u8; 32];
+        let err = humoco_market::seal_backup_slot_bytes(&big_payload, 65_536, &seed, "backup")
+            .map_err(|e| match e {
+                humoco_market::MarketError::PayloadTooLarge(msg) => {
+                    FrontendError::with_code("error.backup.payloadTooLarge", msg)
+                }
+                other => FrontendError::from(other.to_string()),
+            })
+            .expect_err("incompressible 80 KiB backup must exceed 64 KiB cap");
+        assert_eq!(err.code, "error.backup.payloadTooLarge");
     }
 }

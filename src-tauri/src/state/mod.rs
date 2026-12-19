@@ -33,6 +33,7 @@ pub(crate) use contacts_repo::{
 pub(crate) use profile_cache::{
     active_own_sync_descriptor, active_own_sync_sunset_at, ProfileBatchCommit,
 };
+pub(crate) use session_auth::prune_expired_outgoing_bundles;
 pub use session_auth::{PendingProfileLock, ProfileSessionLock, RequiredAccess};
 pub(crate) use storage::{apply_app_notices_update, merge_btree_map_3way, merge_sync_state_3way};
 pub use storage::{
