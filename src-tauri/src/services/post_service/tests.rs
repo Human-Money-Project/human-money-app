@@ -7068,6 +7068,21 @@ fn post_state_3way_merge_preserves_open_token_timestamps() {
 }
 
 #[tokio::test]
+async fn emergency_qr_rotation_reports_not_synced_when_no_postbox_configured() {
+    let dir_guard = TempDirGuard(temp_test_dir("p7_qr_rotate_no_postbox"));
+    let pw = "StrongPassword123!";
+    let state = create_test_state(setup_test_app(&dir_guard.0, "Elena", BOB_PHRASE, pw));
+
+    let res = rotate_post_open_token_impl(Some(pw.to_string()), &state)
+        .await
+        .unwrap();
+    assert!(
+        !res.acl_synced,
+        "Zero configured postboxes must report acl_synced == false"
+    );
+}
+
+#[tokio::test]
 async fn plan07_accept_non_contact_save_as_contact_creates_new_contact() {
     let dir_guard = TempDirGuard(temp_test_dir("p7_save_as_contact"));
     let pw = "StrongPassword123!";

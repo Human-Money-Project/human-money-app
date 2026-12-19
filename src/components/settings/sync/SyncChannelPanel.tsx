@@ -110,12 +110,10 @@ export const SyncChannelPanel: React.FC<SyncChannelPanelProps> = ({
             ? Math.max(0, ROTATION_COOLDOWN_SECS - (nowSecs - openTokenLastRotatedAt))
             : 0;
     const cooldownRemainingMins = Math.ceil(cooldownRemainingSecs / 60);
-    const rotatedRecentlyDays =
+    const isRotatedRecently =
         openTokenLastRotatedAt !== null &&
         nowSecs >= openTokenLastRotatedAt &&
-        nowSecs - openTokenLastRotatedAt < RECENT_ROTATION_WARN_SECS
-            ? Math.floor((nowSecs - openTokenLastRotatedAt) / 86400)
-            : null;
+        nowSecs - openTokenLastRotatedAt < RECENT_ROTATION_WARN_SECS;
     const isCooldownActive = cooldownRemainingSecs > 0;
 
     useEffect(() => {
@@ -218,6 +216,9 @@ export const SyncChannelPanel: React.FC<SyncChannelPanelProps> = ({
             if (cooldownMatch) {
                 const secs = Number.parseInt(cooldownMatch[1], 10);
                 const mins = Math.max(1, Math.ceil(secs / 60));
+                const now = Math.floor(Date.now() / 1000);
+                setNowSecs(now);
+                setOpenTokenLastRotatedAt(now - Math.max(0, ROTATION_COOLDOWN_SECS - secs));
                 setExpertNotice({
                     tone: 'warning',
                     text: t(
@@ -402,23 +403,18 @@ export const SyncChannelPanel: React.FC<SyncChannelPanelProps> = ({
                                 </p>
                             )}
 
-                            {rotatedRecentlyDays !== null && (
+                            {isRotatedRecently && openTokenLastRotatedAt !== null && (
                                 <div
                                     data-testid="emergency-qr-recent-warning"
                                     className="flex items-start gap-2 p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900"
                                 >
                                     <AlertTriangle size={14} className="shrink-0 mt-0.5 text-amber-600" />
                                     <span>
-                                        {rotatedRecentlyDays === 0
-                                            ? t(
-                                                  'settings.postEmergencyQr.recentWarningToday',
-                                                  'Du hast den QR-Zugang bereits heute erneuert. Häufiges Zurücksetzen macht kürzlich geteilte QR-Codes ungültig.',
-                                              )
-                                            : t(
-                                                  'settings.postEmergencyQr.recentWarningDays',
-                                                  'Du hast den QR-Zugang erst vor {{days}} Tagen erneuert. Häufiges Zurücksetzen macht kürzlich geteilte QR-Codes ungültig.',
-                                                  { days: rotatedRecentlyDays },
-                                              )}
+                                        {t(
+                                            'settings.postEmergencyQr.recentWarning',
+                                            'Zuletzt erneuert am {{date}}. Häufiges Zurücksetzen macht kürzlich geteilte QR-Codes ungültig.',
+                                            { date: formatDate(openTokenLastRotatedAt) },
+                                        )}
                                     </span>
                                 </div>
                             )}
@@ -498,23 +494,18 @@ export const SyncChannelPanel: React.FC<SyncChannelPanelProps> = ({
                 onCancel={() => setConfirmOpen(false)}
                 onConfirm={() => void handleConfirmRotateOpenToken()}
             >
-                {rotatedRecentlyDays !== null && (
+                {isRotatedRecently && openTokenLastRotatedAt !== null && (
                     <div
                         data-testid="emergency-qr-modal-recent-warning"
                         className="flex items-start gap-2 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900"
                     >
                         <AlertTriangle size={16} className="shrink-0 mt-0.5 text-amber-600" />
                         <span>
-                            {rotatedRecentlyDays === 0
-                                ? t(
-                                      'settings.postEmergencyQr.recentWarningToday',
-                                      'Du hast den QR-Zugang bereits heute erneuert. Häufiges Zurücksetzen macht kürzlich geteilte QR-Codes ungültig.',
-                                  )
-                                : t(
-                                      'settings.postEmergencyQr.recentWarningDays',
-                                      'Du hast den QR-Zugang erst vor {{days}} Tagen erneuert. Häufiges Zurücksetzen macht kürzlich geteilte QR-Codes ungültig.',
-                                      { days: rotatedRecentlyDays },
-                                  )}
+                            {t(
+                                'settings.postEmergencyQr.recentWarning',
+                                'Zuletzt erneuert am {{date}}. Häufiges Zurücksetzen macht kürzlich geteilte QR-Codes ungültig.',
+                                { date: formatDate(openTokenLastRotatedAt) },
+                            )}
                         </span>
                     </div>
                 )}

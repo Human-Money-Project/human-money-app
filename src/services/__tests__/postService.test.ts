@@ -1,12 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { invokeMock } = vi.hoisted(() => ({
+const { invokeMock, triggerAutoBackupMock } = vi.hoisted(() => ({
     invokeMock: vi.fn(),
+    triggerAutoBackupMock: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
     invoke: invokeMock,
 }));
+
+vi.mock("../../sync/syncBridge", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("../../sync/syncBridge")>();
+    return {
+        ...actual,
+        triggerAutoBackup: triggerAutoBackupMock,
+    };
+});
 
 import { postService } from "../postService";
 import { APP_EVENTS } from "../../utils/appEvents";
@@ -15,6 +24,7 @@ import { APP_NOTICES_UPDATED_EVENT } from "../../utils/syncEvents";
 describe("postService notice & inbox event dispatch", () => {
     beforeEach(() => {
         invokeMock.mockReset();
+        triggerAutoBackupMock.mockReset();
     });
 
     afterEach(() => {
@@ -58,6 +68,29 @@ describe("postService notice & inbox event dispatch", () => {
         } finally {
             window.removeEventListener(APP_EVENTS.POST_INBOX_UPDATED, onInbox);
             window.removeEventListener(APP_NOTICES_UPDATED_EVENT, onNotices);
+        }
+    });
+
+    it("rotatePostOpenToken dispatches POST_INBOX_UPDATED and triggers auto backup", async () => {
+        const expected = {
+            openTokenB64: "NewOpenTokenB6422CharsX",
+            updatedAt: 1_700_000_000,
+            aclSynced: true,
+        };
+        invokeMock.mockResolvedValue(expected);
+
+        const onInbox = vi.fn();
+        window.addEventListener(APP_EVENTS.POST_INBOX_UPDATED, onInbox);
+        try {
+            const res = await postService.rotatePostOpenToken("pw");
+            expect(res).toEqual(expected);
+            expect(invokeMock).toHaveBeenCalledWith("rotate_post_open_token", {
+                password: "pw",
+            });
+            expect(onInbox).toHaveBeenCalledTimes(1);
+            expect(triggerAutoBackupMock).toHaveBeenCalledTimes(1);
+        } finally {
+            window.removeEventListener(APP_EVENTS.POST_INBOX_UPDATED, onInbox);
         }
     });
 });

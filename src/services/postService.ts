@@ -291,6 +291,7 @@ export const postService = {
             password: password || undefined,
         });
         notifyPostInboxUpdated();
+        triggerAutoBackup();
         return res;
     },
 

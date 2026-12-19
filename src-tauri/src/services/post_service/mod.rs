@@ -998,15 +998,21 @@ pub(crate) fn build_post_acl_snapshot(
     })
 }
 
-/// Diff-checks and uploads `PUT ?post_acl` to all active writable own `"post"` servers.
-pub(crate) async fn sync_post_acl_to_own_servers(
+pub(crate) struct PostAclSyncOutcome {
+    pub uploaded_count: usize,
+    pub errors: Vec<String>,
+}
+
+/// Diff-checks and uploads `PUT ?post_acl` to all active writable own `"post"` servers,
+/// returning both how many servers were actually updated and any per-server errors.
+pub(crate) async fn sync_post_acl_to_own_servers_with_outcome(
     client: &reqwest::Client,
     state: &AppState,
     session: &SessionToken,
     post_state: &mut StoredPostState,
     force: bool,
     password: Option<&str>,
-) -> Vec<String> {
+) -> PostAclSyncOutcome {
     let prep = state.with_session_required(
         session,
         "Active wallet session changed before post ACL could be prepared",
@@ -1026,15 +1032,24 @@ pub(crate) async fn sync_post_acl_to_own_servers(
 
     let (sync_ctx, targets, snapshot, baseline_cache) = match prep {
         Ok(v) => v,
-        Err(e) => return vec![e.message],
+        Err(e) => {
+            return PostAclSyncOutcome {
+                uploaded_count: 0,
+                errors: vec![e.message],
+            };
+        }
     };
 
     if targets.is_empty() {
-        return Vec::new();
+        return PostAclSyncOutcome {
+            uploaded_count: 0,
+            errors: Vec::new(),
+        };
     }
 
     let mut working_cache = baseline_cache.clone();
     let mut errors = Vec::new();
+    let mut uploaded_count = 0usize;
     let mut any_cache_changed = false;
 
     for target_fe in targets {
@@ -1066,6 +1081,7 @@ pub(crate) async fn sync_post_acl_to_own_servers(
                 working_cache
                     .post_acl_hash_by_write_url
                     .insert(norm_url, snapshot.acl_hash_hex.clone());
+                uploaded_count += 1;
                 any_cache_changed = true;
             }
             Err(e) => {
@@ -1084,7 +1100,24 @@ pub(crate) async fn sync_post_acl_to_own_servers(
         );
     }
 
-    errors
+    PostAclSyncOutcome {
+        uploaded_count,
+        errors,
+    }
+}
+
+/// Diff-checks and uploads `PUT ?post_acl` to all active writable own `"post"` servers.
+pub(crate) async fn sync_post_acl_to_own_servers(
+    client: &reqwest::Client,
+    state: &AppState,
+    session: &SessionToken,
+    post_state: &mut StoredPostState,
+    force: bool,
+    password: Option<&str>,
+) -> Vec<String> {
+    sync_post_acl_to_own_servers_with_outcome(client, state, session, post_state, force, password)
+        .await
+        .errors
 }
 
 /// Returns active open token (16 bytes) formatted as 22-char base64url if present.

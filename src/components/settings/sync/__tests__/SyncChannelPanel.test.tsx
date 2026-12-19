@@ -222,16 +222,19 @@ describe('SyncChannelPanel (§6.2 Simple vs Expert Mailbox Controls)', () => {
         expect(screen.getByTestId('emergency-qr-cooldown-notice')).toHaveTextContent(/8/);
     });
 
-    it('warns when rotated within 30 days but still allows emergency reset', async () => {
-        const fiveDaysAgo = Math.floor(Date.now() / 1000) - 5 * 86400;
+    it('warns with exact date when rotated within 30 days (including 1 day ago) and still allows emergency reset', async () => {
+        const oneDayAgo = Math.floor(Date.now() / 1000) - 86400;
+        const expectedDate = new Intl.DateTimeFormat('en', { dateStyle: 'medium' }).format(
+            new Date(oneDayAgo * 1000),
+        );
         vi.mocked(postService.getPostInboxSummary).mockResolvedValue({
             pendingSignRequests: [],
             pendingWotHandshakes: [],
             messageThreads: [],
             unacknowledgedPayments: [],
             mutedPostSenders: [],
-            postOpenTokenCreatedAt: fiveDaysAgo,
-            postOpenTokenLastRotatedAt: fiveDaysAgo,
+            postOpenTokenCreatedAt: oneDayAgo,
+            postOpenTokenLastRotatedAt: oneDayAgo,
         });
 
         render(
@@ -244,13 +247,15 @@ describe('SyncChannelPanel (§6.2 Simple vs Expert Mailbox Controls)', () => {
         );
 
         fireEvent.click(await screen.findByTestId('emergency-qr-reset-toggle'));
-        expect(await screen.findByTestId('emergency-qr-recent-warning')).toHaveTextContent(/5/);
+        const panelWarn = await screen.findByTestId('emergency-qr-recent-warning');
+        expect(panelWarn).toHaveTextContent(expectedDate);
+        expect(panelWarn.textContent).not.toMatch(/\b1\s+(Tagen|days)\b/i);
         const actionBtn = screen.getByTestId('open-emergency-qr-reset-modal-btn');
         expect(actionBtn).not.toBeDisabled();
 
         fireEvent.click(actionBtn);
         expect(await screen.findByTestId('emergency-qr-modal-recent-warning')).toHaveTextContent(
-            /5/,
+            expectedDate,
         );
         fireEvent.click(
             screen.getByRole('button', { name: /jetzt sperren & erneuern|revoke & renew now/i }),
@@ -258,5 +263,33 @@ describe('SyncChannelPanel (§6.2 Simple vs Expert Mailbox Controls)', () => {
         await waitFor(() => {
             expect(postService.rotatePostOpenToken).toHaveBeenCalledTimes(1);
         });
+    });
+
+    it('immediately disables button and shows countdown when backend returns cooldown error', async () => {
+        vi.mocked(postService.rotatePostOpenToken).mockRejectedValue(
+            new Error('POST_OPEN_TOKEN_COOLDOWN:240'),
+        );
+
+        render(
+            <UiModeProvider initialMode="expert">
+                <SyncChannelPanel
+                    channelSettings={defaultChannels}
+                    onChannelSettingChange={vi.fn()}
+                />
+            </UiModeProvider>,
+        );
+
+        fireEvent.click(await screen.findByTestId('emergency-qr-reset-toggle'));
+        const actionBtn = await screen.findByTestId('open-emergency-qr-reset-modal-btn');
+        expect(actionBtn).not.toBeDisabled();
+
+        fireEvent.click(actionBtn);
+        fireEvent.click(
+            screen.getByRole('button', { name: /jetzt sperren & erneuern|revoke & renew now/i }),
+        );
+
+        expect(await screen.findByTestId('post-mailbox-expert-notice')).toHaveTextContent(/4/);
+        expect(screen.getByTestId('open-emergency-qr-reset-modal-btn')).toBeDisabled();
+        expect(screen.getByTestId('emergency-qr-cooldown-notice')).toHaveTextContent(/4/);
     });
 });

@@ -33,7 +33,8 @@ use super::{
     load_post_poll_cache_with_service, load_post_state_read_only_for_session,
     merge_and_save_post_poll_cache, merge_and_save_post_state, push_pruned_outbox_tag16,
     resolve_counterparty_info_for_session, save_post_state_with_service, scoped_processed_msg_key,
-    sync_post_acl_to_own_servers, CounterpartyInfoResolver,
+    sync_post_acl_to_own_servers, sync_post_acl_to_own_servers_with_outcome,
+    CounterpartyInfoResolver,
 };
 use crate::services::post_service::outbox::flush_post_slots_impl;
 use crate::services::sync_endpoints::{is_endpoint_revoked, normalize_sync_url};
@@ -1549,15 +1550,22 @@ pub async fn rotate_post_open_token_impl(
     poll_cache.post_acl_hash_by_write_url.clear();
     let _ = merge_and_save_post_poll_cache(state, &session, &baseline_cache, &mut poll_cache, pw);
 
-    let sync_errors =
-        sync_post_acl_to_own_servers(&client, state, &session, &mut post_state, true, pw).await;
+    let acl_outcome = sync_post_acl_to_own_servers_with_outcome(
+        &client,
+        state,
+        &session,
+        &mut post_state,
+        true,
+        pw,
+    )
+    .await;
     if republish_card {
         crate::services::market_service::wake_market_and_backup(state, true);
     }
     Ok(FrontendRotatePostOpenTokenResult {
         open_token_b64,
         updated_at: now_secs,
-        acl_synced: sync_errors.is_empty(),
+        acl_synced: acl_outcome.uploaded_count > 0 && acl_outcome.errors.is_empty(),
     })
 }
 
