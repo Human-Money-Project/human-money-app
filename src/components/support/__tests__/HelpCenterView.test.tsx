@@ -188,4 +188,17 @@ describe('HelpCenterView Component', () => {
             });
         }
     });
+
+    it('surfaces online protection & offline vouchers topic in Simple mode without expanding expert section', () => {
+        render(
+            <UiModeProvider initialMode="simple">
+                <HelpCenterView />
+            </UiModeProvider>,
+        );
+
+        const searchInput = screen.getByPlaceholderText(en['helpCenter.searchPlaceholder']);
+        fireEvent.change(searchInput, { target: { value: 'offline voucher' } });
+
+        expect(screen.getAllByText(en['help.l2Protection.title']).length).toBeGreaterThanOrEqual(1);
+    });
 });

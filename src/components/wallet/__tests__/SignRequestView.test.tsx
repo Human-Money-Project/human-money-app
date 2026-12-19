@@ -1424,4 +1424,26 @@ allowed_signature_roles = ["notary"]
       screen.queryByRole('button', { name: /Trust this service & sign/i }),
     ).not.toBeInTheDocument();
   });
+
+  it('explains offline-only risk distinctly in simple mode when hasLayer2Anchor is false', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'evaluate_guarantor_anchor_check') {
+        return Promise.resolve({
+          required: true,
+          passed: false,
+          hasLayer2Anchor: false,
+          retentionOk: null,
+          offenderCheckUnverified: false,
+          server: null,
+          issues: ['missing_layer2_anchor'],
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
+    const simpleStatus = await screen.findByTestId('guarantor-anchor-simple-status');
+    expect(simpleStatus).toHaveTextContent(/no online protection \(offline voucher\)|keinen Online-Schutz \(Offline-Gutschein\)/i);
+  });
 });

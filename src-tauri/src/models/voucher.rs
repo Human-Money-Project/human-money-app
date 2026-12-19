@@ -214,6 +214,10 @@ pub struct FrontendVoucherDetails {
     pub blocking_parent_intent_local_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub online_protection_sunset_at: Option<u64>,
+    #[serde(default)]
+    pub l2_backend_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection_service_host: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -248,6 +252,7 @@ impl From<human_money_core::wallet::types::VoucherDetails> for FrontendVoucherDe
             VoucherStatus::PendingReconciliation { .. } => "pending_reconciliation",
         };
         let current_amount = d.voucher.nominal_value.amount.clone();
+        let has_l2_anchor = d.voucher.layer2_anchor.is_some();
 
         Self {
             local_instance_id: d.local_instance_id,
@@ -266,6 +271,8 @@ impl From<human_money_core::wallet::types::VoucherDetails> for FrontendVoucherDe
             anchor_delegations_json: None,
             blocking_parent_intent_local_id: None,
             online_protection_sunset_at: None,
+            l2_backend_kind: if has_l2_anchor { "sync_lock" } else { "none" }.to_string(),
+            protection_service_host: None,
         }
     }
 }

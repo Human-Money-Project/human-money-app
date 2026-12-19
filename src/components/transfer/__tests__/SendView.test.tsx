@@ -3,6 +3,7 @@ import { render, screen, waitFor, fireEvent, within } from '@testing-library/rea
 import { describe, it, expect, beforeEach, vi, Mock } from 'vitest';
 import { SendView } from '../SendView';
 import { SendConfirmPanel } from '../SendConfirmPanel';
+import { AssetInventory } from '../../send/AssetInventory';
 import { sendReducer, initialSendState } from '../sendTransferHelpers';
 import { evaluateWalletSyncAlert } from '../../../utils/walletSyncAlert';
 import { invalidateContactResolverCache } from '../../../hooks/useContactResolver';
@@ -2344,6 +2345,205 @@ amount_decimal_places = 4`,
     expect(
       await screen.findByText(/No valid payment request found/i),
     ).toBeInTheDocument();
+  });
+
+  it('shows offline-voucher callout in SendConfirmPanel for offline and mixed selections, stays silent when online-only or courtesy-redeem', () => {
+    const onlineVoucher: VoucherSummary = {
+      ...mockVouchers[0],
+      localInstanceId: 'v-on',
+      hasLayer2Anchor: true,
+      l2BackendKind: 'sync_lock',
+    };
+    const offlineVoucher: VoucherSummary = {
+      ...mockVouchers[0],
+      localInstanceId: 'v-off',
+      hasLayer2Anchor: false,
+      l2BackendKind: 'none',
+    };
+    const baseSnapshot = {
+      draftKey: 'd1',
+      recipientId: 'did:key:z456',
+      selectionStats: { Taler: { totalExact: '10', count: 1 } },
+      notes: '',
+      sendProfileName: true,
+      customSenderName: 'Alice',
+      privacyMode: 'public' as const,
+      sendCardOverride: null,
+      roundUpSummary: null,
+    };
+
+    const { rerender } = render(
+      <UiModeProvider initialMode="simple">
+        <SendConfirmPanel
+          recipientId="did:key:z456"
+          contacts={mockContacts}
+          selectedMap={new Map([['v-on', '10']])}
+          selectionStats={{ Taler: { totalExact: '10', count: 1 } }}
+          availableVouchers={[onlineVoucher, offlineVoucher]}
+          uuidToPrecisionMap={new Map()}
+          privacyMode="public"
+          isProcessing={false}
+          isPreviewPending={false}
+          showConfirm={true}
+          confirmedSnapshot={{ ...baseSnapshot, selectedMap: new Map([['v-on', '10']]) }}
+          onPrepareTransfer={vi.fn()}
+          onConfirmExecute={vi.fn()}
+          onCancelConfirm={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.queryByTestId('confirm-offline-voucher-hint')).not.toBeInTheDocument();
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <SendConfirmPanel
+          recipientId="did:key:z456"
+          contacts={mockContacts}
+          selectedMap={new Map([['v-off', '10']])}
+          selectionStats={{ Taler: { totalExact: '10', count: 1 } }}
+          availableVouchers={[onlineVoucher, offlineVoucher]}
+          uuidToPrecisionMap={new Map()}
+          privacyMode="public"
+          isProcessing={false}
+          isPreviewPending={false}
+          showConfirm={true}
+          confirmedSnapshot={{ ...baseSnapshot, selectedMap: new Map([['v-off', '10']]) }}
+          onPrepareTransfer={vi.fn()}
+          onConfirmExecute={vi.fn()}
+          onCancelConfirm={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.getByTestId('confirm-offline-voucher-hint')).toHaveTextContent(
+      /sending an offline voucher|sendest einen Offline-Gutschein/i,
+    );
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <SendConfirmPanel
+          recipientId="did:key:z456"
+          contacts={mockContacts}
+          selectedMap={new Map([['v-on', '5'], ['v-off', '5']])}
+          selectionStats={{ Taler: { totalExact: '10', count: 2 } }}
+          availableVouchers={[onlineVoucher, offlineVoucher]}
+          uuidToPrecisionMap={new Map()}
+          privacyMode="public"
+          isProcessing={false}
+          isPreviewPending={false}
+          showConfirm={true}
+          confirmedSnapshot={{ ...baseSnapshot, selectedMap: new Map([['v-on', '5'], ['v-off', '5']]) }}
+          onPrepareTransfer={vi.fn()}
+          onConfirmExecute={vi.fn()}
+          onCancelConfirm={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.getByTestId('confirm-offline-voucher-hint')).toHaveTextContent(
+      /includes at least one offline voucher|enthält mindestens einen Offline-Gutschein/i,
+    );
+
+    // Courtesy redeem hides duplicate offline warning
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <SendConfirmPanel
+          recipientId="did:key:z456"
+          contacts={mockContacts}
+          selectedMap={new Map([['v-off', '10']])}
+          selectionStats={{ Taler: { totalExact: '10', count: 1 } }}
+          availableVouchers={[onlineVoucher, offlineVoucher]}
+          uuidToPrecisionMap={new Map()}
+          privacyMode="public"
+          isProcessing={false}
+          isPreviewPending={false}
+          showConfirm={true}
+          confirmedSnapshot={{ ...baseSnapshot, selectedMap: new Map([['v-off', '10']]) }}
+          courtesyRedeemMeta={{
+            localInstanceId: 'v-off',
+            expiredDays: 5,
+            pastL2Retention: false,
+            creatorId: 'did:key:z456',
+          }}
+          onPrepareTransfer={vi.fn()}
+          onConfirmExecute={vi.fn()}
+          onCancelConfirm={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.queryByTestId('confirm-offline-voucher-hint')).not.toBeInTheDocument();
+  });
+
+  it('shows send-selection-offline-notice in AssetInventory for offline/mixed selections and suppresses it for online-only or courtesy-redeem', () => {
+    const onlineVoucher: VoucherSummary = {
+      ...mockVouchers[0],
+      localInstanceId: 'v-on',
+      hasLayer2Anchor: true,
+      l2BackendKind: 'sync_lock',
+    };
+    const offlineVoucher: VoucherSummary = {
+      ...mockVouchers[0],
+      localInstanceId: 'v-off',
+      hasLayer2Anchor: false,
+      l2BackendKind: 'none',
+    };
+    const baseProps = {
+      filteredVouchers: [onlineVoucher, offlineVoucher],
+      activeAssetClasses: [
+        {
+          standardUuid: onlineVoucher.voucherStandardUuid,
+          isTestVoucher: false,
+          displayStandardName: 'FreeTaler',
+          displayCurrency: 'Taler',
+        },
+      ],
+      selectedStandardId: 'freetaler_v1',
+      selectedIsTest: false,
+      onStandardSelect: vi.fn(),
+      targetAmountStr: '10',
+      onTargetAmountChange: vi.fn(),
+      onVoucherToggle: vi.fn(),
+      onAmountChange: vi.fn(),
+      uuidToPrecisionMap: new Map([[onlineVoucher.voucherStandardUuid, 2]]),
+      standardIdToUuidMap: new Map([['freetaler_v1', onlineVoucher.voucherStandardUuid]]),
+    };
+
+    const { rerender } = render(
+      <UiModeProvider initialMode="simple">
+        <AssetInventory {...baseProps} selection={new Map([['v-on', '10']])} />
+      </UiModeProvider>,
+    );
+    expect(screen.queryByTestId('send-selection-offline-notice')).not.toBeInTheDocument();
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <AssetInventory {...baseProps} selection={new Map([['v-off', '10']])} />
+      </UiModeProvider>,
+    );
+    expect(screen.getByTestId('send-selection-offline-notice')).toHaveTextContent(
+      /Offline voucher|Offline-Gutschein/i,
+    );
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <AssetInventory
+          {...baseProps}
+          selection={new Map([['v-on', '5'], ['v-off', '5']])}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.getByTestId('send-selection-offline-notice')).toHaveTextContent(
+      /Includes an offline voucher|Enthält auch einen Offline-Gutschein/i,
+    );
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <AssetInventory
+          {...baseProps}
+          selection={new Map([['v-off', '10']])}
+          suppressOfflineNotice={true}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.queryByTestId('send-selection-offline-notice')).not.toBeInTheDocument();
   });
 });
 

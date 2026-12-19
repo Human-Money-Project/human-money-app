@@ -4,6 +4,7 @@ import { Layers } from 'lucide-react';
 import { Button } from '../../ui/Button';
 import { Advanced } from '../../ui/Advanced';
 import { Disclosure } from '../../ui/Disclosure';
+import { VoucherProtectionBadge } from '../../ui/VoucherProtectionBadge';
 import { formatAmount } from '../../../utils/format';
 import { formatRelativeExpiry } from '../../../utils/walletEvents';
 import type { useNavigation } from '../../../context/NavigationContext';
@@ -76,6 +77,13 @@ export function ActiveVouchersDisclosure({
                                                 {t('voucher.testVoucher')}
                                             </span>
                                         )}
+                                        <VoucherProtectionBadge
+                                            isTestVoucher={voucher.isTestVoucher}
+                                            hasLayer2Anchor={voucher.hasLayer2Anchor}
+                                            l2BackendKind={voucher.l2BackendKind}
+                                            size="xs"
+                                            testId="dashboard-voucher-protection-badge"
+                                        />
                                     </div>
                                     <p className="text-xs text-theme-light truncate">
                                         {t('dashboard.voucherIssuedBy', { issuer: issuerLabel })}

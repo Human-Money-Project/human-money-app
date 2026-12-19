@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { Coins, Filter, CreditCard, ShieldCheck, AlertCircle } from 'lucide-react';
+import { Coins, Filter, CreditCard, ShieldCheck, AlertCircle, WifiOff } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { Input } from '../ui/Input';
@@ -7,6 +7,7 @@ import { VoucherCard } from '../ui/VoucherCard';
 import { Disclosure } from '../ui/Disclosure';
 import { TransferPlan, type RoundUpOption } from '../../services/transferService';
 import { VoucherSummary, AssetClassSummary } from '../../types';
+import { classifySelectedOfflineStatus } from '../../utils/voucherProtection';
 import {
   formatAmount,
   formatScaledBigInt,
@@ -35,6 +36,7 @@ interface AssetInventoryProps {
   hasSelectedOffenderVoucher?: boolean;
   roundUpAnchor?: { baseTarget: string; options: RoundUpOption[] } | null;
   activeRoundUpSummary?: { baseAmount: string; delta: string; amount: string } | null;
+  suppressOfflineNotice?: boolean;
   onSelectRoundUp?: (amount: string | null) => void;
   onCreateVoucher?: () => void;
   onReceiveVoucher?: () => void;
@@ -61,6 +63,7 @@ export function AssetInventory({
   hasSelectedOffenderVoucher = false,
   roundUpAnchor = null,
   activeRoundUpSummary = null,
+  suppressOfflineNotice = false,
   onSelectRoundUp,
   onCreateVoucher,
   onReceiveVoucher,
@@ -114,6 +117,7 @@ export function AssetInventory({
     recipientSelected &&
     selection.size > 0 &&
     (Boolean(roundUpAnchor) || (Boolean(currentPlan?.needsSplit) && roundUpOptions.length > 0));
+  const selectedOfflineStatus = classifySelectedOfflineStatus(selection, filteredVouchers);
 
   return (
     <Card header={
@@ -213,6 +217,19 @@ export function AssetInventory({
                     )
                   )}
                 </div>
+                {!suppressOfflineNotice && selectedOfflineStatus !== 'none' && (
+                  <p
+                    data-testid="send-selection-offline-notice"
+                    className="text-[11px] text-amber-800 leading-snug flex items-start gap-1.5"
+                  >
+                    <WifiOff size={13} className="shrink-0 mt-0.5 text-amber-600" />
+                    <span>
+                      {selectedOfflineStatus === 'all_offline'
+                        ? t('transfer.offlineSelectedHint')
+                        : t('transfer.mixedOfflineSelectedHint')}
+                    </span>
+                  </p>
+                )}
                 {activeRoundUpSummary && !currentPlan?.needsSplit ? (
                   <p className="text-[11px] text-emerald-800 leading-relaxed" data-testid="round-up-active-hint">
                     {t('transfer.roundUpActiveHint', {

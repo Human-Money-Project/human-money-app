@@ -238,6 +238,8 @@ export interface VoucherDetails {
     anchorDelegationsJson?: string;
     blockingParentIntentLocalId?: string | null;
     onlineProtectionSunsetAt?: number | null;
+    l2BackendKind?: 'none' | 'sync_lock' | 'hmnn';
+    protectionServiceHost?: string | null;
 }
 
 export interface CreatorCurrencyBalance {

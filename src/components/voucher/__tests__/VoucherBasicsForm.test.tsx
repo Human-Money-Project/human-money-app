@@ -528,4 +528,127 @@ describe('VoucherBasicsForm', () => {
         );
         expect(screen.queryByTestId('voucher-l2-starter-sync-notice')).not.toBeInTheDocument();
     });
+
+    it('shows offline-only hint, cosigner notice, postbox shortcut button when no postbox is connected, and disabled notary preview inside picker', async () => {
+        const onSetupPostbox = vi.fn();
+        const cosignedStandard: VoucherStandardDefinition = {
+            ...mockParsedStandard,
+            immutable: {
+                ...mockParsedStandard.immutable,
+                issuance: {
+                    ...mockParsedStandard.immutable.issuance,
+                    additionalSignaturesRange: [1, 2],
+                    allowedSignatureRoles: ['guarantor'],
+                },
+            },
+        };
+
+        const { unmount } = renderForm({
+            lockOverview: {
+                status: 'none',
+                readyTrustedCount: 0,
+                servers: [],
+                hasOfflineCachedAnchor: false,
+                expectedSource: 'none',
+                unresolvedIntentsCount: 0,
+                pendingRestoreReconciliation: false,
+            },
+            parsedStandard: cosignedStandard,
+            onSetupPostbox,
+            onAllowOfflineOnlyChange: vi.fn(),
+        });
+
+        expect(screen.getByTestId('voucher-offline-only-notice')).toHaveTextContent(/offline voucher|Offline-Gutschein/i);
+        expect(screen.getByTestId('voucher-l2-offline-cosigner-hint')).toBeInTheDocument();
+        await userEvent.click(screen.getByTestId('voucher-setup-postbox-btn'));
+        expect(onSetupPostbox).toHaveBeenCalledTimes(1);
+        unmount();
+
+        const serverPub = '11'.repeat(32);
+        const { rerender } = renderForm({
+            lockOverview: {
+                status: 'ready',
+                readyTrustedCount: 1,
+                expectedLockPub: serverPub,
+                expectedSource: 'live',
+                servers: [
+                    {
+                        lockPub: serverPub,
+                        writeUrl: 'https://postbox.example/sync.php',
+                        readUrl: 'https://postbox.example/d',
+                        adminPub: '22'.repeat(32),
+                        source: 'public',
+                        trusted: true,
+                        status: 'ok',
+                        allowPowTickets: true,
+                        maxRetentionQuarter: 8200,
+                        probedAtSecs: 1_760_000_000,
+                    },
+                ],
+                hasOfflineCachedAnchor: false,
+                unresolvedIntentsCount: 0,
+                pendingRestoreReconciliation: false,
+            },
+            parsedStandard: cosignedStandard,
+            allowOfflineOnly: true,
+            onAllowOfflineOnlyChange: vi.fn(),
+        });
+
+        expect(screen.queryByTestId('voucher-l2-simple-hint')).not.toBeInTheDocument();
+        expect(screen.getByTestId('voucher-l2-manual-offline-hint')).toBeInTheDocument();
+        expect(screen.getByTestId('voucher-l2-offline-cosigner-hint')).toBeInTheDocument();
+
+        await userEvent.click(screen.getByTestId('voucher-lock-server-picker-toggle'));
+        const notaryRow = screen.getByTestId('lock-server-option-notary-disabled');
+        expect(notaryRow).toHaveAttribute('aria-disabled', 'true');
+        expect(notaryRow.querySelector('input[type="radio"]')).toBeDisabled();
+
+        rerender(
+            <UiModeProvider initialMode="simple">
+                <VoucherBasicsForm
+                    standards={mockStandardsWithNames}
+                    selectedStandardId=""
+                    onStandardChange={() => {}}
+                    amount=""
+                    onAmountChange={() => {}}
+                    validityValue={1}
+                    onValidityValueChange={() => {}}
+                    validityUnit="Y"
+                    onValidityUnitChange={() => {}}
+                    nonRedeemable={false}
+                    onNonRedeemableChange={() => {}}
+                    isLoading={false}
+                    errors={{}}
+                    standardRef={{ current: null }}
+                    amountRef={{ current: null }}
+                    lockOverview={{
+                        status: 'ready',
+                        readyTrustedCount: 1,
+                        expectedLockPub: serverPub,
+                        expectedSource: 'live',
+                        servers: [
+                            {
+                                lockPub: serverPub,
+                                writeUrl: 'https://postbox.example/sync.php',
+                                readUrl: 'https://postbox.example/d',
+                                adminPub: '22'.repeat(32),
+                                source: 'public',
+                                trusted: true,
+                                status: 'ok',
+                                allowPowTickets: true,
+                                maxRetentionQuarter: 8200,
+                                probedAtSecs: 1_760_000_000,
+                            },
+                        ],
+                        hasOfflineCachedAnchor: false,
+                        unresolvedIntentsCount: 0,
+                        pendingRestoreReconciliation: false,
+                    }}
+                    allowOfflineOnly={false}
+                />
+            </UiModeProvider>,
+        );
+        expect(screen.getByTestId('voucher-l2-simple-hint')).toBeInTheDocument();
+        expect(screen.queryByTestId('voucher-l2-manual-offline-hint')).not.toBeInTheDocument();
+    });
 });

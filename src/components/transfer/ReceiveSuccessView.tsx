@@ -11,6 +11,7 @@ import {
 import { Button } from "../ui/Button";
 import { AlertBanner } from "../ui/AlertBanner";
 import { ConfirmationModal } from "../ui/ConfirmationModal";
+import { HelpIcon } from "../ui/HelpIcon";
 import { L2QuorumBadge } from "../ui/L2QuorumBadge";
 import { TrustBadge } from "../ui/TrustBadge";
 import { Advanced } from "../ui/Advanced";
@@ -679,18 +680,29 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                                 <WifiOff className="text-slate-600 shrink-0 mt-0.5" size={24} />
                                 <div className="flex-1 min-w-0">
                                     <div className="flex items-center justify-between gap-2 flex-wrap">
-                                        <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider">
-                                            {manualApprovalGranted ? t('transfer.checkout.acceptedOnTrust', 'Auf Vertrauensbasis angenommen') : t('transfer.checkout.acceptOnTrustTitle', 'Offline-Zahlung (Vertrauensbasis)')}
-                                        </h3>
+                                        <div className="flex items-center gap-1.5">
+                                            <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider">
+                                                {manualApprovalGranted
+                                                    ? t('transfer.checkout.acceptedOnTrust', 'Auf Vertrauensbasis angenommen')
+                                                    : isOfflineOnly
+                                                      ? t('transfer.checkout.offlineVoucherTitle')
+                                                      : t('transfer.checkout.acceptOnTrustTitle', 'Offline-Zahlung (Vertrauensbasis)')}
+                                            </h3>
+                                            {isOfflineOnly && <HelpIcon topic="l2Protection" size={14} />}
+                                        </div>
                                         <Advanced>
                                             <span className="text-[11px] font-mono font-bold bg-slate-200 text-slate-700 px-2.5 py-1 rounded-full uppercase tracking-wider shrink-0 flex items-center gap-1">
                                                 <span className="text-slate-500 font-mono">○○</span>
-                                                {t('transfer.l2.offlineTitle', 'Offline-Zahlung')}
+                                                {isOfflineOnly
+                                                    ? t('transfer.l2.offlineOnlyTitle')
+                                                    : t('transfer.l2.offlineTitle', 'Offline-Zahlung')}
                                             </span>
                                         </Advanced>
                                     </div>
                                     <p className="text-xs text-slate-700 font-medium mt-1 leading-relaxed break-words">
-                                        {localizeMerchantWarning(checkoutVerdict?.merchantWarning, t('transfer.checkout.acceptOnTrustDesc', 'Keine Server-Verbindung vorhanden. Zahlung basiert auf Vertrauen (z. B. Stammkunden oder Kleinstbeträge).'))}
+                                        {isOfflineOnly
+                                            ? localizeMerchantWarning(checkoutVerdict?.merchantWarning, t('transfer.l2.offlineOnlyHint'))
+                                            : localizeMerchantWarning(checkoutVerdict?.merchantWarning, t('transfer.checkout.acceptOnTrustDesc', 'Keine Server-Verbindung vorhanden. Zahlung basiert auf Vertrauen (z. B. Stammkunden oder Kleinstbeträge).'))}
                                     </p>
                                 </div>
                             </div>

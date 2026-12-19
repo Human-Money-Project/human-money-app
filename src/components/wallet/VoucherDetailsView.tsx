@@ -3,6 +3,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     Shield,
+    ShieldCheck,
     History,
     FileSignature,
     AlertCircle,
@@ -11,6 +12,7 @@ import {
     Clock,
     ShieldAlert,
     Store,
+    WifiOff,
 } from 'lucide-react';
 import type { VoucherStatus } from '../../types';
 import { useNavigation } from '../../context/NavigationContext';
@@ -18,6 +20,7 @@ import { marketService } from '../../services/marketService';
 import { getMissingProfileHint, getRequiredSignatureProgress } from '../../utils/signatureHints';
 import { findContactByDid, isExactSameUserId, isSameIdentity } from '../../utils/userIdHelper';
 import { resolveStandardLocale } from '../../utils/standardI18n';
+import { resolveVoucherProtectionKind } from '../../utils/voucherProtection';
 import { formatUtcCalendarDate } from '../../utils/format';
 import { Card } from '../ui/Card';
 import { HelpIcon } from '../ui/HelpIcon';
@@ -196,6 +199,7 @@ export function VoucherDetailsView() {
             actions={
                 <VoucherHeaderActions
                     statusId={statusInfo.id}
+                    hasLayer2Anchor={Boolean(voucher.layer2Anchor)}
                     canRedeemAtIssuer={canRedeemAtIssuer}
                     canClaimAtGuarantor={canClaimAtGuarantor}
                     isCheckingL2={state.isCheckingL2}
@@ -517,6 +521,79 @@ export function VoucherDetailsView() {
                                 <InfoRow label={t('voucher.validUntilLabel')} icon={AlertCircle}>
                                     {formatDateTime(voucher.validUntil || undefined)}
                                 </InfoRow>
+                                {(() => {
+                                    const protectionKind = resolveVoucherProtectionKind({
+                                        isTestVoucher: details.isTestVoucher,
+                                        hasLayer2Anchor: Boolean(voucher.layer2Anchor),
+                                        l2BackendKind: details.l2BackendKind,
+                                        pastL2Retention: Boolean(details.pastL2Retention),
+                                    });
+                                    if (!protectionKind) return null;
+                                    const ProtectionIcon =
+                                        protectionKind === 'offline_only'
+                                            ? WifiOff
+                                            : protectionKind === 'protection_expired'
+                                              ? Clock
+                                              : ShieldCheck;
+                                    return (
+                                        <div data-testid="voucher-details-protection-row">
+                                            <InfoRow
+                                                label={
+                                                    <span className="inline-flex items-center gap-1.5">
+                                                        <span>{t('voucher.details.protectionLabel')}</span>
+                                                        <HelpIcon topic="l2Protection" size={13} />
+                                                    </span>
+                                                }
+                                                icon={ProtectionIcon}
+                                            >
+                                                <div className="space-y-0.5">
+                                                    {protectionKind === 'online_postbox' && (
+                                                        <>
+                                                            <p className="font-bold text-emerald-700">
+                                                                {t('voucher.details.protectionOnlineActive')}
+                                                            </p>
+                                                            {details.protectionServiceHost && (
+                                                                <p
+                                                                    data-testid="voucher-details-protection-host"
+                                                                    className="text-[11px] text-theme-light font-medium break-all"
+                                                                >
+                                                                    {t('voucher.details.protectionViaPostbox', {
+                                                                        service: details.protectionServiceHost,
+                                                                    })}
+                                                                </p>
+                                                            )}
+                                                        </>
+                                                    )}
+                                                    {protectionKind === 'notary_cell' && (
+                                                        <p className="font-bold text-indigo-700">
+                                                            {t('voucher.details.protectionNotaryActive')}
+                                                        </p>
+                                                    )}
+                                                    {protectionKind === 'protection_expired' && (
+                                                        <>
+                                                            <p className="font-bold text-amber-800">
+                                                                {t('voucher.details.protectionExpired')}
+                                                            </p>
+                                                            <p className="text-[11px] text-theme-light font-medium leading-snug">
+                                                                {t('voucher.details.protectionExpiredDesc')}
+                                                            </p>
+                                                        </>
+                                                    )}
+                                                    {protectionKind === 'offline_only' && (
+                                                        <>
+                                                            <p className="font-bold text-slate-700">
+                                                                {t('voucher.details.protectionOfflineOnly')}
+                                                            </p>
+                                                            <p className="text-[11px] text-theme-light font-medium leading-snug">
+                                                                {t('voucher.details.protectionOfflineOnlyDesc')}
+                                                            </p>
+                                                        </>
+                                                    )}
+                                                </div>
+                                            </InfoRow>
+                                        </div>
+                                    );
+                                })()}
                                 {voucher.requiredSignatures &&
                                     Object.keys(voucher.requiredSignatures).length > 0 &&
                                     signatureProgress.summary && (

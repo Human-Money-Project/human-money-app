@@ -1,6 +1,7 @@
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Dashboard } from '../Dashboard';
+import { ActiveVouchersDisclosure } from '../dashboard/ActiveVouchersDisclosure';
 import { UiModeProvider } from '../../../context/UiModeContext';
 import { profileService } from '../../../services/profileService';
 import { voucherService } from '../../../services/voucherService';
@@ -1033,5 +1034,59 @@ describe('Dashboard Component', () => {
         } finally {
             statusSpy.mockRestore();
         }
+    });
+
+    it('renders compact protection badges in ActiveVouchersDisclosure for online, offline, and notary vouchers, and hides them on test vouchers', () => {
+        const makeRow = (id: string, overrides: Partial<VoucherSummary>): VoucherSummary => ({
+            localInstanceId: id,
+            status: 'active',
+            validUntil: '2028-01-01T00:00:00Z',
+            creatorId: 'did:key:zAlice',
+            description: '',
+            currentAmount: '10',
+            unit: 'Taler',
+            rawStandardName: 'FreeTaler',
+            voucherStandardUuid: 'std-1',
+            transactionCount: 0,
+            signaturesCount: 0,
+            hasCollateral: false,
+            isTestVoucher: false,
+            displayCurrency: 'Taler',
+            displayStandardName: 'FreeTaler',
+            allowPartialTransfers: true,
+            ...overrides,
+        });
+
+        render(
+            <UiModeProvider initialMode="simple">
+                <ActiveVouchersDisclosure
+                    activeVouchers={[
+                        makeRow('v-on', { hasLayer2Anchor: true, l2BackendKind: 'sync_lock' }),
+                        makeRow('v-off', { hasLayer2Anchor: false, l2BackendKind: 'none' }),
+                        makeRow('v-hmnn', { hasLayer2Anchor: true, l2BackendKind: 'hmnn' }),
+                        makeRow('v-test', { isTestVoucher: true, hasLayer2Anchor: false, l2BackendKind: 'none' }),
+                    ]}
+                    resolveIdentity={() => 'Alice'}
+                    onNavigate={mockNavigate}
+                />
+            </UiModeProvider>,
+        );
+
+        fireEvent.click(screen.getByTestId('dashboard-vouchers-toggle'));
+        const rows = screen.getAllByTestId('dashboard-voucher-row');
+        expect(rows).toHaveLength(4);
+        expect(rows[0].querySelector('[data-testid="dashboard-voucher-protection-badge"]')).toHaveAttribute(
+            'data-protection-kind',
+            'online_postbox',
+        );
+        expect(rows[1].querySelector('[data-testid="dashboard-voucher-protection-badge"]')).toHaveAttribute(
+            'data-protection-kind',
+            'offline_only',
+        );
+        expect(rows[2].querySelector('[data-testid="dashboard-voucher-protection-badge"]')).toHaveAttribute(
+            'data-protection-kind',
+            'notary_cell',
+        );
+        expect(rows[3].querySelector('[data-testid="dashboard-voucher-protection-badge"]')).toBeNull();
     });
 });

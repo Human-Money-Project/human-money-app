@@ -243,12 +243,9 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
             </UiModeProvider>,
         );
 
-        const headerCheckBtn = await screen.findByRole('button', { name: /Check online status/i });
-        fireEvent.click(headerCheckBtn);
-
-        await waitFor(() => {
-            expect(settingsService.checkVoucherL2Status).toHaveBeenCalledTimes(1);
-        });
+        await screen.findByTestId('voucher-details-protection-row');
+        expect(screen.queryByRole('button', { name: /Check online status/i })).not.toBeInTheDocument();
+        expect(settingsService.checkVoucherL2Status).not.toHaveBeenCalled();
         expect(screen.queryByTestId('voucher-l2-unreachable-banner')).not.toBeInTheDocument();
     });
 
@@ -1141,5 +1138,111 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
         );
         await screen.findAllByText(/FreeTaler/);
         expect(screen.queryByTestId('voucher-l2-sunset-notice')).not.toBeInTheDocument();
+    });
+
+    it('renders Protection row and header badge accurately for online postbox, missing host, notary, expired retention, offline, and test vouchers', async () => {
+        // Online postbox with host
+        vi.mocked(voucherService.getDetails).mockResolvedValueOnce({
+            ...mockAnchoredDetails,
+            l2BackendKind: 'sync_lock',
+            protectionServiceHost: 'postbox.example',
+            pastL2Retention: false,
+        });
+        const r1 = render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+        expect(await screen.findByTestId('voucher-details-protection-badge')).toHaveAttribute(
+            'data-protection-kind',
+            'online_postbox',
+        );
+        expect(screen.getByTestId('voucher-details-protection-row')).toHaveTextContent(/Online protection active|Online-Schutz aktiv/i);
+        expect(screen.getByTestId('voucher-details-protection-host')).toHaveTextContent('postbox.example');
+        r1.unmount();
+
+        // Online postbox without local manifest host
+        vi.mocked(voucherService.getDetails).mockResolvedValueOnce({
+            ...mockAnchoredDetails,
+            l2BackendKind: 'sync_lock',
+            protectionServiceHost: null,
+            pastL2Retention: false,
+        });
+        const r2 = render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+        await screen.findByTestId('voucher-details-protection-row');
+        expect(screen.queryByTestId('voucher-details-protection-host')).not.toBeInTheDocument();
+        r2.unmount();
+
+        // Notary cell
+        vi.mocked(voucherService.getDetails).mockResolvedValueOnce({
+            ...mockAnchoredDetails,
+            l2BackendKind: 'hmnn',
+            pastL2Retention: false,
+        });
+        const r3 = render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+        expect(await screen.findByTestId('voucher-details-protection-row')).toHaveTextContent(/Notary protection active|Notar-Schutz aktiv/i);
+        r3.unmount();
+
+        // Expired retention window
+        vi.mocked(voucherService.getDetails).mockResolvedValueOnce({
+            ...mockAnchoredDetails,
+            l2BackendKind: 'sync_lock',
+            pastL2Retention: true,
+        });
+        const r4 = render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+        expect(await screen.findByTestId('voucher-details-protection-badge')).toHaveAttribute(
+            'data-protection-kind',
+            'protection_expired',
+        );
+        expect(screen.getByTestId('voucher-details-protection-row')).toHaveTextContent(/check window ended|Prüffenster abgelaufen/i);
+        r4.unmount();
+
+        // Offline voucher in Expert mode hides check-online-status header button
+        vi.mocked(voucherService.getDetails).mockResolvedValueOnce({
+            ...mockAnchoredDetails,
+            voucher: { ...mockAnchoredDetails.voucher, layer2Anchor: null },
+            l2BackendKind: 'none',
+            pastL2Retention: false,
+        });
+        const r5 = render(
+            <UiModeProvider initialMode="expert">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+        expect(await screen.findByTestId('voucher-details-protection-badge')).toHaveAttribute(
+            'data-protection-kind',
+            'offline_only',
+        );
+        expect(screen.getByTestId('voucher-details-protection-row')).toHaveTextContent(/Offline voucher|Offline-Gutschein/i);
+        expect(screen.queryByRole('button', { name: /Check online|Online-Status prüfen/i })).not.toBeInTheDocument();
+        r5.unmount();
+
+        // Test voucher hides both badge and row
+        vi.mocked(voucherService.getDetails).mockResolvedValueOnce({
+            ...mockAnchoredDetails,
+            isTestVoucher: true,
+            l2BackendKind: 'none',
+            voucher: { ...mockAnchoredDetails.voucher, layer2Anchor: null },
+        });
+        render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+        await screen.findAllByText(/FreeTaler/);
+        expect(screen.queryByTestId('voucher-details-protection-badge')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('voucher-details-protection-row')).not.toBeInTheDocument();
     });
 });

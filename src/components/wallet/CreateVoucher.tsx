@@ -1,4 +1,4 @@
-import { useState, useEffect, FormEvent, useRef } from "react";
+import { useState, useEffect, FormEvent, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { voucherService } from "../../services/voucherService";
 import { settingsService } from "../../services/settingsService";
@@ -32,6 +32,7 @@ import { evaluateWalletSyncAlert } from "../../utils/walletSyncAlert";
 import { useVoucherCreation, standardRequiresCreatorGender } from "../../hooks/useVoucherCreation";
 import { translateSignatureRole } from "../../utils/signatureHints";
 import { summarizeDisclosedFields } from "../../utils/profileDisclosure";
+import { resolveCreationProtectionPreview } from "../../utils/voucherProtection";
 import { VoucherBasicsForm } from "../voucher/VoucherBasicsForm";
 import { CreatorIdentityForm } from "../voucher/CreatorIdentityForm";
 
@@ -266,6 +267,7 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                         amountRef={amountRef}
                         parsedStandard={parsedStandard}
                         onManageStandards={navigation ? () => navigation.navigateToSettingsSection('standards') : undefined}
+                        onSetupPostbox={navigation ? () => navigation.navigateToSettingsSection('sync') : undefined}
                         lockOverview={lockOverview}
                         requiredSignatures={requiredSignatures}
                         onRequiredSignaturesChange={setRequiredSignatures}
@@ -357,6 +359,39 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                         </p>
                     </div>
                     {(() => {
+                        const preview = resolveCreationProtectionPreview({
+                            nonRedeemable,
+                            allowOfflineOnly,
+                            lockOverview,
+                            selectedLockPub,
+                        });
+                        if (preview.kind === 'test') return null;
+                        const label = t('voucher.details.protectionLabel');
+                        let value: ReactNode;
+                        if (preview.kind === 'online_postbox') {
+                            const text =
+                                preview.mode === 'cached'
+                                    ? t('voucher.create.confirmProtectionOnlineCached')
+                                    : preview.host
+                                      ? t('voucher.create.confirmProtectionOnlineWithHost', {
+                                            service: preview.host,
+                                        })
+                                      : t('voucher.create.confirmProtectionOnlineAuto');
+                            value = <span className="text-emerald-700 font-bold">{text}</span>;
+                        } else {
+                            value = (
+                                <span className="text-amber-800 font-bold">
+                                    {t('voucher.create.confirmProtectionOfflineOnly')}
+                                </span>
+                            );
+                        }
+                        return (
+                            <ConfirmSummaryList testId="create-confirm-protection">
+                                <ConfirmSummaryRow label={label} value={value} />
+                            </ConfirmSummaryList>
+                        );
+                    })()}
+                    {(() => {
                         const disclosed = summarizeDisclosedFields(
                             identity,
                             { includeGender: requiresGender },
@@ -411,9 +446,12 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                 closeOnBackdrop={false}
                 maxWidth="md"
                 title={
-                    <h2 className="text-xl font-bold text-theme-primary mb-2">
-                        {t('voucher.create.l2UnavailableTitle')}
-                    </h2>
+                    <div className="flex items-center gap-2 mb-2">
+                        <h2 className="text-xl font-bold text-theme-primary">
+                            {t('voucher.create.l2UnavailableTitle')}
+                        </h2>
+                        <HelpIcon topic="l2Protection" size={16} />
+                    </div>
                 }
                 description={
                     <div className="space-y-3 pt-1">

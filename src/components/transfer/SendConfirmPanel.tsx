@@ -12,6 +12,7 @@ import { Advanced } from '../ui/Advanced';
 import { TechId } from '../ui/TechId';
 import { UserAvatar } from '../ui/UserAvatar';
 import { formatAmount, getDecimalFractionLength } from '../../utils/format';
+import { classifySelectedOfflineStatus } from '../../utils/voucherProtection';
 import { findContactByDid } from '../../utils/userIdHelper';
 import { useContactResolver } from '../../hooks/useContactResolver';
 import type { ConfirmedTransferSnapshot } from './sendTransferHelpers';
@@ -69,6 +70,9 @@ export function SendConfirmPanel({
     const modalStats = confirmedSnapshot?.selectionStats ?? selectionStats;
     const modalPrivacyMode = confirmedSnapshot?.privacyMode ?? privacyMode;
     const modalRoundUpSummary = confirmedSnapshot?.roundUpSummary ?? null;
+    const modalOfflineStatus = confirmedSnapshot
+        ? classifySelectedOfflineStatus(confirmedSnapshot.selectedMap, availableVouchers)
+        : 'none';
     const matched = findContactByDid(contacts, modalRecipientId);
     const matchedName = matched
         ? [`${matched.profile.firstName || ''}`, `${matched.profile.lastName || ''}`]
@@ -244,6 +248,16 @@ export function SendConfirmPanel({
                             </ConfirmSummaryCallout>
                         );
                     })()}
+                    {modalOfflineStatus !== 'none' && !courtesyRedeemMeta && (
+                        <ConfirmSummaryCallout
+                            tone="warning"
+                            testId="confirm-offline-voucher-hint"
+                        >
+                            {modalOfflineStatus === 'all_offline'
+                                ? t('transfer.confirmOfflineVoucherHint')
+                                : t('transfer.confirmMixedOfflineVoucherHint')}
+                        </ConfirmSummaryCallout>
+                    )}
                     {courtesyRedeemMeta && (
                         <ConfirmSummaryCallout
                             tone="info"

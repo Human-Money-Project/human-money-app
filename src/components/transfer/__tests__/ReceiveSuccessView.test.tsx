@@ -662,7 +662,15 @@ describe('ReceiveSuccessView payment evidence', () => {
     );
 
     expect(screen.queryByText(/Offline-only voucher \(N = 0\)/)).not.toBeInTheDocument();
-    expect(screen.getByTestId('goods-release-card')).toHaveTextContent(/No postbox connection|Keine Verbindung zu einem Online-Postfach/i);
+    expect(screen.getByTestId('goods-release-card')).toHaveTextContent(
+      /Offline voucher \(trust-based\)|Offline-Gutschein \(Vertrauensbasis\)/i,
+    );
+    expect(screen.getByTestId('goods-release-card')).toHaveTextContent(
+      /without online protection|ohne Online-Schutz erstellt/i,
+    );
+    expect(screen.getByTestId('goods-release-card')).not.toHaveTextContent(
+      /No postbox connection|Keine Verbindung zu einem Online-Postfach/i,
+    );
   });
 
   it('never shows yellow witness reassurance together with red quarantined/victim warning when both witness summary and quarantine verdict exist', () => {
@@ -805,5 +813,49 @@ describe('ReceiveSuccessView payment evidence', () => {
     expect(notice).toHaveClass('bg-amber-50');
     expect(notice).toHaveTextContent(/Online-Prüffenster|online verification window/i);
     expect(screen.queryByText(/Abgelaufener Gutschein|Expired voucher/i)).not.toBeInTheDocument();
+  });
+
+  it('distinguishes permanent OfflineOnly vouchers from temporary connection loss on receive', () => {
+    const { rerender } = render(
+      <UiModeProvider initialMode="simple">
+        <ReceiveSuccessView
+          payload={{
+            ...payload,
+            checkoutVerdict: {
+              outcome: 'OfflineOnly',
+              canReleaseGoodsAutomatically: false,
+              requiresMerchantApproval: true,
+              isGoodsReleaseAuthorized: false,
+            },
+          }}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    const offlineCard = screen.getByTestId('goods-release-card');
+    expect(offlineCard).toHaveTextContent(/Offline voucher \(trust-based\)|Offline-Gutschein \(Vertrauensbasis\)/i);
+    expect(offlineCard).toHaveTextContent(/without online protection|ohne Online-Schutz erstellt/i);
+    expect(offlineCard).not.toHaveTextContent(/No postbox connection|Keine Verbindung/i);
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <ReceiveSuccessView
+          payload={{
+            ...payload,
+            checkoutVerdict: {
+              outcome: 'Found',
+              canReleaseGoodsAutomatically: false,
+              requiresMerchantApproval: true,
+              isGoodsReleaseAuthorized: false,
+            },
+          }}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    const lossCard = screen.getByTestId('goods-release-card');
+    expect(lossCard).toHaveTextContent(/Offline Payment|Offline-Zahlung/i);
+    expect(lossCard).toHaveTextContent(/No postbox connection|Keine Verbindung/i);
   });
 });

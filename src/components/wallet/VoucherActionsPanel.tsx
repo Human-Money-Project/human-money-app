@@ -17,6 +17,7 @@ import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { AlertBanner } from '../ui/AlertBanner';
 import { TrustBadge } from '../ui/TrustBadge';
+import { VoucherProtectionBadge } from '../ui/VoucherProtectionBadge';
 import { Advanced } from '../ui/Advanced';
 import { SignatureRequestBanner } from '../voucher/SignatureRequestBanner';
 import type { VoucherDetails, VoucherL2StatusDto } from '../../types';
@@ -33,6 +34,7 @@ export interface VoucherStatusInfo {
 
 interface VoucherHeaderActionsProps {
     statusId: string;
+    hasLayer2Anchor?: boolean;
     canRedeemAtIssuer: boolean;
     canClaimAtGuarantor: boolean;
     isCheckingL2: boolean;
@@ -45,6 +47,7 @@ interface VoucherHeaderActionsProps {
 
 export function VoucherHeaderActions({
     statusId,
+    hasLayer2Anchor = false,
     canRedeemAtIssuer,
     canClaimAtGuarantor,
     isCheckingL2,
@@ -81,7 +84,7 @@ export function VoucherHeaderActions({
                     {t('voucher.claimAtGuarantorBtn')}
                 </Button>
             )}
-            {statusId === 'active' && (
+            {statusId === 'active' && hasLayer2Anchor && (
                 <Advanced>
                     <Button
                         variant="outline"
@@ -266,6 +269,16 @@ export function VoucherActionsPanel({
                                         {t('voucher.testVoucher')}
                                     </span>
                                 )}
+                                <VoucherProtectionBadge
+                                    isTestVoucher={details.isTestVoucher}
+                                    hasLayer2Anchor={Boolean(voucher.layer2Anchor)}
+                                    l2BackendKind={details.l2BackendKind}
+                                    pastL2Retention={Boolean(details.pastL2Retention)}
+                                    voucherStatus={statusKey}
+                                    hideWhenQuarantined
+                                    size="md"
+                                    testId="voucher-details-protection-badge"
+                                />
                                 <TrustBadge
                                     trust={details.trust}
                                     size="md"

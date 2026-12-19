@@ -1474,16 +1474,20 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                     </div>
                                     <Advanced
                                         fallback={
-                                            <p className="text-[11px] font-medium">
-                                                {guarantorCheck.passed
-                                                    ? t(
-                                                          'voucher.signRequest.guarantorAnchorSimpleOk',
-                                                          'Online protection requirements are satisfied.'
-                                                      )
-                                                    : t(
-                                                          'voucher.signRequest.guarantorAnchorSimpleFail',
-                                                          'Online protection requirements are incomplete for guarantor signing.'
-                                                      )}
+                                            <p
+                                                data-testid="guarantor-anchor-simple-status"
+                                                className="text-[11px] font-medium flex items-center gap-1.5 flex-wrap"
+                                            >
+                                                <span>
+                                                    {guarantorCheck.passed
+                                                        ? t('voucher.signRequest.guarantorAnchorSimpleOk')
+                                                        : !guarantorCheck.hasLayer2Anchor
+                                                          ? t('voucher.signRequest.guarantorAnchorOfflineOnly')
+                                                          : t('voucher.signRequest.guarantorAnchorSimpleFail')}
+                                                </span>
+                                                {!guarantorCheck.passed && !guarantorCheck.hasLayer2Anchor && (
+                                                    <HelpIcon topic="l2Protection" size={13} />
+                                                )}
                                             </p>
                                         }
                                     >

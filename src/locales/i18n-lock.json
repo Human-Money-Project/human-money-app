@@ -11516,10 +11516,10 @@
     "ai_hint": "Expert deep-dive help text for static pubkey-pinned Sync-Lock architecture."
   },
   "help.l2Protection.long": {
-    "source_text": "Online protection prevents the same voucher from being spent twice immediately when paying with an internet connection.\n\n• The chosen trusted postbox stores only an encrypted lock marker — without knowing amounts, currencies, or names.\n• Each voucher pins strictly 1 fixed protection server (N = 1) by its cryptographic key (preferably a trusted regional or club server).\n• Temporary starter services can also provide immediate online protection. If such a service later shuts down, already-issued vouchers remain valid offline — for long-term vouchers, a permanent club or self-hosted server is recommended.\n• If a server moves to a new web address while keeping its cryptographic key, wallets follow the signed relocation automatically.\n• Once the voucher expires, these locks are deleted automatically. Vouchers without online protection work completely offline and expose double-spending automatically during the next sync.",
+    "source_text": "**What is the difference?**\n• **With online protection:** When created, the voucher is permanently linked to a trusted postbox. When paying with an internet connection, your app immediately checks whether it has already been spent. The postbox never sees amounts, names, or balances.\n• **Offline voucher (no online protection):** Created without a connected postbox or deliberately without online protection. This choice is **permanent for the entire voucher** and cannot be added later.\n\n**Can I still send an offline voucher digitally?**\nYes. Protection is separate from delivery. You can still send an offline voucher via a postbox, messenger, file, or QR code — it simply lacks the automatic live check against double spending when paying.\n\n**When should I use which?**\n• **Friends, family, and acquaintances:** Offline vouchers are completely normal here. Authenticity is verified mathematically just the same, and any double spend is exposed afterwards on the next sync.\n• **Strangers and shops:** Recipients do not see an automatic green online confirmation for offline vouchers — they have to accept them manually on trust. Online protection is strongly recommended here.\n• **Guaranteed vouchers:** Guarantors carry more risk without online protection and often decline unprotected vouchers.\n• **Backups:** Without online protection, you carry more responsibility not to restore an outdated backup.\n\n**How do I get online protection?**\nConnect a postbox in Settings — even free starter postboxes provide immediate online protection. If such a service later closes, already-issued vouchers remain usable offline.\n\n**Looking ahead:**\nFor extra-high security when trading with strangers, shared notary cells will be added in the future as an additional form of online protection.",
     "status": {
-      "en": "ai-translated",
       "de": "ai-translated",
+      "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
@@ -11527,7 +11527,7 @@
     "ai_hint": "Long help text explaining static pubkey-pinned online lock protection (N=1), temporary starter services, and key-based domain relocation."
   },
   "help.l2Protection.short": {
-    "source_text": "Protects online payments immediately against double-spending — without services seeing amounts, names, or balances.",
+    "source_text": "Explains the difference between vouchers with online protection and permanent offline vouchers.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -11538,7 +11538,7 @@
     "ai_hint": "Short help summary for Layer-2 protection"
   },
   "help.l2Protection.title": {
-    "source_text": "Instant Online Payment Protection",
+    "source_text": "Online Protection & Offline Vouchers",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -11719,7 +11719,7 @@
     }
   },
   "help.offlineRisk.long": {
-    "source_text": "**When you are online:**\nPayments check a decentralized lock registry in a fraction of a second so a voucher cannot be spent twice.\n\n**When you are offline:**\nYou can still accept vouchers smoothly without signal. Only accept larger offline amounts from people you know or trust well, because mathematical fraud detection triggers when one of the parties next syncs.",
+    "source_text": "**When you are online:**\nPayments check a decentralized lock registry in a fraction of a second so a voucher cannot be spent twice.\n\n**When you are offline:**\nYou can still accept vouchers smoothly without signal. Only accept larger offline amounts from people you know or trust well, because mathematical fraud detection triggers when one of the parties next syncs.\n\n**Important distinction:**\n*Temporarily having no signal* passes: once back online, protected vouchers are checked live again. An **offline voucher**, however, was created permanently without online protection and is always accepted on trust even with a perfect internet connection.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -24380,6 +24380,16 @@
       "it": "ai-translated"
     }
   },
+  "transfer.checkout.offlineVoucherTitle": {
+    "source_text": "Offline voucher (trust-based)",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "transfer.checkout.onlineVerifiedBadge": {
     "source_text": "Verified online — vouchers clean",
     "status": {
@@ -24471,6 +24481,26 @@
       "it": "ai-translated"
     },
     "ai_hint": "Button label to execute the confirmed transfer."
+  },
+  "transfer.confirmMixedOfflineVoucherHint": {
+    "source_text": "Note: Your selection includes at least one offline voucher. The recipient will therefore see a manual trust check.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "transfer.confirmOfflineVoucherHint": {
+    "source_text": "Note: You are sending an offline voucher. The recipient will see a trust check instead of an automatic online confirmation.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
   },
   "transfer.confirmPrivacy": {
     "source_text": "Privacy:",
@@ -25529,6 +25559,16 @@
     },
     "ai_hint": "Helper text indicating privacy mode is forced by the standard."
   },
+  "transfer.mixedOfflineSelectedHint": {
+    "source_text": "Includes an offline voucher — the recipient will therefore see a manual trust check.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "transfer.moreOptionsTitle": {
     "source_text": "More Options",
     "status": {
@@ -25612,6 +25652,16 @@
   },
   "transfer.offenderSkippedAutoSelectHint": {
     "source_text": "{{error}} Vouchers from reported offenders are automatically skipped. Valid active branches can be sent manually via \"Select specific vouchers\".",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "transfer.offlineSelectedHint": {
+    "source_text": "Offline voucher: the recipient will see a trust check instead of an automatic online confirmation.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -27314,7 +27364,7 @@
     }
   },
   "voucher.basics.l2AnchorLabel": {
-    "source_text": "Online Lock Protection",
+    "source_text": "Protection",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -27324,7 +27374,17 @@
     }
   },
   "voucher.basics.l2AnchorOfflineOnlySimple": {
-    "source_text": "No online protection services are available right now. This voucher will be issued offline-only.",
+    "source_text": "You have not connected a postbox for online protection yet. This voucher will permanently stay without automatic online checks — you can still send it digitally, but recipients accept it on trust only (fine for trusted contacts, often limited with strangers or shops). For extra-high security with strangers, notary cells will be added in the future.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.basics.l2AnchorOfflineOnlyTitle": {
+    "source_text": "Will be created as an offline voucher (no online protection)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -27385,7 +27445,47 @@
     }
   },
   "voucher.basics.l2ConfirmOfflineOnlySimple": {
-    "source_text": "I understand and want to issue this voucher without live online protection.",
+    "source_text": "Understood — create as an offline voucher without online protection.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.basics.l2ManualOfflineHint": {
+    "source_text": "This voucher permanently stays an offline voucher without online checks. Best for trusted contacts; strangers or shops accept it on trust only.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.basics.l2OfflineCosignerHint": {
+    "source_text": "Note: Guarantors often decline vouchers without online protection.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.basics.l2OptionNotarySoon": {
+    "source_text": "Notary cell — extra-high security (coming soon)",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.basics.l2OptionNotarySoonDesc": {
+    "source_text": "Additional online protection for trading with strangers — selectable directly here once enabled.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -27428,7 +27528,7 @@
     "ai_hint": "Helper text inside the collapsible protection server picker."
   },
   "voucher.basics.l2SelectedOfflineOnly": {
-    "source_text": "Online protection: None (offline-only)",
+    "source_text": "Protection: Offline voucher (offline-only)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -27584,6 +27684,16 @@
       "it": "ai-translated"
     }
   },
+  "voucher.basics.setupPostboxBtn": {
+    "source_text": "Set up postbox",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "voucher.basics.standardFallbackSummary": {
     "source_text": "{{name}} — Voucher denominated in {{unit}}.",
     "status": {
@@ -27624,8 +27734,28 @@
       "it": "ai-translated"
     }
   },
+  "voucher.card.notaryProtected": {
+    "source_text": "Notary protection",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.card.offlineCompact": {
+    "source_text": "Offline",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "voucher.card.offlineOnly": {
-    "source_text": "Offline only",
+    "source_text": "Offline voucher",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -27636,6 +27766,16 @@
   },
   "voucher.card.onlineProtected": {
     "source_text": "Online protection",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.card.protectionExpired": {
+    "source_text": "Check window ended",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -27965,6 +28105,46 @@
       "it": "ai-translated"
     }
   },
+  "voucher.create.confirmProtectionOfflineOnly": {
+    "source_text": "Offline voucher (no online protection)",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.create.confirmProtectionOnlineAuto": {
+    "source_text": "Online protection (automatic)",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.create.confirmProtectionOnlineCached": {
+    "source_text": "Online protection (cached locally)",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.create.confirmProtectionOnlineWithHost": {
+    "source_text": "Online protection ({{service}})",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "voucher.create.confirmRequiredSignatures": {
     "source_text": "Requires before circulation: {{summary}}",
     "status": {
@@ -28046,7 +28226,7 @@
     }
   },
   "voucher.create.l2UnavailableDesc": {
-    "source_text": "No trusted postbox could be reached right now to activate online protection. You can retry or intentionally issue this voucher offline-only (without live online check, protected by trust and post-fact fraud detection).",
+    "source_text": "No trusted postbox could be reached for online protection right now. You can retry or knowingly create it as an offline voucher — this choice is permanent and cannot be added later.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -28056,7 +28236,7 @@
     }
   },
   "voucher.create.l2UnavailableTitle": {
-    "source_text": "Online Lock Protection Unavailable",
+    "source_text": "Online Protection Unavailable",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -28407,6 +28587,86 @@
   },
   "voucher.creatorHeader": {
     "source_text": "Creator",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.details.protectionExpired": {
+    "source_text": "Online check window ended",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.details.protectionExpiredDesc": {
+    "source_text": "This voucher is no longer automatically checked online. Voluntary redemption with the issuer may still be possible.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.details.protectionLabel": {
+    "source_text": "Protection",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.details.protectionNotaryActive": {
+    "source_text": "Notary protection active",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.details.protectionOfflineOnly": {
+    "source_text": "Offline voucher (no online protection)",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.details.protectionOfflineOnlyDesc": {
+    "source_text": "No live check when paying — well suited for trusted contacts; double-spending is detected afterwards.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.details.protectionOnlineActive": {
+    "source_text": "Online protection active",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.details.protectionViaPostbox": {
+    "source_text": "via postbox: {{service}}",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -29465,6 +29725,46 @@
       "it": "ai-translated"
     }
   },
+  "voucher.protection.tooltipExpired": {
+    "source_text": "This voucher’s online check window has ended.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.protection.tooltipNotary": {
+    "source_text": "Extra-strongly protected against double-spending via a notary cell.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.protection.tooltipOffline": {
+    "source_text": "Offline voucher: permanently without live online checks. Still sendable digitally; accepted on trust.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.protection.tooltipOnline": {
+    "source_text": "Created with online protection: immediately checked against double-spending when paying online.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "voucher.redeemAtIssuerBtn": {
     "source_text": "Redeem at Issuer",
     "status": {
@@ -30045,6 +30345,16 @@
   },
   "voucher.signRequest.guarantorAnchorCheckingSimple": {
     "source_text": "Checking online protection…",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.signRequest.guarantorAnchorOfflineOnly": {
+    "source_text": "This voucher has no online protection (offline voucher). As a guarantor, you carry higher risk if it is double-spent.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",

@@ -189,6 +189,7 @@ export function SendView({
                         hasSelectedOffenderVoucher={flow.hasSelectedOffenderVoucher}
                         roundUpAnchor={flow.roundUpAnchor}
                         activeRoundUpSummary={flow.activeRoundUpSummary}
+                        suppressOfflineNotice={Boolean(flow.courtesyRedeemMeta)}
                         onSelectRoundUp={flow.handleSelectRoundUp}
                         onCreateVoucher={() => flow.navigate({ view: 'create_voucher' })}
                         onReceiveVoucher={() => flow.navigate({ view: 'receive_bundle' })}

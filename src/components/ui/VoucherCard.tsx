@@ -4,8 +4,6 @@ import {
     CheckCircle2, 
     Clock, 
     ShieldAlert, 
-    ShieldCheck,
-    WifiOff,
     History,
     ArrowUpRight,
     FileSignature,
@@ -15,6 +13,7 @@ import { VoucherSummary, VoucherStatus } from "../../types";
 import { Card } from "./Card";
 import { Button } from "./Button";
 import { TrustBadge } from "./TrustBadge";
+import { VoucherProtectionBadge } from "./VoucherProtectionBadge";
 import { Advanced } from "./Advanced";
 import { formatAmount, formatDate } from "../../utils/format";
 import { UserAvatar } from "./UserAvatar";
@@ -162,27 +161,15 @@ export const VoucherCard = React.memo(({
                                 )}
                             </div>
                             <div className="flex flex-wrap items-center gap-2">
-                                {!voucher.isTestVoucher && voucher.hasLayer2Anchor !== undefined && (
-                                    voucher.hasLayer2Anchor ? (
-                                        <Advanced>
-                                            <span
-                                                data-testid="voucher-card-l2-badge"
-                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200"
-                                            >
-                                                <ShieldCheck size={11} />
-                                                {t('voucher.card.onlineProtected', 'Online protection')}
-                                            </span>
-                                        </Advanced>
-                                    ) : (
-                                        <span
-                                            data-testid="voucher-card-l2-badge"
-                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200"
-                                        >
-                                            <WifiOff size={11} />
-                                            {t('voucher.card.offlineOnly', 'Offline only')}
-                                        </span>
-                                    )
-                                )}
+                                <VoucherProtectionBadge
+                                    isTestVoucher={voucher.isTestVoucher}
+                                    hasLayer2Anchor={voucher.hasLayer2Anchor}
+                                    l2BackendKind={voucher.l2BackendKind}
+                                    voucherStatus={statusName}
+                                    hideWhenQuarantined
+                                    size="sm"
+                                    testId="voucher-card-l2-badge"
+                                />
                                 <TrustBadge trust={voucher.trust} size="sm" voucherStatus={statusName} />
                                 {showStatus && (
                                     statusName === 'active' ? (

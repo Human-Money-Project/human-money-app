@@ -11,6 +11,7 @@ import { Disclosure } from "../ui/Disclosure";
 import { VoucherStandardInfo, VoucherStandardDefinition, LockProtectionOverviewDto, LockServerItemDto } from "../../types";
 import { getStandardShortSummary } from "../../hooks/useVoucherCreation";
 import { translateSignatureRole } from "../../utils/signatureHints";
+import { NOTARY_CELL_ISSUANCE_ENABLED } from "../../utils/voucherProtection";
 
 function extractServerHost(writeUrl: string): string {
     try {
@@ -42,6 +43,7 @@ interface VoucherBasicsFormProps {
     amountRef: React.RefObject<HTMLInputElement | null>;
     parsedStandard?: VoucherStandardDefinition | null;
     onManageStandards?: () => void;
+    onSetupPostbox?: () => void;
     lockOverview?: LockProtectionOverviewDto | null;
     requiredSignatures?: Record<string, number>;
     onRequiredSignaturesChange?: (val: Record<string, number>) => void;
@@ -71,6 +73,7 @@ export function VoucherBasicsForm({
     amountRef,
     parsedStandard,
     onManageStandards,
+    onSetupPostbox,
     lockOverview = null,
     requiredSignatures = {},
     onRequiredSignaturesChange,
@@ -225,15 +228,32 @@ export function VoucherBasicsForm({
                         <HelpIcon topic="l2Protection" size={14} />
                     </div>
                 </div>
-                <p
-                    data-testid="voucher-l2-simple-hint"
-                    className="text-[11px] text-theme-secondary leading-snug px-1"
-                >
-                    {t(
-                        'voucher.basics.l2SimpleExplanation',
-                        'Helps prevent accidental double spending. The service cannot see balances or names, cannot freeze accounts, and vouchers remain usable offline even if a free service is unavailable or shuts down.'
-                    )}
-                </p>
+                {allowOfflineOnly ? (
+                    <p
+                        data-testid="voucher-l2-manual-offline-hint"
+                        className="text-[11px] text-amber-900 leading-snug px-1 font-medium"
+                    >
+                        {t('voucher.basics.l2ManualOfflineHint')}
+                    </p>
+                ) : (
+                    <p
+                        data-testid="voucher-l2-simple-hint"
+                        className="text-[11px] text-theme-secondary leading-snug px-1"
+                    >
+                        {t(
+                            'voucher.basics.l2SimpleExplanation',
+                            'Helps prevent accidental double spending. The service cannot see balances or names, cannot freeze accounts, and vouchers remain usable offline even if a free service is unavailable or shuts down.'
+                        )}
+                    </p>
+                )}
+                {allowOfflineOnly && requiresCosignatures && (
+                    <p
+                        data-testid="voucher-l2-offline-cosigner-hint"
+                        className="text-[11px] text-amber-900 leading-snug px-1 font-medium"
+                    >
+                        {t('voucher.basics.l2OfflineCosignerHint')}
+                    </p>
+                )}
                 {!allowOfflineOnly && Boolean(effectiveSelectedServer?.isStarterSync) && (
                     <p
                         data-testid="voucher-l2-starter-sync-notice"
@@ -342,6 +362,31 @@ export function VoucherBasicsForm({
                                     </span>
                                 </label>
                             )}
+                            {!NOTARY_CELL_ISSUANCE_ENABLED && (
+                                <div
+                                    data-testid="lock-server-option-notary-disabled"
+                                    aria-disabled="true"
+                                    className="flex items-start gap-2 rounded-lg px-2 py-1.5 text-[11px] border border-dashed border-slate-200 bg-slate-50/40 text-slate-400 cursor-not-allowed select-none"
+                                >
+                                    <input
+                                        type="radio"
+                                        name="voucher-lock-server-choice"
+                                        checked={false}
+                                        disabled
+                                        aria-disabled="true"
+                                        readOnly
+                                        className="mt-0.5 border-slate-300 text-slate-300"
+                                    />
+                                    <div className="min-w-0 leading-snug">
+                                        <p className="font-semibold text-slate-500">
+                                            {t('voucher.basics.l2OptionNotarySoon')}
+                                        </p>
+                                        <p className="text-[10px] text-slate-400">
+                                            {t('voucher.basics.l2OptionNotarySoonDesc')}
+                                        </p>
+                                    </div>
+                                </div>
+                            )}
                         </div>
                         {(selectedLockPub || allowOfflineOnly) && onSelectedLockPubChange && (
                             <button
@@ -362,49 +407,67 @@ export function VoucherBasicsForm({
             </div>
         ) : (
             <div className="space-y-2 p-4 rounded-3xl border border-theme-subtle bg-white/70">
-                <Advanced>
-                    <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-black text-theme-light uppercase tracking-widest">
-                            {t('voucher.basics.l2AnchorLabel', 'Online Lock Protection')}
-                        </span>
-                        <HelpIcon topic="l2Protection" size={14} />
-                    </div>
-                </Advanced>
+                <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-black text-theme-light uppercase tracking-widest">
+                        {t('voucher.basics.l2AnchorLabel', 'Online protection')}
+                    </span>
+                    <HelpIcon topic="l2Protection" size={14} />
+                </div>
                 <div
                     data-testid="voucher-offline-only-notice"
-                    className={`text-[11px] rounded-xl p-2.5 space-y-2 border transition-all ${
+                    className={`text-[11px] rounded-xl p-3 space-y-2.5 border transition-all ${
                         errors.offlineOnlyConfirm
                             ? 'text-rose-900 bg-rose-50 border-rose-500 ring-2 ring-rose-500/20'
-                            : 'text-amber-800 bg-amber-50 border-amber-200'
+                            : 'text-amber-900 bg-amber-50 border-amber-200'
                     }`}
                 >
-                    <p className="flex items-start gap-2 font-medium">
+                    <div className="flex items-start gap-2">
                         <WifiOff
-                            size={14}
+                            size={15}
                             className={`shrink-0 mt-0.5 ${
                                 errors.offlineOnlyConfirm ? 'text-rose-600' : 'text-amber-600'
                             }`}
                         />
-                        <Advanced
-                            fallback={
-                                <span>
-                                    {t(
-                                        'voucher.basics.l2AnchorOfflineOnlySimple',
-                                        'No online protection services are available right now. This voucher will be issued offline-only.'
-                                    )}
-                                </span>
-                            }
-                        >
-                            <span>
-                                {t(
-                                    'voucher.basics.l2AnchorOfflineOnlyWarning',
-                                    'No lock servers selected (N = 0). Protected offline via SST V5 signatures, without live double-spend locks.'
-                                )}
-                            </span>
-                        </Advanced>
-                    </p>
+                        <div className="space-y-1 min-w-0">
+                            <p className="font-bold leading-snug">
+                                {t('voucher.basics.l2AnchorOfflineOnlyTitle')}
+                            </p>
+                            <Advanced
+                                fallback={
+                                    <p className="font-medium leading-relaxed">
+                                        {t('voucher.basics.l2AnchorOfflineOnlySimple')}
+                                    </p>
+                                }
+                            >
+                                <p className="font-medium leading-relaxed">
+                                    {t('voucher.basics.l2AnchorOfflineOnlyWarning')}
+                                </p>
+                            </Advanced>
+                            {requiresCosignatures && (
+                                <p
+                                    data-testid="voucher-l2-offline-cosigner-hint"
+                                    className="font-semibold leading-snug pt-0.5"
+                                >
+                                    {t('voucher.basics.l2OfflineCosignerHint')}
+                                </p>
+                            )}
+                            {onSetupPostbox && (
+                                <div className="pt-1">
+                                    <button
+                                        type="button"
+                                        data-testid="voucher-setup-postbox-btn"
+                                        disabled={isLoading}
+                                        onClick={onSetupPostbox}
+                                        className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100/60 border border-amber-300 text-[11px] font-bold text-amber-950 transition-colors cursor-pointer disabled:opacity-50"
+                                    >
+                                        {t('voucher.basics.setupPostboxBtn')}
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+                    </div>
                     {onAllowOfflineOnlyChange && (
-                        <label className="flex items-start gap-2 pt-1 border-t border-amber-200/70 cursor-pointer select-none">
+                        <label className="flex items-start gap-2 pt-2 border-t border-amber-200/70 cursor-pointer select-none">
                             <input
                                 ref={offlineOnlyConfirmRef}
                                 type="checkbox"
@@ -417,18 +480,12 @@ export function VoucherBasicsForm({
                             <Advanced
                                 fallback={
                                     <span className="font-semibold leading-snug">
-                                        {t(
-                                            'voucher.basics.l2ConfirmOfflineOnlySimple',
-                                            'I understand and want to issue this voucher without live online protection.'
-                                        )}
+                                        {t('voucher.basics.l2ConfirmOfflineOnlySimple')}
                                     </span>
                                 }
                             >
                                 <span className="font-semibold leading-snug">
-                                    {t(
-                                        'voucher.basics.l2ConfirmOfflineOnly',
-                                        'I understand and want to issue this voucher offline-only (N = 0, without live double-spend protection).'
-                                    )}
+                                    {t('voucher.basics.l2ConfirmOfflineOnly')}
                                 </span>
                             </Advanced>
                         </label>

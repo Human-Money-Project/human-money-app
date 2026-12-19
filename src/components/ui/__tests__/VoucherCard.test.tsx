@@ -67,4 +67,44 @@ describe('VoucherCard view-mode expand button', () => {
     expect(screen.queryByTestId('voucher-card-expand-btn')).toBeNull();
     expect(screen.getAllByRole('button').some((el) => el.getAttribute('aria-pressed') === 'false')).toBe(true);
   });
+
+  it('shows Online protection, Offline voucher, and Notary protection badges in simple mode, and hides on test or quarantined vouchers', () => {
+    const { rerender } = render(
+      <UiModeProvider initialMode="simple">
+        <VoucherCard voucher={{ ...baseVoucher, l2BackendKind: 'sync_lock', hasLayer2Anchor: true }} mode="view" />
+      </UiModeProvider>,
+    );
+    expect(screen.getByTestId('voucher-card-l2-badge')).toHaveAttribute('data-protection-kind', 'online_postbox');
+    expect(screen.getByTestId('voucher-card-l2-badge')).toHaveTextContent(/Online protection|Online-Schutz/i);
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <VoucherCard voucher={{ ...baseVoucher, l2BackendKind: 'none', hasLayer2Anchor: false }} mode="view" />
+      </UiModeProvider>,
+    );
+    expect(screen.getByTestId('voucher-card-l2-badge')).toHaveAttribute('data-protection-kind', 'offline_only');
+    expect(screen.getByTestId('voucher-card-l2-badge')).toHaveTextContent(/Offline voucher|Offline-Gutschein/i);
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <VoucherCard voucher={{ ...baseVoucher, l2BackendKind: 'hmnn', hasLayer2Anchor: true }} mode="view" />
+      </UiModeProvider>,
+    );
+    expect(screen.getByTestId('voucher-card-l2-badge')).toHaveAttribute('data-protection-kind', 'notary_cell');
+    expect(screen.getByTestId('voucher-card-l2-badge')).toHaveTextContent(/Notary protection|Notar-Schutz/i);
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <VoucherCard voucher={{ ...baseVoucher, isTestVoucher: true, l2BackendKind: 'none', hasLayer2Anchor: false }} mode="view" />
+      </UiModeProvider>,
+    );
+    expect(screen.queryByTestId('voucher-card-l2-badge')).not.toBeInTheDocument();
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <VoucherCard voucher={{ ...baseVoucher, status: 'quarantined', l2BackendKind: 'sync_lock', hasLayer2Anchor: true }} mode="view" />
+      </UiModeProvider>,
+    );
+    expect(screen.queryByTestId('voucher-card-l2-badge')).not.toBeInTheDocument();
+  });
 });

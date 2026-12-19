@@ -588,4 +588,38 @@ amount_decimal_places = 4`,
     const createCall = (invoke as Mock).mock.calls.find((c) => c[0] === 'create_new_voucher');
     expect(createCall?.[1]?.data?.selectedLockPub).toBeUndefined();
   });
+
+  it('shows cached online protection accurately in the confirmation modal when offline-cached anchor is ready', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'get_lock_protection_overview') {
+        return Promise.resolve({
+          status: 'ready',
+          readyTrustedCount: 0,
+          hasOfflineCachedAnchor: true,
+          unresolvedIntentsCount: 0,
+          pendingRestoreReconciliation: false,
+          servers: [],
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    const { container } = render(
+      <CreateVoucher onVoucherCreated={mockOnVoucherCreated} onCancel={mockOnCancel} />,
+    );
+
+    await userEvent.selectOptions(await screen.findByLabelText(/Voucher Type/i), 'freetaler_v1');
+    await userEvent.type(screen.getByLabelText(/Amount \(e\.g\., 60\)/i), '10');
+    await userEvent.click(screen.getByTestId('voucher-mode-real'));
+    const warningDialog = await screen.findByRole('dialog');
+    await userEvent.click(within(warningDialog).getByRole('button', { name: /Create Real Voucher/i }));
+
+    const submitButton = container.querySelector('form button[type="submit"]') as HTMLButtonElement;
+    await userEvent.click(submitButton);
+    const confirmDialog = await screen.findByRole('dialog');
+    expect(within(confirmDialog).getByTestId('create-confirm-protection')).toHaveTextContent(
+      /cached locally|zwischengespeichert/i,
+    );
+  });
 });

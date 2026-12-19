@@ -113,7 +113,7 @@ export const HELP_TOPICS: Record<HelpTopicId, HelpTopic> = {
         titleKey: 'help.voucherBasics.title',
         shortKey: 'help.voucherBasics.short',
         longKey: 'help.voucherBasics.long',
-        related: ['conceptParadigm', 'sendReceive', 'voucherMode', 'voucherTrust'],
+        related: ['conceptParadigm', 'sendReceive', 'voucherMode', 'l2Protection', 'voucherTrust'],
     },
     profile: {
         id: 'profile',
@@ -558,12 +558,12 @@ export const HELP_TOPICS: Record<HelpTopicId, HelpTopic> = {
     },
     l2Protection: {
         id: 'l2Protection',
-        group: 'expert',
-        audience: 'expert',
+        group: 'dailyVouchers',
+        audience: 'everyone',
         titleKey: 'help.l2Protection.title',
         shortKey: 'help.l2Protection.short',
         longKey: 'help.l2Protection.long',
         deepDiveKey: 'help.l2Protection.deepDive',
-        related: ['connection', 'offlineProtection', 'offlineRisk'],
+        related: ['connection', 'offlineProtection', 'offlineRisk', 'voucherBasics'],
     },
 };

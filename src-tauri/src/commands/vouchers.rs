@@ -541,6 +541,34 @@ pub(crate) fn open_voucher_signing_request_impl(
 
             let is_expired = v.is_expired(None);
 
+            let l2_backend_kind = match v.layer2_anchor {
+                Some(aid) => {
+                    let is_hmnn = service
+                        .with_wallet(|w| {
+                            w.profile
+                                .l2_hmnn_anchor_params
+                                .contains_key(&hex::encode(aid))
+                        })
+                        .unwrap_or(false);
+                    if is_hmnn {
+                        "hmnn"
+                    } else {
+                        "sync_lock"
+                    }
+                }
+                None => "none",
+            }
+            .to_string();
+            let protection_service_host = if l2_backend_kind == "sync_lock" {
+                resolved_manifest.as_ref().and_then(|m| {
+                    crate::services::balance_service::extract_protection_service_host(
+                        &m.server.write_url,
+                    )
+                })
+            } else {
+                None
+            };
+
             Ok(crate::models::FrontendVoucherDetails {
                 local_instance_id: format!(
                     "external-{}",
@@ -561,6 +589,8 @@ pub(crate) fn open_voucher_signing_request_impl(
                 anchor_delegations_json,
                 blocking_parent_intent_local_id: None,
                 online_protection_sunset_at: None,
+                l2_backend_kind,
+                protection_service_host,
             })
         }
         Err(e) => Err(FrontendError::from(e)),

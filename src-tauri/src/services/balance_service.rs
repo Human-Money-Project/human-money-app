@@ -421,6 +421,13 @@ pub fn get_voucher_summaries_impl(
     Ok(summaries)
 }
 
+pub(crate) fn extract_protection_service_host(write_url: &str) -> Option<String> {
+    url::Url::parse(write_url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .filter(|h| !h.is_empty())
+}
+
 pub(crate) fn build_enriched_voucher_details(
     state: &AppState,
     w: &human_money_core::wallet::Wallet,
@@ -491,7 +498,25 @@ pub(crate) fn build_enriched_voucher_details(
     frontend_details.can_courtesy_redeem = can_courtesy_redeem;
     frontend_details.trust =
         state.evaluate_voucher_trust(w, creator_id, &raw_details.voucher.signatures);
-    let _ = manifest_opt;
+    frontend_details.l2_backend_kind = match w.voucher_store.vouchers.get(local_id) {
+        Some(inst) => {
+            match human_money_core::wallet::coin_selection::classify_voucher_l2_backend(w, inst) {
+                human_money_core::wallet::coin_selection::BundleL2BackendKind::Offline => "none",
+                human_money_core::wallet::coin_selection::BundleL2BackendKind::SyncLock => {
+                    "sync_lock"
+                }
+                human_money_core::wallet::coin_selection::BundleL2BackendKind::Hmnn => "hmnn",
+            }
+        }
+        None if raw_details.voucher.layer2_anchor.is_some() => "sync_lock",
+        None => "none",
+    }
+    .to_string();
+    frontend_details.protection_service_host = if frontend_details.l2_backend_kind == "sync_lock" {
+        manifest_opt.and_then(|m| extract_protection_service_host(&m.server.write_url))
+    } else {
+        None
+    };
     frontend_details.blocking_parent_intent_local_id = w
         .profile
         .l2_send_intents
@@ -2692,5 +2717,141 @@ mod tests {
             None,
             "already-elapsed sunset must not show present-tense active-until notice"
         );
+    }
+
+    #[test]
+    fn build_enriched_voucher_details_populates_l2_backend_kind_and_host_only() {
+        use ed25519_dalek::{Signer, SigningKey};
+        use human_money_core::humoco_proto::hmnn::HmnnAnchorParams;
+        use human_money_core::humoco_proto::manifest::{AnchorManifest, ServerEntry};
+
+        let dir = TempDirGuard(crate::test_support::temp_test_dir("bal_l2_kind_and_host"));
+        let pw = "pw-bal-l2-kind";
+        let (mut svc, _) =
+            test_utils::setup_service_with_profile(&dir.0, &test_utils::ACTORS.alice, "Alice", pw);
+        svc.unlock_session(pw, 600).unwrap();
+        let uid = svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let ft_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+
+        let make_voucher = |svc: &mut human_money_core::app_service::AppService| {
+            let v = svc
+                .create_new_voucher(
+                    &ft_toml,
+                    human_money_core::NewVoucherData {
+                        nominal_value: human_money_core::ValueDefinition {
+                            amount: "10.00".into(),
+                            ..Default::default()
+                        },
+                        creator_profile: human_money_core::models::profile::PublicProfile {
+                            id: Some(uid.clone()),
+                            ..Default::default()
+                        },
+                        non_redeemable_test_voucher: false,
+                        ..Default::default()
+                    },
+                    Some(pw),
+                )
+                .unwrap();
+            let lid =
+                human_money_core::wallet::Wallet::calculate_local_instance_id(&v, &uid).unwrap();
+            (v, lid)
+        };
+
+        // 1. Offline voucher (layer2_anchor: None)
+        let (_v_offline, lid_offline) = make_voucher(&mut svc);
+
+        // 2. Sync-Lock voucher with local manifest (URL includes path & query; host-only helper also strips userinfo)
+        let (mut v_sync_with_manifest, lid_sync_with_manifest) = make_voucher(&mut svc);
+        assert_eq!(
+            extract_protection_service_host(
+                "https://user:secret@postbox.example/api/sync.php?token=abc"
+            )
+            .as_deref(),
+            Some("postbox.example")
+        );
+        let admin_sk = SigningKey::from_bytes(&[0x51u8; 32]);
+        let admin_pub = admin_sk.verifying_key().to_bytes();
+        let lock_sk = SigningKey::from_bytes(&[0x52u8; 32]);
+        let lock_pub = lock_sk.verifying_key().to_bytes();
+        let wu = "https://postbox.example/api/sync.php?token=abc".to_string();
+        let ru = "https://postbox.example/d".to_string();
+        let del_msg = human_money_core::humoco_proto::format_lock_delegate_hex_message(
+            &hex::encode(admin_pub),
+            &hex::encode(lock_pub),
+            &wu,
+            &ru,
+            1_760_000_000,
+        );
+        let manifest = AnchorManifest {
+            server: ServerEntry {
+                write_url: wu,
+                read_url: ru,
+                admin_pub,
+                lock_pub,
+                locator_issued_at: 1_760_000_000,
+                locator_sig: admin_sk.sign(del_msg.as_bytes()).to_bytes(),
+            },
+            creator_root_pub: [0x53u8; 32],
+            issued_at_ms: 1_760_000_000_000,
+            retain_until_quarter: 8200,
+        };
+        let sync_aid = manifest.anchor_id().unwrap();
+        v_sync_with_manifest.layer2_anchor = Some(sync_aid);
+
+        // 3. Sync-Lock voucher with missing local manifest
+        let (mut v_sync_no_manifest, lid_sync_no_manifest) = make_voucher(&mut svc);
+        v_sync_no_manifest.layer2_anchor = Some([0x66u8; 32]);
+
+        // 4. HMNN voucher
+        let (mut v_hmnn, lid_hmnn) = make_voucher(&mut svc);
+        let hmnn_params = HmnnAnchorParams {
+            network_id: [0x77u8; 32],
+            creator_root_pub: [0x78u8; 32],
+            retain_until_quarter: 8200,
+        };
+        let hmnn_aid = hmnn_params.anchor_id();
+        v_hmnn.layer2_anchor = Some(hmnn_aid);
+
+        {
+            let (w, _) = svc.get_unlocked_mut_for_test();
+            w.voucher_store
+                .vouchers
+                .get_mut(&lid_sync_with_manifest)
+                .unwrap()
+                .voucher = v_sync_with_manifest;
+            w.profile
+                .l2_anchor_manifests
+                .insert(hex::encode(sync_aid), manifest);
+            w.voucher_store
+                .vouchers
+                .get_mut(&lid_sync_no_manifest)
+                .unwrap()
+                .voucher = v_sync_no_manifest;
+            w.voucher_store.vouchers.get_mut(&lid_hmnn).unwrap().voucher = v_hmnn;
+            w.profile
+                .l2_hmnn_anchor_params
+                .insert(hex::encode(hmnn_aid), hmnn_params);
+        }
+
+        let state = AppState::new(svc);
+
+        let det_offline = get_voucher_details_impl(lid_offline, &state).unwrap();
+        assert_eq!(det_offline.l2_backend_kind, "none");
+        assert_eq!(det_offline.protection_service_host, None);
+
+        let det_sync_manifest = get_voucher_details_impl(lid_sync_with_manifest, &state).unwrap();
+        assert_eq!(det_sync_manifest.l2_backend_kind, "sync_lock");
+        assert_eq!(
+            det_sync_manifest.protection_service_host.as_deref(),
+            Some("postbox.example")
+        );
+
+        let det_sync_missing = get_voucher_details_impl(lid_sync_no_manifest, &state).unwrap();
+        assert_eq!(det_sync_missing.l2_backend_kind, "sync_lock");
+        assert_eq!(det_sync_missing.protection_service_host, None);
+
+        let det_hmnn = get_voucher_details_impl(lid_hmnn, &state).unwrap();
+        assert_eq!(det_hmnn.l2_backend_kind, "hmnn");
+        assert_eq!(det_hmnn.protection_service_host, None);
     }
 }
