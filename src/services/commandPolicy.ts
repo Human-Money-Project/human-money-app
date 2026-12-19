@@ -172,7 +172,7 @@ export const COMMAND_ACCESS_POLICY = {
     dismiss_pending_post_item: "dailyPay",
     dismiss_pending_non_contact_payment: "dailyPay",
     unmute_post_sender: "dailyPay",
-    rotate_post_inbox_keys: "dailyPay",
+    rotate_post_open_token: "dailyPay",
     confirm_pending_post_payment: "full",
     accept_pending_non_contact_payment: "full",
     return_pending_non_contact_payment: "full",

@@ -2,8 +2,8 @@ use tauri::State;
 
 use crate::models::{
     FrontendError, FrontendMessageThread, FrontendPostDepositResult, FrontendPostInboxSummary,
-    FrontendPostSyncResult, FrontendSyncDescriptor, FrontendThreadContext, ReceiveSuccessPayload,
-    RejectDelayedBundleResult,
+    FrontendPostSyncResult, FrontendRotatePostOpenTokenResult, FrontendSyncDescriptor,
+    FrontendThreadContext, ReceiveSuccessPayload, RejectDelayedBundleResult,
 };
 use crate::services::post_service::{
     accept_pending_non_contact_payment_impl, accept_wot_handshake_impl,
@@ -12,7 +12,7 @@ use crate::services::post_service::{
     dismiss_pending_non_contact_payment_impl, dismiss_pending_post_item_impl,
     get_post_inbox_summary_impl, mark_message_thread_read_impl,
     reply_detached_signature_via_post_impl, return_pending_non_contact_payment_impl,
-    rotate_post_inbox_keys_impl, send_payment_request_via_post_impl,
+    rotate_post_open_token_impl, send_payment_request_via_post_impl,
     send_resolution_endorsement_via_post_impl, send_signing_request_via_post_impl,
     send_thread_reply_via_post_impl, start_message_thread_via_post_impl,
     sync_post_channels_with_options_impl, unmute_post_sender_impl,
@@ -271,19 +271,9 @@ pub async fn unmute_post_sender(
 }
 
 #[tauri::command]
-pub async fn rotate_post_inbox_keys(
-    rotate_salt: bool,
-    rotate_open_token: bool,
-    drop_previous_open_token: bool,
+pub async fn rotate_post_open_token(
     password: Option<String>,
     state: State<'_, AppState>,
-) -> Result<Option<String>, FrontendError> {
-    rotate_post_inbox_keys_impl(
-        rotate_salt,
-        rotate_open_token,
-        drop_previous_open_token,
-        password,
-        &state,
-    )
-    .await
+) -> Result<FrontendRotatePostOpenTokenResult, FrontendError> {
+    rotate_post_open_token_impl(password, &state).await
 }

@@ -6763,7 +6763,6 @@ async fn plan07_mute_unmute_enforces_acl_and_qr_ps_pt_and_key_rotation() {
     let tok1 =
         super::current_post_open_token_b64(&load_post_state(&elena_state, Some(pw)).unwrap())
             .unwrap();
-    let slot_b = drop_b.slot_id.clone().unwrap();
     let (_, std_map) = load_freetaler_std_map();
     let local_id1 = create_freetaler_voucher(&anna_state, &anna_did, "20", None, pw);
     let (bid1, _) =
@@ -6858,21 +6857,43 @@ async fn plan07_mute_unmute_enforces_acl_and_qr_ps_pt_and_key_rotation() {
     assert!(qc.uri.len() <= humoco_market::MAX_SCREEN_QR_BYTES);
     assert!(qc.uri.contains("ps="));
     assert!(qc.uri.contains("pt="));
+}
 
-    // 3. Key rotation: salt + sliding 2-slot open_token window, then drop previous token
-    let acl_before = srv_b.post_acls.lock().unwrap()[&slot_b].clone();
-    let tok2 = rotate_post_inbox_keys_impl(true, true, false, Some(pw.to_string()), &elena_state)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_ne!(tok1, tok2);
-    let acl_mid = srv_b.post_acls.lock().unwrap()[&slot_b].clone();
-    assert_ne!(acl_before.salt_b64, acl_mid.salt_b64);
-    assert_eq!(acl_mid.open_token_hashes.len(), 2);
+#[tokio::test]
+async fn emergency_qr_rotation_revokes_old_token_and_enforces_cooldown() {
+    let dir_guard = TempDirGuard(temp_test_dir("p7_emergency_qr_rotate"));
+    let pw = "StrongPassword123!";
+    let (anna_state, anna_did, _srv_a, _, _, elena_state, elena_did, srv_b, _, drop_b) =
+        setup_plan07_two_peers_on_separate_servers(&dir_guard.0, pw).await;
 
-    rotate_post_inbox_keys_impl(false, false, true, Some(pw.to_string()), &elena_state)
+    let before_ts = crate::sync_client::current_unix_timestamp();
+    upload_own_post_acl_for_test(&elena_state, pw).await;
+    let after_ts = crate::sync_client::current_unix_timestamp();
+    let tok1 =
+        super::current_post_open_token_b64(&load_post_state(&elena_state, Some(pw)).unwrap())
+            .unwrap();
+    let slot_b = drop_b.slot_id.clone().unwrap();
+    let (_, std_map) = load_freetaler_std_map();
+
+    // Fresh wallet must have created_at in range and last_rotated_at == None so immediate reset works.
+    let summary_before = get_post_inbox_summary_impl(Some(pw.to_string()), &elena_state).unwrap();
+    let created_before = summary_before
+        .post_open_token_created_at
+        .expect("fresh wallet must persist open token creation timestamp");
+    assert!(
+        created_before >= before_ts && created_before <= after_ts,
+        "created_at={} outside [{}, {}]",
+        created_before,
+        before_ts,
+        after_ts
+    );
+    assert_eq!(summary_before.post_open_token_last_rotated_at, None);
+
+    let rot = rotate_post_open_token_impl(Some(pw.to_string()), &elena_state)
         .await
         .unwrap();
+    assert!(rot.acl_synced);
+    assert_ne!(tok1, rot.open_token_b64);
     let acl_after = srv_b.post_acls.lock().unwrap()[&slot_b].clone();
     assert_eq!(acl_after.open_token_hashes.len(), 1);
     assert_ne!(
@@ -6881,6 +6902,169 @@ async fn plan07_mute_unmute_enforces_acl_and_qr_ps_pt_and_key_rotation() {
             &humoco_market::decode_open_token_b64(&tok1).unwrap()
         ))
     );
+    assert_eq!(
+        acl_after.open_token_hashes[0],
+        hex::encode(humoco_market::hash_post_ticket_16(
+            &humoco_market::decode_open_token_b64(&rot.open_token_b64).unwrap()
+        ))
+    );
+
+    let summary_after = get_post_inbox_summary_impl(Some(pw.to_string()), &elena_state).unwrap();
+    assert_eq!(
+        summary_after.post_open_token_created_at,
+        Some(rot.updated_at)
+    );
+    assert_eq!(
+        summary_after.post_open_token_last_rotated_at,
+        Some(rot.updated_at)
+    );
+
+    // Second immediate rotation must be blocked by the 10-minute cooldown without changing token.
+    let cooldown_err = rotate_post_open_token_impl(Some(pw.to_string()), &elena_state)
+        .await
+        .expect_err("Immediate second rotation must hit cooldown");
+    let remaining_str = cooldown_err
+        .message
+        .strip_prefix("POST_OPEN_TOKEN_COOLDOWN:")
+        .expect("Cooldown error must carry POST_OPEN_TOKEN_COOLDOWN:<secs>");
+    let remaining: u64 = remaining_str.parse().unwrap();
+    assert!(
+        remaining >= 1 && remaining <= POST_OPEN_TOKEN_ROTATION_COOLDOWN_SECS,
+        "unexpected remaining cooldown: {}",
+        remaining
+    );
+    assert_eq!(
+        super::current_post_open_token_b64(&load_post_state(&elena_state, Some(pw)).unwrap()),
+        Some(rot.open_token_b64.clone())
+    );
+
+    // Prove old token is rejected and new token is accepted by server for an unknown sender.
+    let local_id_old = create_freetaler_voucher(&anna_state, &anna_did, "20", None, pw);
+    let (bid_old, _) = create_and_record_transfer_bundle(
+        &anna_state,
+        &elena_did,
+        &local_id_old,
+        "10",
+        &std_map,
+        pw,
+    );
+    let dep_old = deposit_transfer_to_post_with_hints_impl(
+        bid_old,
+        Some(tok1),
+        vec![drop_b.clone().into()],
+        Some(pw.to_string()),
+        &anna_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(dep_old.deposited_to, 0);
+    assert!(dep_old
+        .errors
+        .iter()
+        .any(|e| e == "error.sync.unauthorized"));
+
+    let local_id_new = create_freetaler_voucher(&anna_state, &anna_did, "20", None, pw);
+    let (bid_new, _) = create_and_record_transfer_bundle(
+        &anna_state,
+        &elena_did,
+        &local_id_new,
+        "10",
+        &std_map,
+        pw,
+    );
+    let dep_new = deposit_transfer_to_post_with_hints_impl(
+        bid_new,
+        Some(rot.open_token_b64),
+        vec![drop_b.into()],
+        Some(pw.to_string()),
+        &anna_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(dep_new.deposited_to, 1, "errors: {:?}", dep_new.errors);
+}
+
+#[tokio::test]
+async fn emergency_qr_rotation_reports_offline_and_allows_clock_backward() {
+    let dir_guard = TempDirGuard(temp_test_dir("p7_qr_rotate_offline_clock"));
+    let pw = "StrongPassword123!";
+    let state = create_test_state(setup_test_app(&dir_guard.0, "Elena", BOB_PHRASE, pw));
+    let srv = MockSyncServer::start("d-elena".to_string(), ADMIN_B.to_string()).await;
+    let (_write_url, _info) = setup_test_sync(&srv, DROP_PUB_B, pw, &state).await;
+
+    // Seed a stale ACL cache entry and redirect configured sync to an unreachable port.
+    let unreachable_url = "http://127.0.0.1:1/sync.php".to_string();
+    {
+        let mut s = state.lock_service().unwrap();
+        let mut cache = StoredPostPollCache::default();
+        cache
+            .post_acl_hash_by_write_url
+            .insert(unreachable_url.clone(), "stale".to_string());
+        save_store(&mut s, STORE_POST_POLL_CACHE, &cache, Some(pw)).unwrap();
+        let mut policy = state.get_or_load_security_policy(&mut s, Some(pw)).unwrap();
+        for ps in &mut policy.public_syncs {
+            ps.write_url = unreachable_url.clone();
+            ps.read_url = unreachable_url.clone();
+        }
+        for ms in &mut policy.market_selected_syncs {
+            ms.write_url = unreachable_url.clone();
+            ms.read_url = unreachable_url.clone();
+        }
+        state.save_security_policy(&mut s, policy, Some(pw)).unwrap();
+    }
+
+    // Clock jumped backward: last_rotated_at is 1 hour in the future -> must NOT lock out emergency reset.
+    let now_secs = crate::sync_client::current_unix_timestamp();
+    let mut ps = load_post_state(&state, Some(pw)).unwrap();
+    ensure_post_inbox_keys(&mut ps);
+    ps.post_open_token_last_rotated_at = Some(now_secs + 3_600);
+    save_post_state(&state, &ps, Some(pw)).unwrap();
+
+    let res = rotate_post_open_token_impl(Some(pw.to_string()), &state)
+        .await
+        .unwrap();
+    assert!(
+        !res.acl_synced,
+        "Unreachable postbox must report acl_synced == false"
+    );
+    let cache_after = {
+        let mut s = state.lock_service().unwrap();
+        load_post_poll_cache_with_service(&mut s, Some(pw)).unwrap()
+    };
+    assert!(
+        cache_after.post_acl_hash_by_write_url.is_empty(),
+        "ACL hash cache must be cleared so next sync retries"
+    );
+}
+
+#[test]
+fn post_state_3way_merge_preserves_open_token_timestamps() {
+    let dir_guard = TempDirGuard(temp_test_dir("p7_merge_open_token_ts"));
+    let pw = "StrongPassword123!";
+    let state = create_test_state(setup_test_app(&dir_guard.0, "Elena", BOB_PHRASE, pw));
+
+    let baseline = StoredPostState {
+        post_open_token_created_at: None,
+        post_open_token_last_rotated_at: Some(1_000),
+        ..Default::default()
+    };
+    let latest = StoredPostState {
+        post_open_token_created_at: Some(2_000),
+        post_open_token_last_rotated_at: Some(2_500),
+        ..Default::default()
+    };
+    let mut working = StoredPostState {
+        post_open_token_created_at: None,
+        post_open_token_last_rotated_at: Some(1_500),
+        ..Default::default()
+    };
+    {
+        let mut s = state.lock_service().unwrap();
+        save_store(&mut s, STORE_POST_STATE, &latest, Some(pw)).unwrap();
+        merge_post_state_with_service(&mut s, &baseline, &mut working, Some(pw)).unwrap();
+    }
+    assert_eq!(working.post_open_token_created_at, Some(2_000));
+    assert_eq!(working.post_open_token_last_rotated_at, Some(2_500));
 }
 
 #[tokio::test]

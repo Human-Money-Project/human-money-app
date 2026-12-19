@@ -6,6 +6,7 @@ import {
     FrontendPostDepositResult,
     FrontendPostInboxSummary,
     FrontendPostSyncResult,
+    FrontendRotatePostOpenTokenResult,
     FrontendSyncDescriptor,
     ReceiveSuccessPayload,
     ThreadContext,
@@ -283,16 +284,10 @@ export const postService = {
         return res;
     },
 
-    rotatePostInboxKeys: async (
-        rotateSalt: boolean,
-        rotateOpenToken: boolean,
-        dropPreviousOpenToken: boolean,
+    rotatePostOpenToken: async (
         password?: string
-    ): Promise<string | null> => {
-        const res = await invoke<string | null>("rotate_post_inbox_keys", {
-            rotateSalt,
-            rotateOpenToken,
-            dropPreviousOpenToken,
+    ): Promise<FrontendRotatePostOpenTokenResult> => {
+        const res = await invoke<FrontendRotatePostOpenTokenResult>("rotate_post_open_token", {
             password: password || undefined,
         });
         notifyPostInboxUpdated();

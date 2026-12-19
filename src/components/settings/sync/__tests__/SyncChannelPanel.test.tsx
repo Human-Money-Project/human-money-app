@@ -16,7 +16,7 @@ vi.mock('../../../../services/postService', () => ({
     postService: {
         getPostInboxSummary: vi.fn(),
         unmutePostSender: vi.fn(),
-        rotatePostInboxKeys: vi.fn(),
+        rotatePostOpenToken: vi.fn(),
     },
 }));
 
@@ -60,12 +60,15 @@ describe('SyncChannelPanel (§6.2 Simple vs Expert Mailbox Controls)', () => {
                 backupDirty: false,
             },
         });
+        const fortyDaysAgo = Math.floor(Date.now() / 1000) - 40 * 86400;
         vi.mocked(postService.getPostInboxSummary).mockResolvedValue({
             pendingSignRequests: [],
             pendingWotHandshakes: [],
             messageThreads: [],
             unacknowledgedPayments: [],
             mutedPostSenders: ['did:key:z6MkMutedSender1111111111111111111111111111111'],
+            postOpenTokenCreatedAt: fortyDaysAgo,
+            postOpenTokenLastRotatedAt: null,
         });
         vi.mocked(settingsService.patchUiPreferences).mockImplementation(async (patch) => ({
             uiMode: 'expert',
@@ -82,10 +85,14 @@ describe('SyncChannelPanel (§6.2 Simple vs Expert Mailbox Controls)', () => {
             postPaymentIntakePolicy: patch.postPaymentIntakePolicy ?? 'standard',
         }));
         vi.mocked(postService.unmutePostSender).mockResolvedValue([]);
-        vi.mocked(postService.rotatePostInboxKeys).mockResolvedValue('NewOpenTokenB6422CharsX');
+        vi.mocked(postService.rotatePostOpenToken).mockResolvedValue({
+            openTokenB64: 'NewOpenTokenB6422CharsX',
+            updatedAt: Math.floor(Date.now() / 1000),
+            aclSynced: true,
+        });
     });
 
-    it('keeps intake policy, muted senders, and key rotation hidden in simple mode', () => {
+    it('keeps intake policy, muted senders, and emergency QR reset hidden in simple mode', () => {
         render(
             <UiModeProvider initialMode="simple">
                 <SyncChannelPanel
@@ -97,7 +104,7 @@ describe('SyncChannelPanel (§6.2 Simple vs Expert Mailbox Controls)', () => {
         expect(screen.queryByTestId('sync-channel-expert-mailbox')).not.toBeInTheDocument();
     });
 
-    it('exposes intake policy toggle, unmute, and salt/token key rotation in expert mode', async () => {
+    it('keeps emergency QR reset collapsed without legacy salt/grace controls and requires modal confirmation', async () => {
         render(
             <UiModeProvider initialMode="expert">
                 <SyncChannelPanel
@@ -128,25 +135,128 @@ describe('SyncChannelPanel (§6.2 Simple vs Expert Mailbox Controls)', () => {
             );
         });
 
-        fireEvent.click(screen.getByTestId('rotate-post-salt-btn'));
+        // Legacy controls must be gone and emergency section starts collapsed.
+        expect(screen.queryByTestId('rotate-post-salt-btn')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('drop-previous-open-token-checkbox')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('open-emergency-qr-reset-modal-btn')).not.toBeInTheDocument();
+
+        // Expand emergency disclosure and verify active-since date is shown.
+        fireEvent.click(screen.getByTestId('emergency-qr-reset-toggle'));
+        expect(await screen.findByTestId('emergency-qr-active-since')).toBeInTheDocument();
+        expect(screen.queryByTestId('emergency-qr-recent-warning')).not.toBeInTheDocument();
+
+        // Opening the modal must NOT invoke backend; cancelling must NOT invoke backend.
+        fireEvent.click(screen.getByTestId('open-emergency-qr-reset-modal-btn'));
+        expect(postService.rotatePostOpenToken).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: /abbrechen|cancel/i }));
+        expect(postService.rotatePostOpenToken).not.toHaveBeenCalled();
+
+        // Confirming calls rotatePostOpenToken exactly once and shows synced notice.
+        fireEvent.click(screen.getByTestId('open-emergency-qr-reset-modal-btn'));
+        fireEvent.click(
+            screen.getByRole('button', { name: /jetzt sperren & erneuern|revoke & renew now/i }),
+        );
         await waitFor(() => {
-            expect(postService.rotatePostInboxKeys).toHaveBeenCalledWith(
-                true,
-                false,
-                false,
-                undefined,
-            );
+            expect(postService.rotatePostOpenToken).toHaveBeenCalledTimes(1);
+            expect(postService.rotatePostOpenToken).toHaveBeenCalledWith(undefined);
+        });
+        expect(await screen.findByTestId('post-mailbox-expert-notice')).toHaveTextContent(
+            /sofort gesperrt|revoked immediately/i,
+        );
+        // After rotating, cooldown is active and button becomes disabled.
+        expect(screen.getByTestId('open-emergency-qr-reset-modal-btn')).toBeDisabled();
+        expect(screen.getByTestId('emergency-qr-cooldown-notice')).toBeInTheDocument();
+    });
+
+    it('shows honest offline notice when aclSynced is false', async () => {
+        vi.mocked(postService.rotatePostOpenToken).mockResolvedValue({
+            openTokenB64: 'NewOpenTokenB6422CharsX',
+            updatedAt: Math.floor(Date.now() / 1000),
+            aclSynced: false,
         });
 
-        fireEvent.click(screen.getByTestId('drop-previous-open-token-checkbox'));
-        fireEvent.click(screen.getByTestId('rotate-post-token-btn'));
+        render(
+            <UiModeProvider initialMode="expert">
+                <SyncChannelPanel
+                    channelSettings={defaultChannels}
+                    onChannelSettingChange={vi.fn()}
+                />
+            </UiModeProvider>,
+        );
+
+        fireEvent.click(await screen.findByTestId('emergency-qr-reset-toggle'));
+        fireEvent.click(await screen.findByTestId('open-emergency-qr-reset-modal-btn'));
+        fireEvent.click(
+            screen.getByRole('button', { name: /jetzt sperren & erneuern|revoke & renew now/i }),
+        );
+
+        expect(await screen.findByTestId('post-mailbox-expert-notice')).toHaveTextContent(
+            /nicht erreichbar|could not be reached/i,
+        );
+    });
+
+    it('disables button and shows remaining minutes during 10-minute cooldown', async () => {
+        const twoMinsAgo = Math.floor(Date.now() / 1000) - 120;
+        vi.mocked(postService.getPostInboxSummary).mockResolvedValue({
+            pendingSignRequests: [],
+            pendingWotHandshakes: [],
+            messageThreads: [],
+            unacknowledgedPayments: [],
+            mutedPostSenders: [],
+            postOpenTokenCreatedAt: twoMinsAgo,
+            postOpenTokenLastRotatedAt: twoMinsAgo,
+        });
+
+        render(
+            <UiModeProvider initialMode="expert">
+                <SyncChannelPanel
+                    channelSettings={defaultChannels}
+                    onChannelSettingChange={vi.fn()}
+                />
+            </UiModeProvider>,
+        );
+
+        fireEvent.click(await screen.findByTestId('emergency-qr-reset-toggle'));
+        const actionBtn = await screen.findByTestId('open-emergency-qr-reset-modal-btn');
+        expect(actionBtn).toBeDisabled();
+        expect(screen.getByTestId('emergency-qr-cooldown-notice')).toHaveTextContent(/8/);
+    });
+
+    it('warns when rotated within 30 days but still allows emergency reset', async () => {
+        const fiveDaysAgo = Math.floor(Date.now() / 1000) - 5 * 86400;
+        vi.mocked(postService.getPostInboxSummary).mockResolvedValue({
+            pendingSignRequests: [],
+            pendingWotHandshakes: [],
+            messageThreads: [],
+            unacknowledgedPayments: [],
+            mutedPostSenders: [],
+            postOpenTokenCreatedAt: fiveDaysAgo,
+            postOpenTokenLastRotatedAt: fiveDaysAgo,
+        });
+
+        render(
+            <UiModeProvider initialMode="expert">
+                <SyncChannelPanel
+                    channelSettings={defaultChannels}
+                    onChannelSettingChange={vi.fn()}
+                />
+            </UiModeProvider>,
+        );
+
+        fireEvent.click(await screen.findByTestId('emergency-qr-reset-toggle'));
+        expect(await screen.findByTestId('emergency-qr-recent-warning')).toHaveTextContent(/5/);
+        const actionBtn = screen.getByTestId('open-emergency-qr-reset-modal-btn');
+        expect(actionBtn).not.toBeDisabled();
+
+        fireEvent.click(actionBtn);
+        expect(await screen.findByTestId('emergency-qr-modal-recent-warning')).toHaveTextContent(
+            /5/,
+        );
+        fireEvent.click(
+            screen.getByRole('button', { name: /jetzt sperren & erneuern|revoke & renew now/i }),
+        );
         await waitFor(() => {
-            expect(postService.rotatePostInboxKeys).toHaveBeenCalledWith(
-                false,
-                true,
-                true,
-                undefined,
-            );
+            expect(postService.rotatePostOpenToken).toHaveBeenCalledTimes(1);
         });
     });
 });

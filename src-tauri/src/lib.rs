@@ -45,9 +45,9 @@ use tauri_plugin_log::{
 };
 
 use crate::commands::{
-    auth::*, backup::*, contacts::*, hmnn::*, integrity::*, l2::*, local_peer::*, market::*, post::*,
-    profile::*, queries::*, recovery::*, settings_cmd::*, standards::*, sync::*, transfers::*,
-    update::*, utils::*, vouchers::*, wot::*,
+    auth::*, backup::*, contacts::*, hmnn::*, integrity::*, l2::*, local_peer::*, market::*,
+    post::*, profile::*, queries::*, recovery::*, settings_cmd::*, standards::*, sync::*,
+    transfers::*, update::*, utils::*, vouchers::*, wot::*,
 };
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -902,7 +902,7 @@ pub fn run() {
             dismiss_pending_non_contact_payment,
             return_pending_non_contact_payment,
             unmute_post_sender,
-            rotate_post_inbox_keys,
+            rotate_post_open_token,
             get_post_inbox_summary,
             sync_post_channels,
             export_profile_mnemonic,

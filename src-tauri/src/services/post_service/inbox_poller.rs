@@ -14,6 +14,7 @@ use rand::RngCore;
 use crate::models::{
     FrontendAppNotice, FrontendError, FrontendPendingNonContactPayment,
     FrontendPendingTolerancePayment, FrontendPostInboxSummary, FrontendPostSyncResult,
+    FrontendRotatePostOpenTokenResult,
 };
 use crate::services::common::are_dids_equal;
 use crate::settings::SecurityPolicy;
@@ -40,6 +41,7 @@ use crate::services::sync_endpoints::{is_endpoint_revoked, normalize_sync_url};
 const MAX_BOXES_PER_POLL: usize = 2_048;
 const RELOCATION_POST_POLL_WINDOW_SECS: u64 = 20 * 86_400;
 pub const POST_POLL_COOLDOWN_SECS: u64 = 30;
+pub const POST_OPEN_TOKEN_ROTATION_COOLDOWN_SECS: u64 = 600;
 const MAX_POST_MSG_ID_LEN: usize = 128;
 
 /// Marks an asynchronous message thread as read atomically under `state.service`.
@@ -578,6 +580,8 @@ pub fn get_post_inbox_summary_impl(
         pending_non_contact_payments,
         muted_post_senders: post_state.muted_post_senders,
         post_open_token_b64,
+        post_open_token_created_at: post_state.post_open_token_created_at,
+        post_open_token_last_rotated_at: post_state.post_open_token_last_rotated_at,
     })
 }
 
@@ -1460,15 +1464,13 @@ pub async fn unmute_post_sender_impl(
     Ok(post_state.muted_post_senders)
 }
 
-/// Rotates `post_inbox_salt` and/or `post_open_tokens` (`0..=2` sliding window), republishes
-/// own market card if open token rotated while published, and uploads fresh `PUT ?post_acl`.
-pub async fn rotate_post_inbox_keys_impl(
-    rotate_salt: bool,
-    rotate_open_token: bool,
-    drop_previous_open_token: bool,
+/// Immediately revokes the previous `open_token` (no grace window), generates a fresh 16-byte
+/// `open_token`, enforces the 10-minute emergency cooldown, re-signs the own published market
+/// card, clears the ACL hash cache, and uploads a fresh `PUT ?post_acl`.
+pub async fn rotate_post_open_token_impl(
     password: Option<String>,
     state: &AppState,
-) -> Result<Option<String>, FrontendError> {
+) -> Result<FrontendRotatePostOpenTokenResult, FrontendError> {
     let (session, resolved_pw) = state.authorize_and_begin_session_secret(
         crate::state::RequiredAccess::DailyPay,
         password.as_deref(),
@@ -1477,87 +1479,86 @@ pub async fn rotate_post_inbox_keys_impl(
     let _post_guard = state.post_op_lock.lock().await;
     let now_secs = sync_client::current_unix_timestamp();
 
-    let (mut post_state, republish_card) = state.with_session_required(
+    let (mut post_state, republish_card, open_token_b64) = state.with_session_required(
         &session,
-        "Active wallet session changed before rotating post inbox keys",
+        "Active wallet session changed before rotating post open token",
         |service| {
             let mut ps = super::load_post_state_with_service(service, pw)?;
             ensure_post_inbox_keys(&mut ps);
-            if rotate_salt {
-                let mut salt = [0u8; 16];
-                rand::rngs::OsRng.fill_bytes(&mut salt);
-                ps.post_inbox_salt = Some(salt);
-            }
-            if rotate_open_token {
-                let mut token = [0u8; 16];
-                rand::rngs::OsRng.fill_bytes(&mut token);
-                if drop_previous_open_token {
-                    ps.post_open_tokens.clear();
-                } else if ps.post_open_tokens.len() >= super::MAX_POST_OPEN_TOKENS {
-                    ps.post_open_tokens.remove(0);
+            if let Some(last_rot) = ps.post_open_token_last_rotated_at {
+                if now_secs >= last_rot {
+                    let elapsed = now_secs - last_rot;
+                    if elapsed < POST_OPEN_TOKEN_ROTATION_COOLDOWN_SECS {
+                        let remaining = POST_OPEN_TOKEN_ROTATION_COOLDOWN_SECS - elapsed;
+                        return Err(FrontendError::from(format!(
+                            "POST_OPEN_TOKEN_COOLDOWN:{}",
+                            remaining
+                        )));
+                    }
                 }
-                ps.post_open_tokens.push(token);
-            } else if drop_previous_open_token && ps.post_open_tokens.len() > 1 {
-                let newest = *ps.post_open_tokens.last().unwrap();
-                ps.post_open_tokens.clear();
-                ps.post_open_tokens.push(newest);
             }
+
+            let mut token = [0u8; 16];
+            rand::rngs::OsRng.fill_bytes(&mut token);
+            ps.post_open_tokens.clear();
+            ps.post_open_tokens.push(token);
+            ps.post_open_token_created_at = Some(now_secs);
+            ps.post_open_token_last_rotated_at = Some(now_secs);
             save_post_state_with_service(state, service, &ps, pw)?;
 
             let mut republish_card = false;
-            if rotate_open_token {
-                if let Ok(mut stored_card) =
-                    crate::services::market_service::load_own_market_profile_state(
-                        state, service, pw,
-                    )
-                {
-                    if stored_card.published {
-                        if let Ok(drops) = crate::services::market_service::load_drops_from_settings(
-                            state, service, None, pw,
-                        ) {
-                            if crate::services::market_service::rebuild_and_sign_own_card_with_drops(
+            if let Ok(mut stored_card) =
+                crate::services::market_service::load_own_market_profile_state(state, service, pw)
+            {
+                if stored_card.published {
+                    if let Ok(drops) = crate::services::market_service::load_drops_from_settings(
+                        state, service, None, pw,
+                    ) {
+                        if crate::services::market_service::rebuild_and_sign_own_card_with_drops(
+                            service,
+                            &mut stored_card,
+                            now_secs,
+                            Some(drops),
+                            pw,
+                        )
+                        .is_ok()
+                        {
+                            let _ = crate::services::market_service::save_own_market_profile_state(
+                                state,
                                 service,
-                                &mut stored_card,
-                                now_secs,
-                                Some(drops),
+                                &stored_card,
                                 pw,
-                            )
-                            .is_ok()
-                            {
-                                let _ = crate::services::market_service::save_own_market_profile_state(
-                                    state,
-                                    service,
-                                    &stored_card,
-                                    pw,
-                                );
-                                republish_card = true;
-                            }
+                            );
+                            republish_card = true;
                         }
                     }
                 }
             }
-            Ok((ps, republish_card))
+            let new_token_b64 = humoco_market::encode_open_token_b64(&token);
+            Ok((ps, republish_card, new_token_b64))
         },
     )?;
 
     let client = sync_client::create_sync_http_client();
-    if rotate_salt || rotate_open_token || drop_previous_open_token {
-        let mut poll_cache = state.with_session_required(
-            &session,
-            "Active wallet session changed before clearing peer salt cache",
-            |service| load_post_poll_cache_with_service(service, pw),
-        )?;
-        let baseline_cache = poll_cache.clone();
-        poll_cache.post_acl_hash_by_write_url.clear();
-        let _ =
-            merge_and_save_post_poll_cache(state, &session, &baseline_cache, &mut poll_cache, pw);
-    }
+    let mut poll_cache = state.with_session_required(
+        &session,
+        "Active wallet session changed before clearing post ACL cache",
+        |service| load_post_poll_cache_with_service(service, pw),
+    )?;
+    let baseline_cache = poll_cache.clone();
+    poll_cache.post_acl_hash_by_write_url.clear();
+    let _ = merge_and_save_post_poll_cache(state, &session, &baseline_cache, &mut poll_cache, pw);
 
-    let _ = sync_post_acl_to_own_servers(&client, state, &session, &mut post_state, true, pw).await;
+    let sync_errors =
+        sync_post_acl_to_own_servers(&client, state, &session, &mut post_state, true, pw).await;
     if republish_card {
         crate::services::market_service::wake_market_and_backup(state, true);
     }
-    Ok(super::current_post_open_token_b64(&post_state))
+    Ok(FrontendRotatePostOpenTokenResult {
+        open_token_b64,
+        updated_at: now_secs,
+        acl_synced: sync_errors.is_empty(),
+    })
 }
 
 fn open_verified_container(

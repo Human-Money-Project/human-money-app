@@ -591,6 +591,14 @@ export interface FrontendPostInboxSummary {
     pendingNonContactPayments?: FrontendPendingNonContactPayment[];
     mutedPostSenders?: string[];
     postOpenTokenB64?: string | null;
+    postOpenTokenCreatedAt?: number | null;
+    postOpenTokenLastRotatedAt?: number | null;
+}
+
+export interface FrontendRotatePostOpenTokenResult {
+    openTokenB64: string;
+    updatedAt: number;
+    aclSynced: boolean;
 }
 
 export interface FrontendPostSyncResult {

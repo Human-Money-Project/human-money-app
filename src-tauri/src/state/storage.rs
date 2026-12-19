@@ -149,6 +149,10 @@ pub struct StoredPostState {
     pub post_inbox_salt: Option<[u8; 16]>,
     #[serde(default)]
     pub post_open_tokens: Vec<[u8; 16]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_open_token_created_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_open_token_last_rotated_at: Option<u64>,
     #[serde(default)]
     pub muted_post_senders: Vec<String>,
     #[serde(default)]

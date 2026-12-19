@@ -217,6 +217,18 @@ pub struct FrontendPostInboxSummary {
     pub muted_post_senders: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_open_token_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_open_token_created_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_open_token_last_rotated_at: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendRotatePostOpenTokenResult {
+    pub open_token_b64: String,
+    pub updated_at: u64,
+    pub acl_synced: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]

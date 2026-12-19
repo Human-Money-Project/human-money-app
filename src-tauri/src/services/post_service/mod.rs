@@ -35,8 +35,9 @@ pub use inbox_poller::{
     accept_pending_non_contact_payment_impl, confirm_pending_post_payment_impl,
     dismiss_message_thread_impl, dismiss_pending_non_contact_payment_impl,
     dismiss_pending_post_item_impl, get_post_inbox_summary_impl, mark_message_thread_read_impl,
-    return_pending_non_contact_payment_impl, rotate_post_inbox_keys_impl, sync_post_channels_impl,
+    return_pending_non_contact_payment_impl, rotate_post_open_token_impl, sync_post_channels_impl,
     sync_post_channels_with_options_impl, unmute_post_sender_impl,
+    POST_OPEN_TOKEN_ROTATION_COOLDOWN_SECS,
 };
 #[cfg(test)]
 pub use outbox::send_wot_handshake_via_post_impl;
@@ -465,6 +466,8 @@ pub(crate) fn merge_post_state_with_service(
         pruned_outbox_tag16s: _,
         post_inbox_salt: _,
         post_open_tokens: _,
+        post_open_token_created_at: _,
+        post_open_token_last_rotated_at: _,
         muted_post_senders: _,
         non_contact_auto_accept_log: _,
     } = baseline;
@@ -597,6 +600,19 @@ pub(crate) fn merge_post_state_with_service(
         while working.post_open_tokens.len() > MAX_POST_OPEN_TOKENS {
             working.post_open_tokens.remove(0);
         }
+        if (working.post_open_token_created_at == baseline.post_open_token_created_at
+            && latest.post_open_token_created_at != baseline.post_open_token_created_at)
+            || working.post_open_token_created_at.is_none()
+        {
+            working.post_open_token_created_at = latest.post_open_token_created_at;
+        }
+        working.post_open_token_last_rotated_at = match (
+            working.post_open_token_last_rotated_at,
+            latest.post_open_token_last_rotated_at,
+        ) {
+            (Some(w), Some(l)) => Some(w.max(l)),
+            (w, l) => w.or(l),
+        };
         merge_vec_by_id(
             &baseline.muted_post_senders,
             &mut working.muted_post_senders,
@@ -699,6 +715,7 @@ pub(crate) fn ensure_post_inbox_keys(post_state: &mut StoredPostState) -> bool {
         let mut token = [0u8; 16];
         rand::rngs::OsRng.fill_bytes(&mut token);
         post_state.post_open_tokens.push(token);
+        post_state.post_open_token_created_at = Some(crate::sync_client::current_unix_timestamp());
         changed = true;
     }
     while post_state.post_open_tokens.len() > MAX_POST_OPEN_TOKENS {
