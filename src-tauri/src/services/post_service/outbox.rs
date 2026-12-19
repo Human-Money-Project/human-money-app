@@ -703,6 +703,7 @@ fn collect_flush_context(
         .map_err(|e| e.message)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn try_follow_post_410_relocation(
     client: &reqwest::Client,
     old_target: &DropDescriptor,
@@ -1192,7 +1193,14 @@ pub(crate) async fn flush_post_slots_impl(
                     {
                         salt_cache_dirty = true;
                     }
-                    state.record_origin_cooldown_for_sync_error(&target.write_url, &err);
+                    let is_open_token_ip_quota = matches!(
+                        &err,
+                        sync_client::SyncClientError::RateLimited { snippet, .. }
+                            if snippet.contains("open_token_ip_quota_exceeded")
+                    );
+                    if !is_open_token_ip_quota {
+                        state.record_origin_cooldown_for_sync_error(&target.write_url, &err);
+                    }
                     if let Some(secs) = err.retry_after_secs() {
                         max_retry_after_secs =
                             Some(max_retry_after_secs.map_or(secs, |prev| prev.max(secs)));
@@ -1200,7 +1208,8 @@ pub(crate) async fn flush_post_slots_impl(
                     let status = err.http_status();
                     if matches!(status, Some(507)) {
                         health_updates.push((target.write_url.clone(), true));
-                    } else if !err.is_local_validation() && !matches!(status, Some(401 | 403 | 404))
+                    } else if !err.is_local_validation()
+                        && !matches!(status, Some(401 | 403 | 404 | 429))
                     {
                         health_updates.push((target.write_url.clone(), false));
                     }

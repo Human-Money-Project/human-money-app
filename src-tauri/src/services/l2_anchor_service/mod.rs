@@ -28,7 +28,8 @@ pub(crate) use sources::{
 };
 pub(crate) use static_reconcile::{
     check_voucher_l2_status_impl, clear_fork_lock_for_service,
-    has_fork_or_stale_alert_and_offline_vouchers, has_pending_anchored_reconciliation_vouchers,
-    is_reconcilable_voucher_status, probe_incoming_bundle_outgoing_slots,
-    reconcile_restored_wallet_if_pending, reconcile_vouchers_via_static_locks,
+    count_pending_anchored_reconciliation_vouchers, has_fork_or_stale_alert_and_offline_vouchers,
+    has_pending_anchored_reconciliation_vouchers, is_reconcilable_voucher_status,
+    probe_incoming_bundle_outgoing_slots, reconcile_restored_wallet_if_pending,
+    reconcile_vouchers_via_static_locks,
 };

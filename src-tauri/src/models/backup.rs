@@ -134,6 +134,8 @@ pub struct FrontendRestoreOutcomeDto {
     pub active_voucher_queries_count: usize,
     #[serde(default)]
     pub restored_active_vouchers_count: usize,
+    #[serde(default)]
+    pub restored_pending_confirmation_count: usize,
     pub reconciled_spent_count: usize,
     pub restored_standards_count: usize,
     pub l2_reconciliation_status: String, // "no_servers" | "no_anchored_vouchers" | "offline" | "partial" | "reconciled"

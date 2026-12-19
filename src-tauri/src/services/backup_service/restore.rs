@@ -277,30 +277,33 @@ pub(crate) async fn finalize_restored_wallet_and_reconcile_l2(
     )
     .await?;
 
-    let active_voucher_queries_count = summary.active_anchored_count;
-    let reconciled_spent_count = summary.reconciled_spent_count;
+    let mut active_voucher_queries_count = summary.active_anchored_count;
+    let reconciled_spent_count =
+        summary.reconciled_spent_count + outcome.locally_reconciled_spent_count;
     let mut l2_reconciliation_status = summary.status;
 
     // Mandatory SST-V4 offline-spend lock (§5): only clear after reconciliation resolves ALL
     // reconcilable anchored vouchers, including pre-existing PendingReconciliation { has_l2_anchor: true }.
     if active_voucher_queries_count == 0 || summary.all_resolved {
-        let kept_pending = state.with_session_required(
+        let pending_anchored_count = state.with_session_required(
             &restored_session,
             "Restored wallet session changed before saving L2 reconciliation state",
             |service| {
                 let mut lc = state
                     .get_or_load_internal_lifecycle(service, Some(new_password))
                     .map_err(FrontendError::from)?;
-                if crate::services::l2_anchor_service::has_pending_anchored_reconciliation_vouchers(
-                    service,
-                ) {
+                let pending_count =
+                    crate::services::l2_anchor_service::count_pending_anchored_reconciliation_vouchers(
+                        service,
+                    );
+                if pending_count > 0 {
                     if !lc.pending_restore_l2_reconciliation {
                         lc.pending_restore_l2_reconciliation = true;
                         state
                             .save_internal_lifecycle(service, lc, Some(new_password))
                             .map_err(FrontendError::from)?;
                     }
-                    Ok(true)
+                    Ok(pending_count)
                 } else {
                     if lc.pending_restore_l2_reconciliation {
                         lc.pending_restore_l2_reconciliation = false;
@@ -308,12 +311,13 @@ pub(crate) async fn finalize_restored_wallet_and_reconcile_l2(
                             .save_internal_lifecycle(service, lc, Some(new_password))
                             .map_err(FrontendError::from)?;
                     }
-                    Ok(false)
+                    Ok(0)
                 }
             },
         )?;
-        if kept_pending {
+        if pending_anchored_count > 0 {
             l2_reconciliation_status = "partial".to_string();
+            active_voucher_queries_count = active_voucher_queries_count.max(pending_anchored_count);
         }
     }
 
@@ -342,6 +346,7 @@ pub(crate) async fn finalize_restored_wallet_and_reconcile_l2(
             profile_name,
             active_voucher_queries_count,
             restored_active_vouchers_count: summary.total_active_vouchers_count,
+            restored_pending_confirmation_count: summary.pending_confirmation_count,
             reconciled_spent_count,
             restored_standards_count,
             l2_reconciliation_status,

@@ -17,6 +17,7 @@ import {
     BackupProbeDto,
     BackupInspectionDto,
     LocalProfileCollisionDto,
+    MnemonicLanguage,
     ResolvedSyncTargetDto,
     RestoreOutcomeDto,
     SyncBackupProbeResultDto,
@@ -184,6 +185,43 @@ export function useRestoreBackupFlow({
         [syncEdited]
     );
 
+    useEffect(() => {
+        if (
+            feedback?.message === t('auth.enterValidSeed') &&
+            (seedState.isValid || fileSeedState.isValid)
+        ) {
+            setFeedback(null);
+        }
+    }, [feedback, seedState.isValid, fileSeedState.isValid, t]);
+
+    const validateSeedSynchronouslyIfNeeded = async (
+        seed: SeedPhraseValue,
+    ): Promise<SeedPhraseValue | null> => {
+        if (seed.isValid) return seed;
+        const words = seed.mnemonic.trim().split(/\s+/).filter(Boolean);
+        if (words.length !== 12 && words.length !== 24) return null;
+        const normalized = words.join(' ');
+        const tryLangs: MnemonicLanguage[] = Array.from(
+            new Set<MnemonicLanguage>([
+                seed.language,
+                'english',
+                'german',
+                'spanish',
+                'french',
+                'italian',
+            ]),
+        );
+        for (const lang of tryLangs) {
+            try {
+                await profileService.validateMnemonic(normalized, lang);
+                return { ...seed, mnemonic: normalized, language: lang, isValid: true };
+            } catch {
+                // try next language fallback
+            }
+        }
+        return null;
+    };
+
     const handleHeaderBack = () => {
         setFeedback(null);
         if (method === 'words_or_sheet') {
@@ -273,22 +311,30 @@ export function useRestoreBackupFlow({
     const handleWordsContinue = async (e?: React.FormEvent) => {
         e?.preventDefault();
         setFeedback(null);
-        if (!seedState.isValid) {
-            setFeedback({ type: 'error', message: t('auth.enterValidSeed') });
-            return;
+        let resolvedSeed = seedState;
+        if (!resolvedSeed.isValid) {
+            setIsBusy(true);
+            const validated = await validateSeedSynchronouslyIfNeeded(seedState);
+            setIsBusy(false);
+            if (!validated) {
+                setFeedback({ type: 'error', message: t('auth.enterValidSeed') });
+                return;
+            }
+            resolvedSeed = validated;
+            setSeedState(validated);
         }
         const effectiveSyncInputs = parseEffectiveSyncInputs(
             syncInput,
             syncEdited,
-            seedState.detectedKit
+            resolvedSeed.detectedKit
         );
         if (effectiveSyncInputs.length === 0) {
             setIsBusy(true);
             try {
                 const preview = await backupService.previewMnemonicIdentity({
-                    mnemonic: seedState.mnemonic,
-                    passphrase: seedState.passphrase || null,
-                    language: seedState.language,
+                    mnemonic: resolvedSeed.mnemonic,
+                    passphrase: resolvedSeed.passphrase || null,
+                    language: resolvedSeed.language,
                 });
                 setSyncProbe(null);
                 setResolvedSyncTargets([]);
@@ -446,21 +492,29 @@ export function useRestoreBackupFlow({
 
     const handleInspectFileBackup = async () => {
         setFeedback(null);
+        let resolvedFileSeed = fileSeedState;
         if (credentialMode === 'password') {
             if (!backupPassword) {
                 setFeedback({ type: 'error', message: t('settings.backupPasswordMinLength') });
                 return;
             }
-        } else if (!fileSeedState.isValid) {
-            setFeedback({ type: 'error', message: t('auth.enterValidSeed') });
-            return;
+        } else if (!resolvedFileSeed.isValid) {
+            setIsBusy(true);
+            const validated = await validateSeedSynchronouslyIfNeeded(fileSeedState);
+            if (!validated) {
+                setIsBusy(false);
+                setFeedback({ type: 'error', message: t('auth.enterValidSeed') });
+                return;
+            }
+            resolvedFileSeed = validated;
+            setFileSeedState(validated);
         }
 
         setIsBusy(true);
         try {
             const result = await backupService.inspectBackup({
                 sourcePath,
-                ...buildBackupCredentialArgs(credentialMode, backupPassword, fileSeedState),
+                ...buildBackupCredentialArgs(credentialMode, backupPassword, resolvedFileSeed),
             });
             setInspection(result);
             setActiveCollision(result.localCollision);

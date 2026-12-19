@@ -124,6 +124,7 @@ pub(crate) async fn probe_incoming_bundle_outgoing_slots(
 pub(crate) struct StaticReconcileSummary {
     pub active_anchored_count: usize,
     pub total_active_vouchers_count: usize,
+    pub pending_confirmation_count: usize,
     pub reconciled_spent_count: usize,
     pub all_resolved: bool,
     pub status: String, // "no_servers" | "no_anchored_vouchers" | "offline" | "partial" | "reconciled"
@@ -486,22 +487,63 @@ pub(crate) fn is_reconcilable_voucher_status(
     )
 }
 
+pub(crate) fn count_pending_anchored_reconciliation_vouchers(
+    service: &human_money_core::app_service::AppService,
+) -> usize {
+    service
+        .with_wallet(|wallet| {
+            wallet
+                .voucher_store
+                .vouchers
+                .values()
+                .filter(|inst| {
+                    matches!(
+                        inst.status,
+                        human_money_core::wallet::instance::VoucherStatus::PendingReconciliation {
+                            has_l2_anchor: true,
+                            ..
+                        }
+                    )
+                })
+                .count()
+        })
+        .unwrap_or(1)
+}
+
 pub(crate) fn has_pending_anchored_reconciliation_vouchers(
     service: &human_money_core::app_service::AppService,
 ) -> bool {
+    count_pending_anchored_reconciliation_vouchers(service) > 0
+}
+
+fn compute_live_voucher_counts(
+    service: &human_money_core::app_service::AppService,
+    unresolved_ids: &std::collections::HashSet<String>,
+) -> (usize, usize) {
     service
         .with_wallet(|wallet| {
-            wallet.voucher_store.vouchers.values().any(|inst| {
-                matches!(
-                    inst.status,
+            let mut active = 0usize;
+            let mut pending = 0usize;
+            for (id, inst) in &wallet.voucher_store.vouchers {
+                match inst.status {
                     human_money_core::wallet::instance::VoucherStatus::PendingReconciliation {
-                        has_l2_anchor: true,
                         ..
+                    } => {
+                        pending += 1;
                     }
-                )
-            })
+                    human_money_core::wallet::instance::VoucherStatus::Active => {
+                        if unresolved_ids.contains(id) {
+                            pending += 1;
+                        } else {
+                            active += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (active, pending)
         })
-        .unwrap_or(true)
+        .unwrap_or((0, 0))
 }
 
 pub(crate) async fn reconcile_vouchers_via_static_locks(
@@ -566,9 +608,20 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
 
     let active_anchored_count = descriptors.len();
     if active_anchored_count == 0 {
+        let (live_active, live_pending) = state
+            .with_session(session, |service| {
+                Ok::<_, FrontendError>(compute_live_voucher_counts(
+                    service,
+                    &std::collections::HashSet::new(),
+                ))
+            })
+            .ok()
+            .flatten()
+            .unwrap_or((total_active_vouchers_count, 0));
         return Ok(StaticReconcileSummary {
             active_anchored_count: 0,
-            total_active_vouchers_count,
+            total_active_vouchers_count: live_active,
+            pending_confirmation_count: live_pending,
             reconciled_spent_count: 0,
             all_resolved: true,
             status: "no_anchored_vouchers".to_string(),
@@ -580,6 +633,7 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
     let mut unresolved_missing_count = 0usize;
     let mut reconciled_spent_count = 0usize;
     let mut inconclusive_count = 0usize;
+    let mut unresolved_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut any_committee_reachable = false;
     let mut learned_probes = Vec::new();
     let mut unspent_safe_proofs = Vec::new();
@@ -640,6 +694,7 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
         else {
             unresolved_missing_count += 1;
             inconclusive_count += 1;
+            unresolved_ids.insert(local_id);
             continue;
         };
         if probe.any_server_answered {
@@ -675,6 +730,7 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
                         reason
                     );
                     inconclusive_count += 1;
+                    unresolved_ids.insert(local_id.clone());
                 }
             },
             Ok(StaticVoucherReconcileOutcome::Inconclusive { reason, .. }) => {
@@ -684,6 +740,7 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
                     reason
                 );
                 inconclusive_count += 1;
+                unresolved_ids.insert(local_id.clone());
             }
             Err(err) => {
                 log::warn!(
@@ -692,6 +749,7 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
                     err.message
                 );
                 inconclusive_count += 1;
+                unresolved_ids.insert(local_id.clone());
             }
         }
     }
@@ -719,9 +777,18 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
         "offline".to_string()
     };
 
+    let (live_active, live_pending) = state
+        .with_session(session, |service| {
+            Ok::<_, FrontendError>(compute_live_voucher_counts(service, &unresolved_ids))
+        })
+        .ok()
+        .flatten()
+        .unwrap_or((total_active_vouchers_count, inconclusive_count));
+
     Ok(StaticReconcileSummary {
         active_anchored_count,
-        total_active_vouchers_count,
+        total_active_vouchers_count: live_active,
+        pending_confirmation_count: live_pending,
         reconciled_spent_count,
         all_resolved,
         status,

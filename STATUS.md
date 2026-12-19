@@ -1,12 +1,18 @@
 ---
 project: human-money-app
-version: "0.9.1"
+version: "0.10.3"
 phase: "beta"
 health: "green"
-last_updated: "2026-12-15"
+last_updated: "2026-12-19"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "APP-092"
+    title: "24-Month Simulation Remediation (Backup Bloat, Relocation Routing, Restore Counts & 429 Health)"
+    status: "completed"
+    priority: "critical"
+    depends_on: ["SYNC-026", "CORE-036"]
+    description: "Resolved findings from the 24-month simulation across 3 commits (`53a3616`, `6d34b14`, `v0.10.3` / `humoco-market v0.5.2`): base64 serde for `PostBoxEntry.ciphertext` and `StoredOutgoingBundle.bundle_bytes`, eager pruning of receipt-ACKed outgoing bundles and deposited `Control` entries, pre-backup TTL pruning, raised 8 MiB / 1 MiB / 32 MiB limits + honest cloud backup error/outdated UI; same-`drop_pub` `slot_id` preservation, multi-hint `club_slot_discovery`, shared `apply_verified_relocation_to_local_stores` helper, outbox remap + 1-hop verified 410 follow, `put_post_acl` 410 parity, dead-host L2 anchor fallback, and `resolvedSyncTargets` propagation on restore; honest `restored_pending_confirmation_count` + `locally_reconciled_spent_count` + `partial` query count, synchronous mnemonic validation fallback, `SendView` `privacyMode` hydration + submit guard, HTTP 429 snippet preservation + health exclusion + skip origin freeze on `open_token_ip_quota_exceeded`."
   - id: "APP-091"
     title: "Ticket-Authenticated `HMPOST02` Recipient Mailbox ACL (PLAN-07) & Hop-2 Backup Fix (PLAN-08)"
     status: "completed"

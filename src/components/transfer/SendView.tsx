@@ -443,6 +443,7 @@ export function SendView({
                         privacyMode={state.privacyMode}
                         isProcessing={state.isProcessing}
                         isPreviewPending={flow.isPreviewPending}
+                        isDataLoaded={flow.isDataLoaded}
                         isSpendBlocked={flow.isSpendBlocked || flow.hasMixedOnlineBackends}
                         showConfirm={state.showConfirm}
                         confirmedSnapshot={flow.confirmedSnapshot}

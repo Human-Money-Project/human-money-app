@@ -1990,7 +1990,9 @@ pub async fn sync_post_channels_with_options_impl(
                     }
                     Err(err) => {
                         incomplete_servers.insert(norm_w);
-                        if !err.is_local_validation() && err.http_status() != Some(403) {
+                        if !err.is_local_validation()
+                            && !matches!(err.http_status(), Some(403 | 429))
+                        {
                             health_updates.push((desc.write_url.clone(), false));
                         }
                         if let Some(secs) = err.retry_after_secs() {

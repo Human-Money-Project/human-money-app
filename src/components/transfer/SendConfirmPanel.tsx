@@ -28,6 +28,7 @@ interface SendConfirmPanelProps {
     privacyMode: 'public' | 'stealth' | null;
     isProcessing: boolean;
     isPreviewPending: boolean;
+    isDataLoaded?: boolean;
     isSpendBlocked?: boolean;
     showConfirm: boolean;
     confirmedSnapshot: ConfirmedTransferSnapshot | null;
@@ -54,6 +55,7 @@ export function SendConfirmPanel({
     privacyMode,
     isProcessing,
     isPreviewPending,
+    isDataLoaded = true,
     isSpendBlocked = false,
     showConfirm,
     confirmedSnapshot,
@@ -124,7 +126,7 @@ export function SendConfirmPanel({
                     type="button"
                     variant="primary"
                     onClick={onPrepareTransfer}
-                    disabled={isProcessing || isPreviewPending || isSpendBlocked}
+                    disabled={isProcessing || isPreviewPending || !isDataLoaded || isSpendBlocked}
                     className="gap-2 rounded-2xl px-6 py-3 font-black text-xs uppercase tracking-widest shrink-0"
                 >
                     <Send size={15} />

@@ -29,6 +29,7 @@ pub(crate) struct PollOutcome {
     pub discovered_wot_slot_lists: Vec<(String, String, String)>, // (read_url, slot_id, single_sd_jwt)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_verified_relocation_to_contacts_and_caches(
     service: &mut human_money_core::app_service::AppService,
     password: Option<&str>,
@@ -1467,7 +1468,7 @@ pub(crate) async fn poll_sync_channels(
                     decode_ctx.sync_state.slot_etags.remove(&base_etag_key);
                 }
                 Err(e) => {
-                    if !e.is_local_validation() {
+                    if !e.is_local_validation() && e.http_status() != Some(429) {
                         decode_ctx
                             .outcome
                             .sync_health_updates
@@ -1566,7 +1567,7 @@ pub(crate) async fn poll_sync_channels(
                 decode_ctx.sync_state.slot_etags.remove(&wot_etag_key);
             }
             Err(e) => {
-                if !e.is_local_validation() {
+                if !e.is_local_validation() && e.http_status() != Some(429) {
                     decode_ctx
                         .outcome
                         .sync_health_updates

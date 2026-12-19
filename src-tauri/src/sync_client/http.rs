@@ -252,7 +252,14 @@ pub(super) fn rate_limit_error(op: &str, headers: &reqwest::header::HeaderMap) -
 pub(super) async fn error_from_response(resp: reqwest::Response, op: &str) -> SyncClientError {
     let status = resp.status().as_u16();
     if status == 429 {
-        return rate_limit_error(op, resp.headers());
+        let retry_after_secs = parse_retry_after(resp.headers());
+        let snippet = read_error_snippet_bounded(resp, MAX_ERROR_BODY_BYTES).await;
+        return SyncClientError::RateLimited {
+            status: 429,
+            retry_after_secs,
+            context: op.to_string(),
+            snippet,
+        };
     }
     let detail = read_error_snippet_bounded(resp, MAX_ERROR_BODY_BYTES).await;
     SyncClientError::HttpStatus {
@@ -351,5 +358,56 @@ pub(super) async fn handle_put_slot_response(
             snippet: String::new(),
         }),
         _ => Err(error_from_response(resp, op).await),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn http_429_error_preserves_retry_after_and_quota_snippet() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 512];
+            let n = sock.read(&mut buf).await.unwrap();
+            assert!(n > 0, "expected HTTP request bytes from client");
+            let body = r#"{"error":"open_token_ip_quota_exceeded"}"#;
+            let resp = format!(
+                "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 15\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let resp = reqwest::Client::new()
+            .get(format!("http://{}/post_deposit", addr))
+            .send()
+            .await
+            .unwrap();
+        let err = error_from_response(resp, "depositing post entry").await;
+        server.await.unwrap();
+
+        match err {
+            SyncClientError::RateLimited {
+                status,
+                retry_after_secs,
+                snippet,
+                ..
+            } => {
+                assert_eq!(status, 429);
+                assert_eq!(retry_after_secs, 15);
+                assert!(
+                    snippet.contains("open_token_ip_quota_exceeded"),
+                    "429 snippet must preserve open_token_ip_quota_exceeded, got: {}",
+                    snippet
+                );
+            }
+            other => panic!("expected SyncClientError::RateLimited, got {:?}", other),
+        }
     }
 }

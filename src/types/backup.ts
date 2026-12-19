@@ -65,6 +65,7 @@ export interface RestoreOutcomeDto {
     profileName: string;
     activeVoucherQueriesCount: number;
     restoredActiveVouchersCount?: number;
+    restoredPendingConfirmationCount?: number;
     reconciledSpentCount: number;
     restoredStandardsCount: number;
     l2ReconciliationStatus:

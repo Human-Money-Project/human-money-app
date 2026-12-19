@@ -419,6 +419,13 @@ export function useSendTransfer({
                 setContacts(loaded.contacts);
                 setActiveAssetClasses(loaded.activeAssetClasses);
 
+                const privacyDefault = loaded.appConfig?.securityPolicy?.privacyDefault;
+                const initialPrivacyMode =
+                    privacyDefault === 'stealth'
+                        ? 'stealth'
+                        : privacyDefault === 'public'
+                          ? 'public'
+                          : null;
                 if (initialVoucherId) {
                     const target = loaded.availableVouchers.find(
                         (v) => v.localInstanceId === initialVoucherId,
@@ -432,6 +439,19 @@ export function useSendTransfer({
                         dispatch({ type: 'SET_TARGET_AMOUNT', amount: target.currentAmount });
                         selectSingleVoucher(target.localInstanceId, target.currentAmount);
                     }
+                    const std = target
+                        ? loaded.standardsDict[target.voucherStandardUuid]
+                        : undefined;
+                    const allowed = std?.immutable?.features?.privacyMode;
+                    dispatch({
+                        type: 'SET_PRIVACY',
+                        mode:
+                            allowed === 'stealth'
+                                ? 'stealth'
+                                : allowed === 'public'
+                                  ? 'public'
+                                  : initialPrivacyMode,
+                    });
                 } else if (loaded.activeAssetClasses.length > 0) {
                     const firstClass =
                         loaded.activeAssetClasses.find((c) => !c.isTestVoucher) ||
@@ -446,6 +466,9 @@ export function useSendTransfer({
                         isTest: firstClass.isTestVoucher,
                         preserveAmount: true,
                     });
+                    dispatch({ type: 'SET_PRIVACY', mode: initialPrivacyMode });
+                } else {
+                    dispatch({ type: 'SET_PRIVACY', mode: initialPrivacyMode });
                 }
                 setIsDataLoaded(true);
             })

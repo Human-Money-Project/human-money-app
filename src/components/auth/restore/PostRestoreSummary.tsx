@@ -52,17 +52,42 @@ export const PostRestoreSummary: React.FC<PostRestoreSummaryProps> = ({
                         </p>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-3 p-4 bg-slate-50 border border-slate-200 rounded-2xl max-w-md mx-auto">
+                    <div
+                        className={`grid gap-3 p-4 bg-slate-50 border border-slate-200 rounded-2xl max-w-md mx-auto ${
+                            (outcome.restoredPendingConfirmationCount ?? 0) > 0
+                                ? 'grid-cols-4'
+                                : 'grid-cols-3'
+                        }`}
+                    >
                         <div>
-                            <p className="text-lg font-black text-theme-primary">
+                            <p
+                                data-testid="restore-summary-active-count"
+                                className="text-lg font-black text-theme-primary"
+                            >
                                 {outcome.restoredActiveVouchersCount ?? outcome.activeVoucherQueriesCount}
                             </p>
                             <p className="text-[10px] uppercase font-bold text-theme-light">
                                 {t('backup.active')}
                             </p>
                         </div>
+                        {(outcome.restoredPendingConfirmationCount ?? 0) > 0 && (
+                            <div>
+                                <p
+                                    data-testid="restore-summary-pending-count"
+                                    className="text-lg font-black text-amber-700"
+                                >
+                                    {outcome.restoredPendingConfirmationCount}
+                                </p>
+                                <p className="text-[10px] uppercase font-bold text-amber-700">
+                                    {t('backup.pendingCheck', 'Zu prüfen')}
+                                </p>
+                            </div>
+                        )}
                         <div>
-                            <p className="text-lg font-black text-slate-700">
+                            <p
+                                data-testid="restore-summary-spent-count"
+                                className="text-lg font-black text-slate-700"
+                            >
                                 {outcome.reconciledSpentCount}
                             </p>
                             <p className="text-[10px] uppercase font-bold text-theme-light">
@@ -82,21 +107,28 @@ export const PostRestoreSummary: React.FC<PostRestoreSummaryProps> = ({
                     <div className="p-3.5 rounded-xl bg-slate-100 text-xs text-theme-secondary max-w-md mx-auto leading-relaxed space-y-1.5">
                         {(() => {
                             const noAnchorCount = outcome.restoredActiveVouchersCount ?? 0;
+                            const pendingCount = outcome.restoredPendingConfirmationCount ?? 0;
                             return outcome.l2ReconciliationStatus === 'no_servers'
                                 ? t('profile.backupRestoreOfflineNotice')
                                 : outcome.l2ReconciliationStatus === 'no_anchored_vouchers'
-                                  ? noAnchorCount === 0
-                                      ? null
-                                      : noAnchorCount === 1
-                                        ? t(
-                                              'profile.backupRestoreNoAnchoredNoticeOne',
-                                              'Der wiederhergestellte Gutschein wird rein offline genutzt (ohne zusätzlichen Online-Schutz).',
-                                          )
-                                        : t(
-                                              'profile.backupRestoreNoAnchoredNotice',
-                                              'Alle {{count}} wiederhergestellten Gutscheine werden rein offline genutzt (ohne zusätzlichen Online-Schutz).',
-                                              { count: noAnchorCount },
-                                          )
+                                  ? pendingCount > 0
+                                      ? t(
+                                            'profile.backupRestorePendingOfflineNotice',
+                                            '{{count}} wiederhergestellte Offline-Gutscheine müssen vor dem Ausgeben geprüft und bestätigt werden.',
+                                            { count: pendingCount },
+                                        )
+                                      : noAnchorCount === 0
+                                        ? null
+                                        : noAnchorCount === 1
+                                          ? t(
+                                                'profile.backupRestoreNoAnchoredNoticeOne',
+                                                'Der wiederhergestellte Gutschein wird rein offline genutzt (ohne zusätzlichen Online-Schutz).',
+                                            )
+                                          : t(
+                                                'profile.backupRestoreNoAnchoredNotice',
+                                                'Alle {{count}} wiederhergestellten Gutscheine werden rein offline genutzt (ohne zusätzlichen Online-Schutz).',
+                                                { count: noAnchorCount },
+                                            )
                                   : outcome.l2ReconciliationStatus === 'reconciled'
                                     ? t('profile.backupRestoreReconciledNotice', {
                                           active:
